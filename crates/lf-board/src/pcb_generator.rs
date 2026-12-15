@@ -440,7 +440,7 @@ fn via_stitch_properties(file: &Props) -> Props {
         }
     }
     if let Some(mut outline) = get_chain(file, "outline") {
-        outline.closed = true;
+        outline.set_closed(true);
         out.insert("outline".into(), GeneratorValue::Chain(outline));
     }
     out
