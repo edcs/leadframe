@@ -654,3 +654,22 @@ fn odd_envelopes_give_errors_not_panics() {
     assert_eq!(env.expected_revision, Some(1));
     assert_eq!(env.command, mv("U1", 1.0, 2.0));
 }
+
+/// Boards in older formats whose save changes only what KiCad's own save and load change:
+/// negative stroke widths, front-and-back pads written as `*.Cu`, teardrop zone UUIDs and
+/// names, and the layer table.
+#[test]
+fn older_demo_boards_save_losslessly() {
+    let demos = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/demos");
+    let mut ws = Workspace::new(&demos);
+    for path in [
+        "openair-max/One-Air-Max.kicad_pcb",
+        "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+        "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+        "complex_hierarchy/complex_hierarchy.kicad_pcb",
+        "multichannel/multichannel_mixer-unrouted.kicad_pcb",
+    ] {
+        let opened = run(&mut ws, Command::OpenBoard { path: path.into() }).unwrap();
+        assert_eq!(opened["lossless_save"], json!(true), "{opened}");
+    }
+}

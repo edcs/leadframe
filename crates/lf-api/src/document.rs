@@ -106,8 +106,9 @@ impl Document {
 
 /// Why writing this board and reading it back wouldn't give the same model, if it wouldn't.
 /// Models are compared, not bytes, because a file in an older format changes when it is saved.
-/// Nodes kept raw are written back unchanged, so they don't count. The writer puts items in
-/// KiCad's order, so the order of lists it sorts doesn't count either.
+/// Nodes kept raw are written back unchanged, so they don't count. What KiCad's own save and
+/// load change on purpose ([`lf_pcb_io::normalise_as_saved`]) doesn't count, and nor does the
+/// order of the lists the writer sorts.
 pub fn lossy_reason(board: &Board) -> Option<String> {
     let text = match write_board(board) {
         Ok(text) => text,
@@ -119,7 +120,11 @@ pub fn lossy_reason(board: &Board) -> Option<String> {
     };
     // The header records the format, which a save always moves to the current one.
     again.header = board.header.clone();
-    let (a, b) = (canonical(board), canonical(&again));
+    // A save changes some things on purpose, as KiCad's does; compare with those applied.
+    let (a, b) = (
+        canonical(&lf_pcb_io::normalise_as_saved(board)),
+        canonical(&again),
+    );
     (a != b).then(|| {
         format!(
             "the written file reads back differently: {}",
