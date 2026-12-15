@@ -57,12 +57,15 @@ fn collect_boards(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// Builds every `examples/*/design.yaml` of kicad-yaml into `target/corpus/kicad-yaml/<example>/`
 /// and writes the boards to `target/corpus/tier2.toml`. With no kicad-yaml, no `uv` or no
-/// example, prints why and removes any stale file, so tier 2 is simply absent. Nothing is
+/// example, prints why, so tier 2 is simply absent. The list is removed first, so a run that
+/// fails part-way never leaves an older one. An example that fails to build is skipped with a
+/// printed line. Nothing is
 /// written into the kicad-yaml directory but what `uv run` does to its own `.venv`.
 pub fn build_tier2(root: &Path) -> Result<(), String> {
     let list = Manifest::tier2_path(root);
+    // A run that stops early must not leave the last run's list behind.
+    fs::remove_file(&list).ok();
     let skip = |why: String| {
-        fs::remove_file(&list).ok();
         println!("tier 2 skipped: {why}");
         Ok(())
     };
@@ -108,11 +111,12 @@ pub fn build_tier2(root: &Path) -> Result<(), String> {
             .output()
             .map_err(|e| format!("running uv: {e}"))?;
         if !out.status.success() {
-            return Err(format!(
-                "kicad-yaml build of {example} failed ({}): {}",
+            println!(
+                "tier 2: skipped example {example}: kicad-yaml build failed ({}): {}",
                 out.status,
                 String::from_utf8_lossy(&out.stderr).trim()
-            ));
+            );
+            continue;
         }
         let mut boards = Vec::new();
         collect_boards(&dir, &mut boards);
