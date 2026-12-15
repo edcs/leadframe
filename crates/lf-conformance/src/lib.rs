@@ -14,4 +14,4 @@ pub use compare::{
     check_oracle_idempotent_with, check_oracle_idempotent_with_in, check_self_roundtrip,
     format_failure, head_path, is_invented_uuid, raw_writer,
 };
-pub use manifest::{Allowlist, Entry, Manifest, Pending, workspace_root};
+pub use manifest::{Allowlist, Class, Entry, Manifest, Pending, workspace_root};

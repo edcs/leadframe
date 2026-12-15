@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use lf_conformance::manifest::workspace_root;
-use lf_conformance::pending::{Difference, check_pending};
+use lf_conformance::pending::{Kind, Observation, check_pending};
 use lf_conformance::{Allowlist, Manifest, oracle};
 
 /// Every board in tiers 1 and 2 reads with no raw node left, so every item family is typed.
@@ -106,20 +106,17 @@ fn old_format_boards_resave_cleanly() {
             },
         };
         checked += 1;
-        let difference = (ours != theirs).then(|| {
-            let line = ours
-                .lines()
-                .zip(theirs.lines())
-                .position(|(a, b)| a != b)
-                .unwrap_or_else(|| ours.lines().count().min(theirs.lines().count()));
-            Difference::at(&theirs, line + 1, &ours)
-        });
-        observed.insert(entry.path.clone(), difference);
+        observed.insert(
+            entry.path.clone(),
+            Observation::observe(&theirs, &ours, &text, board.raw_node_heads()),
+        );
     }
-    let matching = observed.values().filter(|d| d.is_none()).count();
+    let count = |kind| observed.values().filter(|o| o.kind == kind).count();
     println!(
-        "old-format boards: {checked} checked, {matching} re-saved identically, {} listed in resave_pending, {with_raw} left out as unreadable or with raw nodes, {skipped} skipped",
-        checked - matching
+        "old-format boards: {checked} checked, {} re-saved identically, {} identical but for UUIDs KiCad made up, {} differ, {with_raw} left out as unreadable or with raw nodes, {skipped} skipped",
+        count(Kind::Match),
+        count(Kind::InventedUuidsOnly),
+        count(Kind::Differs)
     );
     oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));

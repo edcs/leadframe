@@ -98,13 +98,36 @@ pub struct Allowlist {
 
 /// Why a board is on a `*_pending` list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pending {
-    /// `raw` (a family still kept as raw nodes), `random-uuid` (KiCad invents a UUID for an item
-    /// that has none, which can't match byte for byte; permanent) or `other`.
-    pub class: String,
-    /// The heads from the board down to the first differing line, in KiCad's output.
+    pub class: Class,
+    /// The heads from the board down to where it first differs from KiCad's output (for a
+    /// `random-uuid` board, down to its first UUID that KiCad made up).
     pub head: String,
     pub reason: String,
+}
+
+/// What keeps a board from matching KiCad's output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Class {
+    /// A family the board model still keeps as raw nodes; typing it removes the entry.
+    Raw,
+    /// KiCad invents a UUID for an item with none or an invalid one. The board matches once
+    /// those UUIDs are masked, and no writer can match them byte for byte, so it stays.
+    RandomUuid,
+    /// Anything else: a gap in a typed family.
+    Other,
+}
+
+impl Class {
+    pub fn name(self) -> &'static str {
+        match self {
+            Class::Raw => "raw",
+            Class::RandomUuid => "random-uuid",
+            Class::Other => "other",
+        }
+    }
 }
 
 impl Allowlist {
