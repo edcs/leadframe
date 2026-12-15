@@ -78,7 +78,7 @@ pub(crate) fn format_zone(zone: &Zone, board: Option<&Board>) -> Node {
         items.push(format_layer(zone.first_layer(), false));
     }
 
-    if !zone.is_teardrop_area()
+    if (!zone.is_teardrop_area() || crate::writer::transport_ids())
         && let Some(uuid) = &zone.uuid
     {
         items.push(format_uuid(uuid));
