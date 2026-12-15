@@ -24,5 +24,5 @@ pub use reader::{ReadError, item_from_sexpr, read_board};
 pub use save::save_atomic;
 pub use writer::{
     CURRENT_FORMAT_VERSION, GENERATOR, GENERATOR_VERSION, SEXPR_BOARD_FILE_VERSION, WriteError,
-    item_to_sexpr, write_board,
+    item_to_sexpr, item_to_sexpr_in, write_board,
 };
