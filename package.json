@@ -1,0 +1,6 @@
+{
+  "name": "leadframe",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "packageManager": "pnpm@12.18.0"
+}
