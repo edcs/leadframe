@@ -1075,6 +1075,11 @@ fn parse_model(args: &[Node], section: &str, fp: &mut Footprint) -> Result<(), R
                 ..Model3D::default()
             };
             for child in &args[1..] {
+                // In older files, the hide token appears bare, and indicates hide==true.
+                if matches!(child, Node::Symbol(s) if s == "hide") {
+                    model.show = false;
+                    continue;
+                }
                 let (head, a) = child_list(child, section)?;
                 match head {
                     // Prior to KiCad v5, model offset was designated by "at", and the units
