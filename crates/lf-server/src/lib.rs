@@ -11,6 +11,7 @@
 //! [`mcp`]). The server watches each open board's file, so that edits made outside it reload
 //! the board or raise a conflict (see [`watch`]).
 
+pub mod boards;
 pub mod bridge;
 pub mod guard;
 pub mod mcp;
@@ -83,6 +84,7 @@ pub async fn start(config: Config) -> io::Result<Server> {
         mcp: Arc::new(mcp::Sessions::default()),
     };
     let app = Router::new()
+        .route("/boards.json", get(boards::handler))
         .route("/ws", get(ws::upgrade))
         .route("/mcp", axum::routing::any(mcp::endpoint))
         .fallback(web::serve)

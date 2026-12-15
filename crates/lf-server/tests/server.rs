@@ -497,6 +497,27 @@ async fn web_app_or_placeholder_is_served() {
 }
 
 #[tokio::test]
+async fn boards_json_lists_the_boards_in_the_project() {
+    let dir = scratch("boards_json_lists_the_boards_in_the_project");
+    std::fs::create_dir_all(dir.join("project/sub")).unwrap();
+    std::fs::copy(
+        dir.join("project").join(BOARD),
+        dir.join("project/sub/other.kicad_pcb"),
+    )
+    .unwrap();
+    let server = start(&dir).await;
+    let host = server.local_addr().to_string();
+    let response = http_get(server.local_addr(), "/boards.json", &host).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let body: Value = serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!({"boards": ["pic_programmer.kicad_pcb", "sub/other.kicad_pcb"]})
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn unknown_envelope_keys_are_refused() {
     let dir = scratch("unknown_envelope_keys_are_refused");
     let server = start(&dir).await;
