@@ -8,5 +8,7 @@ pub mod compare;
 pub mod manifest;
 pub mod oracle;
 
-pub use compare::{Outcome, check_board, check_self_roundtrip, format_failure, raw_writer};
+pub use compare::{
+    Outcome, check_board, check_board_in, check_self_roundtrip, format_failure, raw_writer,
+};
 pub use manifest::{Allowlist, Entry, Manifest, workspace_root};

@@ -74,6 +74,31 @@ pub fn cli_version(cli: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Name of the environment variable that turns skipped boards into a failure (set in CI).
+pub const REQUIRE_ORACLE_VAR: &str = "LEADFRAME_REQUIRE_ORACLE";
+
+/// Decides what to do about boards with no oracle output. With `require` set (CI), any skip is
+/// an error, so an empty or missing cache can't pass vacuously.
+pub fn check_skips(skipped: usize, require: bool) -> Result<(), String> {
+    if skipped == 0 {
+        return Ok(());
+    }
+    if require {
+        return Err(format!(
+            "{skipped} board(s) have no oracle output and {REQUIRE_ORACLE_VAR} is set"
+        ));
+    }
+    println!(
+        "skipped {skipped} board(s) with no oracle output; run `cargo xtask oracle` with kicad-cli installed"
+    );
+    Ok(())
+}
+
+/// True when [`REQUIRE_ORACLE_VAR`] is set to anything but empty or `0`.
+pub fn require_oracle_from_env() -> bool {
+    std::env::var(REQUIRE_ORACLE_VAR).is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RunSummary {
     pub generated: usize,
@@ -153,6 +178,13 @@ mod tests {
     fn env_var_wins_over_path() {
         let got = find_cli(Some("/opt/kicad-cli".into()), Some("/nonexistent".into()));
         assert_eq!(got, Some(PathBuf::from("/opt/kicad-cli")));
+    }
+
+    #[test]
+    fn skips_pass_unless_required() {
+        assert!(check_skips(0, true).is_ok());
+        assert!(check_skips(5, false).is_ok());
+        assert!(check_skips(5, true).unwrap_err().contains("5 board(s)"));
     }
 
     #[test]

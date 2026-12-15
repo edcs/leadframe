@@ -57,7 +57,17 @@ fn diff(expected: &str, actual: &str) -> Outcome {
     }
 }
 
-fn allowlisted(root: &Path, entry: &Entry) -> Option<String> {
+/// Failures excused for the oracle comparison: known failures only.
+fn known_failure(root: &Path, entry: &Entry) -> Option<String> {
+    Allowlist::load(root)
+        .ok()?
+        .known_failures
+        .get(&entry.path)
+        .cloned()
+}
+
+/// Failures excused for the self round-trip: known failures and hand-formatted boards.
+fn excused_self_roundtrip(root: &Path, entry: &Entry) -> Option<String> {
     let list = Allowlist::load(root).ok()?;
     list.known_failures
         .get(&entry.path)
@@ -73,9 +83,9 @@ fn missing(what: String) -> Outcome {
     }
 }
 
-fn resolve(root: &Path, entry: &Entry, outcome: Outcome) -> Outcome {
+fn resolve(outcome: Outcome, excuse: Option<String>) -> Outcome {
     match outcome {
-        Outcome::Fail { .. } => match allowlisted(root, entry) {
+        Outcome::Fail { .. } => match excuse {
             Some(why) => Outcome::Allowlisted(why),
             None => outcome,
         },
@@ -86,12 +96,20 @@ fn resolve(root: &Path, entry: &Entry, outcome: Outcome) -> Outcome {
 /// Checks a board against the oracle's output for it: the writer must reproduce the oracle's
 /// file from itself, and from the input file.
 pub fn check_board(entry: &Entry, writer: &dyn Fn(&str) -> Result<String, String>) -> Outcome {
-    let root = crate::manifest::workspace_root();
+    check_board_in(&crate::manifest::workspace_root(), entry, writer)
+}
+
+/// [`check_board`] against an explicit workspace root.
+pub fn check_board_in(
+    root: &Path,
+    entry: &Entry,
+    writer: &dyn Fn(&str) -> Result<String, String>,
+) -> Outcome {
     let input = match fs::read_to_string(root.join(&entry.path)) {
         Ok(t) => t,
         Err(e) => return missing(format!("reading {}: {e}", entry.path)),
     };
-    let expected = match oracle::expected_text(&root, input.as_bytes()) {
+    let expected = match oracle::expected_text(root, input.as_bytes()) {
         Ok(Some(t)) => t,
         Ok(None) => return missing(format!("no oracle output for {}", entry.path)),
         Err(e) => return missing(e),
@@ -104,7 +122,7 @@ pub fn check_board(entry: &Entry, writer: &dyn Fn(&str) -> Result<String, String
         })
         .find(|o| *o != Outcome::Pass)
         .unwrap_or(Outcome::Pass);
-    resolve(&root, entry, outcome)
+    resolve(outcome, known_failure(root, entry))
 }
 
 /// The oracle-free gate: the writer must reproduce the board's own bytes.
@@ -121,7 +139,7 @@ pub fn check_self_roundtrip(
         Ok(actual) => diff(&input, &actual),
         Err(e) => missing(format!("writer failed: {e}")),
     };
-    resolve(&root, entry, outcome)
+    resolve(outcome, excused_self_roundtrip(&root, entry))
 }
 
 /// A failure report: the board, the first differing line and the context around it.
@@ -142,6 +160,44 @@ pub fn format_failure(entry: &Entry, outcome: &Outcome) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_canonical_does_not_excuse_an_oracle_mismatch() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/compare-test");
+        fs::remove_dir_all(&root).ok();
+        fs::create_dir_all(root.join("corpus")).unwrap();
+        let input = "(kicad_pcb (version 20261031))\n";
+        fs::write(root.join("b.kicad_pcb"), input).unwrap();
+        fs::write(
+            root.join("corpus/allowlist.toml"),
+            "[non_canonical]\n\"b.kicad_pcb\" = \"hand-formatted\"\n",
+        )
+        .unwrap();
+        let stored = oracle::expected_path(&root, input.as_bytes());
+        fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        fs::write(&stored, "(kicad_pcb\n\t(version 20261031)\n)\n").unwrap();
+        let entry = Entry {
+            path: "b.kicad_pcb".into(),
+            tier: 1,
+            version: 20261031,
+            current_format: true,
+            source: "test".into(),
+        };
+        // The writer reformats the input, so it matches the oracle's output.
+        let ok = check_board_in(&root, &entry, &raw_writer);
+        assert_eq!(ok, Outcome::Pass);
+        // A writer that leaves the input alone differs from the oracle and stays a failure.
+        let identity = |t: &str| Ok(t.to_string());
+        let out = check_board_in(&root, &entry, &identity);
+        assert!(matches!(out, Outcome::Fail { .. }), "{out:?}");
+        // The self round-trip does honour non_canonical.
+        let out = resolve(
+            diff(input, "other\n"),
+            excused_self_roundtrip(&root, &entry),
+        );
+        assert_eq!(out, Outcome::Allowlisted("hand-formatted".into()));
+        fs::remove_dir_all(&root).ok();
+    }
 
     #[test]
     fn identical_text_passes() {

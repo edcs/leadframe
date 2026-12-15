@@ -34,6 +34,7 @@ jobs:
       - name: Install Rust
         run: |
           rustup-init -y --default-toolchain none
+          "$HOME/.cargo/bin/rustup" toolchain install
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - uses: Swatinem/rust-cache@v2
@@ -53,3 +54,5 @@ jobs:
 
       - name: Run conformance tests
         run: cargo test -j 8 -p lf-conformance
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"

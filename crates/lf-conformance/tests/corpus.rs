@@ -54,10 +54,6 @@ fn raw_roundtrip_matches_oracle() {
         }
         results.push((entry.clone(), check_board(entry, &raw_writer)));
     }
-    if skipped > 0 {
-        println!(
-            "skipped {skipped} board(s) with no oracle output; run `cargo xtask oracle` with kicad-cli installed"
-        );
-    }
+    oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
     assert_all(results);
 }
