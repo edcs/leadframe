@@ -185,6 +185,15 @@ fn ty(schema: &Value, depth: usize) -> String {
             "integer" | "number" => "number".into(),
             "boolean" => "boolean".into(),
             "null" => "null".into(),
+            "array" if schema["prefixItems"].is_array() => {
+                let items: Vec<String> = schema["prefixItems"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|i| ty(i, depth))
+                    .collect();
+                format!("[{}]", items.join(", "))
+            }
             "array" => {
                 let item = ty(&schema["items"], depth);
                 if item.contains(' ') {
