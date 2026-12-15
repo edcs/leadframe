@@ -953,6 +953,7 @@ dependencies = [
  "lf-api",
  "lf-board",
  "lf-commit",
+ "lf-conformance",
  "lf-geom",
  "lf-pcb-io",
  "lf-render",

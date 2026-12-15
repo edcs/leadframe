@@ -64,3 +64,10 @@ jobs:
         run: cargo test -j 8 -p lf-conformance
         env:
           LEADFRAME_REQUIRE_ORACLE: "1"
+
+      # Saves a board edited over MCP, then has kicad-cli read it and upgrade it to the same bytes.
+      - name: Run the acceptance test against the oracle
+        run: cargo test -j 8 -p lf-server --test acceptance
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"
+          LEADFRAME_KICAD_CLI: kicad-cli-nightly

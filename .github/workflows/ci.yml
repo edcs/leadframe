@@ -91,3 +91,35 @@ jobs:
       - run: pnpm -C web test --maxWorkers=4
       - name: Build the web app
         run: pnpm -C web build
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+      - uses: Swatinem/rust-cache@v2
+      - run: rustup target add wasm32-unknown-unknown
+      - name: Read the pinned wasm-bindgen version
+        id: bindgen
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: target/tools
+          key: wasm-bindgen-cli-${{ steps.bindgen.outputs.version }}-${{ runner.os }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the web app
+        run: pnpm -C web build
+      - name: Build the server
+        run: cargo build -p lf-server
+      - name: Install Chromium
+        run: pnpm -C web exec playwright install --with-deps chromium
+      # Each test starts the server it just built on a free port, over a scratch board copy.
+      - name: Run the browser acceptance tests
+        run: pnpm -C web exec playwright test --workers=2

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { defineConfig } from '@playwright/test';
+
+// The specs start their own `leadframe serve` per test (see e2e/support.ts), so there is no
+// webServer here. Build first: `cargo build -p lf-server` and `pnpm -C web build`.
+// Run with `--workers=2`; each worker is a full browser.
+export default defineConfig({
+  testDir: './e2e',
+  timeout: 60_000,
+  fullyParallel: false,
+  retries: 0,
+  reporter: [['list']],
+  outputDir: '../target/tmp/playwright-results',
+  use: {
+    // WebGL2 is the app's default backend; no `?gpu=` here.
+    launchOptions: {
+      executablePath: process.env.LEADFRAME_CHROMIUM || undefined,
+      args: ['--no-sandbox'],
+    },
+    viewport: { width: 1280, height: 800 },
+  },
+});
