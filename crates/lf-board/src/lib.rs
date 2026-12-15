@@ -27,6 +27,7 @@ pub mod pcb_generator;
 pub mod pcb_group;
 pub mod pcb_plot_params;
 pub mod pcb_point;
+pub mod pcb_reference_image;
 pub mod pcb_shape;
 pub mod pcb_target;
 pub mod pcb_text;
@@ -76,6 +77,7 @@ pub use pcb_plot_params::{
     DrillMarks, DxfOutlineMode, DxfUnits, PcbPlotParams, PlotFormat, PlotTextMode,
 };
 pub use pcb_point::{Point, cmp_points};
+pub use pcb_reference_image::ReferenceImage;
 pub use pcb_shape::{Ellipse, FillMode, Shape, ShapeKind};
 pub use pcb_target::Target;
 pub use pcb_text::Text;

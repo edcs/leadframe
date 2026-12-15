@@ -13,6 +13,7 @@
 //! (find the owner's UUID with [`file_uuid`]), then each owned item's key as it parses it, and
 //! stores those keys in the owner's links. The keys are final, so links never need remapping.
 
+pub(crate) mod bitmap;
 pub(crate) mod eda_text;
 pub(crate) mod footprint;
 pub(crate) mod header;
@@ -26,6 +27,7 @@ pub(crate) mod pcb_drill_map;
 pub(crate) mod pcb_generator;
 pub(crate) mod pcb_group;
 pub(crate) mod pcb_point;
+pub(crate) mod pcb_reference_image;
 pub(crate) mod pcb_shape;
 pub(crate) mod pcb_text;
 pub(crate) mod pcb_textbox;
@@ -224,6 +226,15 @@ pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, R
             Ok(Parsed::Item(ParsedItem {
                 id,
                 item: BoardItem::Zone(Box::new(zone)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("image") => {
+            let image = pcb_reference_image::parse_pcb_reference_image(node, ctx)?;
+            let id = ctx.alloc_id(image.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::ReferenceImage(Box::new(image)),
                 owned: Vec::new(),
             }))
         }

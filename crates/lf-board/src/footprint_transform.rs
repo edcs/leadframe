@@ -11,10 +11,10 @@ use crate::footprint::BodyLayer;
 use crate::{Board, BoardError, BoardItem, ItemId, PcbLayerId};
 
 /// The raw children whose board coordinates only their own family can recompute.
-const MOVE_REFUSES: &[&str] = &["dimension", "image"];
+const MOVE_REFUSES: &[&str] = &["dimension"];
 
 /// The raw children a flip would have to flip as well.
-const FLIP_REFUSES: &[&str] = &["dimension", "image", "table"];
+const FLIP_REFUSES: &[&str] = &["dimension", "table"];
 
 impl Board {
     /// The footprint's transform and the keys of the children a transform touches.
@@ -54,12 +54,17 @@ impl Board {
 
     /// Sets the footprint's transform, then lets each child refresh what it stores from it:
     /// the `OnFootprintTransformed` loop of `SetPosition` and `SetOrientation`.
+    ///
+    /// A reference image holds board coordinates, so the position change moves it and the
+    /// orientation change (`rotation`) turns it about the footprint's anchor.
     fn apply_footprint_transform(
         &mut self,
         id: &ItemId,
         transform: TransformTrs,
+        rotation: Option<EdaAngle>,
     ) -> Result<(), BoardError> {
-        let (_, fields, drawings) = self.footprint_parts(id)?;
+        let (old, fields, drawings) = self.footprint_parts(id)?;
+        let delta = transform.translate - old.translate;
         let arena = self.arena_mut();
         let mut zones = Vec::new();
         if let Some(BoardItem::Footprint(fp)) = arena.get_mut(id) {
@@ -80,6 +85,11 @@ impl Board {
                 Some(BoardItem::Text(text)) => text.fp_on_footprint_transformed(&transform),
                 // A text box keeps its library values; its glyphs are drawn again.
                 Some(BoardItem::TextBox(text_box)) => text_box.text.render_cache = None,
+                // `Move( delta )` and `Rotate( rotationCenter, angleChange )`.
+                Some(BoardItem::ReferenceImage(image)) => match rotation {
+                    Some(change) => image.rotate(transform.translate, change),
+                    None => image.move_by(delta),
+                },
                 // Shapes and pads keep their library values and bake the board values from
                 // the transform.
                 _ => {}
@@ -92,7 +102,7 @@ impl Board {
     pub fn set_footprint_position(&mut self, id: &ItemId, pos: Vector2I) -> Result<(), BoardError> {
         let (mut transform, _, _) = self.footprint_parts(id)?;
         transform.translate = pos;
-        self.apply_footprint_transform(id, transform)
+        self.apply_footprint_transform(id, transform, None)
     }
 
     /// `FOOTPRINT::SetOrientation`: turns the footprint about its anchor. The angle is stored
@@ -103,10 +113,11 @@ impl Board {
         angle: EdaAngle,
     ) -> Result<(), BoardError> {
         let (mut transform, _, _) = self.footprint_parts(id)?;
+        let change = angle - transform.rotate;
         let mut new_angle = angle;
         new_angle.normalize180();
         transform.rotate = new_angle;
-        self.apply_footprint_transform(id, transform)
+        self.apply_footprint_transform(id, transform, Some(change))
     }
 
     /// `FOOTPRINT::Move`.
@@ -221,6 +232,7 @@ impl Board {
                     shape.flip_lib(t.inverse_apply(pos), TB, &flip_layer);
                 }
                 Some(BoardItem::Barcode(barcode)) => barcode.flip(Some(&t), pos, TB, &flip_layer),
+                Some(BoardItem::ReferenceImage(image)) => image.flip(pos, TB, &flip_layer),
                 _ => {}
             }
         }

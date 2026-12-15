@@ -4,6 +4,7 @@
 //! KiCad's layout. Item families that aren't typed yet travel as raw nodes and come back out
 //! unchanged.
 
+mod base64;
 mod format;
 mod parse;
 pub mod project;

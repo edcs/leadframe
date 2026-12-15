@@ -34,7 +34,7 @@ pub fn iu_to_mm(iu: i32) -> f64 {
 }
 
 /// Equivalent of `fmt::format( "{:.{p}g}", v )` for `p` significant digits.
-fn format_g(v: f64, precision: usize) -> String {
+pub fn format_g(v: f64, precision: usize) -> String {
     if v.is_nan() {
         return if v.is_sign_negative() { "-nan" } else { "nan" }.to_string();
     }

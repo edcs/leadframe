@@ -64,11 +64,10 @@
 "vendor/kicad/qa/data/pcbnew/ipc2581/whitespace-text.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue23467/issue23467.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue24312/issue24312.kicad_pcb" = { class = "raw", head = "kicad_pcb > embedded_files > file > checksum", reason = "embedded files are still kept raw" }
-"vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb" = { class = "raw", head = "kicad_pcb > image > scale", reason = "images are still kept raw" }
+"vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb" = { class = "raw", head = "kicad_pcb > table > uuid", reason = "tables are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue24649.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue24772/fw16_MCIO8i.kicad_pcb" = { class = "raw", head = "kicad_pcb > dimension > gr_text", reason = "dimensions are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue25458/issue25458.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
-"vendor/kicad/qa/data/pcbnew/issue25955/issue25955.kicad_pcb" = { class = "raw", head = "kicad_pcb > image > scale", reason = "images are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_fail.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_pass.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/teardrop_close_via.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
@@ -115,6 +114,8 @@
 "vendor/kicad/qa/data/pcbnew/issue9081.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue9870.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/simple.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
+"vendor/kicad/qa/data/pcbnew/prettifier/group_and_image.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > image > uuid", reason = "KiCad invents the UUID of an image that has none" }
+"vendor/kicad/qa/data/pcbnew/prettifier/group_and_image_formatted.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > image > uuid", reason = "KiCad invents the UUID of an image that has none" }
 "vendor/kicad/qa/data/pcbnew/solder_mask_bridge_test.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/soldermask_track_to_pad.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb" = { class = "other", head = "kicad_pcb > layers > 9", reason = "KiCad's own upgrade of the original writes (9 \"F.Adhes\" user), as the model does, but reading that back gives the layer its standard name F.Adhesive, so a re-save adds it; KiCad is not a fixed point here" }

@@ -323,50 +323,41 @@ fn only_footprint(board: &Board) -> ItemId {
         .unwrap()
 }
 
-/// A raw dimension or reference image inside a footprint is written in board coordinates, which
+/// A raw dimension inside a footprint is written in board coordinates, which
 /// only its own family can work out again, so the footprint refuses to move, turn or flip and
 /// the board is left as it was.
 #[test]
-fn footprint_with_a_raw_dimension_or_image_refuses_to_move() {
-    for (kind, child) in [
-        (
-            "dimension",
-            "\t\t(dimension\n\t\t\t(type aligned)\n\t\t\t(layer \"F.Fab\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000002\")\n\t\t\t(pts\n\t\t\t\t(xy 20 0) (xy 25 0)\n\t\t\t)\n\t\t)\n",
-        ),
-        (
-            "image",
-            "\t\t(image\n\t\t\t(at 20 0)\n\t\t\t(layer \"F.Fab\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000003\")\n\t\t)\n",
-        ),
-    ] {
-        let mut board = read_board(&board_with_footprint(child)).unwrap();
-        let id = only_footprint(&board);
-        let before = write_board(&board).unwrap();
-        let refused = lf_board::BoardError::UntypedFootprintChild {
-            footprint: id,
-            kind: kind.into(),
-        };
-        assert_eq!(
-            board.set_footprint_position(&id, Vector2I::new(30 * MM, 0)),
-            Err(refused.clone())
-        );
-        assert_eq!(
-            board.set_footprint_orientation(&id, EdaAngle(90.0)),
-            Err(refused.clone())
-        );
-        assert_eq!(
-            board.move_footprint(&id, Vector2I::new(MM, 0)),
-            Err(refused.clone())
-        );
-        assert_eq!(
-            board.rotate_footprint(&id, Vector2I::default(), EdaAngle(90.0)),
-            Err(refused.clone())
-        );
-        assert_eq!(
-            board.flip_footprint(&id, Vector2I::default(), FlipDirection::TopBottom),
-            Err(refused)
-        );
-        assert_eq!(write_board(&board).unwrap(), before, "{kind}");
-    }
+fn footprint_with_a_raw_dimension_refuses_to_move() {
+    let kind = "dimension";
+    let child = "\t\t(dimension\n\t\t\t(type aligned)\n\t\t\t(layer \"F.Fab\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000002\")\n\t\t\t(pts\n\t\t\t\t(xy 20 0) (xy 25 0)\n\t\t\t)\n\t\t)\n";
+    let mut board = read_board(&board_with_footprint(child)).unwrap();
+    let id = only_footprint(&board);
+    let before = write_board(&board).unwrap();
+    let refused = lf_board::BoardError::UntypedFootprintChild {
+        footprint: id,
+        kind: kind.into(),
+    };
+    assert_eq!(
+        board.set_footprint_position(&id, Vector2I::new(30 * MM, 0)),
+        Err(refused.clone())
+    );
+    assert_eq!(
+        board.set_footprint_orientation(&id, EdaAngle(90.0)),
+        Err(refused.clone())
+    );
+    assert_eq!(
+        board.move_footprint(&id, Vector2I::new(MM, 0)),
+        Err(refused.clone())
+    );
+    assert_eq!(
+        board.rotate_footprint(&id, Vector2I::default(), EdaAngle(90.0)),
+        Err(refused.clone())
+    );
+    assert_eq!(
+        board.flip_footprint(&id, Vector2I::default(), FlipDirection::TopBottom),
+        Err(refused)
+    );
+    assert_eq!(write_board(&board).unwrap(), before, "{kind}");
 }
 
 /// `OnFootprintTransformed` clears a text's render cache, so a moved footprint writes no
@@ -558,4 +549,49 @@ fn custom_padstack_flip_keeps_all_layers_readable() {
         pad.size(PcbLayerId::F_CU, None),
         Vector2I::new(500_000, 500_000)
     );
+}
+
+/// A reference image in a footprint is in board coordinates: moving the footprint moves it, and
+/// turning the footprint turns it about the footprint's anchor.
+#[test]
+fn a_footprint_reference_image_follows_the_footprint() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC";
+    let child = format!(
+        "\t\t(image\n\t\t\t(at 20 0)\n\t\t\t(layer \"F.Fab\")\n\t\t\t(data \"{PNG}\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000003\")\n\t\t)\n"
+    );
+    let image_of = |board: &Board| {
+        board
+            .items()
+            .find_map(|(_, i)| match i {
+                BoardItem::ReferenceImage(i) => Some((**i).clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let mut board = read_board(&board_with_footprint(&child)).unwrap();
+    let id = only_footprint(&board);
+    let start = image_of(&board).pos;
+    board
+        .move_footprint(&id, Vector2I::new(10 * MM, 5 * MM))
+        .unwrap();
+    assert_eq!(image_of(&board).pos, start + Vector2I::new(10 * MM, 5 * MM));
+    let footprint_at = footprint(&board, &id).transform.translate;
+    board
+        .rotate_footprint(&id, footprint_at, EdaAngle(90.0))
+        .unwrap();
+    let turned = image_of(&board);
+    assert_eq!(turned.orientation, EdaAngle(90.0));
+    assert_eq!(
+        turned.pos,
+        (start + Vector2I::new(10 * MM, 5 * MM)).rotate_about(footprint_at, EdaAngle(90.0))
+    );
+    board
+        .flip_footprint(&id, footprint_at, FlipDirection::TopBottom)
+        .unwrap();
+    let flipped = image_of(&board);
+    assert_eq!(flipped.orientation, EdaAngle(-90.0));
+    assert_eq!(flipped.layer, lf_board::PcbLayerId::B_FAB);
+    // What the file now holds reads back as the same image.
+    let again = read_board(&write_board(&board).unwrap()).unwrap();
+    assert_eq!(image_of(&again), flipped);
 }

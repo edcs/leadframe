@@ -4,7 +4,7 @@
 
 use crate::{
     Arc, Barcode, Constraint, DrillMap, Field, Footprint, Generator, Group, KicadT, Pad, Point,
-    Shape, Target, Text, TextBox, Track, Via, Zone,
+    ReferenceImage, Shape, Target, Text, TextBox, Track, Via, Zone,
 };
 
 /// One typed item in a board's arena.
@@ -29,6 +29,7 @@ pub enum BoardItem {
     Constraint(Box<Constraint>),
     DrillMap(Box<DrillMap>),
     Barcode(Box<Barcode>),
+    ReferenceImage(Box<ReferenceImage>),
 }
 
 impl BoardItem {
@@ -52,6 +53,7 @@ impl BoardItem {
             BoardItem::Constraint(_) => KicadT::PcbConstraintT,
             BoardItem::DrillMap(_) => KicadT::PcbDrillMapT,
             BoardItem::Barcode(_) => KicadT::PcbBarcodeT,
+            BoardItem::ReferenceImage(_) => KicadT::PcbReferenceImageT,
         }
     }
 
@@ -75,6 +77,7 @@ impl BoardItem {
             BoardItem::Constraint(i) => i.raw_node_count(),
             BoardItem::DrillMap(i) => i.raw_node_count(),
             BoardItem::Barcode(i) => i.raw_node_count(),
+            BoardItem::ReferenceImage(i) => i.raw_node_count(),
         }
     }
 
@@ -98,6 +101,7 @@ impl BoardItem {
             BoardItem::Constraint(i) => i.uuid,
             BoardItem::DrillMap(i) => i.uuid,
             BoardItem::Barcode(i) => i.uuid,
+            BoardItem::ReferenceImage(i) => i.uuid,
         }
     }
 

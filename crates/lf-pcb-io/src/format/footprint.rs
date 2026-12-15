@@ -25,6 +25,7 @@ use super::pad::format_pad;
 use super::pcb_barcode::format_barcode;
 use super::pcb_group::{format_constraint, format_group};
 use super::pcb_point::format_point;
+use super::pcb_reference_image::format_reference_image;
 use super::pcb_shape::format_pcb_shape;
 use super::pcb_text::format_pcb_textbox;
 use super::zone::{compare_zones, format_zone};
@@ -128,6 +129,7 @@ fn format_drawing(item: &BoardItem, fp: &TransformTrs, board: Option<&Board>) ->
         }
         BoardItem::TextBox(tb) => Some(format_pcb_textbox(tb, Parent::Footprint, Some(fp))),
         BoardItem::Barcode(b) => Some(format_barcode(b, Some(fp))),
+        BoardItem::ReferenceImage(i) => Some(format_reference_image(i)),
         BoardItem::Shape(s) => format_pcb_shape(&library_shape(s, fp), board, Parent::Footprint),
         _ => None,
     }
@@ -231,6 +233,7 @@ fn drawing_layer(item: &BoardItem) -> Option<PcbLayerId> {
         BoardItem::Text(t) => Some(t.layer),
         BoardItem::TextBox(t) => Some(t.shape.layer),
         BoardItem::Barcode(b) => Some(b.layer),
+        BoardItem::ReferenceImage(i) => Some(i.layer),
         _ => None,
     }
 }
@@ -241,6 +244,7 @@ fn drawing_uuid(item: &BoardItem, key: ItemId) -> ItemId {
         BoardItem::Text(t) => t.uuid,
         BoardItem::TextBox(t) => t.uuid,
         BoardItem::Barcode(b) => b.uuid,
+        BoardItem::ReferenceImage(i) => i.uuid,
         _ => None,
     };
     uuid.unwrap_or(key)

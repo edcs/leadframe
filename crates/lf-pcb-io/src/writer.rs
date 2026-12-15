@@ -94,7 +94,8 @@ fn item_sort_key(item: &BoardItem) -> Result<SortKey, WriteError> {
         | BoardItem::TextBox(_)
         | BoardItem::Target(_)
         | BoardItem::DrillMap(_)
-        | BoardItem::Barcode(_) => Ok((Section::Drawings, Some(t))),
+        | BoardItem::Barcode(_)
+        | BoardItem::ReferenceImage(_) => Ok((Section::Drawings, Some(t))),
         BoardItem::Point(_) => Ok((Section::Points, None)),
         BoardItem::Group(_) => Ok((Section::Groups, None)),
         BoardItem::Generator(_) => Ok((Section::Generators, None)),
@@ -243,6 +244,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         BoardItem::Target(t) => Some(t.layer),
         BoardItem::DrillMap(m) => Some(m.layer),
         BoardItem::Barcode(b) => Some(b.layer),
+        BoardItem::ReferenceImage(i) => Some(i.layer),
         _ => None,
     };
     let own = match (a.0, b.0) {
@@ -253,6 +255,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         (BoardItem::Target(_), BoardItem::Target(_)) => Ordering::Equal,
         (BoardItem::DrillMap(_), BoardItem::DrillMap(_)) => Ordering::Equal,
         (BoardItem::Barcode(x), BoardItem::Barcode(y)) => x.compare(y, None, None),
+        (BoardItem::ReferenceImage(_), BoardItem::ReferenceImage(_)) => Ordering::Equal,
         _ => return Ordering::Equal,
     };
     let uuid_of = |item: &BoardItem, id: ItemId| match item {
@@ -262,6 +265,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         BoardItem::Target(t) => t.uuid.unwrap_or(id),
         BoardItem::DrillMap(m) => m.uuid.unwrap_or(id),
         BoardItem::Barcode(b) => b.uuid.unwrap_or(id),
+        BoardItem::ReferenceImage(i) => i.uuid.unwrap_or(id),
         _ => id,
     };
     layer_of(a.0)

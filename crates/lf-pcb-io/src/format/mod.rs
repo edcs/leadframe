@@ -17,6 +17,7 @@ pub(crate) mod pcb_drill_map;
 pub(crate) mod pcb_generator;
 pub(crate) mod pcb_group;
 pub(crate) mod pcb_point;
+pub(crate) mod pcb_reference_image;
 pub(crate) mod pcb_shape;
 pub(crate) mod pcb_text;
 pub(crate) mod pcb_track;
@@ -59,6 +60,9 @@ pub(crate) fn format_item(
             crate::parse::mock::format(item, board).map(Some)
         }
         BoardItem::Zone(zone) => Ok(Some(zone::format_zone(zone, board))),
+        BoardItem::ReferenceImage(image) => {
+            Ok(Some(pcb_reference_image::format_reference_image(image)))
+        }
         BoardItem::Barcode(barcode) => Ok(Some(pcb_barcode::format_barcode(barcode, None))),
         BoardItem::DrillMap(map) => Ok(Some(pcb_drill_map::format_drill_map(map))),
         BoardItem::Point(point) => Ok(Some(pcb_point::format_point(point))),

@@ -28,6 +28,7 @@ use super::pad::parse_pad;
 use super::pcb_barcode::parse_pcb_barcode;
 use super::pcb_group::{parse_constraint, parse_group};
 use super::pcb_point::parse_pcb_point;
+use super::pcb_reference_image::parse_pcb_reference_image;
 use super::pcb_shape::{Parent, parse_pcb_shape};
 use super::pcb_text::{FpTextKind, TextEffects, parse_pcb_text, parse_pcb_text_effects};
 use super::pcb_textbox::parse_pcb_textbox;
@@ -530,7 +531,13 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
                 b.drawings
                     .push((key, BoardItem::Barcode(Box::new(barcode))));
             }
-            "table" | "image" | "dimension" => {
+            "image" => {
+                let image = parse_pcb_reference_image(child, ctx)?;
+                let key = ctx.alloc_id(image.uuid);
+                b.drawings
+                    .push((key, BoardItem::ReferenceImage(Box::new(image))));
+            }
+            "table" | "dimension" => {
                 b.fp.raw.push((index, child.clone()));
             }
             "model" => parse_model(a, section, &mut b.fp)?,
