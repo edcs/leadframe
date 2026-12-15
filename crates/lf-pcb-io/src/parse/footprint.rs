@@ -129,8 +129,10 @@ impl Building {
             slot.field.text.fp_on_footprint_transformed(&t);
         }
         for (_, item) in &mut self.drawings {
-            if let BoardItem::Text(text) = item {
-                text.fp_on_footprint_transformed(&t);
+            match item {
+                BoardItem::Text(text) => text.fp_on_footprint_transformed(&t),
+                BoardItem::TextBox(text_box) => text_box.text.render_cache = None,
+                _ => {}
             }
         }
     }

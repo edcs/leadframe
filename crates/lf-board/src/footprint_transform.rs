@@ -62,8 +62,10 @@ impl Board {
                     field.text.fp_on_footprint_transformed(&transform);
                 }
                 Some(BoardItem::Text(text)) => text.fp_on_footprint_transformed(&transform),
-                // Shapes and text boxes keep their library values and bake the board values
-                // from the transform; typed pads do the same.
+                // A text box keeps its library values; its glyphs are drawn again.
+                Some(BoardItem::TextBox(text_box)) => text_box.text.render_cache = None,
+                // Shapes keep their library values and bake the board values from the
+                // transform; typed pads do the same.
                 _ => {}
             }
         }

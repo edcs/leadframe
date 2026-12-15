@@ -362,3 +362,52 @@ fn footprint_with_a_raw_dimension_or_image_refuses_to_move() {
         assert_eq!(write_board(&board).unwrap(), before, "{kind}");
     }
 }
+
+/// `OnFootprintTransformed` clears a text's render cache, so a moved footprint writes no
+/// cached glyphs for its outline-font text.
+#[test]
+fn transforming_a_footprint_drops_its_render_caches() {
+    let text = board_with_footprint(
+        "\t\t(fp_text user \"X\"\n\t\t\t(at 0 0 0)\n\t\t\t(layer \"F.SilkS\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000002\")\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(face \"Liberation Mono\")\n\t\t\t\t\t(size 1 1)\n\t\t\t\t\t(thickness 0.15)\n\t\t\t\t)\n\t\t\t)\n\t\t\t(render_cache \"X\" 0\n\t\t\t\t(polygon\n\t\t\t\t\t(pts\n\t\t\t\t\t\t(xy 20 0) (xy 21 0) (xy 21 1)\n\t\t\t\t\t)\n\t\t\t\t)\n\t\t\t)\n\t\t)\n",
+    );
+    let mut board = read_board(&text).unwrap();
+    assert!(write_board(&board).unwrap().contains("(render_cache"));
+    let id = only_footprint(&board);
+    board
+        .rotate_footprint(&id, Vector2I::default(), EdaAngle(90.0))
+        .unwrap();
+    assert!(!write_board(&board).unwrap().contains("(render_cache"));
+
+    // The same on a demo board's footprint text that carries a cache.
+    let demo =
+        std::fs::read_to_string(vendor("demos/tiny_tapeout/tinytapeout-demo.kicad_pcb")).unwrap();
+    let mut board = read_board(&demo).unwrap();
+    let cached = |board: &Board, id: &ItemId| {
+        let fp = footprint(board, id);
+        fp.fields
+            .iter()
+            .chain(&fp.drawings)
+            .filter(|k| match board.item(k) {
+                Some(BoardItem::Field(f)) => f.text.text.render_cache.is_some(),
+                Some(BoardItem::Text(t)) => t.text.render_cache.is_some(),
+                Some(BoardItem::TextBox(t)) => t.text.render_cache.is_some(),
+                _ => false,
+            })
+            .count()
+    };
+    let id = board
+        .children
+        .iter()
+        .find_map(|c| match c {
+            BoardChild::Item(id)
+                if matches!(board.item(id), Some(BoardItem::Footprint(_)))
+                    && cached(&board, id) > 0 =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("a footprint text with a render cache");
+    board.move_footprint(&id, Vector2I::new(MM, 0)).unwrap();
+    assert_eq!(cached(&board, &id), 0);
+}

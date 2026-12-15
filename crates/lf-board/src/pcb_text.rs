@@ -145,10 +145,12 @@ impl Text {
     }
 
     /// `PCB_TEXT::OnFootprintTransformed`: the library angle is worked out again from the
-    /// board angle, as `SetTextAngle( GetTextAngle() )` does.
+    /// board angle, as `SetTextAngle( GetTextAngle() )` does, and the glyphs cached for the
+    /// old placement are dropped.
     pub fn fp_on_footprint_transformed(&mut self, fp: &TransformTrs) {
         let angle = self.fp_text_angle(fp);
         self.fp_set_text_angle(fp, angle);
+        self.text.render_cache = None;
     }
 
     /// `PCB_TEXT::GetDrawRotation` in a footprint.
