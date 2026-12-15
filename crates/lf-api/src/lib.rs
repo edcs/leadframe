@@ -17,7 +17,7 @@ pub mod result;
 pub mod schema;
 pub mod view;
 
-pub use command::{Command, Envelope, ViewBox};
+pub use command::{BatchStep, Command, Envelope, ViewBox};
 pub use dispatch::{Outcome, Workspace, resolve, resolve_footprint};
 pub use document::Document;
 pub use error::{ApiError, ErrorCode};

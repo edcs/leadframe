@@ -77,7 +77,8 @@ pub enum Command {
     /// fails, none is applied and the error is `batch_failed`, with `failed_index` naming the
     /// command and the message giving its own error. Other commands can't go in a batch.
     Batch {
-        /// The commands, applied in order.
+        /// The commands, applied in order: `move_footprint` and `rotate_footprint` only.
+        #[schemars(with = "Vec<BatchStep>")]
         commands: Vec<Command>,
         /// The revision the batch expects the board to be at; on the wire it is the
         /// envelope's `expected_revision`.
@@ -129,6 +130,29 @@ impl Command {
             Command::RenderPng { .. } => "render_png",
         }
     }
+}
+
+/// The commands a batch takes, as its schema gives them. [`Command::Batch`] holds
+/// [`Command`]s, and the dispatcher refuses any other kind with `batch_failed`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum BatchStep {
+    /// As the `move_footprint` command: the anchor to (`x`, `y`) in millimetres.
+    MoveFootprint {
+        /// A UUID, or a reference designator such as `U3`.
+        id: String,
+        /// The anchor's X in millimetres.
+        x: f64,
+        /// The anchor's Y in millimetres, pointing down.
+        y: f64,
+    },
+    /// As the `rotate_footprint` command: the orientation to `angle` degrees.
+    RotateFootprint {
+        /// A UUID, or a reference designator such as `U3`.
+        id: String,
+        /// The orientation in degrees, counter-clockwise.
+        angle: f64,
+    },
 }
 
 /// A rectangle of the board, in millimetres.
