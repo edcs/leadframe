@@ -154,13 +154,14 @@ fn round_trips_numbers_from_kicad_saved_boards() {
         }
     }
     assert!(lengths > 20, "only {lengths} lengths checked");
-    assert!(angles > 2, "only {angles} angles checked");
+    assert!(angles >= 1, "only {angles} angles checked");
 }
 
 #[test]
 fn round_trips_many_boards() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/qa/data/pcbnew");
     let mut checked = 0;
+    let mut angles = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().and_then(|e| e.to_str()) != Some("kicad_pcb") {
@@ -179,6 +180,14 @@ fn round_trips_many_boards() {
         if version < 20260206 {
             continue;
         }
+        for args in tokens(&text, "at") {
+            if let [_, _, a] = args.as_slice() {
+                if is_number(a) {
+                    assert_eq!(format_angle(a.parse().unwrap()), *a, "{}", path.display());
+                    angles += 1;
+                }
+            }
+        }
         for args in tokens(&text, "width") {
             for t in args.iter().filter(|t| is_number(t)) {
                 assert_eq!(
@@ -192,4 +201,5 @@ fn round_trips_many_boards() {
         }
     }
     assert!(checked > 50, "only {checked} widths checked");
+    assert!(angles > 50, "only {angles} angles checked");
 }
