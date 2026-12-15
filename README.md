@@ -159,7 +159,7 @@ The browser bindings in `crates/lf-wasm` build into `web/src/lib/wasm/`, which i
 
 ```sh
 pnpm -C web build:wasm
-pnpm -C web test -- --maxWorkers=4
+pnpm -C web test --maxWorkers=4
 ```
 
 `Viewer` is the browser's copy of the open board. Give it the server's snapshot with `load_snapshot(text, revision, text_variables_json)`, feed it each `change_set` frame's JSON to `apply_change_set`, and call `render()` for a frame. `Viewer.headless(width, height)` has no canvas, so it runs in Node, where `render()` does nothing.

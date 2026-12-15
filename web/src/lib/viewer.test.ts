@@ -129,6 +129,27 @@ describe('the replica', () => {
   });
 });
 
+describe('a change set that cannot be applied', () => {
+  it('leaves the board alone and makes the viewer stale until a snapshot', () => {
+    const before = JSON.stringify(viewer.footprints());
+    // Item 0 is replaced by footprint 1's text, which claims footprint 1's key.
+    const clash = changeSet(1, [
+      { id: uuidOf(blocks[0]), deleted: false, sexpr: blocks[1] },
+    ]);
+    expect(viewer.is_stale()).toBe(false);
+    expect(() => viewer.apply_change_set(clash)).toThrow(/new snapshot/);
+    expect(viewer.is_stale()).toBe(true);
+    expect(JSON.stringify(viewer.footprints())).toBe(before);
+    const good = changeSet(2, [
+      { id: uuidOf(blocks[0]), deleted: false, sexpr: movedTo(blocks[0], 60) },
+    ]);
+    expect(() => viewer.apply_change_set(good)).toThrow(/stale/);
+    viewer.load_snapshot(text, 2, '{}');
+    expect(viewer.is_stale()).toBe(false);
+    expect(viewer.apply_change_set(changeSet(3, JSON.parse(good).items))).toBe(true);
+  });
+});
+
 describe('previews', () => {
   it('move the drawing but not the board', () => {
     viewer.fit();

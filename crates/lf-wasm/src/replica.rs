@@ -20,6 +20,12 @@ const IU_PER_MM: f64 = 1_000_000.0;
 const MIN_IU_PER_PX: f64 = 100.0;
 const MAX_IU_PER_PX: f64 = 1_000_000_000.0;
 
+/// The items of a change set: each listed key, with the item that replaces it, if any.
+type Work = Vec<(ItemId, Option<ItemTree>)>;
+
+const STALE: &str =
+    "the replica missed a change and is stale; load a new snapshot before applying more";
+
 /// What a change set looks like to the replica: the server's `ChangeSet`, minus the origin.
 #[derive(Debug, Deserialize)]
 pub struct ChangeSet {
@@ -75,6 +81,8 @@ pub struct Replica {
     /// Footprints being previewed, with the position the board has for each.
     previews: HashMap<ItemId, Vector2I>,
     loaded: bool,
+    /// A change set failed: see [`Replica::apply_change_set`].
+    stale: bool,
 }
 
 impl Replica {
@@ -99,6 +107,7 @@ impl Replica {
             theme: ColorTheme::default(),
             previews: HashMap::new(),
             loaded: false,
+            stale: false,
         }
     }
 
@@ -137,6 +146,7 @@ impl Replica {
         self.text_variables = variables;
         self.revision = revision;
         self.previews.clear();
+        self.stale = false;
         self.refresh_mask();
         if !self.loaded {
             self.loaded = true;
@@ -157,16 +167,63 @@ impl Replica {
     /// or removed. Gives `false`, and changes nothing, when the set isn't newer than the
     /// board. Any preview of a listed item ends.
     ///
-    /// Every item's text is read before the board is touched, so text that doesn't read
-    /// leaves the board as it was. A text that reads but can't be placed (it uses a key
-    /// another item holds) stops the set part-way, and the caller should ask for a snapshot.
+    /// Everything is checked before the board is touched: every text is read, and the keys
+    /// the new items use must be free once the replaced ones are gone, also among the new
+    /// items themselves. A set that fails the checks changes nothing, but the replica has
+    /// then missed a revision, so it goes stale (see [`Replica::is_stale`]). A stale replica
+    /// refuses change sets until the next snapshot.
     pub fn apply_change_set(&mut self, json: &str) -> Result<bool, String> {
+        if self.stale {
+            return Err(STALE.into());
+        }
         let change_set: ChangeSet =
             serde_json::from_str(json).map_err(|e| format!("not a change set: {e}"))?;
         if change_set.revision <= self.revision {
             return Ok(false);
         }
-        let mut work: Vec<(ItemId, Option<ItemTree>)> = Vec::with_capacity(change_set.items.len());
+        let work = match self.check_change_set(&change_set) {
+            Ok(work) => work,
+            Err(e) => {
+                self.stale = true;
+                return Err(format!("{e}; the replica needs a new snapshot"));
+            }
+        };
+        let mut touched: Vec<ItemId> = Vec::new();
+        let mut failure = None;
+        for (old, tree) in work {
+            // A change set wins over a preview of the same item.
+            self.previews.remove(&old);
+            touched.push(old);
+            if let Some(BoardItem::Footprint(fp)) = self.board.item(&old) {
+                touched.extend(fp.pads.iter().copied());
+            }
+            match tree {
+                Some(tree) => match tree.insert_into(&mut self.board, Some(&old)) {
+                    Ok(id) => {
+                        self.previews.remove(&id);
+                        touched.push(id);
+                    }
+                    Err(e) => {
+                        failure = Some(format!("item {old} can't be placed: {e}"));
+                        break;
+                    }
+                },
+                None => remove_with_children(&mut self.board, &old),
+            }
+        }
+        // The scene follows the board whatever happened.
+        self.scene.update_items(&self.board, &touched);
+        if let Some(e) = failure {
+            self.stale = true;
+            return Err(format!("{e}; the replica needs a new snapshot"));
+        }
+        self.revision = change_set.revision;
+        Ok(true)
+    }
+
+    /// Reads every text of a change set and checks the keys, without changing the board.
+    fn check_change_set(&self, change_set: &ChangeSet) -> Result<Work, String> {
+        let mut work: Work = Vec::with_capacity(change_set.items.len());
         for item in &change_set.items {
             let old =
                 Kiid::parse(&item.id).ok_or_else(|| format!("`{}` is not an item ID", item.id))?;
@@ -179,32 +236,34 @@ impl Replica {
             };
             work.push((old, tree));
         }
-        let mut touched: Vec<ItemId> = Vec::new();
-        for (old, tree) in work {
-            // A change set wins over a preview of the same item.
-            self.previews.remove(&old);
-            touched.push(old);
-            if let Some(BoardItem::Footprint(fp)) = self.board.item(&old) {
-                touched.extend(fp.pads.iter().copied());
-            }
-            match tree {
-                Some(tree) => {
-                    let id = tree
-                        .insert_into(&mut self.board, Some(&old))
-                        .map_err(|e| format!("item {old} can't be placed: {e}"))?;
-                    self.previews.remove(&id);
-                    touched.push(id);
-                }
-                None => remove_with_children(&mut self.board, &old),
+        let mut leaving: BTreeSet<ItemId> = BTreeSet::new();
+        for (old, _) in &work {
+            if let Some(item) = self.board.item(old) {
+                leaving.insert(*old);
+                leaving.extend(Board::referenced_ids(item));
             }
         }
-        self.revision = change_set.revision;
-        self.scene.update_items(&self.board, &touched);
-        Ok(true)
+        let mut claimed: BTreeSet<ItemId> = BTreeSet::new();
+        for (_, tree) in &work {
+            for id in tree.iter().flat_map(ItemTree::ids) {
+                if (self.board.item(&id).is_some() && !leaving.contains(&id)) || !claimed.insert(id)
+                {
+                    return Err(format!("key {id} is used twice"));
+                }
+            }
+        }
+        Ok(work)
+    }
+
+    /// Whether a change set failed and the replica no longer matches the server. It refuses
+    /// change sets until [`Replica::load_snapshot`] succeeds.
+    pub fn is_stale(&self) -> bool {
+        self.stale
     }
 
     /// Every footprint of the board, in board order. A footprint being previewed is listed
-    /// where the board has it, not where the preview shows it.
+    /// where the board has it (its committed position), not where the preview shows it: a
+    /// preview is a drawing, and the board changes only when a change set says so.
     pub fn footprints(&self) -> Vec<FootprintInfo> {
         let mut out = Vec::new();
         for child in &self.board.children {

@@ -81,6 +81,13 @@ impl Viewer {
         self.replica.apply_change_set(json).map_err(js_error)
     }
 
+    /// Whether a change set failed to apply, so the viewer no longer matches the server. It
+    /// refuses change sets (they throw) until `load_snapshot` succeeds: ask the server for a
+    /// new snapshot when this is true.
+    pub fn is_stale(&self) -> bool {
+        self.replica.is_stale()
+    }
+
     /// Shows or hides a layer by name. Throws for a layer the board doesn't have.
     pub fn set_layer_visible(&mut self, name: &str, visible: bool) -> Result<(), JsValue> {
         self.replica
