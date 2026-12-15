@@ -1,4 +1,4 @@
-// Ported from KiCad: include/layer_ids.h (PCB_LAYER_ID), common/lset.cpp (LSET::Name, NameToLayer, CuStack, TechAndUserUIOrder), common/layer_id.cpp (LayerName), pcbnew/board.h (LAYER, LAYER_T), pcbnew/board.cpp (BOARD::BOARD layer defaults, GetLayerName, GetLayerType, LAYER::ShowType, LAYER::ParseType), pcbnew/board_design_settings.cpp (SetEnabledLayers) @ 2608f6001b
+// Ported from KiCad: include/layer_ids.h (PCB_LAYER_ID), common/lset.cpp (LSET::Name, NameToLayer, CuStack, TechAndUserUIOrder, AllCuMask, SeqStackupForPlotting), include/base_set.h (BASE_SET::FmtHex, ParseHex), common/layer_id.cpp (LayerName), pcbnew/board.h (LAYER, LAYER_T), pcbnew/board.cpp (BOARD::BOARD layer defaults, GetLayerName, GetLayerType, LAYER::ShowType, LAYER::ParseType), pcbnew/board_design_settings.cpp (SetEnabledLayers) @ 2608f6001b
 // Deliberate differences: KiCad keeps a descriptor for every layer id in BOARD::m_layers and an enabled-layers bit set in the design settings; here the table holds a descriptor only for enabled layers, and a layer is enabled when it has one. The `m_opposite` link (recalcOpposites) is derived data and isn't kept. LSET::Name, NameToLayer and LayerName are ported as methods on PcbLayerId rather than on LSET.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -418,6 +418,146 @@ impl LayerTable {
     }
 }
 
+/// `LSET`: a set of layers, one bit per `PCB_LAYER_ID` (128 of them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct LayerSet(pub u128);
+
+impl LayerSet {
+    pub const fn new() -> LayerSet {
+        LayerSet(0)
+    }
+
+    /// `LSET( { ... } )`.
+    pub fn from_layers(layers: &[PcbLayerId]) -> LayerSet {
+        let mut set = LayerSet::new();
+        for l in layers {
+            set.set(*l);
+        }
+        set
+    }
+
+    /// `LSET::AllCuMask`: F.Cu, B.Cu and the thirty inner layers.
+    pub fn all_cu_mask() -> LayerSet {
+        // `MAX_CU_LAYERS` is 32: the even bits 0 to 62.
+        LayerSet(0x5555_5555_5555_5555)
+    }
+
+    pub fn set(&mut self, id: PcbLayerId) {
+        if (0..PcbLayerId::COUNT).contains(&id.0) {
+            self.0 |= 1u128 << id.0;
+        }
+    }
+
+    pub fn contains(&self, id: PcbLayerId) -> bool {
+        (0..PcbLayerId::COUNT).contains(&id.0) && self.0 & (1u128 << id.0) != 0
+    }
+
+    /// `BASE_SET::FmtHex`: 32 nibbles, most significant first, with `_` after every eighth.
+    pub fn fmt_hex(&self) -> String {
+        let digits = format!("{:032x}", self.0);
+        let mut out = String::with_capacity(36);
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && i % 8 == 0 {
+                out.push('_');
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    /// `BASE_SET::ParseHex` on a set of `size` bits: reads from the end of the text, skips
+    /// `_`, and stops at the first character that isn't a hex digit or once the set is full.
+    pub fn parse_hex(text: &str, size: u32) -> LayerSet {
+        let mut tmp = 0u128;
+        let mut nibble_ndx = 0u32;
+        for c in text.bytes().rev() {
+            if c == b'_' {
+                continue;
+            }
+            let nibble = match c {
+                b'0'..=b'9' => u128::from(c - b'0'),
+                b'a'..=b'f' => u128::from(c - b'a' + 10),
+                b'A'..=b'F' => u128::from(c - b'A' + 10),
+                _ => break,
+            };
+            let mut bit = nibble_ndx * 4;
+            for ndx in 0..4 {
+                if bit >= size {
+                    break;
+                }
+                if nibble & (1 << ndx) != 0 {
+                    tmp |= 1u128 << bit;
+                }
+                bit += 1;
+            }
+            if bit >= size {
+                break;
+            }
+            nibble_ndx += 1;
+        }
+        LayerSet(tmp)
+    }
+
+    /// `LSET::SeqStackupForPlotting`: the set layers in plotting order, bottom to top.
+    pub fn seq_stackup_for_plotting(&self) -> Vec<PcbLayerId> {
+        let seq = |ids: &[PcbLayerId]| -> Vec<PcbLayerId> {
+            ids.iter().copied().filter(|l| self.contains(*l)).collect()
+        };
+        let mut out = seq(&[
+            PcbLayerId::B_CU,
+            PcbLayerId::B_MASK,
+            PcbLayerId::B_PASTE,
+            PcbLayerId::B_SILKS,
+            PcbLayerId::B_ADHES,
+            PcbLayerId::B_CRTYD,
+            PcbLayerId::B_FAB,
+        ]);
+        // Copper layers, back to front, without B.Cu (already in the sequence).
+        let copper: Vec<PcbLayerId> = (0..PcbLayerId::COUNT)
+            .map(PcbLayerId)
+            .filter(|l| l.is_copper() && *l != PcbLayerId::B_CU && self.contains(*l))
+            .collect();
+        out.extend(copper.into_iter().rev());
+        out.extend(seq(&[
+            PcbLayerId::F_MASK,
+            PcbLayerId::F_PASTE,
+            PcbLayerId::F_SILKS,
+            PcbLayerId::F_ADHES,
+            PcbLayerId::F_CRTYD,
+            PcbLayerId::F_FAB,
+            PcbLayerId::DWGS_USER,
+            PcbLayerId::CMTS_USER,
+            PcbLayerId::ECO1_USER,
+            PcbLayerId::ECO2_USER,
+        ]));
+        let user: Vec<PcbLayerId> = (0..PcbLayerId::COUNT)
+            .map(PcbLayerId)
+            .filter(|l| !l.is_copper() && *l >= PcbLayerId::USER_1 && self.contains(*l))
+            .collect();
+        out.extend(user.into_iter().rev());
+        out.extend(seq(&[PcbLayerId::MARGIN, PcbLayerId::EDGE_CUTS]));
+        out
+    }
+}
+
+impl std::ops::BitOr for LayerSet {
+    type Output = LayerSet;
+
+    fn bitor(self, rhs: LayerSet) -> LayerSet {
+        LayerSet(self.0 | rhs.0)
+    }
+}
+
+impl FromIterator<PcbLayerId> for LayerSet {
+    fn from_iter<T: IntoIterator<Item = PcbLayerId>>(iter: T) -> LayerSet {
+        let mut set = LayerSet::new();
+        for l in iter {
+            set.set(l);
+        }
+        set
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,5 +598,28 @@ mod tests {
         assert_eq!(order.first(), Some(&PcbLayerId::F_ADHES));
         assert_eq!(order.last(), Some(&PcbLayerId(45)));
         assert!(!order.contains(&PcbLayerId::RESCUE));
+    }
+
+    #[test]
+    fn layer_set_hex_matches_the_lset_formatting_test() {
+        let set = LayerSet::from_layers(&[PcbLayerId::F_CU, PcbLayerId::IN1_CU, PcbLayerId(6)]);
+        assert_eq!(set.fmt_hex(), "00000000_00000000_00000000_00000051");
+        assert_eq!(LayerSet::parse_hex(&set.fmt_hex(), 128), set);
+    }
+
+    #[test]
+    fn layer_set_parse_hex_stops_at_the_size_and_at_junk() {
+        // Only 8 bits fit.
+        assert_eq!(LayerSet::parse_hex("ffff", 8), LayerSet(0xff));
+        // Junk stops the read: the digits before it are not seen.
+        assert_eq!(LayerSet::parse_hex("1fxz1", 128), LayerSet(1));
+    }
+
+    #[test]
+    fn all_cu_mask_is_the_32_copper_bits() {
+        let mask = LayerSet::all_cu_mask();
+        assert!(mask.contains(PcbLayerId::F_CU) && mask.contains(PcbLayerId::IN30_CU));
+        assert!(!mask.contains(PcbLayerId::F_MASK));
+        assert_eq!(mask.0.count_ones(), 32);
     }
 }

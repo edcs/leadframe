@@ -177,7 +177,7 @@ impl Board {
             .filter(|c| matches!(c, BoardChild::Raw(_)))
             .count();
         let inner: usize = self.items.iter().map(|(_, i)| i.raw_node_count()).sum();
-        top + inner + self.design_settings.raw_node_count()
+        top + inner
     }
 }
 

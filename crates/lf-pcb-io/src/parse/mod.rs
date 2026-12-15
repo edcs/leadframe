@@ -17,6 +17,8 @@ pub(crate) mod header;
 pub(crate) mod ids;
 #[cfg(test)]
 pub(crate) mod mock;
+pub(crate) mod plot_params;
+pub(crate) mod stackup;
 
 use std::collections::HashMap;
 
