@@ -11,3 +11,4 @@ lf-board = { path = "../lf-board" }
 
 [dev-dependencies]
 lf-pcb-io = { path = "../lf-pcb-io" }
+lf-sexpr = { path = "../lf-sexpr" }

@@ -103,6 +103,7 @@ version = "0.0.0"
 dependencies = [
  "lf-board",
  "lf-pcb-io",
+ "lf-sexpr",
 ]
 
 [[package]]
