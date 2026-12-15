@@ -79,7 +79,6 @@ impl Watcher {
             .parent()
             .ok_or_else(|| io::Error::other("the board file has no directory"))?
             .to_path_buf();
-        lock(&self.targets).push(board.clone());
         let mut directories = lock(&self.directories);
         if !directories.contains(&dir) {
             lock(&self.debouncer)
@@ -87,6 +86,7 @@ impl Watcher {
                 .map_err(io::Error::other)?;
             directories.insert(dir);
         }
+        lock(&self.targets).push(board.clone());
         Ok(())
     }
 }

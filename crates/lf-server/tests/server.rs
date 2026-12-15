@@ -605,3 +605,162 @@ async fn shutdown_closes_clients() {
     .await;
     assert!(end.is_ok(), "the client is told the server went away");
 }
+
+/// Re-subscribing while another client's edits stream in: after each snapshot, change sets
+/// carry on strictly above its revision, with none repeated or older.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resubscribe_sends_no_stale_or_repeated_change_sets() {
+    const MOVES: u64 = 80;
+    let dir = scratch("resubscribe_sends_no_stale_or_repeated_change_sets");
+    let server = start(&dir).await;
+    let mut a = connect(server.local_addr()).await;
+    let mut b = connect(server.local_addr()).await;
+    subscribe(&mut a, BOARD).await;
+
+    let mover = tokio::spawn(async move {
+        for i in 0..MOVES {
+            let moved = command(&mut b, i, move_u3(10.0 + i as f64 / 10.0)).await;
+            assert_eq!(moved["type"], "result", "{moved}");
+        }
+    });
+
+    let mut last = 0u64;
+    let mut snapshots = 0;
+    let check = |frame: &Value, last: &mut u64, snapshots: &mut u32| {
+        let revision = frame["revision"].as_u64();
+        match frame["type"].as_str() {
+            Some("snapshot") => {
+                let revision = revision.unwrap();
+                assert!(
+                    revision >= *last,
+                    "snapshot {revision} after change set {last}"
+                );
+                *last = revision;
+                *snapshots += 1;
+            }
+            Some("change_set") => {
+                let revision = revision.unwrap();
+                assert!(revision > *last, "change set {revision} after {last}");
+                *last = revision;
+            }
+            _ => panic!("unexpected frame {frame}"),
+        }
+    };
+    for _ in 0..20 {
+        send(&mut a, json!({"type": "subscribe", "board": BOARD})).await;
+        let until = Instant::now() + Duration::from_millis(20);
+        while let Ok(Some(Ok(Message::Text(text)))) =
+            timeout(until.saturating_duration_since(Instant::now()), a.next()).await
+        {
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            check(&frame, &mut last, &mut snapshots);
+        }
+    }
+    mover.await.unwrap();
+    while last < MOVES {
+        let frame = next_within(&mut a, Duration::from_secs(5)).await;
+        check(&frame, &mut last, &mut snapshots);
+    }
+    assert_eq!(last, MOVES);
+    assert!(snapshots >= 20, "every subscribe got its snapshot");
+    server.shutdown().await;
+}
+
+/// Sends raw request bytes and gives the response up to the end of its headers.
+async fn http_raw(addr: SocketAddr, request: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !response.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = timeout(Duration::from_secs(2), stream.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        if n == 0 {
+            break;
+        }
+        response.extend_from_slice(&buf[..n]);
+    }
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+#[tokio::test]
+async fn missing_host_refused() {
+    let dir = scratch("missing_host_refused");
+    let server = start(&dir).await;
+    for request in [
+        "GET / HTTP/1.0\r\n\r\n",
+        "GET / HTTP/1.1\r\nConnection: close\r\n\r\n",
+        "GET /ws HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+         Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+    ] {
+        let response = http_raw(server.local_addr(), request).await;
+        assert!(response.contains(" 403 "), "{request:?}: {response}");
+    }
+    server.shutdown().await;
+}
+
+/// `subscribe` and `open_board` refuse a board outside the project, by `..`, by an absolute
+/// path or through a link, alike whether or not the file exists.
+#[tokio::test]
+async fn boards_outside_the_project_refused() {
+    let dir = scratch("boards_outside_the_project_refused");
+    let outside = dir.join("elsewhere");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::copy(dir.join("project").join(BOARD), outside.join(BOARD)).unwrap();
+    let mut paths = vec![
+        format!("../elsewhere/{BOARD}"),
+        "../elsewhere/missing.kicad_pcb".to_string(),
+        outside
+            .canonicalize()
+            .unwrap()
+            .join(BOARD)
+            .display()
+            .to_string(),
+        outside
+            .canonicalize()
+            .unwrap()
+            .join("missing.kicad_pcb")
+            .display()
+            .to_string(),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, dir.join("project/out")).unwrap();
+        std::os::unix::fs::symlink(outside.join(BOARD), dir.join("project/linked.kicad_pcb"))
+            .unwrap();
+        paths.push(format!("out/{BOARD}"));
+        paths.push("out/missing.kicad_pcb".to_string());
+        paths.push("linked.kicad_pcb".to_string());
+    }
+    let server = start(&dir).await;
+    let mut a = connect(server.local_addr()).await;
+    for (n, path) in paths.iter().enumerate() {
+        send(&mut a, json!({"type": "subscribe", "board": path})).await;
+        let frame = next(&mut a).await;
+        assert_eq!(frame["type"], "error", "{path}: {frame}");
+        assert_eq!(
+            frame["error"]["code"], "invalid_argument",
+            "{path}: {frame}"
+        );
+        let message = frame["error"]["message"].as_str().unwrap();
+        assert!(message.contains("is outside"), "{path}: {message}");
+
+        let opened = command(
+            &mut a,
+            n as u64,
+            json!({"command": "open_board", "path": path}),
+        )
+        .await;
+        assert_eq!(
+            opened["error"]["code"], "invalid_argument",
+            "{path}: {opened}"
+        );
+        assert_eq!(opened["error"]["message"], message);
+    }
+    let open = command(&mut a, 99, json!({"command": "list_open"})).await;
+    assert_eq!(open["result"]["boards"], json!([]));
+    server.shutdown().await;
+}

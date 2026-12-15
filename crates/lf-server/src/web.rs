@@ -33,7 +33,7 @@ const PLACEHOLDER: &str = r#"<!doctype html>
 Agents and other WebSocket clients can already connect at <code>/ws</code>.</p>
 <p>To build the web app, run this from the repository root, then reload this page:</p>
 <pre>pnpm install
-pnpm --filter @leadframe/web build</pre>
+pnpm -C web build</pre>
 <p>The server looks for it in <code>web/dist</code>; <code>--web-dir</code> points it elsewhere.</p>
 </body>
 </html>

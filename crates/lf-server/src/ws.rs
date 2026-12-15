@@ -160,23 +160,8 @@ impl Client<'_> {
                 };
                 self.send(frame).await
             }
-            Incoming::Subscribe { board } => match self.state.project.subscribe(&board).await {
-                Ok((board, subscription)) => {
-                    for frame in subscription.frames {
-                        if self.outgoing.send(frame).await.is_err() {
-                            return false;
-                        }
-                    }
-                    let forwarder = tokio::spawn(forward(
-                        board.clone(),
-                        subscription.events,
-                        self.outgoing.clone(),
-                    ));
-                    if let Some(old) = self.forwarders.insert(board.key().to_string(), forwarder) {
-                        old.abort();
-                    }
-                    true
-                }
+            Incoming::Subscribe { board } => match self.resubscribe(&board).await {
+                Ok(alive) => alive,
                 Err(error) => self.send(error_frame(None, &error)).await,
             },
             Incoming::Reload { board } => {
@@ -191,6 +176,32 @@ impl Client<'_> {
                 }
             }
         }
+    }
+
+    /// Subscribes to a board, replacing any subscription this client has to it. The old
+    /// forwarder is stopped and waited for before the new subscription starts, so nothing it
+    /// held can follow the new snapshot, and nothing reaches the client twice. Ok(false) when
+    /// the client has gone.
+    async fn resubscribe(&mut self, name: &str) -> Result<bool, ApiError> {
+        let board = self.state.project.board(name).await?;
+        if let Some(old) = self.forwarders.remove(board.key()) {
+            old.abort();
+            // Cancelled or finished, it has stopped sending either way.
+            let _ = old.await;
+        }
+        let subscription = board.subscribe().await?;
+        for frame in subscription.frames {
+            if self.outgoing.send(frame).await.is_err() {
+                return Ok(false);
+            }
+        }
+        let forwarder = tokio::spawn(forward(
+            board.clone(),
+            subscription.events,
+            self.outgoing.clone(),
+        ));
+        self.forwarders.insert(board.key().to_string(), forwarder);
+        Ok(true)
     }
 
     async fn send(&self, frame: Value) -> bool {
@@ -427,6 +438,76 @@ mod tests {
         assert_eq!(next["type"], "change_set");
         assert_eq!(next["revision"], moves + 1);
         forwarder.abort();
+    }
+
+    /// Re-subscribing while the old forwarder still holds frames the client hasn't taken:
+    /// nothing at or below the new snapshot's revision may follow it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn resubscribing_drops_what_the_old_subscription_held() {
+        const BOARD: &str = "pic_programmer.kicad_pcb";
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/demos/pic_programmer");
+        let (_stop, shutdown) = tokio::sync::watch::channel(false);
+        let state = AppState {
+            project: std::sync::Arc::new(crate::project::Project::new(&root).unwrap()),
+            guard: std::sync::Arc::new(crate::guard::HostGuard::new(
+                "127.0.0.1:1".parse().unwrap(),
+            )),
+            web_dist: std::sync::Arc::new(root.join("no-dist")),
+            shutdown,
+            connections: std::sync::Arc::default(),
+        };
+        let (outgoing, mut queue) = mpsc::channel(OUTGOING_CAPACITY);
+        let mut client = Client {
+            state: &state,
+            origin: Origin::Server,
+            outgoing,
+            forwarders: HashMap::new(),
+        };
+        let subscribe = format!(r#"{{"type":"subscribe","board":"{BOARD}"}}"#);
+        assert!(client.handle(&subscribe).await);
+
+        // More change sets than the queue holds, short of a lag: the forwarder is left
+        // holding the rest, more than the slow reader below takes while the snapshot is made.
+        let moves = crate::session::BROADCAST_CAPACITY as u64 - 6;
+        for i in 0..moves {
+            let command = lf_api::Command::MoveFootprint {
+                id: "U3".into(),
+                x: 10.0 + i as f64 / 100.0,
+                y: 20.0,
+            };
+            state
+                .project
+                .execute(Envelope::new(command).on_board(BOARD), Origin::Server)
+                .await
+                .unwrap();
+        }
+
+        let drain = async {
+            let mut snapshot = None;
+            let mut after = Vec::new();
+            while let Ok(Some(frame)) =
+                tokio::time::timeout(std::time::Duration::from_millis(500), queue.recv()).await
+            {
+                // A slow reader, so the old backlog is still there when the snapshot is ready.
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                let frame: Value = serde_json::from_str(&frame).unwrap();
+                let revision = frame["revision"].as_u64().unwrap();
+                if frame["type"] == "snapshot" && revision == moves {
+                    snapshot = Some(revision);
+                } else if snapshot.is_some() {
+                    after.push(revision);
+                }
+            }
+            (snapshot, after)
+        };
+        let (handled, (snapshot, after)) = tokio::join!(client.handle(&subscribe), drain);
+        assert!(handled);
+        assert_eq!(snapshot, Some(moves), "the new snapshot arrived");
+        assert!(after.is_empty(), "frames after the snapshot: {after:?}");
+        for (_, forwarder) in client.forwarders.drain() {
+            forwarder.abort();
+        }
     }
 
     #[test]

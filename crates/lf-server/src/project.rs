@@ -18,7 +18,7 @@ use lf_commit::Origin;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::session::{SessionHandle, Subscription};
+use crate::session::SessionHandle;
 use crate::watch::Watcher;
 
 /// The project directory and the sessions of its open boards.
@@ -74,15 +74,12 @@ impl Project {
         }
     }
 
-    /// Subscribes to the board `name` names, opening it if it is a board file that isn't
-    /// open yet.
-    pub async fn subscribe(&self, name: &str) -> Result<(SessionHandle, Subscription), ApiError> {
-        let board = match self.open(name).await {
-            Ok(board) => board,
-            Err(e) => self.find(Some(name)).map_err(|_| e)?,
-        };
-        let subscription = board.subscribe().await?;
-        Ok((board, subscription))
+    /// The board `name` names, opened if it is a board file that isn't open yet.
+    pub async fn board(&self, name: &str) -> Result<SessionHandle, ApiError> {
+        match self.open(name).await {
+            Ok(board) => Ok(board),
+            Err(e) => self.find(Some(name)).map_err(|_| e),
+        }
     }
 
     /// The session of the board at `path`, relative to the project directory or absolute,
