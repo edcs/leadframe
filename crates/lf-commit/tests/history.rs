@@ -479,3 +479,39 @@ fn undo_puts_top_level_items_back_at_their_indices() {
     h.undo(&mut b).unwrap();
     assert_eq!(b, original);
 }
+
+#[test]
+fn removing_several_top_level_items_in_one_commit_and_undoing_restores_the_board() {
+    let mut b = board();
+    for n in 1..=3 {
+        b.add_item(id(n), track(n)).unwrap();
+    }
+    // A footprint with pads, and a group that names two of the tracks to remove.
+    b.add_item(id(10), fp(false, &[id(11), id(12)])).unwrap();
+    b.add_owned_item(id(11), pad()).unwrap();
+    b.add_owned_item(id(12), pad()).unwrap();
+    b.add_item(id(4), track(4)).unwrap();
+    b.add_item(id(20), group(vec![id(1), id(4), id(3)]))
+        .unwrap();
+    b.add_item(id(5), track(5)).unwrap();
+    let original = b.clone();
+
+    // Removed out of order, with one ID twice and a pad that the footprint already takes.
+    let c = Commit::remove_many(&b, &[id(5), id(1), id(10), id(4), id(1), id(11)]).unwrap();
+    let removed = c.changes.iter().filter(|c| c.after.is_none()).count();
+    assert_eq!(removed, 6);
+    let group_changes = c.changes.iter().filter(|c| c.id == id(20)).count();
+    assert_eq!(group_changes, 1);
+
+    let mut h = History::default();
+    h.commit(&mut b, c).unwrap();
+    assert_eq!(b.item(&id(20)), Some(&group(vec![id(3)])));
+    assert_eq!(b.children.len(), original.children.len() - 4);
+    h.undo(&mut b).unwrap();
+    assert_eq!(b, original);
+
+    assert!(matches!(
+        Commit::remove_many(&b, &[id(1), id(99)]),
+        Err(CommitError::NoSuchItem { id: e }) if e == id(99)
+    ));
+}

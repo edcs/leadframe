@@ -172,12 +172,21 @@ impl Commit {
     /// hand-built commit gets no such changes, and `apply` refuses it while a member is
     /// still named.
     pub fn remove(board: &Board, id: &ItemId) -> Result<Commit, CommitError> {
-        if board.item(id).is_none() {
-            return Err(CommitError::NoSuchItem { id: *id });
+        Commit::remove_many(board, std::slice::from_ref(id))
+    }
+
+    /// Removes several items in one commit, each with what it owns. Every removed top-level
+    /// item records its place, and a revert puts them back in ascending order of index, so the
+    /// board comes back as it was. An ID listed twice, an item that another listed item owns,
+    /// and a group, generator or constraint that names several removed items are each handled
+    /// once. The other rules are those of [`Commit::remove`].
+    pub fn remove_many(board: &Board, ids: &[ItemId]) -> Result<Commit, CommitError> {
+        if let Some(missing) = ids.iter().find(|id| board.item(id).is_none()) {
+            return Err(CommitError::NoSuchItem { id: *missing });
         }
         let mut order = Vec::new();
         let mut seen = HashSet::new();
-        let mut stack = vec![*id];
+        let mut stack: Vec<ItemId> = ids.iter().rev().copied().collect();
         while let Some(next) = stack.pop() {
             if !seen.insert(next) {
                 continue;
