@@ -336,7 +336,8 @@ mod tests {
         fn v(x: i32, y: i32) -> Vector2I {
             Vector2I::new(x, y)
         }
-        let transforms: [(&str, fn(&mut Board)); 3] = [
+        type Transform = fn(&mut Board);
+        let transforms: [(&str, Transform); 3] = [
             ("move", |b| {
                 b.move_footprint(&key(1), v(1_000, 2_000)).unwrap();
             }),
