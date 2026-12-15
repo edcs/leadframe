@@ -515,3 +515,13 @@ fn removing_several_top_level_items_in_one_commit_and_undoing_restores_the_board
         Err(CommitError::NoSuchItem { id: e }) if e == id(99)
     ));
 }
+
+#[test]
+fn a_history_can_start_at_a_revision() {
+    let mut b = board();
+    let mut history = History::starting_at(7);
+    assert_eq!(history.revision(), 7);
+    assert!(!history.can_undo() && !history.can_redo());
+    history.commit(&mut b, add_fp(1)).unwrap();
+    assert_eq!(history.revision(), 8);
+}
