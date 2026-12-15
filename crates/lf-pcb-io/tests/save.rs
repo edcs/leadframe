@@ -100,6 +100,28 @@ fn save_failure_keeps_original() {
 }
 
 #[test]
+fn a_file_at_the_temp_name_is_never_touched() {
+    // Someone else's file sits where a fixed temp name would go. A failed save must not delete
+    // it, and a good one must not overwrite it.
+    let dir = scratch("foreign-temp");
+    let foreign = dir.join("board.kicad_pcb.leadframe-tmp");
+    fs::write(&foreign, "not ours").unwrap();
+    let target = dir.join("board.kicad_pcb");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("keep"), "x").unwrap();
+    assert!(save_atomic(&target, "text\n").is_err());
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "not ours");
+    fs::remove_dir_all(&target).unwrap();
+    save_atomic(&target, "text\n").unwrap();
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "not ours");
+    assert_eq!(
+        entries(&dir),
+        ["board.kicad_pcb", "board.kicad_pcb.leadframe-tmp"]
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn failed_rename_removes_the_temp_file() {
     // The target is a directory with something in it, so the rename over it fails after the
     // temp file has been written.

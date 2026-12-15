@@ -5,34 +5,51 @@
 //! Saving a board file without ever leaving a half-written one behind.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Suffix of the temporary file written next to the board.
 pub const TEMP_SUFFIX: &str = ".leadframe-tmp";
 
-/// Writes `text` to `path` atomically: into `<path>.leadframe-tmp` in the same directory, then
-/// flushed to disk, renamed over `path`, and the directory flushed so the rename survives a
-/// crash. On any error the original file is untouched and the temporary file is removed.
+/// Tells this process's temp files apart.
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Writes `text` to `path` atomically: into a new temporary file in the same directory,
+/// `<path>.<pid>-<n>.leadframe-tmp`, then flushed to disk and renamed over `path`. If any of
+/// that fails, the original file is untouched and the temporary file, which this call created
+/// itself, is removed.
+///
+/// After the rename the directory is flushed too, so the rename survives a crash. That step is
+/// best-effort: the new file is already in place, so a failure there doesn't fail the save.
 pub fn save_atomic(path: &Path, text: &str) -> io::Result<()> {
-    let tmp = temp_path(path);
-    let result = write_and_sync(&tmp, text).and_then(|()| fs::rename(&tmp, path));
+    let (tmp, file) = create_temp(path)?;
+    let result = write_and_sync(file, text).and_then(|()| fs::rename(&tmp, path));
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    sync_dir(path)
+    let _ = sync_dir(path);
+    Ok(())
 }
 
-fn temp_path(path: &Path) -> PathBuf {
-    let mut name = OsString::from(path.as_os_str());
-    name.push(TEMP_SUFFIX);
-    PathBuf::from(name)
+/// Creates a temp file that didn't exist before, so cleanup never removes someone else's.
+fn create_temp(path: &Path) -> io::Result<(PathBuf, File)> {
+    loop {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut name = OsString::from(path.as_os_str());
+        name.push(format!(".{}-{n}{TEMP_SUFFIX}", std::process::id()));
+        let tmp = PathBuf::from(name);
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
-fn write_and_sync(tmp: &Path, text: &str) -> io::Result<()> {
-    let mut file = File::create(tmp)?;
+fn write_and_sync(mut file: File, text: &str) -> io::Result<()> {
     file.write_all(text.as_bytes())?;
     file.sync_all()
 }
