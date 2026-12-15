@@ -24,7 +24,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Serve a project directory: the web app at `/` and the live connection at `/ws` and MCP at `/mcp`.
+    /// Serve a project directory: the web app at `/`, the live connection at `/ws` and MCP at
+    /// `/mcp`.
     Serve {
         /// The project directory. Only boards inside it can be opened.
         project_dir: PathBuf,

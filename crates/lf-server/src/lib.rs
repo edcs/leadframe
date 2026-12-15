@@ -7,8 +7,9 @@
 //! The server holds the only authoritative copy of each open board. Each board has one
 //! session thread that owns its [`lf_api::Document`]; commands reach it over a channel, and
 //! what changed goes out to every subscriber through a broadcast channel. Browsers talk to it
-//! over a WebSocket at `/ws` (see [`ws`]), coding agents over MCP at `/mcp` (see [`mcp`]), and the server watches each open board's file so
-//! that edits made outside it reload the board or raise a conflict (see [`watch`]).
+//! over a WebSocket at `/ws` (see [`ws`]), and coding agents over MCP at `/mcp` (see
+//! [`mcp`]). The server watches each open board's file, so that edits made outside it reload
+//! the board or raise a conflict (see [`watch`]).
 
 pub mod bridge;
 pub mod guard;
