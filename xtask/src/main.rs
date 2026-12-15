@@ -35,7 +35,7 @@ fn main() -> ExitCode {
                  subcommands:\n  gen-keywords   regenerate crates/lf-sexpr/src/keywords.rs from vendor/kicad/common/pcb.keywords\n  \
                  corpus         scan vendor/kicad boards into corpus/manifest.toml and build kicad-yaml's examples (tier 2)\n  \
                  census         list the raw nodes each corpus board still keeps, by tier\n  \
-                 pending        list the boards on each pending list of corpus/allowlist.toml, by class and reason
+                 pending        list the boards on each pending list of corpus/allowlist.toml, by class and reason\n  \
                  oracle         run kicad-cli over current-format boards into target/oracle/"
             );
             ExitCode::SUCCESS
