@@ -673,3 +673,53 @@ fn older_demo_boards_save_losslessly() {
         assert_eq!(opened["lossless_save"], json!(true), "{opened}");
     }
 }
+
+#[test]
+fn reload_reads_the_file_again_and_moves_the_revision_on() {
+    let (mut ws, dir) = opened("reload_reads_the_file_again");
+    run(&mut ws, mv("U3", 10.0, 20.0)).unwrap();
+    run(&mut ws, mv("U3", 11.0, 20.0)).unwrap();
+    let path = dir.join(board_file());
+    let mut doc = ws.documents()[0].clone();
+    assert_eq!(doc.revision(), 2);
+
+    // A file that doesn't parse changes nothing.
+    let err = doc.reload_from(b"(kicad_pcb".to_vec()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Io);
+    assert_eq!(doc.revision(), 2);
+    assert!(doc.dirty);
+
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push('\n');
+    std::fs::write(&path, &text).unwrap();
+    doc.reload().unwrap();
+    assert_eq!(doc.revision(), 3, "a reload is a new revision");
+    assert!(!doc.dirty);
+    assert!(!doc.history.can_undo(), "the old history doesn't apply");
+    assert_eq!(doc.disk_hash, lf_api::document::sha256(text.as_bytes()));
+    assert_ne!(
+        placement(&doc.board, "U3").0,
+        Vector2I::new(11_000_000, 20_000_000)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_save_keeps_the_file_and_the_edits() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut ws, dir) = opened("a_failed_save_keeps_the_file");
+    let path = dir.join(board_file());
+    let original = std::fs::read(&path).unwrap();
+    let hash = ws.documents()[0].disk_hash;
+    run(&mut ws, mv("U3", 10.0, 20.0)).unwrap();
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = run(&mut ws, Command::Save { force: false });
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(result.unwrap_err().code, ErrorCode::Io);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(ws.documents()[0].dirty);
+    assert_eq!(ws.documents()[0].disk_hash, hash, "the old hash is kept");
+    run(&mut ws, Command::Save { force: false }).unwrap();
+}

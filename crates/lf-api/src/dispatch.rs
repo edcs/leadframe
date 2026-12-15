@@ -79,36 +79,10 @@ impl Workspace {
 
     /// Opens the board at `path`, relative to the workspace, or finds it if it is open.
     fn open(&mut self, path: &str) -> Result<usize, ApiError> {
-        let relative = Path::new(path);
-        if path.is_empty() || relative.extension().is_none_or(|e| e != "kicad_pcb") {
-            return Err(ApiError::invalid(format!(
-                "{path:?} is not a .kicad_pcb file"
-            )));
-        }
-        let root = self
-            .root
-            .canonicalize()
-            .map_err(|e| file_error(&self.root, &e))?;
-        let full = root
-            .join(relative)
-            .canonicalize()
-            .map_err(|e| file_error(relative, &e))?;
-        let Ok(inside) = full.strip_prefix(&root) else {
-            return Err(ApiError::invalid(format!(
-                "{path:?} is outside the workspace directory"
-            )));
-        };
+        let (full, key) = locate_board(&self.root, path)?;
         if let Some(index) = self.documents.iter().position(|d| d.path == full) {
             return Ok(index);
         }
-        let key = inside
-            .components()
-            .filter_map(|c| match c {
-                Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("/");
         self.documents.push(Document::open(&full, key)?);
         Ok(self.documents.len() - 1)
     }
@@ -153,7 +127,41 @@ impl Workspace {
     }
 }
 
-fn board_info(doc: &Document) -> BoardInfo {
+/// The board file `path` names inside the workspace directory `root`: its canonical absolute
+/// path, and its handle (the path relative to `root`, with `/` between parts). `path` may be
+/// relative to `root` or absolute; symbolic links are followed, and a file that ends up
+/// outside `root` is refused with `invalid_argument`, as is a file that isn't a `.kicad_pcb`.
+/// A missing file is `not_found`.
+pub fn locate_board(root: &Path, path: &str) -> Result<(PathBuf, String), ApiError> {
+    let relative = Path::new(path);
+    if path.is_empty() || relative.extension().is_none_or(|e| e != "kicad_pcb") {
+        return Err(ApiError::invalid(format!(
+            "{path:?} is not a .kicad_pcb file"
+        )));
+    }
+    let root = root.canonicalize().map_err(|e| file_error(root, &e))?;
+    let full = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|e| file_error(relative, &e))?;
+    let Ok(inside) = full.strip_prefix(&root) else {
+        return Err(ApiError::invalid(format!(
+            "{path:?} is outside the workspace directory"
+        )));
+    };
+    let key = inside
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    Ok((full, key))
+}
+
+/// What `open_board` and `list_open` say about an open board.
+pub fn board_info(doc: &Document) -> BoardInfo {
     BoardInfo {
         board: doc.key.clone(),
         path: doc.path.display().to_string(),
