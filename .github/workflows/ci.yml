@@ -34,8 +34,12 @@ jobs:
           fetch-depth: 1
       - uses: Swatinem/rust-cache@v2
       # Mesa's software Vulkan driver (lavapipe), so the render tests find an adapter.
-      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: sudo apt-get update && sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+      - run: ldconfig -p | grep -i vulkan; ls /usr/share/vulkan/icd.d
+      # With this set, a missing adapter fails the render tests instead of skipping them.
       - run: cargo test -j 8
+        env:
+          LEADFRAME_REQUIRE_RENDER: "1"
 
   schema:
     runs-on: ubuntu-latest
