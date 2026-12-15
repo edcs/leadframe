@@ -94,12 +94,21 @@ sudo dnf install kicad-nightly
 Set `LEADFRAME_KICAD_CLI` to the `kicad-cli` path, or leave `kicad-cli-nightly` or `kicad-cli` on your `PATH`. Then:
 
 ```sh
-cargo xtask corpus   # rescan vendor/kicad and rewrite corpus/manifest.toml
+cargo xtask corpus   # rescan vendor/kicad into corpus/manifest.toml, and build kicad-yaml's examples
 cargo xtask oracle   # run kicad-cli over the current-format boards, cached in target/oracle/
+cargo xtask census   # list the raw nodes each board still keeps, by tier
 cargo test -j 8 -p lf-conformance
 ```
 
-The oracle output is cached by input hash, along with the `kicad-cli version` that made it. Without it, the oracle checks skip the boards they have no output for and print a count. The first check reads each oracle output into a board, writes it back and requires the same bytes. The second converts each corpus board and compares the result with KiCad's. It doesn't fail yet: it prints how many boards match and lists the rest in `target/conformance/conversion.txt`, with the first differing line of each.
+The oracle output is cached by input hash, along with the `kicad-cli version` that made it. Without it, the oracle checks skip the boards they have no output for and print a count. Three checks use it:
+
+- Reading each oracle output into a board and writing it back must give the same bytes.
+- Converting each current-format corpus board must give KiCad's output. The boards that don't yet are listed under `[conversion_pending]` in `corpus/allowlist.toml`, with the head of the first difference and a class: `raw` (a family the model still keeps as raw nodes), `random-uuid` (KiCad invents a UUID for an item that has none, so no writer can match it) or `other`. The test fails when a listed board starts to match and when an unlisted board differs. The per-board report goes to `target/conformance/conversion.txt`.
+- Boards older than the current format that have no raw nodes are written, and KiCad's re-save of that output must equal it. Differences are listed under `[resave_pending]` in the same way.
+
+The corpus has tiers. Tier 1 is KiCad's demos and test boards, and tier 3 is any other board in the manifest. Tier 2 is the boards that kicad-yaml builds from its examples. `cargo xtask corpus` builds them into `target/corpus/kicad-yaml/` and lists them in `target/corpus/tier2.toml`, so the checked-in manifest is the same with or without kicad-yaml. It looks for kicad-yaml at `../kicad-yaml`, or at `LEADFRAME_KICAD_YAML`, runs it with `uv`, and takes `KICAD_SHARE` from the `kicad-cli` install unless you set it. With any of those missing, it prints that tier 2 is skipped.
+
+`cargo xtask census` prints, for each board, the heads of the raw nodes left, then totals per head and tier. `demos_fully_typed` fails while any tier 1 or tier 2 board has one, so it is marked `#[ignore]`. Run it with `-- --ignored` to see what remains.
 
 The other checks need no KiCad. Every current-format board that KiCad wrote must survive a parse and write unchanged from its first item on. The writer stamps the header lines and rebuilds the board-level sections the way KiCad 11 does, so those are checked against the oracle. Boards edited by hand go under `[non_canonical]` in `corpus/allowlist.toml`. A few boards that KiCad saved are left out of that check because KiCad 11 rewrites their drawings on load, such as arcs whose points sit on a line and text angles below zero. Bold text widths in older boards are migrated on the expected side, so the rest of those boards is still compared. The oracle check covers those.
 
