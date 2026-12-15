@@ -125,6 +125,29 @@ pub fn check_board_in(
     resolve(outcome, known_failure(root, entry))
 }
 
+/// The oracle's output for this board must survive a raw parse and write byte for byte.
+pub fn check_oracle_idempotent(entry: &Entry) -> Outcome {
+    check_oracle_idempotent_in(&crate::manifest::workspace_root(), entry)
+}
+
+/// [`check_oracle_idempotent`] against an explicit workspace root.
+pub fn check_oracle_idempotent_in(root: &Path, entry: &Entry) -> Outcome {
+    let input = match fs::read(root.join(&entry.path)) {
+        Ok(t) => t,
+        Err(e) => return missing(format!("reading {}: {e}", entry.path)),
+    };
+    let expected = match oracle::expected_text(root, &input) {
+        Ok(Some(t)) => t,
+        Ok(None) => return missing(format!("no oracle output for {}", entry.path)),
+        Err(e) => return missing(e),
+    };
+    let outcome = match raw_writer(&expected) {
+        Ok(actual) => diff(&expected, &actual),
+        Err(e) => missing(format!("writer failed: {e}")),
+    };
+    resolve(outcome, known_failure(root, entry))
+}
+
 /// The oracle-free gate: the writer must reproduce the board's own bytes.
 pub fn check_self_roundtrip(
     entry: &Entry,
@@ -196,6 +219,35 @@ mod tests {
             excused_self_roundtrip(&root, &entry),
         );
         assert_eq!(out, Outcome::Allowlisted("hand-formatted".into()));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn oracle_idempotence_checks_only_the_oracle_output() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/idempotent-test");
+        fs::remove_dir_all(&root).ok();
+        fs::create_dir_all(root.join("corpus")).unwrap();
+        fs::write(root.join("corpus/allowlist.toml"), "").unwrap();
+        // The input has an older header than the oracle's output; that must not matter.
+        let input = "(kicad_pcb (version 20260206))\n";
+        fs::write(root.join("b.kicad_pcb"), input).unwrap();
+        let entry = Entry {
+            path: "b.kicad_pcb".into(),
+            tier: 1,
+            version: 20260206,
+            current_format: true,
+            source: "test".into(),
+        };
+        let stored = oracle::expected_path(&root, input.as_bytes());
+        fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        fs::write(&stored, "(kicad_pcb\n\t(version 20261031)\n)\n").unwrap();
+        assert_eq!(check_oracle_idempotent_in(&root, &entry), Outcome::Pass);
+        // Oracle output the raw writer would change fails.
+        fs::write(&stored, "(kicad_pcb (version 20261031))\n").unwrap();
+        assert!(matches!(
+            check_oracle_idempotent_in(&root, &entry),
+            Outcome::Fail { .. }
+        ));
         fs::remove_dir_all(&root).ok();
     }
 

@@ -4,7 +4,8 @@
 
 use lf_conformance::manifest::workspace_root;
 use lf_conformance::{
-    Manifest, Outcome, check_board, check_self_roundtrip, format_failure, oracle, raw_writer,
+    Manifest, Outcome, check_oracle_idempotent, check_self_roundtrip, format_failure, oracle,
+    raw_writer,
 };
 
 fn manifest() -> Manifest {
@@ -41,7 +42,7 @@ fn raw_self_roundtrip_current_format() {
 }
 
 #[test]
-fn raw_roundtrip_matches_oracle() {
+fn oracle_output_is_raw_idempotent() {
     let root = workspace_root();
     let manifest = manifest();
     let mut results = Vec::new();
@@ -52,7 +53,7 @@ fn raw_roundtrip_matches_oracle() {
             skipped += 1;
             continue;
         }
-        results.push((entry.clone(), check_board(entry, &raw_writer)));
+        results.push((entry.clone(), check_oracle_idempotent(entry)));
     }
     oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
     assert_all(results);

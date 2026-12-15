@@ -99,7 +99,7 @@ cargo xtask oracle   # run kicad-cli over the current-format boards, cached in t
 cargo test -j 8 -p lf-conformance
 ```
 
-The oracle output is cached by input hash, along with the `kicad-cli version` that made it. Without it, the oracle comparison skips the boards it has no output for and prints a count. A second check needs no KiCad: every current-format board that KiCad wrote must survive a parse and write unchanged. Boards that were edited by hand are listed under `[non_canonical]` in `corpus/allowlist.toml`.
+The oracle output is cached by input hash, along with the `kicad-cli version` that made it. Without it, the oracle check skips the boards it has no output for and prints a count. That check parses and writes each oracle output and requires the same bytes back. A second check needs no KiCad: every current-format board that KiCad wrote must survive a parse and write unchanged. Boards that were edited by hand are listed under `[non_canonical]` in `corpus/allowlist.toml`.
 
 ### Layout
 
