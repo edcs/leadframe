@@ -215,14 +215,16 @@
       ]
     },
     "sexpr": {
-      "description": "The item as KiCad writes it. An item a footprint owns is given in the footprint's frame, as the board file holds it.",
-      "type": "string"
+      "description": "The item as KiCad writes it. An item a footprint owns is given in the footprint's frame, as the board file holds it. Null for an item KiCad writes nothing for, such as an empty group.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
     "id",
-    "kind",
-    "sexpr"
+    "kind"
   ],
   "title": "ItemDetail",
   "type": "object"

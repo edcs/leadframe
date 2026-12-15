@@ -162,8 +162,9 @@ pub struct ItemDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     /// The item as KiCad writes it. An item a footprint owns is given in the footprint's
-    /// frame, as the board file holds it.
-    pub sexpr: String,
+    /// frame, as the board file holds it. Null for an item KiCad writes nothing for, such as
+    /// an empty group.
+    pub sexpr: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footprint: Option<FootprintDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,7 +221,10 @@ pub struct ChangeSet {
 pub struct ChangedItem {
     /// The item's UUID.
     pub id: String,
-    /// The whole item as the board file writes it, children included; null when the item was
-    /// deleted.
+    /// True when the change removed the item; `sexpr` is then null.
+    pub deleted: bool,
+    /// The whole item as the board file writes it, children included. Null when the item was
+    /// deleted, and for an item that is on the board but that KiCad writes nothing for, such
+    /// as an empty group.
     pub sexpr: Option<String>,
 }

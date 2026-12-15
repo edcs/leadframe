@@ -3,12 +3,16 @@
     "ChangedItem": {
       "description": "One changed top-level item.",
       "properties": {
+        "deleted": {
+          "description": "True when the change removed the item; `sexpr` is then null.",
+          "type": "boolean"
+        },
         "id": {
           "description": "The item's UUID.",
           "type": "string"
         },
         "sexpr": {
-          "description": "The whole item as the board file writes it, children included; null when the item was deleted.",
+          "description": "The whole item as the board file writes it, children included. Null when the item was deleted, and for an item that is on the board but that KiCad writes nothing for, such as an empty group.",
           "type": [
             "string",
             "null"
@@ -16,7 +20,8 @@
         }
       },
       "required": [
-        "id"
+        "id",
+        "deleted"
       ],
       "type": "object"
     },

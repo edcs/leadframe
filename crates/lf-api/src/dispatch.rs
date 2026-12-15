@@ -290,18 +290,20 @@ impl Document {
         for (id, kind) in roots {
             match self.board.item(&id) {
                 Some(item) => {
-                    let sexpr = lf_pcb_io::item_to_sexpr_in(&self.board, &id).map_err(|e| {
+                    let sexpr = written(&self.board, &id).map_err(|e| {
                         ApiError::internal(format!("item {id} can't be written: {e}"))
                     })?;
                     items.push(ChangedItem {
                         id: id.to_string(),
-                        sexpr: Some(sexpr),
+                        deleted: false,
+                        sexpr,
                     });
                     summaries.push(self.item_summary(&id, item));
                 }
                 None => {
                     items.push(ChangedItem {
                         id: id.to_string(),
+                        deleted: true,
                         sexpr: None,
                     });
                     summaries.push(ItemSummary {
@@ -374,11 +376,19 @@ impl Document {
                 }
             }
         }
-        // Back to the board as it was, whatever happened.
-        for commit in applied.iter().rev() {
-            revert(&mut self.board, commit).map_err(|e| {
-                ApiError::internal(format!("a batch step couldn't be taken back: {e}"))
-            })?;
+        // Back to the board as it was, whatever happened: every step is tried, so one that
+        // won't come off doesn't leave the others on.
+        let mut stuck = Vec::new();
+        for (index, commit) in applied.iter().enumerate().rev() {
+            if let Err(e) = revert(&mut self.board, commit) {
+                stuck.push(format!("step {index}: {e}"));
+            }
+        }
+        if !stuck.is_empty() {
+            return Err(ApiError::internal(format!(
+                "batch steps couldn't be taken back: {}",
+                stuck.join("; ")
+            )));
         }
         if let Some(e) = failure {
             return Err(e);
@@ -531,7 +541,7 @@ impl Document {
             .ok_or_else(|| ApiError::not_found(format!("no item {id}")))?;
         let owners = owner_map(&self.board, &[]);
         let owner = owners.get(&key).copied();
-        let sexpr = lf_pcb_io::item_to_sexpr_in(&self.board, &key)
+        let sexpr = written(&self.board, &key)
             .map_err(|e| ApiError::unsupported(format!("item {id} can't be written yet: {e}")))?;
         let mut detail = ItemDetail {
             id: key.to_string(),
@@ -556,6 +566,11 @@ impl Document {
         }
         Ok(detail)
     }
+}
+
+/// The item as the board file writes it, or `None` when KiCad writes nothing for it.
+fn written(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::WriteError> {
+    lf_pcb_io::item_to_sexpr_in(board, id).map(|text| (!text.is_empty()).then_some(text))
 }
 
 /// Finds an item by UUID, or a footprint by a reference designator only one footprint has.
@@ -748,5 +763,21 @@ mod tests {
         assert!(merged.is_empty(), "back where it began");
         let merged = merge([change(&a, &b), change(&b, &b)].into_iter());
         assert_eq!(merged, vec![change(&a, &b)]);
+    }
+
+    /// An empty group is on the board, but KiCad writes nothing for it: no text, not an empty
+    /// one.
+    #[test]
+    fn an_item_kicad_writes_nothing_for_has_no_text() {
+        let mut board = Board::new(lf_board::Header {
+            version: lf_pcb_io::SEXPR_BOARD_FILE_VERSION,
+            generator: "pcbnew".into(),
+            generator_version: None,
+        });
+        let id = Kiid::from_bytes([7; 16]);
+        board
+            .add_item(id, BoardItem::Group(Box::default()))
+            .unwrap();
+        assert_eq!(written(&board, &id).unwrap(), None);
     }
 }

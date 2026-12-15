@@ -93,9 +93,21 @@ pub fn add_shape(extent: &mut Extent, shape: &Shape, fp: Option<&TransformTrs>) 
         extent.add(x, y);
     };
     match shape.kind {
-        ShapeKind::Segment | ShapeKind::Rectangle => {
+        ShapeKind::Segment => {
             add(shape.start);
             add(shape.end);
+        }
+        // All four corners: a footprint turned by an angle that isn't a right angle turns
+        // them off the axes.
+        ShapeKind::Rectangle => {
+            for p in [
+                shape.start,
+                Vector2I::new(shape.end.x, shape.start.y),
+                shape.end,
+                Vector2I::new(shape.start.x, shape.end.y),
+            ] {
+                add(p);
+            }
         }
         ShapeKind::Bezier => {
             for p in [shape.start, shape.bezier_c1, shape.bezier_c2, shape.end] {
@@ -297,4 +309,40 @@ pub fn outline_extent(board: &Board) -> Extent {
         }
     }
     extent
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A footprint rectangle turned by 45 degrees: its box takes in every corner.
+    #[test]
+    fn a_turned_rectangle_covers_all_four_corners() {
+        let shape = Shape {
+            kind: ShapeKind::Rectangle,
+            start: Vector2I::new(0, 0),
+            end: Vector2I::new(2_000_000, 1_000_000),
+            ..Shape::default()
+        };
+        let turned = TransformTrs {
+            rotate: EdaAngle::from_degrees(45.0),
+            ..TransformTrs::default()
+        };
+        let mut extent = Extent::default();
+        add_shape(&mut extent, &shape, Some(&turned));
+        let bbox = extent.to_mm().unwrap();
+        // Each corner, turned the way the transform turns it.
+        for (x, y) in [(0.0, 0.0), (2e6, 0.0), (2e6, 1e6), (0.0, 1e6)] {
+            let (bx, by) = turned.apply_f64(x, y);
+            let (bx, by) = (bx / 1e6, by / 1e6);
+            assert!(
+                bbox.x_min <= bx + 1e-9 && bx <= bbox.x_max + 1e-9,
+                "{bbox:?} {bx}"
+            );
+            assert!(
+                bbox.y_min <= by + 1e-9 && by <= bbox.y_max + 1e-9,
+                "{bbox:?} {by}"
+            );
+        }
+    }
 }
