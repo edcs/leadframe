@@ -22,6 +22,28 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 type Http = Client<HttpConnector, Full<Bytes>>;
 
+/// The session and protocol version a request carries.
+#[derive(Clone, Copy)]
+struct Target<'a> {
+    session: Option<&'a str>,
+    version: Option<&'a str>,
+}
+
+impl<'a> Target<'a> {
+    fn new(session: &'a Option<String>, version: &'a Option<String>) -> Target<'a> {
+        Target {
+            session: session.as_deref(),
+            version: version.as_deref(),
+        }
+    }
+}
+
+/// The protocol version an `initialize` reply settled on.
+fn negotiated(reply: &Reply) -> Option<String> {
+    let message: Value = serde_json::from_slice(&reply.body).ok()?;
+    Some(message["result"]["protocolVersion"].as_str()?.to_string())
+}
+
 /// What one request to the server came back with.
 struct Reply {
     status: StatusCode,
@@ -38,6 +60,7 @@ where
 {
     let client: Http = Client::builder(TokioExecutor::new()).build_http();
     let mut session: Option<String> = None;
+    let mut version: Option<String> = None;
     let mut lines = input.lines();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
@@ -46,11 +69,21 @@ where
         let id = serde_json::from_str::<Value>(&line)
             .ok()
             .and_then(|m| m.get("id").cloned());
-        let replies = match send(&client, url, Method::POST, session.as_deref(), line.into()).await
+        let replies = match send(
+            &client,
+            url,
+            Method::POST,
+            Target::new(&session, &version),
+            line.into(),
+        )
+        .await
         {
             Ok(reply) => {
                 if let Some(new) = &reply.session {
                     session = Some(new.clone());
+                }
+                if let Some(v) = negotiated(&reply) {
+                    version = Some(v);
                 }
                 messages(reply, id)
             }
@@ -68,7 +101,7 @@ where
             &client,
             url,
             Method::DELETE,
-            session.as_deref(),
+            Target::new(&session, &version),
             Bytes::new(),
         )
         .await;
@@ -80,7 +113,7 @@ async fn send(
     client: &Http,
     url: &str,
     method: Method,
-    session: Option<&str>,
+    target: Target<'_>,
     body: Bytes,
 ) -> Result<Reply, String> {
     let mut request = Request::builder()
@@ -88,8 +121,11 @@ async fn send(
         .uri(url)
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream");
-    if let Some(session) = session {
+    if let Some(session) = target.session {
         request = request.header("mcp-session-id", session);
+    }
+    if let Some(version) = target.version {
+        request = request.header("mcp-protocol-version", version);
     }
     let request = request.body(Full::new(body)).map_err(|e| e.to_string())?;
     let response = client.request(request).await.map_err(|e| e.to_string())?;
@@ -124,6 +160,14 @@ fn messages(reply: Reply, id: Option<Value>) -> Vec<String> {
         return Vec::new();
     }
     let text = String::from_utf8_lossy(&reply.body);
+    if id.is_none() && !reply.status.is_success() {
+        // A notification has nobody waiting for an answer: say what went wrong on stderr.
+        eprintln!(
+            "leadframe mcp: the server answered {}: {text}",
+            reply.status
+        );
+        return Vec::new();
+    }
     let found: Vec<String> = if reply.content_type.starts_with("text/event-stream") {
         text.lines()
             .filter_map(|l| l.strip_prefix("data:"))

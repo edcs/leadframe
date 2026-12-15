@@ -21,8 +21,6 @@
 //! server's own, as the MCP specification requires against DNS rebinding.
 
 use std::collections::HashMap;
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -45,37 +43,116 @@ const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// The header that carries the session.
 const SESSION: &str = "mcp-session-id";
 
+/// The header that carries the protocol version after `initialize`.
+const PROTOCOL: &str = "mcp-protocol-version";
+
+/// Whether the request's protocol version header, if it has one, names a version the server
+/// speaks. A request without it is let through, for clients written before the header.
+fn protocol_ok(headers: &HeaderMap) -> bool {
+    match headers.get(PROTOCOL) {
+        None => true,
+        Some(v) => v.to_str().is_ok_and(|v| VERSIONS.contains(&v.trim())),
+    }
+}
+
+fn bad_version() -> Response {
+    rpc_failure(
+        None,
+        -32600,
+        "unsupported MCP-Protocol-Version header",
+        StatusCode::BAD_REQUEST,
+    )
+}
+
+/// The most sessions held at once. Starting one more drops the least recently used.
+const MAX_SESSIONS: usize = 256;
+
+/// One open session.
+struct Session {
+    client: String,
+    /// When it was last used, as a count of uses across all sessions.
+    used: u64,
+}
+
 /// The open MCP sessions: the id of each, and the client's name.
-#[derive(Default)]
 pub struct Sessions {
-    clients: Mutex<HashMap<String, String>>,
-    started: AtomicU64,
+    open: Mutex<HashMap<String, Session>>,
+    clock: AtomicU64,
+    max: usize,
+}
+
+impl Default for Sessions {
+    fn default() -> Sessions {
+        Sessions::with_capacity(MAX_SESSIONS)
+    }
 }
 
 impl Sessions {
-    fn start(&self, client: String) -> String {
-        // The id isn't a credential (the server has no accounts), but it is hard to guess.
-        let n = self.started.fetch_add(1, Ordering::Relaxed);
-        let mut id = String::new();
-        for round in 0..2 {
-            let mut hasher = RandomState::new().build_hasher();
-            hasher.write_u64(n + round);
-            id.push_str(&format!("{:016x}", hasher.finish()));
+    /// A store that holds at most `max` sessions.
+    pub fn with_capacity(max: usize) -> Sessions {
+        Sessions {
+            open: Mutex::new(HashMap::new()),
+            clock: AtomicU64::new(0),
+            max: max.max(1),
         }
-        self.lock().insert(id.clone(), client);
+    }
+
+    /// How many sessions are open.
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// Whether no session is open.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Opens a session for `client` and returns its id: 128 random bits from the operating
+    /// system. When the store is full, the session unused for longest is dropped.
+    pub fn start(&self, client: String) -> String {
+        let mut bytes = [0u8; 16];
+        if getrandom::fill(&mut bytes).is_err() {
+            // Without system randomness the id is still unique, just guessable.
+            let n = self.tick();
+            bytes[..8].copy_from_slice(&n.to_le_bytes());
+        }
+        let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let used = self.tick();
+        let mut open = self.lock();
+        while open.len() >= self.max {
+            let Some(oldest) = open
+                .iter()
+                .min_by_key(|(_, s)| s.used)
+                .map(|(id, _)| id.clone())
+            else {
+                break;
+            };
+            open.remove(&oldest);
+        }
+        open.insert(id.clone(), Session { client, used });
         id
     }
 
-    fn client(&self, id: &str) -> Option<String> {
-        self.lock().get(id).cloned()
+    /// The client of session `id`, which counts as a use.
+    pub fn client(&self, id: &str) -> Option<String> {
+        let used = self.tick();
+        let mut open = self.lock();
+        let session = open.get_mut(id)?;
+        session.used = used;
+        Some(session.client.clone())
     }
 
-    fn end(&self, id: &str) -> bool {
+    /// Ends session `id`; whether there was one.
+    pub fn end(&self, id: &str) -> bool {
         self.lock().remove(id).is_some()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
-        self.clients.lock().unwrap_or_else(|e| e.into_inner())
+    fn tick(&self) -> u64 {
+        self.clock.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Session>> {
+        self.open.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -126,6 +203,7 @@ pub async fn endpoint(State(state): State<AppState>, request: Request<Body>) -> 
             };
             post(&state, &parts.headers, body).await
         }
+        Method::DELETE if !protocol_ok(&parts.headers) => bad_version(),
         Method::DELETE => match session_id(&parts.headers) {
             Some(id) if state.mcp.end(id) => StatusCode::OK.into_response(),
             Some(_) => StatusCode::NOT_FOUND.into_response(),
@@ -208,6 +286,9 @@ async fn post(state: &AppState, headers: &HeaderMap, body: Bytes) -> Response {
             }
         },
     };
+    if !protocol_ok(headers) {
+        return bad_version();
+    }
     let Some(id) = id else {
         // A notification, such as `notifications/initialized`.
         return StatusCode::ACCEPTED.into_response();
@@ -330,4 +411,39 @@ fn rpc_failure(id: Option<Value>, code: i64, message: &str, status: StatusCode) 
     }));
     *response.status_mut() = status;
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_least_recently_used_session_is_dropped_at_the_cap() {
+        let sessions = Sessions::with_capacity(3);
+        let a = sessions.start("a".into());
+        let b = sessions.start("b".into());
+        let c = sessions.start("c".into());
+        assert_eq!(sessions.len(), 3);
+        // Using `a` makes `b` the oldest.
+        assert_eq!(sessions.client(&a).as_deref(), Some("a"));
+        let d = sessions.start("d".into());
+        assert_eq!(sessions.len(), 3);
+        assert_eq!(sessions.client(&b), None);
+        for (id, name) in [(&a, "a"), (&c, "c"), (&d, "d")] {
+            assert_eq!(sessions.client(id).as_deref(), Some(name));
+        }
+        for _ in 0..1000 {
+            sessions.start("x".into());
+        }
+        assert_eq!(sessions.len(), 3);
+    }
+
+    #[test]
+    fn session_ids_are_long_and_distinct() {
+        let sessions = Sessions::default();
+        let a = sessions.start("a".into());
+        let b = sessions.start("a".into());
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b);
+    }
 }

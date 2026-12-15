@@ -456,3 +456,206 @@ async fn the_bridge_relays_initialize_and_tools_list() {
     );
     server.shutdown().await;
 }
+
+/// Starts a session as `info` says and returns the origin of the change set that `undo` makes
+/// after a move, seen by a browser.
+async fn origin_after_move_and_undo(name: &str, client_info: Value) -> (Value, Value) {
+    let dir = scratch(name);
+    let server = start(&dir).await;
+    let addr = server.local_addr();
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+        .await
+        .unwrap();
+    ws.send(Message::text(
+        json!({"type": "subscribe", "board": BOARD}).to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_frame(&mut ws).await["type"], "snapshot");
+
+    let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "clientInfo": client_info}});
+    let session = http(addr, "POST", None, None, Some(&init))
+        .await
+        .session
+        .unwrap();
+    let mut mcp = Mcp {
+        addr,
+        session,
+        next: 0,
+    };
+    mcp.call("open_board", json!({"path": BOARD})).await;
+    mcp.call("move_footprint", json!({"id": "P1", "x": 50, "y": 60}))
+        .await;
+    let moved = next_frame(&mut ws).await;
+    let undone = mcp.call("undo", json!({})).await;
+    assert_eq!(undone["isError"], false, "{undone}");
+    let undo = next_frame(&mut ws).await;
+    assert_eq!(undo["type"], "change_set");
+    assert_eq!(undo["revision"], 2);
+    server.shutdown().await;
+    (moved["origin"].clone(), undo["origin"].clone())
+}
+
+#[tokio::test]
+async fn undo_over_mcp_is_attributed_to_the_agent() {
+    let (moved, undone) = origin_after_move_and_undo(
+        "undo_over_mcp_is_attributed_to_the_agent",
+        json!({"name": "claude-code", "version": "1"}),
+    )
+    .await;
+    let expected = json!({"kind": "agent", "client": "claude-code"});
+    assert_eq!(moved, expected);
+    assert_eq!(undone, expected);
+}
+
+#[tokio::test]
+async fn a_missing_or_blank_client_name_falls_back() {
+    let expected = json!({"kind": "agent", "client": "mcp-client"});
+    for (i, info) in [json!({}), json!({"name": "  "}), json!({"version": "1"})]
+        .into_iter()
+        .enumerate()
+    {
+        let (moved, undone) =
+            origin_after_move_and_undo(&format!("a_missing_or_blank_client_name_{i}"), info).await;
+        assert_eq!(moved, expected);
+        assert_eq!(undone, expected);
+    }
+}
+
+#[tokio::test]
+async fn an_unsupported_protocol_version_header_is_refused() {
+    let dir = scratch("an_unsupported_protocol_version_header_is_refused");
+    let server = start(&dir).await;
+    let addr = server.local_addr();
+    let mcp = Mcp::connect(addr, "t").await;
+    let list = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list"});
+    let client: Client<HttpConnector, Full<Bytes>> =
+        Client::builder(TokioExecutor::new()).build_http();
+    let status = |version: Option<&'static str>| {
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("http://{addr}/mcp"))
+            .header("content-type", "application/json")
+            .header("mcp-session-id", mcp.session.as_str());
+        if let Some(version) = version {
+            request = request.header("mcp-protocol-version", version);
+        }
+        let request = request
+            .body(Full::new(Bytes::from(list.to_string())))
+            .unwrap();
+        let client = client.clone();
+        async move { client.request(request).await.unwrap().status().as_u16() }
+    };
+    assert_eq!(status(None).await, 200, "a missing header is allowed");
+    assert_eq!(status(Some("2025-06-18")).await, 200);
+    assert_eq!(status(Some("2024-11-05")).await, 200);
+    assert_eq!(status(Some("1999-01-01")).await, 400);
+    assert_eq!(status(Some("")).await, 400);
+    server.shutdown().await;
+}
+
+/// A stand-in server that records each request's head and answers `initialize` with an older
+/// protocol version, a notification with a 400 and anything else with an empty result.
+async fn fake_server() -> (SocketAddr, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = heads.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut data = Vec::new();
+            let (head, body) = loop {
+                let mut chunk = [0u8; 4096];
+                let n = stream.read(&mut chunk).await.unwrap_or(0);
+                data.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&data).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break (head.to_string(), body.to_string());
+                    }
+                }
+                if n == 0 {
+                    break (text, String::new());
+                }
+            };
+            seen.lock().unwrap().push(head.to_ascii_lowercase());
+            let message: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let (status, extra, reply) = match (message["method"].as_str(), message.get("id")) {
+                (Some("initialize"), Some(id)) => (
+                    "200 OK",
+                    "mcp-session-id: abc\r\n",
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-03-26"}}),
+                ),
+                (Some(_), None) => (
+                    "400 Bad Request",
+                    "",
+                    json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "no"}}),
+                ),
+                (_, id) => (
+                    "200 OK",
+                    "",
+                    json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+                ),
+            };
+            let reply = reply.to_string();
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+    (addr, heads)
+}
+
+#[tokio::test]
+async fn the_bridge_forwards_the_negotiated_version_and_keeps_notification_errors_off_stdout() {
+    let (addr, heads) = fake_server().await;
+    let input = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    ]
+    .iter()
+    .map(|m| format!("{m}\n"))
+    .collect::<String>();
+    let mut output = Vec::new();
+    lf_server::bridge::relay(&format!("http://{addr}/mcp"), input.as_bytes(), &mut output)
+        .await
+        .unwrap();
+    let lines: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    // The notification's 400 isn't an `id: null` reply on stdout.
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["id"], 1);
+    assert_eq!(lines[1]["id"], 2);
+
+    let heads = heads.lock().unwrap().clone();
+    assert_eq!(
+        heads.len(),
+        4,
+        "initialize, notification, tools/list, delete"
+    );
+    assert!(!heads[0].contains("mcp-protocol-version"), "{}", heads[0]);
+    for head in &heads[1..] {
+        assert!(head.contains("mcp-protocol-version: 2025-03-26"), "{head}");
+        assert!(head.contains("mcp-session-id: abc"), "{head}");
+    }
+    assert!(heads[3].starts_with("delete"), "{}", heads[3]);
+}
