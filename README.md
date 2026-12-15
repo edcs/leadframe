@@ -84,7 +84,22 @@ cargo test -j 8
 cargo build --target wasm32-unknown-unknown -p lf-board
 ```
 
-Later, conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force`, using the `kicad-nightly` package from the Fedora COPR `@kicad/kicad`. Set `LEADFRAME_KICAD_CLI` to its path, or leave `kicad-cli-nightly` or `kicad-cli` on your `PATH`. Most checks compare against cached oracle output and need no KiCad.
+Conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force` from KiCad's nightly build. On Fedora, install it with:
+
+```sh
+sudo dnf copr enable @kicad/kicad
+sudo dnf install kicad-nightly
+```
+
+Set `LEADFRAME_KICAD_CLI` to the `kicad-cli` path, or leave `kicad-cli-nightly` or `kicad-cli` on your `PATH`. Then:
+
+```sh
+cargo xtask corpus   # rescan vendor/kicad and rewrite corpus/manifest.toml
+cargo xtask oracle   # run kicad-cli over the current-format boards, cached in target/oracle/
+cargo test -j 8 -p lf-conformance
+```
+
+The oracle output is cached by input hash, along with the `kicad-cli version` that made it. Without it, the oracle comparison skips the boards it has no output for and prints a count. A second check needs no KiCad: every current-format board that KiCad wrote must survive a parse and write unchanged. Boards that were edited by hand are listed under `[non_canonical]` in `corpus/allowlist.toml`.
 
 ### Layout
 

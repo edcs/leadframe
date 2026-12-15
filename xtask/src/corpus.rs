@@ -1,0 +1,133 @@
+// Ported from KiCad: none (Leadframe's own build tooling)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `cargo xtask corpus` and `cargo xtask oracle`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use lf_conformance::manifest::CURRENT_FORMAT_VERSION;
+use lf_conformance::oracle;
+use lf_conformance::{Allowlist, Entry, Manifest};
+use lf_sexpr::Node;
+
+const SCAN_ROOTS: [(&str, &str); 2] = [
+    ("vendor/kicad/demos", "kicad-demos"),
+    ("vendor/kicad/qa/data/pcbnew", "kicad-qa"),
+];
+
+/// Directories holding other tools' formats, which KiCad imports rather than reads natively.
+fn is_importer_dir(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["altium", "eagle", "cadstar", "pads", "fabmaster", "geda"].contains(&name.as_str())
+        || name.starts_with("easyeda")
+        || name.starts_with("legacy")
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut children: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| format!("reading {dir:?}: {e}"))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    children.sort();
+    for path in children {
+        if path.is_dir() {
+            collect(&path, out)?;
+        } else if path.extension().is_some_and(|e| e == "kicad_pcb") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn board_version(tree: &Node) -> u32 {
+    tree.children()
+        .iter()
+        .find(|c| c.head() == Some("version"))
+        .and_then(|v| match v.children().first() {
+            Some(Node::Number(n)) => n.parse().ok(),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+pub fn generate(root: &Path) -> Result<(), String> {
+    let allow = Allowlist::load(root)?;
+    let mut manifest = Manifest::default();
+    let mut scanned = 0usize;
+    let mut excluded: BTreeMap<&str, usize> = BTreeMap::new();
+    for (dir, source) in SCAN_ROOTS {
+        let mut files = Vec::new();
+        collect(&root.join(dir), &mut files)?;
+        for file in files {
+            scanned += 1;
+            let rel = file
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let under_scan_root = file.strip_prefix(root.join(dir)).unwrap_or(&file);
+            let in_importer = under_scan_root
+                .components()
+                .any(|c| is_importer_dir(&c.as_os_str().to_string_lossy()));
+            if in_importer {
+                *excluded.entry("importer directory").or_default() += 1;
+                continue;
+            }
+            if allow.malformed.contains_key(&rel) {
+                *excluded.entry("listed under [malformed]").or_default() += 1;
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&file) else {
+                *excluded.entry("not UTF-8").or_default() += 1;
+                continue;
+            };
+            let Ok(tree) = lf_sexpr::parse(&text) else {
+                *excluded.entry("does not parse").or_default() += 1;
+                continue;
+            };
+            if tree.head() != Some("kicad_pcb") {
+                *excluded.entry("head is not kicad_pcb").or_default() += 1;
+                continue;
+            }
+            let version = board_version(&tree);
+            manifest.boards.push(Entry {
+                path: rel,
+                tier: 1,
+                version,
+                current_format: version >= CURRENT_FORMAT_VERSION,
+                source: source.to_string(),
+            });
+        }
+    }
+    let out = root.join("corpus/manifest.toml");
+    fs::write(&out, manifest.to_toml()?).map_err(|e| format!("writing {out:?}: {e}"))?;
+    let current = manifest.current_format().count();
+    println!("scanned {scanned} board(s)");
+    for (reason, n) in &excluded {
+        println!("excluded {n}: {reason}");
+    }
+    println!(
+        "manifest: {} board(s), {current} current format, {} older",
+        manifest.boards.len(),
+        manifest.boards.len() - current
+    );
+    Ok(())
+}
+
+pub fn run_oracle(root: &Path) -> Result<(), String> {
+    let cli = oracle::find_cli_from_env().ok_or(
+        "no kicad-cli found: set LEADFRAME_KICAD_CLI, or put kicad-cli-nightly or kicad-cli on PATH",
+    )?;
+    let manifest = Manifest::load(root)?;
+    let entries: Vec<&Entry> = manifest.current_format().collect();
+    let summary = oracle::run(root, &entries, &cli)?;
+    println!(
+        "oracle {cli:?}: {} generated, {} already cached",
+        summary.generated, summary.cached
+    );
+    Ok(())
+}
