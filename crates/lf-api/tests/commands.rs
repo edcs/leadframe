@@ -723,3 +723,56 @@ fn a_failed_save_keeps_the_file_and_the_edits() {
     assert_eq!(ws.documents()[0].disk_hash, hash, "the old hash is kept");
     run(&mut ws, Command::Save { force: false }).unwrap();
 }
+
+/// A path outside the workspace gets the same answer whether or not its file exists, so
+/// `open_board` can't be used to find out what is on disk elsewhere.
+#[test]
+fn paths_outside_the_workspace_are_refused_alike() {
+    let dir = scratch("paths_outside_are_refused_alike");
+    let outside = dir.with_file_name("paths_outside_are_refused_alike-elsewhere");
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("there.kicad_pcb"), "(kicad_pcb)").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, dir.join("out")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.join("gone.kicad_pcb"),
+            dir.join("dangling.kicad_pcb"),
+        )
+        .unwrap();
+    }
+    let mut ws = Workspace::new(&dir);
+    let refusal = |ws: &mut Workspace, path: String| {
+        let err = run(ws, Command::OpenBoard { path: path.clone() }).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{path}: {err}");
+        assert_eq!(
+            err.message,
+            format!("{path:?} is outside the workspace directory")
+        );
+    };
+    let up = "../paths_outside_are_refused_alike-elsewhere";
+    refusal(&mut ws, format!("{up}/there.kicad_pcb"));
+    refusal(&mut ws, format!("{up}/missing.kicad_pcb"));
+    refusal(&mut ws, format!("{up}/no-dir/missing.kicad_pcb"));
+    refusal(&mut ws, "no-dir/../../x/missing.kicad_pcb".into());
+    let abs = outside.canonicalize().unwrap();
+    refusal(&mut ws, abs.join("there.kicad_pcb").display().to_string());
+    refusal(&mut ws, abs.join("missing.kicad_pcb").display().to_string());
+    #[cfg(unix)]
+    {
+        refusal(&mut ws, "out/there.kicad_pcb".into());
+        refusal(&mut ws, "out/missing.kicad_pcb".into());
+        refusal(&mut ws, "dangling.kicad_pcb".into());
+    }
+    // Inside, a missing file is still just missing.
+    assert_eq!(
+        code(run(
+            &mut ws,
+            Command::OpenBoard {
+                path: "no-dir/missing.kicad_pcb".into()
+            }
+        )),
+        ErrorCode::NotFound
+    );
+}

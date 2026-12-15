@@ -140,15 +140,21 @@ pub fn locate_board(root: &Path, path: &str) -> Result<(PathBuf, String), ApiErr
         )));
     }
     let root = root.canonicalize().map_err(|e| file_error(root, &e))?;
-    let full = root
-        .join(relative)
-        .canonicalize()
-        .map_err(|e| file_error(relative, &e))?;
-    let Ok(inside) = full.strip_prefix(&root) else {
-        return Err(ApiError::invalid(format!(
-            "{path:?} is outside the workspace directory"
-        )));
+    // Where the path leads is settled before whether the file is there, so a path outside
+    // the workspace gets the same answer whether or not its file exists.
+    let (full, exists) = follow_path(&root.join(relative));
+    let inside = match full.as_deref().map(|full| full.strip_prefix(&root)) {
+        Some(Ok(inside)) => inside,
+        _ => {
+            return Err(ApiError::invalid(format!(
+                "{path:?} is outside the workspace directory"
+            )));
+        }
     };
+    if !exists {
+        return Err(ApiError::not_found(format!("{path:?} doesn't exist")));
+    }
+    let full = root.join(inside);
     let key = inside
         .components()
         .filter_map(|c| match c {
@@ -158,6 +164,45 @@ pub fn locate_board(root: &Path, path: &str) -> Result<(PathBuf, String), ApiErr
         .collect::<Vec<_>>()
         .join("/");
     Ok((full, key))
+}
+
+/// Where `path` (absolute) leads, with links followed, and whether it exists. For a path that
+/// doesn't exist, the longest part that does is resolved and the rest applied to it as
+/// written; a missing directory can't be a link, so `..` there just steps back. If the first
+/// missing part is a dangling link, where it leads is unknown: `None`.
+fn follow_path(path: &Path) -> (Option<PathBuf>, bool) {
+    if let Ok(full) = path.canonicalize() {
+        return (Some(full), true);
+    }
+    let mut rest = Vec::new();
+    let mut base = path;
+    let found = loop {
+        let (Some(parent), Some(name)) = (base.parent(), base.file_name()) else {
+            break None;
+        };
+        rest.push(name);
+        if let Ok(parent) = parent.canonicalize() {
+            break Some(parent);
+        }
+        base = parent;
+    };
+    let Some(mut full) = found else {
+        return (None, false);
+    };
+    rest.reverse();
+    if let Some(first) = rest.first()
+        && std::fs::symlink_metadata(full.join(first)).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return (None, false);
+    }
+    for part in rest {
+        if part == ".." {
+            full.pop();
+        } else if part != "." {
+            full.push(part);
+        }
+    }
+    (Some(full), false)
 }
 
 /// What `open_board` and `list_open` say about an open board.
