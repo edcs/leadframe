@@ -21,7 +21,7 @@ pub use normalise::normalise_as_saved;
 pub use project::parse_project;
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::read_project;
-pub use reader::{ReadError, item_from_sexpr, read_board};
+pub use reader::{ItemTree, ReadError, item_from_sexpr, item_from_sexpr_in, read_board};
 #[cfg(not(target_arch = "wasm32"))]
 pub use save::save_atomic;
 pub use writer::{

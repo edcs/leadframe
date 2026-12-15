@@ -108,14 +108,19 @@ pub(crate) fn fixup_embedded_data(board: &mut Board) {
         .filter(|(_, i)| matches!(i, BoardItem::Footprint(_)))
         .map(|(id, _)| *id)
         .collect();
-    let files = board.embedded_files.clone();
     for id in ids {
-        if let Some(BoardItem::Footprint(fp)) = board.item_mut(&id) {
-            for (name, file) in &mut fp.embedded_files {
-                if let Some(board_file) = files.get(name) {
-                    file.data.clone_from(&board_file.data);
-                    file.checksum.clone_from(&board_file.checksum);
-                }
+        fixup_footprint_embedded_data(board, &id);
+    }
+}
+
+/// [`fixup_embedded_data`] for the one footprint `id`.
+pub(crate) fn fixup_footprint_embedded_data(board: &mut Board, id: &lf_board::ItemId) {
+    let files = board.embedded_files.clone();
+    if let Some(BoardItem::Footprint(fp)) = board.item_mut(id) {
+        for (name, file) in &mut fp.embedded_files {
+            if let Some(board_file) = files.get(name) {
+                file.data.clone_from(&board_file.data);
+                file.checksum.clone_from(&board_file.checksum);
             }
         }
     }
