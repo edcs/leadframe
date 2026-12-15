@@ -1,6 +1,7 @@
 //! Geometry and unit types (ported from KiCad's libs/kimath).
 
 pub mod angle;
+pub mod arc;
 pub mod box2;
 pub mod poly;
 pub mod units;

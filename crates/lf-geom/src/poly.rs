@@ -51,6 +51,41 @@ impl ShapeLineChain {
         self.shapes.push((-1, -1));
     }
 
+    /// `Append( const SHAPE_ARC& )`, without the polyline conversion: the arc contributes its
+    /// start, mid and end points, and the stored arc keeps them. A start point equal to the
+    /// last point is shared with it, as `Append( const SHAPE_LINE_CHAIN& )` shares it.
+    pub fn append_arc(&mut self, mut arc: ShapeArc) {
+        arc.width = 0;
+        let index = self.arcs.len() as isize;
+        self.arcs.push(arc);
+        match self.points.last() {
+            Some(last) if *last == arc.start => {
+                let shape = self.shapes.last_mut().expect("one shape per point");
+                if *shape == (-1, -1) {
+                    shape.0 = index;
+                } else {
+                    shape.1 = index;
+                }
+            }
+            _ => {
+                self.points.push(arc.start);
+                self.shapes.push((index, -1));
+            }
+        }
+        for p in [arc.mid, arc.end] {
+            self.points.push(p);
+            self.shapes.push((index, -1));
+        }
+    }
+
+    /// `ArcIndex( i )`: the arc point `i` belongs to, or `None` for a plain point. A point
+    /// shared by two arcs belongs to the second.
+    pub fn arc_index(&self, i: usize) -> Option<usize> {
+        let (first, second) = self.shapes[i];
+        let index = if second != -1 { second } else { first };
+        usize::try_from(index).ok()
+    }
+
     pub fn point_count(&self) -> usize {
         self.points.len()
     }
@@ -122,5 +157,57 @@ impl ShapePolySet {
 
     pub fn is_empty(&self) -> bool {
         self.polys.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(x: i32, y: i32) -> Vector2I {
+        Vector2I::new(x, y)
+    }
+
+    #[test]
+    fn an_arc_starting_at_the_last_point_shares_it() {
+        let mut chain = ShapeLineChain::new();
+        chain.append(v(0, 0));
+        chain.append_arc(ShapeArc {
+            start: v(0, 0),
+            mid: v(5, 5),
+            end: v(10, 0),
+            width: 7,
+        });
+        assert_eq!(chain.point_count(), 3);
+        assert_eq!(chain.arc_index(0), Some(0));
+        assert_eq!(chain.arc_index(2), Some(0));
+        assert_eq!(chain.arcs[0].width, 0);
+    }
+
+    #[test]
+    fn a_second_arc_takes_the_shared_end_point() {
+        let mut chain = ShapeLineChain::new();
+        chain.append_arc(ShapeArc {
+            start: v(0, 0),
+            mid: v(5, 5),
+            end: v(10, 0),
+            width: 0,
+        });
+        chain.append_arc(ShapeArc {
+            start: v(10, 0),
+            mid: v(15, -5),
+            end: v(20, 0),
+            width: 0,
+        });
+        assert_eq!(chain.point_count(), 5);
+        assert_eq!(chain.arc_index(2), Some(1));
+        assert_eq!(chain.arc_index(1), Some(0));
+    }
+
+    #[test]
+    fn plain_points_have_no_arc() {
+        let mut chain = ShapeLineChain::new();
+        chain.append(v(1, 2));
+        assert_eq!(chain.arc_index(0), None);
     }
 }
