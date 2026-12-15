@@ -4,8 +4,8 @@
 
 use lf_conformance::manifest::workspace_root;
 use lf_conformance::{
-    Manifest, Outcome, check_oracle_idempotent, check_self_roundtrip, format_failure, oracle,
-    raw_writer,
+    Allowlist, Manifest, Outcome, check_board, check_oracle_idempotent_with, check_self_roundtrip,
+    format_failure, oracle, raw_writer,
 };
 
 fn manifest() -> Manifest {
@@ -41,11 +41,28 @@ fn raw_self_roundtrip_current_format() {
     assert_all(results);
 }
 
+/// The board reader and writer, as a writer function for the checks.
+fn board_writer(text: &str) -> Result<String, String> {
+    let board = lf_pcb_io::read_board(text).map_err(|e| e.to_string())?;
+    lf_pcb_io::write_board(&board).map_err(|e| e.to_string())
+}
+
+/// Two checks against the oracle, on every current-format board it has output for.
+///
+/// (a) Asserted: the board writer reproduces KiCad 11's own output from that output, byte for
+/// byte. That proves the board framework, the raw fallback and the header stamping on
+/// canonical text.
+///
+/// (b) Reported, not asserted yet: converting the corpus input itself. KiCad's re-save of an
+/// older board can add defaults and reorder or rename fields, and raw children can't do that.
+/// The gap closes as item families are typed, and becomes a gate once the corpus census says
+/// it can. The per-board list goes to `target/conformance/conversion.txt`.
 #[test]
-fn oracle_output_is_raw_idempotent() {
+fn all_raw_roundtrip() {
     let root = workspace_root();
     let manifest = manifest();
-    let mut results = Vec::new();
+    let mut gate = Vec::new();
+    let mut conversion = Vec::new();
     let mut skipped = 0;
     for entry in manifest.current_format() {
         let input = std::fs::read(root.join(&entry.path)).unwrap();
@@ -53,8 +70,126 @@ fn oracle_output_is_raw_idempotent() {
             skipped += 1;
             continue;
         }
-        results.push((entry.clone(), check_oracle_idempotent(entry)));
+        gate.push((
+            entry.clone(),
+            check_oracle_idempotent_with(entry, &board_writer),
+        ));
+        conversion.push((entry.clone(), check_board(entry, &board_writer)));
     }
     oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
+    report_conversion(&root, &conversion);
+    assert_all(gate);
+}
+
+fn report_conversion(root: &std::path::Path, results: &[(lf_conformance::Entry, Outcome)]) {
+    let matching = results.iter().filter(|(_, o)| *o == Outcome::Pass).count();
+    let failures: Vec<String> = results
+        .iter()
+        .filter(|(_, o)| *o != Outcome::Pass)
+        .map(|(e, o)| format_failure(e, o))
+        .collect();
+    let dir = root.join("target/conformance");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("conversion.txt");
+    let mut text = format!(
+        "{matching} of {} current-format inputs convert to the oracle's output.\n\n",
+        results.len()
+    );
+    text.push_str(&failures.join("\n"));
+    std::fs::write(&path, text).unwrap();
+    println!(
+        "input conversion: {matching} of {} current-format inputs match the oracle; failures in {}",
+        results.len(),
+        path.display()
+    );
+}
+
+/// The header the board writer stamps on every file.
+fn stamped_header() -> String {
+    format!(
+        "(kicad_pcb\n\t(version {})\n\t(generator \"{}\")\n\t(generator_version \"{}\")\n",
+        lf_pcb_io::SEXPR_BOARD_FILE_VERSION,
+        lf_pcb_io::GENERATOR,
+        lf_pcb_io::GENERATOR_VERSION
+    )
+}
+
+/// Swaps a KiCad-saved file's four header lines for the stamped ones, or `None` when the file
+/// doesn't start with KiCad's header layout.
+fn with_stamped_header(text: &str) -> Option<String> {
+    let mut lines = text.splitn(5, '\n');
+    let first: Vec<&str> = lines.by_ref().take(4).collect();
+    let kicad_layout = first.len() == 4
+        && first[0] == "(kicad_pcb"
+        && first[1].starts_with("\t(version ")
+        && first[2].starts_with("\t(generator ")
+        && first[3].starts_with("\t(generator_version ");
+    kicad_layout.then(|| format!("{}{}", stamped_header(), lines.next().unwrap_or("")))
+}
+
+/// The local stand-in for the oracle. A board KiCad saved at the current file version is
+/// already its own oracle output, so the board writer must give back its bytes.
+#[test]
+fn board_writer_keeps_current_version_boards() {
+    let root = workspace_root();
+    let excused = Allowlist::load(&root).unwrap();
+    let mut results = Vec::new();
+    for entry in manifest().current_format() {
+        if entry.version != lf_pcb_io::SEXPR_BOARD_FILE_VERSION
+            || excused.non_canonical.contains_key(&entry.path)
+        {
+            continue;
+        }
+        results.push((entry.clone(), check_self_roundtrip(entry, &board_writer)));
+    }
+    assert!(
+        !results.is_empty(),
+        "no current-version board in the corpus"
+    );
+    println!(
+        "board writer: {} current-version board(s) checked",
+        results.len()
+    );
     assert_all(results);
+}
+
+/// The wider local stand-in: every KiCad-saved current-format board must come back unchanged
+/// apart from the stamped header. Raw children make the writer a parse and print plus the
+/// header and KiCad's section order, so this holds until typed families start to change
+/// content.
+#[test]
+fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
+    let root = workspace_root();
+    let excused = Allowlist::load(&root).unwrap();
+    let mut checked = 0;
+    let mut failures = Vec::new();
+    for entry in manifest().current_format() {
+        if excused.non_canonical.contains_key(&entry.path) {
+            continue;
+        }
+        let input = std::fs::read_to_string(root.join(&entry.path)).unwrap();
+        let Some(expected) = with_stamped_header(&input) else {
+            continue;
+        };
+        checked += 1;
+        match board_writer(&input) {
+            Ok(out) if out == expected => {}
+            Ok(out) => {
+                let line = expected
+                    .lines()
+                    .zip(out.lines())
+                    .position(|(a, b)| a != b)
+                    .map_or(0, |i| i + 1);
+                failures.push(format!("{}: first difference at line {line}", entry.path));
+            }
+            Err(e) => failures.push(format!("{}: {e}", entry.path)),
+        }
+    }
+    println!("board writer: {checked} KiCad-saved current-format board(s) checked");
+    assert!(
+        failures.is_empty(),
+        "{} board(s) differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

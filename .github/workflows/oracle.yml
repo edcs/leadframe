@@ -52,6 +52,14 @@ jobs:
         env:
           LEADFRAME_KICAD_CLI: kicad-cli-nightly
 
+      - name: Upload oracle output
+        uses: actions/upload-artifact@v4
+        with:
+          name: kicad-oracle
+          path: target/oracle/
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Run conformance tests
         run: cargo test -j 8 -p lf-conformance
         env:

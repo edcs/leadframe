@@ -10,6 +10,7 @@ pub mod oracle;
 
 pub use compare::{
     Outcome, check_board, check_board_in, check_oracle_idempotent, check_oracle_idempotent_in,
-    check_self_roundtrip, format_failure, raw_writer,
+    check_oracle_idempotent_with, check_oracle_idempotent_with_in, check_self_roundtrip,
+    format_failure, raw_writer,
 };
 pub use manifest::{Allowlist, Entry, Manifest, workspace_root};
