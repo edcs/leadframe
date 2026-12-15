@@ -21,10 +21,20 @@ fn point(name: &str, p: Vector2I) -> Node {
     list(name, vec![num(p.x), num(p.y)])
 }
 
-/// `STROKE_PARAMS::Format` of `PCB_SHAPE::GetStroke`, which clamps a negative width to zero.
+/// `PCB_SHAPE::GetStroke`: the stored stroke with a negative width clamped to zero, which is
+/// what a shape or a text box writes.
+pub(super) fn shape_stroke(stroke: &Stroke) -> Stroke {
+    Stroke {
+        width: stroke.width.max(0),
+        ..*stroke
+    }
+}
+
+/// `STROKE_PARAMS::Format`: the width as given. A shape's stroke comes through
+/// [`shape_stroke`] first; a table's border and separator strokes are written as stored.
 pub(super) fn format_stroke(stroke: &Stroke) -> Node {
     let mut items = vec![
-        list("width", vec![num(stroke.width.max(0))]),
+        list("width", vec![num(stroke.width)]),
         list("type", vec![sym(stroke.style.token())]),
     ];
     if !stroke.color.is_unspecified() {
@@ -150,7 +160,7 @@ pub(crate) fn format_pcb_shape(
         }
     };
 
-    items.push(format_stroke(&shape.stroke));
+    items.push(format_stroke(&shape_stroke(&shape.stroke)));
 
     // A closed shape has no ends to put a line ending on.
     if !shape.is_closed() {

@@ -13,7 +13,7 @@ use super::eda_text::{
     format_uuid,
 };
 use super::header::{boolean, list, num, sym, text};
-use super::pcb_shape::format_stroke;
+use super::pcb_shape::{format_stroke, shape_stroke};
 use crate::parse::pcb_shape::Parent;
 
 /// `format( const PCB_TEXT* )`. `fp_kind` is the word that follows `fp_text`.
@@ -138,7 +138,7 @@ fn format_textbox(
     items.push(format_eda_text(&tb.text));
     if span.is_none() {
         items.push(boolean("border", tb.border));
-        items.push(format_stroke(&tb.shape.stroke));
+        items.push(format_stroke(&shape_stroke(&tb.shape.stroke)));
     }
     items.push(boolean("knockout", tb.knockout));
     if let Some(cache) = &tb.text.render_cache {

@@ -16,9 +16,9 @@ use crate::parse::zone::teardrop_uuid_name;
 ///
 /// - **Stroke widths.** `PCB_SHAPE::GetWidth` clamps a negative width to 0, and `GetStroke`
 ///   uses it (pcb_shape.cpp:751-758, 1098-1102), so the writer writes 0 for the -1 a file can
-///   hold. That covers shapes, text boxes and table cells, which are `PCB_SHAPE`s. Table
-///   border and separator strokes are clamped too, because this writer writes them through the
-///   same function.
+///   hold. That covers shapes and text boxes, which are `PCB_SHAPE`s. A table cell writes no
+///   stroke, and a table writes its border and separator strokes as stored
+///   (`GetBorderStroke().Format`, pcb_io_kicad_sexpr.cpp:2810, 2819), so -1 survives there.
 /// - **Front and back copper.** `formatLayers` writes a pad on every board copper layer, or on
 ///   front and back copper alone, as `*.Cu` (pcb_io_kicad_sexpr.cpp:1925-1942), and the parser
 ///   reads `*.Cu` as all 32 copper layers (`m_layerMasks[ "*.Cu" ]`, parser.cpp:128).
@@ -42,13 +42,6 @@ pub fn normalise_as_saved(board: &Board) -> Board {
         match board.item_mut(id) {
             Some(BoardItem::Shape(shape)) => clamp(&mut shape.stroke),
             Some(BoardItem::TextBox(text_box)) => clamp(&mut text_box.shape.stroke),
-            Some(BoardItem::Table(table)) => {
-                clamp(&mut table.border_stroke);
-                clamp(&mut table.separators_stroke);
-                for cell in &mut table.cells {
-                    clamp(&mut cell.text_box.shape.stroke);
-                }
-            }
             Some(BoardItem::Pad(pad)) => {
                 let mask = pad.layer_set();
                 let copper = mask.0 & cu_board.0;

@@ -101,6 +101,24 @@ fn a_board_table_writes_and_reads_back() {
     assert_eq!(tables(&board), tables(&again));
 }
 
+/// A table's border with no width (-1, which `PCB_TABLE` draws without its outside edge,
+/// pcb_table.cpp:759) is written as stored, `(width -0.000001)`, as `STROKE_PARAMS::Format`
+/// writes `GetBorderStroke()`; the getter doesn't clamp the way a shape's does.
+#[test]
+fn a_table_border_with_no_width_keeps_it() {
+    let text = TABLE.replacen(
+        "(border (external yes) (header yes) (stroke (width 0.1)",
+        "(border (external yes) (header yes) (stroke (width -0.000001)",
+        1,
+    );
+    let board = read_board(&board_text(&text)).unwrap();
+    assert_eq!(tables(&board)[0].border_stroke.width, -1);
+    let written = write_board(&board).unwrap();
+    assert!(written.contains("(width -0.000001)"), "{written}");
+    let again = read_board(&written).unwrap();
+    assert_eq!(tables(&board), tables(&again));
+}
+
 /// A cell that spans columns keeps its `span`, and a table that gives no UUID writes none.
 #[test]
 fn a_spanning_cell_and_a_missing_uuid_are_kept() {
