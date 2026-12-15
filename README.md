@@ -172,6 +172,18 @@ pnpm -C web test --maxWorkers=4
 
 `Viewer` is the browser's copy of the open board. Give it the server's snapshot with `load_snapshot(text, revision, text_variables_json)`, feed it each `change_set` frame's JSON to `apply_change_set`, and call `render()` for a frame. `Viewer.headless(width, height)` has no canvas, so it runs in Node, where `render()` does nothing.
 
+The browser view draws with WebGL2. WebGPU is opt-in: add `?gpu=webgpu` to the address. It isn't checked on real desktop GPUs yet, and on the software adapter in headless Chromium it draws a blank canvas, so leave it off unless you are testing it. A GPU error or a lost device is logged to the browser console.
+
+Three scripts in `web/scripts/browser/` drive a real Chromium (through `playwright-core`) against a running `leadframe serve` on a scratch copy of a demo project. Set `LEADFRAME_CHROMIUM` to a Chromium binary, or install one with `pnpm -C web exec playwright-core install chromium`; `LEADFRAME_URL` points at a server that isn't on the default address.
+
+```sh
+pnpm -C web browser:hero --select U3 --out .github/assets/hero.png   # regenerate the README screenshot
+pnpm -C web browser:drag     # drag in one browser, check a second one sees it; keys and save
+pnpm -C web browser:perf --board big.kicad_pcb   # load time, heap, pan and zoom frame times
+```
+
+`pnpm -C web check` type-checks the app and runs in `pnpm -C web build`.
+
 Conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force` from KiCad's nightly build. On Fedora, install it with:
 
 ```sh
