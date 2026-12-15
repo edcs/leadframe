@@ -181,11 +181,11 @@ fn round_trips_many_boards() {
             continue;
         }
         for args in tokens(&text, "at") {
-            if let [_, _, a] = args.as_slice() {
-                if is_number(a) {
-                    assert_eq!(format_angle(a.parse().unwrap()), *a, "{}", path.display());
-                    angles += 1;
-                }
+            if let [_, _, a] = args.as_slice()
+                && is_number(a)
+            {
+                assert_eq!(format_angle(a.parse().unwrap()), *a, "{}", path.display());
+                angles += 1;
             }
         }
         for args in tokens(&text, "width") {
