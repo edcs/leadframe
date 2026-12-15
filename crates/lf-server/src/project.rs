@@ -1,0 +1,165 @@
+// Ported from KiCad: none (Leadframe's design server)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The project directory and its open boards.
+//!
+//! A board opens on its first `open_board` or `subscribe` and stays open until the server
+//! stops. Board names are matched as [`lf_api::Workspace`] matches them (the handle, the path,
+//! the file name, or the only open board), except that a path is canonicalised first, so a
+//! path through a symbolic link finds the board it leads to.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use lf_api::{ApiError, Command, Document, Envelope, ErrorCode, OpenBoards, locate_board};
+use lf_commit::Origin;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::session::{SessionHandle, Subscription};
+use crate::watch::Watcher;
+
+/// The project directory and the sessions of its open boards.
+pub struct Project {
+    root: PathBuf,
+    boards: Mutex<Vec<SessionHandle>>,
+    /// Held while a board is being opened, so two requests don't open it twice.
+    opening: tokio::sync::Mutex<()>,
+    watcher: Watcher,
+}
+
+impl Project {
+    /// The project in directory `root`, with no boards open.
+    pub fn new(root: &Path) -> io::Result<Project> {
+        let root = root.canonicalize()?;
+        if !root.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                format!("{} is not a directory", root.display()),
+            ));
+        }
+        Ok(Project {
+            root,
+            boards: Mutex::new(Vec::new()),
+            opening: tokio::sync::Mutex::new(()),
+            watcher: Watcher::new()?,
+        })
+    }
+
+    /// The project directory, canonical.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Runs one command: `open_board` and `list_open` here, the rest in the board's session.
+    pub async fn execute(&self, envelope: Envelope, origin: Origin) -> Result<Value, ApiError> {
+        match &envelope.command {
+            Command::OpenBoard { path } => {
+                let board = self.open(path).await?;
+                to_json(&board.info().await?)
+            }
+            Command::ListOpen => {
+                let mut boards = Vec::new();
+                for board in self.sessions() {
+                    boards.push(board.info().await?);
+                }
+                to_json(&OpenBoards { boards })
+            }
+            _ => {
+                let board = self.find(envelope.board.as_deref())?;
+                board.execute(envelope, origin).await
+            }
+        }
+    }
+
+    /// Subscribes to the board `name` names, opening it if it is a board file that isn't
+    /// open yet.
+    pub async fn subscribe(&self, name: &str) -> Result<(SessionHandle, Subscription), ApiError> {
+        let board = match self.open(name).await {
+            Ok(board) => board,
+            Err(e) => self.find(Some(name)).map_err(|_| e)?,
+        };
+        let subscription = board.subscribe().await?;
+        Ok((board, subscription))
+    }
+
+    /// The session of the board at `path`, relative to the project directory or absolute,
+    /// opened if it isn't open yet.
+    pub async fn open(&self, path: &str) -> Result<SessionHandle, ApiError> {
+        let (full, key) = locate_board(&self.root, path)?;
+        let _opening = self.opening.lock().await;
+        if let Some(board) = self.sessions().into_iter().find(|b| b.path() == full) {
+            return Ok(board);
+        }
+        let doc = {
+            let full = full.clone();
+            tokio::task::spawn_blocking(move || Document::open(&full, key))
+                .await
+                .map_err(|e| ApiError::internal(format!("opening the board failed: {e}")))??
+        };
+        let board = SessionHandle::spawn(doc)
+            .map_err(|e| ApiError::internal(format!("the board's session can't start: {e}")))?;
+        if let Err(e) = self.watcher.add(&board) {
+            // The board still works; edits made outside the server just aren't seen.
+            tracing::warn!("{} can't be watched for changes: {e}", board.key());
+        }
+        self.lock().push(board.clone());
+        Ok(board)
+    }
+
+    /// The board a command goes to: the one with this handle, path or file name, or the only
+    /// one open.
+    pub fn find(&self, name: Option<&str>) -> Result<SessionHandle, ApiError> {
+        let boards = self.sessions();
+        let Some(name) = name else {
+            return match boards.as_slice() {
+                [] => Err(ApiError::not_found(
+                    "no board is open; use open_board first",
+                )),
+                [only] => Ok(only.clone()),
+                _ => Err(ApiError::new(
+                    ErrorCode::AmbiguousBoard,
+                    format!("{} boards are open; say which with `board`", boards.len()),
+                )),
+            };
+        };
+        if let Some(board) = boards.iter().find(|b| b.key() == name) {
+            return Ok(board.clone());
+        }
+        if let Ok((full, _)) = locate_board(&self.root, name)
+            && let Some(board) = boards.iter().find(|b| b.path() == full)
+        {
+            return Ok(board.clone());
+        }
+        let by_file: Vec<&SessionHandle> = boards
+            .iter()
+            .filter(|b| b.path().file_name().is_some_and(|f| f == name))
+            .collect();
+        match by_file.as_slice() {
+            [board] => Ok((*board).clone()),
+            [] => Err(ApiError::not_found(format!("no open board is {name:?}"))),
+            _ => Err(ApiError::new(
+                ErrorCode::AmbiguousBoard,
+                format!("several open boards are called {name:?}; give the path"),
+            )),
+        }
+    }
+
+    /// The open boards, in the order they were opened.
+    pub fn sessions(&self) -> Vec<SessionHandle> {
+        self.lock().clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<SessionHandle>> {
+        // A panic elsewhere while the list was held leaves it as it was: still usable.
+        self.boards
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<Value, ApiError> {
+    serde_json::to_value(value).map_err(|e| ApiError::internal(format!("result: {e}")))
+}
