@@ -1,1 +1,19 @@
-//! The wgpu board renderer.
+//! The wgpu board renderer: a scene of triangle meshes built from the board model, drawn in
+//! KiCad's layer order and colours, and footprint picking.
+
+mod camera;
+mod colors;
+mod convert_basic_shapes_to_polygon;
+mod layers;
+mod pad_shape;
+mod pick;
+mod pipeline;
+mod scene;
+mod tessellate;
+
+pub use camera::Camera;
+pub use colors::{Color, ColorTheme, Opacity};
+pub use layers::{LayerMask, RenderLayer, draw_order};
+pub use pick::pick_footprint;
+pub use pipeline::{RenderError, Renderer};
+pub use scene::{LayerMesh, Scene};

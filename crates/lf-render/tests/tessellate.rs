@@ -1,0 +1,501 @@
+// Ported from KiCad: none (tests for Leadframe's renderer scene)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Scene-level tests: what the scene builder draws, its colours, its layer order and picking.
+
+use lf_board::padstack::{PadShape, RECT_CHAMFER_TOP_LEFT};
+use lf_board::{
+    Arc, Board, BoardItem, FillMode, Footprint, Header, ItemId, Kiid, Pad, PadAttrib, PcbLayerId,
+    Shape, ShapeKind, Track, Via, Zone,
+};
+use lf_geom::{EdaAngle, ShapeLineChain, ShapePolySet, Vector2I, mm_to_iu};
+use lf_render::{Camera, Color, ColorTheme, RenderLayer, Scene, pick_footprint};
+
+fn header() -> Header {
+    Header {
+        version: 20261031,
+        generator: "pcbnew".into(),
+        generator_version: Some("10.99".into()),
+    }
+}
+
+fn id(n: u16) -> ItemId {
+    let mut b = [0; 16];
+    b[14] = (n >> 8) as u8;
+    b[15] = n as u8;
+    Kiid::from_bytes(b)
+}
+
+fn mm(v: f64) -> i32 {
+    mm_to_iu(v)
+}
+
+fn pt(x: f64, y: f64) -> Vector2I {
+    Vector2I::new(mm(x), mm(y))
+}
+
+fn track(start: Vector2I, end: Vector2I, width: i32, layer: PcbLayerId) -> BoardItem {
+    BoardItem::Track(Track {
+        start,
+        end,
+        width,
+        layer,
+        ..Track::default()
+    })
+}
+
+/// Bounds in millimetres, rounded to the nanometre the mesh holds.
+fn bounds_mm(scene: &Scene, layer: RenderLayer) -> [f64; 4] {
+    let b = scene
+        .mesh(layer)
+        .and_then(|m| m.bounds())
+        .expect("the layer has triangles");
+    b.map(|v| (v / 1_000.0).round() / 1_000.0)
+}
+
+/// An SMD pad of `w` by `h` millimetres at `at` in its footprint.
+fn smd_pad(at: Vector2I, w: f64, h: f64, side: PcbLayerId) -> Pad {
+    let mut pad = Pad::default();
+    pad.set_attribute(PadAttrib::Smd);
+    pad.lib_pos = at;
+    pad.padstack
+        .set_shape(PadShape::Rectangle, PcbLayerId::F_CU);
+    pad.padstack
+        .set_size(Vector2I::new(mm(w), mm(h)), PcbLayerId::F_CU);
+    let mask = if side == PcbLayerId::B_CU {
+        PcbLayerId::B_MASK
+    } else {
+        PcbLayerId::F_MASK
+    };
+    pad.set_layer_set(lf_board::LayerSet::from_layers(&[side, mask]));
+    pad
+}
+
+/// Adds a footprint at `pos` with one pad of `size` millimetres, on the front or the back.
+fn add_footprint(
+    board: &mut Board,
+    fp_id: ItemId,
+    pad_id: ItemId,
+    pos: Vector2I,
+    size: f64,
+    back: bool,
+) {
+    let side = if back {
+        PcbLayerId::B_CU
+    } else {
+        PcbLayerId::F_CU
+    };
+    let mut fp = Footprint {
+        layer: side,
+        pads: vec![pad_id],
+        ..Footprint::default()
+    };
+    fp.transform.translate = pos;
+    board
+        .add_item(fp_id, BoardItem::Footprint(Box::new(fp)))
+        .unwrap();
+    board
+        .add_owned_item(
+            pad_id,
+            BoardItem::Pad(Box::new(smd_pad(Vector2I::default(), size, size, side))),
+        )
+        .unwrap();
+}
+
+#[test]
+fn track_quad_has_round_caps() {
+    let mut board = Board::new(header());
+    board
+        .add_item(
+            id(1),
+            track(pt(0.0, 0.0), pt(10.0, 0.0), mm(0.25), PcbLayerId::F_CU),
+        )
+        .unwrap();
+    let scene = Scene::build(&board);
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::Board(PcbLayerId::F_CU)),
+        [-0.125, -0.125, 10.125, 0.125]
+    );
+}
+
+#[test]
+fn default_theme_fcu() {
+    let theme = ColorTheme::kicad_default();
+    // `{ F_Cu, CSS_COLOR( 200, 52, 52, 1 ) }` in builtin_color_themes.h.
+    assert_eq!(
+        theme.layer(PcbLayerId::F_CU),
+        Color::from_css_rgba(200, 52, 52, 1.0)
+    );
+    assert_eq!(
+        theme.background,
+        Color::from_css_rgba(0, 16, 35, 1.0),
+        "LAYER_PCB_BACKGROUND"
+    );
+    // `LoadColors` draws plated holes in the background colour.
+    assert_eq!(
+        theme.render_color(RenderLayer::PadPlatedHoles),
+        theme.background
+    );
+}
+
+#[test]
+fn pick_topmost() {
+    let mut board = Board::new(header());
+    // The back footprint comes later in the file, so it is drawn later; the front one still
+    // wins while F.Cu is the active layer.
+    add_footprint(&mut board, id(1), id(2), pt(10.0, 10.0), 2.0, false);
+    add_footprint(&mut board, id(3), id(4), pt(10.5, 10.0), 2.0, true);
+    let scene = Scene::build(&board);
+    assert_eq!(pick_footprint(&scene, &board, pt(10.2, 10.0)), Some(id(1)));
+    // Only the back footprint is under this point.
+    assert_eq!(pick_footprint(&scene, &board, pt(11.3, 10.0)), Some(id(3)));
+    assert_eq!(pick_footprint(&scene, &board, pt(30.0, 30.0)), None);
+}
+
+#[test]
+fn later_drawn_wins_among_footprints_on_one_side() {
+    let mut board = Board::new(header());
+    add_footprint(&mut board, id(1), id(2), pt(0.0, 0.0), 2.0, false);
+    add_footprint(&mut board, id(3), id(4), pt(0.5, 0.0), 2.0, false);
+    let scene = Scene::build(&board);
+    assert_eq!(pick_footprint(&scene, &board, pt(0.2, 0.0)), Some(id(3)));
+}
+
+#[test]
+fn picking_uses_the_courtyard_when_there_is_one() {
+    let mut board = Board::new(header());
+    add_footprint(&mut board, id(1), id(2), pt(0.0, 0.0), 1.0, false);
+    // A 6 mm courtyard square around the 1 mm pad.
+    let courtyard = Shape {
+        kind: ShapeKind::Rectangle,
+        start: pt(-3.0, -3.0),
+        end: pt(3.0, 3.0),
+        layer: PcbLayerId::F_CRTYD,
+        ..Shape::default()
+    };
+    board
+        .add_owned_item(id(5), BoardItem::Shape(Box::new(courtyard)))
+        .unwrap();
+    if let Some(BoardItem::Footprint(fp)) = board.item_mut(&id(1)) {
+        fp.drawings.push(id(5));
+    }
+    let scene = Scene::build(&board);
+    assert_eq!(pick_footprint(&scene, &board, pt(2.5, 2.5)), Some(id(1)));
+    assert_eq!(pick_footprint(&scene, &board, pt(3.5, 0.0)), None);
+}
+
+#[test]
+fn footprint_children_follow_the_footprint_transform() {
+    let mut board = Board::new(header());
+    add_footprint(&mut board, id(1), id(2), pt(20.0, 10.0), 1.0, false);
+    if let Some(BoardItem::Pad(pad)) = board.item_mut(&id(2)) {
+        pad.lib_pos = pt(2.0, 0.0);
+    }
+    if let Some(BoardItem::Footprint(fp)) = board.item_mut(&id(1)) {
+        fp.transform.rotate = EdaAngle(90.0);
+    }
+    let scene = Scene::build(&board);
+    // (2, 0) turned a quarter turn counter-clockwise is (0, -2) on a Y-down board.
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::PadCopper(PcbLayerId::F_CU)),
+        [19.5, 7.5, 20.5, 8.5]
+    );
+}
+
+#[test]
+fn update_items_rebuilds_only_what_changed() {
+    let mut board = Board::new(header());
+    board
+        .add_item(
+            id(1),
+            track(pt(0.0, 0.0), pt(1.0, 0.0), mm(0.2), PcbLayerId::F_CU),
+        )
+        .unwrap();
+    board
+        .add_item(
+            id(2),
+            track(pt(0.0, 5.0), pt(1.0, 5.0), mm(0.2), PcbLayerId::B_CU),
+        )
+        .unwrap();
+    add_footprint(&mut board, id(3), id(4), pt(5.0, 5.0), 1.0, false);
+    let mut scene = Scene::build(&board);
+    let back = scene
+        .mesh(RenderLayer::Board(PcbLayerId::B_CU))
+        .unwrap()
+        .stamp();
+    let front = scene
+        .mesh(RenderLayer::Board(PcbLayerId::F_CU))
+        .unwrap()
+        .stamp();
+
+    // Move the front track and the footprint.
+    if let Some(BoardItem::Track(t)) = board.item_mut(&id(1)) {
+        t.end = pt(3.0, 0.0);
+    }
+    board.set_footprint_position(&id(3), pt(8.0, 5.0)).unwrap();
+    scene.update_items(&board, &[id(1), id(3)]);
+
+    assert_eq!(
+        scene
+            .mesh(RenderLayer::Board(PcbLayerId::B_CU))
+            .unwrap()
+            .stamp(),
+        back,
+        "the back layer is untouched"
+    );
+    assert_ne!(
+        scene
+            .mesh(RenderLayer::Board(PcbLayerId::F_CU))
+            .unwrap()
+            .stamp(),
+        front
+    );
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::Board(PcbLayerId::F_CU)),
+        [-0.1, -0.1, 3.1, 0.1]
+    );
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::PadCopper(PcbLayerId::F_CU)),
+        [7.5, 4.5, 8.5, 5.5]
+    );
+
+    // A removed item leaves the scene.
+    board.remove_item(&id(1));
+    scene.update_items(&board, &[id(1)]);
+    assert!(
+        scene
+            .mesh(RenderLayer::Board(PcbLayerId::F_CU))
+            .is_none_or(|m| m.bounds().is_none())
+    );
+}
+
+#[test]
+fn odd_geometry_does_not_panic() {
+    let mut board = Board::new(header());
+    // A zero-length track draws as a dot.
+    board
+        .add_item(
+            id(1),
+            track(pt(1.0, 1.0), pt(1.0, 1.0), mm(0.2), PcbLayerId::F_CU),
+        )
+        .unwrap();
+    // A degenerate arc: all three points the same, and a straight one.
+    for (n, (s, m, e)) in [
+        (pt(2.0, 2.0), pt(2.0, 2.0), pt(2.0, 2.0)),
+        (pt(0.0, 3.0), pt(1.0, 3.0), pt(2.0, 3.0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let arc = Arc {
+            track: Track {
+                start: s,
+                end: e,
+                width: mm(0.2),
+                ..Track::default()
+            },
+            mid: m,
+        };
+        board
+            .add_item(id(2 + n as u16), BoardItem::Arc(arc))
+            .unwrap();
+    }
+    // A zone with an empty fill and one with an empty outline in its fill.
+    let mut zone = Zone::default();
+    zone.set_filled_polys_list(PcbLayerId::F_CU, ShapePolySet::default());
+    board
+        .add_item(id(4), BoardItem::Zone(Box::new(zone)))
+        .unwrap();
+    let mut zone = Zone::default();
+    let mut fill = ShapePolySet::default();
+    fill.add_outline(ShapeLineChain::from_points(vec![pt(0.0, 0.0)], true));
+    zone.set_filled_polys_list(PcbLayerId::F_CU, fill);
+    board
+        .add_item(id(5), BoardItem::Zone(Box::new(zone)))
+        .unwrap();
+    // Shapes with no extent.
+    for (n, kind) in [
+        ShapeKind::Circle,
+        ShapeKind::Rectangle,
+        ShapeKind::Poly,
+        ShapeKind::Arc,
+        ShapeKind::Bezier,
+        ShapeKind::Ellipse,
+        ShapeKind::EllipseArc,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let shape = Shape {
+            kind,
+            fill: FillMode::FilledShape,
+            layer: PcbLayerId::F_SILKS,
+            ..Shape::default()
+        };
+        board
+            .add_item(id(10 + n as u16), BoardItem::Shape(Box::new(shape)))
+            .unwrap();
+    }
+    // A via with no drill and a pad of no size.
+    board
+        .add_item(id(20), BoardItem::Via(Box::default()))
+        .unwrap();
+    let mut fp = Footprint {
+        pads: vec![id(22)],
+        ..Footprint::default()
+    };
+    fp.transform.translate = pt(5.0, 5.0);
+    board
+        .add_item(id(21), BoardItem::Footprint(Box::new(fp)))
+        .unwrap();
+    let mut pad = smd_pad(Vector2I::default(), 0.0, 0.0, PcbLayerId::F_CU);
+    pad.padstack
+        .set_shape(PadShape::ChamferedRect, PcbLayerId::F_CU);
+    pad.padstack
+        .set_chamfer_positions(RECT_CHAMFER_TOP_LEFT, PcbLayerId::F_CU);
+    board
+        .add_owned_item(id(22), BoardItem::Pad(Box::new(pad)))
+        .unwrap();
+
+    let scene = Scene::build(&board);
+    assert!(scene.mesh(RenderLayer::Board(PcbLayerId::F_CU)).is_some());
+    assert_eq!(pick_footprint(&scene, &board, pt(5.0, 5.0)), Some(id(21)));
+}
+
+#[test]
+fn zone_fills_keep_their_holes() {
+    let mut board = Board::new(header());
+    let square = |x0: f64, y0: f64, s: f64| {
+        ShapeLineChain::from_points(
+            vec![
+                pt(x0, y0),
+                pt(x0 + s, y0),
+                pt(x0 + s, y0 + s),
+                pt(x0, y0 + s),
+            ],
+            true,
+        )
+    };
+    let mut fill = ShapePolySet::default();
+    let outline = fill.add_outline(square(0.0, 0.0, 10.0));
+    fill.add_hole(square(4.0, 4.0, 2.0), outline);
+    let mut zone = Zone::default();
+    zone.set_filled_polys_list(PcbLayerId::F_CU, fill);
+    board
+        .add_item(id(1), BoardItem::Zone(Box::new(zone)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let mesh = scene.mesh(RenderLayer::Zone(PcbLayerId::F_CU)).unwrap();
+    // 100 mm² less the 4 mm² hole.
+    let area = mesh.area() / 1e12;
+    assert!((area - 96.0).abs() < 1e-6, "area {area}");
+}
+
+#[test]
+fn pad_shapes_follow_kicad_polygons() {
+    let mut board = Board::new(header());
+    let mut fp = Footprint::default();
+    let shapes = [
+        PadShape::Circle,
+        PadShape::Oval,
+        PadShape::Rectangle,
+        PadShape::Trapezoid,
+        PadShape::RoundRect,
+        PadShape::ChamferedRect,
+    ];
+    for (n, shape) in shapes.into_iter().enumerate() {
+        let pad_id = id(10 + n as u16);
+        let mut pad = smd_pad(pt(5.0 * n as f64, 0.0), 2.0, 1.0, PcbLayerId::F_CU);
+        pad.padstack.set_shape(shape, PcbLayerId::F_CU);
+        if shape == PadShape::Circle {
+            pad.padstack.set_size(pt(2.0, 2.0), PcbLayerId::F_CU);
+        }
+        pad.padstack
+            .set_round_rect_radius_ratio(0.25, PcbLayerId::F_CU);
+        pad.padstack
+            .set_chamfer_positions(RECT_CHAMFER_TOP_LEFT, PcbLayerId::F_CU);
+        *pad.padstack.trapezoid_delta_size_mut(PcbLayerId::F_CU) = pt(0.0, 0.4);
+        board
+            .add_owned_item(pad_id, BoardItem::Pad(Box::new(pad)))
+            .unwrap();
+        fp.pads.push(pad_id);
+    }
+    board
+        .add_item(id(1), BoardItem::Footprint(Box::new(fp)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let mesh = scene
+        .mesh(RenderLayer::PadCopper(PcbLayerId::F_CU))
+        .unwrap();
+    // Every polygon stays inside its pad, and the shapes together cover close to their areas:
+    // a 2 mm disc, a 2x1 stadium, a 2x1 rectangle, a trapezoid of the same area, a rounded
+    // rectangle and a rectangle with one corner cut (KiCad rounds its other three corners).
+    let disc = std::f64::consts::PI;
+    let stadium = 1.0 + std::f64::consts::PI * 0.25;
+    let rounded = 2.0 - (4.0 - std::f64::consts::PI) * 0.25 * 0.25;
+    let chamfered = 2.0 - 0.5 * 0.2 * 0.2 - 3.0 * (1.0 - std::f64::consts::FRAC_PI_4) * 0.25 * 0.25;
+    let expected = disc + stadium + 2.0 + 2.0 + rounded + chamfered;
+    let area = mesh.area() / 1e12;
+    assert!(area <= expected + 1e-9, "area {area} over {expected}");
+    assert!(area > expected * 0.995, "area {area} well under {expected}");
+}
+
+#[test]
+fn copper_layers_draw_back_to_front_with_holes_on_top() {
+    let order = Scene::build(&Board::new(header())).draw_order().to_vec();
+    let at = |l: RenderLayer| order.iter().position(|o| *o == l).unwrap();
+    assert!(at(RenderLayer::Board(PcbLayerId::B_CU)) < at(RenderLayer::Board(PcbLayerId::F_CU)));
+    assert!(at(RenderLayer::Zone(PcbLayerId::F_CU)) < at(RenderLayer::Board(PcbLayerId::F_CU)));
+    assert!(
+        at(RenderLayer::Board(PcbLayerId::F_CU)) < at(RenderLayer::PadCopper(PcbLayerId::F_CU))
+    );
+    assert!(at(RenderLayer::Board(PcbLayerId::F_SILKS)) < at(RenderLayer::ViaHoles));
+    assert!(at(RenderLayer::ViaHoleWalls) < at(RenderLayer::ViaHoles));
+    assert!(at(RenderLayer::PadHoleWalls) < at(RenderLayer::PadPlatedHoles));
+    // The front technical layers sit above the inner copper.
+    assert!(
+        at(RenderLayer::Board(PcbLayerId::IN1_CU)) < at(RenderLayer::Board(PcbLayerId::F_MASK))
+    );
+}
+
+#[test]
+fn vias_draw_copper_on_each_layer_and_a_hole() {
+    let mut board = Board::new(header());
+    let mut via = Via::default();
+    via.position = pt(1.0, 1.0);
+    via.set_width(PcbLayerId::F_CU, mm(0.6));
+    via.set_drill(mm(0.3));
+    board
+        .add_item(id(1), BoardItem::Via(Box::new(via)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    for layer in [PcbLayerId::F_CU, PcbLayerId::B_CU] {
+        assert_eq!(
+            bounds_mm(&scene, RenderLayer::ViaCopper(layer)),
+            [0.7, 0.7, 1.3, 1.3]
+        );
+    }
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::ViaHoles),
+        [0.85, 0.85, 1.15, 1.15]
+    );
+}
+
+#[test]
+fn camera_maps_pixels_to_board_units() {
+    let camera = Camera {
+        center_iu: (1_000_000.0, 2_000_000.0),
+        iu_per_px: 1_000.0,
+    };
+    // Pixels count from the viewport centre, and Y points down on both.
+    assert_eq!(camera.screen_to_board((0.0, 0.0)), pt(1.0, 2.0));
+    assert_eq!(camera.screen_to_board((100.0, 100.0)), pt(1.1, 2.1));
+    let back = camera.board_to_screen(pt(1.1, 2.1));
+    assert!((back.0 - 100.0).abs() < 1e-9 && (back.1 - 100.0).abs() < 1e-9);
+    // From the top-left corner of an 800 by 600 viewport.
+    assert_eq!(
+        camera.viewport_to_board((500.0, 400.0), (800.0, 600.0)),
+        pt(1.1, 2.1)
+    );
+}

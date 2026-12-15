@@ -1,0 +1,665 @@
+// Ported from KiCad: none (Leadframe's wgpu renderer; KiCad's OpenGL GAL plays this part)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Drawing a scene with wgpu: WebGPU where there is one, WebGL2 in browsers without it, and
+//! the native APIs elsewhere.
+//!
+//! Each drawing layer is one draw call in the scene's order, back to front, in its theme
+//! colour. Like KiCad's GAL, each layer has its own depth, and the depth test lets a layer's
+//! first triangle at a pixel win, so overlapping items on one layer don't darken where they
+//! overlap; later layers sit nearer and blend over earlier ones.
+
+use std::collections::HashMap;
+
+use bytemuck::{Pod, Zeroable};
+use wgpu::util::DeviceExt;
+
+use crate::camera::Camera;
+use crate::colors::{Color, ColorTheme};
+use crate::layers::{LayerMask, RenderLayer};
+use crate::scene::Scene;
+
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Why the renderer couldn't start or draw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderError {
+    /// No GPU adapter is available.
+    NoAdapter(String),
+    /// The adapter refused a device.
+    Device(String),
+    /// The surface couldn't be made, or gave no frame.
+    Surface(String),
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RenderError::NoAdapter(why) => write!(f, "no GPU adapter: {why}"),
+            RenderError::Device(why) => write!(f, "no GPU device: {why}"),
+            RenderError::Surface(why) => write!(f, "surface: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ViewUniform {
+    center: [f32; 2],
+    scale: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LayerUniform {
+    color: [f32; 4],
+    depth: f32,
+    _pad: [f32; 3],
+}
+
+/// A layer mesh on the GPU, and the scene stamp it was uploaded at.
+struct GpuMesh {
+    stamp: u64,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+}
+
+/// Where frames go: a window or canvas, or a texture.
+enum Target {
+    Surface {
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+    },
+    Offscreen {
+        texture: wgpu::Texture,
+    },
+}
+
+/// Draws scenes to a surface or an offscreen texture.
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    target: Target,
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+    samples: u32,
+    pipeline: wgpu::RenderPipeline,
+    view_buffer: wgpu::Buffer,
+    view_group: wgpu::BindGroup,
+    layer_layout: wgpu::BindGroupLayout,
+    layer_buffer: wgpu::Buffer,
+    layer_group: wgpu::BindGroup,
+    layer_capacity: usize,
+    layer_stride: u64,
+    msaa: Option<wgpu::TextureView>,
+    depth: wgpu::TextureView,
+    meshes: HashMap<RenderLayer, GpuMesh>,
+    /// The colours layers draw in. Change it to restyle the board.
+    pub theme: ColorTheme,
+}
+
+impl Renderer {
+    /// A renderer for a window or a canvas, `size` pixels across. In a browser it uses WebGPU
+    /// when the browser has it and WebGL2 when it doesn't.
+    pub async fn new(
+        surface_target: impl Into<wgpu::SurfaceTarget<'static>>,
+        size: (u32, u32),
+    ) -> Result<Renderer, RenderError> {
+        let instance = new_instance().await;
+        let surface = instance
+            .create_surface(surface_target)
+            .map_err(|e| RenderError::Surface(e.to_string()))?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| RenderError::NoAdapter(e.to_string()))?;
+        let (device, queue) = request_device(&adapter).await?;
+        let caps = surface.get_capabilities(&adapter);
+        // KiCad's colours are sRGB values blended as they are, so a plain format matches it.
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !is_srgb(*f))
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| RenderError::Surface("no surface formats".into()))?;
+        let mut config = surface
+            .get_default_config(&adapter, size.0.max(1), size.1.max(1))
+            .ok_or_else(|| RenderError::Surface("the adapter can't draw to it".into()))?;
+        config.format = format;
+        config.view_formats = Vec::new();
+        surface.configure(&device, &config);
+        let samples = sample_count(&adapter, format);
+        Ok(Renderer::with_target(
+            device,
+            queue,
+            Target::Surface { surface, config },
+            format,
+            size,
+            samples,
+        ))
+    }
+
+    /// A renderer that draws into a texture `size` pixels across, for tests and snapshots.
+    pub async fn new_offscreen(size: (u32, u32)) -> Result<Renderer, RenderError> {
+        let instance = new_instance().await;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .map_err(|e| RenderError::NoAdapter(e.to_string()))?;
+        let (device, queue) = request_device(&adapter).await?;
+        let texture = offscreen_texture(&device, size);
+        let samples = sample_count(&adapter, OFFSCREEN_FORMAT);
+        Ok(Renderer::with_target(
+            device,
+            queue,
+            Target::Offscreen { texture },
+            OFFSCREEN_FORMAT,
+            size,
+            samples,
+        ))
+    }
+
+    fn with_target(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        target: Target,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+        samples: u32,
+    ) -> Renderer {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("board"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        });
+        let uniform_layout = |dynamic: bool, stage: wgpu::ShaderStages| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None,
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: stage,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: dynamic,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            })
+        };
+        let view_layout = uniform_layout(false, wgpu::ShaderStages::VERTEX);
+        let layer_layout = uniform_layout(true, wgpu::ShaderStages::VERTEX_FRAGMENT);
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("board"),
+            bind_group_layouts: &[Some(&view_layout), Some(&layer_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("board"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 8,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+                })],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("view"),
+            size: std::mem::size_of::<ViewUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let view_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("view"),
+            layout: &view_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: view_buffer.as_entire_binding(),
+            }],
+        });
+        let align = u64::from(device.limits().min_uniform_buffer_offset_alignment);
+        let layer_stride = (std::mem::size_of::<LayerUniform>() as u64).div_ceil(align) * align;
+        let (layer_buffer, layer_group) = layer_uniforms(&device, &layer_layout, 1, layer_stride);
+        let (msaa, depth) = frame_textures(&device, format, size, samples);
+        Renderer {
+            device,
+            queue,
+            target,
+            format,
+            size,
+            samples,
+            pipeline,
+            view_buffer,
+            view_group,
+            layer_layout,
+            layer_buffer,
+            layer_group,
+            layer_capacity: 1,
+            layer_stride,
+            msaa,
+            depth,
+            meshes: HashMap::new(),
+            theme: ColorTheme::kicad_default(),
+        }
+    }
+
+    /// The frame size in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Changes the frame size.
+    pub fn resize(&mut self, size: (u32, u32)) {
+        let size = (size.0.max(1), size.1.max(1));
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        match &mut self.target {
+            Target::Surface { surface, config } => {
+                config.width = size.0;
+                config.height = size.1;
+                surface.configure(&self.device, config);
+            }
+            Target::Offscreen { texture } => *texture = offscreen_texture(&self.device, size),
+        }
+        let (msaa, depth) = frame_textures(&self.device, self.format, size, self.samples);
+        self.msaa = msaa;
+        self.depth = depth;
+    }
+
+    /// Draws the layers of `scene` that `visible` shows, as `camera` sees them.
+    pub fn draw(
+        &mut self,
+        scene: &Scene,
+        camera: &Camera,
+        visible: &LayerMask,
+    ) -> Result<(), RenderError> {
+        self.upload(scene);
+        let layers: Vec<RenderLayer> = scene
+            .draw_order()
+            .iter()
+            .copied()
+            .filter(|l| visible.shows(*l) && self.meshes.get(l).is_some_and(|m| m.count > 0))
+            .collect();
+        self.write_uniforms(scene, camera, &layers);
+
+        let frame = match &self.target {
+            Target::Surface { surface, config } => match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    surface.configure(&self.device, config);
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Ok(());
+                }
+                other => {
+                    return Err(RenderError::Surface(format!("{other:?}")));
+                }
+            },
+            Target::Offscreen { .. } => None,
+        };
+        let view = match (&frame, &self.target) {
+            (Some(f), _) => f.texture.create_view(&Default::default()),
+            (None, Target::Offscreen { texture }) => texture.create_view(&Default::default()),
+            (None, Target::Surface { .. }) => return Ok(()),
+        };
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("board"),
+            });
+        {
+            let bg = self.surface_color(self.theme.background);
+            let (attachment, resolve) = match &self.msaa {
+                Some(msaa) => (msaa, Some(&view)),
+                None => (&view, None),
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("board"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: attachment,
+                    depth_slice: None,
+                    resolve_target: resolve,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: f64::from(bg[0]),
+                            g: f64::from(bg[1]),
+                            b: f64::from(bg[2]),
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.view_group, &[]);
+            for (k, layer) in layers.iter().enumerate() {
+                let Some(mesh) = self.meshes.get(layer) else {
+                    continue;
+                };
+                let offset = (k as u64 * self.layer_stride) as u32;
+                pass.set_bind_group(1, &self.layer_group, &[offset]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.count, 0, 0..1);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        if let Some(frame) = frame {
+            self.queue.present(frame);
+        }
+        Ok(())
+    }
+
+    /// The offscreen frame as RGBA bytes, row by row. `None` for a surface renderer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_pixels(&self) -> Option<Vec<u8>> {
+        let Target::Offscreen { texture } = &self.target else {
+            return None;
+        };
+        let (w, h) = self.size;
+        let row = (4 * w).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(row) * u64::from(h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r.is_ok());
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        if !rx.recv().ok()? {
+            return None;
+        }
+        let data = slice.get_mapped_range().ok()?;
+        let mut out = Vec::with_capacity((4 * w * h) as usize);
+        for y in 0..h as usize {
+            let start = y * row as usize;
+            out.extend_from_slice(&data[start..start + 4 * w as usize]);
+        }
+        Some(out)
+    }
+
+    /// Uploads layer meshes whose stamp has changed and drops layers the scene no longer has.
+    fn upload(&mut self, scene: &Scene) {
+        self.meshes.retain(|layer, _| scene.mesh(*layer).is_some());
+        for layer in scene.draw_order() {
+            let Some(mesh) = scene.mesh(*layer) else {
+                continue;
+            };
+            if self
+                .meshes
+                .get(layer)
+                .is_some_and(|m| m.stamp == mesh.stamp())
+            {
+                continue;
+            }
+            if mesh.indices().is_empty() {
+                self.meshes.remove(layer);
+                continue;
+            }
+            let vertices = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("layer vertices"),
+                    contents: bytemuck::cast_slice(mesh.vertices()),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+            let indices = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("layer indices"),
+                    contents: bytemuck::cast_slice(mesh.indices()),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+            self.meshes.insert(
+                *layer,
+                GpuMesh {
+                    stamp: mesh.stamp(),
+                    vertices,
+                    indices,
+                    count: mesh.indices().len() as u32,
+                },
+            );
+        }
+    }
+
+    fn write_uniforms(&mut self, scene: &Scene, camera: &Camera, layers: &[RenderLayer]) {
+        let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
+        let per_px = camera.iu_per_px.max(f64::MIN_POSITIVE);
+        let view = ViewUniform {
+            center: [camera.center_iu.0 as f32, camera.center_iu.1 as f32],
+            scale: [(2.0 / (w * per_px)) as f32, (-2.0 / (h * per_px)) as f32],
+        };
+        self.queue
+            .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
+
+        let needed = layers.len().max(1);
+        if needed > self.layer_capacity {
+            let capacity = needed.max(scene.draw_order().len());
+            let (buffer, group) = layer_uniforms(
+                &self.device,
+                &self.layer_layout,
+                capacity,
+                self.layer_stride,
+            );
+            self.layer_buffer = buffer;
+            self.layer_group = group;
+            self.layer_capacity = capacity;
+        }
+        let stride = self.layer_stride as usize;
+        let mut bytes = vec![0u8; stride * needed];
+        let n = layers.len() as f32;
+        for (k, layer) in layers.iter().enumerate() {
+            let uniform = LayerUniform {
+                color: self.surface_color(self.theme.render_color(*layer)),
+                // Later layers are nearer.
+                depth: 1.0 - (k as f32 + 1.0) / (n + 2.0),
+                _pad: [0.0; 3],
+            };
+            bytes[k * stride..k * stride + std::mem::size_of::<LayerUniform>()]
+                .copy_from_slice(bytemuck::bytes_of(&uniform));
+        }
+        self.queue.write_buffer(&self.layer_buffer, 0, &bytes);
+    }
+
+    /// A theme colour as the target format wants it: as it is, or made linear for an sRGB
+    /// format that will encode it again.
+    fn surface_color(&self, color: Color) -> [f32; 4] {
+        let c = color.to_f32();
+        if !is_srgb(self.format) {
+            return c;
+        }
+        let lin = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        [lin(c[0]), lin(c[1]), lin(c[2]), c[3]]
+    }
+}
+
+/// Whether a format encodes colours as sRGB.
+fn is_srgb(format: wgpu::TextureFormat) -> bool {
+    format.remove_srgb_suffix() != format
+}
+
+async fn new_instance() -> wgpu::Instance {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::all();
+    wgpu::util::new_instance_with_webgpu_detection(desc).await
+}
+
+async fn request_device(
+    adapter: &wgpu::Adapter,
+) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("leadframe"),
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                .using_resolution(adapter.limits()),
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| RenderError::Device(e.to_string()))
+}
+
+/// Four samples where the format allows it, for smooth edges; one otherwise.
+fn sample_count(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> u32 {
+    let flags = adapter.get_texture_format_features(format).flags;
+    if flags.sample_count_supported(4) {
+        4
+    } else {
+        1
+    }
+}
+
+fn offscreen_texture(device: &wgpu::Device, size: (u32, u32)) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("offscreen"),
+        size: wgpu::Extent3d {
+            width: size.0.max(1),
+            height: size.1.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: OFFSCREEN_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// The multisampled colour target (when sampling more than once) and the depth buffer.
+fn frame_textures(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+    samples: u32,
+) -> (Option<wgpu::TextureView>, wgpu::TextureView) {
+    let extent = wgpu::Extent3d {
+        width: size.0.max(1),
+        height: size.1.max(1),
+        depth_or_array_layers: 1,
+    };
+    let make = |format: wgpu::TextureFormat, label: &str| {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default())
+    };
+    let msaa = (samples > 1).then(|| make(format, "msaa"));
+    (msaa, make(DEPTH_FORMAT, "depth"))
+}
+
+fn layer_uniforms(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    capacity: usize,
+    stride: u64,
+) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("layers"),
+        size: stride * capacity as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("layers"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new(std::mem::size_of::<LayerUniform>() as u64),
+            }),
+        }],
+    });
+    (buffer, group)
+}
