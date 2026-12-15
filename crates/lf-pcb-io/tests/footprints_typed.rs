@@ -193,13 +193,46 @@ fn legacy_footprint_property_takes_board_defaults() {
     assert!(!f.text.text.visible);
 }
 
-/// Boards with a leader dimension in a footprint. KiCad writes a dimension's text in the board
-/// frame and reads it back as the library frame, so such a text moves on every save and load,
-/// here as in KiCad.
+/// Boards with a footprint dimension whose text position `Update` doesn't work out again (an
+/// aligned dimension in manual text mode, or a radial one). KiCad writes a dimension's text
+/// in the board frame and reads it back as the library frame, so such a text moves on every
+/// save and load, here as in KiCad.
 const MOVING_DIMENSION_TEXT: [&str; 2] = [
     "jetson-agx-thor-baseboard.kicad_pcb",
     "RoyalBlue54L-NFC-Antenna.kicad_pcb",
 ];
+
+/// The text with the position of each dimension's text masked: KiCad moves that on every save
+/// and load of a dimension it doesn't work out again, so that is the one place a second save
+/// may differ.
+fn without_dimension_text_at(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // The tab depth of the open dimension, and whether its text has started.
+    let mut dimension: Option<usize> = None;
+    let mut in_text = false;
+    for line in text.lines() {
+        let depth = line.len() - line.trim_start_matches('\t').len();
+        let trimmed = line.trim_start_matches('\t');
+        match dimension {
+            None if trimmed == "(dimension" => dimension = Some(depth),
+            Some(d) if depth == d && trimmed == ")" => {
+                dimension = None;
+                in_text = false;
+            }
+            Some(_) if trimmed.starts_with("(gr_text") => in_text = true,
+            _ => {}
+        }
+        if in_text && trimmed.starts_with("(at ") {
+            out.push_str(&line[..depth]);
+            out.push_str("(at masked)\n");
+            in_text = false;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
 
 /// What the board writer writes reads back and writes again unchanged: footprints are written
 /// in the library frame they are read in.
@@ -207,16 +240,22 @@ const MOVING_DIMENSION_TEXT: [&str; 2] = [
 fn written_footprints_write_back_unchanged() {
     let mut checked = 0;
     for path in demo_boards() {
-        if MOVING_DIMENSION_TEXT.iter().any(|n| path.ends_with(n)) {
-            continue;
-        }
         let text = std::fs::read_to_string(&path).unwrap();
         // An old board with raw items left can't be written in the current version.
         let Ok(once) = write_board(&read_board(&text).unwrap()) else {
             continue;
         };
         let twice = write_board(&read_board(&once).unwrap()).unwrap();
-        assert_eq!(once, twice, "{}", path.display());
+        if MOVING_DIMENSION_TEXT.iter().any(|n| path.ends_with(n)) {
+            assert_eq!(
+                without_dimension_text_at(&once),
+                without_dimension_text_at(&twice),
+                "{}",
+                path.display()
+            );
+        } else {
+            assert_eq!(once, twice, "{}", path.display());
+        }
         checked += 1;
     }
     assert!(checked > 0, "no demo board could be written");

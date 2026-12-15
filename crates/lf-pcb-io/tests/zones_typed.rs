@@ -30,16 +30,49 @@ fn demo_boards() -> Vec<PathBuf> {
     boards
 }
 
-/// Zones are typed on every demo board, on the board and in footprints: none is a raw node,
-/// nothing is raw inside one, the count matches the file, and a teardrop has no UUID.
-/// Boards with a leader dimension in a footprint. KiCad writes a dimension's text in the board
-/// frame and reads it back as the library frame, so such a text moves on every save and load,
-/// here as in KiCad.
+/// Boards with a footprint dimension whose text position `Update` doesn't work out again (an
+/// aligned dimension in manual text mode, or a radial one). KiCad writes a dimension's text
+/// in the board frame and reads it back as the library frame, so such a text moves on every
+/// save and load, here as in KiCad.
 const MOVING_DIMENSION_TEXT: [&str; 2] = [
     "jetson-agx-thor-baseboard.kicad_pcb",
     "RoyalBlue54L-NFC-Antenna.kicad_pcb",
 ];
 
+/// The text with the position of each dimension's text masked: KiCad moves that on every save
+/// and load of a dimension it doesn't work out again, so that is the one place a second save
+/// may differ.
+fn without_dimension_text_at(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // The tab depth of the open dimension, and whether its text has started.
+    let mut dimension: Option<usize> = None;
+    let mut in_text = false;
+    for line in text.lines() {
+        let depth = line.len() - line.trim_start_matches('\t').len();
+        let trimmed = line.trim_start_matches('\t');
+        match dimension {
+            None if trimmed == "(dimension" => dimension = Some(depth),
+            Some(d) if depth == d && trimmed == ")" => {
+                dimension = None;
+                in_text = false;
+            }
+            Some(_) if trimmed.starts_with("(gr_text") => in_text = true,
+            _ => {}
+        }
+        if in_text && trimmed.starts_with("(at ") {
+            out.push_str(&line[..depth]);
+            out.push_str("(at masked)\n");
+            in_text = false;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Zones are typed on every demo board, on the board and in footprints: none is a raw node,
+/// nothing is raw inside one, the count matches the file, and a teardrop has no UUID.
 #[test]
 fn zones_typed() {
     let boards = demo_boards();
@@ -105,12 +138,19 @@ fn zones_typed() {
             }
         };
         let again = read_board(&saved).unwrap_or_else(|e| panic!("{name}: {e}"));
-        // Except a leader dimension in a footprint, whose text KiCad moves on every load.
-        if !MOVING_DIMENSION_TEXT
+        let second = write_board(&again).unwrap();
+        // Except where KiCad moves a dimension's text on every load.
+        if MOVING_DIMENSION_TEXT
             .iter()
             .any(|n| name.to_string().ends_with(n))
         {
-            assert_eq!(write_board(&again).unwrap(), saved, "{name}: second save");
+            assert_eq!(
+                without_dimension_text_at(&second),
+                without_dimension_text_at(&saved),
+                "{name}: second save"
+            );
+        } else {
+            assert_eq!(second, saved, "{name}: second save");
         }
         // A teardrop zone is saved with no UUID, whatever the file it came from had.
         let mut in_teardrop_zone = false;
