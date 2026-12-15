@@ -12,10 +12,8 @@ use lf_conformance::{Allowlist, Manifest, oracle};
 
 /// Every board in tiers 1 and 2 reads with no raw node left, so every item family is typed.
 /// Tier 2 is the kicad-yaml examples, which `cargo xtask corpus` builds into `target/` when
-/// kicad-yaml is next to the workspace; without it the tier is empty and skipped. Run with
-/// `--ignored` to print what is left.
+/// kicad-yaml is next to the workspace; without it the tier is empty and skipped. A failure lists what is left.
 #[test]
-#[ignore = "raw heads remain: generated, embedded_fonts, dimension, constraint, group, point, embedded_files, image, table, barcode, drill_map, drill_chart, target"]
 fn demos_fully_typed() {
     let root = workspace_root();
     let mut boards = Manifest::load(&root).unwrap().boards;

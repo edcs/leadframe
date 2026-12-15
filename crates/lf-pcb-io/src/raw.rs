@@ -37,8 +37,6 @@ pub fn raw_sort_key(node: &Node) -> Option<(Section, Option<KicadT>)> {
         "group" => Some((Section::Groups, None)),
         "generated" => Some((Section::Generators, None)),
         "constraint" => Some((Section::Constraints, None)),
-        "embedded_fonts" => Some((Section::EmbeddedFonts, None)),
-        "embedded_files" => Some((Section::EmbeddedFiles, None)),
         _ => None,
     }
 }

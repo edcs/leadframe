@@ -59,7 +59,8 @@ fn board_sections_are_fields_and_untyped_items_are_raw_in_file_order() {
             BoardChild::Item(_) => "(typed)",
         })
         .collect();
-    assert_eq!(heads, ["(typed)", "stackup_table", "embedded_fonts"]);
+    assert_eq!(heads, ["(typed)", "stackup_table"]);
+    assert!(!board.embedded_fonts);
     assert_eq!(board.design_settings.board_thickness, 1_600_000);
     assert_eq!(board.header.generator, "pcbnew");
     assert_eq!(board.header.generator_version.as_deref(), Some("10.99"));

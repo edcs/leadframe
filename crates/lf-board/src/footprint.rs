@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/footprint.h, pcbnew/footprint.cpp (FOOTPRINT constructor, AddVariant, GetNextFieldOrdinal, SetStackupMode, IsNetTie), common/lib_id.cpp (LIB_ID::Parse, Format, FixIllegalLibItemChars, GetLibIdForbiddenChars), common/jumper_group.cpp (JUMPER_GROUP::Make), include/case_insensitive_map.h, pcbnew/pcb_3d_body.h (EXTRUDED_3D_BODY), include/embedded_files.h @ 2608f6001b
-// Deliberate differences: a footprint lists its fields, drawings and pads by arena key, as the board lists its items. Children of families that aren't typed yet (dimensions, images, tables and barcodes) stay inside the footprint as raw nodes, each with its place among the file's children. The footprint keeps the names of its component classes, as written, where KiCad resolves them to a class object shared across the board. An embedded file keeps the text of its data, unchecked; KiCad decompresses it and checks the hash.
+// Deliberate differences: a footprint lists its fields, drawings and pads by arena key, as the board lists its items. A dimension in the file format before 6.0, which isn't read, stays inside the footprint as a raw node with its place among the file's children. The footprint keeps the names of its component classes, as written, where KiCad resolves them to a class object shared across the board. An embedded file keeps the text of its data, which is checked when the board is read.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
@@ -225,8 +225,11 @@ impl EmbeddedFileType {
 pub struct EmbeddedFile {
     pub name: String,
     pub file_type: EmbeddedFileType,
-    /// The compressed, base64-encoded data as written; empty when the file had none.
+    /// The compressed, base64-encoded data without the bars the file puts around it; empty when
+    /// the file had none.
     pub data: String,
+    /// `data_hash`: the MMH3 hash of the decompressed data once the file is read, otherwise as
+    /// the file gave it.
     pub checksum: String,
 }
 

@@ -247,10 +247,18 @@ fn from_first_item(text: &str) -> Vec<&str> {
 
 /// Boards KiCad 11 does not save back as they are, though a current KiCad wrote them: it
 /// changes their drawings on load. The oracle conversion check covers each one.
-const ITEMS_KICAD_REWRITES: [(&str, &str); 14] = [
+const ITEMS_KICAD_REWRITES: [(&str, &str); 16] = [
     (
         "vendor/kicad/qa/data/pcbnew/issue24772/fw16_MCIO8i.kicad_pcb",
         "dimension texts with a comma for the decimal point, which KiCad writes with a point as it works the text out again",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/connect/connect.kicad_pcb",
+        "an embedded file's checksum from before the hash was corrected, which KiCad writes as the current hash of the same data",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24312/issue24312.kicad_pcb",
+        "an embedded file's checksum from before the hash was corrected, which KiCad writes as the current hash of the same data",
     ),
     (
         "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb",

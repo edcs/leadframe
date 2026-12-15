@@ -9,6 +9,7 @@
 //! refers to by ID.
 
 pub(crate) mod eda_text;
+pub(crate) mod embedded_files;
 pub(crate) mod footprint;
 pub(crate) mod header;
 pub(crate) mod pad;

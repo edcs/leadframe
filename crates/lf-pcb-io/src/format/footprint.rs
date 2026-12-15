@@ -753,25 +753,12 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
 
     items.push(boolean("embedded_fonts", fp.embedded_fonts));
 
-    // Files without data are skipped, and an empty block would vanish on the next save. A
-    // footprint's file gets its data from the board's file of the same name when the board
-    // is read (`FixupEmbeddedData`), and a board doesn't write the data a second time.
-    let has_data = |f: &&lf_board::EmbeddedFile| {
-        !f.data.is_empty() || board.is_some_and(|b| board_file_has_data(b, &f.name))
-    };
-    if fp.embedded_files.values().any(|f| has_data(&f)) {
-        let mut files = vec![sym("embedded_files")];
-        for file in fp.embedded_files.values().filter(has_data) {
-            files.push(list(
-                "file",
-                vec![
-                    list("name", vec![text(&file.name)]),
-                    list("type", vec![sym(file.file_type.token())]),
-                    list("checksum", vec![text(&file.checksum)]),
-                ],
-            ));
-        }
-        items.push(Node::List(files));
+    // A board holds the data of a file once, so a footprint inside it writes the names, types
+    // and checksums, and only of the files that have data.
+    if let Some(files) =
+        super::embedded_files::format_embedded_files(fp.embedded_files.values(), false)
+    {
+        items.push(files);
     }
 
     // Extruded 3D body.
@@ -825,29 +812,6 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
 
     format_custom_properties(&fp.custom_properties, &mut items);
     Ok(Node::List(items))
-}
-
-/// Whether the board's own `embedded_files` hold data for a file of this name.
-fn board_file_has_data(board: &Board, name: &str) -> bool {
-    board.children.iter().any(|child| {
-        let lf_board::BoardChild::Raw(node) = child else {
-            return false;
-        };
-        node.head() == Some("embedded_files")
-            && node.children().iter().any(|file| {
-                let part = |head: &str| file.children().iter().find(|p| p.head() == Some(head));
-                let named = part("name")
-                    .and_then(|n| n.children().first())
-                    .and_then(crate::parse::header::atom)
-                    == Some(name);
-                let data = part("data").is_some_and(|d| {
-                    d.children()
-                        .iter()
-                        .any(|c| crate::parse::header::atom(c).is_some_and(|a| !a.is_empty()))
-                });
-                named && data
-            })
-    })
 }
 
 /// `LSET::Seq()`: the layers in ID order.

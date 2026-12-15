@@ -5,6 +5,7 @@
 //! unchanged.
 
 mod base64;
+mod embedded;
 mod format;
 mod parse;
 pub mod project;

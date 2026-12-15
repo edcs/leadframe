@@ -8,7 +8,8 @@ use std::fmt;
 use lf_sexpr::Node;
 
 use crate::{
-    Arena, BoardDesignSettings, BoardItem, ItemId, LayerTable, NetInfo, PageInfo, TitleBlock,
+    Arena, BoardDesignSettings, BoardItem, EmbeddedFile, ItemId, LayerTable, NetInfo, PageInfo,
+    TitleBlock,
 };
 
 /// The `kicad_pcb` header: the fields KiCad reads in `parseHeader` and the `generator` pair.
@@ -96,6 +97,10 @@ pub struct Board {
     pub variants: Vec<Variant>,
     /// The nets, in the order KiCad would number them.
     pub nets: Vec<NetInfo>,
+    /// `(embedded_fonts yes|no)`: `EMBEDDED_FILES::GetAreFontsEmbedded` of the board.
+    pub embedded_fonts: bool,
+    /// `(embedded_files ...)`: the board's own files by name, as `EMBEDDED_FILES` keeps them.
+    pub embedded_files: BTreeMap<String, EmbeddedFile>,
     pub children: Vec<BoardChild>,
     items: Arena,
 }
@@ -112,6 +117,8 @@ impl Board {
             properties: BTreeMap::new(),
             variants: Vec::new(),
             nets: Vec::new(),
+            embedded_fonts: false,
+            embedded_files: BTreeMap::new(),
             children: Vec::new(),
             items: Arena::new(),
         }
