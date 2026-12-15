@@ -223,7 +223,9 @@ pub struct ChangedItem {
     pub id: String,
     /// True when the change removed the item; `sexpr` is then null.
     pub deleted: bool,
-    /// The whole item as the board file writes it, children included. Null when the item was
+    /// The whole item as the board file writes it, children included, except that every item
+    /// (children and teardrop zones too) carries its ID as its `(uuid ...)`, even where a saved
+    /// file has none. Null when the item was
     /// deleted, and for an item that is on the board but that KiCad writes nothing for, such
     /// as an empty group.
     pub sexpr: Option<String>,

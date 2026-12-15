@@ -343,7 +343,7 @@ impl Document {
         for (id, kind) in roots {
             match self.board.item(&id) {
                 Some(item) => {
-                    let sexpr = written(&self.board, &id).map_err(|e| {
+                    let sexpr = transported(&self.board, &id).map_err(|e| {
                         ApiError::internal(format!("item {id} can't be written: {e}"))
                     })?;
                     items.push(ChangedItem {
@@ -624,6 +624,12 @@ impl Document {
 /// The item as the board file writes it, or `None` when KiCad writes nothing for it.
 fn written(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::WriteError> {
     lf_pcb_io::item_to_sexpr_in(board, id).map(|text| (!text.is_empty()).then_some(text))
+}
+
+/// [`written`] for a change set: the item's keys are written as its UUIDs, so a replica reads
+/// the keys the board has, also for items the file gave no UUID.
+fn transported(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::WriteError> {
+    lf_pcb_io::item_to_sexpr_transport(board, id).map(|text| (!text.is_empty()).then_some(text))
 }
 
 /// Finds an item by UUID, or a footprint by a reference designator only one footprint has.
