@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lf_conformance::manifest::workspace_root;
+use std::collections::BTreeMap;
+
+use lf_conformance::pending::{Difference, check_pending};
 use lf_conformance::{
     Allowlist, Manifest, Outcome, check_board, check_oracle_idempotent_with, check_self_roundtrip,
     format_failure, oracle, raw_writer,
@@ -47,24 +50,15 @@ fn board_writer(text: &str) -> Result<String, String> {
     lf_pcb_io::write_board(&board).map_err(|e| e.to_string())
 }
 
-/// Two checks against the oracle, on every current-format board it has output for.
-///
-/// (a) Asserted: the board writer reproduces KiCad 11's own output from that output, byte for
-/// byte. That proves the board framework, the raw fallback and the header stamping on
-/// canonical text.
-///
-/// (b) Reported, not asserted yet: converting the corpus input itself. KiCad's re-save of an
-/// older board can add defaults and reorder or rename fields, and raw children can't do that.
-/// The gap closes as item families are typed, and becomes a gate once the corpus census says
-/// it can. The per-board list goes to `target/conformance/conversion.txt`.
+/// Asserted: the board writer reproduces KiCad 11's own output from that output, byte for
+/// byte, on every current-format board the oracle has output for. That proves the board
+/// framework, the raw fallback and the header stamping on canonical text.
 #[test]
 fn all_raw_roundtrip() {
     let root = workspace_root();
-    let manifest = manifest();
     let mut gate = Vec::new();
-    let mut conversion = Vec::new();
     let mut skipped = 0;
-    for entry in manifest.current_format() {
+    for entry in manifest().current_format() {
         let input = std::fs::read(root.join(&entry.path)).unwrap();
         if !oracle::expected_path(&root, &input).exists() {
             skipped += 1;
@@ -74,19 +68,71 @@ fn all_raw_roundtrip() {
             entry.clone(),
             check_oracle_idempotent_with(entry, &board_writer),
         ));
-        conversion.push((entry.clone(), check_board(entry, &board_writer)));
     }
     oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
-    report_conversion(&root, &conversion);
     assert_all(gate);
 }
 
-fn report_conversion(root: &std::path::Path, results: &[(lf_conformance::Entry, Outcome)]) {
+/// Converting the corpus input itself gives KiCad 11's output, byte for byte.
+/// KiCad's re-save of an older board can add defaults and reorder or rename fields, and raw
+/// children can't do that, so the boards that don't convert yet are listed under
+/// `[conversion_pending]` in `corpus/allowlist.toml`, each with the head of its first
+/// difference and a class: `raw` (a family still kept as raw nodes, fixed by typing it),
+/// `random-uuid` (KiCad invents a UUID for an item without a valid one, which can't match byte
+/// for byte, so it stays) or `other`. The test fails when a listed board starts to match, so
+/// the list shrinks, and when an unlisted board differs. The per-board report goes to
+/// `target/conformance/conversion.txt`.
+#[test]
+fn input_conversion_matches_kicad() {
+    let root = workspace_root();
+    let pending = Allowlist::load(&root).unwrap().conversion_pending;
+    let mut results = Vec::new();
+    let mut observed = BTreeMap::new();
+    let mut skipped = 0;
+    for entry in manifest().current_format() {
+        let input = std::fs::read(root.join(&entry.path)).unwrap();
+        let Some(expected) = oracle::expected_text(&root, &input).unwrap() else {
+            skipped += 1;
+            continue;
+        };
+        let outcome = check_board(entry, &board_writer);
+        let difference = match &outcome {
+            Outcome::Fail {
+                first_diff_line, ..
+            } => Some(Difference::at(
+                &expected,
+                *first_diff_line,
+                &String::from_utf8_lossy(&input),
+            )),
+            _ => None,
+        };
+        observed.insert(entry.path.clone(), difference);
+        results.push((entry.clone(), outcome));
+    }
+    oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
+    report_conversion(&root, &results, &pending);
+    if skipped == 0 {
+        if let Err(e) = check_pending("conversion_pending", &pending, &observed) {
+            panic!("{e}");
+        }
+    }
+}
+
+fn report_conversion(
+    root: &std::path::Path,
+    results: &[(lf_conformance::Entry, Outcome)],
+    pending: &BTreeMap<String, lf_conformance::Pending>,
+) {
     let matching = results.iter().filter(|(_, o)| *o == Outcome::Pass).count();
     let failures: Vec<String> = results
         .iter()
         .filter(|(_, o)| *o != Outcome::Pass)
-        .map(|(e, o)| format_failure(e, o))
+        .map(|(e, o)| {
+            let class = pending
+                .get(&e.path)
+                .map_or("unlisted", |p| p.class.as_str());
+            format!("[{class}] {}", format_failure(e, o))
+        })
         .collect();
     let dir = root.join("target/conformance");
     std::fs::create_dir_all(&dir).unwrap();

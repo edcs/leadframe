@@ -88,6 +88,23 @@ pub struct Allowlist {
     /// Boards with a known conformance failure, mapped to the tracking issue URL.
     #[serde(default)]
     pub known_failures: BTreeMap<String, String>,
+    /// Current-format boards whose input doesn't convert to KiCad 11's output yet.
+    #[serde(default)]
+    pub conversion_pending: BTreeMap<String, Pending>,
+    /// Older boards with every family typed whose re-save by KiCad differs from our output.
+    #[serde(default)]
+    pub resave_pending: BTreeMap<String, Pending>,
+}
+
+/// Why a board is on a `*_pending` list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    /// `raw` (a family still kept as raw nodes), `random-uuid` (KiCad invents a UUID for an item
+    /// that has none, which can't match byte for byte; permanent) or `other`.
+    pub class: String,
+    /// The heads from the board down to the first differing line, in KiCad's output.
+    pub head: String,
+    pub reason: String,
 }
 
 impl Allowlist {
