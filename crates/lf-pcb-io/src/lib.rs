@@ -7,6 +7,7 @@
 mod base64;
 mod embedded;
 mod format;
+pub mod normalise;
 mod parse;
 pub mod project;
 pub mod raw;
@@ -16,6 +17,7 @@ pub mod save;
 pub mod writer;
 
 pub use format::footprint::str_num_cmp;
+pub use normalise::normalise_as_saved;
 pub use project::parse_project;
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::read_project;
