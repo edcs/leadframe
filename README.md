@@ -82,7 +82,8 @@ Copy one of KiCad's demo projects out of the submodule, so your edits don't touc
 
 ```sh
 mkdir -p target/demo
-cp vendor/kicad/demos/pic_programmer/pic_programmer.kicad_{pcb,pro} target/demo/
+cp vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb target/demo/
+cp vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pro target/demo/
 leadframe serve target/demo
 ```
 
