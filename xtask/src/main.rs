@@ -8,6 +8,7 @@ mod census;
 mod corpus;
 mod keywords;
 mod pending;
+mod schema;
 mod yaml;
 
 use std::path::Path;
@@ -29,6 +30,7 @@ fn main() -> ExitCode {
         Some("census") => report("census", census::run(root)),
         Some("pending") => report("pending", pending::run(root)),
         Some("oracle") => report("oracle", corpus::run_oracle(root)),
+        Some("schema") => report("schema", schema::run(root)),
         _ => {
             println!(
                 "usage: cargo xtask <subcommand>\n\n\
@@ -36,7 +38,8 @@ fn main() -> ExitCode {
                  corpus         scan vendor/kicad boards into corpus/manifest.toml and build kicad-yaml's examples (tier 2)\n  \
                  census         list the raw nodes each corpus board still keeps, by tier\n  \
                  pending        list the boards on each pending list of corpus/allowlist.toml, by class and reason\n  \
-                 oracle         run kicad-cli over current-format boards into target/oracle/"
+                 oracle         run kicad-cli over current-format boards into target/oracle/\n  \
+                 schema         write the public interface's JSON Schemas to schemas/v0/"
             );
             ExitCode::SUCCESS
         }

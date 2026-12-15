@@ -1,0 +1,104 @@
+{
+  "$defs": {
+    "ChangedItem": {
+      "description": "One changed top-level item.",
+      "properties": {
+        "id": {
+          "description": "The item's UUID.",
+          "type": "string"
+        },
+        "sexpr": {
+          "description": "The whole item as the board file writes it, children included; null when the item was deleted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "Origin": {
+      "description": "Who made a commit. In JSON it is tagged by `kind`: `{\"kind\": \"agent\", \"client\": \"...\"}`.",
+      "oneOf": [
+        {
+          "description": "An agent, named by its client.",
+          "properties": {
+            "client": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "client"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A browser, named by its client.",
+          "properties": {
+            "client": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "browser",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "client"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The server itself.",
+          "properties": {
+            "kind": {
+              "const": "server",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What changed in one step, sent to every client of the board so it can update its copy.",
+  "properties": {
+    "items": {
+      "description": "The changed top-level items. A change to an owned item (a pad) is given as its owner.",
+      "items": {
+        "$ref": "#/$defs/ChangedItem"
+      },
+      "type": "array"
+    },
+    "origin": {
+      "$ref": "#/$defs/Origin",
+      "description": "Who made the change."
+    },
+    "revision": {
+      "description": "The board's revision after the change.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "revision",
+    "origin",
+    "items"
+  ],
+  "title": "ChangeSet",
+  "type": "object"
+}

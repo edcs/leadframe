@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Write the board to its file. Only the `.kicad_pcb` is written; the project file is not. Errors: `save_conflict` when the file changed on disk since it was opened or saved (`force: true` writes over it), `lossy_save` when this board can't be written without losing data (`force` doesn't override that), `io`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "save",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "force": {
+      "default": false,
+      "description": "Write over a file that changed on disk.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "title": "save",
+  "type": "object"
+}

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Summarise the board: its layers, the bounding box of its board outline (Edge.Cuts) in millimetres, item counts by type, the number of nets, the revision, and the auxiliary and grid origins in millimetres. Coordinates are absolute, from the page's top-left corner with Y pointing down.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "board_summary",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "title": "board_summary",
+  "type": "object"
+}

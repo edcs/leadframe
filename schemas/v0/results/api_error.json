@@ -1,0 +1,108 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "Why a command was refused. A refused command changes nothing.",
+      "oneOf": [
+        {
+          "const": "revision_mismatch",
+          "description": "`expected_revision` isn't the board's revision; `current_revision` says what it is.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "No board, item, reference or file matches.",
+          "type": "string"
+        },
+        {
+          "const": "ambiguous_ref",
+          "description": "The reference designator names more than one footprint; use its UUID.",
+          "type": "string"
+        },
+        {
+          "const": "ambiguous_board",
+          "description": "No `board` was given and more than one board is open.",
+          "type": "string"
+        },
+        {
+          "const": "batch_failed",
+          "description": "A command in a batch failed; `failed_index` says which, and nothing was applied.",
+          "type": "string"
+        },
+        {
+          "const": "save_conflict",
+          "description": "The file changed on disk since it was opened or last saved; `save` with `force` writes over it.",
+          "type": "string"
+        },
+        {
+          "const": "lossy_save",
+          "description": "Saving would lose data from this board, so it is refused, with or without `force`.",
+          "type": "string"
+        },
+        {
+          "const": "io",
+          "description": "Reading or writing a file failed.",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "The command, or what it asks of this item, isn't supported yet.",
+          "type": "string"
+        },
+        {
+          "const": "invalid_argument",
+          "description": "An argument is out of range or of the wrong kind: a coordinate that isn't finite or is off the board's range, an item that isn't a footprint, a path outside the workspace.",
+          "type": "string"
+        },
+        {
+          "const": "nothing_to_undo",
+          "description": "`undo` with nothing to undo.",
+          "type": "string"
+        },
+        {
+          "const": "nothing_to_redo",
+          "description": "`redo` with nothing to redo.",
+          "type": "string"
+        },
+        {
+          "const": "internal",
+          "description": "The server's state is inconsistent; this is a bug, and the board is unchanged.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A refused command: the code to act on, a message for people, and the context some codes carry.",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/ErrorCode"
+    },
+    "current_revision": {
+      "description": "The board's revision, with `revision_mismatch`.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "failed_index": {
+      "description": "The index of the failed command in the batch, with `batch_failed`.",
+      "format": "uint",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "message": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "message"
+  ],
+  "title": "ApiError",
+  "type": "object"
+}

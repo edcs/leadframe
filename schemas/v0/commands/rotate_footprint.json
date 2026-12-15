@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Turn a footprint about its anchor to the absolute orientation `angle`, in degrees, counter-clockwise as KiCad shows it. Not a delta. The stored angle is folded into (-180, 180]. Returns the new revision and the changed items. Errors: as `move_footprint`.",
+  "properties": {
+    "angle": {
+      "description": "The orientation in degrees, counter-clockwise.",
+      "format": "double",
+      "type": "number"
+    },
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "rotate_footprint",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "A UUID, or a reference designator such as `U3`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "id",
+    "angle"
+  ],
+  "title": "rotate_footprint",
+  "type": "object"
+}

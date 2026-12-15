@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Open a `.kicad_pcb` board file inside the workspace directory and return its handle (`board`), revision and whether it can be saved without loss. `path` is relative to the workspace directory. The sibling `.kicad_pro` is read if there is one, and never written. Opening a board that is already open returns it as it is. Errors: `not_found` (no such file), `invalid_argument` (not a `.kicad_pcb`, or outside the workspace), `io` (the file can't be read or parsed).",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "open_board",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "path": {
+      "description": "The board file, relative to the workspace directory.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "path"
+  ],
+  "title": "open_board",
+  "type": "object"
+}

@@ -93,6 +93,17 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "lf-api"
 version = "0.0.0"
+dependencies = [
+ "lf-board",
+ "lf-commit",
+ "lf-geom",
+ "lf-pcb-io",
+ "lf-sexpr",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "lf-board"
@@ -398,6 +409,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "lf-api",
  "lf-board",
  "lf-conformance",
  "lf-pcb-io",

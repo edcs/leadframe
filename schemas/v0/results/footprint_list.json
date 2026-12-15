@@ -1,0 +1,128 @@
+{
+  "$defs": {
+    "BoxMm": {
+      "description": "An axis-aligned box in millimetres, in absolute board coordinates (Y points down, so `y_min` is the top edge).",
+      "properties": {
+        "x_max": {
+          "format": "double",
+          "type": "number"
+        },
+        "x_min": {
+          "format": "double",
+          "type": "number"
+        },
+        "y_max": {
+          "format": "double",
+          "type": "number"
+        },
+        "y_min": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x_min",
+        "y_min",
+        "x_max",
+        "y_max"
+      ],
+      "type": "object"
+    },
+    "FootprintSummary": {
+      "description": "A footprint as `list_footprints` lists it.",
+      "properties": {
+        "bbox_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoxMm"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An approximate bounding box from the footprint's pads and drawn shapes; absent when it has neither."
+        },
+        "id": {
+          "description": "The footprint's UUID.",
+          "type": "string"
+        },
+        "lib_id": {
+          "description": "The library ID, such as `Package_TO_SOT_THT:TO-220-3_Horizontal_TabDown`.",
+          "type": "string"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "position_mm": {
+          "$ref": "#/$defs/PointMm",
+          "description": "The anchor, in millimetres."
+        },
+        "reference": {
+          "type": "string"
+        },
+        "rotation_deg": {
+          "description": "Degrees, counter-clockwise, in (-180, 180].",
+          "format": "double",
+          "type": "number"
+        },
+        "side": {
+          "description": "`front` or `back`.",
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "reference",
+        "value",
+        "lib_id",
+        "position_mm",
+        "rotation_deg",
+        "side",
+        "locked"
+      ],
+      "type": "object"
+    },
+    "PointMm": {
+      "description": "A point in millimetres, in absolute board coordinates (Y points down).",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `list_footprints`.",
+  "properties": {
+    "footprints": {
+      "items": {
+        "$ref": "#/$defs/FootprintSummary"
+      },
+      "type": "array"
+    },
+    "revision": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "revision",
+    "footprints"
+  ],
+  "title": "FootprintList",
+  "type": "object"
+}

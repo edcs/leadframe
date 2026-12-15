@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `save`.",
+  "properties": {
+    "path": {
+      "description": "The file written.",
+      "type": "string"
+    },
+    "revision": {
+      "description": "The revision that was saved.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "path",
+    "revision"
+  ],
+  "title": "Saved",
+  "type": "object"
+}

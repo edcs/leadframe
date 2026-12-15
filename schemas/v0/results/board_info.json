@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "An open board. Returned by `open_board`, and listed by `list_open`.",
+  "properties": {
+    "board": {
+      "description": "The handle to pass as `board`: the file's path relative to the workspace directory.",
+      "type": "string"
+    },
+    "dirty": {
+      "description": "True when the board has changes that aren't saved.",
+      "type": "boolean"
+    },
+    "lossless_save": {
+      "description": "False when saving would lose data; `save` then returns `lossy_save`.",
+      "type": "boolean"
+    },
+    "lossy_reason": {
+      "description": "Why saving would lose data, when it would.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "path": {
+      "description": "The file's absolute path.",
+      "type": "string"
+    },
+    "project_loaded": {
+      "description": "True when the sibling `.kicad_pro` was found and read.",
+      "type": "boolean"
+    },
+    "revision": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "board",
+    "path",
+    "revision",
+    "dirty",
+    "lossless_save",
+    "project_loaded"
+  ],
+  "title": "BoardInfo",
+  "type": "object"
+}

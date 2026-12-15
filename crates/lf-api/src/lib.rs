@@ -1,1 +1,28 @@
-//! The public command interface: typed commands, results and schemas.
+//! The public command interface, version 0: typed commands and results, their JSON Schemas,
+//! and the dispatcher that runs them against open boards.
+//!
+//! Every client, agent or browser, sends the same [`Command`]s, wrapped in an [`Envelope`]
+//! that names the board and the revision the client expects. A [`Workspace`] holds the open
+//! [`Document`]s and runs each envelope as one atomic step. Commands that change a board also
+//! give a [`ChangeSet`] for every other client of that board.
+//!
+//! Units are millimetres and degrees, in absolute board coordinates: the origin is the page's
+//! top-left corner, Y points down, and angles turn counter-clockwise as KiCad shows them.
+
+pub mod command;
+pub mod dispatch;
+pub mod document;
+pub mod error;
+pub mod result;
+pub mod schema;
+pub mod view;
+
+pub use command::{Command, Envelope, ViewBox};
+pub use dispatch::{Outcome, Workspace, resolve, resolve_footprint};
+pub use document::Document;
+pub use error::{ApiError, ErrorCode};
+pub use result::{
+    BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangedItem, FieldInfo, FootprintDetail,
+    FootprintList, FootprintSummary, ItemDetail, ItemSummary, LayerInfo, Mutation, OpenBoards,
+    PadInfo, PointMm, Saved,
+};

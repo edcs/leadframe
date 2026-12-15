@@ -1,0 +1,318 @@
+{
+  "$defs": {
+    "Command": {
+      "description": "One command of the public interface, tagged by `command`.",
+      "oneOf": [
+        {
+          "description": "Open a `.kicad_pcb` board file inside the workspace directory and return its handle (`board`), revision and whether it can be saved without loss. `path` is relative to the workspace directory. The sibling `.kicad_pro` is read if there is one, and never written. Opening a board that is already open returns it as it is. Errors: `not_found` (no such file), `invalid_argument` (not a `.kicad_pcb`, or outside the workspace), `io` (the file can't be read or parsed).",
+          "properties": {
+            "command": {
+              "const": "open_board",
+              "type": "string"
+            },
+            "path": {
+              "description": "The board file, relative to the workspace directory.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "List the open boards with their handles, revisions and unsaved state.",
+          "properties": {
+            "command": {
+              "const": "list_open",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Summarise the board: its layers, the bounding box of its board outline (Edge.Cuts) in millimetres, item counts by type, the number of nets, the revision, and the auxiliary and grid origins in millimetres. Coordinates are absolute, from the page's top-left corner with Y pointing down.",
+          "properties": {
+            "command": {
+              "const": "board_summary",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "List the board's footprints: UUID, reference, value, library ID, position (mm), rotation (degrees, counter-clockwise), side and bounding box (mm). `filter` keeps the footprints whose reference, value or library ID contains it, ignoring case.",
+          "properties": {
+            "command": {
+              "const": "list_footprints",
+              "type": "string"
+            },
+            "filter": {
+              "description": "Case-insensitive text to look for in the reference, value or library ID.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Describe one item in full: its kind, its owner if it has one, and its KiCad S-expression. A footprint also gets its fields and its pads with their board positions (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a footprint's reference designator when only one footprint has it. Errors: `not_found`, `ambiguous_ref`.",
+          "properties": {
+            "command": {
+              "const": "get_item",
+              "type": "string"
+            },
+            "id": {
+              "description": "A UUID, or a reference designator such as `U3`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Move a footprint so that its anchor is at (`x`, `y`): absolute board coordinates in millimetres, from the page's top-left corner with Y pointing down. Not a delta. Its pads and other children move with it. Returns the new revision and the changed items. Errors: `not_found`, `ambiguous_ref`, `invalid_argument` (not a footprint, or a coordinate that isn't finite or lies beyond ±2147.483647 mm), `unsupported` (the footprint holds a part that can't move yet), `revision_mismatch`.",
+          "properties": {
+            "command": {
+              "const": "move_footprint",
+              "type": "string"
+            },
+            "id": {
+              "description": "A UUID, or a reference designator such as `U3`.",
+              "type": "string"
+            },
+            "x": {
+              "description": "The anchor's X in millimetres.",
+              "format": "double",
+              "type": "number"
+            },
+            "y": {
+              "description": "The anchor's Y in millimetres, pointing down.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "command",
+            "id",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn a footprint about its anchor to the absolute orientation `angle`, in degrees, counter-clockwise as KiCad shows it. Not a delta. The stored angle is folded into (-180, 180]. Returns the new revision and the changed items. Errors: as `move_footprint`.",
+          "properties": {
+            "angle": {
+              "description": "The orientation in degrees, counter-clockwise.",
+              "format": "double",
+              "type": "number"
+            },
+            "command": {
+              "const": "rotate_footprint",
+              "type": "string"
+            },
+            "id": {
+              "description": "A UUID, or a reference designator such as `U3`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "id",
+            "angle"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch.",
+          "properties": {
+            "command": {
+              "const": "batch",
+              "type": "string"
+            },
+            "commands": {
+              "description": "The commands, applied in order.",
+              "items": {
+                "$ref": "#/$defs/Command"
+              },
+              "type": "array"
+            },
+            "expected_revision": {
+              "description": "The revision the batch expects the board to be at; on the wire it is the envelope's `expected_revision`.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "commands"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Undo the latest change to the board, whoever made it: the history is shared by every agent and browser. Returns the new revision (undo counts as a change) and the changed items. Errors: `nothing_to_undo`, `revision_mismatch`.",
+          "properties": {
+            "command": {
+              "const": "undo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Redo the latest undone change. Returns the new revision and the changed items. Errors: `nothing_to_redo`, `revision_mismatch`.",
+          "properties": {
+            "command": {
+              "const": "redo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Write the board to its file. Only the `.kicad_pcb` is written; the project file is not. Errors: `save_conflict` when the file changed on disk since it was opened or saved (`force: true` writes over it), `lossy_save` when this board can't be written without losing data (`force` doesn't override that), `io`.",
+          "properties": {
+            "command": {
+              "const": "save",
+              "type": "string"
+            },
+            "force": {
+              "default": false,
+              "description": "Write over a file that changed on disk.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reserved: render the board to a PNG. Returns `unsupported` in this version.",
+          "properties": {
+            "command": {
+              "const": "render_png",
+              "type": "string"
+            },
+            "layers": {
+              "description": "The layers to draw, by name; every visible layer when left out.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "view": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ViewBox"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The part of the board to show, in millimetres; the whole board when left out."
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ViewBox": {
+      "description": "A rectangle of the board, in millimetres.",
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "batch",
+      "type": "string"
+    },
+    "commands": {
+      "description": "The commands, applied in order.",
+      "items": {
+        "$ref": "#/$defs/Command"
+      },
+      "type": "array"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command",
+    "commands"
+  ],
+  "title": "batch",
+  "type": "object"
+}

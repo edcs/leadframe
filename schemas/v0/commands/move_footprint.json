@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Move a footprint so that its anchor is at (`x`, `y`): absolute board coordinates in millimetres, from the page's top-left corner with Y pointing down. Not a delta. Its pads and other children move with it. Returns the new revision and the changed items. Errors: `not_found`, `ambiguous_ref`, `invalid_argument` (not a footprint, or a coordinate that isn't finite or lies beyond ±2147.483647 mm), `unsupported` (the footprint holds a part that can't move yet), `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "move_footprint",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "A UUID, or a reference designator such as `U3`.",
+      "type": "string"
+    },
+    "x": {
+      "description": "The anchor's X in millimetres.",
+      "format": "double",
+      "type": "number"
+    },
+    "y": {
+      "description": "The anchor's Y in millimetres, pointing down.",
+      "format": "double",
+      "type": "number"
+    }
+  },
+  "required": [
+    "command",
+    "id",
+    "x",
+    "y"
+  ],
+  "title": "move_footprint",
+  "type": "object"
+}
