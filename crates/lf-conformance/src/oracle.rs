@@ -105,6 +105,38 @@ pub struct RunSummary {
     pub cached: usize,
 }
 
+/// The oracle's output for these input bytes: the stored one, or the result of running
+/// `kicad-cli pcb upgrade --force` on a copy, which is then stored under the input's hash.
+pub fn upgrade_bytes(root: &Path, input: &[u8], cli: &Path) -> Result<String, String> {
+    let stored = expected_path(root, input);
+    if let Some(text) = expected_text(root, input)? {
+        return Ok(text);
+    }
+    let dir = oracle_dir(root);
+    let work = dir.join("work");
+    for d in [&work, &dir.join("expected")] {
+        fs::create_dir_all(d).map_err(|e| format!("creating {d:?}: {e}"))?;
+    }
+    let scratch = work.join(format!("{}.kicad_pcb", sha256_hex(input)));
+    fs::write(&scratch, input).map_err(|e| format!("writing {scratch:?}: {e}"))?;
+    let out = Command::new(cli)
+        .args(["pcb", "upgrade", "--force"])
+        .arg(&scratch)
+        .output()
+        .map_err(|e| format!("running {cli:?}: {e}"))?;
+    if !out.status.success() {
+        fs::remove_file(&scratch).ok();
+        return Err(format!(
+            "kicad-cli failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    fs::copy(&scratch, &stored).map_err(|e| format!("storing {stored:?}: {e}"))?;
+    fs::remove_file(&scratch).ok();
+    fs::read_to_string(&stored).map_err(|e| format!("reading {stored:?}: {e}"))
+}
+
 /// Upgrades every current-format board in `entries` and stores the result. Boards whose output
 /// already exists are left alone. Records the CLI's version in `target/oracle/oracle.toml`.
 pub fn run(root: &Path, entries: &[&Entry], cli: &Path) -> Result<RunSummary, String> {
@@ -124,23 +156,7 @@ pub fn run(root: &Path, entries: &[&Entry], cli: &Path) -> Result<RunSummary, St
             summary.cached += 1;
             continue;
         }
-        let scratch = work.join(format!("{}.kicad_pcb", sha256_hex(&input)));
-        fs::write(&scratch, &input).map_err(|e| format!("writing {scratch:?}: {e}"))?;
-        let out = Command::new(cli)
-            .args(["pcb", "upgrade", "--force"])
-            .arg(&scratch)
-            .output()
-            .map_err(|e| format!("running {cli:?}: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "{} failed ({}): {}",
-                entry.path,
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        fs::copy(&scratch, &stored).map_err(|e| format!("storing {stored:?}: {e}"))?;
-        fs::remove_file(&scratch).ok();
+        upgrade_bytes(root, &input, cli).map_err(|e| format!("{}: {e}", entry.path))?;
         summary.generated += 1;
     }
     let record = format!("kicad_cli_version = {}\n", toml_string(&version));
