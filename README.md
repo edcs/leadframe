@@ -155,6 +155,15 @@ cargo xtask gen-font
 
 Text in an outline font that has no cached glyph outlines in the board file also draws in the stroke font, because Leadframe has no outline fonts. `Scene::build_with_variables` takes the project's `text_variables` so that `${NAME}` in text resolves; `Scene::build` resolves only what the board itself holds.
 
+The browser bindings in `crates/lf-wasm` build into `web/src/lib/wasm/`, which is generated and not committed. The script installs `wasm-bindgen-cli` at the version in `Cargo.lock` under `target/tools`, so nothing goes in globally. It needs the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`). Build it before the web tests, which read the demo board from `vendor/kicad`:
+
+```sh
+pnpm -C web build:wasm
+pnpm -C web test -- --maxWorkers=4
+```
+
+`Viewer` is the browser's copy of the open board. Give it the server's snapshot with `load_snapshot(text, revision, text_variables_json)`, feed it each `change_set` frame's JSON to `apply_change_set`, and call `render()` for a frame. `Viewer.headless(width, height)` has no canvas, so it runs in Node, where `render()` does nothing.
+
 Conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force` from KiCad's nightly build. On Fedora, install it with:
 
 ```sh
