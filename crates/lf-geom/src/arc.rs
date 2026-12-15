@@ -245,4 +245,24 @@ mod tests {
         assert_eq!(angle_of_vector(2.0, 2.0).0, 45.0);
         assert_eq!(angle_of_vector(-2.0, 2.0).0, 135.0);
     }
+
+    /// `Issue25650.ShallowArcIsNotStraight` of `qa/tests/pcbnew/test_issue25650_collinear_arc.cpp`.
+    #[test]
+    fn a_shallow_arc_is_straight_only_when_its_centre_is_out_of_range() {
+        let mm = |v: f64| (v * 1_000_000.0) as i32;
+        let p = |x: i32, y: i32| Vector2I::new(x, y);
+        // A radius of about 1 m puts the centre in range, so the bow survives.
+        assert!(!is_straight_arc(
+            p(0, 0),
+            p(mm(100.0), mm(5.0)),
+            p(mm(200.0), 0)
+        ));
+        // A radius of about 5 m puts the centre out of range.
+        assert!(is_straight_arc(
+            p(0, 0),
+            p(mm(100.0), mm(1.0)),
+            p(mm(200.0), 0)
+        ));
+        assert!(is_straight_arc(p(0, 0), p(50, 50), p(100, 100)));
+    }
 }

@@ -187,6 +187,34 @@ fn from_first_item(text: &str) -> Vec<&str> {
     lines[first_item.unwrap_or(lines.len())..].to_vec()
 }
 
+/// Boards KiCad 11 does not save back as they are, though a current KiCad wrote them: it
+/// changes their drawings on load. The oracle conversion check covers each one.
+const ITEMS_KICAD_REWRITES: [(&str, &str); 5] = [
+    (
+        "vendor/kicad/qa/data/pcbnew/issue23467/issue23467.kicad_pcb",
+        "a rectangle with no fill token, which KiCad writes as (fill no)",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24241/issue24241.kicad_pcb",
+        "a degenerate arc, and drawings that KiCad sorts into another order",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24442.kicad_pcb",
+        "a text box stroke of negative width, which KiCad writes as 0",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24951/issue24951.kicad_pcb",
+        "text at -45 degrees, which KiCad writes as 315",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue25650/issue25650.kicad_pcb",
+        "an arc whose three points are in a line, which KiCad writes as a line",
+    ),
+];
+
+/// Bold text in a board older than this version has its stroke width divided by 1.6 on load.
+const BOLD_WIDTH_MIGRATION_VERSION: u32 = 20260826;
+
 /// The wider local stand-in: from the first item on, every KiCad-saved current-format board
 /// must come back unchanged. The board-level sections before it are typed and rebuilt, so
 /// the oracle conversion check covers them. Raw item children make the writer a parse and
@@ -204,6 +232,13 @@ fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
         }
         let input = std::fs::read_to_string(root.join(&entry.path)).unwrap();
         if with_stamped_header(&input).is_none() {
+            continue;
+        }
+        if ITEMS_KICAD_REWRITES
+            .iter()
+            .any(|(path, _)| *path == entry.path)
+            || (entry.version < BOLD_WIDTH_MIGRATION_VERSION && input.contains("(bold"))
+        {
             continue;
         }
         checked += 1;

@@ -110,10 +110,10 @@ fn sections_are_written_in_kicad_order() {
         (embedded_fonts no)\n\
         (zone (net_name \"\"))\n\
         (segment (start 0 0))\n\
-        (gr_text \"T\")\n\
-        (gr_line (start 0 0))\n\
+        (gr_text \"T\" (at 0 0 0) (layer \"F.Cu\"))\n\
+        (gr_line (start 0 0) (end 1 0) (layer \"F.Cu\"))\n\
         (mystery_item)\n\
-        (gr_rect (start 1 1))\n\
+        (gr_rect (start 1 1) (end 2 2) (layer \"F.Cu\"))\n\
         (footprint \"R2\")\n\
         (footprint \"R1\")\n\
         (setup (pad_to_mask_clearance 0))\n\
@@ -161,7 +161,7 @@ fn dimensions_sort_by_their_type() {
         (dimension (type orthogonal))\n\
         (dimension (type aligned))\n\
         (target plus)\n\
-        (gr_text_box \"x\")\n\
+        (gr_text_box \"x\" (start 0 0) (end 1 1) (layer \"F.Cu\"))\n\
         )";
     let out = roundtrip(text);
     let pos = |s: &str| out.find(s).unwrap();

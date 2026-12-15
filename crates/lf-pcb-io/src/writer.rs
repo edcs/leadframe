@@ -1,10 +1,12 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FormatBoardToFormatter, format( const BOARD* ), formatHeader), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h (SEXPR_BOARD_FILE_VERSION), common/build_version.cpp (GetMajorMinorVersion) @ 2608f6001b
-// Deliberate differences: the board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings); the comparators' later keys need typed fields and come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded.
+// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed; the later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writing a [`Board`] as a `.kicad_pcb` file.
 
 use std::fmt;
+
+use std::cmp::Ordering;
 
 use lf_board::{Board, BoardChild, BoardItem, ItemId, KicadT};
 use lf_sexpr::Node;
@@ -106,27 +108,50 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
 
     // The board-level sections come from the board's own fields, then the children in file
     // order; one stable sort puts everything in the order `format( const BOARD* )` writes it.
-    let mut keyed: Vec<(SortKey, Node)> = Vec::with_capacity(board.children.len() + 8);
+    let mut keyed: Vec<Keyed> = Vec::with_capacity(board.children.len() + 8);
     for (section, node) in format_header(board) {
-        keyed.push(((section, None), node));
+        keyed.push(Keyed {
+            key: (section, None),
+            node,
+            item: None,
+        });
     }
     let mut last = (Section::General, None);
     for child in &board.children {
-        let (key, node) = match child {
-            BoardChild::Raw(node) => (raw_sort_key(node).unwrap_or(last), node.clone()),
+        let (key, node, item) = match child {
+            BoardChild::Raw(node) => (raw_sort_key(node).unwrap_or(last), Some(node.clone()), None),
             BoardChild::Item(id) => {
                 let item = lookup(board, id)?;
-                (item_sort_key(item)?, format_item(item, Some(board))?)
+                (
+                    item_sort_key(item)?,
+                    format_item(item, Some(board))?,
+                    Some((item, *id)),
+                )
             }
         };
         last = key;
-        keyed.push((key, node));
+        // An item KiCad writes nothing for is left out.
+        if let Some(node) = node {
+            keyed.push(Keyed { key, node, item });
+        }
     }
     if let Some(chains) = format_net_chains(board) {
-        keyed.push(((Section::NetChains, None), chains));
+        keyed.push(Keyed {
+            key: (Section::NetChains, None),
+            node: chains,
+            item: None,
+        });
     }
-    // Stable, so children with the same key keep their order.
-    keyed.sort_by_key(|(key, _)| *key);
+    // Stable, so children that compare equal keep their order.
+    merge_sort_by(&mut keyed, |a, b| {
+        a.key.cmp(&b.key).then_with(|| match (&a.item, &b.item) {
+            (Some(x), Some(y)) => compare_drawings(x, y),
+            // A raw node has no drawing key to compare, so it stays where the file had it
+            // relative to the typed items of its kind.
+            (None, Some(_)) | (Some(_), None) => Ordering::Equal,
+            (None, None) => Ordering::Equal,
+        })
+    });
 
     let mut list = vec![
         Node::Symbol("kicad_pcb".into()),
@@ -137,14 +162,77 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
         pair("generator", Node::Str(GENERATOR.into())),
         pair("generator_version", Node::Str(GENERATOR_VERSION.into())),
     ];
-    list.extend(keyed.into_iter().map(|(_, node)| node));
+    list.extend(keyed.into_iter().map(|k| k.node));
     Ok(lf_sexpr::to_kicad_text(&Node::List(list)))
 }
 
 /// `PCB_IO_KICAD_SEXPR::Format` for one item, as KiCad puts it on the clipboard: the item's
 /// text, prettified.
 pub fn item_to_sexpr(item: &BoardItem) -> Result<String, WriteError> {
-    format_item(item, None).map(|node| lf_sexpr::to_kicad_text(&node))
+    format_item(item, None).map(|node| {
+        node.map(|n| lf_sexpr::to_kicad_text(&n))
+            .unwrap_or_default()
+    })
+}
+
+/// A child with the key `format( const BOARD* )` sorts it by, and the typed item behind it.
+struct Keyed<'a> {
+    key: SortKey,
+    node: Node,
+    item: Option<(&'a BoardItem, ItemId)>,
+}
+
+/// `BOARD::cmp_drawings` after the type: the layer, the item's own comparison, then the UUID.
+/// Items of other kinds, which share a key only when they are raw, compare equal.
+fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Ordering {
+    let layer_of = |item: &BoardItem| match item {
+        BoardItem::Shape(s) => Some(s.layer),
+        BoardItem::Text(t) => Some(t.layer),
+        BoardItem::TextBox(t) => Some(t.shape.layer),
+        _ => None,
+    };
+    let own = match (a.0, b.0) {
+        (BoardItem::Shape(x), BoardItem::Shape(y)) => x.compare(y),
+        (BoardItem::Text(x), BoardItem::Text(y)) => x.compare(y),
+        (BoardItem::TextBox(x), BoardItem::TextBox(y)) => x.compare(y),
+        _ => return Ordering::Equal,
+    };
+    let uuid_of = |item: &BoardItem, id: ItemId| match item {
+        BoardItem::Shape(s) => s.uuid.unwrap_or(id),
+        BoardItem::Text(t) => t.uuid.unwrap_or(id),
+        BoardItem::TextBox(t) => t.uuid.unwrap_or(id),
+        _ => id,
+    };
+    layer_of(a.0)
+        .cmp(&layer_of(b.0))
+        .then(own)
+        .then_with(|| uuid_of(a.0, a.1).cmp(&uuid_of(b.0, b.1)))
+}
+
+/// A stable merge sort. It never panics, whatever the comparator does.
+fn merge_sort_by<T>(items: &mut Vec<T>, cmp: impl Fn(&T, &T) -> Ordering) {
+    fn sort<T>(items: Vec<T>, cmp: &impl Fn(&T, &T) -> Ordering) -> Vec<T> {
+        if items.len() <= 1 {
+            return items;
+        }
+        let mut left = items;
+        let right = left.split_off(left.len() / 2);
+        let (left, right) = (sort(left, cmp), sort(right, cmp));
+        let mut out = Vec::with_capacity(left.len() + right.len());
+        let (mut l, mut r) = (left.into_iter().peekable(), right.into_iter().peekable());
+        while let (Some(a), Some(b)) = (l.peek(), r.peek()) {
+            // The left item goes first unless the right one is strictly smaller.
+            if cmp(b, a) == Ordering::Less {
+                out.extend(r.next());
+            } else {
+                out.extend(l.next());
+            }
+        }
+        out.extend(l);
+        out.extend(r);
+        out
+    }
+    *items = sort(std::mem::take(items), &cmp);
 }
 
 fn lookup<'a>(board: &'a Board, id: &ItemId) -> Result<&'a BoardItem, WriteError> {
