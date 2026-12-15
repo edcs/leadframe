@@ -342,7 +342,8 @@ pub(crate) fn format_net_chains(board: &Board) -> Option<Node> {
     let mut by_name: Vec<&NetInfo> = board.nets.iter().collect();
     by_name.sort_by(|a, b| a.name.cmp(&b.name));
     for net in by_name {
-        let has_pad = net.terminal_pads.iter().any(Option::is_some);
+        // `GetTerminalPad( i )` is null unless the pads were set in this session.
+        let has_pad = net.terminal_pads_set && net.terminal_pads.iter().any(Option::is_some);
         if net.net_chain.is_empty() && !has_pad {
             continue; // nothing to aggregate
         }
@@ -364,7 +365,7 @@ pub(crate) fn format_net_chains(board: &Board) -> Option<Node> {
         let chain = &mut chains[slot];
         chain.nets.push(net);
         for i in 0..2 {
-            if net.terminal_pads[i].is_some() && chain.pads[i].is_none() {
+            if net.terminal_pads_set && net.terminal_pads[i].is_some() && chain.pads[i].is_none() {
                 chain.pads[i] = net.terminal_pads[i];
             }
         }

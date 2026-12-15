@@ -180,3 +180,30 @@ fn a_group_keeps_a_member_that_is_a_raw_node() {
         ]
     );
 }
+
+const CHAIN_BOARD: &str = "(kicad_pcb (version 20260206) (generator \"pcbnew\")\n\
+    (footprint \"R\" (layer \"F.Cu\") (at 0 0)\n\
+      (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"a\") (uuid \"00000000-0000-0000-0000-0000000000b1\")))\n\
+    (net_chains (net_chain (name \"C\") (members (net \"a\")) (terminal_pad \"00000000-0000-0000-0000-0000000000b1\")))\n\
+    )";
+
+/// KiCad rebuilds the net list after every load, which clears the resolved terminal pads, so a
+/// loaded board saves without `terminal_pad`; the UUIDs stay in the model, and pads set in this
+/// session are written.
+#[test]
+fn terminal_pads_are_dropped_after_a_read_and_written_once_set() {
+    let mut board = read_board(CHAIN_BOARD).unwrap();
+    assert_eq!(
+        board.nets[0].terminal_pad_uuids_text(),
+        ["00000000-0000-0000-0000-0000000000b1", ""]
+    );
+    let out = write_board(&board).unwrap();
+    assert!(out.contains("(net_chain"));
+    assert!(!out.contains("terminal_pad"));
+    board.nets[0].terminal_pads_set = true;
+    assert!(
+        write_board(&board)
+            .unwrap()
+            .contains("(terminal_pad \"00000000-0000-0000-0000-0000000000b1\")")
+    );
+}
