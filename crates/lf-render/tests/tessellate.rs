@@ -499,3 +499,49 @@ fn camera_maps_pixels_to_board_units() {
         pt(1.1, 2.1)
     );
 }
+
+#[test]
+fn repeated_updates_of_one_item_stay_exact_and_bounded() {
+    let mut board = Board::new(header());
+    for n in 0..8u16 {
+        board
+            .add_item(
+                id(10 + n),
+                track(
+                    pt(f64::from(n), 0.0),
+                    pt(f64::from(n), 5.0),
+                    mm(0.2),
+                    PcbLayerId::F_CU,
+                ),
+            )
+            .unwrap();
+    }
+    add_footprint(&mut board, id(1), id(2), pt(20.0, 10.0), 1.0, false);
+    let fresh = Scene::build(&board);
+    let layer = RenderLayer::Board(PcbLayerId::F_CU);
+    let area = fresh.mesh(layer).unwrap().area();
+    let size = fresh.mesh(layer).unwrap().indices().len();
+    let mut scene = fresh.clone();
+    for step in 0..60 {
+        let at = f64::from(step % 3);
+        if let Some(BoardItem::Track(t)) = board.item_mut(&id(12)) {
+            t.end = pt(2.0, 5.0 + at);
+        }
+        let before = scene.mesh(layer).unwrap().stamp();
+        scene.update_items(&board, &[id(12)]);
+        assert_ne!(scene.mesh(layer).unwrap().stamp(), before);
+        // The scene always equals a fresh build in what it draws.
+        let want = Scene::build(&board);
+        let (a, b) = (scene.mesh(layer).unwrap(), want.mesh(layer).unwrap());
+        assert!((a.area() - b.area()).abs() < 1.0, "step {step}");
+        assert_eq!(a.bounds(), b.bounds());
+        // Blank triangles never pile up past what compaction allows.
+        assert!(a.indices().len() <= 2 * b.indices().len() + 64);
+        assert!(
+            a.indices()
+                .iter()
+                .all(|i| (*i as usize) < a.vertices().len())
+        );
+    }
+    assert!(scene.mesh(layer).unwrap().area() > 0.0 && area > 0.0 && size > 0);
+}

@@ -1,10 +1,11 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TEXT, PCB_FIELD, PCB_TEXTBOX, PCB_TABLE and the text of PCB_DIMENSION_BASE), pcbnew/pcb_textbox.cpp (GetDrawPos, GetCornersInSequence, GetShownText), pcbnew/pcb_tablecell.cpp (GetShownText, GetAddr), pcbnew/pcb_table.cpp (DrawBorders), common/eda_shape.cpp (EDA_SHAPE::GetCornersInSequence), common/eda_text.cpp (GetEffectiveTextPenWidth, GetRenderCache), pcbnew/pcb_text.cpp (GetTextSize, GetTextThickness, GetDrawRotation) @ 2608f6001b
-// Deliberate differences: knockout text draws as ordinary strokes, not as the box with the text cut out of it. Underlined and hovered text isn't drawn, and neither is the umbilical line of a selected footprint text. A stored render cache is drawn only when its text is the text shown and its angle is the draw rotation; KiCad would regenerate it from the outline font, which Leadframe doesn't have, so the text is drawn in the stroke font. A polygonal text box draws its outline as a shape and anchors its text at the corners of its bounding box. A text of zero pen width draws as one nanometre. Table borders draw solid.
+// Deliberate differences: knockout text draws as ordinary strokes, not as the box with the text cut out of it. Underlined and hovered text isn't drawn, and neither is the umbilical line of a selected footprint text. A stored render cache is drawn only when its text is the text shown and its angle is the draw rotation; KiCad would regenerate it from the outline font, which Leadframe doesn't have, so the text is drawn in the stroke font. A polygonal text box draws its outline as a shape and anchors its text at the corners of its bounding box. A text of zero pen width draws as one nanometre. Strokes are single strips with round end caps, joined by miters and cut in two at sharp turns, and cut at four times the board's maximum error. Table borders draw solid.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Drawing text on the scene: text items, footprint fields, text boxes, table cells and
 //! dimension text.
 
+use lf_board::eda_text::is_stroke_font_name as is_stroke_font;
 use lf_board::{
     BoardItem, EdaText, FillMode, Footprint, HorizAlign, PcbLayerId, ShapeKind, Table, TextBox,
     VertAlign,
@@ -15,12 +16,6 @@ use super::{Context, Sink, point, poly_contours};
 use crate::font;
 use crate::layers::RenderLayer;
 use crate::text_vars::{TextEnv, shown_cell_text, shown_text};
-
-/// `KIFONT::FONT::GetFont`: an empty name, `KiCad Font` and the legacy `Default Font` are the
-/// stroke font; any other is an outline font.
-fn is_stroke_font(name: &str) -> bool {
-    name.is_empty() || name.starts_with("KiCad Font") || name == "Default Font"
-}
 
 fn env<'a>(ctx: &'a Context) -> TextEnv<'a> {
     TextEnv {
@@ -52,6 +47,9 @@ fn scaled_thickness(lib: i32, t: Option<&TransformTrs>) -> i32 {
 fn is_cardinal(angle: EdaAngle) -> bool {
     angle.normalized().0 % 90.0 == 0.0
 }
+
+/// The multiple of the board's maximum error that text caps are cut to.
+const TEXT_ERROR_FACTOR: i32 = 4;
 
 /// A text ready to draw: where it is on the board, and how big.
 struct Placed<'a> {
@@ -177,9 +175,12 @@ fn draw_placed(ctx: &Context, sink: &mut Sink, p: &Placed) {
     let lines = font::stroke_polylines(p.shown, &laid, p.pos, p.angle);
     if !lines.is_empty() {
         let width = f64::from(pen);
+        // Text is cut finer than other items need: KiCad's GAL also draws stroke text at a
+        // reduced fidelity, and a board has far more of it than of anything else.
+        let text_error = ctx.max_error.saturating_mul(TEXT_ERROR_FACTOR);
         sink.draw(RenderLayer::Board(p.layer), |m| {
             for line in &lines {
-                m.add_polyline(line, false, width, ctx.max_error);
+                m.add_stroke(line, width, text_error);
             }
         });
     }

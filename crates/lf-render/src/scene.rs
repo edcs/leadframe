@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields, text boxes, table cells and dimension text are drawn by the `text` module. Targets, barcodes, reference images, drill charts and maps, points and generators aren't drawn either. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields, text boxes, table cells and dimension text are drawn by the `text` module. Targets, barcodes, reference images, drill charts and maps, points and generators aren't drawn either. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -46,6 +46,8 @@ fn next_stamp() -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Span {
     owner: ItemId,
+    /// The item that drew it was removed: its triangles are blanked and wait for compaction.
+    dead: bool,
     vertices: (u32, u32),
     indices: (u32, u32),
 }
@@ -56,6 +58,8 @@ pub struct LayerMesh {
     mesh: Mesh,
     spans: Vec<Span>,
     stamp: u64,
+    /// How many indices belong to dead spans.
+    dead_indices: usize,
 }
 
 impl LayerMesh {
@@ -64,7 +68,8 @@ impl LayerMesh {
         &self.mesh.vertices
     }
 
-    /// Three indices per triangle.
+    /// Three indices per triangle. After an update some triangles are blanked (all three
+    /// corners the same vertex); they draw nothing and go at the next compaction.
     pub fn indices(&self) -> &[u32] {
         &self.mesh.indices
     }
@@ -84,15 +89,36 @@ impl LayerMesh {
         self.mesh.area()
     }
 
-    /// Drops the triangles of `owners`, keeping the rest in order.
+    /// Drops the triangles of `owners`. Their spans are blanked in place (each triangle made
+    /// of one vertex, which draws nothing) so the cost is the size of what was removed, not of
+    /// the layer; the layer is compacted when a quarter of its indices are dead.
     fn remove_owners(&mut self, owners: &BTreeSet<ItemId>) {
-        if !self.spans.iter().any(|s| owners.contains(&s.owner)) {
+        let mut any = false;
+        for span in &mut self.spans {
+            if span.dead || !owners.contains(&span.owner) {
+                continue;
+            }
+            any = true;
+            span.dead = true;
+            let (i0, i1) = (span.indices.0 as usize, span.indices.1 as usize);
+            self.mesh.indices[i0..i1].fill(span.vertices.0);
+            self.dead_indices += i1 - i0;
+        }
+        if !any {
             return;
         }
+        self.stamp = next_stamp();
+        if self.dead_indices * 4 > self.mesh.indices.len() {
+            self.compact();
+        }
+    }
+
+    /// Drops the dead spans and closes the gaps, rebasing the indices.
+    fn compact(&mut self) {
         let old = std::mem::take(&mut self.mesh);
         let mut spans = Vec::with_capacity(self.spans.len());
         for span in self.spans.drain(..) {
-            if owners.contains(&span.owner) {
+            if span.dead {
                 continue;
             }
             let (v0, v1) = span.vertices;
@@ -109,12 +135,13 @@ impl LayerMesh {
             );
             spans.push(Span {
                 owner: span.owner,
+                dead: false,
                 vertices: (base, self.mesh.vertices.len() as u32),
                 indices: (first, self.mesh.indices.len() as u32),
             });
         }
         self.spans = spans;
-        self.stamp = next_stamp();
+        self.dead_indices = 0;
     }
 }
 
@@ -191,7 +218,11 @@ impl Scene {
         }
     }
 
-    /// Rebuilds what `ids` drew. An id may be a top-level item or a footprint's child (which
+    /// Rebuilds what `ids` drew. An update costs what the changed items cost, not the size of
+    /// their layers: the old triangles are blanked and the layer compacts once a quarter of it is
+    /// blank. Text elsewhere that resolves `REF:X` or title-block values from a changed item
+    /// (another field showing `${U1:VALUE}`, say) is not redrawn, and stays stale until the scene
+    /// is rebuilt. An id may be a top-level item or a footprint's child (which
     /// rebuilds the whole footprint), and may name an item that is new or has gone.
     pub fn update_items(&mut self, board: &Board, ids: &[ItemId]) {
         let mut owners = BTreeSet::new();
@@ -398,12 +429,15 @@ impl Sink<'_> {
             });
         }
         match target.spans.last_mut() {
-            Some(last) if last.owner == self.owner && last.vertices.1 as usize == v0 => {
+            Some(last)
+                if !last.dead && last.owner == self.owner && last.vertices.1 as usize == v0 =>
+            {
                 last.vertices.1 = v1 as u32;
                 last.indices.1 = i1 as u32;
             }
             _ => target.spans.push(Span {
                 owner: self.owner,
+                dead: false,
                 vertices: (v0 as u32, v1 as u32),
                 indices: (i0 as u32, i1 as u32),
             }),

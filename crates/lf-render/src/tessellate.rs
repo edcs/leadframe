@@ -10,6 +10,10 @@
 //! and a mesh's bounds match the true shape's. Polygons with holes are filled with `lyon`,
 //! even-odd; convex outlines are fanned.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use lyon_tessellation::geom::point;
 use lyon_tessellation::path::Path;
 use lyon_tessellation::{
@@ -44,6 +48,38 @@ fn circle_segments(radius: f64, max_error: i32) -> usize {
     let n = get_arc_to_segment_count(ki_round(radius), max_error, 360.0).max(8);
     (n as usize).div_ceil(4) * 4
 }
+
+/// A shared table of unit-circle points.
+type UnitCircle = Rc<Vec<(f64, f64)>>;
+
+thread_local! {
+    /// `(cos, sin)` of `k / n` of a turn, by `n`, so circles and caps do no trigonometry.
+    static UNIT_CIRCLES: RefCell<HashMap<usize, UnitCircle>> = RefCell::new(HashMap::new());
+}
+
+/// The unit circle cut into `n` pieces: point `k` is at angle `TAU * k / n`.
+fn unit_circle(n: usize) -> UnitCircle {
+    UNIT_CIRCLES.with(|cache| {
+        cache
+            .borrow_mut()
+            .entry(n)
+            .or_insert_with(|| {
+                Rc::new(
+                    (0..n)
+                        .map(|k| {
+                            let t = std::f64::consts::TAU * k as f64 / n as f64;
+                            (t.cos(), t.sin())
+                        })
+                        .collect(),
+                )
+            })
+            .clone()
+    })
+}
+
+/// The turn of a text stroke's joins past which a stroke is cut in two and the corner is
+/// rounded by the two end caps (`cos 45 degrees`).
+const MITER_LIMIT_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
 impl Mesh {
     /// The bounds of the vertices that triangles use, as `[x_min, y_min, x_max, y_max]`.
@@ -95,13 +131,14 @@ impl Mesh {
             return;
         }
         let n = circle_segments(radius, max_error);
-        let points: Vec<Point> = (0..n)
-            .map(|k| {
-                let t = std::f64::consts::TAU * k as f64 / n as f64;
-                (center.0 + radius * t.cos(), center.1 + radius * t.sin())
-            })
-            .collect();
-        self.add_convex(&points);
+        let unit = unit_circle(n);
+        let first = self.vertices.len() as u32;
+        for &(c, s) in unit.iter() {
+            self.push_vertex((center.0 + radius * c, center.1 + radius * s));
+        }
+        for k in 1..n as u32 - 1 {
+            self.indices.extend([first, first + k, first + k + 1]);
+        }
     }
 
     /// A ring between two radii; an inner radius of zero or less is a filled circle.
@@ -118,9 +155,8 @@ impl Mesh {
         }
         let n = circle_segments(outer, max_error);
         let base = self.vertices.len() as u32;
-        for k in 0..n {
-            let t = std::f64::consts::TAU * k as f64 / n as f64;
-            let (c, s) = (t.cos(), t.sin());
+        let unit = unit_circle(n);
+        for &(c, s) in unit.iter() {
             self.push_vertex((center.0 + outer * c, center.1 + outer * s));
             self.push_vertex((center.0 + inner * c, center.1 + inner * s));
         }
@@ -149,20 +185,131 @@ impl Mesh {
         let u = (dx / len, dy / len);
         let n = (-u.1, u.0);
         let half = circle_segments(r, max_error) / 2;
-        let mut points = Vec::with_capacity(2 * half + 2);
+        let count = 2 * half;
+        let unit = unit_circle(count);
+        let first = self.vertices.len() as u32;
         // The cap at `b` runs from -90 to +90 degrees about the direction; the cap at `a` from
-        // +90 to +270. Both include their tip.
-        for (c, start) in [(b, -90.0f64), (a, 90.0)] {
+        // +90 to +270. Both include their tip. The table's points are `360 / count` apart.
+        for (c, start) in [(b, 3 * count / 4), (a, count / 4)] {
             for k in 0..=half {
-                let t = (start + 180.0 * k as f64 / half as f64).to_radians();
-                let (ct, st) = (t.cos(), t.sin());
-                points.push((
+                let (ct, st) = unit[(start + k) % count];
+                self.push_vertex((
                     c.0 + r * (ct * u.0 + st * n.0),
                     c.1 + r * (ct * u.1 + st * n.1),
                 ));
             }
         }
-        self.add_convex(&points);
+        for k in 1..(2 * half + 1) as u32 {
+            self.indices.extend([first, first + k, first + k + 1]);
+        }
+    }
+
+    /// One glyph stroke of text: a strip along the points with joins shared between pieces and
+    /// a round cap at each end. A turn sharper than 45 degrees cuts the stroke in two there, and
+    /// the two caps round the corner. A single point is a dot, and a width of zero or less
+    /// draws nothing. `max_error` sets the cap's roughness, so a caller can pass a coarse one.
+    pub fn add_stroke(&mut self, points: &[Point], width: f64, max_error: i32) {
+        if !positive(width) {
+            return;
+        }
+        let mut pts: Vec<Point> = Vec::with_capacity(points.len());
+        for &p in points {
+            if finite(p) && pts.last() != Some(&p) {
+                pts.push(p);
+            }
+        }
+        match pts.len() {
+            0 => return,
+            1 => return self.add_circle(pts[0], width / 2.0, max_error),
+            _ => {}
+        }
+        let dir = |a: Point, b: Point| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = dx.hypot(dy);
+            (dx / len, dy / len)
+        };
+        let mut start = 0;
+        for i in 1..pts.len() - 1 {
+            let (u0, u1) = (dir(pts[i - 1], pts[i]), dir(pts[i], pts[i + 1]));
+            if u0.0 * u1.0 + u0.1 * u1.1 < MITER_LIMIT_COS {
+                self.add_stroke_piece(&pts[start..=i], width, max_error);
+                start = i;
+            }
+        }
+        self.add_stroke_piece(&pts[start..], width, max_error);
+    }
+
+    /// A piece of at least two points whose turns are all gentle.
+    fn add_stroke_piece(&mut self, pts: &[Point], width: f64, max_error: i32) {
+        let r = width / 2.0;
+        let k = pts.len();
+        let dir = |a: Point, b: Point| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = dx.hypot(dy);
+            (dx / len, dy / len)
+        };
+        let base = self.vertices.len() as u32;
+        let mut prev = dir(pts[0], pts[1]);
+        let (first_u, mut last_u) = (prev, prev);
+        for (i, &p) in pts.iter().enumerate() {
+            // The offset to the left edge: the segment's normal, or at a join the miter.
+            let off = if i == 0 {
+                (-prev.1 * r, prev.0 * r)
+            } else if i == k - 1 {
+                (-last_u.1 * r, last_u.0 * r)
+            } else {
+                let next = dir(p, pts[i + 1]);
+                let (n0, n1) = ((-prev.1, prev.0), (-next.1, next.0));
+                let scale = r / (1.0 + n0.0 * n1.0 + n0.1 * n1.1);
+                last_u = next;
+                prev = next;
+                ((n0.0 + n1.0) * scale, (n0.1 + n1.1) * scale)
+            };
+            self.push_vertex((p.0 + off.0, p.1 + off.1));
+            self.push_vertex((p.0 - off.0, p.1 - off.1));
+        }
+        for i in 0..k as u32 - 1 {
+            let (l0, r0, l1, r1) = (
+                base + 2 * i,
+                base + 2 * i + 1,
+                base + 2 * i + 2,
+                base + 2 * i + 3,
+            );
+            self.indices.extend([l0, r0, l1, r0, r1, l1]);
+        }
+        // Round caps: the end cap turns from the right edge through the tip to the left one,
+        // the start cap from the left edge through the tail to the right one.
+        let count = (circle_segments(r, max_error) / 2) * 2;
+        let half = count / 2;
+        let unit = unit_circle(count);
+        let rim =
+            |this: &mut Mesh, c: Point, u: (f64, f64), from: usize, polygon: &mut Vec<u32>| {
+                for j in 1..half {
+                    let (ct, st) = unit[(from + j) % count];
+                    let index = this.push_vertex((
+                        c.0 + r * (ct * u.0 - st * u.1),
+                        c.1 + r * (ct * u.1 + st * u.0),
+                    ));
+                    polygon.push(index);
+                }
+            };
+        let mut polygon = Vec::with_capacity(half + 1);
+        polygon.push(base + 2 * (k as u32 - 1) + 1);
+        rim(self, pts[k - 1], last_u, 3 * count / 4, &mut polygon);
+        polygon.push(base + 2 * (k as u32 - 1));
+        self.fan(&polygon);
+        polygon.clear();
+        polygon.push(base);
+        rim(self, pts[0], first_u, count / 4, &mut polygon);
+        polygon.push(base + 1);
+        self.fan(&polygon);
+    }
+
+    /// Triangles from the first of `polygon`'s indices to each edge of the rest.
+    fn fan(&mut self, polygon: &[u32]) {
+        for w in polygon[1..].windows(2) {
+            self.indices.extend([polygon[0], w[0], w[1]]);
+        }
     }
 
     /// Each segment of a polyline with round caps, as `DrawSegmentChain` draws it. A closed
@@ -262,19 +409,28 @@ impl Mesh {
     }
 }
 
-/// The bounds of the vertices `indices` uses.
+/// The bounds of the vertices the triangles of `indices` use. A degenerate triangle (all three
+/// corners the same vertex, which is how a removed item's triangles are blanked) counts for
+/// nothing.
 pub(crate) fn bounds_of(vertices: &[[f32; 2]], indices: &[u32]) -> Option<[f64; 4]> {
     let mut b: Option<[f64; 4]> = None;
-    for i in indices {
-        let Some(v) = vertices.get(*i as usize) else {
-            continue;
+    let mut take = |i: u32| {
+        let Some(v) = vertices.get(i as usize) else {
+            return;
         };
         let (x, y) = (f64::from(v[0]), f64::from(v[1]));
         b = Some(match b {
             None => [x, y, x, y],
             Some([x0, y0, x1, y1]) => [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
         });
+    };
+    let (triangles, rest) = indices.as_chunks::<3>();
+    for t in triangles {
+        if t[0] != t[1] || t[1] != t[2] {
+            t.iter().for_each(|&i| take(i));
+        }
     }
+    rest.iter().for_each(|&i| take(i));
     b
 }
 
