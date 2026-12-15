@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields, text boxes and dimensions aren't drawn yet: `draw_text` is the hook for them. Targets, tables, barcodes, reference images, drill charts and maps, points and generators aren't drawn either. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields, text boxes, table cells and dimension text are drawn by the `text` module. Targets, barcodes, reference images, drill charts and maps, points and generators aren't drawn either. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -15,6 +15,8 @@ use lf_board::{
     Board, BoardChild, BoardItem, FillMode, Footprint, ItemId, LayerSet, Pad, PadAttrib,
     PcbLayerId, Shape, ShapeKind, Track, Via, Zone,
 };
+mod text;
+
 use lf_geom::{ShapeLineChain, ShapePolySet, TransformTrs, Vector2I};
 
 use crate::convert_basic_shapes_to_polygon::{
@@ -142,18 +144,29 @@ pub struct Scene {
     /// Each footprint child's footprint.
     parents: HashMap<ItemId, ItemId>,
     order: Vec<RenderLayer>,
+    /// The project's text variables, which `${NAME}` in a text resolves against.
+    text_variables: BTreeMap<String, String>,
 }
 
 impl Scene {
-    /// Tessellates every item on the board.
+    /// Tessellates every item on the board. Text shows the board's own variables (its title
+    /// block, fields and properties); see [`Scene::build_with_variables`] for the project's.
     pub fn build(board: &Board) -> Scene {
+        Scene::build_with_variables(board, &BTreeMap::new())
+    }
+
+    /// [`Scene::build`] with the project's `text_variables` (from its `.kicad_pro`, as the
+    /// server's snapshot carries them), so `${REVISION}` and the like resolve in text.
+    pub fn build_with_variables(board: &Board, text_variables: &BTreeMap<String, String>) -> Scene {
         let mut scene = Scene {
             layers: BTreeMap::new(),
             owners: HashMap::new(),
             parents: HashMap::new(),
             order: draw_order(PcbLayerId::F_CU),
+            text_variables: text_variables.clone(),
         };
-        let ctx = Context::new(board);
+        let vars = scene.text_variables.clone();
+        let ctx = Context::new(board, &vars);
         for child in &board.children {
             if let BoardChild::Item(id) = child {
                 scene.add_owner(&ctx, *id);
@@ -163,6 +176,19 @@ impl Scene {
             mesh.stamp = next_stamp();
         }
         scene
+    }
+
+    /// The project text variables the scene resolves text with.
+    pub fn text_variables(&self) -> &BTreeMap<String, String> {
+        &self.text_variables
+    }
+
+    /// Replaces the project's text variables and redraws the board's text with them. The
+    /// scene is rebuilt whole when they changed, so every layer gets a fresh stamp.
+    pub fn set_text_variables(&mut self, board: &Board, text_variables: &BTreeMap<String, String>) {
+        if *text_variables != self.text_variables {
+            *self = Scene::build_with_variables(board, text_variables);
+        }
     }
 
     /// Rebuilds what `ids` drew. An id may be a top-level item or a footprint's child (which
@@ -216,7 +242,8 @@ impl Scene {
                 _ => None,
             }));
         }
-        let ctx = Context::new(board);
+        let vars = self.text_variables.clone();
+        let ctx = Context::new(board, &vars);
         for owner in top_level {
             let drawn = self.add_owner(&ctx, owner);
             touched.extend(drawn);
@@ -307,19 +334,22 @@ fn find_parent(board: &Board, id: &ItemId) -> Option<ItemId> {
 /// Board-wide values the painter reads.
 struct Context<'a> {
     board: &'a Board,
+    /// The project's text variables.
+    variables: &'a BTreeMap<String, String>,
     max_error: i32,
     enabled: LayerSet,
     copper_count: usize,
 }
 
 impl<'a> Context<'a> {
-    fn new(board: &'a Board) -> Context<'a> {
+    fn new(board: &'a Board, variables: &'a BTreeMap<String, String>) -> Context<'a> {
         let mut enabled = LayerSet::new();
         for (layer, _) in board.layers.iter() {
             enabled.set(layer);
         }
         Context {
             board,
+            variables,
             max_error: board.design_settings.legacy.max_error.max(1),
             enabled,
             copper_count: board.layers.copper_layer_count().max(2),
@@ -406,7 +436,8 @@ fn draw_item(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Option<&Footp
         BoardItem::Text(_)
         | BoardItem::Field(_)
         | BoardItem::TextBox(_)
-        | BoardItem::Dimension(_) => draw_text(ctx, sink, item, fp),
+        | BoardItem::Table(_)
+        | BoardItem::Dimension(_) => text::draw_text(ctx, sink, item, fp),
         BoardItem::Footprint(fp) => draw_footprint(ctx, sink, fp),
         BoardItem::Point(_)
         | BoardItem::Target(_)
@@ -416,15 +447,9 @@ fn draw_item(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Option<&Footp
         | BoardItem::DrillChart(_)
         | BoardItem::DrillMap(_)
         | BoardItem::Barcode(_)
-        | BoardItem::ReferenceImage(_)
-        | BoardItem::Table(_) => {}
+        | BoardItem::ReferenceImage(_) => {}
     }
 }
-
-/// The hook for text: text items, footprint fields, text boxes and dimension text. Nothing is
-/// drawn until the stroke font is ported; it would draw its glyph strokes into `sink` on the
-/// item's layer like any other line.
-fn draw_text(_ctx: &Context, _sink: &mut Sink, _item: &BoardItem, _fp: Option<&Footprint>) {}
 
 fn draw_footprint(ctx: &Context, sink: &mut Sink, fp: &Footprint) {
     for id in &fp.zones {

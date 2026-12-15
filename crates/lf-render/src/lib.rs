@@ -4,12 +4,14 @@
 mod camera;
 mod colors;
 mod convert_basic_shapes_to_polygon;
+pub mod font;
 mod layers;
 mod pad_shape;
 mod pick;
 mod pipeline;
 mod scene;
 mod tessellate;
+mod text_vars;
 
 pub use camera::Camera;
 pub use colors::{Color, ColorTheme, Opacity};
