@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 lf-board = { path = "../lf-board" }
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
 
 [dev-dependencies]
 lf-pcb-io = { path = "../lf-pcb-io" }

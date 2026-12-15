@@ -7,15 +7,17 @@ use std::fmt;
 
 use lf_board::{Board, BoardChild, BoardItem, ItemId, Kiid};
 
-/// Who made a commit.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// Who made a commit. In JSON it is tagged by `kind`: `{"kind": "agent", "client": "..."}`.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Origin {
-    Agent {
-        client: String,
-    },
-    Browser {
-        client: String,
-    },
+    /// An agent, named by its client.
+    Agent { client: String },
+    /// A browser, named by its client.
+    Browser { client: String },
+    /// The server itself.
     #[default]
     Server,
 }
