@@ -61,9 +61,16 @@ jobs:
           submodules: true
           fetch-depth: 1
       - uses: Swatinem/rust-cache@v2
-        with:
-          cache-directories: target/tools
       - run: rustup target add wasm32-unknown-unknown
+      # rust-cache prunes target/, so wasm-bindgen-cli has a cache of its own, keyed by the
+      # version Cargo.lock pins.
+      - name: Read the pinned wasm-bindgen version
+        id: bindgen
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: target/tools
+          key: wasm-bindgen-cli-${{ steps.bindgen.outputs.version }}-${{ runner.os }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -72,4 +79,4 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the wasm bindings (installs the pinned wasm-bindgen-cli)
         run: pnpm -C web build:wasm
-      - run: pnpm -C web test -- --maxWorkers=4
+      - run: pnpm -C web test --maxWorkers=4
