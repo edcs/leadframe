@@ -13,7 +13,6 @@
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
 use crate::colors::{Color, ColorTheme};
@@ -104,13 +103,15 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// A renderer for a window or a canvas, `size` pixels across. In a browser it uses WebGPU
-    /// when the browser has it and WebGL2 when it doesn't.
+    /// A renderer for a window or a canvas, `size` pixels across. In a browser it uses WebGL2
+    /// unless `webgpu` is true and the browser has WebGPU. (WebGPU stays opt-in until it has
+    /// been checked on real desktop GPUs.) Natively `webgpu` makes no difference.
     pub async fn new(
         surface_target: impl Into<wgpu::SurfaceTarget<'static>>,
         size: (u32, u32),
+        webgpu: bool,
     ) -> Result<Renderer, RenderError> {
-        let instance = new_instance().await;
+        let instance = new_instance(webgpu).await;
         let surface = instance
             .create_surface(surface_target)
             .map_err(|e| RenderError::Surface(e.to_string()))?;
@@ -150,7 +151,7 @@ impl Renderer {
 
     /// A renderer that draws into a texture `size` pixels across, for tests and snapshots.
     pub async fn new_offscreen(size: (u32, u32)) -> Result<Renderer, RenderError> {
-        let instance = new_instance().await;
+        let instance = new_instance(false).await;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
@@ -470,20 +471,20 @@ impl Renderer {
                 self.meshes.remove(layer);
                 continue;
             }
-            let vertices = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("layer vertices"),
-                    contents: bytemuck::cast_slice(mesh.vertices()),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-            let indices = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("layer indices"),
-                    contents: bytemuck::cast_slice(mesh.indices()),
-                    usage: wgpu::BufferUsages::INDEX,
-                });
+            let vertices = upload_buffer(
+                &self.device,
+                &self.queue,
+                "layer vertices",
+                bytemuck::cast_slice(mesh.vertices()),
+                wgpu::BufferUsages::VERTEX,
+            );
+            let indices = upload_buffer(
+                &self.device,
+                &self.queue,
+                "layer indices",
+                bytemuck::cast_slice(mesh.indices()),
+                wgpu::BufferUsages::INDEX,
+            );
             self.meshes.insert(
                 *layer,
                 GpuMesh {
@@ -558,10 +559,53 @@ fn is_srgb(format: wgpu::TextureFormat) -> bool {
     format.remove_srgb_suffix() != format
 }
 
-async fn new_instance() -> wgpu::Instance {
+async fn new_instance(webgpu: bool) -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    #[cfg(target_arch = "wasm32")]
+    if !webgpu {
+        desc.backends = wgpu::Backends::GL;
+        return wgpu::Instance::new(desc);
+    }
+    let _ = webgpu;
     desc.backends = wgpu::Backends::all();
     wgpu::util::new_instance_with_webgpu_detection(desc).await
+}
+
+/// A buffer holding `bytes`, made without mapping it at creation (some WebGPU
+/// implementations refuse that for small buffers): its size is rounded up to the copy
+/// alignment, with a minimum of four bytes, and the data goes in with `write_buffer`.
+fn upload_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    bytes: &[u8],
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    let size = (bytes.len() as u64)
+        .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+        .max(wgpu::COPY_BUFFER_ALIGNMENT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    if size == bytes.len() as u64 {
+        queue.write_buffer(&buffer, 0, bytes);
+    } else {
+        let mut padded = bytes.to_vec();
+        padded.resize(size as usize, 0);
+        queue.write_buffer(&buffer, 0, &padded);
+    }
+    buffer
+}
+
+/// Reports a GPU problem where the developer can see it, instead of panicking.
+fn report(message: &str) {
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::error_1(&format!("leadframe renderer: {message}").into());
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("leadframe renderer: {message}");
 }
 
 async fn request_device(
@@ -576,6 +620,14 @@ async fn request_device(
         })
         .await
         .map_err(|e| RenderError::Device(e.to_string()))
+        .inspect(|(device, _)| {
+            device.on_uncaptured_error(std::sync::Arc::new(|error: wgpu::Error| {
+                report(&format!("GPU error: {error}"));
+            }));
+            device.set_device_lost_callback(|reason, message| {
+                report(&format!("the GPU device was lost ({reason:?}): {message}"));
+            });
+        })
 }
 
 /// Four samples where the format allows it, for smooth edges; one otherwise.

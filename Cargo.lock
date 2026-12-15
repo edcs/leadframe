@@ -900,6 +900,7 @@ dependencies = [
  "lf-pcb-io",
  "lyon_tessellation",
  "pollster",
+ "web-sys",
  "wgpu",
 ]
 

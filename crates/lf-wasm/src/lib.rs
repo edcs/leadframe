@@ -43,14 +43,22 @@ impl Viewer {
         }
     }
 
-    /// A viewer that draws on `canvas`, as large as the canvas is now (WebGPU where the
-    /// browser has it, WebGL2 otherwise).
+    /// A viewer that draws on `canvas`, as large as the canvas is now. It uses WebGL2, or
+    /// WebGPU when `webgpu` is true and the browser has it. WebGPU is opt-in until it has been
+    /// checked on real desktop GPUs.
     #[cfg(target_arch = "wasm32")]
-    pub async fn create(canvas: web_sys::HtmlCanvasElement) -> Result<Viewer, JsValue> {
+    pub async fn create(
+        canvas: web_sys::HtmlCanvasElement,
+        webgpu: Option<bool>,
+    ) -> Result<Viewer, JsValue> {
         let size = (canvas.width().max(1), canvas.height().max(1));
-        let renderer = Renderer::new(wgpu::SurfaceTarget::Canvas(canvas), size)
-            .await
-            .map_err(|e| JsValue::from_str(&format!("can't start the renderer: {e}")))?;
+        let renderer = Renderer::new(
+            wgpu::SurfaceTarget::Canvas(canvas),
+            size,
+            webgpu.unwrap_or(false),
+        )
+        .await
+        .map_err(|e| JsValue::from_str(&format!("can't start the renderer: {e}")))?;
         Ok(Viewer {
             replica: Replica::new((f64::from(size.0), f64::from(size.1))),
             renderer: Some(renderer),
