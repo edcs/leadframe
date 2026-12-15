@@ -6,12 +6,16 @@
 
 mod format;
 mod parse;
+pub mod project;
 pub mod raw;
 pub mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod save;
 pub mod writer;
 
+pub use project::parse_project;
+#[cfg(not(target_arch = "wasm32"))]
+pub use project::read_project;
 pub use reader::{ReadError, item_from_sexpr, read_board};
 #[cfg(not(target_arch = "wasm32"))]
 pub use save::save_atomic;

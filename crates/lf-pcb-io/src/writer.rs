@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FormatBoardToFormatter, format( const BOARD* ), formatHeader), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h (SEXPR_BOARD_FILE_VERSION), common/build_version.cpp (GetMajorMinorVersion) @ 2608f6001b
-// Deliberate differences: KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings); the comparators' later keys need typed fields and come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded.
+// Deliberate differences: the board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings); the comparators' later keys need typed fields and come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writing a [`Board`] as a `.kicad_pcb` file.
@@ -10,6 +10,7 @@ use lf_board::{Board, BoardChild, BoardItem, ItemId, KicadT};
 use lf_sexpr::Node;
 
 use crate::format::format_item;
+use crate::format::header::{format_header, format_net_chains};
 use crate::raw::raw_sort_key;
 
 /// `SEXPR_BOARD_FILE_VERSION` at the pin: the version every written file carries.
@@ -103,15 +104,26 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
         return Err(WriteError::Lossy { raw_nodes });
     }
 
-    let mut keyed = Vec::with_capacity(board.children.len());
+    // The board-level sections come from the board's own fields, then the children in file
+    // order; one stable sort puts everything in the order `format( const BOARD* )` writes it.
+    let mut keyed: Vec<(SortKey, Node)> = Vec::with_capacity(board.children.len() + 8);
+    for (section, node) in format_header(board) {
+        keyed.push(((section, None), node));
+    }
     let mut last = (Section::General, None);
     for child in &board.children {
-        let key = match child {
-            BoardChild::Raw(node) => raw_sort_key(node).unwrap_or(last),
-            BoardChild::Item(id) => item_sort_key(lookup(board, id)?)?,
+        let (key, node) = match child {
+            BoardChild::Raw(node) => (raw_sort_key(node).unwrap_or(last), node.clone()),
+            BoardChild::Item(id) => {
+                let item = lookup(board, id)?;
+                (item_sort_key(item)?, format_item(item, Some(board))?)
+            }
         };
         last = key;
-        keyed.push((key, child));
+        keyed.push((key, node));
+    }
+    if let Some(chains) = format_net_chains(board) {
+        keyed.push(((Section::NetChains, None), chains));
     }
     // Stable, so children with the same key keep their order.
     keyed.sort_by_key(|(key, _)| *key);
@@ -125,12 +137,7 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
         pair("generator", Node::Str(GENERATOR.into())),
         pair("generator_version", Node::Str(GENERATOR_VERSION.into())),
     ];
-    for (_, child) in keyed {
-        list.push(match child {
-            BoardChild::Raw(node) => node.clone(),
-            BoardChild::Item(id) => format_item(lookup(board, id)?, Some(board))?,
-        });
-    }
+    list.extend(keyed.into_iter().map(|(_, node)| node));
     Ok(lf_sexpr::to_kicad_text(&Node::List(list)))
 }
 

@@ -11,20 +11,12 @@ use crate::writer::Section;
 
 /// Where `format( const BOARD* )` writes a node with this head, and the node's KICAD_T when it
 /// is a drawing, since `BOARD::cmp_drawings` compares types first. `None` for heads the writer
-/// doesn't place (legacy sections such as `net` and `net_class`); the writer leaves those
+/// doesn't place (heads the board reader consumes into the board's own fields (general, paper, title block, layers, setup, properties, variants, net chains, and the legacy net and net_class) never arrive here); the writer leaves those
 /// behind the child before them.
 pub fn raw_sort_key(node: &Node) -> Option<(Section, Option<KicadT>)> {
     let head = node.head()?;
     let drawing = |t| Some((Section::Drawings, Some(t)));
     match head {
-        "general" => Some((Section::General, None)),
-        // `page` is the name of `paper` in files up to 20200119.
-        "paper" | "page" => Some((Section::Paper, None)),
-        "title_block" => Some((Section::TitleBlock, None)),
-        "layers" => Some((Section::Layers, None)),
-        "setup" => Some((Section::Setup, None)),
-        "property" => Some((Section::Properties, None)),
-        "variants" => Some((Section::Variants, None)),
         "footprint" | "module" => Some((Section::Footprints, None)),
         "gr_arc" | "gr_curve" | "gr_line" | "gr_poly" | "gr_circle" | "gr_rect" | "gr_ellipse"
         | "gr_ellipse_arc" => drawing(KicadT::PcbShapeT),
@@ -45,7 +37,6 @@ pub fn raw_sort_key(node: &Node) -> Option<(Section, Option<KicadT>)> {
         "group" => Some((Section::Groups, None)),
         "generated" => Some((Section::Generators, None)),
         "constraint" => Some((Section::Constraints, None)),
-        "net_chains" => Some((Section::NetChains, None)),
         "embedded_fonts" => Some((Section::EmbeddedFonts, None)),
         "embedded_files" => Some((Section::EmbeddedFiles, None)),
         _ => None,

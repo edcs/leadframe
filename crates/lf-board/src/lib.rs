@@ -7,25 +7,41 @@
 pub mod arena;
 pub mod board;
 pub mod board_item;
+pub mod design_settings;
 pub mod footprint;
 pub mod kiid;
+pub mod layer;
+pub mod netinfo;
 pub mod pad;
+pub mod page_info;
 pub mod pcb_shape;
 pub mod pcb_text;
 pub mod pcb_textbox;
 pub mod pcb_track;
+pub mod project;
+pub mod title_block;
 pub mod typeinfo;
 pub mod zone;
 
 pub use arena::Arena;
-pub use board::{Board, BoardChild, BoardError, Header};
+pub use board::{Board, BoardChild, BoardError, Header, Variant};
 pub use board_item::BoardItem;
+pub use design_settings::{
+    BoardDesignSettings, DrillGroupKey, DrillMarkMode, DrillMarkPolicy, DrillSymbolAssignment,
+    DrillSymbolProfile, LAYER_CLASS_COUNT, LayerClass, LegacyDesignSettings, NetSettings,
+    ZoneLayerProperties,
+};
 pub use footprint::Footprint;
 pub use kiid::{ItemId, Kiid};
+pub use layer::{LayerDef, LayerTable, LayerType, PcbLayerId};
+pub use netinfo::NetInfo;
 pub use pad::Pad;
+pub use page_info::{PageInfo, PageSizeType};
 pub use pcb_shape::Shape;
 pub use pcb_text::Text;
 pub use pcb_textbox::TextBox;
 pub use pcb_track::{Arc, Track, Via};
+pub use project::{NetClass, ProjectSettings};
+pub use title_block::TitleBlock;
 pub use typeinfo::KicadT;
 pub use zone::Zone;

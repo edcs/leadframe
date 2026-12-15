@@ -1,12 +1,15 @@
 // Ported from KiCad: pcbnew/board.h @ 2608f6001b
-// Deliberate differences: KiCad's BOARD sorts its items into typed containers (footprints, drawings, tracks, zones and so on) and rebuilds the file order when it writes. This Board keeps its top-level children in one list in file order, each one a typed item in the arena or a raw node not typed yet; the writer applies KiCad's ordering. Only the header fields the file reader needs before anything else (version and generator) are typed so far.
+// Deliberate differences: KiCad's BOARD sorts its items into typed containers (footprints, drawings, tracks, zones and so on) and rebuilds the file order when it writes. This Board keeps its top-level children in one list in file order, each one a typed item in the arena or a raw node not typed yet; the writer applies KiCad's ordering. The board-level settings (general, paper, title block, layers, setup, properties, variants and nets) are fields of the board, not children, because KiCad writes them from the BOARD object rather than from items.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use lf_sexpr::Node;
 
-use crate::{Arena, BoardItem, ItemId};
+use crate::{
+    Arena, BoardDesignSettings, BoardItem, ItemId, LayerTable, NetInfo, PageInfo, TitleBlock,
+};
 
 /// The `kicad_pcb` header: the fields KiCad reads in `parseHeader` and the `generator` pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +21,14 @@ pub struct Header {
     pub generator: String,
     /// `(generator_version ...)`, when the file has one.
     pub generator_version: Option<String>,
+}
+
+/// `BOARD::GetVariantNames` and `GetVariantDescription` for one variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Variant {
+    pub name: String,
+    /// Empty when the variant has no description.
+    pub description: String,
 }
 
 /// One top-level child of the board, in file order.
@@ -57,6 +68,22 @@ impl std::error::Error for BoardError {}
 #[derive(Debug, Clone, PartialEq)]
 pub struct Board {
     pub header: Header,
+    /// `(general (legacy_teardrops ...))`: `BOARD::LegacyTeardrops`.
+    pub legacy_teardrops: bool,
+    /// `(paper ...)`: `BOARD::GetPageSettings`.
+    pub page: PageInfo,
+    /// `(title_block ...)`: `BOARD::GetTitleBlock`.
+    pub title_block: TitleBlock,
+    /// `(layers ...)`.
+    pub layers: LayerTable,
+    /// `(setup ...)` and `(general (thickness ...))`: `BOARD::GetDesignSettings`.
+    pub design_settings: BoardDesignSettings,
+    /// `(property "name" "value")`: `BOARD::GetProperties`, ordered by name.
+    pub properties: BTreeMap<String, String>,
+    /// `(variants ...)`: `BOARD::GetVariantNames`, in file order.
+    pub variants: Vec<Variant>,
+    /// The nets, in the order KiCad would number them.
+    pub nets: Vec<NetInfo>,
     pub children: Vec<BoardChild>,
     items: Arena,
 }
@@ -65,9 +92,36 @@ impl Board {
     pub fn new(header: Header) -> Board {
         Board {
             header,
+            legacy_teardrops: false,
+            page: PageInfo::default(),
+            title_block: TitleBlock::default(),
+            layers: LayerTable::default(),
+            design_settings: BoardDesignSettings::default(),
+            properties: BTreeMap::new(),
+            variants: Vec::new(),
+            nets: Vec::new(),
             children: Vec::new(),
             items: Arena::new(),
         }
+    }
+
+    /// `BOARD::FindNet( name )`: the index in `nets`. The unconnected net, whose name is empty,
+    /// isn't in the list.
+    pub fn find_net(&self, name: &str) -> Option<usize> {
+        self.nets.iter().position(|n| n.name == name)
+    }
+
+    /// `BOARD::FindOrAddNet`: the index of the net with this name, adding it when new. An
+    /// empty name is the unconnected net and gives `None`.
+    pub fn find_or_add_net(&mut self, name: &str) -> Option<usize> {
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(i) = self.find_net(name) {
+            return Some(i);
+        }
+        self.nets.push(NetInfo::new(name));
+        Some(self.nets.len() - 1)
     }
 
     pub fn item(&self, id: &ItemId) -> Option<&BoardItem> {
@@ -123,7 +177,7 @@ impl Board {
             .filter(|c| matches!(c, BoardChild::Raw(_)))
             .count();
         let inner: usize = self.items.iter().map(|(_, i)| i.raw_node_count()).sum();
-        top + inner
+        top + inner + self.design_settings.raw_node_count()
     }
 }
 

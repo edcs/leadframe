@@ -9,5 +9,5 @@ pub mod vector;
 pub use angle::EdaAngle;
 pub use box2::Box2I;
 pub use poly::{Polygon, ShapeArc, ShapeLineChain, ShapePolySet};
-pub use units::{IU_PER_MM, format_angle, format_iu, iu_to_mm, ki_round, mm_to_iu};
+pub use units::{IU_PER_MM, format_angle, format_double, format_iu, iu_to_mm, ki_round, mm_to_iu};
 pub use vector::Vector2I;

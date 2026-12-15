@@ -1,0 +1,462 @@
+// Ported from KiCad: include/layer_ids.h (PCB_LAYER_ID), common/lset.cpp (LSET::Name, NameToLayer, CuStack, TechAndUserUIOrder), common/layer_id.cpp (LayerName), pcbnew/board.h (LAYER, LAYER_T), pcbnew/board.cpp (BOARD::BOARD layer defaults, GetLayerName, GetLayerType, LAYER::ShowType, LAYER::ParseType), pcbnew/board_design_settings.cpp (SetEnabledLayers) @ 2608f6001b
+// Deliberate differences: KiCad keeps a descriptor for every layer id in BOARD::m_layers and an enabled-layers bit set in the design settings; here the table holds a descriptor only for enabled layers, and a layer is enabled when it has one. The `m_opposite` link (recalcOpposites) is derived data and isn't kept. LSET::Name, NameToLayer and LayerName are ported as methods on PcbLayerId rather than on LSET.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::BTreeMap;
+
+/// `PCB_LAYER_ID`: KiCad's layer numbers. Copper layers are the even numbers up to 62, and
+/// everything else is odd. Not every number is a layer the board model uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PcbLayerId(pub i32);
+
+impl PcbLayerId {
+    pub const UNDEFINED: PcbLayerId = PcbLayerId(-1);
+    pub const F_CU: PcbLayerId = PcbLayerId(0);
+    pub const B_CU: PcbLayerId = PcbLayerId(2);
+    pub const IN1_CU: PcbLayerId = PcbLayerId(4);
+    pub const IN30_CU: PcbLayerId = PcbLayerId(62);
+    pub const F_MASK: PcbLayerId = PcbLayerId(1);
+    pub const B_MASK: PcbLayerId = PcbLayerId(3);
+    pub const F_SILKS: PcbLayerId = PcbLayerId(5);
+    pub const B_SILKS: PcbLayerId = PcbLayerId(7);
+    pub const F_ADHES: PcbLayerId = PcbLayerId(9);
+    pub const B_ADHES: PcbLayerId = PcbLayerId(11);
+    pub const F_PASTE: PcbLayerId = PcbLayerId(13);
+    pub const B_PASTE: PcbLayerId = PcbLayerId(15);
+    pub const DWGS_USER: PcbLayerId = PcbLayerId(17);
+    pub const CMTS_USER: PcbLayerId = PcbLayerId(19);
+    pub const ECO1_USER: PcbLayerId = PcbLayerId(21);
+    pub const ECO2_USER: PcbLayerId = PcbLayerId(23);
+    pub const EDGE_CUTS: PcbLayerId = PcbLayerId(25);
+    pub const MARGIN: PcbLayerId = PcbLayerId(27);
+    pub const B_CRTYD: PcbLayerId = PcbLayerId(29);
+    pub const F_CRTYD: PcbLayerId = PcbLayerId(31);
+    pub const B_FAB: PcbLayerId = PcbLayerId(33);
+    pub const F_FAB: PcbLayerId = PcbLayerId(35);
+    pub const RESCUE: PcbLayerId = PcbLayerId(37);
+    pub const USER_1: PcbLayerId = PcbLayerId(39);
+
+    /// `PCB_LAYER_ID_COUNT`.
+    pub const COUNT: i32 = 128;
+
+    /// `IsCopperLayer`: F.Cu, B.Cu and the inner layers.
+    pub fn is_copper(self) -> bool {
+        self.0 >= Self::F_CU.0 && self.0 <= Self::IN30_CU.0 && self.0 & 1 == 0
+    }
+
+    /// `LSET::Name`: the fixed name a board file uses for the layer.
+    pub fn name(self) -> String {
+        let fixed = match self {
+            Self::F_CU => "F.Cu",
+            Self::B_CU => "B.Cu",
+            Self::B_ADHES => "B.Adhes",
+            Self::F_ADHES => "F.Adhes",
+            Self::B_PASTE => "B.Paste",
+            Self::F_PASTE => "F.Paste",
+            Self::B_SILKS => "B.SilkS",
+            Self::F_SILKS => "F.SilkS",
+            Self::B_MASK => "B.Mask",
+            Self::F_MASK => "F.Mask",
+            Self::DWGS_USER => "Dwgs.User",
+            Self::CMTS_USER => "Cmts.User",
+            Self::ECO1_USER => "Eco1.User",
+            Self::ECO2_USER => "Eco2.User",
+            Self::EDGE_CUTS => "Edge.Cuts",
+            Self::MARGIN => "Margin",
+            Self::F_CRTYD => "F.CrtYd",
+            Self::B_CRTYD => "B.CrtYd",
+            Self::F_FAB => "F.Fab",
+            Self::B_FAB => "B.Fab",
+            Self::RESCUE => "Rescue",
+            _ => "",
+        };
+        if !fixed.is_empty() {
+            return fixed.to_string();
+        }
+        if self.0 < 0 {
+            "UNDEFINED".to_string()
+        } else if self.0 & 1 == 1 {
+            format!("User.{}", (self.0 - Self::RESCUE.0) / 2)
+        } else {
+            format!("In{}.Cu", (self.0 - Self::B_CU.0) / 2)
+        }
+    }
+
+    /// `LayerName` (what `BOARD::GetStandardLayerName` returns): the name a layer shows when
+    /// nobody has given it one.
+    pub fn standard_name(self) -> String {
+        let n = match self {
+            Self::F_CU => "F.Cu",
+            Self::B_CU => "B.Cu",
+            Self::B_ADHES => "B.Adhesive",
+            Self::F_ADHES => "F.Adhesive",
+            Self::B_PASTE => "B.Paste",
+            Self::F_PASTE => "F.Paste",
+            Self::B_SILKS => "B.Silkscreen",
+            Self::F_SILKS => "F.Silkscreen",
+            Self::B_MASK => "B.Mask",
+            Self::F_MASK => "F.Mask",
+            Self::DWGS_USER => "User.Drawings",
+            Self::CMTS_USER => "User.Comments",
+            Self::ECO1_USER => "User.Eco1",
+            Self::ECO2_USER => "User.Eco2",
+            Self::EDGE_CUTS => "Edge.Cuts",
+            Self::MARGIN => "Margin",
+            Self::F_CRTYD => "F.Courtyard",
+            Self::B_CRTYD => "B.Courtyard",
+            Self::F_FAB => "F.Fab",
+            Self::B_FAB => "B.Fab",
+            Self::RESCUE => "Rescue",
+            _ => "",
+        };
+        if !n.is_empty() {
+            return n.to_string();
+        }
+        if self.0 > 0 && self.0 < Self::COUNT && self.0 & 1 == 1 {
+            format!("User.{}", (self.0 - Self::USER_1.0) / 2 + 1)
+        } else {
+            format!("In{}.Cu", (self.0 - Self::IN1_CU.0) / 2 + 1)
+        }
+    }
+
+    /// The `m_layerIndices` lookup the file parser starts from: a layer by its fixed name.
+    pub fn from_name(name: &str) -> Option<PcbLayerId> {
+        (0..Self::COUNT)
+            .map(PcbLayerId)
+            .find(|id| id.name() == name)
+    }
+
+    /// `LSET::NameToLayer`: the layer number a name implies, or -1. Used to number inner
+    /// copper layers.
+    pub fn name_to_layer(name: &str) -> i32 {
+        let fixed = match name {
+            "F.Cu" => Some(Self::F_CU),
+            "B.Cu" => Some(Self::B_CU),
+            "F.Adhes" => Some(Self::F_ADHES),
+            "B.Adhes" => Some(Self::B_ADHES),
+            "F.Paste" => Some(Self::F_PASTE),
+            "B.Paste" => Some(Self::B_PASTE),
+            "F.SilkS" => Some(Self::F_SILKS),
+            "B.SilkS" => Some(Self::B_SILKS),
+            "F.Mask" => Some(Self::F_MASK),
+            "B.Mask" => Some(Self::B_MASK),
+            "Dwgs.User" => Some(Self::DWGS_USER),
+            "Cmts.User" => Some(Self::CMTS_USER),
+            "Eco1.User" => Some(Self::ECO1_USER),
+            "Eco2.User" => Some(Self::ECO2_USER),
+            "Edge.Cuts" => Some(Self::EDGE_CUTS),
+            "Margin" => Some(Self::MARGIN),
+            "F.CrtYd" => Some(Self::F_CRTYD),
+            "B.CrtYd" => Some(Self::B_CRTYD),
+            "F.Fab" => Some(Self::F_FAB),
+            "B.Fab" => Some(Self::B_FAB),
+            "Rescue" => Some(Self::RESCUE),
+            _ => None,
+        };
+        if let Some(id) = fixed {
+            return id.0;
+        }
+        if let Some(rest) = name.strip_prefix("User.")
+            && let Some(n) = to_long(rest)
+            && n > 0
+        {
+            return Self::USER_1.0 + (n as i32 - 1) * 2;
+        }
+        if name.starts_with("In") {
+            // `Mid( 2 )` then `RemoveLast( 3 )` to drop ".Cu".
+            let rest: Vec<char> = name.chars().skip(2).collect();
+            let digits: String = rest[..rest.len().saturating_sub(3)].iter().collect();
+            if let Some(n) = to_long(&digits)
+                && n > 0
+            {
+                return Self::IN1_CU.0 + (n as i32 - 1) * 2;
+            }
+        }
+        -1
+    }
+}
+
+/// `wxString::ToLong`: the whole string must be a (signed) integer.
+fn to_long(s: &str) -> Option<i64> {
+    let t = s.trim_start();
+    if t.is_empty() || t.starts_with('+') && t.len() == 1 {
+        return None;
+    }
+    t.parse::<i64>().ok()
+}
+
+/// `LAYER_T`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerType {
+    Undefined,
+    Signal,
+    Power,
+    Mixed,
+    Jumper,
+    Aux,
+    Front,
+    Back,
+}
+
+impl LayerType {
+    /// `LAYER::ParseType`: anything unknown, including "user", is undefined.
+    pub fn parse(text: &str) -> LayerType {
+        match text {
+            "signal" => LayerType::Signal,
+            "power" => LayerType::Power,
+            "mixed" => LayerType::Mixed,
+            "jumper" => LayerType::Jumper,
+            "auxiliary" => LayerType::Aux,
+            "front" => LayerType::Front,
+            "back" => LayerType::Back,
+            _ => LayerType::Undefined,
+        }
+    }
+
+    /// `LAYER::ShowType`: an undefined type shows as "signal".
+    pub fn show(self) -> &'static str {
+        match self {
+            LayerType::Power => "power",
+            LayerType::Mixed => "mixed",
+            LayerType::Jumper => "jumper",
+            LayerType::Aux => "auxiliary",
+            LayerType::Front => "front",
+            LayerType::Back => "back",
+            LayerType::Signal | LayerType::Undefined => "signal",
+        }
+    }
+}
+
+/// `LAYER`: what a board knows about one enabled layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerDef {
+    /// `m_name`: the canonical name as the file gave it.
+    pub name: String,
+    /// `m_userName`: the name the user gave the layer, empty when there is none.
+    pub user_name: String,
+    /// `m_type`.
+    pub layer_type: LayerType,
+    /// `m_visible`: false when the file marks the layer `hide`.
+    pub visible: bool,
+}
+
+impl LayerDef {
+    /// The descriptor `BOARD::BOARD` gives a layer nobody has described: its standard name, no
+    /// user name, and a type from where the layer sits.
+    pub fn default_for(id: PcbLayerId) -> LayerDef {
+        let layer_type = if id.is_copper() {
+            LayerType::Signal
+        } else if id >= PcbLayerId::USER_1 && id.0 & 1 == 1 {
+            LayerType::Aux
+        } else {
+            LayerType::Undefined
+        };
+        LayerDef {
+            name: id.standard_name(),
+            user_name: String::new(),
+            layer_type,
+            visible: true,
+        }
+    }
+}
+
+/// The board's layers: the enabled ones, each with its descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerTable {
+    layers: BTreeMap<PcbLayerId, LayerDef>,
+}
+
+impl Default for LayerTable {
+    /// The layers of a board nobody has configured: `BOARD_DESIGN_SETTINGS` starts with every
+    /// layer enabled, then sets two copper layers and four user layers.
+    fn default() -> Self {
+        let mut table = LayerTable {
+            layers: BTreeMap::new(),
+        };
+        for id in [PcbLayerId::F_CU, PcbLayerId::B_CU] {
+            table.enable(id);
+        }
+        // Every odd layer up to and including Rescue, then User.1 to User.4.
+        for n in (1..=PcbLayerId::RESCUE.0).step_by(2) {
+            table.enable(PcbLayerId(n));
+        }
+        for n in 0..4 {
+            table.enable(PcbLayerId(PcbLayerId::USER_1.0 + 2 * n));
+        }
+        table
+    }
+}
+
+impl LayerTable {
+    /// A table with no layers enabled. Callers add layers with [`LayerTable::set_layer`].
+    pub fn empty() -> LayerTable {
+        LayerTable {
+            layers: BTreeMap::new(),
+        }
+    }
+
+    fn enable(&mut self, id: PcbLayerId) {
+        self.layers
+            .entry(id)
+            .or_insert_with(|| LayerDef::default_for(id));
+    }
+
+    /// `BOARD::SetLayerDescr` for a layer that is also enabled.
+    pub fn set_layer(&mut self, id: PcbLayerId, def: LayerDef) {
+        self.layers.insert(id, def);
+    }
+
+    /// The part of `BOARD_DESIGN_SETTINGS::SetEnabledLayers` that adds layers a board can't do
+    /// without, whatever the file lists. Each gets the default descriptor.
+    pub fn enable_mandatory(&mut self) {
+        for id in [
+            PcbLayerId::B_CU,
+            PcbLayerId::F_CU,
+            PcbLayerId::B_CRTYD,
+            PcbLayerId::F_CRTYD,
+            PcbLayerId::EDGE_CUTS,
+            PcbLayerId::MARGIN,
+        ] {
+            self.enable(id);
+        }
+    }
+
+    pub fn is_enabled(&self, id: PcbLayerId) -> bool {
+        self.layers.contains_key(&id)
+    }
+
+    pub fn get(&self, id: PcbLayerId) -> Option<&LayerDef> {
+        self.layers.get(&id)
+    }
+
+    /// Every enabled layer, in layer-number order.
+    pub fn iter(&self) -> impl Iterator<Item = (PcbLayerId, &LayerDef)> {
+        self.layers.iter().map(|(id, def)| (*id, def))
+    }
+
+    /// The number of enabled copper layers: `GetCopperLayerCount`.
+    pub fn copper_layer_count(&self) -> usize {
+        self.layers.keys().filter(|id| id.is_copper()).count()
+    }
+
+    /// `BOARD::GetLayerType`.
+    pub fn layer_type(&self, id: PcbLayerId) -> LayerType {
+        if let Some(def) = self.layers.get(&id) {
+            return def.layer_type;
+        }
+        if id >= PcbLayerId::USER_1 && !id.is_copper() {
+            LayerType::Aux
+        } else if id.is_copper() {
+            LayerType::Signal
+        } else {
+            LayerType::Undefined
+        }
+    }
+
+    /// `BOARD::GetLayerName`: the user's name for an enabled layer, else the standard one.
+    pub fn layer_name(&self, id: PcbLayerId) -> String {
+        match self.layers.get(&id) {
+            Some(def) if !def.user_name.is_empty() => def.user_name.clone(),
+            _ => id.standard_name(),
+        }
+    }
+
+    /// `LSET::CuStack`: enabled copper layers from front to back: F.Cu, the inner layers
+    /// top-down, B.Cu last.
+    pub fn cu_stack(&self) -> Vec<PcbLayerId> {
+        let mut stack = Vec::new();
+        if self.is_enabled(PcbLayerId::F_CU) {
+            stack.push(PcbLayerId::F_CU);
+        }
+        stack.extend(
+            self.layers
+                .keys()
+                .copied()
+                .filter(|id| id.is_copper() && *id >= PcbLayerId::IN1_CU),
+        );
+        if self.is_enabled(PcbLayerId::B_CU) {
+            stack.push(PcbLayerId::B_CU);
+        }
+        stack
+    }
+
+    /// `LSET::TechAndUserUIOrder`: the enabled non-copper layers in the order the board file
+    /// lists them: the technical and fixed user layers in a set order, then the numbered user
+    /// layers.
+    pub fn tech_and_user_order(&self) -> Vec<PcbLayerId> {
+        let fixed = [
+            PcbLayerId::F_ADHES,
+            PcbLayerId::B_ADHES,
+            PcbLayerId::F_PASTE,
+            PcbLayerId::B_PASTE,
+            PcbLayerId::F_SILKS,
+            PcbLayerId::B_SILKS,
+            PcbLayerId::F_MASK,
+            PcbLayerId::B_MASK,
+            PcbLayerId::DWGS_USER,
+            PcbLayerId::CMTS_USER,
+            PcbLayerId::ECO1_USER,
+            PcbLayerId::ECO2_USER,
+            PcbLayerId::EDGE_CUTS,
+            PcbLayerId::MARGIN,
+            PcbLayerId::F_CRTYD,
+            PcbLayerId::B_CRTYD,
+            PcbLayerId::F_FAB,
+            PcbLayerId::B_FAB,
+        ];
+        let mut order: Vec<PcbLayerId> = fixed
+            .into_iter()
+            .filter(|id| self.is_enabled(*id))
+            .collect();
+        order.extend(
+            self.layers
+                .keys()
+                .copied()
+                .filter(|id| id.0 & 1 == 1 && *id >= PcbLayerId::USER_1),
+        );
+        order
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_follow_lset_name() {
+        assert_eq!(PcbLayerId::F_CU.name(), "F.Cu");
+        assert_eq!(PcbLayerId(4).name(), "In1.Cu");
+        assert_eq!(PcbLayerId(62).name(), "In30.Cu");
+        assert_eq!(PcbLayerId::USER_1.name(), "User.1");
+        assert_eq!(PcbLayerId(127).name(), "User.45");
+        assert_eq!(PcbLayerId::RESCUE.name(), "Rescue");
+    }
+
+    #[test]
+    fn standard_names_are_the_long_ones() {
+        assert_eq!(PcbLayerId::F_ADHES.standard_name(), "F.Adhesive");
+        assert_eq!(PcbLayerId::F_CRTYD.standard_name(), "F.Courtyard");
+        assert_eq!(PcbLayerId::DWGS_USER.standard_name(), "User.Drawings");
+        assert_eq!(PcbLayerId(41).standard_name(), "User.2");
+        assert_eq!(PcbLayerId(6).standard_name(), "In2.Cu");
+    }
+
+    #[test]
+    fn name_to_layer_numbers_inner_layers() {
+        assert_eq!(PcbLayerId::name_to_layer("In3.Cu"), 8);
+        assert_eq!(PcbLayerId::name_to_layer("User.2"), 41);
+        assert_eq!(PcbLayerId::name_to_layer("Inner1.Cu"), -1);
+        assert_eq!(PcbLayerId::name_to_layer("nonsense"), -1);
+    }
+
+    #[test]
+    fn default_table_is_a_two_layer_board_with_four_user_layers() {
+        let t = LayerTable::default();
+        assert_eq!(t.copper_layer_count(), 2);
+        assert_eq!(t.cu_stack(), vec![PcbLayerId::F_CU, PcbLayerId::B_CU]);
+        let order = t.tech_and_user_order();
+        assert_eq!(order.first(), Some(&PcbLayerId::F_ADHES));
+        assert_eq!(order.last(), Some(&PcbLayerId(45)));
+        assert!(!order.contains(&PcbLayerId::RESCUE));
+    }
+}
