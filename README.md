@@ -55,8 +55,9 @@ There is no install, no release and no demo yet.
 ## How it compares
 
 - **[KiCad](https://www.kicad.org)** is the real thing, and Leadframe depends on it as the source it ports from and the oracle it tests against. Use KiCad for real work today. Leadframe aims to open the same files in a browser, with an open agent interface.
-- **[ZiroEDA](https://designer.ziroeda.com)** is the closest relative: a TypeScript port of KiCad that runs in the browser, and far ahead of Leadframe. Its agent server is private and its interface is fixed, which is the gap Leadframe targets.
-- **[PCBJam](https://github.com/atopile/pcbjam)** compiles KiCad's own C++ to WebAssembly, so it follows upstream closely. Its interface is still KiCad's wxWidgets drawn into a canvas, so it can't be restyled much.
+- **[ZiroEDA](https://github.com/ZiroEDA/ziro-designer)** is the closest relative: a GPL-3.0 TypeScript port of KiCad 10's C++, mirrored file by file, running in the browser at [designer.ziroeda.com](https://designer.ziroeda.com). It covers the schematic and PCB editors and is far ahead of Leadframe. Its interface is React around a rebuild of KiCad's wxWidgets layout, and its AI agent server is a separate private repository, which is the gap Leadframe targets.
+- **[PCBJam](https://github.com/PCBJam/pcbjam)** compiles KiCad's own C++ and wxWidgets to WebAssembly with Emscripten, so it follows upstream closely. The interface stays KiCad's, drawn into a canvas, so it can't be restyled much. atopile keeps a [PCB-only fork](https://github.com/atopile/pcbjam).
+- **[PCBCraft](https://github.com/tangency-labs/pcbcraft-gpl)** is a GPL-3.0 Rust EDA application, built MCP-first, with one window and tabbed workspaces. Its own README calls it an early foundation and not yet a KiCad replacement. The interface and engine compile to WebAssembly, though browser file open and save aren't implemented yet. It exports KiCad boards and reads KiCad's installed libraries.
 
 ## Development
 
