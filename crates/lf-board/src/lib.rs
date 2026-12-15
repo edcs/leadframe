@@ -20,6 +20,7 @@ pub mod pad;
 pub mod padstack;
 pub mod page_info;
 pub mod pcb_constraint;
+pub mod pcb_drill_map;
 pub mod pcb_field;
 pub mod pcb_generator;
 pub mod pcb_group;
@@ -59,12 +60,13 @@ pub use layer::{LayerDef, LayerSet, LayerTable, LayerType, PcbLayerId};
 pub use netinfo::NetInfo;
 pub use pad::{Pad, PadAttrib, PadProp, PadSimElectricalType};
 pub use padstack::{
-    CopperLayerProps, CustomShapeZoneMode, DrillProps, DrillShape, MaskLayerProps, PadPrimitive,
-    PadShape, Padstack, PadstackMode, PostMachiningMode, PostMachiningProps, ShapeProps,
-    UnconnectedLayerMode,
+    CopperLayerProps, CustomShapeZoneMode, DrillProps, DrillShape, DrillSpan, MaskLayerProps,
+    PadPrimitive, PadShape, Padstack, PadstackMode, PostMachiningMode, PostMachiningProps,
+    ShapeProps, UnconnectedLayerMode,
 };
 pub use page_info::{PageInfo, PageSizeType};
 pub use pcb_constraint::{Constraint, ConstraintAnchor, ConstraintMember, ConstraintType};
+pub use pcb_drill_map::{DrillMap, is_documentation_layer};
 pub use pcb_field::{Field, FieldId};
 pub use pcb_generator::{Generator, GeneratorKind, GeneratorValue};
 pub use pcb_group::Group;

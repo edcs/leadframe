@@ -21,6 +21,7 @@ pub(crate) mod item_tokens;
 #[cfg(test)]
 pub(crate) mod mock;
 pub(crate) mod pad;
+pub(crate) mod pcb_drill_map;
 pub(crate) mod pcb_generator;
 pub(crate) mod pcb_group;
 pub(crate) mod pcb_point;
@@ -222,6 +223,15 @@ pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, R
             Ok(Parsed::Item(ParsedItem {
                 id,
                 item: BoardItem::Zone(Box::new(zone)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("drill_map") => {
+            let map = pcb_drill_map::parse_pcb_drill_map(node, ctx)?;
+            let id = ctx.alloc_id(map.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::DrillMap(Box::new(map)),
                 owned: Vec::new(),
             }))
         }

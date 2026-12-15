@@ -89,9 +89,11 @@ fn item_sort_key(item: &BoardItem) -> Result<SortKey, WriteError> {
     let t = item.type_();
     match item {
         BoardItem::Footprint(_) => Ok((Section::Footprints, None)),
-        BoardItem::Shape(_) | BoardItem::Text(_) | BoardItem::TextBox(_) | BoardItem::Target(_) => {
-            Ok((Section::Drawings, Some(t)))
-        }
+        BoardItem::Shape(_)
+        | BoardItem::Text(_)
+        | BoardItem::TextBox(_)
+        | BoardItem::Target(_)
+        | BoardItem::DrillMap(_) => Ok((Section::Drawings, Some(t))),
         BoardItem::Point(_) => Ok((Section::Points, None)),
         BoardItem::Group(_) => Ok((Section::Groups, None)),
         BoardItem::Generator(_) => Ok((Section::Generators, None)),
@@ -238,6 +240,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         BoardItem::Text(t) => Some(t.layer),
         BoardItem::TextBox(t) => Some(t.shape.layer),
         BoardItem::Target(t) => Some(t.layer),
+        BoardItem::DrillMap(m) => Some(m.layer),
         _ => None,
     };
     let own = match (a.0, b.0) {
@@ -246,6 +249,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         (BoardItem::TextBox(x), BoardItem::TextBox(y)) => x.compare(y),
         // A target has no comparison of its own: the UUID decides.
         (BoardItem::Target(_), BoardItem::Target(_)) => Ordering::Equal,
+        (BoardItem::DrillMap(_), BoardItem::DrillMap(_)) => Ordering::Equal,
         _ => return Ordering::Equal,
     };
     let uuid_of = |item: &BoardItem, id: ItemId| match item {
@@ -253,6 +257,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         BoardItem::Text(t) => t.uuid.unwrap_or(id),
         BoardItem::TextBox(t) => t.uuid.unwrap_or(id),
         BoardItem::Target(t) => t.uuid.unwrap_or(id),
+        BoardItem::DrillMap(m) => m.uuid.unwrap_or(id),
         _ => id,
     };
     layer_of(a.0)

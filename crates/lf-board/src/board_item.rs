@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    Arc, Constraint, Field, Footprint, Generator, Group, KicadT, Pad, Point, Shape, Target, Text,
-    TextBox, Track, Via, Zone,
+    Arc, Constraint, DrillMap, Field, Footprint, Generator, Group, KicadT, Pad, Point, Shape,
+    Target, Text, TextBox, Track, Via, Zone,
 };
 
 /// One typed item in a board's arena.
@@ -27,6 +27,7 @@ pub enum BoardItem {
     Group(Box<Group>),
     Generator(Box<Generator>),
     Constraint(Box<Constraint>),
+    DrillMap(Box<DrillMap>),
 }
 
 impl BoardItem {
@@ -48,6 +49,7 @@ impl BoardItem {
             BoardItem::Group(_) => KicadT::PcbGroupT,
             BoardItem::Generator(_) => KicadT::PcbGeneratorT,
             BoardItem::Constraint(_) => KicadT::PcbConstraintT,
+            BoardItem::DrillMap(_) => KicadT::PcbDrillMapT,
         }
     }
 
@@ -69,6 +71,7 @@ impl BoardItem {
             BoardItem::Group(i) => i.raw_node_count(),
             BoardItem::Generator(i) => i.raw_node_count(),
             BoardItem::Constraint(i) => i.raw_node_count(),
+            BoardItem::DrillMap(i) => i.raw_node_count(),
         }
     }
 
@@ -90,6 +93,7 @@ impl BoardItem {
             BoardItem::Group(i) => i.uuid,
             BoardItem::Generator(i) => i.uuid,
             BoardItem::Constraint(i) => i.uuid,
+            BoardItem::DrillMap(i) => i.uuid,
         }
     }
 

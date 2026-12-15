@@ -12,6 +12,7 @@ pub(crate) mod eda_text;
 pub(crate) mod footprint;
 pub(crate) mod header;
 pub(crate) mod pad;
+pub(crate) mod pcb_drill_map;
 pub(crate) mod pcb_generator;
 pub(crate) mod pcb_group;
 pub(crate) mod pcb_point;
@@ -57,6 +58,7 @@ pub(crate) fn format_item(
             crate::parse::mock::format(item, board).map(Some)
         }
         BoardItem::Zone(zone) => Ok(Some(zone::format_zone(zone, board))),
+        BoardItem::DrillMap(map) => Ok(Some(pcb_drill_map::format_drill_map(map))),
         BoardItem::Point(point) => Ok(Some(pcb_point::format_point(point))),
         BoardItem::Target(target) => Ok(Some(pcb_point::format_target(target))),
         BoardItem::Group(group) => Ok(pcb_group::format_group(group, board)),
