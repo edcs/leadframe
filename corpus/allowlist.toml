@@ -54,7 +54,6 @@
 "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb" = { class = "raw", head = "kicad_pcb > drill_chart > cells > table_cell", reason = "drill charts are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/connect/connect.kicad_pcb" = { class = "raw", head = "kicad_pcb > embedded_files > file > checksum", reason = "embedded files are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/drc_via_stack/CoaxialButSeparatedMicroviasAreNotOneStack.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_text > uuid", reason = "KiCad invents the UUID of a text that has none or an invalid one" }
-"vendor/kicad/qa/data/pcbnew/embedded_table_rotated_legacy_v10.kicad_pcb" = { class = "raw", head = "kicad_pcb > footprint > table > uuid", reason = "tables are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/dielectric-sublayer.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/edgecuts-circles-only.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > uuid", reason = "KiCad invents the UUID of a footprint that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/filled-silk-circle.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > uuid", reason = "KiCad invents the UUID of a footprint that has none or an invalid one" }
@@ -64,7 +63,6 @@
 "vendor/kicad/qa/data/pcbnew/ipc2581/whitespace-text.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue23467/issue23467.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue24312/issue24312.kicad_pcb" = { class = "raw", head = "kicad_pcb > embedded_files > file > checksum", reason = "embedded files are still kept raw" }
-"vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb" = { class = "raw", head = "kicad_pcb > table > uuid", reason = "tables are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue24649.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue24772/fw16_MCIO8i.kicad_pcb" = { class = "raw", head = "kicad_pcb > dimension > gr_text", reason = "dimensions are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue25458/issue25458.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }

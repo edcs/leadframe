@@ -95,6 +95,7 @@ fn item_sort_key(item: &BoardItem) -> Result<SortKey, WriteError> {
         | BoardItem::Target(_)
         | BoardItem::DrillMap(_)
         | BoardItem::Barcode(_)
+        | BoardItem::Table(_)
         | BoardItem::ReferenceImage(_) => Ok((Section::Drawings, Some(t))),
         BoardItem::Point(_) => Ok((Section::Points, None)),
         BoardItem::Group(_) => Ok((Section::Groups, None)),
@@ -244,6 +245,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         BoardItem::Target(t) => Some(t.layer),
         BoardItem::DrillMap(m) => Some(m.layer),
         BoardItem::Barcode(b) => Some(b.layer),
+        BoardItem::Table(t) => Some(t.layer),
         BoardItem::ReferenceImage(i) => Some(i.layer),
         _ => None,
     };
@@ -255,6 +257,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         (BoardItem::Target(_), BoardItem::Target(_)) => Ordering::Equal,
         (BoardItem::DrillMap(_), BoardItem::DrillMap(_)) => Ordering::Equal,
         (BoardItem::Barcode(x), BoardItem::Barcode(y)) => x.compare(y, None, None),
+        (BoardItem::Table(x), BoardItem::Table(y)) => x.compare(y),
         (BoardItem::ReferenceImage(_), BoardItem::ReferenceImage(_)) => Ordering::Equal,
         _ => return Ordering::Equal,
     };
@@ -265,6 +268,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         BoardItem::Target(t) => t.uuid.unwrap_or(id),
         BoardItem::DrillMap(m) => m.uuid.unwrap_or(id),
         BoardItem::Barcode(b) => b.uuid.unwrap_or(id),
+        BoardItem::Table(t) => t.uuid.unwrap_or(id),
         BoardItem::ReferenceImage(i) => i.uuid.unwrap_or(id),
         _ => id,
     };

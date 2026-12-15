@@ -160,6 +160,37 @@ fn fill(board: &mut Board, id: &ItemId) {
     board.replace_item(id, BoardItem::Footprint(Box::new(fp)));
 }
 
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC";
+
+/// Puts a table, a barcode and a reference image into the footprint, as items read from a
+/// small board of their own.
+fn fill_drawings(board: &mut Board, id: &ItemId) {
+    let cell = |text: &str, x0: i32, y0: i32, x1: i32, y1: i32, seed: u8| {
+        format!(
+            "(table_cell \"{text}\" (span 1 1) (start {x0} {y0}) (end {x1} {y1}) (margins 0.5 0.5 0.5 0.5) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-0000000000{seed:02x}\") (effects (font (size 1 1) (thickness 0.15)) (justify left)))"
+        )
+    };
+    let text = format!(
+        "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n(layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user \"F.Silkscreen\") (7 \"B.SilkS\" user \"B.Silkscreen\"))\n(table (uuid \"00000000-0000-0000-0000-0000000000a1\") (layer \"F.SilkS\") (column_count 2) (border (external yes) (header yes) (stroke (width 0.1) (type solid))) (separators (rows yes) (cols yes) (stroke (width 0.1) (type solid))) (column_widths 6 3) (row_heights 2 2) (cells {} {} {} {}))\n(barcode (at 1 3 0) (layer \"F.SilkS\") (size 4 4) (text \"12345\") (text_height 1.5) (type qr) (ecc_level M) (hide no) (knockout no) (uuid \"00000000-0000-0000-0000-0000000000a2\"))\n(image (at 2 -4) (layer \"F.SilkS\") (scale 1) (data \"{PNG}\") (uuid \"00000000-0000-0000-0000-0000000000a3\")))",
+        cell("a", 0, 0, 6, 2, 0xb1),
+        cell("b", 6, 0, 9, 2, 0xb2),
+        cell("c", 0, 2, 6, 4, 0xb3),
+        cell("d", 6, 2, 9, 4, 0xb4),
+    );
+    let source = read_board(&text).unwrap();
+    let mut fp = match board.item(id) {
+        Some(BoardItem::Footprint(fp)) => (**fp).clone(),
+        _ => panic!("not a footprint"),
+    };
+    for (n, (_, item)) in source.items().enumerate() {
+        let seed = 0x70 + u8::try_from(n).unwrap();
+        let key = board.free_id(Kiid::from_bytes([seed; 16]));
+        board.add_owned_item(key, item.clone()).unwrap();
+        fp.drawings.push(key);
+    }
+    board.replace_item(id, BoardItem::Footprint(Box::new(fp)));
+}
+
 fn check(cli: &Path, dir: &Path, board: &Board, label: &str) {
     let resaved = dir.join("resaved.kicad_pcb");
     let ours = write_board(board).unwrap();
@@ -192,8 +223,16 @@ fn transform_footprint_children() {
 
     let mut base = read_board(&text).unwrap();
     fill(&mut base, &id);
+    fill_drawings(&mut base, &id);
     let filled = write_board(&base).unwrap();
-    for token in ["\t\t(point", "\t\t(group", "\t\t(constraint"] {
+    for token in [
+        "\t\t(point",
+        "\t\t(group",
+        "\t\t(constraint",
+        "\t\t(table",
+        "\t\t(barcode",
+        "\t\t(image",
+    ] {
         assert!(filled.contains(token), "no {token} in the footprint");
     }
     check(&cli, &dir, &base, "as filled");

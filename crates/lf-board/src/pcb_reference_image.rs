@@ -18,7 +18,7 @@ pub struct ReferenceImage {
     /// `m_pos`: the centre of the image, in the board frame even inside a footprint.
     pub pos: Vector2I,
     pub layer: PcbLayerId,
-    /// `m_orientation`, as the file gave it or as moves and flips left it.
+    /// `m_orientation`, an `EDA_ORIENTATION`: always in `[0, 360)`. Set it through `set_orientation`.
     pub orientation: EdaAngle,
     /// `SetOpacity`: in `[0, 1]`.
     pub opacity: f64,
@@ -73,7 +73,16 @@ impl ReferenceImage {
     /// `Rotate`: about a board-frame centre.
     pub fn rotate(&mut self, centre: Vector2I, angle: EdaAngle) {
         self.pos = self.pos.rotate_about(centre, angle);
-        self.orientation = self.orientation + angle;
+        self.set_orientation(self.orientation + angle);
+    }
+
+    /// `EDA_ORIENTATION::SetAngle`: normalised, and never `-0`.
+    pub fn set_orientation(&mut self, angle: EdaAngle) {
+        let mut a = angle.normalized();
+        if a.0 == 0.0 {
+            a = EdaAngle::ANGLE_0;
+        }
+        self.orientation = a;
     }
 
     /// `Flip`: the position mirrors, the sense of the rotation reverses and the layer flips.
@@ -84,7 +93,7 @@ impl ReferenceImage {
         flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
     ) {
         self.pos = mirror_point(self.pos, centre, direction);
-        self.orientation = -self.orientation;
+        self.set_orientation(-self.orientation);
         self.layer = flip_layer(self.layer);
     }
 
@@ -126,6 +135,6 @@ mod tests {
         };
         image.flip(Vector2I::new(0, 0), FlipDirection::TopBottom, &|l| l);
         assert_eq!(image.pos, Vector2I::new(10, -20));
-        assert_eq!(image.orientation, EdaAngle(-30.0));
+        assert_eq!(image.orientation, EdaAngle(330.0));
     }
 }

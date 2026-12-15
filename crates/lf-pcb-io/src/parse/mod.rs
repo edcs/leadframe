@@ -29,6 +29,7 @@ pub(crate) mod pcb_group;
 pub(crate) mod pcb_point;
 pub(crate) mod pcb_reference_image;
 pub(crate) mod pcb_shape;
+pub(crate) mod pcb_table;
 pub(crate) mod pcb_text;
 pub(crate) mod pcb_textbox;
 pub(crate) mod pcb_track;
@@ -235,6 +236,15 @@ pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, R
             Ok(Parsed::Item(ParsedItem {
                 id,
                 item: BoardItem::ReferenceImage(Box::new(image)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("table") => {
+            let table = pcb_table::parse_pcb_table(node, ctx, None)?;
+            let id = ctx.alloc_id(table.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::Table(Box::new(table)),
                 owned: Vec::new(),
             }))
         }

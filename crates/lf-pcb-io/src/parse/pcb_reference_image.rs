@@ -34,7 +34,7 @@ pub(crate) fn parse_pcb_reference_image(
             }
             "layer" => image.layer = parse_board_item_layer(a, ctx, section)?,
             "rotate" => {
-                image.orientation = EdaAngle(double(a.first(), section, "image rotation")?);
+                image.set_orientation(EdaAngle(double(a.first(), section, "image rotation")?));
                 end(a, 1, section)?;
             }
             "opacity" => {

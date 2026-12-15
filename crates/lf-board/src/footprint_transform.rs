@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::Move, Rotate, SetPosition, SetOrientation, Flip), pcbnew/pad.cpp (PAD::OnFootprintTransformed), pcbnew/zone.cpp (ZONE::OnFootprintTransformed, Flip, Mirror), pcbnew/pcb_point.cpp (PCB_POINT::Flip, OnFootprintTransformed), pcbnew/pcb_text.cpp (OnFootprintTransformed, KeepUpright), pcbnew/pcb_textbox.cpp (OnFootprintTransformed), pcbnew/pcb_3d_body.cpp (PCB_3D_BODY::Flip), pcbnew/board_item.cpp (GetFlippedLayer) @ 2608f6001b
-// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A raw dimension or reference image holds board coordinates that only its family can recompute, so a footprint holding one refuses to move until that family is typed; flipping also refuses a footprint holding a raw table or barcode, whose own flips KiCad calls. A footprint's zones lose their fills when it moves, turns or flips, as `ZONE::OnFootprintTransformed` does. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept.
+// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A raw dimension or reference image holds board coordinates that only its family can recompute, so a footprint holding one refuses to move until that family is typed; A footprint's zones lose their fills when it moves, turns or flips, as `ZONE::OnFootprintTransformed` does. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Moving, turning and flipping a footprint, as `FOOTPRINT::SetPosition`, `SetOrientation`,
@@ -14,7 +14,7 @@ use crate::{Board, BoardError, BoardItem, ItemId, PcbLayerId};
 const MOVE_REFUSES: &[&str] = &["dimension"];
 
 /// The raw children a flip would have to flip as well.
-const FLIP_REFUSES: &[&str] = &["dimension", "table"];
+const FLIP_REFUSES: &[&str] = &["dimension"];
 
 impl Board {
     /// The footprint's transform and the keys of the children a transform touches.
@@ -85,6 +85,7 @@ impl Board {
                 Some(BoardItem::Text(text)) => text.fp_on_footprint_transformed(&transform),
                 // A text box keeps its library values; its glyphs are drawn again.
                 Some(BoardItem::TextBox(text_box)) => text_box.text.render_cache = None,
+                Some(BoardItem::Table(table)) => table.on_footprint_transformed(),
                 // `Move( delta )` and `Rotate( rotationCenter, angleChange )`.
                 Some(BoardItem::ReferenceImage(image)) => match rotation {
                     Some(change) => image.rotate(transform.translate, change),
@@ -232,6 +233,9 @@ impl Board {
                     shape.flip_lib(t.inverse_apply(pos), TB, &flip_layer);
                 }
                 Some(BoardItem::Barcode(barcode)) => barcode.flip(Some(&t), pos, TB, &flip_layer),
+                Some(BoardItem::Table(table)) => {
+                    table.fp_flip(&t, pos, TB, &flip_layer, &layer_type);
+                }
                 Some(BoardItem::ReferenceImage(image)) => image.flip(pos, TB, &flip_layer),
                 _ => {}
             }
@@ -269,6 +273,7 @@ impl Board {
                 Some(BoardItem::Field(field)) => field.text.fp_on_footprint_transformed(&t),
                 Some(BoardItem::Text(text)) => text.fp_on_footprint_transformed(&t),
                 Some(BoardItem::TextBox(text_box)) => text_box.text.render_cache = None,
+                Some(BoardItem::Table(table)) => table.on_footprint_transformed(),
                 _ => {}
             }
         }

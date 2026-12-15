@@ -19,6 +19,7 @@ pub(crate) mod pcb_group;
 pub(crate) mod pcb_point;
 pub(crate) mod pcb_reference_image;
 pub(crate) mod pcb_shape;
+pub(crate) mod pcb_table;
 pub(crate) mod pcb_text;
 pub(crate) mod pcb_track;
 pub(crate) mod plot_params;
@@ -63,6 +64,7 @@ pub(crate) fn format_item(
         BoardItem::ReferenceImage(image) => {
             Ok(Some(pcb_reference_image::format_reference_image(image)))
         }
+        BoardItem::Table(table) => Ok(Some(pcb_table::format_table(table, None))),
         BoardItem::Barcode(barcode) => Ok(Some(pcb_barcode::format_barcode(barcode, None))),
         BoardItem::DrillMap(map) => Ok(Some(pcb_drill_map::format_drill_map(map))),
         BoardItem::Point(point) => Ok(Some(pcb_point::format_point(point))),

@@ -55,7 +55,7 @@ fn field<'a>(board: &'a Board, fp: &Footprint, name: &str) -> Option<&'a Field> 
 }
 
 /// The children of other families that a footprint keeps raw until they are typed.
-const UNTYPED_CHILDREN: [&str; 2] = ["dimension", "table"];
+const UNTYPED_CHILDREN: [&str; 1] = ["dimension"];
 
 /// Footprints are typed on every demo board: none is a raw node, every field and drawing is a
 /// typed item with nothing raw inside it, and the only raw children a footprint keeps belong
