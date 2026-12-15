@@ -21,6 +21,7 @@
 "vendor/kicad/qa/data/pcbnew/issue23389/issue23389.kicad_pcb" = "hand-edited: trailing spaces and two-space indent"
 "vendor/kicad/qa/data/pcbnew/issue23418_diffnet/testing.kicad_pcb" = "hand-compacted tenting, covering and plugging lines"
 "vendor/kicad/qa/data/pcbnew/issue23578/issue23578.kicad_pcb" = "hand-edited: trailing spaces and two-space indent"
+"vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb" = "hand-written barcode without its hide and knockout lines"
 "vendor/kicad/qa/data/pcbnew/issue24649.kicad_pcb" = "hand-edited: zones before gr_rect, out of KiCad's item order"
 "vendor/kicad/qa/data/pcbnew/issue24924/keepout_self_exclude.kicad_pcb" = "hand-written footprint with uneven indentation"
 "vendor/kicad/qa/data/pcbnew/issue24935/issue24935.kicad_pcb" = "hand-edited: zones before a segment, out of KiCad's item order"

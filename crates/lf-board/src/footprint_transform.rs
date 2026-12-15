@@ -14,7 +14,7 @@ use crate::{Board, BoardError, BoardItem, ItemId, PcbLayerId};
 const MOVE_REFUSES: &[&str] = &["dimension", "image"];
 
 /// The raw children a flip would have to flip as well.
-const FLIP_REFUSES: &[&str] = &["dimension", "image", "table", "barcode"];
+const FLIP_REFUSES: &[&str] = &["dimension", "image", "table"];
 
 impl Board {
     /// The footprint's transform and the keys of the children a transform touches.
@@ -220,6 +220,7 @@ impl Board {
                 Some(BoardItem::Shape(shape)) => {
                     shape.flip_lib(t.inverse_apply(pos), TB, &flip_layer);
                 }
+                Some(BoardItem::Barcode(barcode)) => barcode.flip(Some(&t), pos, TB, &flip_layer),
                 _ => {}
             }
         }

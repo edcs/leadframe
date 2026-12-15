@@ -25,6 +25,7 @@ use super::item_tokens::{
     maybe_absent_bool, parse_board_item_layer, parse_bool, parse_custom_property, parse_uuid,
 };
 use super::pad::parse_pad;
+use super::pcb_barcode::parse_pcb_barcode;
 use super::pcb_group::{parse_constraint, parse_group};
 use super::pcb_point::parse_pcb_point;
 use super::pcb_shape::{Parent, parse_pcb_shape};
@@ -522,7 +523,14 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
                 b.points.push((key, BoardItem::Point(Box::new(point))));
             }
             // Families typed elsewhere: kept as written, in their place.
-            "table" | "image" | "barcode" | "dimension" => {
+            "barcode" => {
+                let transform = b.fp.transform;
+                let barcode = parse_pcb_barcode(child, ctx, Some(&transform))?;
+                let key = ctx.alloc_id(barcode.uuid);
+                b.drawings
+                    .push((key, BoardItem::Barcode(Box::new(barcode))));
+            }
+            "table" | "image" | "dimension" => {
                 b.fp.raw.push((index, child.clone()));
             }
             "model" => parse_model(a, section, &mut b.fp)?,

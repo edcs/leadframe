@@ -203,7 +203,7 @@ impl Text {
 
 /// `m_libTextAngle.Reflect( MIRROR_AXIS( direction ) ) + ANGLE_180`, kept as an orientation:
 /// a flipped text reads from the other side.
-pub(crate) fn reflect_and_turn(angle: EdaAngle, direction: FlipDirection) -> EdaAngle {
+pub fn reflect_and_turn(angle: EdaAngle, direction: FlipDirection) -> EdaAngle {
     let axis = mirror_axis(direction);
     orientation(EdaAngle(2.0 * axis.0 - angle.0) + EdaAngle::ANGLE_180)
 }

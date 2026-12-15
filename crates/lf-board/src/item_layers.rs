@@ -68,6 +68,7 @@ impl Board {
             BoardItem::Point(p) => single(p.layer),
             BoardItem::Target(t) => single(t.layer),
             BoardItem::DrillMap(m) => single(m.layer),
+            BoardItem::Barcode(b) => single(b.layer),
             // `LSET( { UNDEFINED_LAYER } )`.
             BoardItem::Constraint(_) => LayerSet::new(),
             BoardItem::Group(g) => self.members_layer_set(&g.members, depth),

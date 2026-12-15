@@ -22,6 +22,7 @@ use super::eda_text::{
 };
 use super::header::{boolean, list, num, sym, text};
 use super::pad::format_pad;
+use super::pcb_barcode::format_barcode;
 use super::pcb_group::{format_constraint, format_group};
 use super::pcb_point::format_point;
 use super::pcb_shape::format_pcb_shape;
@@ -126,6 +127,7 @@ fn format_drawing(item: &BoardItem, fp: &TransformTrs, board: Option<&Board>) ->
             Some(Node::List(items))
         }
         BoardItem::TextBox(tb) => Some(format_pcb_textbox(tb, Parent::Footprint, Some(fp))),
+        BoardItem::Barcode(b) => Some(format_barcode(b, Some(fp))),
         BoardItem::Shape(s) => format_pcb_shape(&library_shape(s, fp), board, Parent::Footprint),
         _ => None,
     }
@@ -228,6 +230,7 @@ fn drawing_layer(item: &BoardItem) -> Option<PcbLayerId> {
         BoardItem::Shape(s) => Some(s.layer),
         BoardItem::Text(t) => Some(t.layer),
         BoardItem::TextBox(t) => Some(t.shape.layer),
+        BoardItem::Barcode(b) => Some(b.layer),
         _ => None,
     }
 }
@@ -237,6 +240,7 @@ fn drawing_uuid(item: &BoardItem, key: ItemId) -> ItemId {
         BoardItem::Shape(s) => s.uuid,
         BoardItem::Text(t) => t.uuid,
         BoardItem::TextBox(t) => t.uuid,
+        BoardItem::Barcode(b) => b.uuid,
         _ => None,
     };
     uuid.unwrap_or(key)

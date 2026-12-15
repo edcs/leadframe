@@ -21,6 +21,7 @@ pub(crate) mod item_tokens;
 #[cfg(test)]
 pub(crate) mod mock;
 pub(crate) mod pad;
+pub(crate) mod pcb_barcode;
 pub(crate) mod pcb_drill_map;
 pub(crate) mod pcb_generator;
 pub(crate) mod pcb_group;
@@ -223,6 +224,15 @@ pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, R
             Ok(Parsed::Item(ParsedItem {
                 id,
                 item: BoardItem::Zone(Box::new(zone)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("barcode") => {
+            let barcode = pcb_barcode::parse_pcb_barcode(node, ctx, None)?;
+            let id = ctx.alloc_id(barcode.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::Barcode(Box::new(barcode)),
                 owned: Vec::new(),
             }))
         }
