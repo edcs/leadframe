@@ -585,13 +585,15 @@ fn a_footprint_reference_image_follows_the_footprint() {
         turned.pos,
         (start + Vector2I::new(10 * MM, 5 * MM)).rotate_about(footprint_at, EdaAngle(90.0))
     );
-    board
-        .flip_footprint(&id, footprint_at, FlipDirection::TopBottom)
-        .unwrap();
-    let flipped = image_of(&board);
-    assert_eq!(flipped.orientation, EdaAngle(270.0));
-    assert_eq!(flipped.layer, lf_board::PcbLayerId::B_FAB);
-    // What the file now holds reads back as the same image.
+    // A flip would mirror the pixels, and KiCad then writes the image again with its own
+    // encoder, so the footprint refuses to flip and the board stays as it was.
+    let before = board.clone();
+    assert!(matches!(
+        board.flip_footprint(&id, footprint_at, FlipDirection::TopBottom),
+        Err(lf_board::BoardError::FlipRewritesImage { .. })
+    ));
+    assert_eq!(board, before);
+    // What the file holds after the move and the turn reads back as the same image.
     let again = read_board(&write_board(&board).unwrap()).unwrap();
-    assert_eq!(image_of(&again), flipped);
+    assert_eq!(image_of(&again), turned);
 }

@@ -54,6 +54,9 @@ pub enum BoardError {
     /// that would also have to mirror and change sides (`point`, `table` or `barcode`
     /// besides those) when it flips.
     UntypedFootprintChild { footprint: ItemId, kind: String },
+    /// A flip mirrors a reference image's pixels, and KiCad then writes the image again with
+    /// its own encoder, which this port can't match byte for byte.
+    FlipRewritesImage { footprint: ItemId },
 }
 
 impl fmt::Display for BoardError {
@@ -64,6 +67,10 @@ impl fmt::Display for BoardError {
             }
             BoardError::NoSuchItem(id) => write!(f, "no item with id {id}"),
             BoardError::NotAFootprint(id) => write!(f, "item {id} is not a footprint"),
+            BoardError::FlipRewritesImage { footprint } => write!(
+                f,
+                "footprint {footprint} holds a reference image, which a flip would have to mirror and encode again"
+            ),
             BoardError::UntypedFootprintChild { footprint, kind } => write!(
                 f,
                 "footprint {footprint} holds a `{kind}`, which can't move or flip with it yet"

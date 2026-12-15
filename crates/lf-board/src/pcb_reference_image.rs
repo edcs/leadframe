@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_reference_image.h, pcbnew/pcb_reference_image.cpp (PCB_REFERENCE_IMAGE, Move, Rotate, Flip), common/reference_image.cpp (REFERENCE_IMAGE, SetOpacity, SetOrientation, Rotate, Flip, scaleBy) @ 2608f6001b
-// Deliberate differences: an image keeps the bytes the file held, which KiCad also writes back untouched, and the scale and pixel density it needs. The decoded raster, its bitmap, the mirroring flags of `BITMAP_BASE` and the transform origin offset are only for drawing, and nothing here moves the origin off its centre, so they aren't kept. KiCad refuses a move or a flip that would put the image's box outside its coordinate range; this doesn't check the range.
+// Deliberate differences: an image keeps the bytes the file held, which KiCad also writes back untouched as long as the image is only moved or turned. A flip mirrors the pixels (`BITMAP_BASE::Mirror`) and clears the encoded bytes, so KiCad then saves a new image from its own encoder; that can't be matched byte for byte, so `Board::flip_footprint` refuses a footprint that holds an image and the item-level `flip` here leaves the bytes alone. Moving and turning don't touch the pixels (`REFERENCE_IMAGE::Rotate` changes the orientation only). The scale and pixel density it needs. The decoded raster, its bitmap, the mirroring flags of `BITMAP_BASE` and the transform origin offset are only for drawing, and nothing here moves the origin off its centre, so they aren't kept. KiCad refuses a move or a flip that would put the image's box outside its coordinate range; this doesn't check the range.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
@@ -86,6 +86,7 @@ impl ReferenceImage {
     }
 
     /// `Flip`: the position mirrors, the sense of the rotation reverses and the layer flips.
+    /// The pixels aren't mirrored, so a board refuses to flip a footprint with an image.
     pub fn flip(
         &mut self,
         centre: Vector2I,
