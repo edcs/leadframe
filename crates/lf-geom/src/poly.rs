@@ -309,4 +309,103 @@ mod tests {
         chain.append(v(1, 2));
         assert_eq!(chain.arc_index(0), None);
     }
+
+    fn square(last: Vector2I) -> ShapeLineChain {
+        ShapeLineChain::from_points(vec![v(0, 0), v(10, 0), v(10, 10), last], false)
+    }
+
+    /// Two arcs that meet at both ends: a closed loop given with its first point repeated.
+    fn two_arc_loop() -> ShapeLineChain {
+        let mut chain = ShapeLineChain::new();
+        chain.append_arc(ShapeArc {
+            start: v(0, 0),
+            mid: v(5, 5),
+            end: v(10, 0),
+            width: 0,
+        });
+        chain.append_arc(ShapeArc {
+            start: v(10, 0),
+            mid: v(5, -5),
+            end: v(0, 0),
+            width: 0,
+        });
+        chain
+    }
+
+    #[test]
+    fn closing_merges_a_last_point_that_repeats_the_first() {
+        let mut chain = square(v(0, 0));
+        chain.set_closed(true);
+        assert!(chain.is_closed());
+        assert_eq!(chain.points, vec![v(0, 0), v(10, 0), v(10, 10)]);
+        assert_eq!(chain.shapes.len(), 3);
+    }
+
+    #[test]
+    fn closing_keeps_a_last_point_that_differs_from_the_first() {
+        let mut chain = square(v(0, 10));
+        chain.set_closed(true);
+        assert_eq!(chain.points.len(), 4);
+        assert_eq!(chain.shapes.len(), 4);
+    }
+
+    #[test]
+    fn closing_a_chain_of_one_point_changes_nothing() {
+        let mut chain = ShapeLineChain::from_points(vec![v(1, 1)], false);
+        chain.set_closed(true);
+        assert_eq!(chain.points, vec![v(1, 1)]);
+    }
+
+    #[test]
+    fn closing_a_closed_chain_again_merges_nothing_more() {
+        let mut chain = square(v(0, 0));
+        chain.set_closed(true);
+        let once = chain.clone();
+        chain.set_closed(true);
+        assert_eq!(chain, once);
+        // A closed chain made closed with a repeated point merges it, and only once.
+        let mut chain = ShapeLineChain::from_points(vec![v(0, 0), v(4, 0), v(0, 0), v(0, 0)], true);
+        chain.set_closed(true);
+        assert_eq!(chain.points, vec![v(0, 0), v(4, 0), v(0, 0)]);
+    }
+
+    #[test]
+    fn an_arc_that_ends_on_the_first_point_gives_it_the_arc_as_its_first_shape() {
+        let mut chain = two_arc_loop();
+        assert_eq!(chain.points.len(), 5);
+        chain.set_closed(true);
+        assert_eq!(chain.points, vec![v(0, 0), v(5, 5), v(10, 0), v(5, -5)]);
+        // The first point is shared: it ends the second arc and starts the first.
+        assert_eq!(chain.shapes, vec![(1, 0), (0, -1), (0, 1), (1, -1)]);
+        assert_eq!(chain.arc_index(0), Some(0));
+    }
+
+    #[test]
+    fn a_closed_chain_turns_until_it_starts_on_an_arc_start_or_a_plain_point() {
+        // The first point is the middle of the arc, so it can't start the chain.
+        let mut chain = ShapeLineChain {
+            points: vec![v(5, 5), v(10, 0), v(5, -5), v(0, 0), v(5, 5)],
+            shapes: vec![(0, -1), (0, -1), (-1, -1), (0, -1), (-1, -1)],
+            arcs: vec![ShapeArc {
+                start: v(0, 0),
+                mid: v(5, 5),
+                end: v(10, 0),
+                width: 0,
+            }],
+            closed: false,
+            width: 0,
+        };
+        chain.set_closed(true);
+        assert_eq!(chain.points, vec![v(0, 0), v(5, 5), v(10, 0), v(5, -5)]);
+        assert_eq!(chain.shapes, vec![(0, -1), (0, -1), (0, -1), (-1, -1)]);
+    }
+
+    #[test]
+    fn opening_a_chain_that_starts_on_a_shared_point_repeats_it_at_the_end() {
+        let mut chain = two_arc_loop();
+        chain.set_closed(true);
+        chain.set_closed(false);
+        assert!(!chain.is_closed());
+        assert_eq!(chain, two_arc_loop());
+    }
 }
