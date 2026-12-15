@@ -1,0 +1,427 @@
+// Ported from KiCad: common/commit.cpp, pcbnew/board_commit.cpp @ 2608f6001b
+// Deliberate differences: COMMIT stages items by pointer and BOARD_COMMIT pushes them through the editor frame, the view and the connectivity; here a commit is a list of before and after states of arena items, applied to the board model alone. KiCad's undo list (PICKED_ITEMS_LIST) becomes the inverse commit. A footprint's pads and children are changes of their own, as the arena holds them as separate items.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use lf_board::{Board, BoardChild, BoardItem, ItemId, Kiid};
+
+/// Who made a commit.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Origin {
+    Agent {
+        client: String,
+    },
+    Browser {
+        client: String,
+    },
+    #[default]
+    Server,
+}
+
+/// The change of one arena item: absent before and present after is an add, the reverse is a
+/// remove, and both present is a modify.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub id: ItemId,
+    pub before: Option<BoardItem>,
+    pub after: Option<BoardItem>,
+}
+
+/// A set of changes that apply together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Commit {
+    pub message: String,
+    pub origin: Origin,
+    pub changes: Vec<Change>,
+    /// Where each removed top-level item sat in `Board::children`, so a revert puts it back
+    /// there. Filled by [`Commit::remove`]; an item without an entry goes to the end.
+    positions: Vec<(ItemId, usize)>,
+}
+
+/// Why a commit was refused. The board is unchanged in every case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitError {
+    /// Two changes name the same item.
+    DuplicateChange { id: ItemId },
+    /// A change has neither a before nor an after.
+    EmptyChange { id: ItemId },
+    /// A change's `before` is not what the board holds now (or the item is absent, or present
+    /// when `before` is `None`).
+    StaleBefore { id: ItemId },
+    /// A builder was asked for an item the board doesn't have.
+    NoSuchItem { id: ItemId },
+    /// `owner` lists `id` as something it owns, and the board has no such item afterwards.
+    MissingReference { owner: ItemId, id: ItemId },
+    /// `id` was owned by `former_owner`, which no longer lists it, and nothing else does.
+    Orphaned { id: ItemId, former_owner: ItemId },
+    /// A pad or field that no footprint lists.
+    NoOwner { id: ItemId },
+    /// Two items list `id`.
+    DoubleOwner { id: ItemId },
+    /// A group, generator or constraint names a member UUID no item has.
+    DanglingMember { item: ItemId, uuid: Kiid },
+    /// A removed item is still named as a member by `by`.
+    StillReferenced { id: ItemId, by: ItemId },
+}
+
+impl fmt::Display for CommitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CommitError::DuplicateChange { id } => write!(f, "two changes name item {id}"),
+            CommitError::EmptyChange { id } => {
+                write!(
+                    f,
+                    "the change of item {id} has neither a before nor an after"
+                )
+            }
+            CommitError::StaleBefore { id } => {
+                write!(
+                    f,
+                    "item {id} is not as the commit expects; the board has changed"
+                )
+            }
+            CommitError::NoSuchItem { id } => write!(f, "no item with id {id}"),
+            CommitError::MissingReference { owner, id } => {
+                write!(f, "item {owner} lists item {id}, which would not exist")
+            }
+            CommitError::Orphaned { id, former_owner } => write!(
+                f,
+                "item {id} would be left without an owner when item {former_owner} stops listing it"
+            ),
+            CommitError::NoOwner { id } => write!(f, "item {id} needs an owner and has none"),
+            CommitError::DoubleOwner { id } => write!(f, "item {id} would have two owners"),
+            CommitError::DanglingMember { item, uuid } => {
+                write!(f, "item {item} names member {uuid}, which no item has")
+            }
+            CommitError::StillReferenced { id, by } => {
+                write!(f, "item {id} is still a member of item {by}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CommitError {}
+
+impl Commit {
+    pub fn new(message: impl Into<String>, origin: Origin, changes: Vec<Change>) -> Commit {
+        Commit {
+            message: message.into(),
+            origin,
+            changes,
+            positions: Vec::new(),
+        }
+    }
+
+    pub fn with_message(mut self, message: impl Into<String>) -> Commit {
+        self.message = message.into();
+        self
+    }
+
+    pub fn with_origin(mut self, origin: Origin) -> Commit {
+        self.origin = origin;
+        self
+    }
+
+    /// Adds these items. An item that no other added item or footprint lists becomes top-level.
+    pub fn add(items: Vec<(ItemId, BoardItem)>) -> Commit {
+        let changes = items
+            .into_iter()
+            .map(|(id, item)| Change {
+                id,
+                before: None,
+                after: Some(item),
+            })
+            .collect();
+        Commit::new(String::new(), Origin::default(), changes)
+    }
+
+    /// Replaces the item under `id`. Its owned items are not touched; add changes for them if
+    /// the new state lists different ones.
+    pub fn modify(board: &Board, id: &ItemId, after: BoardItem) -> Result<Commit, CommitError> {
+        let before = board
+            .item(id)
+            .cloned()
+            .ok_or(CommitError::NoSuchItem { id: *id })?;
+        Ok(Commit::new(
+            String::new(),
+            Origin::default(),
+            vec![Change {
+                id: *id,
+                before: Some(before),
+                after: Some(after),
+            }],
+        ))
+    }
+
+    /// Removes the item and, recursively, everything it owns (a footprint's pads, fields and
+    /// children), and records where each removed top-level item sits. Owned IDs the board
+    /// doesn't hold are skipped. A removed item that a group, generator or constraint names as a
+    /// member is refused on apply: change that item in the same commit.
+    pub fn remove(board: &Board, id: &ItemId) -> Result<Commit, CommitError> {
+        if board.item(id).is_none() {
+            return Err(CommitError::NoSuchItem { id: *id });
+        }
+        let mut order = Vec::new();
+        let mut seen = HashSet::new();
+        let mut stack = vec![*id];
+        while let Some(next) = stack.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            let Some(item) = board.item(&next) else {
+                continue;
+            };
+            order.push(next);
+            stack.extend(Board::referenced_ids(item).into_iter().rev());
+        }
+        let changes = order
+            .iter()
+            .filter_map(|i| {
+                board.item(i).map(|item| Change {
+                    id: *i,
+                    before: Some(item.clone()),
+                    after: None,
+                })
+            })
+            .collect();
+        let positions = board
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(index, c)| match c {
+                BoardChild::Item(i) if seen.contains(i) => Some((*i, index)),
+                _ => None,
+            })
+            .collect();
+        let mut commit = Commit::new(String::new(), Origin::default(), changes);
+        commit.positions = positions;
+        Ok(commit)
+    }
+
+    /// The commit that undoes this one: each change swapped, in reverse order. A removed
+    /// top-level item returns to its recorded place.
+    pub fn inverse(&self) -> Commit {
+        Commit {
+            message: self.message.clone(),
+            origin: self.origin.clone(),
+            changes: self
+                .changes
+                .iter()
+                .rev()
+                .map(|c| Change {
+                    id: c.id,
+                    before: c.after.clone(),
+                    after: c.before.clone(),
+                })
+                .collect(),
+            positions: self.positions.clone(),
+        }
+    }
+}
+
+/// Items that only a footprint can own: they are never top-level.
+fn needs_owner(item: &BoardItem) -> bool {
+    matches!(item, BoardItem::Pad(_) | BoardItem::Field(_))
+}
+
+/// Applies every change, or none. First each `before` is checked against the board. Then the
+/// changes are made and the result is checked: every ID an owner lists exists, no item is left
+/// without an owner, and every group, generator or constraint member resolves. When any check
+/// fails the board is put back and the error names the item.
+///
+/// An added item that no footprint lists becomes top-level, at its recorded place when the
+/// commit has one and at the end of `children` otherwise.
+pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
+    let mut changed = HashSet::new();
+    for change in &commit.changes {
+        if !changed.insert(change.id) {
+            return Err(CommitError::DuplicateChange { id: change.id });
+        }
+        if change.before.is_none() && change.after.is_none() {
+            return Err(CommitError::EmptyChange { id: change.id });
+        }
+        if board.item(&change.id) != change.before.as_ref() {
+            return Err(CommitError::StaleBefore { id: change.id });
+        }
+    }
+
+    let children = board.children.clone();
+    for change in &commit.changes {
+        match (&change.before, &change.after) {
+            (_, Some(after)) => {
+                if change.before.is_some() {
+                    board.replace_item(&change.id, after.clone());
+                } else if board.add_owned_item(change.id, after.clone()).is_err() {
+                    rollback(board, commit, children);
+                    return Err(CommitError::StaleBefore { id: change.id });
+                }
+            }
+            (Some(_), None) => {
+                board.remove_item(&change.id);
+            }
+            (None, None) => {}
+        }
+    }
+
+    match check(board, commit, &changed) {
+        Ok(top_level) => {
+            insert_top_level(board, commit, top_level);
+            Ok(())
+        }
+        Err(e) => {
+            rollback(board, commit, children);
+            Err(e)
+        }
+    }
+}
+
+/// Applies the inverse of `commit` with the same checks as [`apply`].
+pub fn revert(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
+    apply(board, &commit.inverse())
+}
+
+fn rollback(board: &mut Board, commit: &Commit, children: Vec<BoardChild>) {
+    for change in &commit.changes {
+        board.remove_item(&change.id);
+    }
+    for change in &commit.changes {
+        if let Some(before) = &change.before {
+            // The ID was just emptied, so this can't clash.
+            let _ = board.add_owned_item(change.id, before.clone());
+        }
+    }
+    board.children = children;
+}
+
+/// Checks the board as the commit left it. Gives the added items that become top-level.
+fn check(
+    board: &Board,
+    commit: &Commit,
+    changed: &HashSet<ItemId>,
+) -> Result<Vec<ItemId>, CommitError> {
+    let mut owners: HashMap<ItemId, ItemId> = HashMap::new();
+    for (owner, item) in board.items() {
+        for id in Board::referenced_ids(item) {
+            if owners.insert(id, *owner).is_some()
+                && (changed.contains(&id) || changed.contains(owner))
+            {
+                return Err(CommitError::DoubleOwner { id });
+            }
+        }
+    }
+    for (id, owner) in &owners {
+        if board.item(id).is_none() && (changed.contains(id) || changed.contains(owner)) {
+            return Err(CommitError::MissingReference {
+                owner: *owner,
+                id: *id,
+            });
+        }
+    }
+
+    let top: HashSet<ItemId> = board
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            BoardChild::Item(i) => Some(*i),
+            BoardChild::Raw(_) => None,
+        })
+        .collect();
+
+    let mut top_level = Vec::new();
+    for change in &commit.changes {
+        if let Some(before) = &change.before {
+            for id in Board::referenced_ids(before) {
+                if board.item(&id).is_some() && !owners.contains_key(&id) && !top.contains(&id) {
+                    return Err(CommitError::Orphaned {
+                        id,
+                        former_owner: change.id,
+                    });
+                }
+            }
+        }
+        if let Some(after) = &change.after
+            && change.before.is_none()
+            && !owners.contains_key(&change.id)
+        {
+            if needs_owner(after) {
+                return Err(CommitError::NoOwner { id: change.id });
+            }
+            top_level.push(change.id);
+        }
+    }
+
+    check_members(board, commit)?;
+    Ok(top_level)
+}
+
+/// Group, generator and constraint members name items by file UUID. Each must resolve to an
+/// item or to a raw node, as the reader accepts them, and a removed item may not stay named.
+fn check_members(board: &Board, commit: &Commit) -> Result<(), CommitError> {
+    let removed: Vec<Kiid> = commit
+        .changes
+        .iter()
+        .filter(|c| c.after.is_none())
+        .filter_map(|c| c.before.as_ref().and_then(BoardItem::file_uuid))
+        .collect();
+    let adds_members = commit.changes.iter().any(|c| {
+        c.after
+            .as_ref()
+            .is_some_and(|a| !Board::member_uuids(a).is_empty())
+    });
+    if removed.is_empty() && !adds_members {
+        return Ok(());
+    }
+    let mut known: HashSet<Kiid> = board.items().filter_map(|(_, i)| i.file_uuid()).collect();
+    known.extend(board.raw_item_owners().into_keys());
+    for change in &commit.changes {
+        if let Some(after) = &change.after {
+            for uuid in Board::member_uuids(after) {
+                if !uuid.is_nil() && !known.contains(&uuid) {
+                    return Err(CommitError::DanglingMember {
+                        item: change.id,
+                        uuid,
+                    });
+                }
+            }
+        }
+    }
+    let gone: Vec<Kiid> = removed.into_iter().filter(|u| !known.contains(u)).collect();
+    for (id, item) in board.items() {
+        if Board::member_uuids(item).iter().any(|u| gone.contains(u)) {
+            let removed_id = commit
+                .changes
+                .iter()
+                .find(|c| {
+                    c.after.is_none()
+                        && c.before
+                            .as_ref()
+                            .and_then(BoardItem::file_uuid)
+                            .is_some_and(|u| gone.contains(&u))
+                })
+                .map(|c| c.id)
+                .unwrap_or(*id);
+            return Err(CommitError::StillReferenced {
+                id: removed_id,
+                by: *id,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn insert_top_level(board: &mut Board, commit: &Commit, top_level: Vec<ItemId>) {
+    let mut placed: Vec<(usize, ItemId)> = Vec::new();
+    for id in top_level {
+        match commit.positions.iter().find(|(i, _)| *i == id) {
+            Some((_, index)) => placed.push((*index, id)),
+            None => board.children.push(BoardChild::Item(id)),
+        }
+    }
+    placed.sort();
+    for (index, id) in placed {
+        let at = index.min(board.children.len());
+        board.children.insert(at, BoardChild::Item(id));
+    }
+}

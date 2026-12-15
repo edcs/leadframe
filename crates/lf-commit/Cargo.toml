@@ -5,3 +5,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+
+[dependencies]
+lf-board = { path = "../lf-board" }
+
+[dev-dependencies]
+lf-pcb-io = { path = "../lf-pcb-io" }
