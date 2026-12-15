@@ -29,7 +29,6 @@ impl Arena {
     }
 
     /// Adds an item under a new ID. Returns the item back when the ID is taken.
-    #[allow(clippy::result_large_err)] // The error hands the item back, as `HashMap::try_insert` does.
     pub fn insert(&mut self, id: ItemId, item: BoardItem) -> Result<(), BoardItem> {
         if self.items.contains_key(&id) {
             return Err(item);

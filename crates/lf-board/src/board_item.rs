@@ -5,9 +5,8 @@
 use crate::{Arc, Footprint, KicadT, Pad, Shape, Text, TextBox, Track, Via, Zone};
 
 /// One typed item in a board's arena.
-// The arena holds items by value so that a lookup is one hop; a shape and a text box are
-// bigger than the placeholders for the families that aren't typed yet.
-#[allow(clippy::large_enum_variant)]
+// Shapes and texts are boxed: they are much bigger than the other variants, and every arena
+// slot is as wide as the widest variant.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoardItem {
     Footprint(Footprint),
@@ -15,9 +14,9 @@ pub enum BoardItem {
     Track(Track),
     Arc(Arc),
     Via(Via),
-    Shape(Shape),
-    Text(Text),
-    TextBox(TextBox),
+    Shape(Box<Shape>),
+    Text(Box<Text>),
+    TextBox(Box<TextBox>),
     Zone(Zone),
 }
 

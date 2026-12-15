@@ -121,7 +121,7 @@ pub(crate) fn parse_item(
             let id = ctx.alloc_id(shape.uuid);
             Ok(Some(ParsedItem {
                 id,
-                item: BoardItem::Shape(shape),
+                item: BoardItem::Shape(Box::new(shape)),
                 owned: Vec::new(),
             }))
         }
@@ -130,7 +130,7 @@ pub(crate) fn parse_item(
             let id = ctx.alloc_id(parsed.text.uuid);
             Ok(Some(ParsedItem {
                 id,
-                item: BoardItem::Text(parsed.text),
+                item: BoardItem::Text(Box::new(parsed.text)),
                 owned: Vec::new(),
             }))
         }
@@ -139,7 +139,7 @@ pub(crate) fn parse_item(
             let id = ctx.alloc_id(text_box.uuid);
             Ok(Some(ParsedItem {
                 id,
-                item: BoardItem::TextBox(text_box),
+                item: BoardItem::TextBox(Box::new(text_box)),
                 owned: Vec::new(),
             }))
         }
