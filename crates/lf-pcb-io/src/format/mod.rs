@@ -11,6 +11,7 @@
 pub(crate) mod eda_text;
 pub(crate) mod footprint;
 pub(crate) mod header;
+pub(crate) mod pad;
 pub(crate) mod pcb_shape;
 pub(crate) mod pcb_text;
 pub(crate) mod pcb_track;
@@ -41,6 +42,8 @@ pub(crate) fn format_item(
         BoardItem::Track(track) => Ok(Some(pcb_track::format_track(track, board))),
         BoardItem::Arc(arc) => Ok(Some(pcb_track::format_arc(arc, board))),
         BoardItem::Via(via) => Ok(Some(pcb_track::format_via(via, board))),
+        // A pad on its own, as on the clipboard: no footprint places it.
+        BoardItem::Pad(pad) => Ok(Some(pad::format_pad(pad, None, board))),
         #[cfg(test)]
         BoardItem::Footprint(fp) if crate::parse::mock::is_mock(fp) => {
             crate::parse::mock::format(item, board).map(Some)

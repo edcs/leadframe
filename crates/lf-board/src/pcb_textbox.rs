@@ -1,15 +1,16 @@
-// Ported from KiCad: pcbnew/pcb_textbox.h, pcbnew/pcb_textbox.cpp (PCB_TEXTBOX, GetLegacyTextMargin), common/eda_shape.cpp (Compare) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_textbox.h, pcbnew/pcb_textbox.cpp (PCB_TEXTBOX, GetLegacyTextMargin, Flip), common/eda_shape.cpp (Compare) @ 2608f6001b
 // Deliberate differences: as for `Shape`, a text box holds the geometry its file gave. Its text angle is the one the file gave; KiCad keeps a separate library-frame copy that equals it at board level. A table cell is a text box in KiCad; the table family adds its own type.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use lf_geom::{ShapePolySet, ki_round};
+use lf_geom::{FlipDirection, ShapePolySet, TransformTrs, Vector2I, ki_round};
 
-use crate::Kiid;
 use crate::eda_text::{EdaText, HorizAlign, VertAlign};
 use crate::pcb_shape::{Shape, ShapeKind};
+use crate::pcb_text::{is_side_specific, reflect_and_turn};
+use crate::{Kiid, LayerType, PcbLayerId};
 
 /// `PCB_TEXTBOX`: the text box of `gr_text_box`, and of `fp_text_box` inside a footprint.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +59,25 @@ impl Default for TextBox {
 }
 
 impl TextBox {
+    /// `PCB_TEXTBOX::Flip` in a footprint: the box flips as a shape does, then the library
+    /// text angle reflects and turns half a turn, and the mirroring changes on a side-specific
+    /// layer.
+    pub fn fp_flip(
+        &mut self,
+        fp: &TransformTrs,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+        layer_type: &impl Fn(PcbLayerId) -> LayerType,
+    ) {
+        self.shape
+            .flip_lib(fp.inverse_apply(centre), direction, flip_layer);
+        self.text.attributes.angle = reflect_and_turn(self.text.attributes.angle, direction);
+        if is_side_specific(self.shape.layer, layer_type) {
+            self.text.attributes.mirrored = !self.text.attributes.mirrored;
+        }
+    }
+
     /// `GetLegacyTextMargin`.
     pub fn legacy_text_margin(&self) -> i32 {
         ki_round(f64::from(self.shape.stroke.width) / 2.0)

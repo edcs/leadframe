@@ -1,12 +1,13 @@
-// Ported from KiCad: pcbnew/padstack.h, pcbnew/padstack.cpp (PADSTACK: the constructor, Size, SetSize, CopperLayer), include/layer_ids.h (IsFrontLayer, IsBackLayer), pcbnew/drill/drill_span.h (DRILL_SPAN) @ 2608f6001b
-// Deliberate differences: only what a via's padstack holds is modelled: the copper size per layer, the drills, the post-machining and the outer-layer protection flags. A via's shape is always a circle, so a layer's size is one diameter kept as a point. The pad family adds the pad shape fields.
+// Ported from KiCad: pcbnew/padstack.h, pcbnew/padstack.cpp (PADSTACK: the constructor, SHAPE_PROPS, CopperLayer, ForEachUniqueLayer, HasExplicitDefinitionForLayer, FlipLayers, Size, SetSize, Shape, SetShape, Offset, AnchorShape, SetAnchorShape, TrapezoidDeltaSize, RoundRectRadiusRatio, SetRoundRectRadiusRatio, ChamferRatio, SetChamferRatio, ChamferPositions, Clearance, SolderMaskMargin, SolderPasteMargin, SolderPasteMarginRatio, ZoneConnection, ThermalSpokeWidth, ThermalGap, DefaultThermalSpokeAngleForShape, ThermalSpokeAngle, SetThermalSpokeAngle, Primitives, AddPrimitive, ClearPrimitives), pcbnew/pad_utils.cpp (RemoveAllDrillsFromPadstack), include/layer_ids.h (IsFrontLayer, IsBackLayer, IsNonCopperLayer), libs/kimath/include/convert_basic_shapes_to_polygon.h (RECT_CHAMFER_POSITIONS), pcbnew/zones.h (ZONE_CONNECTION), pcbnew/drill/drill_span.h (DRILL_SPAN) @ 2608f6001b
+// Deliberate differences: the copper layer properties are kept in a map ordered by layer, where KiCad's is unordered; the custom-mode loop over unique layers therefore visits them front to back. The padstack's own orientation (`m_orientation`) is a cache of the parent's angle and isn't kept, nor is the custom IPC name, which a board file never holds. A zone connection is kept as its `ZONE_CONNECTION` number. A custom pad's primitive keeps the geometry its file gave, in the pad's frame, and whether it is a proxy (`gr_bbox`, `gr_vector`).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
 
-use lf_geom::Vector2I;
+use lf_geom::{EdaAngle, Vector2I};
 
-use crate::PcbLayerId;
+use crate::eda_text::orientation;
+use crate::{LayerSet, PcbLayerId, Shape};
 
 /// `PADSTACK::MODE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,42 @@ pub enum UnconnectedLayerMode {
     RemoveAll,
     RemoveExceptStartAndEnd,
     StartEndOnly,
+}
+
+/// `PAD_SHAPE`. The discriminants are KiCad's, which the pad comparator orders by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PadShape {
+    Circle = 0,
+    Rectangle = 1,
+    Oval = 2,
+    Trapezoid = 3,
+    RoundRect = 4,
+    /// A rectangle with chamfered corners (and the other corners rounded).
+    ChamferedRect = 5,
+    /// A shape made of primitives.
+    Custom = 6,
+}
+
+/// `CUSTOM_SHAPE_ZONE_MODE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomShapeZoneMode {
+    Outline,
+    Convexhull,
+}
+
+/// `RECT_CHAMFER_POSITIONS`.
+pub const RECT_NO_CHAMFER: i32 = 0;
+pub const RECT_CHAMFER_TOP_LEFT: i32 = 1;
+pub const RECT_CHAMFER_TOP_RIGHT: i32 = 2;
+pub const RECT_CHAMFER_BOTTOM_LEFT: i32 = 4;
+pub const RECT_CHAMFER_BOTTOM_RIGHT: i32 = 8;
+
+/// `ZONE_CONNECTION::INHERITED`.
+pub const ZONE_CONNECTION_INHERITED: i32 = -1;
+
+/// `magic_enum::enum_cast<ZONE_CONNECTION>`: a number that names a zone connection.
+pub fn zone_connection_from_int(value: i32) -> Option<i32> {
+    (-1..=3).contains(&value).then_some(value)
 }
 
 /// `PAD_DRILL_SHAPE`.
@@ -80,14 +117,77 @@ pub struct PostMachiningProps {
     pub angle: i32,
 }
 
-/// The flags of `PADSTACK::MASK_LAYER_PROPS` that a via reads and writes. `None` means "use
-/// the board's setting".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// `PADSTACK::MASK_LAYER_PROPS`: the overrides of one side's outer technical layers. `None`
+/// means "use the parent's or the board's setting".
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct MaskLayerProps {
+    pub solder_mask_margin: Option<i32>,
+    pub solder_paste_margin: Option<i32>,
+    pub solder_paste_margin_ratio: Option<f64>,
     /// `has_solder_mask`: the side has mask (is not tented).
     pub has_solder_mask: Option<bool>,
+    pub has_solder_paste: Option<bool>,
     pub has_covering: Option<bool>,
     pub has_plugging: Option<bool>,
+}
+
+/// `PADSTACK::SHAPE_PROPS`: a pad's shape on one copper layer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapeProps {
+    pub shape: PadShape,
+    /// The anchor's shape when `shape` is custom.
+    pub anchor_shape: PadShape,
+    /// The shape's size, or the anchor's for a custom shape.
+    pub size: Vector2I,
+    /// The offset of the shape's centre from the pad's (the hole).
+    pub offset: Vector2I,
+    pub round_rect_radius_ratio: f64,
+    /// The chamfer as a ratio of the smaller of the two sides.
+    pub chamfered_rect_ratio: f64,
+    /// `RECT_CHAMFER_POSITIONS` bits.
+    pub chamfered_rect_positions: i32,
+    /// A trapezoid's delta: half of it squeezes one end and half widens the other.
+    pub trapezoid_delta_size: Vector2I,
+}
+
+impl Default for ShapeProps {
+    /// `SHAPE_PROPS::SHAPE_PROPS`.
+    fn default() -> Self {
+        ShapeProps {
+            shape: PadShape::Circle,
+            anchor_shape: PadShape::Rectangle,
+            size: Vector2I::default(),
+            offset: Vector2I::default(),
+            round_rect_radius_ratio: 0.0,
+            chamfered_rect_ratio: 0.0,
+            chamfered_rect_positions: RECT_NO_CHAMFER,
+            trapezoid_delta_size: Vector2I::default(),
+        }
+    }
+}
+
+/// One primitive of a custom pad shape, in the pad's frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PadPrimitive {
+    pub shape: Shape,
+    /// `IsProxyItem`: a number box (`gr_bbox`) or a spoke template (`gr_vector`).
+    pub is_proxy_item: bool,
+}
+
+/// `PADSTACK::COPPER_LAYER_PROPS`: what can differ between copper layers. `None` means "use
+/// the parent's or the rules' value".
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CopperLayerProps {
+    pub shape: ShapeProps,
+    /// A `ZONE_CONNECTION` number.
+    pub zone_connection: Option<i32>,
+    pub thermal_spoke_width: Option<i32>,
+    /// An `EDA_ORIENTATION`, in `[0, 360)`.
+    pub thermal_spoke_angle: Option<EdaAngle>,
+    pub thermal_gap: Option<i32>,
+    pub clearance: Option<i32>,
+    /// The primitives of a custom shape.
+    pub custom_shapes: Vec<PadPrimitive>,
 }
 
 /// `IsFrontLayer`.
@@ -118,30 +218,33 @@ pub fn is_back_layer(layer: PcbLayerId) -> bool {
     .contains(&layer)
 }
 
+/// `IsNonCopperLayer`: odd layer numbers, which takes in `UNDEFINED_LAYER` too.
+pub fn is_non_copper_layer(layer: PcbLayerId) -> bool {
+    layer.0 & 1 != 0 && layer.0 <= PcbLayerId::COUNT
+}
+
 /// `PADSTACK`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Padstack {
     mode: PadstackMode,
-    /// The copper size by layer (`m_copperProps`): `ALL_LAYERS` (F.Cu) always has an entry; the
-    /// other modes add entries for the layers they set.
-    sizes: BTreeMap<PcbLayerId, Vector2I>,
+    /// `m_layerSet`: the board layers the padstack is on.
+    pub layer_set: LayerSet,
+    /// `m_copperProps`.
+    copper_props: BTreeMap<PcbLayerId, CopperLayerProps>,
+    /// `m_frontMaskProps`.
+    pub front_outer: MaskLayerProps,
+    /// `m_backMaskProps`.
+    pub back_outer: MaskLayerProps,
     pub unconnected_layer_mode: UnconnectedLayerMode,
+    pub custom_shape_in_zone_mode: CustomShapeZoneMode,
     /// `m_drill`.
     pub drill: DrillProps,
     /// `m_secondaryDrill`.
     pub secondary_drill: DrillProps,
     /// `m_tertiaryDrill`.
     pub tertiary_drill: DrillProps,
-    pub front_outer: MaskLayerProps,
-    pub back_outer: MaskLayerProps,
     pub front_post_machining: PostMachiningProps,
     pub back_post_machining: PostMachiningProps,
-}
-
-impl PadstackMode {
-    fn is_normal(self) -> bool {
-        self == PadstackMode::Normal
-    }
 }
 
 impl Padstack {
@@ -152,12 +255,25 @@ impl Padstack {
 
     /// `PADSTACK::PADSTACK( parent )`.
     pub fn new() -> Padstack {
-        let mut sizes = BTreeMap::new();
-        sizes.insert(Self::ALL_LAYERS, Vector2I::default());
+        let all = CopperLayerProps {
+            shape: ShapeProps::default(),
+            zone_connection: Some(ZONE_CONNECTION_INHERITED),
+            thermal_spoke_width: None,
+            thermal_spoke_angle: Some(EdaAngle::ANGLE_45),
+            thermal_gap: None,
+            clearance: None,
+            custom_shapes: Vec::new(),
+        };
+        let mut copper_props = BTreeMap::new();
+        copper_props.insert(Self::ALL_LAYERS, all);
         Padstack {
             mode: PadstackMode::Normal,
-            sizes,
+            layer_set: LayerSet::new(),
+            copper_props,
+            front_outer: MaskLayerProps::default(),
+            back_outer: MaskLayerProps::default(),
             unconnected_layer_mode: UnconnectedLayerMode::KeepAll,
+            custom_shape_in_zone_mode: CustomShapeZoneMode::Outline,
             drill: DrillProps {
                 shape: DrillShape::Circle,
                 start: PcbLayerId::F_CU,
@@ -166,8 +282,6 @@ impl Padstack {
             },
             secondary_drill: DrillProps::undefined(),
             tertiary_drill: DrillProps::undefined(),
-            front_outer: MaskLayerProps::default(),
-            back_outer: MaskLayerProps::default(),
             front_post_machining: PostMachiningProps::default(),
             back_post_machining: PostMachiningProps::default(),
         }
@@ -182,59 +296,384 @@ impl Padstack {
         self.mode = mode;
     }
 
-    /// `PADSTACK::Size`: the entry `CopperLayer( layer )` reads.
-    pub fn size(&self, layer: PcbLayerId) -> Vector2I {
-        let all = self.sizes[&Self::ALL_LAYERS];
-        let at = |key: PcbLayerId| self.sizes.get(&key).copied();
+    /// `PADSTACK::CopperLayer( aLayer ) const`: the entry a layer reads.
+    pub fn copper_layer(&self, layer: PcbLayerId) -> &CopperLayerProps {
+        let props = &self.copper_props;
         match self.mode {
             PadstackMode::FrontInnerBack => {
                 if is_front_layer(layer)
-                    && let Some(s) = at(PcbLayerId::F_CU)
+                    && let Some(p) = props.get(&PcbLayerId::F_CU)
                 {
-                    s
+                    return p;
                 } else if is_back_layer(layer)
-                    && let Some(s) = at(PcbLayerId::B_CU)
+                    && let Some(p) = props.get(&PcbLayerId::B_CU)
                 {
-                    s
-                } else {
-                    at(Self::INNER_LAYERS).unwrap_or(all)
+                    return p;
+                } else if let Some(p) = props.get(&Self::INNER_LAYERS) {
+                    return p;
                 }
             }
             PadstackMode::Custom => {
                 if is_front_layer(layer)
-                    && let Some(s) = at(PcbLayerId::F_CU)
+                    && let Some(p) = props.get(&PcbLayerId::F_CU)
                 {
-                    s
+                    return p;
                 } else if is_back_layer(layer)
-                    && let Some(s) = at(PcbLayerId::B_CU)
+                    && let Some(p) = props.get(&PcbLayerId::B_CU)
                 {
-                    s
-                } else {
-                    at(layer).unwrap_or(all)
+                    return p;
                 }
+                if let Some(p) = props.get(&layer) {
+                    return p;
+                }
+                // Fall back to ALL_LAYERS, or after a flip that renamed the only entry from
+                // F.Cu to B.Cu, to whatever entry is first.
+                return props
+                    .get(&Self::ALL_LAYERS)
+                    .or_else(|| props.values().next())
+                    .expect("a padstack has a copper layer entry");
             }
-            PadstackMode::Normal => all,
+            PadstackMode::Normal => {}
+        }
+        props
+            .get(&Self::ALL_LAYERS)
+            .or_else(|| props.values().next())
+            .expect("a padstack has a copper layer entry")
+    }
+
+    /// `PADSTACK::CopperLayer( aLayer )`: the entry a layer writes. A layer that has no entry
+    /// of its own starts one from the entry it read until now.
+    pub fn copper_layer_mut(&mut self, layer: PcbLayerId) -> &mut CopperLayerProps {
+        if self.mode == PadstackMode::Normal {
+            return self.copper_props.entry(Self::ALL_LAYERS).or_default();
+        }
+        let mut key = layer;
+        if self.mode == PadstackMode::FrontInnerBack {
+            key = if is_front_layer(layer) {
+                PcbLayerId::F_CU
+            } else if is_back_layer(layer) {
+                PcbLayerId::B_CU
+            } else {
+                Self::INNER_LAYERS
+            };
+        }
+        // A write for an undefined non-copper layer must land where the readers look. Copper
+        // layers keep their own entry, which per-layer padstacks rely on.
+        if self.mode == PadstackMode::Custom && is_non_copper_layer(layer) {
+            let read = self.read_key(layer);
+            return self
+                .copper_props
+                .get_mut(&read)
+                .expect("the entry a layer reads exists");
+        }
+        // A layer without an entry reads through to another one, so a new entry starts from
+        // what was read.
+        let reads_through = self.copper_props.contains_key(&Self::ALL_LAYERS)
+            || (self.mode == PadstackMode::Custom && !self.copper_props.is_empty());
+        if !self.copper_props.contains_key(&key) && reads_through {
+            let inherited = self.copper_layer(layer).clone();
+            self.copper_props.insert(key, inherited);
+        }
+        self.copper_props.entry(key).or_default()
+    }
+
+    /// The key of the entry `copper_layer( layer )` returns.
+    fn read_key(&self, layer: PcbLayerId) -> PcbLayerId {
+        let target: *const CopperLayerProps = self.copper_layer(layer);
+        self.copper_props
+            .iter()
+            .find(|(_, p)| std::ptr::eq(*p, target))
+            .map(|(k, _)| *k)
+            .expect("the entry a layer reads is in the map")
+    }
+
+    /// `PADSTACK::ForEachUniqueLayer`: F.Cu for a normal padstack; F.Cu, the inner layers and
+    /// B.Cu for front/inner/back; every layer with an entry for a custom one.
+    pub fn unique_layers(&self) -> Vec<PcbLayerId> {
+        match self.mode {
+            PadstackMode::Normal => vec![Self::ALL_LAYERS],
+            PadstackMode::FrontInnerBack => {
+                vec![PcbLayerId::F_CU, Self::INNER_LAYERS, PcbLayerId::B_CU]
+            }
+            PadstackMode::Custom => self.copper_props.keys().copied().collect(),
         }
     }
 
-    /// `PADSTACK::SetSize`: a negative side becomes zero. The entry written is the one
-    /// `CopperLayer( layer )` returns for writing.
+    /// `PADSTACK::HasExplicitDefinitionForLayer`.
+    pub fn has_explicit_definition_for_layer(&self, layer: PcbLayerId) -> bool {
+        self.copper_props.contains_key(&layer)
+    }
+
+    /// `PADSTACK::Size`.
+    pub fn size(&self, layer: PcbLayerId) -> Vector2I {
+        self.copper_layer(layer).shape.size
+    }
+
+    /// `PADSTACK::SetSize`: a negative side becomes zero.
     pub fn set_size(&mut self, size: Vector2I, layer: PcbLayerId) {
         let size = Vector2I::new(size.x.max(0), size.y.max(0));
-        let key = match self.mode {
-            m if m.is_normal() => Self::ALL_LAYERS,
+        self.copper_layer_mut(layer).shape.size = size;
+    }
+
+    /// `PADSTACK::Shape`.
+    pub fn shape(&self, layer: PcbLayerId) -> PadShape {
+        self.copper_layer(layer).shape.shape
+    }
+
+    /// `PADSTACK::SetShape`.
+    pub fn set_shape(&mut self, shape: PadShape, layer: PcbLayerId) {
+        self.copper_layer_mut(layer).shape.shape = shape;
+    }
+
+    /// `PADSTACK::Offset`.
+    pub fn offset(&self, layer: PcbLayerId) -> Vector2I {
+        self.copper_layer(layer).shape.offset
+    }
+
+    /// `PADSTACK::Offset` for writing.
+    pub fn offset_mut(&mut self, layer: PcbLayerId) -> &mut Vector2I {
+        &mut self.copper_layer_mut(layer).shape.offset
+    }
+
+    /// `PADSTACK::AnchorShape`.
+    pub fn anchor_shape(&self, layer: PcbLayerId) -> PadShape {
+        self.copper_layer(layer).shape.anchor_shape
+    }
+
+    /// `PADSTACK::SetAnchorShape`.
+    pub fn set_anchor_shape(&mut self, shape: PadShape, layer: PcbLayerId) {
+        self.copper_layer_mut(layer).shape.anchor_shape = shape;
+    }
+
+    /// `PADSTACK::TrapezoidDeltaSize`.
+    pub fn trapezoid_delta_size(&self, layer: PcbLayerId) -> Vector2I {
+        self.copper_layer(layer).shape.trapezoid_delta_size
+    }
+
+    /// `PADSTACK::TrapezoidDeltaSize` for writing.
+    pub fn trapezoid_delta_size_mut(&mut self, layer: PcbLayerId) -> &mut Vector2I {
+        &mut self.copper_layer_mut(layer).shape.trapezoid_delta_size
+    }
+
+    /// `PADSTACK::RoundRectRadiusRatio`.
+    pub fn round_rect_radius_ratio(&self, layer: PcbLayerId) -> f64 {
+        self.copper_layer(layer).shape.round_rect_radius_ratio
+    }
+
+    /// `PADSTACK::SetRoundRectRadiusRatio`.
+    pub fn set_round_rect_radius_ratio(&mut self, ratio: f64, layer: PcbLayerId) {
+        self.copper_layer_mut(layer).shape.round_rect_radius_ratio = ratio;
+    }
+
+    /// `PADSTACK::ChamferRatio`.
+    pub fn chamfer_ratio(&self, layer: PcbLayerId) -> f64 {
+        self.copper_layer(layer).shape.chamfered_rect_ratio
+    }
+
+    /// `PADSTACK::SetChamferRatio`.
+    pub fn set_chamfer_ratio(&mut self, ratio: f64, layer: PcbLayerId) {
+        self.copper_layer_mut(layer).shape.chamfered_rect_ratio = ratio;
+    }
+
+    /// `PADSTACK::ChamferPositions`.
+    pub fn chamfer_positions(&self, layer: PcbLayerId) -> i32 {
+        self.copper_layer(layer).shape.chamfered_rect_positions
+    }
+
+    /// `PADSTACK::ChamferPositions` for writing.
+    pub fn chamfer_positions_mut(&mut self, layer: PcbLayerId) -> &mut i32 {
+        &mut self.copper_layer_mut(layer).shape.chamfered_rect_positions
+    }
+
+    /// `PADSTACK::SetChamferPositions`.
+    pub fn set_chamfer_positions(&mut self, positions: i32, layer: PcbLayerId) {
+        self.copper_layer_mut(layer).shape.chamfered_rect_positions = positions;
+    }
+
+    /// `PADSTACK::Clearance`.
+    pub fn clearance(&self, layer: PcbLayerId) -> Option<i32> {
+        self.copper_layer(layer).clearance
+    }
+
+    /// `PADSTACK::Clearance` for writing.
+    pub fn clearance_mut(&mut self, layer: PcbLayerId) -> &mut Option<i32> {
+        &mut self.copper_layer_mut(layer).clearance
+    }
+
+    /// The mask properties a layer's side reads: the front's for anything not on the back.
+    fn outer(&self, layer: PcbLayerId) -> &MaskLayerProps {
+        if is_back_layer(layer) && !is_front_layer(layer) {
+            &self.back_outer
+        } else {
+            &self.front_outer
+        }
+    }
+
+    fn outer_mut(&mut self, layer: PcbLayerId) -> &mut MaskLayerProps {
+        if is_back_layer(layer) && !is_front_layer(layer) {
+            &mut self.back_outer
+        } else {
+            &mut self.front_outer
+        }
+    }
+
+    /// `PADSTACK::SolderMaskMargin`.
+    pub fn solder_mask_margin(&self, layer: PcbLayerId) -> Option<i32> {
+        self.outer(layer).solder_mask_margin
+    }
+
+    /// `PADSTACK::SolderMaskMargin` for writing.
+    pub fn solder_mask_margin_mut(&mut self, layer: PcbLayerId) -> &mut Option<i32> {
+        &mut self.outer_mut(layer).solder_mask_margin
+    }
+
+    /// `PADSTACK::SolderPasteMargin`.
+    pub fn solder_paste_margin(&self, layer: PcbLayerId) -> Option<i32> {
+        self.outer(layer).solder_paste_margin
+    }
+
+    /// `PADSTACK::SolderPasteMargin` for writing.
+    pub fn solder_paste_margin_mut(&mut self, layer: PcbLayerId) -> &mut Option<i32> {
+        &mut self.outer_mut(layer).solder_paste_margin
+    }
+
+    /// `PADSTACK::SolderPasteMarginRatio`.
+    pub fn solder_paste_margin_ratio(&self, layer: PcbLayerId) -> Option<f64> {
+        self.outer(layer).solder_paste_margin_ratio
+    }
+
+    /// `PADSTACK::SolderPasteMarginRatio` for writing.
+    pub fn solder_paste_margin_ratio_mut(&mut self, layer: PcbLayerId) -> &mut Option<f64> {
+        &mut self.outer_mut(layer).solder_paste_margin_ratio
+    }
+
+    /// `PADSTACK::ZoneConnection`.
+    pub fn zone_connection(&self, layer: PcbLayerId) -> Option<i32> {
+        self.copper_layer(layer).zone_connection
+    }
+
+    /// `PADSTACK::ZoneConnection` for writing.
+    pub fn zone_connection_mut(&mut self, layer: PcbLayerId) -> &mut Option<i32> {
+        &mut self.copper_layer_mut(layer).zone_connection
+    }
+
+    /// `PADSTACK::ThermalSpokeWidth`.
+    pub fn thermal_spoke_width(&self, layer: PcbLayerId) -> Option<i32> {
+        self.copper_layer(layer).thermal_spoke_width
+    }
+
+    /// `PADSTACK::ThermalSpokeWidth` for writing.
+    pub fn thermal_spoke_width_mut(&mut self, layer: PcbLayerId) -> &mut Option<i32> {
+        &mut self.copper_layer_mut(layer).thermal_spoke_width
+    }
+
+    /// `PADSTACK::ThermalGap`.
+    pub fn thermal_gap(&self, layer: PcbLayerId) -> Option<i32> {
+        self.copper_layer(layer).thermal_gap
+    }
+
+    /// `PADSTACK::ThermalGap` for writing.
+    pub fn thermal_gap_mut(&mut self, layer: PcbLayerId) -> &mut Option<i32> {
+        &mut self.copper_layer_mut(layer).thermal_gap
+    }
+
+    /// `PADSTACK::DefaultThermalSpokeAngleForShape`: 45 degrees for a round pad (or a custom
+    /// pad with a round anchor), 90 for the others.
+    pub fn default_thermal_spoke_angle_for_shape(&self, layer: PcbLayerId) -> EdaAngle {
+        let mut shape = self.shape(layer);
+        if shape == PadShape::Custom {
+            shape = self.anchor_shape(layer);
+        }
+        if shape == PadShape::Circle {
+            EdaAngle::ANGLE_45
+        } else {
+            EdaAngle::ANGLE_90
+        }
+    }
+
+    /// `PADSTACK::ThermalSpokeAngle`.
+    pub fn thermal_spoke_angle(&self, layer: PcbLayerId) -> EdaAngle {
+        match self.copper_layer(layer).thermal_spoke_angle {
+            Some(angle) => angle,
+            None => self.default_thermal_spoke_angle_for_shape(layer),
+        }
+    }
+
+    /// `PADSTACK::SetThermalSpokeAngle`: kept as an `EDA_ORIENTATION`.
+    pub fn set_thermal_spoke_angle(&mut self, angle: EdaAngle, layer: PcbLayerId) {
+        self.copper_layer_mut(layer).thermal_spoke_angle = Some(orientation(angle));
+    }
+
+    /// `PADSTACK::Primitives`.
+    pub fn primitives(&self, layer: PcbLayerId) -> &[PadPrimitive] {
+        &self.copper_layer(layer).custom_shapes
+    }
+
+    /// `PADSTACK::Primitives` for writing.
+    pub fn primitives_mut(&mut self, layer: PcbLayerId) -> &mut Vec<PadPrimitive> {
+        &mut self.copper_layer_mut(layer).custom_shapes
+    }
+
+    /// `PADSTACK::AddPrimitive`.
+    pub fn add_primitive(&mut self, primitive: PadPrimitive, layer: PcbLayerId) {
+        self.copper_layer_mut(layer).custom_shapes.push(primitive);
+    }
+
+    /// `PADSTACK::ClearPrimitives`.
+    pub fn clear_primitives(&mut self, layer: PcbLayerId) {
+        self.copper_layer_mut(layer).custom_shapes.clear();
+    }
+
+    /// `PADSTACK::FlipLayers`: the padstack's layers move to the other side, `flip_layer`
+    /// being the board's (or the standard) layer pairing.
+    pub fn flip_layers(&mut self, flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId) {
+        match self.mode {
             PadstackMode::FrontInnerBack => {
-                if is_front_layer(layer) {
-                    PcbLayerId::F_CU
-                } else if is_back_layer(layer) {
-                    PcbLayerId::B_CU
-                } else {
-                    Self::INNER_LAYERS
+                let mut old = std::mem::take(&mut self.copper_props);
+                let mut take = |layer| old.remove(&layer).unwrap_or_default();
+                let (front, inner, back) = (
+                    take(PcbLayerId::F_CU),
+                    take(Self::INNER_LAYERS),
+                    take(PcbLayerId::B_CU),
+                );
+                self.copper_props
+                    .insert(flip_layer(PcbLayerId::F_CU), front);
+                self.copper_props.insert(Self::INNER_LAYERS, inner);
+                self.copper_props.insert(flip_layer(PcbLayerId::B_CU), back);
+            }
+            PadstackMode::Custom => {
+                let old = std::mem::take(&mut self.copper_props);
+                for (layer, props) in old {
+                    self.copper_props.insert(flip_layer(layer), props);
                 }
             }
-            _ => layer,
-        };
-        self.sizes.insert(key, size);
+            PadstackMode::Normal => {}
+        }
+
+        std::mem::swap(&mut self.front_outer, &mut self.back_outer);
+
+        for drill in [
+            &mut self.drill,
+            &mut self.secondary_drill,
+            &mut self.tertiary_drill,
+        ] {
+            drill.start = flip_layer(drill.start);
+            drill.end = flip_layer(drill.end);
+        }
+
+        std::mem::swap(
+            &mut self.front_post_machining,
+            &mut self.back_post_machining,
+        );
+    }
+
+    /// `PAD_UTILS::RemoveAllDrillsFromPadstack`: no hole, so no drilling of any kind.
+    pub fn remove_all_drills(&mut self) {
+        self.drill = DrillProps::undefined();
+        self.secondary_drill = DrillProps::undefined();
+        self.tertiary_drill = DrillProps::undefined();
+        self.front_post_machining = PostMachiningProps::default();
+        self.back_post_machining = PostMachiningProps::default();
     }
 }
 
@@ -311,5 +750,58 @@ mod tests {
         let mut p = Padstack::new();
         p.set_size(Vector2I::new(-5, 7), PcbLayerId::F_CU);
         assert_eq!(p.size(PcbLayerId::F_CU), Vector2I::new(0, 7));
+    }
+
+    #[test]
+    fn a_new_layer_entry_starts_from_the_one_it_read() {
+        // Every property, not just the one written, comes from the entry read until now.
+        let mut p = Padstack::new();
+        p.set_shape(PadShape::RoundRect, PcbLayerId::F_CU);
+        p.set_round_rect_radius_ratio(0.25, PcbLayerId::F_CU);
+        p.set_mode(PadstackMode::FrontInnerBack);
+        p.set_size(d(400), PcbLayerId::B_CU);
+        assert_eq!(p.shape(PcbLayerId::B_CU), PadShape::RoundRect);
+        assert_eq!(p.round_rect_radius_ratio(PcbLayerId::B_CU), 0.25);
+        // The inherited zone connection is copied too.
+        assert_eq!(
+            p.zone_connection(PcbLayerId::B_CU),
+            Some(ZONE_CONNECTION_INHERITED)
+        );
+    }
+
+    #[test]
+    fn flipping_swaps_the_outer_sides_and_the_drill_layers() {
+        let mut p = Padstack::new();
+        p.set_mode(PadstackMode::FrontInnerBack);
+        p.set_size(d(600), PcbLayerId::F_CU);
+        p.set_size(d(400), PcbLayerId::B_CU);
+        p.front_outer.has_solder_mask = Some(true);
+        let flip = |l: PcbLayerId| match l {
+            PcbLayerId::F_CU => PcbLayerId::B_CU,
+            PcbLayerId::B_CU => PcbLayerId::F_CU,
+            other => other,
+        };
+        p.flip_layers(&flip);
+        assert_eq!(p.size(PcbLayerId::F_CU), d(400));
+        assert_eq!(p.size(PcbLayerId::B_CU), d(600));
+        assert_eq!(p.back_outer.has_solder_mask, Some(true));
+        assert_eq!(p.front_outer.has_solder_mask, None);
+        assert_eq!(p.drill.start, PcbLayerId::B_CU);
+        assert_eq!(p.drill.end, PcbLayerId::F_CU);
+    }
+
+    #[test]
+    fn the_default_spoke_angle_follows_the_shape() {
+        let mut p = Padstack::new();
+        assert_eq!(
+            p.default_thermal_spoke_angle_for_shape(PcbLayerId::F_CU),
+            EdaAngle::ANGLE_45
+        );
+        p.set_shape(PadShape::Custom, PcbLayerId::F_CU);
+        // A custom pad's anchor is a rectangle until set.
+        assert_eq!(
+            p.default_thermal_spoke_angle_for_shape(PcbLayerId::F_CU),
+            EdaAngle::ANGLE_90
+        );
     }
 }

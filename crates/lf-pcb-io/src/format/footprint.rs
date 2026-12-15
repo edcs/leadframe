@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_points_opt), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (dimension, image, table, barcode) sort among the typed drawings by type only, then keep their file order, and points, pads, zones, groups and constraints keep their file order in their sections, where KiCad sorts each set by its own comparator. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), common/string_utils.cpp (StrNumCmp), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 2608f6001b
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (dimension, image, table, barcode) sort among the typed drawings by type only, then keep their file order, and points, zones, groups and constraints keep their file order in their sections, where KiCad sorts each set by its own comparator. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `footprint`: a footprint and everything it owns.
@@ -11,8 +11,8 @@ use lf_board::footprint::{
     FP_SMD, FP_THROUGH_HOLE,
 };
 use lf_board::{
-    Board, BoardItem, BodyLayer, Footprint, FootprintStackup, ItemId, KicadT, PcbLayerId, Shape,
-    ShapeKind, Text,
+    Board, BoardItem, BodyLayer, Footprint, FootprintStackup, ItemId, KicadT, Pad, PadstackMode,
+    PcbLayerId, Shape, ShapeKind, Text,
 };
 use lf_geom::{EdaAngle, TransformTrs, Vector2I, format_angle, format_double};
 use lf_sexpr::Node;
@@ -21,6 +21,7 @@ use super::eda_text::{
     format_custom_properties, format_eda_text, format_layer, format_render_cache, format_uuid,
 };
 use super::header::{boolean, list, num, sym, text};
+use super::pad::format_pad;
 use super::pcb_shape::format_pcb_shape;
 use super::pcb_text::format_pcb_textbox;
 use crate::parse::pcb_shape::Parent;
@@ -274,11 +275,102 @@ fn stable_sort<T>(items: Vec<T>, cmp: &impl Fn(&T, &T) -> Ordering) -> Vec<T> {
     out
 }
 
+/// `StrNumCmp` with case: runs of digits compare as numbers, everything else character by
+/// character.
+fn str_num_cmp(a: &str, b: &str) -> Ordering {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let (mut c1, mut c2) = (a[i], b[j]);
+        // Both characters are digits: compare the numbers.
+        if c1.is_ascii_digit() && c2.is_ascii_digit() {
+            let (mut nb1, mut nb2) = (0i32, 0i32);
+            loop {
+                nb1 = nb1.wrapping_mul(10).wrapping_add(a[i] as i32 - '0' as i32);
+                i += 1;
+                if i >= a.len() || !a[i].is_ascii_digit() {
+                    break;
+                }
+            }
+            loop {
+                nb2 = nb2.wrapping_mul(10).wrapping_add(b[j] as i32 - '0' as i32);
+                j += 1;
+                if j >= b.len() || !b[j].is_ascii_digit() {
+                    break;
+                }
+            }
+            match nb1.cmp(&nb2) {
+                Ordering::Equal => {}
+                other => return other,
+            }
+            c1 = a.get(i).copied().unwrap_or('\0');
+            c2 = b.get(j).copied().unwrap_or('\0');
+        }
+        match c1.cmp(&c2) {
+            Ordering::Equal => {}
+            other => return other,
+        }
+        if i < a.len() {
+            i += 1;
+        }
+        if j < b.len() {
+            j += 1;
+        }
+    }
+    match (i >= a.len(), j >= b.len()) {
+        // Identical to here but the second is longer.
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        _ => Ordering::Equal,
+    }
+}
+
+/// `FOOTPRINT::cmp_pads`: by number, position, then the size and shape on each layer of the
+/// more complex padstack, the layers and the UUID. Pads without a UUID compare by their
+/// arena key.
+fn cmp_pads(a: &(&Pad, ItemId), b: &(&Pad, ItemId), fp: &TransformTrs) -> Ordering {
+    let ((x, xk), (y, yk)) = (a, b);
+    if x.number != y.number {
+        return str_num_cmp(&x.number, &y.number);
+    }
+    let ord = cmp_points(
+        x.fp_relative_position(Some(fp)),
+        y.fp_relative_position(Some(fp)),
+    );
+    if ord != Ordering::Equal {
+        return ord;
+    }
+    // Iterate the "most complex" padstack.
+    let check = if y.padstack.mode() == PadstackMode::Custom
+        || (y.padstack.mode() == PadstackMode::FrontInnerBack
+            && x.padstack.mode() == PadstackMode::Normal)
+    {
+        y
+    } else {
+        x
+    };
+    let mut copper = Ordering::Equal;
+    for layer in check.padstack.unique_layers() {
+        let (xs, ys) = (x.size(layer, Some(fp)), y.size(layer, Some(fp)));
+        if xs.x != ys.x {
+            copper = xs.x.cmp(&ys.x);
+        } else if xs.y != ys.y {
+            copper = xs.y.cmp(&ys.y);
+        } else if x.shape(layer) != y.shape(layer) {
+            copper = x.shape(layer).cmp(&y.shape(layer));
+        }
+    }
+    if copper != Ordering::Equal {
+        return copper;
+    }
+    if x.layer_set() != y.layer_set() {
+        return x.layer_set().seq().cmp(&y.layer_set().seq());
+    }
+    x.uuid.unwrap_or(*xk).cmp(&y.uuid.unwrap_or(*yk))
+}
+
 /// The set a raw child of a footprint is written in.
 fn raw_child_set(node: &Node) -> (ChildSet, Option<KicadT>) {
-    if node.head() == Some("pad") {
-        return (ChildSet::Pads, None);
-    }
     match raw_sort_key(node) {
         Some((Section::Drawings, kind)) => (ChildSet::Drawings, kind),
         Some((Section::Points, _)) => (ChildSet::Points, None),
@@ -480,14 +572,23 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
                 });
             }
         }
+        let mut pads: Vec<(&Pad, ItemId)> = Vec::new();
         for key in &fp.pads {
-            let item = lookup(board, key)?;
+            match lookup(board, key)? {
+                BoardItem::Pad(pad) => pads.push((pad, *key)),
+                other => return Err(WriteError::Untyped(other.type_())),
+            }
+        }
+        // `std::set<PAD*, FOOTPRINT::cmp_pads>`.
+        let pads = stable_sort(pads, &|a: &(&Pad, ItemId), b: &(&Pad, ItemId)| {
+            cmp_pads(a, b, t)
+        });
+        for (pad, _) in pads {
             children.push(Child {
                 set: ChildSet::Pads,
                 kind: None,
-                typed: Some((item, *key)),
-                node: super::format_item(item, Some(board))?
-                    .ok_or(WriteError::Untyped(item.type_()))?,
+                typed: None,
+                node: format_pad(pad, Some(t), Some(board)),
             });
         }
     }

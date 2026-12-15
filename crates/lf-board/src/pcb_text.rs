@@ -1,14 +1,14 @@
-// Ported from KiCad: pcbnew/pcb_text.h, pcbnew/pcb_text.cpp (PCB_TEXT, GetDrawRotation, Compare, GetTextAngle, SetTextAngle, GetTextPos, SetLibTextPos, Offset, Rotate, KeepUpright, OnFootprintTransformed), common/eda_text.cpp @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_text.h, pcbnew/pcb_text.cpp (PCB_TEXT, GetDrawRotation, Compare, GetTextAngle, SetTextAngle, GetTextPos, SetLibTextPos, Offset, Rotate, KeepUpright, OnFootprintTransformed, Flip), pcbnew/board_item.cpp (IsSideSpecific), common/eda_text.cpp @ 2608f6001b
 // Deliberate differences: the text's position and angle live in the `EdaText`. Inside a footprint they are the library-frame values (`EDA_TEXT::GetTextPos` and `m_libTextAngle`), and the board-frame ones are worked out from the footprint's transform, which the caller passes because a text doesn't point at its footprint. A hidden board text isn't kept, as in KiCad, which makes it visible on load. Moving or turning a text keeps its cached glyphs, where KiCad clears them and lays the text out again.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use lf_geom::{EdaAngle, TransformTrs, Vector2I};
+use lf_geom::{EdaAngle, FlipDirection, TransformTrs, Vector2I, mirror_axis, mirror_point};
 
 use crate::eda_text::{EdaText, HorizAlign, VertAlign, orientation};
-use crate::{Kiid, PcbLayerId};
+use crate::{Kiid, LayerSet, LayerType, PcbLayerId};
 
 /// `PCB_TEXT`: the text of `gr_text`, and of `fp_text` inside a footprint.
 #[derive(Debug, Clone, PartialEq)]
@@ -153,6 +153,27 @@ impl Text {
         self.text.render_cache = None;
     }
 
+    /// `PCB_TEXT::Flip` in a footprint: the library position mirrors about the centre taken
+    /// into the library frame, the library angle reflects and turns half a turn as the text is
+    /// now read from the other side, and the layer flips. A text on a side-specific layer
+    /// changes its mirroring. `layer_type` is the board's `GetLayerType`.
+    pub fn fp_flip(
+        &mut self,
+        fp: &TransformTrs,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+        layer_type: &impl Fn(PcbLayerId) -> LayerType,
+    ) {
+        let lib_centre = fp.inverse_apply(centre);
+        self.text.pos = mirror_point(self.text.pos, lib_centre, direction);
+        self.text.attributes.angle = reflect_and_turn(self.text.attributes.angle, direction);
+        self.layer = flip_layer(self.layer);
+        if is_side_specific(self.layer, layer_type) {
+            self.text.attributes.mirrored = !self.text.attributes.mirrored;
+        }
+    }
+
     /// `PCB_TEXT::GetDrawRotation` in a footprint.
     pub fn fp_draw_rotation(&self, fp: &TransformTrs) -> EdaAngle {
         let mut rotation = self.fp_text_angle(fp);
@@ -178,4 +199,21 @@ impl Text {
     pub fn raw_node_count(&self) -> usize {
         0
     }
+}
+
+/// `m_libTextAngle.Reflect( MIRROR_AXIS( direction ) ) + ANGLE_180`, kept as an orientation:
+/// a flipped text reads from the other side.
+pub(crate) fn reflect_and_turn(angle: EdaAngle, direction: FlipDirection) -> EdaAngle {
+    let axis = mirror_axis(direction);
+    orientation(EdaAngle(2.0 * axis.0 - angle.0) + EdaAngle::ANGLE_180)
+}
+
+/// `BOARD_ITEM::IsSideSpecific` for an item on one layer: a front or back technical layer or
+/// a copper layer, or a layer the board types as front or back.
+pub(crate) fn is_side_specific(
+    layer: PcbLayerId,
+    layer_type: &impl Fn(PcbLayerId) -> LayerType,
+) -> bool {
+    LayerSet::side_specific_mask().contains(layer)
+        || matches!(layer_type(layer), LayerType::Front | LayerType::Back)
 }

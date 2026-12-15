@@ -20,6 +20,7 @@ pub(crate) mod ids;
 pub(crate) mod item_tokens;
 #[cfg(test)]
 pub(crate) mod mock;
+pub(crate) mod pad;
 pub(crate) mod pcb_shape;
 pub(crate) mod pcb_text;
 pub(crate) mod pcb_textbox;

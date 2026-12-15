@@ -1,8 +1,8 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseFOOTPRINT, parseFOOTPRINT_unchecked, parseFootprintStackup, parseFootprintVariant, parse3DModel, parsePCB_TEXT's footprint branch, parsePCB_TEXT_effects' footprint placement), common/embedded_files.cpp (EMBEDDED_FILES_PARSER::ParseEmbedded), pcbnew/footprint.cpp (FOOTPRINT constructor, GetNextFieldOrdinal), pcbnew/pcb_text.cpp (StyleFromSettings), pcbnew/component_classes/component_class_manager.cpp (GetEffectiveStaticComponentClass, sortClassNames) @ 2608f6001b
-// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Children of families that aren't typed yet (pad, zone, group, dimension, point, image, table, barcode, constraint) stay raw inside the footprint, so the legacy conversions KiCad applies to them (zone outlines and points moved into the library frame, `FixUpPadsForBoard`) are theirs to port. A footprint scale other than 1 is read and written, but the children's sizes and widths aren't baked by it (`SetLibTextSize`, `SetLibStrokeWidth`, `OnFootprintRescaled`): they keep the values the file gave. An embedded file's data can't be read, as the lexer doesn't read `|` bars; its name, type and checksum are kept, and its hash isn't checked. The footprint `version`, `generator` and `generator_version` tokens aren't checked against the newest version, since the reader already refuses a board newer than that. Component class names are kept as names, sorted and deduplicated as the effective class orders them, where KiCad shares class objects across the board.
+// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Children of families that aren't typed yet (zone, group, dimension, point, image, table, barcode, constraint) stay raw inside the footprint, so the legacy conversions KiCad applies to them (zone outlines and points moved into the library frame) are theirs to port. Pads get their arena keys as they are read, after the footprint's. A footprint scale other than 1 is read and written, but the children's sizes and widths aren't baked by it (`SetLibTextSize`, `SetLibStrokeWidth`, `OnFootprintRescaled`): they keep the values the file gave. An embedded file's data can't be read, as the lexer doesn't read `|` bars; its name, type and checksum are kept, and its hash isn't checked. The footprint `version`, `generator` and `generator_version` tokens aren't checked against the newest version, since the reader already refuses a board newer than that. Component class names are kept as names, sorted and deduplicated as the effective class orders them, where KiCad shares class objects across the board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `footprint` (and the legacy `module`): a footprint and everything it owns except pads.
+//! `footprint` (and the legacy `module`): a footprint and everything it owns.
 
 use std::collections::BTreeSet;
 
@@ -10,13 +10,12 @@ use lf_board::footprint::{
     FP_BOARD_ONLY, FP_DNP, FP_EXCLUDE_FROM_BOM, FP_EXCLUDE_FROM_POS_FILES, FP_EXCLUDE_FROM_SIM,
     FP_SMD, FP_THROUGH_HOLE,
 };
-use lf_board::pad::turn_raw_pad_angle;
 use lf_board::padstack::is_back_layer;
 use lf_board::pcb_field::user_field_name;
 use lf_board::{
     BoardItem, BodyLayer, Color4, EmbeddedFile, EmbeddedFileType, ExtrudedBody, ExtrusionMaterial,
     Field, FieldId, Footprint, FootprintStackup, FpUnitInfo, ItemId, Kiid, LayerSet, LibId,
-    Model3D, PcbLayerId, Text,
+    Model3D, PadAttrib, PcbLayerId, Text,
 };
 use lf_geom::{EdaAngle, TransformTrs, Vector2I};
 use lf_sexpr::Node;
@@ -25,6 +24,7 @@ use super::header::{atom, bad, child_list, double, end, int, symbol, symbol_or_n
 use super::item_tokens::{
     maybe_absent_bool, parse_board_item_layer, parse_bool, parse_custom_property, parse_uuid,
 };
+use super::pad::parse_pad;
 use super::pcb_shape::{Parent, parse_pcb_shape};
 use super::pcb_text::{FpTextKind, TextEffects, parse_pcb_text, parse_pcb_text_effects};
 use super::pcb_textbox::parse_pcb_textbox;
@@ -52,6 +52,8 @@ struct Building {
     fp: Footprint,
     fields: Vec<FieldSlot>,
     drawings: Vec<(ItemId, BoardItem)>,
+    /// `m_pads`, in file order.
+    pads: Vec<(ItemId, BoardItem)>,
 }
 
 impl Building {
@@ -80,6 +82,7 @@ impl Building {
                 mandatory(FieldId::Description, PcbLayerId::F_FAB, false),
             ],
             drawings: Vec::new(),
+            pads: Vec::new(),
         }
     }
 
@@ -221,8 +224,6 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
     let id = ctx.alloc_id(file_uuid(node));
     let mut b = Building::new();
     let mut attributes: u32 = 0;
-    // Raw pads, and the footprint's rotation when each was read.
-    let mut pad_angles: Vec<(usize, EdaAngle)> = Vec::new();
     let children = node.children();
 
     let name = match children.first() {
@@ -457,12 +458,15 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
                 let key = ctx.alloc_id(shape.uuid);
                 b.drawings.push((key, BoardItem::Shape(Box::new(shape))));
             }
+            "pad" => {
+                let transform = b.fp.transform;
+                let pad = parse_pad(child, ctx, Some(&transform))?;
+                let key = ctx.alloc_id(pad.uuid);
+                b.pads.push((key, BoardItem::Pad(Box::new(pad))));
+            }
             // Families typed elsewhere: kept as written, in their place.
-            "table" | "image" | "barcode" | "dimension" | "pad" | "zone" | "group"
-            | "constraint" | "point" => {
-                if head == "pad" {
-                    pad_angles.push((b.fp.raw.len(), b.fp.transform.rotate));
-                }
+            "table" | "image" | "barcode" | "dimension" | "zone" | "group" | "constraint"
+            | "point" => {
                 b.fp.raw.push((index, child.clone()));
             }
             "model" => parse_model(a, section, &mut b.fp)?,
@@ -493,6 +497,20 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
         }
     }
 
+    // `FixUpPadsForBoard`: a footprint whose inner layers follow the board's puts its plated
+    // pads on every copper layer the board has.
+    if b.fp.stackup_mode == FootprintStackup::ExpandInnerLayers {
+        let board_copper = cu_mask(ctx.copper_layer_count);
+        for (_, item) in &mut b.pads {
+            if let BoardItem::Pad(pad) = item
+                && pad.attribute() == PadAttrib::Pth
+            {
+                let layers = pad.layer_set() | board_copper;
+                pad.set_layer_set(layers);
+            }
+        }
+    }
+
     // In legacy files the lack of attributes indicated a through-hole component which was by
     // default excluded from pos files. However there was a hack to look for SMD pads and
     // consider those "mislabeled through-hole components" and therefore include them in
@@ -503,12 +521,14 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
     }
 
     if ctx.version <= LEGACY_NET_TIES && b.fp.keywords.starts_with("net tie") {
-        let numbers: Vec<&str> =
-            b.fp.raw
-                .iter()
-                .filter(|(_, n)| n.head() == Some("pad"))
-                .filter_map(|(_, n)| n.children().first().and_then(atom))
-                .collect();
+        let numbers: Vec<&str> = b
+            .pads
+            .iter()
+            .filter_map(|(_, item)| match item {
+                BoardItem::Pad(pad) => Some(pad.number.as_str()),
+                _ => None,
+            })
+            .collect();
         let group = numbers.join(", ");
         if !group.is_empty() {
             b.fp.net_tie_pad_groups.push(group);
@@ -517,12 +537,6 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
 
     b.fp.attributes = attributes;
     b.fp.fpid = fpid;
-
-    // A pad stores its library angle from the board angle the file gave, against the
-    // rotation the footprint had then, and writes the board angle it makes now.
-    for (at, read_with) in pad_angles {
-        turn_raw_pad_angle(&mut b.fp.raw[at].1, read_with, b.fp.transform.rotate);
-    }
 
     // Mandatory fields the file never mentioned get their keys last.
     let mut owned = Vec::new();
@@ -535,6 +549,14 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
         owned.push(ParsedItem {
             id: key,
             item: BoardItem::Field(Box::new(slot.field)),
+            owned: Vec::new(),
+        });
+    }
+    for (key, item) in b.pads {
+        b.fp.pads.push(key);
+        owned.push(ParsedItem {
+            id: key,
+            item,
             owned: Vec::new(),
         });
     }
@@ -1143,6 +1165,16 @@ fn parse_embedded_files(args: &[Node], section: &str, fp: &mut Footprint) -> Res
         }
     }
     Ok(())
+}
+
+/// `LSET::AllCuMask( count )`: F.Cu, the first `count - 2` inner layers and B.Cu.
+fn cu_mask(count: usize) -> LayerSet {
+    let count = count.clamp(2, 32);
+    let mut set = LayerSet::from_layers(&[PcbLayerId::F_CU, PcbLayerId::B_CU]);
+    for n in 0..count - 2 {
+        set.set(PcbLayerId(PcbLayerId::IN1_CU.0 + 2 * n as i32));
+    }
+    set
 }
 
 #[cfg(test)]

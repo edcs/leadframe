@@ -34,10 +34,11 @@ pub(crate) fn parse(node: &Node, ctx: &mut ReadContext) -> ParsedItem {
         let pad_uuid = file_uuid(child);
         owned.push(ParsedItem {
             id: ctx.alloc_id(pad_uuid),
-            item: BoardItem::Pad(Pad {
-                uuid: pad_uuid,
-                ..Pad::default()
-            }),
+            item: BoardItem::Pad(Box::new({
+                let mut pad = Pad::default();
+                pad.uuid = pad_uuid;
+                pad
+            })),
             owned: Vec::new(),
         });
     }

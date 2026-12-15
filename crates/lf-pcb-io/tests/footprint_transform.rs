@@ -1,13 +1,16 @@
-// Ported from KiCad: qa/tests/pcbnew/test_footprint_transform_sync.cpp (DefaultIsIdentity, SetPositionUpdatesTransform, SetOrientationUpdatesTransform, MoveUpdatesTransform, RotateUpdatesTransform) @ 2608f6001b
-// Deliberate differences: the footprint's transform is the only place its position and orientation are kept, so "the transform matches the legacy fields" becomes "the transform holds what was set". The other tests here check a demo board's footprint against values worked out from FOOTPRINT::SetPosition, SetOrientation and Rotate.
+// Ported from KiCad: qa/tests/pcbnew/test_footprint_transform_sync.cpp (DefaultIsIdentity, SetPositionUpdatesTransform, SetOrientationUpdatesTransform, MoveUpdatesTransform, RotateUpdatesTransform, PadPrimitiveFlipStaysPadLocal), qa/tests/pcbnew/test_board_item.cpp (Issue23234_CustomPadstackFlip) @ 2608f6001b
+// Deliberate differences: the footprint's transform is the only place its position and orientation are kept, so "the transform matches the legacy fields" becomes "the transform holds what was set". The other tests here check a demo board's footprint against values worked out from FOOTPRINT::SetPosition, SetOrientation, Rotate and Flip. The flip tests start from file text rather than items built in code.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::path::{Path, PathBuf};
 
-use lf_board::{Board, BoardChild, BoardItem, Footprint, HorizAlign, ItemId};
-use lf_geom::{EdaAngle, TransformTrs, Vector2I};
+use lf_board::{
+    Board, BoardChild, BoardItem, Footprint, HorizAlign, ItemId, Pad, PadShape, PadstackMode,
+    PcbLayerId,
+};
+use lf_geom::{EdaAngle, FlipDirection, TransformTrs, Vector2I};
 use lf_pcb_io::{read_board, write_board};
 
 const MM: i32 = 1_000_000;
@@ -188,7 +191,6 @@ fn move_footprint_moves_children() {
 
 /// The same check on typed pads: their absolute positions move with the footprint.
 #[test]
-#[ignore = "pads are raw nodes until their family is typed"]
 fn move_footprint_moves_typed_pads() {
     let mut board = pic_programmer();
     let id = by_reference(&board, "U2");
@@ -322,8 +324,8 @@ fn only_footprint(board: &Board) -> ItemId {
 }
 
 /// A raw dimension or reference image inside a footprint is written in board coordinates, which
-/// only its own family can work out again, so the footprint refuses to move or turn and the
-/// board is left as it was.
+/// only its own family can work out again, so the footprint refuses to move, turn or flip and
+/// the board is left as it was.
 #[test]
 fn footprint_with_a_raw_dimension_or_image_refuses_to_move() {
     for (kind, child) in [
@@ -357,6 +359,10 @@ fn footprint_with_a_raw_dimension_or_image_refuses_to_move() {
         );
         assert_eq!(
             board.rotate_footprint(&id, Vector2I::default(), EdaAngle(90.0)),
+            Err(refused.clone())
+        );
+        assert_eq!(
+            board.flip_footprint(&id, Vector2I::default(), FlipDirection::TopBottom),
             Err(refused)
         );
         assert_eq!(write_board(&board).unwrap(), before, "{kind}");
@@ -410,4 +416,146 @@ fn transforming_a_footprint_drops_its_render_caches() {
         .expect("a footprint text with a render cache");
     board.move_footprint(&id, Vector2I::new(MM, 0)).unwrap();
     assert_eq!(cached(&board, &id), 0);
+}
+
+/// Each pad of a footprint, with its board position, angle and layers.
+fn board_pads(board: &Board, id: &ItemId) -> Vec<(Vector2I, EdaAngle, lf_board::LayerSet)> {
+    let fp = footprint(board, id);
+    let t = fp.transform;
+    fp.pads
+        .iter()
+        .map(|p| match board.item(p) {
+            Some(BoardItem::Pad(pad)) => {
+                (pad.fp_position(&t), pad.fp_orientation(&t), pad.layer_set())
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// `FOOTPRINT::Flip` mirrors the whole footprint about the line through `centre`: every pad
+/// lands on its mirror image, its angle reflects, and its copper moves to the other side.
+#[test]
+fn flip_footprint_mirrors_its_pads() {
+    for (reference, direction) in [
+        ("Q2", FlipDirection::TopBottom),
+        ("RV1", FlipDirection::LeftRight),
+        ("P3", FlipDirection::TopBottom),
+    ] {
+        let mut board = pic_programmer();
+        let id = by_reference(&board, reference);
+        let before_fp = footprint(&board, &id).transform;
+        let before = board_pads(&board, &id);
+        assert!(before.iter().any(|(p, _, _)| p.y != before_fp.translate.y));
+        let centre = before_fp.translate + Vector2I::new(2 * MM, -3 * MM);
+        board.flip_footprint(&id, centre, direction).unwrap();
+        let fp = footprint(&board, &id);
+        assert!(fp.is_flipped());
+        assert_eq!(fp.layer, PcbLayerId::B_CU);
+        let after = board_pads(&board, &id);
+        assert_eq!(before.len(), after.len());
+        for ((p0, a0, l0), (p1, a1, l1)) in before.iter().zip(&after) {
+            let (mirrored, angle) = match direction {
+                FlipDirection::TopBottom => (
+                    Vector2I::new(p0.x, 2 * centre.y - p0.y),
+                    EdaAngle(-a0.0).normalized(),
+                ),
+                FlipDirection::LeftRight => (
+                    Vector2I::new(2 * centre.x - p0.x, p0.y),
+                    EdaAngle(180.0 - a0.0).normalized(),
+                ),
+            };
+            assert!(
+                (p1.x - mirrored.x).abs() <= 1 && (p1.y - mirrored.y).abs() <= 1,
+                "{reference}: {p0:?} went to {p1:?}, not {mirrored:?}"
+            );
+            assert!(
+                (a1.normalized().0 - angle.0).abs() < 1e-9,
+                "{reference}: {a0:?} {a1:?}"
+            );
+            assert_eq!(l0.contains(PcbLayerId::F_CU), l1.contains(PcbLayerId::B_CU));
+            assert_eq!(l0.contains(PcbLayerId::B_CU), l1.contains(PcbLayerId::F_CU));
+        }
+    }
+}
+
+/// Flipping a footprint top to bottom twice about the same point gives back the board it
+/// started from. A left-right flip ends with `Rotate`, which turns upside-down text upright,
+/// so twice over it gives back the pads but not every text angle.
+#[test]
+fn flipping_a_footprint_twice_gives_it_back() {
+    let mut board = pic_programmer();
+    let before = write_board(&board).unwrap();
+    let id = by_reference(&board, "RV1");
+    let centre = footprint(&board, &id).transform.translate + Vector2I::new(MM, MM);
+    board
+        .flip_footprint(&id, centre, FlipDirection::TopBottom)
+        .unwrap();
+    assert_ne!(write_board(&board).unwrap(), before);
+    board
+        .flip_footprint(&id, centre, FlipDirection::TopBottom)
+        .unwrap();
+    assert_eq!(write_board(&board).unwrap(), before);
+
+    let mut board = pic_programmer();
+    let pads = board_pads(&board, &id);
+    for _ in 0..2 {
+        board
+            .flip_footprint(&id, centre, FlipDirection::LeftRight)
+            .unwrap();
+    }
+    let again = board_pads(&board, &id);
+    for ((p0, a0, l0), (p1, a1, l1)) in pads.iter().zip(&again) {
+        assert_eq!(p0, p1);
+        assert!((a0.normalized().0 - a1.normalized().0).abs() < 1e-9);
+        assert_eq!(l0, l1);
+    }
+}
+
+/// PadPrimitiveFlipStaysPadLocal: a custom pad's primitive is in the pad's frame, so a flip
+/// mirrors it about the pad's anchor wherever the footprint sits.
+#[test]
+fn pad_primitive_flip_stays_pad_local() {
+    let text = board_with_footprint(
+        "\t\t(pad \"1\" smd custom\n\t\t\t(at 0 0)\n\t\t\t(size 0.5 0.5)\n\t\t\t(layers \"F.Cu\")\n\t\t\t(options\n\t\t\t\t(clearance outline)\n\t\t\t\t(anchor circle)\n\t\t\t)\n\t\t\t(primitives\n\t\t\t\t(gr_line\n\t\t\t\t\t(start 0 0)\n\t\t\t\t\t(end 1 0.5)\n\t\t\t\t\t(width 0.1)\n\t\t\t\t)\n\t\t\t)\n\t\t)\n",
+    );
+    let mut board = read_board(&text).unwrap();
+    let id = only_footprint(&board);
+    let at = footprint(&board, &id).transform.translate;
+    assert_eq!(at, Vector2I::new(20 * MM, 0));
+    board
+        .flip_footprint(&id, at, FlipDirection::TopBottom)
+        .unwrap();
+    let pad_id = footprint(&board, &id).pads[0];
+    let Some(BoardItem::Pad(pad)) = board.item(&pad_id) else {
+        panic!()
+    };
+    let prims = pad.padstack.primitives(PcbLayerId::B_CU);
+    assert_eq!(prims.len(), 1);
+    assert_eq!(prims[0].shape.start, Vector2I::new(0, 0));
+    assert_eq!(prims[0].shape.end, Vector2I::new(MM, -MM / 2));
+}
+
+/// Issue23234_CustomPadstackFlip: once a custom padstack's F.Cu entry has moved to B.Cu, the
+/// pad still reads a shape and size for the layer that stands for all layers.
+#[test]
+fn custom_padstack_flip_keeps_all_layers_readable() {
+    let mut pad = Pad::default();
+    pad.set_attribute(lf_board::PadAttrib::Smd);
+    pad.padstack.set_shape(PadShape::Circle, PcbLayerId::F_CU);
+    pad.padstack
+        .set_size(Vector2I::new(500_000, 500_000), PcbLayerId::F_CU);
+    pad.set_layer_set(lf_board::LayerSet::from_layers(&[PcbLayerId::F_CU]));
+    pad.padstack.set_mode(PadstackMode::Custom);
+    pad.flip(
+        Vector2I::default(),
+        FlipDirection::TopBottom,
+        None,
+        &|l: PcbLayerId| l.flipped(2),
+    );
+    assert_eq!(pad.shape(PcbLayerId::F_CU), PadShape::Circle);
+    assert_eq!(
+        pad.size(PcbLayerId::F_CU, None),
+        Vector2I::new(500_000, 500_000)
+    );
 }

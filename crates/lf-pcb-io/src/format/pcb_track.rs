@@ -21,7 +21,7 @@ fn point(name: &str, p: Vector2I) -> Node {
 }
 
 /// `FormatOptBool`: `(key yes)`, `(key no)` or `(key none)`.
-fn opt_bool(key: &str, value: Option<bool>) -> Node {
+pub(crate) fn opt_bool(key: &str, value: Option<bool>) -> Node {
     match value {
         Some(v) => boolean(key, v),
         None => list(key, vec![sym("none")]),
@@ -137,7 +137,7 @@ pub(crate) fn format_teardrop_parameters(params: &TeardropParameters) -> Node {
 }
 
 /// The `(backdrill ..)` and `(tertiary_drill ..)` forms.
-fn format_secondary_drill(key: &str, drill: &DrillProps) -> Option<Node> {
+pub(crate) fn format_secondary_drill(key: &str, drill: &DrillProps) -> Option<Node> {
     if drill.size.x > 0 && drill.start != PcbLayerId::UNDEFINED {
         Some(list(
             key,
@@ -155,7 +155,7 @@ fn format_secondary_drill(key: &str, drill: &DrillProps) -> Option<Node> {
 }
 
 /// The `formatPostMachining` lambda.
-fn format_post_machining(key: &str, props: &PostMachiningProps) -> Option<Node> {
+pub(crate) fn format_post_machining(key: &str, props: &PostMachiningProps) -> Option<Node> {
     let mode = match props.mode {
         None | Some(PostMachiningMode::NotPostMachined) => return None,
         Some(PostMachiningMode::Counterbore) => "counterbore",
@@ -180,7 +180,7 @@ fn format_post_machining(key: &str, props: &PostMachiningProps) -> Option<Node> 
 
 /// The copper layers of the board from front to back, as `GetEnabledLayers().CuStack()`; an
 /// item with no board sees all thirty-two.
-fn cu_stack(board: Option<&Board>) -> Vec<PcbLayerId> {
+pub(crate) fn cu_stack(board: Option<&Board>) -> Vec<PcbLayerId> {
     match board {
         Some(b) => b.layers.cu_stack(),
         None => {

@@ -51,10 +51,11 @@ pub use footprint::{
 pub use kiid::{ItemId, Kiid};
 pub use layer::{LayerDef, LayerSet, LayerTable, LayerType, PcbLayerId};
 pub use netinfo::NetInfo;
-pub use pad::Pad;
+pub use pad::{Pad, PadAttrib, PadProp, PadSimElectricalType};
 pub use padstack::{
-    DrillProps, DrillShape, MaskLayerProps, Padstack, PadstackMode, PostMachiningMode,
-    PostMachiningProps, UnconnectedLayerMode,
+    CopperLayerProps, CustomShapeZoneMode, DrillProps, DrillShape, MaskLayerProps, PadPrimitive,
+    PadShape, Padstack, PadstackMode, PostMachiningMode, PostMachiningProps, ShapeProps,
+    UnconnectedLayerMode,
 };
 pub use page_info::{PageInfo, PageSizeType};
 pub use pcb_field::{Field, FieldId};

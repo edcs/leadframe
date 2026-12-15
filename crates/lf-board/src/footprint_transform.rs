@@ -1,14 +1,20 @@
-// Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::Move, Rotate, SetPosition, SetOrientation), pcbnew/pad.cpp (PAD::SetOrientation, GetOrientation, OnFootprintTransformed), pcbnew/pcb_text.cpp (OnFootprintTransformed, KeepUpright), pcbnew/pcb_textbox.cpp (OnFootprintTransformed) @ 2608f6001b
-// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A pad not typed yet is a raw node holding its board angle, so turning its footprint rewrites that angle as `PAD::GetOrientation` would give it. A raw dimension or reference image holds board coordinates that only its family can recompute, so a footprint holding one refuses to move until that family is typed. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept. Flipping a footprint isn't here: it has to flip its pads' layers, which needs pads typed.
+// Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::Move, Rotate, SetPosition, SetOrientation, Flip), pcbnew/pad.cpp (PAD::OnFootprintTransformed), pcbnew/pcb_text.cpp (OnFootprintTransformed, KeepUpright), pcbnew/pcb_textbox.cpp (OnFootprintTransformed), pcbnew/pcb_3d_body.cpp (PCB_3D_BODY::Flip), pcbnew/board_item.cpp (GetFlippedLayer) @ 2608f6001b
+// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A raw dimension or reference image holds board coordinates that only its family can recompute, so a footprint holding one refuses to move until that family is typed; flipping also refuses a footprint holding a raw zone, point, table or barcode, whose own flips KiCad calls. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Moving and turning a footprint, as `FOOTPRINT::SetPosition`, `SetOrientation`, `Move` and
-//! `Rotate` do.
+//! Moving, turning and flipping a footprint, as `FOOTPRINT::SetPosition`, `SetOrientation`,
+//! `Move`, `Rotate` and `Flip` do.
 
-use lf_geom::{EdaAngle, TransformTrs, Vector2I};
+use lf_geom::{EdaAngle, FlipDirection, TransformTrs, Vector2I, mirror_val};
 
-use crate::pad::turn_raw_pad_angle;
-use crate::{Board, BoardError, BoardItem, ItemId};
+use crate::footprint::BodyLayer;
+use crate::{Board, BoardError, BoardItem, ItemId, PcbLayerId};
+
+/// The raw children whose board coordinates only their own family can recompute.
+const MOVE_REFUSES: &[&str] = &["dimension", "image"];
+
+/// The raw children a flip would have to flip as well.
+const FLIP_REFUSES: &[&str] = &["dimension", "image", "zone", "point", "table", "barcode"];
 
 impl Board {
     /// The footprint's transform and the keys of the children a transform touches.
@@ -16,15 +22,23 @@ impl Board {
         &self,
         id: &ItemId,
     ) -> Result<(TransformTrs, Vec<ItemId>, Vec<ItemId>), BoardError> {
+        self.footprint_parts_refusing(id, MOVE_REFUSES)
+    }
+
+    /// As `footprint_parts`, refusing a footprint that holds a raw child with one of these
+    /// heads.
+    fn footprint_parts_refusing(
+        &self,
+        id: &ItemId,
+        refuses: &[&str],
+    ) -> Result<(TransformTrs, Vec<ItemId>, Vec<ItemId>), BoardError> {
         match self.item(id) {
             Some(BoardItem::Footprint(fp)) => {
-                // Dimensions and reference images write board coordinates, which only their
-                // own families can work out again from the footprint's transform.
                 if let Some(kind) = fp
                     .raw
                     .iter()
                     .filter_map(|(_, node)| node.head())
-                    .find(|head| matches!(*head, "dimension" | "image"))
+                    .find(|head| refuses.contains(head))
                 {
                     return Err(BoardError::UntypedFootprintChild {
                         footprint: *id,
@@ -45,16 +59,10 @@ impl Board {
         id: &ItemId,
         transform: TransformTrs,
     ) -> Result<(), BoardError> {
-        let (old, fields, drawings) = self.footprint_parts(id)?;
+        let (_, fields, drawings) = self.footprint_parts(id)?;
         let arena = self.arena_mut();
         if let Some(BoardItem::Footprint(fp)) = arena.get_mut(id) {
             fp.transform = transform;
-            // Pads that aren't typed yet hold their board angle.
-            for (_, node) in &mut fp.raw {
-                if node.head() == Some("pad") {
-                    turn_raw_pad_angle(node, old.rotate, transform.rotate);
-                }
-            }
         }
         for child in fields.iter().chain(&drawings) {
             match arena.get_mut(child) {
@@ -64,8 +72,8 @@ impl Board {
                 Some(BoardItem::Text(text)) => text.fp_on_footprint_transformed(&transform),
                 // A text box keeps its library values; its glyphs are drawn again.
                 Some(BoardItem::TextBox(text_box)) => text_box.text.render_cache = None,
-                // Shapes keep their library values and bake the board values from the
-                // transform; typed pads do the same.
+                // Shapes and pads keep their library values and bake the board values from
+                // the transform.
                 _ => {}
             }
         }
@@ -133,13 +141,109 @@ impl Board {
         }
         Ok(())
     }
+
+    /// `FOOTPRINT::Flip`: moves the footprint to the other side of the board. The anchor
+    /// mirrors about `centre` on the Y axis; every child mirrors its library-frame state top
+    /// to bottom and flips its layer by the board's pairing; the rotation is negated. A
+    /// left-right flip is that, then half a turn about `centre`.
+    pub fn flip_footprint(
+        &mut self,
+        id: &ItemId,
+        centre: Vector2I,
+        direction: FlipDirection,
+    ) -> Result<(), BoardError> {
+        let (transform, fields, drawings) = self.footprint_parts_refusing(id, FLIP_REFUSES)?;
+        let pads = match self.item(id) {
+            Some(BoardItem::Footprint(fp)) => fp.pads.clone(),
+            _ => Vec::new(),
+        };
+
+        // Move the footprint to its final position.
+        let mut final_pos = transform.translate;
+        final_pos.y = mirror_val(final_pos.y, centre.y);
+        self.set_footprint_position(id, final_pos)?;
+
+        let opposites = self.layers.opposites();
+        let flip_layer = |layer: PcbLayerId| {
+            usize::try_from(layer.0)
+                .ok()
+                .and_then(|n| opposites.get(n).copied())
+                .unwrap_or(layer)
+        };
+        let layers = self.layers.clone();
+        let layer_type = |layer: PcbLayerId| layers.layer_type(layer);
+
+        let arena = self.arena_mut();
+        let Some(BoardItem::Footprint(fp)) = arena.get_mut(id) else {
+            return Err(BoardError::NotAFootprint(*id));
+        };
+        fp.layer = flip_layer(fp.layer);
+        let t = fp.transform;
+        let pos = t.translate;
+
+        // Children mirror their library-frame state, so the result doesn't depend on the
+        // footprint's rotation; the rotation is negated once at the end.
+        const TB: FlipDirection = FlipDirection::TopBottom;
+        for child in &fields {
+            if let Some(BoardItem::Field(field)) = arena.get_mut(child) {
+                field.text.fp_flip(&t, pos, TB, &flip_layer, &layer_type);
+            }
+        }
+        for child in &pads {
+            if let Some(BoardItem::Pad(pad)) = arena.get_mut(child) {
+                pad.flip(pos, TB, Some(&t), &flip_layer);
+            }
+        }
+        for child in &drawings {
+            match arena.get_mut(child) {
+                Some(BoardItem::Text(text)) => {
+                    text.fp_flip(&t, pos, TB, &flip_layer, &layer_type);
+                }
+                Some(BoardItem::TextBox(text_box)) => {
+                    text_box.fp_flip(&t, pos, TB, &flip_layer, &layer_type);
+                }
+                Some(BoardItem::Shape(shape)) => {
+                    shape.flip_lib(t.inverse_apply(pos), TB, &flip_layer);
+                }
+                _ => {}
+            }
+        }
+
+        let mut new_orientation = -t.rotate;
+        new_orientation.normalize180();
+        let Some(BoardItem::Footprint(fp)) = arena.get_mut(id) else {
+            return Err(BoardError::NotAFootprint(*id));
+        };
+        fp.transform.rotate = new_orientation;
+        // `PCB_3D_BODY::Flip`: an extruded body on a set layer moves to its opposite.
+        if let Some(body) = &mut fp.body
+            && let BodyLayer::Layer(layer) = body.layer
+        {
+            body.layer = BodyLayer::Layer(flip_layer(layer));
+        }
+        let t = fp.transform;
+
+        // Refresh what the children store from the final rotation.
+        for child in fields.iter().chain(&drawings) {
+            match arena.get_mut(child) {
+                Some(BoardItem::Field(field)) => field.text.fp_on_footprint_transformed(&t),
+                Some(BoardItem::Text(text)) => text.fp_on_footprint_transformed(&t),
+                Some(BoardItem::TextBox(text_box)) => text_box.text.render_cache = None,
+                _ => {}
+            }
+        }
+
+        if direction == FlipDirection::LeftRight {
+            self.rotate_footprint(id, centre, EdaAngle::ANGLE_180)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Field, FieldId, Footprint, Header, Text};
-    use lf_sexpr::Node;
 
     fn board() -> Board {
         Board::new(Header {
@@ -153,24 +257,6 @@ mod tests {
         let mut b = [0; 16];
         b[15] = n;
         crate::Kiid::from_bytes(b)
-    }
-
-    fn pad_node(at: &str) -> Node {
-        lf_sexpr::parse(&format!("(pad \"1\" smd rect (at {at}) (size 1 1))")).unwrap()
-    }
-
-    #[test]
-    fn turning_a_raw_pad_rewrites_its_board_angle() {
-        let mut node = pad_node("1 2 90");
-        turn_raw_pad_angle(&mut node, EdaAngle(90.0), EdaAngle(180.0));
-        assert!(lf_sexpr::to_kicad_text(&node).contains("(at 1 2 180)"));
-        // Back to zero: the angle isn't written.
-        turn_raw_pad_angle(&mut node, EdaAngle(180.0), EdaAngle(0.0));
-        assert!(lf_sexpr::to_kicad_text(&node).contains("(at 1 2)"));
-        // A pad with no angle has a library angle of minus the footprint's rotation.
-        let mut node = pad_node("1 2");
-        turn_raw_pad_angle(&mut node, EdaAngle(-90.0), EdaAngle(0.0));
-        assert!(lf_sexpr::to_kicad_text(&node).contains("(at 1 2 90)"));
     }
 
     #[test]

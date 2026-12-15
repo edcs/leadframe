@@ -1,11 +1,11 @@
-// Ported from KiCad: pcbnew/pcb_shape.h, pcbnew/pcb_shape.cpp (PCB_SHAPE, Normalize), common/eda_shape.cpp (EDA_SHAPE: SetArcGeometry, SetArcOrSegment, GetArcMid, CalcArcAngles, IsClosed, IsPolyShapeValid, Compare), include/eda_fill.h (FILL_T) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_shape.h, pcbnew/pcb_shape.cpp (PCB_SHAPE, Normalize, Flip), common/eda_shape.cpp (EDA_SHAPE: flip, SetArcGeometry, SetArcOrSegment, GetArcMid, CalcArcAngles, IsClosed, IsPolyShapeValid, Compare), include/eda_fill.h (FILL_T) @ 2608f6001b
 // Deliberate differences: a shape holds the geometry its file gave, which is also what the formatter writes: at board level KiCad's library-frame and board-frame values are the same, and inside a footprint they are the library-frame values, so the footprint family adds the baking into board frame and keeps these as the library copy. Derived data is not kept: the arc centre, the flattened bezier points, the hatch lines and the line chain's polyline for an arc. An ellipse arc's computed end points are not kept either, so `compare` skips them. Where KiCad's `Compare` sees a polygon's vertices it sees the flattened arcs too; here an arc counts as the points it was written with.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use lf_geom::{Box2I, EdaAngle, ShapePolySet, Vector2I, arc};
+use lf_geom::{Box2I, EdaAngle, FlipDirection, ShapePolySet, Vector2I, arc, mirror_point};
 
 use crate::stroke_params::{LineEnding, LineStyle, Stroke};
 use crate::{Kiid, PcbLayerId};
@@ -150,6 +150,75 @@ impl Shape {
         }
         // The cached mid point `GetArcMid` returns while nothing moves.
         self.arc_mid = mid;
+    }
+
+    /// The mirroring both flips share: the points about `centre`, an arc's ends swapped so it
+    /// keeps its direction, a polygon's arcs kept as arcs, an ellipse reflected.
+    fn mirror_geometry(&mut self, centre: Vector2I, direction: FlipDirection) {
+        let m = |p: Vector2I| mirror_point(p, centre, direction);
+        match self.kind {
+            ShapeKind::Segment | ShapeKind::Rectangle | ShapeKind::Circle => {
+                self.start = m(self.start);
+                self.end = m(self.end);
+            }
+            ShapeKind::Arc => {
+                self.start = m(self.start);
+                self.end = m(self.end);
+                self.arc_mid = m(self.arc_mid);
+                std::mem::swap(&mut self.start, &mut self.end);
+            }
+            ShapeKind::Bezier => {
+                self.start = m(self.start);
+                self.end = m(self.end);
+                self.bezier_c1 = m(self.bezier_c1);
+                self.bezier_c2 = m(self.bezier_c2);
+            }
+            ShapeKind::Poly => self.poly.mirror(centre, direction),
+            ShapeKind::Ellipse | ShapeKind::EllipseArc => {
+                let e = &mut self.ellipse;
+                e.center = m(e.center);
+                e.rotation = -e.rotation;
+                let (old_start, old_end) = (e.start_angle, e.end_angle);
+                match direction {
+                    FlipDirection::LeftRight => {
+                        e.start_angle = EdaAngle::ANGLE_180 - old_end;
+                        e.end_angle = EdaAngle::ANGLE_180 - old_start;
+                    }
+                    FlipDirection::TopBottom => {
+                        e.start_angle = -old_end;
+                        e.end_angle = -old_start;
+                    }
+                }
+            }
+        }
+    }
+
+    /// `PCB_SHAPE::Flip` for a footprint's shape: the library-frame geometry mirrors about
+    /// `lib_centre` (the flip centre taken into the library frame) and the layer goes to the
+    /// other side. Line endings stay where they were.
+    pub fn flip_lib(
+        &mut self,
+        lib_centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+    ) {
+        self.mirror_geometry(lib_centre, direction);
+        self.layer = flip_layer(self.layer);
+    }
+
+    /// `PCB_SHAPE::Flip` for a shape that isn't in a footprint (`EDA_SHAPE::flip`): as
+    /// [`Shape::flip_lib`], but an arc's line endings travel with its swapped ends.
+    pub fn flip_raw(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+    ) {
+        self.mirror_geometry(centre, direction);
+        if self.kind == ShapeKind::Arc {
+            std::mem::swap(&mut self.start_ending, &mut self.end_ending);
+        }
+        self.layer = flip_layer(self.layer);
     }
 
     /// `EDA_SHAPE::SetArcOrSegment`: an arc whose points are on a line is a segment.
