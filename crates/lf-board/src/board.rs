@@ -140,6 +140,11 @@ impl Board {
         self.items.get(id)
     }
 
+    /// The item under an ID, for editing in place.
+    pub fn item_mut(&mut self, id: &ItemId) -> Option<&mut BoardItem> {
+        self.items.get_mut(id)
+    }
+
     /// Swaps the item under an existing ID and returns the old one. Gives `None`, and changes
     /// nothing, when no item has that ID.
     pub fn replace_item(&mut self, id: &ItemId, item: BoardItem) -> Option<BoardItem> {

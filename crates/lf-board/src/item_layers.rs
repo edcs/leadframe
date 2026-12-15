@@ -1,0 +1,117 @@
+// Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::GetLayerSet), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetLayerSet), pcbnew/pcb_track.cpp (PCB_TRACK::GetLayerSet, PCB_VIA::GetLayerSet), pcbnew/pcb_group.cpp (PCB_GROUP::GetLayerSet), pcbnew/pcb_generator.cpp (PCB_GENERATOR::GetLayerSet) @ 2608f6001b
+// Deliberate differences: a via's layer set leaves out the mask layers an untented side adds, since the via model doesn't carry tenting in the form `IsTented` reads. A group's members are found by the UUID the file gave, through the board.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The layers an item is on, which orders groups and generators in a written file.
+
+use crate::{Board, BoardItem, ItemId, Kiid, LayerSet, PcbLayerId};
+
+/// A group holds groups, so the walk is bounded in case a file made a cycle.
+const MAX_DEPTH: usize = 64;
+
+impl Board {
+    /// `GetLayerSet()` of the item under `id`: empty when there is none.
+    pub fn item_layer_set(&self, id: &ItemId) -> LayerSet {
+        self.layer_set_at(id, 0)
+    }
+
+    fn layer_set_at(&self, id: &ItemId, depth: usize) -> LayerSet {
+        let Some(item) = self.item(id) else {
+            return LayerSet::new();
+        };
+        let single = |layer: PcbLayerId| LayerSet::from_layers(&[layer]);
+        // `PCB_SHAPE::GetLayerSet` and `PCB_TRACK::GetLayerSet` add the mask layer of a
+        // copper layer that has solder mask.
+        let with_mask = |layer: PcbLayerId, has_mask: bool| {
+            let mut set = single(layer);
+            if has_mask {
+                if layer == PcbLayerId::F_CU {
+                    set.set(PcbLayerId::F_MASK);
+                }
+                if layer == PcbLayerId::B_CU {
+                    set.set(PcbLayerId::B_MASK);
+                }
+            }
+            set
+        };
+        match item {
+            BoardItem::Footprint(fp) => single(fp.layer),
+            BoardItem::Pad(pad) => pad.layer_set(),
+            BoardItem::Track(t) => with_mask(t.layer, t.has_solder_mask),
+            BoardItem::Arc(a) => with_mask(a.track.layer, a.track.has_solder_mask),
+            BoardItem::Via(via) => {
+                let count = self.layers.copper_layer_count().clamp(2, 32);
+                let mut stack = vec![PcbLayerId::F_CU];
+                stack.extend(
+                    (0..count - 2).map(|n| PcbLayerId(PcbLayerId::IN1_CU.0 + 2 * n as i32)),
+                );
+                stack.push(PcbLayerId::B_CU);
+                let (start, end) = (via.padstack.drill.start, via.padstack.drill.end);
+                let mut set = LayerSet::new();
+                if start.0 >= 0 {
+                    if via.via_type == crate::ViaType::Through {
+                        set = LayerSet::from_layers(&stack);
+                    } else if let (Some(a), Some(b)) = (
+                        stack.iter().position(|l| *l == start),
+                        stack.iter().position(|l| *l == end),
+                    ) {
+                        set = LayerSet::from_layers(&stack[a.min(b)..=a.max(b)]);
+                    }
+                }
+                set
+            }
+            BoardItem::Shape(s) => with_mask(s.layer, s.has_solder_mask),
+            BoardItem::TextBox(t) => with_mask(t.shape.layer, t.shape.has_solder_mask),
+            BoardItem::Text(t) => single(t.layer),
+            BoardItem::Field(f) => single(f.text.layer),
+            BoardItem::Zone(z) => z.layer_set(),
+            BoardItem::Point(p) => single(p.layer),
+            BoardItem::Target(t) => single(t.layer),
+            // `LSET( { UNDEFINED_LAYER } )`.
+            BoardItem::Constraint(_) => LayerSet::new(),
+            BoardItem::Group(g) => self.members_layer_set(&g.members, depth),
+            BoardItem::Generator(g) => {
+                let mut set = self.members_layer_set(&g.members, depth);
+                set.set(g.layer);
+                set
+            }
+        }
+    }
+
+    fn members_layer_set(&self, members: &[Kiid], depth: usize) -> LayerSet {
+        let mut set = LayerSet::new();
+        if depth >= MAX_DEPTH {
+            return set;
+        }
+        for uuid in members {
+            if let Some(key) = self.resolve_uuid(uuid) {
+                set.0 |= self.layer_set_at(&key, depth + 1).0;
+            }
+        }
+        set
+    }
+
+    /// `BOARD::ResolveItem`: the arena key of the item with this file UUID. The item keyed by
+    /// the UUID answers first, since the arena keys the first item that has a UUID by it.
+    pub fn resolve_uuid(&self, uuid: &Kiid) -> Option<ItemId> {
+        if uuid.is_nil() {
+            return None;
+        }
+        if let Some(item) = self.item(uuid)
+            && item.file_uuid() == Some(*uuid)
+        {
+            return Some(*uuid);
+        }
+        self.items()
+            .find(|(_, item)| item.file_uuid() == Some(*uuid))
+            .map(|(key, _)| *key)
+    }
+
+    /// `LSET::Seq()`: the layers of the set, in ID order.
+    pub fn layer_seq(set: LayerSet) -> Vec<PcbLayerId> {
+        (0..PcbLayerId::COUNT)
+            .map(PcbLayerId)
+            .filter(|l| set.contains(*l))
+            .collect()
+    }
+}

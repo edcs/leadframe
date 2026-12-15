@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), common/string_utils.cpp (StrNumCmp), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (dimension, image, table, barcode) sort among the typed drawings by type only, then keep their file order, and points, zones, groups and constraints keep their file order in their sections, where KiCad sorts each set by its own comparator. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (dimension, image, table, barcode) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `footprint`: a footprint and everything it owns.
@@ -22,6 +22,8 @@ use super::eda_text::{
 };
 use super::header::{boolean, list, num, sym, text};
 use super::pad::format_pad;
+use super::pcb_group::{format_constraint, format_group};
+use super::pcb_point::format_point;
 use super::pcb_shape::format_pcb_shape;
 use super::pcb_text::format_pcb_textbox;
 use super::zone::{compare_zones, format_zone};
@@ -47,6 +49,8 @@ struct Child<'a> {
     /// The KICAD_T of a drawing, the first key of `cmp_drawings`.
     kind: Option<KicadT>,
     typed: Option<(&'a BoardItem, ItemId)>,
+    /// `GetLayerSet().Seq()`, which `BOARD_ITEM::ptr_cmp` compares for groups.
+    layers: Vec<PcbLayerId>,
     node: Node,
 }
 
@@ -242,10 +246,33 @@ fn drawing_uuid(item: &BoardItem, key: ItemId) -> ItemId {
 /// its set and type only.
 fn cmp_children(a: &Child, b: &Child, fp: &TransformTrs) -> Ordering {
     let set = a.set.cmp(&b.set).then(a.kind.cmp(&b.kind));
-    if set != Ordering::Equal || !matches!(a.set, ChildSet::Drawings | ChildSet::Zones) {
+    if set != Ordering::Equal
+        || !matches!(
+            a.set,
+            ChildSet::Drawings
+                | ChildSet::Zones
+                | ChildSet::Points
+                | ChildSet::Groups
+                | ChildSet::Constraints
+        )
+    {
         return set;
     }
     match (a.typed, b.typed) {
+        // `PCB_POINT::cmp_points`.
+        (Some((BoardItem::Point(x), xk)), Some((BoardItem::Point(y), yk))) => {
+            lf_board::cmp_points((x, xk, Some(fp)), (y, yk, Some(fp)))
+        }
+        // `BOARD_ITEM::ptr_cmp`: the layers, then the UUID.
+        (Some((x, xk)), Some((y, yk)))
+            if matches!(a.set, ChildSet::Groups | ChildSet::Constraints) =>
+        {
+            a.layers.cmp(&b.layers).then_with(|| {
+                x.file_uuid()
+                    .unwrap_or(xk)
+                    .cmp(&y.file_uuid().unwrap_or(yk))
+            })
+        }
         // `std::set<ZONE*, ZONE::cmp_zones>`.
         (Some((BoardItem::Zone(x), xk)), Some((BoardItem::Zone(y), yk))) => {
             compare_zones((x, xk), (y, yk))
@@ -573,6 +600,7 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
                     set: ChildSet::Drawings,
                     kind: Some(item.type_()),
                     typed: Some((item, *key)),
+                    layers: Vec::new(),
                     node,
                 });
             }
@@ -591,7 +619,48 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
                     set: ChildSet::Zones,
                     kind: None,
                     typed: Some((item, *key)),
+                    layers: Vec::new(),
                     node: format_zone(zone, Some(board)),
+                });
+            }
+        }
+        for key in &fp.points {
+            let item = lookup(board, key)?;
+            if let BoardItem::Point(point) = item {
+                children.push(Child {
+                    set: ChildSet::Points,
+                    kind: None,
+                    typed: Some((item, *key)),
+                    layers: Vec::new(),
+                    node: format_point(point),
+                });
+            }
+        }
+        for key in &fp.groups {
+            let item = lookup(board, key)?;
+            if let BoardItem::Group(group) = item
+                && let Some(node) = format_group(group, Some(board))
+            {
+                children.push(Child {
+                    set: ChildSet::Groups,
+                    kind: None,
+                    typed: Some((item, *key)),
+                    layers: Board::layer_seq(board.item_layer_set(key)),
+                    node,
+                });
+            }
+        }
+        for key in &fp.constraints {
+            let item = lookup(board, key)?;
+            if let BoardItem::Constraint(constraint) = item
+                && let Some(node) = format_constraint(constraint)
+            {
+                children.push(Child {
+                    set: ChildSet::Constraints,
+                    kind: None,
+                    typed: Some((item, *key)),
+                    layers: Vec::new(),
+                    node,
                 });
             }
         }
@@ -604,6 +673,7 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
                 set: ChildSet::Pads,
                 kind: None,
                 typed: None,
+                layers: Vec::new(),
                 node: format_pad(pad, Some(t), Some(board)),
             });
         }
@@ -619,6 +689,7 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
                 set,
                 kind,
                 typed: None,
+                layers: Vec::new(),
                 node: node.clone(),
             }
         })

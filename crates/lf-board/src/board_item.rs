@@ -2,7 +2,10 @@
 // Deliberate differences: KiCad's BOARD_ITEM is a class hierarchy dispatched through virtual calls; here it is a closed enum over the item types a board file holds, and items refer to each other by ItemId rather than by pointer.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{Arc, Field, Footprint, KicadT, Pad, Shape, Text, TextBox, Track, Via, Zone};
+use crate::{
+    Arc, Constraint, Field, Footprint, Generator, Group, KicadT, Pad, Point, Shape, Target, Text,
+    TextBox, Track, Via, Zone,
+};
 
 /// One typed item in a board's arena.
 // Footprints, pads, fields, shapes, texts, vias and zones are boxed: they are much bigger than the other variants, and every arena
@@ -19,6 +22,11 @@ pub enum BoardItem {
     Field(Box<Field>),
     TextBox(Box<TextBox>),
     Zone(Box<Zone>),
+    Point(Box<Point>),
+    Target(Box<Target>),
+    Group(Box<Group>),
+    Generator(Box<Generator>),
+    Constraint(Box<Constraint>),
 }
 
 impl BoardItem {
@@ -35,6 +43,11 @@ impl BoardItem {
             BoardItem::Field(_) => KicadT::PcbFieldT,
             BoardItem::TextBox(_) => KicadT::PcbTextboxT,
             BoardItem::Zone(_) => KicadT::PcbZoneT,
+            BoardItem::Point(_) => KicadT::PcbPointT,
+            BoardItem::Target(_) => KicadT::PcbTargetT,
+            BoardItem::Group(_) => KicadT::PcbGroupT,
+            BoardItem::Generator(_) => KicadT::PcbGeneratorT,
+            BoardItem::Constraint(_) => KicadT::PcbConstraintT,
         }
     }
 
@@ -51,6 +64,32 @@ impl BoardItem {
             BoardItem::Field(i) => i.raw_node_count(),
             BoardItem::TextBox(i) => i.raw_node_count(),
             BoardItem::Zone(i) => i.raw_node_count(),
+            BoardItem::Point(i) => i.raw_node_count(),
+            BoardItem::Target(i) => i.raw_node_count(),
+            BoardItem::Group(i) => i.raw_node_count(),
+            BoardItem::Generator(i) => i.raw_node_count(),
+            BoardItem::Constraint(i) => i.raw_node_count(),
+        }
+    }
+
+    /// The UUID exactly as the file gave it, or `None` when it gave none.
+    pub fn file_uuid(&self) -> Option<crate::Kiid> {
+        match self {
+            BoardItem::Footprint(i) => i.uuid,
+            BoardItem::Pad(i) => i.uuid,
+            BoardItem::Track(i) => i.uuid,
+            BoardItem::Arc(i) => i.track.uuid,
+            BoardItem::Via(i) => i.uuid,
+            BoardItem::Shape(i) => i.uuid,
+            BoardItem::Text(i) => i.uuid,
+            BoardItem::Field(i) => i.text.uuid,
+            BoardItem::TextBox(i) => i.uuid,
+            BoardItem::Zone(i) => i.uuid,
+            BoardItem::Point(i) => i.uuid,
+            BoardItem::Target(i) => i.uuid,
+            BoardItem::Group(i) => i.uuid,
+            BoardItem::Generator(i) => i.uuid,
+            BoardItem::Constraint(i) => i.uuid,
         }
     }
 

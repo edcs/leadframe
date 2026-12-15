@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseFOOTPRINT, parseFOOTPRINT_unchecked, parseFootprintStackup, parseFootprintVariant, parse3DModel, parsePCB_TEXT's footprint branch, parsePCB_TEXT_effects' footprint placement), common/embedded_files.cpp (EMBEDDED_FILES_PARSER::ParseEmbedded), pcbnew/footprint.cpp (FOOTPRINT constructor, GetNextFieldOrdinal), pcbnew/pcb_text.cpp (StyleFromSettings), pcbnew/component_classes/component_class_manager.cpp (GetEffectiveStaticComponentClass, sortClassNames) @ 2608f6001b
-// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Children of families that aren't typed yet (group, dimension, point, image, table, barcode, constraint) stay raw inside the footprint, so the legacy conversions KiCad applies to them (points moved into the library frame) are theirs to port. A zone is typed; the legacy conversion of its outline into the library frame moves the outline's points and its arcs' points, where KiCad moves the vertices. Pads get their arena keys as they are read, after the footprint's. A footprint scale other than 1 is read and written, but the children's sizes and widths aren't baked by it (`SetLibTextSize`, `SetLibStrokeWidth`, `OnFootprintRescaled`): they keep the values the file gave. An embedded file's data can't be read, as the lexer doesn't read `|` bars; its name, type and checksum are kept, and its hash isn't checked. The footprint `version`, `generator` and `generator_version` tokens aren't checked against the newest version, since the reader already refuses a board newer than that. Component class names are kept as names, sorted and deduplicated as the effective class orders them, where KiCad shares class objects across the board.
+// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Children of families that aren't typed yet (dimension, image, table, barcode) stay raw inside the footprint. A group's members and a constraint's members are resolved after the whole board is read, by the reader. A zone is typed; the legacy conversion of its outline into the library frame moves the outline's points and its arcs' points, where KiCad moves the vertices. Pads get their arena keys as they are read, after the footprint's. A footprint scale other than 1 is read and written, but the children's sizes and widths aren't baked by it (`SetLibTextSize`, `SetLibStrokeWidth`, `OnFootprintRescaled`): they keep the values the file gave. An embedded file's data can't be read, as the lexer doesn't read `|` bars; its name, type and checksum are kept, and its hash isn't checked. The footprint `version`, `generator` and `generator_version` tokens aren't checked against the newest version, since the reader already refuses a board newer than that. Component class names are kept as names, sorted and deduplicated as the effective class orders them, where KiCad shares class objects across the board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `footprint` (and the legacy `module`): a footprint and everything it owns.
@@ -25,6 +25,8 @@ use super::item_tokens::{
     maybe_absent_bool, parse_board_item_layer, parse_bool, parse_custom_property, parse_uuid,
 };
 use super::pad::parse_pad;
+use super::pcb_group::{parse_constraint, parse_group};
+use super::pcb_point::parse_pcb_point;
 use super::pcb_shape::{Parent, parse_pcb_shape};
 use super::pcb_text::{FpTextKind, TextEffects, parse_pcb_text, parse_pcb_text_effects};
 use super::pcb_textbox::parse_pcb_textbox;
@@ -57,6 +59,12 @@ struct Building {
     pads: Vec<(ItemId, BoardItem)>,
     /// `m_zones`, in file order.
     zones: Vec<(ItemId, BoardItem)>,
+    /// `m_points`, in file order.
+    points: Vec<(ItemId, BoardItem)>,
+    /// `m_groups`, in file order.
+    groups: Vec<(ItemId, BoardItem)>,
+    /// `m_constraints`, in file order.
+    constraints: Vec<(ItemId, BoardItem)>,
 }
 
 impl Building {
@@ -87,6 +95,9 @@ impl Building {
             drawings: Vec::new(),
             pads: Vec::new(),
             zones: Vec::new(),
+            points: Vec::new(),
+            groups: Vec::new(),
+            constraints: Vec::new(),
         }
     }
 
@@ -490,8 +501,28 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
                     b.zones.push((key, BoardItem::Zone(Box::new(zone))));
                 }
             }
+            "group" => {
+                let group = parse_group(child)?;
+                let key = ctx.alloc_id(group.uuid);
+                b.groups.push((key, BoardItem::Group(Box::new(group))));
+            }
+            "constraint" => {
+                let constraint = parse_constraint(child)?;
+                let key = ctx.alloc_id(constraint.uuid);
+                b.constraints
+                    .push((key, BoardItem::Constraint(Box::new(constraint))));
+            }
+            "point" => {
+                let mut point = parse_pcb_point(child, ctx)?;
+                // Legacy files stored footprint points in board frame.
+                if ctx.version < FIRST_FP_AFFINE_TRANSFORM {
+                    point.lib_pos = b.fp.transform.inverse_apply(point.lib_pos);
+                }
+                let key = ctx.alloc_id(point.uuid);
+                b.points.push((key, BoardItem::Point(Box::new(point))));
+            }
             // Families typed elsewhere: kept as written, in their place.
-            "table" | "image" | "barcode" | "dimension" | "group" | "constraint" | "point" => {
+            "table" | "image" | "barcode" | "dimension" => {
                 b.fp.raw.push((index, child.clone()));
             }
             "model" => parse_model(a, section, &mut b.fp)?,
@@ -587,6 +618,30 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
     }
     for (key, item) in b.zones {
         b.fp.zones.push(key);
+        owned.push(ParsedItem {
+            id: key,
+            item,
+            owned: Vec::new(),
+        });
+    }
+    for (key, item) in b.points {
+        b.fp.points.push(key);
+        owned.push(ParsedItem {
+            id: key,
+            item,
+            owned: Vec::new(),
+        });
+    }
+    for (key, item) in b.groups {
+        b.fp.groups.push(key);
+        owned.push(ParsedItem {
+            id: key,
+            item,
+            owned: Vec::new(),
+        });
+    }
+    for (key, item) in b.constraints {
+        b.fp.constraints.push(key);
         owned.push(ParsedItem {
             id: key,
             item,

@@ -12,15 +12,21 @@ pub mod design_settings;
 pub mod eda_text;
 pub mod footprint;
 pub mod footprint_transform;
+pub mod item_layers;
 pub mod kiid;
 pub mod layer;
 pub mod netinfo;
 pub mod pad;
 pub mod padstack;
 pub mod page_info;
+pub mod pcb_constraint;
 pub mod pcb_field;
+pub mod pcb_generator;
+pub mod pcb_group;
 pub mod pcb_plot_params;
+pub mod pcb_point;
 pub mod pcb_shape;
+pub mod pcb_target;
 pub mod pcb_text;
 pub mod pcb_textbox;
 pub mod pcb_track;
@@ -58,11 +64,16 @@ pub use padstack::{
     UnconnectedLayerMode,
 };
 pub use page_info::{PageInfo, PageSizeType};
+pub use pcb_constraint::{Constraint, ConstraintAnchor, ConstraintMember, ConstraintType};
 pub use pcb_field::{Field, FieldId};
+pub use pcb_generator::{Generator, GeneratorKind, GeneratorValue};
+pub use pcb_group::Group;
 pub use pcb_plot_params::{
     DrillMarks, DxfOutlineMode, DxfUnits, PcbPlotParams, PlotFormat, PlotTextMode,
 };
+pub use pcb_point::{Point, cmp_points};
 pub use pcb_shape::{Ellipse, FillMode, Shape, ShapeKind};
+pub use pcb_target::Target;
 pub use pcb_text::Text;
 pub use pcb_textbox::TextBox;
 pub use pcb_track::{Arc, Track, Via, ViaType, ZoneLayerOverride};

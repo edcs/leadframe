@@ -50,7 +50,6 @@
 # The conversion test also fails when a listed board starts to match and when an unlisted one
 # differs.
 [conversion_pending]
-"vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb" = { class = "raw", head = "kicad_pcb > footprint > point > at", reason = "footprint points are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb" = { class = "raw", head = "kicad_pcb > drill_chart > cells > table_cell", reason = "drill charts are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/connect/connect.kicad_pcb" = { class = "raw", head = "kicad_pcb > embedded_files > file > checksum", reason = "embedded files are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/drc_via_stack/CoaxialButSeparatedMicroviasAreNotOneStack.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_text > uuid", reason = "KiCad invents the UUID of a text that has none or an invalid one" }
@@ -63,20 +62,16 @@
 "vendor/kicad/qa/data/pcbnew/ipc2581/thirty-copper-layers.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/whitespace-text.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue23467/issue23467.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
-"vendor/kicad/qa/data/pcbnew/issue24211/issue24211.kicad_pcb" = { class = "raw", head = "kicad_pcb > footprint > point > at", reason = "footprint points are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue24312/issue24312.kicad_pcb" = { class = "raw", head = "kicad_pcb > embedded_files > file > checksum", reason = "embedded files are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb" = { class = "raw", head = "kicad_pcb > image > scale", reason = "images are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue24649.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue24772/fw16_MCIO8i.kicad_pcb" = { class = "raw", head = "kicad_pcb > dimension > gr_text", reason = "dimensions are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue25065/issue25065.kicad_pcb" = { class = "other", head = "kicad_pcb > net_chains", reason = "net_chains drops the terminal_pad entries of each chain on read" }
-"vendor/kicad/qa/data/pcbnew/issue25265.kicad_pcb" = { class = "raw", head = "kicad_pcb > generated > members", reason = "generated items are still kept raw" }
-"vendor/kicad/qa/data/pcbnew/issue25303.kicad_pcb" = { class = "raw", head = "kicad_pcb > generated > members", reason = "generated items are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue25458/issue25458.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue25955/issue25955.kicad_pcb" = { class = "raw", head = "kicad_pcb > image > scale", reason = "images are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_fail.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_pass.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/net_chain_bridging_tuning_profiles.kicad_pcb" = { class = "other", head = "kicad_pcb > net_chains", reason = "net_chains drops the terminal_pad entries of each chain on read" }
-"vendor/kicad/qa/data/pcbnew/pns_regressions/boards/pic_programmer.kicad_pcb" = { class = "raw", head = "kicad_pcb > footprint > point > at", reason = "footprint points are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/teardrop_close_via.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/teardrop_close_via_rotated_pad.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/teardrop_qfn_thermal_pad_zone.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > zone > uuid", reason = "KiCad invents the UUID of a zone that has none or an invalid one" }
@@ -97,6 +92,7 @@
 "vendor/kicad/qa/data/pcbnew/issue14449.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue14549.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", reason = "KiCad rebuilds the render cache of a text on load; the model keeps the cache as read" }
 "vendor/kicad/qa/data/pcbnew/issue14549_2.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
+"vendor/kicad/qa/data/pcbnew/issue14559.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue14650/KiCAD_Fiducial.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue15280.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue19405_roundrect_teardrop.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
@@ -112,6 +108,7 @@
 "vendor/kicad/qa/data/pcbnew/issue5978.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue6879.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue7267.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
+"vendor/kicad/qa/data/pcbnew/issue7567.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue8003.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue8629/issue8629.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue8883.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
