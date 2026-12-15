@@ -1,0 +1,313 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+
+  import BoardCanvas from './components/BoardCanvas.svelte';
+  import FootprintList from './components/FootprintList.svelte';
+  import LayerList from './components/LayerList.svelte';
+  import Properties from './components/Properties.svelte';
+  import StatusBar from './components/StatusBar.svelte';
+  import init, { Viewer } from './lib/wasm/lf_wasm.js';
+  import { BoardStore, type ViewerLike } from './lib/stores';
+  import { LiveConnection } from './lib/ws';
+
+  let store = $state<BoardStore | null>(null);
+  let viewer = $state<ViewerLike | null>(null);
+  let boards = $state<string[]>([]);
+  let choosing = $state(false);
+  let failure = $state('');
+  let theme = $state(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+
+  let conn: LiveConnection | null = null;
+
+  const notice = $derived(store ? store.notice : null);
+  const conflict = $derived(store ? store.conflict : null);
+  const board = $derived(store ? store.board : null);
+
+  /**
+   * Which board opens: `?board=<path>` if given; otherwise the project's only board;
+   * otherwise the user chooses from the project's boards.
+   */
+  async function chooseBoard(s: BoardStore) {
+    const asked = new URLSearchParams(location.search).get('board');
+    try {
+      const response = await fetch('/boards.json');
+      boards = ((await response.json()) as { boards: string[] }).boards;
+    } catch {
+      boards = [];
+    }
+    if (asked) return s.openBoard(asked);
+    if (boards.length === 1) return s.openBoard(boards[0]);
+    choosing = true;
+  }
+
+  function start(s: BoardStore) {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const c = new LiveConnection({ url: `${proto}://${location.host}/ws` });
+    conn = c;
+    c.onFrame = (frame) => s.handleFrame(frame);
+    c.onState = (state) => s.connection.set(state);
+    let first = true;
+    c.onOpen = () => {
+      if (first) {
+        first = false;
+        void chooseBoard(s);
+      } else {
+        s.resubscribe();
+      }
+    };
+    c.connect();
+    return c;
+  }
+
+  async function oncanvas(canvas: HTMLCanvasElement) {
+    try {
+      await init();
+      const v = await Viewer.create(canvas);
+      viewer = v as unknown as ViewerLike;
+    } catch (e) {
+      failure = `The board view can't start: ${e}`;
+      return;
+    }
+  }
+
+  $effect(() => {
+    if (viewer && !store) {
+      // The link is the connection; the store is made first so frames have somewhere to go.
+      const link = {
+        subscribe: (b: string) => conn?.subscribe(b) ?? false,
+        reload: (b: string) => conn?.reload(b) ?? false,
+        command: (e: Record<string, unknown>) =>
+          conn ? conn.command(e) : Promise.reject(new Error('Not connected.')),
+      };
+      const s = new BoardStore({ viewer, link });
+      store = s;
+      start(s);
+      (window as unknown as Record<string, unknown>).__leadframe = { store: s, viewer };
+    }
+  });
+
+  onMount(() => () => conn?.close());
+
+  function pick(path: string) {
+    choosing = false;
+    store?.openBoard(path);
+  }
+
+  function toggleTheme() {
+    theme = theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('leadframe-theme', theme);
+  }
+</script>
+
+<div class="app">
+  <header>
+    <span class="mark" aria-hidden="true"></span>
+    <strong>Leadframe</strong>
+    {#if store && boards.length > 1}
+      <select
+        aria-label="Board"
+        value={$board ?? ''}
+        onchange={(e) => store?.openBoard(e.currentTarget.value)}
+      >
+        {#each boards as b (b)}<option value={b}>{b}</option>{/each}
+      </select>
+    {/if}
+    <span class="grow"></span>
+    {#if store}
+      <button class="quiet" onclick={() => store?.undo()} title="Undo">Undo <kbd>Ctrl Z</kbd></button>
+      <button class="quiet" onclick={() => store?.redo()} title="Redo">Redo <kbd>Shift Ctrl Z</kbd></button>
+      <button class="quiet" onclick={() => store?.fit()} title="Fit the board">Fit <kbd>F</kbd></button>
+      <button onclick={() => store?.save(false)} title="Save the board file">Save <kbd>Ctrl S</kbd></button>
+    {/if}
+    <button class="quiet" onclick={toggleTheme} aria-label="Switch to {theme === 'dark' ? 'light' : 'dark'} theme">
+      {theme === 'dark' ? 'Light' : 'Dark'}
+    </button>
+  </header>
+
+  {#if conflict && $conflict}
+    <div class="banner" role="alert">
+      <span>The file changed on disk while you have unsaved edits.</span>
+      <button onclick={() => store?.reload()}>Reload</button>
+      <button class="primary" onclick={() => store?.save(true)}>Keep mine and save</button>
+    </div>
+  {/if}
+
+  <aside class="left">
+    {#if store}<LayerList {store} />{/if}
+  </aside>
+
+  <main>
+    <BoardCanvas {store} {viewer} {oncanvas} />
+    {#if failure}
+      <p class="overlay-msg" role="alert">{failure}</p>
+    {:else if choosing && boards.length}
+      <div class="overlay-msg chooser" role="dialog" aria-label="Choose a board">
+        <h2>Open a board</h2>
+        <ul>
+          {#each boards as b (b)}
+            <li><button onclick={() => pick(b)}><span class="mono">{b}</span></button></li>
+          {/each}
+        </ul>
+      </div>
+    {:else if choosing}
+      <p class="overlay-msg">No board files in this project. Add a .kicad_pcb to the folder you served.</p>
+    {/if}
+    {#if notice && $notice}
+      <div class="notice" class:sticky={$notice.sticky} role="status">
+        <span>{$notice.text}</span>
+        <button class="quiet" onclick={() => store?.dismiss()} aria-label="Dismiss">Dismiss</button>
+      </div>
+    {/if}
+  </main>
+
+  <aside class="right">
+    {#if store}
+      <div class="top"><FootprintList {store} /></div>
+      <div class="bottom"><Properties {store} /></div>
+    {/if}
+  </aside>
+
+  {#if store}<div class="status"><StatusBar {store} /></div>{/if}
+</div>
+
+<style>
+  .app {
+    display: grid;
+    height: 100%;
+    grid-template-columns: var(--side-w) minmax(0, 1fr) var(--side-w-right);
+    grid-template-rows: var(--toolbar-h) auto minmax(0, 1fr) var(--status-h);
+    grid-template-areas:
+      'head head head'
+      'banner banner banner'
+      'left main right'
+      'status status status';
+  }
+  header {
+    grid-area: head;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: 0 var(--sp-4) 0 var(--sp-5);
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--line);
+  }
+  header strong {
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    margin-right: var(--sp-4);
+  }
+  .mark {
+    width: 14px;
+    height: 14px;
+    border-left: 3px solid var(--accent);
+    border-bottom: 3px solid var(--accent);
+  }
+  .grow {
+    flex: 1;
+  }
+  header kbd {
+    margin-left: var(--sp-2);
+  }
+  .banner {
+    grid-area: banner;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
+    padding: var(--sp-3) var(--sp-5);
+    background: var(--warn-soft);
+    border-bottom: 1px solid var(--warn);
+    color: var(--text);
+  }
+  .banner span {
+    flex: 1;
+  }
+  .left {
+    grid-area: left;
+    background: var(--bg-panel);
+    border-right: 1px solid var(--line);
+    min-height: 0;
+  }
+  .right {
+    grid-area: right;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    background: var(--bg-panel);
+    border-left: 1px solid var(--line);
+    min-height: 0;
+  }
+  .right .top {
+    min-height: 0;
+  }
+  .right .bottom {
+    border-top: 1px solid var(--line-strong);
+  }
+  main {
+    grid-area: main;
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+  }
+  .status {
+    grid-area: status;
+  }
+  .overlay-msg {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    margin: 0;
+    padding: var(--sp-5) var(--sp-6);
+    background: var(--bg-panel);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow);
+    max-width: 420px;
+  }
+  .chooser {
+    padding: 0;
+    min-width: 280px;
+    max-height: 70%;
+    overflow: auto;
+  }
+  .chooser h2 {
+    margin: 0;
+    padding: var(--sp-4) var(--sp-5);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+  }
+  .chooser ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .chooser li button {
+    width: 100%;
+    height: 28px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .chooser li button:hover {
+    background: var(--bg-hover);
+  }
+  .notice {
+    position: absolute;
+    left: 50%;
+    bottom: var(--sp-6);
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
+    padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-5);
+    background: var(--bg-raised);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow);
+    max-width: 80%;
+  }
+  .notice.sticky {
+    border-color: var(--danger);
+  }
+</style>

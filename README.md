@@ -23,7 +23,11 @@
 
 ---
 
-Leadframe is at the start. You can run its server on a project and drive a board over a WebSocket, but there is no editor to look at yet.
+Leadframe is at the start. It serves a project's boards to your browser, where you can move and rotate footprints while an agent edits the same board over MCP.
+
+<p align="center">
+  <img src=".github/assets/hero.png" alt="The Leadframe board view in its dark theme, showing the PIC programmer demo board fitted to the window. A layer list with colour swatches is on the left, the board with copper, silkscreen and outline in the middle, and a footprint list with a properties panel is on the right. One footprint, U3, is selected, with a ring on its anchor and its position and angle in the properties panel. The status bar shows the board's revision and an open connection." width="100%">
+</p>
 
 An agent that edits a PCB today has two poor choices. It can generate a file and hope, because it can't update a design a person has open in KiCad. Or it can use KiCad's IPC API, which in KiCad 10 only covers the PCB editor. Neither lets you watch the agent work and step in yourself.
 
@@ -41,7 +45,7 @@ Leadframe is a port of KiCad's PCB editor core to Rust, compiled to WebAssembly,
 
 The libraries read every board in KiCad's demos and test data into typed items and write them back, and the conformance checks compare the result with `kicad-cli`. What still differs is listed in the allowlist and the porting backlog.
 
-`leadframe serve` holds a project's boards open. Clients connected to its WebSocket can move and rotate footprints, undo, redo and save, and each one sees the others' changes. If KiCad or another program writes a board while it is open, the server reloads it, or reports a conflict when you have unsaved edits.
+`leadframe serve` holds a project's boards open and serves the web app. In the app you pan, zoom, hide layers, pick a footprint from the list or the board, drag it, turn it, undo, redo and save. Any client on the WebSocket or MCP can do the same, and each one sees the others' changes. If KiCad or another program writes a board while it is open, the server reloads it, or reports a conflict when you have unsaved edits.
 
 ### Not there yet
 
@@ -54,7 +58,7 @@ The work comes in six stages, each usable on its own:
 5. **Schematics.** The schematic editor and electrical rule checks, with the schematic synced to the board.
 6. **Libraries and outputs.** Footprint and symbol editors, fabrication outputs, 3D and a desktop app.
 
-There is no release yet, and the browser view isn't built.
+There is no release yet.
 
 ## How it compares
 
@@ -87,7 +91,7 @@ cp vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pro target/demo/
 leadframe serve target/demo
 ```
 
-The server listens on `http://127.0.0.1:4310/` until you press Ctrl-C. `--bind` picks another address. It only opens boards inside the directory you give it, and it never writes the `.kicad_pro`.
+Build the web app with `pnpm install` and `pnpm -C web build`, then open http://127.0.0.1:4310. The server listens there until you press Ctrl-C. If the folder holds one board, the app opens it. If it holds several, you pick one, or add `?board=name.kicad_pcb` to the address. `--bind` picks another address. It only opens boards inside the directory you give it, and it never writes the `.kicad_pro`.
 
 Clients talk to it at `ws://127.0.0.1:4310/ws` in JSON text frames. Subscribe to a board, then send a command in an envelope:
 
@@ -98,7 +102,9 @@ Clients talk to it at `ws://127.0.0.1:4310/ws` in JSON text frames. Subscribe to
 
 You get a `snapshot` of the board, a `result` for command 1, and a `change_set` that every subscriber receives too. The JSON Schemas in `schemas/v0/` describe each command and its result. Send `{"type": "command", "id": 2, "envelope": {"board": "pic_programmer.kicad_pcb", "command": "save"}}` to write the file.
 
-The web app isn't built yet, so `http://127.0.0.1:4310/` shows a page saying so.
+Until the app is built, that address shows a page that says how to build it.
+
+In the app: drag a footprint to move it, press `R` to turn the selected one by 90 degrees, `F` to fit the board, Ctrl or Cmd with `Z` to undo (add Shift to redo) and Ctrl or Cmd with `S` to save. The wheel zooms at the cursor, and the middle button or Space with a drag pans. If another program changes the file while you have unsaved edits, a banner offers to reload the file or keep your edits and save.
 
 ### From a coding agent
 
@@ -161,6 +167,8 @@ The browser bindings in `crates/lf-wasm` build into `web/src/lib/wasm/`, which i
 pnpm -C web build:wasm
 pnpm -C web test --maxWorkers=4
 ```
+
+`pnpm -C web build` builds the wasm bindings if they are missing, then the app into `web/dist`, which `leadframe serve` serves. `pnpm -C web dev` runs the app on Vite's dev server and proxies the WebSocket to a `leadframe serve` on the default address. The TypeScript types in `web/src/lib/api.ts` come from the schemas, so after `cargo xtask schema` run `cargo xtask ts-types` and commit both.
 
 `Viewer` is the browser's copy of the open board. Give it the server's snapshot with `load_snapshot(text, revision, text_variables_json)`, feed it each `change_set` frame's JSON to `apply_change_set`, and call `render()` for a frame. `Viewer.headless(width, height)` has no canvas, so it runs in Node, where `render()` does nothing.
 

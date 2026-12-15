@@ -81,3 +81,5 @@ jobs:
       - name: Build the wasm bindings (installs the pinned wasm-bindgen-cli)
         run: pnpm -C web build:wasm
       - run: pnpm -C web test --maxWorkers=4
+      - name: Build the web app
+        run: pnpm -C web build
