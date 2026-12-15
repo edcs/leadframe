@@ -248,7 +248,7 @@ fn from_first_item(text: &str) -> Vec<&str> {
 
 /// Boards KiCad 11 does not save back as they are, though a current KiCad wrote them: it
 /// changes their drawings on load. The oracle conversion check covers each one.
-const ITEMS_KICAD_REWRITES: [(&str, &str); 11] = [
+const ITEMS_KICAD_REWRITES: [(&str, &str); 10] = [
     (
         "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
         "a footprint's units after its attributes, which KiCad writes before them",
@@ -284,10 +284,6 @@ const ITEMS_KICAD_REWRITES: [(&str, &str); 11] = [
     (
         "vendor/kicad/qa/data/pcbnew/issue25650/issue25650.kicad_pcb",
         "an arc whose three points are in a line, which KiCad writes as a line",
-    ),
-    (
-        "vendor/kicad/qa/data/pcbnew/issue23790/issue23790.kicad_pcb",
-        "two zones that differ only in thermal bridge width, which KiCad 11 sorts by and an older save didn't",
     ),
     (
         "vendor/kicad/qa/data/pcbnew/teardrop_multi_inside_via.kicad_pcb",
@@ -416,108 +412,24 @@ fn migrate_bold_widths(text: &str) -> String {
     joined
 }
 
-/// The sort `ZONE::cmp_zones` gives the zones of a KiCad-formatted board, for the keys that
-/// tell zones apart in the corpus: the layers, whether it is a teardrop and of which kind, the
-/// priority, the net name, the zone name, whether it is a rule area, then the outline's
-/// vertices. A board saved by an older KiCad has them in another order (nets compared by code,
-/// where KiCad 11 compares names), which KiCad 11 changes on its next save, so the expected
-/// side is sorted the same way. Each block is compared by its own text; nothing inside a block
-/// changes.
+/// The sort `ZONE::cmp_zones` gives the zones of a KiCad-formatted board, from the model's own
+/// comparator: each zone block is read into a zone and the blocks are ordered by `cmp_zones`
+/// (with `StrNumCmp` for names), then by UUID. A board saved by an older KiCad has them in
+/// another order (nets compared by code, where KiCad 11 compares names), which KiCad 11
+/// changes on its next save, so the expected side is sorted the same way. Each block keeps its
+/// own text; nothing inside a block changes.
 fn sort_zones(text: &str) -> String {
-    type Key = (Vec<i32>, i32, i64, String, String, bool, Vec<(f64, f64)>);
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<String> = Vec::new();
-    let mut run: Vec<(Key, Vec<&str>)> = Vec::new();
-    let flush = |run: &mut Vec<(Key, Vec<&str>)>, out: &mut Vec<String>| {
-        // The merge is stable, and KiCad's keys are tolerant, so equal keys keep their order.
+    let mut run: Vec<(lf_board::Zone, Vec<&str>)> = Vec::new();
+    let flush = |run: &mut Vec<(lf_board::Zone, Vec<&str>)>, out: &mut Vec<String>| {
+        // The sort is stable, so zones that compare equal keep their order.
         run.sort_by(|a, b| {
-            let (x, y) = (&a.0, &b.0);
-            x.0.cmp(&y.0)
-                .then(x.1.cmp(&y.1))
-                .then(x.2.cmp(&y.2))
-                .then(x.3.cmp(&y.3))
-                .then(x.4.cmp(&y.4))
-                .then(x.5.cmp(&y.5))
-                .then(x.6.len().cmp(&y.6.len()))
-                .then_with(|| {
-                    x.6.iter()
-                        .zip(&y.6)
-                        .map(|(p, q)| p.partial_cmp(q).unwrap())
-                        .find(|o| o.is_ne())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
+            lf_board::cmp_zones(&a.0, &b.0, &lf_pcb_io::str_num_cmp).then(a.0.uuid.cmp(&b.0.uuid))
         });
         for (_, block) in run.drain(..) {
             out.extend(block.into_iter().map(str::to_string));
         }
-    };
-    let key_of = |block: &[&str]| -> Key {
-        // Only the zone's own children, not what a polygon nests.
-        let own = |prefix: &str| {
-            block.iter().find_map(|l| {
-                l.strip_prefix("\t\t")
-                    .filter(|rest| !rest.starts_with('\t'))
-                    .and_then(|rest| rest.strip_prefix(prefix))
-            })
-        };
-        let quoted = |s: &str| -> Vec<String> {
-            s.trim_end_matches(')')
-                .split('"')
-                .skip(1)
-                .step_by(2)
-                .map(str::to_string)
-                .collect()
-        };
-        let mut layers: Vec<i32> = own("(layers ")
-            .or_else(|| own("(layer "))
-            .map(quoted)
-            .unwrap_or_default()
-            .iter()
-            .flat_map(|n| match n.as_str() {
-                "F&B.Cu" => vec![0, 2],
-                "*.Mask" => vec![1, 3],
-                n => vec![lf_board::PcbLayerId::from_name(n).map_or(-1, |l| l.0)],
-            })
-            .collect();
-        layers.sort();
-        let teardrop = block.iter().any(|l| l.starts_with("\t\t(attr"));
-        let kind = if !teardrop {
-            0
-        } else if block.iter().any(|l| l.contains("(type padvia)")) {
-            2
-        } else {
-            3
-        };
-        let priority = own("(priority ")
-            .and_then(|r| r.trim_end_matches(')').parse().ok())
-            .unwrap_or(0);
-        let net = own("(net ").map(quoted).unwrap_or_default().concat();
-        let name = own("(name ").map(quoted).unwrap_or_default().concat();
-        let rule_area = block.iter().any(|l| l.starts_with("\t\t(keepout"));
-        let mut vertices = Vec::new();
-        let mut in_polygon = false;
-        for line in block {
-            if line.starts_with("\t\t(polygon") {
-                in_polygon = true;
-            } else if line.starts_with("\t\t(") {
-                in_polygon = false;
-            }
-            if in_polygon {
-                for xy in line.split("(xy ").skip(1) {
-                    let nums: Vec<f64> = xy
-                        .split(')')
-                        .next()
-                        .unwrap_or("")
-                        .split(' ')
-                        .filter_map(|n| n.parse().ok())
-                        .collect();
-                    if let [x, y] = nums[..] {
-                        vertices.push((x, y));
-                    }
-                }
-            }
-        }
-        (layers, kind, priority, net, name, rule_area, vertices)
     };
     let mut i = 0;
     while i < lines.len() {
@@ -526,7 +438,11 @@ fn sort_zones(text: &str) -> String {
                 .find(|&j| lines[j] == "\t)")
                 .unwrap_or(lines.len() - 1);
             let block = &lines[i..=end];
-            run.push((key_of(block), block.to_vec()));
+            let zone = match lf_pcb_io::item_from_sexpr(&block.join("\n")) {
+                Ok(lf_board::BoardItem::Zone(zone)) => *zone,
+                other => panic!("a zone block did not read as a zone: {other:?}"),
+            };
+            run.push((zone, block.to_vec()));
             i = end + 1;
         } else {
             flush(&mut run, &mut out);

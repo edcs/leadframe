@@ -13,6 +13,7 @@ pub mod reader;
 pub mod save;
 pub mod writer;
 
+pub use format::footprint::str_num_cmp;
 pub use project::parse_project;
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::read_project;

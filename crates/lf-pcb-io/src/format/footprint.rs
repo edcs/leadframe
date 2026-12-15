@@ -282,7 +282,7 @@ fn stable_sort<T>(items: Vec<T>, cmp: &impl Fn(&T, &T) -> Ordering) -> Vec<T> {
 
 /// `StrNumCmp` with case: runs of digits compare as numbers, everything else character by
 /// character.
-pub(super) fn str_num_cmp(a: &str, b: &str) -> Ordering {
+pub fn str_num_cmp(a: &str, b: &str) -> Ordering {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
