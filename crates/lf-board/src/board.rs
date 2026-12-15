@@ -189,6 +189,36 @@ impl Board {
         Some(item)
     }
 
+    /// The arena keys an item owns and lists by ID: a footprint's fields, drawings, pads,
+    /// zones, points, groups and constraints. Other items own nothing.
+    pub fn referenced_ids(item: &BoardItem) -> Vec<ItemId> {
+        match item {
+            BoardItem::Footprint(fp) => fp
+                .fields
+                .iter()
+                .chain(&fp.drawings)
+                .chain(&fp.pads)
+                .chain(&fp.zones)
+                .chain(&fp.points)
+                .chain(&fp.groups)
+                .chain(&fp.constraints)
+                .copied()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The file UUIDs a group, generator or constraint names as members. They refer to items
+    /// that something else owns, and may name a raw node (see [`Board::raw_item_owners`]).
+    pub fn member_uuids(item: &BoardItem) -> Vec<crate::Kiid> {
+        match item {
+            BoardItem::Group(g) => g.members.clone(),
+            BoardItem::Generator(g) => g.members.clone(),
+            BoardItem::Constraint(c) => c.members.iter().map(|m| m.item).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The arena, for the item operations in other modules of this crate.
     pub(crate) fn arena_mut(&mut self) -> &mut Arena {
         &mut self.items
