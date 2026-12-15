@@ -12,3 +12,4 @@ lf-sexpr = { path = "../crates/lf-sexpr" }
 lf-board = { path = "../crates/lf-board" }
 lf-pcb-io = { path = "../crates/lf-pcb-io" }
 lf-api = { path = "../crates/lf-api" }
+serde_json = "1.0.157"
