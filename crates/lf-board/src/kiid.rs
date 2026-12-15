@@ -1,5 +1,5 @@
 // Ported from KiCad: common/kiid.cpp, include/kiid.h @ 2608f6001b
-// Deliberate differences: KIID( std::string ) never fails and assigns a random UUID to text it can't parse; Kiid::parse returns None instead and leaves the choice to the caller, because this crate has no random source (it builds for wasm32). The string form is parsed by a port of boost::uuids::string_generator. Random, name-based (SHA-1) and deterministic-string constructors are not ported yet.
+// Deliberate differences: KIID( std::string ) never fails and assigns a random UUID to text it can't parse; Kiid::parse returns None instead and leaves the choice to the caller, because this crate has no random source (it builds for wasm32). The string form is parsed by a port of boost::uuids::string_generator. Random and deterministic-string constructors are not ported yet.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::fmt;
@@ -82,6 +82,28 @@ impl Kiid {
                 break;
             }
         }
+    }
+
+    /// `KIID::FromName`: the name-based (SHA-1, version 5) UUID of `name` in KiCad's fixed
+    /// namespace, as `boost::uuids::name_generator_sha1` makes it. The same name gives the same
+    /// ID forever.
+    pub fn from_name(name: &str) -> Kiid {
+        use sha1::{Digest, Sha1};
+        /// `nsUuid` in `KIID::FromName`.
+        const NAMESPACE: Kiid = Kiid([
+            0x8b, 0x8b, 0x58, 0xe2, 0x3d, 0x21, 0x4a, 0x24, 0x9d, 0xcf, 0x42, 0xe0, 0xf1, 0x40,
+            0x01, 0xa2,
+        ]);
+        let mut hasher = Sha1::new();
+        hasher.update(NAMESPACE.0);
+        hasher.update(name.as_bytes());
+        let digest = hasher.finalize();
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        // The RFC 4122 variant, then version 5 (name-based, SHA-1).
+        bytes[8] = (bytes[8] & 0xbf) | 0x80;
+        bytes[6] = (bytes[6] & 0x0f) | 0x50;
+        Kiid(bytes)
     }
 
     /// `KIID::Combine`: the bytewise XOR of two IDs.
@@ -225,5 +247,18 @@ mod tests {
         let b = Kiid::parse("10000000-0000-0000-0000-000000000000").unwrap();
         assert!(a < b);
         assert_eq!(Kiid::combine(&a, &a), Kiid::nil());
+    }
+
+    /// Checked against Python's `uuid.uuid5`, another RFC 4122 implementation.
+    #[test]
+    fn from_name_is_a_version_5_uuid_in_kicads_namespace() {
+        assert_eq!(
+            Kiid::from_name("teardrop:F.Cu;100,200;300,400").to_string(),
+            "c88db278-ed47-5340-8c76-4f41826cb891"
+        );
+        assert_eq!(
+            Kiid::from_name("").to_string(),
+            "a01baf89-6722-503b-945e-7ed6fd8c7ebf"
+        );
     }
 }
