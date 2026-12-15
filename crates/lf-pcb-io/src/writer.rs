@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FormatBoardToFormatter, format( const BOARD* ), formatHeader), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h (SEXPR_BOARD_FILE_VERSION), common/build_version.cpp (GetMajorMinorVersion) @ 2608f6001b
-// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed. Tracks, arcs and vias are ordered by `PCB_TRACK::cmp_tracks` (net name, layer, type, UUID); the later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded.
+// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed. Tracks, arcs and vias are ordered by `PCB_TRACK::cmp_tracks` (net name, layer, type, UUID), and zones by `ZONE::cmp_zones` (ending on the UUID); KiCad's last tiebreak, the pointer, is the stable sort. The later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writing a [`Board`] as a `.kicad_pcb` file.
@@ -13,6 +13,7 @@ use lf_sexpr::Node;
 
 use crate::format::format_item;
 use crate::format::header::{format_header, format_net_chains};
+use crate::format::zone::compare_zones;
 use crate::raw::raw_sort_key;
 
 /// `SEXPR_BOARD_FILE_VERSION` at the pin: the version every written file carries.
@@ -147,6 +148,7 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
         a.key.cmp(&b.key).then_with(|| match (&a.item, &b.item) {
             (Some(x), Some(y)) if a.key.0 == Section::Tracks => compare_tracks(x, y),
             (Some(x), Some(y)) if a.key.0 == Section::Footprints => compare_footprints(x, y),
+            (Some(x), Some(y)) if a.key.0 == Section::Zones => compare_zones_of(x, y),
             (Some(x), Some(y)) => compare_drawings(x, y),
             // A raw node has no drawing key to compare, so it stays where the file had it
             // relative to the typed items of its kind.
@@ -222,6 +224,14 @@ fn compare_footprints(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Ord
     }
     match (parts(a.0, a.1), parts(b.0, b.1)) {
         (Some(x), Some(y)) => x.cmp(&y),
+        _ => Ordering::Equal,
+    }
+}
+
+/// `ZONE::cmp_zones` for the board's zones.
+fn compare_zones_of(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Ordering {
+    match (a.0, b.0) {
+        (BoardItem::Zone(x), BoardItem::Zone(y)) => compare_zones((x, a.1), (y, b.1)),
         _ => Ordering::Equal,
     }
 }

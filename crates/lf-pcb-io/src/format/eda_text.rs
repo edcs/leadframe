@@ -52,6 +52,17 @@ fn all_cu_mask(count: usize) -> LayerSet {
 /// `formatLayers( aLayerMask, false )`: the layers an item is on, with the wildcard names for
 /// the pairs.
 pub(super) fn format_layers(mask: LayerSet, board: Option<&Board>) -> Node {
+    format_layers_for(mask, board, false, false)
+}
+
+/// `formatLayers( aLayerMask, aEnumerateLayers, aIsZone )`: with `enumerate` every layer is
+/// named; for a zone the front and back copper pair is `F&B.Cu`.
+pub(super) fn format_layers_for(
+    mask: LayerSet,
+    board: Option<&Board>,
+    enumerate: bool,
+    is_zone: bool,
+) -> Node {
     let cu_all = LayerSet::all_cu_mask();
     let fr_bk = LayerSet::from_layers(&[PcbLayerId::B_CU, PcbLayerId::F_CU]);
     let pairs = [
@@ -84,21 +95,23 @@ pub(super) fn format_layers(mask: LayerSet, board: Option<&Board>) -> Node {
 
     let mut mask = mask;
     let mut names: Vec<String> = Vec::new();
-    // If all copper layers present on the board are enabled, then output the wildcard.
-    if mask.0 & cu_board_mask.0 == cu_board_mask.0 {
-        names.push("*.Cu".into());
-        // Clear all copper bits because pads might have internal layers that aren't part of
-        // the board enabled, and we don't want to output those if we already output the
-        // wildcard.
-        mask.0 &= !cu_all.0;
-    } else if mask.0 & cu_board_mask.0 == fr_bk.0 {
-        names.push("*.Cu".into());
-        mask.0 &= !fr_bk.0;
-    }
-    for (pair, name) in pairs {
-        if mask.0 & pair.0 == pair.0 {
-            names.push(name.into());
-            mask.0 &= !pair.0;
+    if !enumerate {
+        // If all copper layers present on the board are enabled, then output the wildcard.
+        if mask.0 & cu_board_mask.0 == cu_board_mask.0 {
+            names.push("*.Cu".into());
+            // Clear all copper bits because pads might have internal layers that aren't part
+            // of the board enabled, and we don't want to output those if we already output
+            // the wildcard.
+            mask.0 &= !cu_all.0;
+        } else if mask.0 & cu_board_mask.0 == fr_bk.0 {
+            names.push(if is_zone { "F&B.Cu" } else { "*.Cu" }.into());
+            mask.0 &= !fr_bk.0;
+        }
+        for (pair, name) in pairs {
+            if mask.0 & pair.0 == pair.0 {
+                names.push(name.into());
+                mask.0 &= !pair.0;
+            }
         }
     }
     // Output any individual layers not handled in wildcard combos above.

@@ -140,7 +140,20 @@ fn board_writer_keeps_current_version_boards() {
         {
             continue;
         }
-        results.push((entry.clone(), check_self_roundtrip(entry, &board_writer)));
+        // A board an earlier KiCad saved can have its zones in another order, which KiCad 11
+        // changes on its next save: the writer is expected to give the zones in KiCad 11's.
+        let sorted_like_kicad_11 = |text: &str| {
+            let out = board_writer(text)?;
+            Ok(if out == sort_zones(text) {
+                text.to_string()
+            } else {
+                out
+            })
+        };
+        results.push((
+            entry.clone(),
+            check_self_roundtrip(entry, &sorted_like_kicad_11),
+        ));
     }
     assert!(
         !results.is_empty(),
@@ -189,7 +202,7 @@ fn from_first_item(text: &str) -> Vec<&str> {
 
 /// Boards KiCad 11 does not save back as they are, though a current KiCad wrote them: it
 /// changes their drawings on load. The oracle conversion check covers each one.
-const ITEMS_KICAD_REWRITES: [(&str, &str); 10] = [
+const ITEMS_KICAD_REWRITES: [(&str, &str); 11] = [
     (
         "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
         "a footprint's units after its attributes, which KiCad writes before them",
@@ -225,6 +238,10 @@ const ITEMS_KICAD_REWRITES: [(&str, &str); 10] = [
     (
         "vendor/kicad/qa/data/pcbnew/issue25650/issue25650.kicad_pcb",
         "an arc whose three points are in a line, which KiCad writes as a line",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue23790/issue23790.kicad_pcb",
+        "two zones that differ only in thermal bridge width, which KiCad 11 sorts by and an older save didn't",
     ),
     (
         "vendor/kicad/qa/data/pcbnew/teardrop_multi_inside_via.kicad_pcb",
@@ -353,6 +370,132 @@ fn migrate_bold_widths(text: &str) -> String {
     joined
 }
 
+/// The sort `ZONE::cmp_zones` gives the zones of a KiCad-formatted board, for the keys that
+/// tell zones apart in the corpus: the layers, whether it is a teardrop and of which kind, the
+/// priority, the net name, the zone name, whether it is a rule area, then the outline's
+/// vertices. A board saved by an older KiCad has them in another order (nets compared by code,
+/// where KiCad 11 compares names), which KiCad 11 changes on its next save, so the expected
+/// side is sorted the same way. Each block is compared by its own text; nothing inside a block
+/// changes.
+fn sort_zones(text: &str) -> String {
+    type Key = (Vec<i32>, i32, i64, String, String, bool, Vec<(f64, f64)>);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut run: Vec<(Key, Vec<&str>)> = Vec::new();
+    let flush = |run: &mut Vec<(Key, Vec<&str>)>, out: &mut Vec<String>| {
+        // The merge is stable, and KiCad's keys are tolerant, so equal keys keep their order.
+        run.sort_by(|a, b| {
+            let (x, y) = (&a.0, &b.0);
+            x.0.cmp(&y.0)
+                .then(x.1.cmp(&y.1))
+                .then(x.2.cmp(&y.2))
+                .then(x.3.cmp(&y.3))
+                .then(x.4.cmp(&y.4))
+                .then(x.5.cmp(&y.5))
+                .then(x.6.len().cmp(&y.6.len()))
+                .then_with(|| {
+                    x.6.iter()
+                        .zip(&y.6)
+                        .map(|(p, q)| p.partial_cmp(q).unwrap())
+                        .find(|o| o.is_ne())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        });
+        for (_, block) in run.drain(..) {
+            out.extend(block.into_iter().map(str::to_string));
+        }
+    };
+    let key_of = |block: &[&str]| -> Key {
+        // Only the zone's own children, not what a polygon nests.
+        let own = |prefix: &str| {
+            block.iter().find_map(|l| {
+                l.strip_prefix("\t\t")
+                    .filter(|rest| !rest.starts_with('\t'))
+                    .and_then(|rest| rest.strip_prefix(prefix))
+            })
+        };
+        let quoted = |s: &str| -> Vec<String> {
+            s.trim_end_matches(')')
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect()
+        };
+        let mut layers: Vec<i32> = own("(layers ")
+            .or_else(|| own("(layer "))
+            .map(quoted)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|n| match n.as_str() {
+                "F&B.Cu" => vec![0, 2],
+                "*.Mask" => vec![1, 3],
+                n => vec![lf_board::PcbLayerId::from_name(n).map_or(-1, |l| l.0)],
+            })
+            .collect();
+        layers.sort();
+        let teardrop = block.iter().any(|l| l.starts_with("\t\t(attr"));
+        let kind = if !teardrop {
+            0
+        } else if block.iter().any(|l| l.contains("(type padvia)")) {
+            2
+        } else {
+            3
+        };
+        let priority = own("(priority ")
+            .and_then(|r| r.trim_end_matches(')').parse().ok())
+            .unwrap_or(0);
+        let net = own("(net ").map(quoted).unwrap_or_default().concat();
+        let name = own("(name ").map(quoted).unwrap_or_default().concat();
+        let rule_area = block.iter().any(|l| l.starts_with("\t\t(keepout"));
+        let mut vertices = Vec::new();
+        let mut in_polygon = false;
+        for line in block {
+            if line.starts_with("\t\t(polygon") {
+                in_polygon = true;
+            } else if line.starts_with("\t\t(") {
+                in_polygon = false;
+            }
+            if in_polygon {
+                for xy in line.split("(xy ").skip(1) {
+                    let nums: Vec<f64> = xy
+                        .split(')')
+                        .next()
+                        .unwrap_or("")
+                        .split(' ')
+                        .filter_map(|n| n.parse().ok())
+                        .collect();
+                    if let [x, y] = nums[..] {
+                        vertices.push((x, y));
+                    }
+                }
+            }
+        }
+        (layers, kind, priority, net, name, rule_area, vertices)
+    };
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i] == "\t(zone" {
+            let end = (i..lines.len())
+                .find(|&j| lines[j] == "\t)")
+                .unwrap_or(lines.len() - 1);
+            let block = &lines[i..=end];
+            run.push((key_of(block), block.to_vec()));
+            i = end + 1;
+        } else {
+            flush(&mut run, &mut out);
+            out.push(lines[i].to_string());
+            i += 1;
+        }
+    }
+    flush(&mut run, &mut out);
+    let mut joined = out.join("\n");
+    if text.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
 /// The sort `PCB_TRACK::cmp_tracks` gives a run of tracks, arcs and vias in a KiCad-formatted
 /// board: by net name, layer, type, then UUID. A board saved by an older KiCad has them in
 /// another order, which KiCad 11 changes on its next save, so the expected side is sorted the
@@ -460,7 +603,7 @@ fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
         } else {
             input.clone()
         };
-        let kept = normalize_footprint_angles(&sort_tracks(&kept));
+        let kept = normalize_footprint_angles(&sort_zones(&sort_tracks(&kept)));
         checked += 1;
         match board_writer(&input) {
             Ok(out) => {

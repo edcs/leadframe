@@ -55,8 +55,7 @@ fn field<'a>(board: &'a Board, fp: &Footprint, name: &str) -> Option<&'a Field> 
 }
 
 /// The children of other families that a footprint keeps raw until they are typed.
-const UNTYPED_CHILDREN: [&str; 8] = [
-    "zone",
+const UNTYPED_CHILDREN: [&str; 7] = [
     "group",
     "dimension",
     "point",

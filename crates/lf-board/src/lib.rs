@@ -71,4 +71,8 @@ pub use stroke_params::{Color4, LineEnding, LineEndingStyle, LineStyle, Stroke};
 pub use teardrop::TeardropParameters;
 pub use title_block::TitleBlock;
 pub use typeinfo::KicadT;
-pub use zone::Zone;
+pub use zone::{
+    CornerSmoothing, IslandRemovalMode, PlacementSource, RepeatLayoutOptions, TeardropType,
+    ThievingPattern, ThievingSettings, Zone, ZoneBorderDisplayStyle, ZoneConnection, ZoneFillMode,
+    cmp_zones,
+};

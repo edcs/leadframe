@@ -4,7 +4,7 @@
 
 //! A tiny item family that exists only in tests, so the framework's ID and ordering rules can
 //! be checked before a real family is typed. `(test_footprint (uuid ..) (test_pad (uuid ..)))`
-//! reads as a Footprint owning Pads; `(test_item (uuid ..))` reads as a Zone.
+//! reads as a Footprint owning Pads; `(test_item (uuid ..))` reads as a Zone that carries the stand-in's mark.
 
 use lf_board::{Board, BoardItem, Footprint, Pad, Zone};
 use lf_sexpr::Node;
@@ -25,7 +25,12 @@ pub(crate) fn parse(node: &Node, ctx: &mut ReadContext) -> ParsedItem {
     if node.head() == Some(ITEM) {
         return ParsedItem {
             id,
-            item: BoardItem::Zone(Zone { uuid }),
+            item: BoardItem::Zone(Box::new({
+                let mut zone = Zone::default();
+                zone.uuid = uuid;
+                zone.name = MARK.into();
+                zone
+            })),
             owned: Vec::new(),
         };
     }
@@ -55,6 +60,11 @@ pub(crate) fn parse(node: &Node, ctx: &mut ReadContext) -> ParsedItem {
         })),
         owned,
     }
+}
+
+/// Whether a zone is this family's `test_item`.
+pub(crate) fn is_mock_item(zone: &Zone) -> bool {
+    zone.name == MARK
 }
 
 /// Whether a footprint is this family's stand-in.

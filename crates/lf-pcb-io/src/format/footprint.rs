@@ -24,6 +24,7 @@ use super::header::{boolean, list, num, sym, text};
 use super::pad::format_pad;
 use super::pcb_shape::format_pcb_shape;
 use super::pcb_text::format_pcb_textbox;
+use super::zone::{compare_zones, format_zone};
 use crate::parse::pcb_shape::Parent;
 use crate::raw::raw_sort_key;
 use crate::writer::{Section, WriteError};
@@ -241,10 +242,14 @@ fn drawing_uuid(item: &BoardItem, key: ItemId) -> ItemId {
 /// its set and type only.
 fn cmp_children(a: &Child, b: &Child, fp: &TransformTrs) -> Ordering {
     let set = a.set.cmp(&b.set).then(a.kind.cmp(&b.kind));
-    if set != Ordering::Equal || a.set != ChildSet::Drawings {
+    if set != Ordering::Equal || !matches!(a.set, ChildSet::Drawings | ChildSet::Zones) {
         return set;
     }
     match (a.typed, b.typed) {
+        // `std::set<ZONE*, ZONE::cmp_zones>`.
+        (Some((BoardItem::Zone(x), xk)), Some((BoardItem::Zone(y), yk))) => {
+            compare_zones((x, xk), (y, yk))
+        }
         (Some((x, xk)), Some((y, yk))) => drawing_layer(x)
             .cmp(&drawing_layer(y))
             .then_with(|| cmp_same_type(x, y, fp))
@@ -277,7 +282,7 @@ fn stable_sort<T>(items: Vec<T>, cmp: &impl Fn(&T, &T) -> Ordering) -> Vec<T> {
 
 /// `StrNumCmp` with case: runs of digits compare as numbers, everything else character by
 /// character.
-fn str_num_cmp(a: &str, b: &str) -> Ordering {
+pub(super) fn str_num_cmp(a: &str, b: &str) -> Ordering {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
@@ -577,6 +582,17 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
             match lookup(board, key)? {
                 BoardItem::Pad(pad) => pads.push((pad, *key)),
                 other => return Err(WriteError::Untyped(other.type_())),
+            }
+        }
+        for key in &fp.zones {
+            let item = lookup(board, key)?;
+            if let BoardItem::Zone(zone) = item {
+                children.push(Child {
+                    set: ChildSet::Zones,
+                    kind: None,
+                    typed: Some((item, *key)),
+                    node: format_zone(zone, Some(board)),
+                });
             }
         }
         // `std::set<PAD*, FOOTPRINT::cmp_pads>`.
