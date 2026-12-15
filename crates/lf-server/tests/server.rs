@@ -505,6 +505,17 @@ async fn boards_json_lists_the_boards_in_the_project() {
         dir.join("project/sub/other.kicad_pcb"),
     )
     .unwrap();
+    std::fs::copy(
+        dir.join("project").join(BOARD),
+        dir.join("project/_autosave-pic_programmer.kicad_pcb"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("project/old-backups")).unwrap();
+    std::fs::copy(
+        dir.join("project").join(BOARD),
+        dir.join("project/old-backups/old.kicad_pcb"),
+    )
+    .unwrap();
     let server = start(&dir).await;
     let host = server.local_addr().to_string();
     let response = http_get(server.local_addr(), "/boards.json", &host).await;

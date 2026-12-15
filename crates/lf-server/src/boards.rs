@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `GET /boards.json`: the board files in the project directory, so the web app can offer a
-//! choice. Opening one still goes through `open_board`.
+//! choice. Opening one still goes through `open_board`. KiCad's autosave files
+//! (`_autosave-*`) and backup folders are left out.
 
 use std::path::Path;
 
@@ -42,7 +43,8 @@ fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) {
             if depth < MAX_DEPTH && !name.ends_with("-backups") {
                 walk(&entry.path(), &format!("{rel}/"), depth + 1, out);
             }
-        } else if kind.is_file() && name.ends_with(".kicad_pcb") {
+        } else if kind.is_file() && name.ends_with(".kicad_pcb") && !name.starts_with("_autosave-")
+        {
             out.push(rel);
         }
     }
