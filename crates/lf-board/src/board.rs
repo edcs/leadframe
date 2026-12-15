@@ -1,0 +1,209 @@
+// Ported from KiCad: pcbnew/board.h @ 2608f6001b
+// Deliberate differences: KiCad's BOARD sorts its items into typed containers (footprints, drawings, tracks, zones and so on) and rebuilds the file order when it writes. This Board keeps its top-level children in one list in file order, each one a typed item in the arena or a raw node not typed yet; the writer applies KiCad's ordering. Only the header fields the file reader needs before anything else (version and generator) are typed so far.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::fmt;
+
+use lf_sexpr::Node;
+
+use crate::{Arena, BoardItem, ItemId};
+
+/// The `kicad_pcb` header: the fields KiCad reads in `parseHeader` and the `generator` pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Header {
+    /// `(version N)` as read: `BOARD::GetFileFormatVersionAtLoad`. A file without one reads as
+    /// 20201115, as in KiCad.
+    pub version: u32,
+    /// `(generator ...)`, or the legacy `(host ...)`: `BOARD::GetGenerator`.
+    pub generator: String,
+    /// `(generator_version ...)`, when the file has one.
+    pub generator_version: Option<String>,
+}
+
+/// One top-level child of the board, in file order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoardChild {
+    /// A typed item, stored in the board's arena.
+    Item(ItemId),
+    /// A node whose family isn't typed yet, kept exactly as read.
+    Raw(Node),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoardError {
+    /// An item with this ID is already on the board.
+    DuplicateId(ItemId),
+    /// No item has this ID.
+    NoSuchItem(ItemId),
+}
+
+impl fmt::Display for BoardError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BoardError::DuplicateId(id) => {
+                write!(f, "an item with id {id} is already on the board")
+            }
+            BoardError::NoSuchItem(id) => write!(f, "no item with id {id}"),
+        }
+    }
+}
+
+impl std::error::Error for BoardError {}
+
+/// A board: its header, its top-level children in order, and the arena of typed items.
+///
+/// Typed items appear in `children` as [`BoardChild::Item`]. Items owned by another item, such
+/// as a footprint's pads, live in the arena too but are listed by their owner, not here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Board {
+    pub header: Header,
+    pub children: Vec<BoardChild>,
+    items: Arena,
+}
+
+impl Board {
+    pub fn new(header: Header) -> Board {
+        Board {
+            header,
+            children: Vec::new(),
+            items: Arena::new(),
+        }
+    }
+
+    pub fn item(&self, id: &ItemId) -> Option<&BoardItem> {
+        self.items.get(id)
+    }
+
+    /// Swaps the item under an existing ID and returns the old one. Gives `None`, and changes
+    /// nothing, when no item has that ID.
+    pub fn replace_item(&mut self, id: &ItemId, item: BoardItem) -> Option<BoardItem> {
+        self.items.replace(id, item)
+    }
+
+    /// Adds a top-level item: it goes into the arena and onto the end of `children`.
+    pub fn add_item(&mut self, id: ItemId, item: BoardItem) -> Result<(), BoardError> {
+        self.add_owned_item(id, item)?;
+        self.children.push(BoardChild::Item(id));
+        Ok(())
+    }
+
+    /// Adds an item that another item owns and lists by ID (a footprint's pads, for one). It
+    /// goes into the arena only.
+    pub fn add_owned_item(&mut self, id: ItemId, item: BoardItem) -> Result<(), BoardError> {
+        self.items
+            .insert(id, item)
+            .map_err(|_| BoardError::DuplicateId(id))
+    }
+
+    /// Removes an item from the arena and, if it is a top-level child, from `children`. The
+    /// owner of an owned item must drop its own reference.
+    pub fn remove_item(&mut self, id: &ItemId) -> Option<BoardItem> {
+        let item = self.items.remove(id)?;
+        self.children
+            .retain(|c| !matches!(c, BoardChild::Item(i) if i == id));
+        Some(item)
+    }
+
+    /// Every typed item, top-level or owned, in ID order.
+    pub fn items(&self) -> impl Iterator<Item = (&ItemId, &BoardItem)> {
+        self.items.iter()
+    }
+
+    /// The first ID at or after `id` that no item uses, stepping with `KIID::Increment`.
+    pub fn free_id(&self, id: ItemId) -> ItemId {
+        self.items.free_id(id)
+    }
+
+    /// Raw nodes anywhere on the board: raw top-level children plus the raw sub-nodes kept
+    /// inside typed items. Each raw node counts once, whatever it contains.
+    pub fn raw_node_count(&self) -> usize {
+        let top = self
+            .children
+            .iter()
+            .filter(|c| matches!(c, BoardChild::Raw(_)))
+            .count();
+        let inner: usize = self.items.iter().map(|(_, i)| i.raw_node_count()).sum();
+        top + inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Footprint, Kiid, Pad};
+
+    fn header() -> Header {
+        Header {
+            version: 20261031,
+            generator: "pcbnew".into(),
+            generator_version: Some("10.99".into()),
+        }
+    }
+
+    fn id(n: u8) -> Kiid {
+        let mut b = [0; 16];
+        b[15] = n;
+        Kiid::from_bytes(b)
+    }
+
+    #[test]
+    fn typed_and_raw_children_keep_their_order() {
+        let mut board = Board::new(header());
+        board
+            .children
+            .push(BoardChild::Raw(Node::List(vec![Node::Symbol(
+                "general".into(),
+            )])));
+        board
+            .add_item(id(1), BoardItem::Footprint(Footprint::default()))
+            .unwrap();
+        board
+            .add_owned_item(id(2), BoardItem::Pad(Pad::default()))
+            .unwrap();
+        assert_eq!(board.children.len(), 2);
+        assert_eq!(board.children[1], BoardChild::Item(id(1)));
+        assert_eq!(board.raw_node_count(), 1);
+        assert_eq!(board.items().count(), 2);
+    }
+
+    #[test]
+    fn duplicate_ids_are_refused() {
+        let mut board = Board::new(header());
+        board
+            .add_item(id(1), BoardItem::Pad(Pad::default()))
+            .unwrap();
+        assert_eq!(
+            board.add_item(id(1), BoardItem::Pad(Pad::default())),
+            Err(BoardError::DuplicateId(id(1)))
+        );
+        assert_eq!(board.children.len(), 1);
+        assert_eq!(board.free_id(id(1)), id(2));
+    }
+
+    #[test]
+    fn replace_only_touches_existing_items() {
+        let mut board = Board::new(header());
+        assert_eq!(
+            board.replace_item(&id(1), BoardItem::Pad(Pad::default())),
+            None
+        );
+        assert!(board.item(&id(1)).is_none());
+        board
+            .add_item(id(1), BoardItem::Footprint(Footprint::default()))
+            .unwrap();
+        let old = board.replace_item(&id(1), BoardItem::Pad(Pad::default()));
+        assert_eq!(old, Some(BoardItem::Footprint(Footprint::default())));
+        assert_eq!(board.item(&id(1)), Some(&BoardItem::Pad(Pad::default())));
+    }
+
+    #[test]
+    fn remove_drops_the_child_too() {
+        let mut board = Board::new(header());
+        board
+            .add_item(id(1), BoardItem::Pad(Pad::default()))
+            .unwrap();
+        assert!(board.remove_item(&id(1)).is_some());
+        assert!(board.children.is_empty());
+        assert!(board.remove_item(&id(1)).is_none());
+    }
+}
