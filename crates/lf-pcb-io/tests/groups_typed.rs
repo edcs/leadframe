@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use lf_board::{BoardChild, BoardItem, GeneratorKind};
+use lf_board::{BoardChild, BoardItem};
 use lf_pcb_io::{read_board, write_board};
 
 fn boards_under(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -150,5 +150,33 @@ fn ghost_generators_are_dropped_and_unknown_types_refused() {
         "{HEADER}(generated (uuid \"00000000-0000-0000-0000-0000000000d1\") (type nonsense) (layer \"F.Cu\") (members \"00000000-0000-0000-0000-000000000001\"))\n)"
     ));
     assert!(bad.is_err());
-    let _ = GeneratorKind::TuningPattern;
+}
+
+/// An item the model still keeps as a raw node (an image here) can be a group member, as in
+/// KiCad, where it is an item like any other.
+#[test]
+fn a_group_keeps_a_member_that_is_a_raw_node() {
+    let board = read_board(&format!(
+        "{HEADER}(gr_line (start 0 0) (end 1 1) (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000001\"))\n\
+         (image (at 5 5) (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000002\"))\n\
+         (group \"g\" (uuid \"00000000-0000-0000-0000-0000000000a1\") (members \"00000000-0000-0000-0000-000000000001\" \"00000000-0000-0000-0000-000000000002\" \"00000000-0000-0000-0000-0000000000ff\"))\n)"
+    ))
+    .unwrap();
+    let out = write_board(&board).unwrap();
+    assert!(out.contains("(members \"00000000-0000-0000-0000-000000000001\" \"00000000-0000-0000-0000-000000000002\")"));
+    let group = board
+        .items()
+        .find_map(|(_, i)| match i {
+            BoardItem::Group(g) => Some(g.members.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let ids: Vec<String> = group.iter().map(|m| m.as_string()).collect();
+    assert_eq!(
+        ids,
+        [
+            "00000000-0000-0000-0000-000000000001",
+            "00000000-0000-0000-0000-000000000002"
+        ]
+    );
 }

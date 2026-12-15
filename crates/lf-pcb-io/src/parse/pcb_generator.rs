@@ -174,8 +174,7 @@ fn parse_property_value(args: &[Node], section: &str) -> Result<GeneratorValue, 
             return Err(bad(section, "expecting a number, symbol, string or ("));
         }
     };
-    // After a list value the property's own list has nothing more.
-    let used = 1;
-    end(args, used, section)?;
+    // After the value the property's own list has nothing more.
+    end(args, 1, section)?;
     Ok(value)
 }

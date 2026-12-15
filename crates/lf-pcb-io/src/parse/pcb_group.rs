@@ -230,7 +230,12 @@ fn group_like(board: &Board) -> Vec<ItemId> {
 /// An item belongs to one group, so a later group takes a member from an earlier one. A
 /// generator whose layer follows its members takes the layer of a track among them.
 pub(crate) fn resolve_groups(board: &mut Board) {
-    let owner = owners(board);
+    let mut owner = owners(board);
+    // An item kept as a raw node has no arena key, so its UUID stands in for one.
+    let raw = board.raw_item_owners();
+    for (uuid, scope) in &raw {
+        owner.entry(*uuid).or_insert(*scope);
+    }
     let order = group_like(board);
 
     // Resolve each member list to arena keys, in `resolveGroups`' order.
@@ -245,7 +250,10 @@ pub(crate) fn resolve_groups(board: &mut Board) {
         let group_key = *key;
         let mut kept: Vec<ItemId> = Vec::new();
         for uuid in &members {
-            let Some(item) = board.resolve_uuid(uuid) else {
+            let Some(item) = board
+                .resolve_uuid(uuid)
+                .or_else(|| raw.contains_key(uuid).then_some(*uuid))
+            else {
                 continue;
             };
             if owner.get(&item) != owner.get(&group_key) {
@@ -327,7 +335,11 @@ fn contains(resolved: &HashMap<ItemId, Vec<ItemId>>, group: &ItemId, item: &Item
 /// `resolveConstraints`: a member whose item lies in a different footprint scope than the
 /// constraint is dropped. One that no item answers to stays, dangling.
 pub(crate) fn resolve_constraints(board: &mut Board) {
-    let owner = owners(board);
+    let mut owner = owners(board);
+    let raw = board.raw_item_owners();
+    for (uuid, scope) in &raw {
+        owner.entry(*uuid).or_insert(*scope);
+    }
     let mut keys: Vec<ItemId> = Vec::new();
     for (key, item) in board.items() {
         if matches!(item, BoardItem::Constraint(_)) {
@@ -343,9 +355,14 @@ pub(crate) fn resolve_constraints(board: &mut Board) {
         let members = c
             .members
             .iter()
-            .filter(|m| match board.resolve_uuid(&m.item) {
-                Some(item) => owner.get(&item).copied().flatten() == scope,
-                None => true,
+            .filter(|m| {
+                match board
+                    .resolve_uuid(&m.item)
+                    .or_else(|| raw.contains_key(&m.item).then_some(m.item))
+                {
+                    Some(item) => owner.get(&item).copied().flatten() == scope,
+                    None => true,
+                }
             })
             .copied()
             .collect();

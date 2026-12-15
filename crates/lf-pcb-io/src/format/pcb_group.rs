@@ -14,9 +14,10 @@ use super::header::{boolean, list, sym, text};
 /// The member UUIDs as text, sorted as `wxArrayString::Sort` does. With a board, a member no
 /// item answers to is left out.
 pub(super) fn sorted_member_ids(members: &[lf_board::Kiid], board: Option<&Board>) -> Vec<String> {
+    let raw = board.map(Board::raw_item_owners).unwrap_or_default();
     let mut ids: Vec<String> = members
         .iter()
-        .filter(|m| board.is_none_or(|b| b.resolve_uuid(m).is_some()))
+        .filter(|m| board.is_none_or(|b| b.resolve_uuid(m).is_some() || raw.contains_key(m)))
         .map(|m| m.as_string())
         .collect();
     ids.sort();

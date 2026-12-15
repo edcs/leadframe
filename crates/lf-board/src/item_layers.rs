@@ -107,6 +107,43 @@ impl Board {
             .map(|(key, _)| *key)
     }
 
+    /// The UUIDs of the items the model keeps as raw nodes (dimensions, images, tables and the
+    /// like), each with the footprint that holds it, or `None` for one on the board. A group or
+    /// constraint can name such an item as a member.
+    pub fn raw_item_owners(&self) -> std::collections::HashMap<Kiid, Option<ItemId>> {
+        fn uuid_of(node: &lf_sexpr::Node) -> Option<Kiid> {
+            node.children().iter().find_map(|c| match c.head() {
+                Some("uuid") | Some("tstamp") => match c.children() {
+                    [
+                        lf_sexpr::Node::Str(s)
+                        | lf_sexpr::Node::Symbol(s)
+                        | lf_sexpr::Node::Number(s),
+                    ] => Kiid::parse(s),
+                    _ => None,
+                },
+                _ => None,
+            })
+        }
+        let mut out = std::collections::HashMap::new();
+        for child in &self.children {
+            if let crate::BoardChild::Raw(node) = child
+                && let Some(uuid) = uuid_of(node)
+            {
+                out.insert(uuid, None);
+            }
+        }
+        for (key, item) in self.items() {
+            if let BoardItem::Footprint(fp) = item {
+                for (_, node) in &fp.raw {
+                    if let Some(uuid) = uuid_of(node) {
+                        out.insert(uuid, Some(*key));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// `LSET::Seq()`: the layers of the set, in ID order.
     pub fn layer_seq(set: LayerSet) -> Vec<PcbLayerId> {
         (0..PcbLayerId::COUNT)
