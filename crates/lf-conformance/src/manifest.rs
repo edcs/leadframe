@@ -48,6 +48,22 @@ impl Manifest {
         toml::from_str(&text).map_err(|e| format!("parsing {path:?}: {e}"))
     }
 
+    /// Where `cargo xtask corpus` writes the tier-2 boards it built from kicad-yaml, under
+    /// `target/` so the checked-in manifest is the same on a machine without kicad-yaml.
+    pub fn tier2_path(root: &Path) -> PathBuf {
+        root.join("target/corpus/tier2.toml")
+    }
+
+    /// The tier-2 boards, or an empty manifest when none were built on this machine.
+    pub fn load_tier2(root: &Path) -> Result<Manifest, String> {
+        let path = Self::tier2_path(root);
+        if !path.exists() {
+            return Ok(Manifest::default());
+        }
+        let text = fs::read_to_string(&path).map_err(|e| format!("reading {path:?}: {e}"))?;
+        toml::from_str(&text).map_err(|e| format!("parsing {path:?}: {e}"))
+    }
+
     pub fn to_toml(&self) -> Result<String, String> {
         let body = toml::to_string(self).map_err(|e| e.to_string())?;
         Ok(format!(

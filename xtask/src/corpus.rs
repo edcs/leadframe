@@ -2,7 +2,7 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `cargo xtask corpus` and `cargo xtask oracle`.
+//! `cargo xtask corpus` (tiers 1 and 2) and `cargo xtask oracle`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,6 +12,8 @@ use lf_conformance::manifest::CURRENT_FORMAT_VERSION;
 use lf_conformance::oracle;
 use lf_conformance::{Allowlist, Entry, Manifest};
 use lf_sexpr::Node;
+
+use crate::yaml;
 
 const SCAN_ROOTS: [(&str, &str); 2] = [
     ("vendor/kicad/demos", "kicad-demos"),
@@ -43,7 +45,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-fn board_version(tree: &Node) -> u32 {
+pub fn board_version(tree: &Node) -> u32 {
     tree.children()
         .iter()
         .find(|c| c.head() == Some("version"))
@@ -115,7 +117,7 @@ pub fn generate(root: &Path) -> Result<(), String> {
         manifest.boards.len(),
         manifest.boards.len() - current
     );
-    Ok(())
+    yaml::build_tier2(root)
 }
 
 pub fn run_oracle(root: &Path) -> Result<(), String> {

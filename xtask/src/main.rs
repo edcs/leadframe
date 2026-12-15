@@ -6,6 +6,7 @@
 
 mod corpus;
 mod keywords;
+mod yaml;
 
 use std::path::Path;
 use std::process::ExitCode;
