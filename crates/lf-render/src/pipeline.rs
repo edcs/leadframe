@@ -19,6 +19,8 @@ use crate::colors::{Color, ColorTheme};
 use crate::layers::{LayerMask, RenderLayer};
 use crate::scene::Scene;
 
+/// How long `read_pixels` waits for the GPU before giving up.
+const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -413,7 +415,8 @@ impl Renderer {
         Ok(())
     }
 
-    /// The offscreen frame as RGBA bytes, row by row. `None` for a surface renderer.
+    /// The offscreen frame as RGBA bytes, row by row. `None` for a surface renderer, or when the
+    /// GPU doesn't finish within 30 seconds.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_pixels(&self) -> Option<Vec<u8>> {
         let Target::Offscreen { texture } = &self.target else {
@@ -451,7 +454,13 @@ impl Renderer {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r.is_ok());
         });
-        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        // A hung device mustn't hold the caller for ever.
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(READBACK_TIMEOUT),
+            })
+            .ok()?;
         if !rx.recv().ok()? {
             return None;
         }

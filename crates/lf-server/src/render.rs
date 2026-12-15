@@ -11,6 +11,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -40,8 +42,42 @@ pub struct RenderRequest {
     pub px: Option<u32>,
 }
 
-/// The one renderer, or why there isn't one.
-static RENDERER: Mutex<Option<Result<Renderer, String>>> = Mutex::new(None);
+/// The widest view, in millimetres.
+pub const MAX_WIDTH_MM: f64 = 2000.0;
+/// How far from the origin `center` may be, in millimetres, on each axis.
+pub const MAX_CENTER_MM: f64 = 2000.0;
+/// How long a failure to find an adapter is remembered before trying again.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// The shared renderer. Only a working renderer is kept; a failed draw or readback drops it,
+/// so the next render builds a new one.
+struct Slot {
+    renderer: Option<Renderer>,
+    /// Why the last attempt to make one failed, and when.
+    failed: Option<(Instant, String)>,
+}
+
+static RENDERER: Mutex<Slot> = Mutex::new(Slot {
+    renderer: None,
+    failed: None,
+});
+
+/// For tests: how many renderers have been built.
+static BUILDS: AtomicUsize = AtomicUsize::new(0);
+/// For tests: make the next draw fail.
+static FAIL_NEXT: AtomicBool = AtomicBool::new(false);
+
+/// For tests: the number of renderers built so far.
+#[doc(hidden)]
+pub fn renderer_builds() -> usize {
+    BUILDS.load(Ordering::SeqCst)
+}
+
+/// For tests: the next render's draw fails, as a lost device would make it.
+#[doc(hidden)]
+pub fn fail_next_render() {
+    FAIL_NEXT.store(true, Ordering::SeqCst);
+}
 
 /// Checks the arguments that don't need the board.
 pub fn check(request: &RenderRequest) -> Result<(), ApiError> {
@@ -53,18 +89,18 @@ pub fn check(request: &RenderRequest) -> Result<(), ApiError> {
         )));
     }
     if let Some(w) = request.width_mm
-        && (!w.is_finite() || w <= 0.0)
+        && !(w.is_finite() && w > 0.0 && w <= MAX_WIDTH_MM)
     {
         return Err(ApiError::invalid(format!(
-            "width_mm must be a positive number of millimetres, not {w}"
+            "width_mm must be above 0 and at most {MAX_WIDTH_MM} millimetres, not {w}"
         )));
     }
     if let Some((x, y)) = request.center
-        && !(x.is_finite() && y.is_finite() && x.abs() < 2000.0 && y.abs() < 2000.0)
+        && !(x.is_finite() && y.is_finite() && x.abs() <= MAX_CENTER_MM && y.abs() <= MAX_CENTER_MM)
     {
-        return Err(ApiError::invalid(
-            "center must be a point on the board, in millimetres",
-        ));
+        return Err(ApiError::invalid(format!(
+            "center must be within {MAX_CENTER_MM} millimetres of the origin on each axis"
+        )));
     }
     Ok(())
 }
@@ -75,37 +111,62 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
     let board = &input.board;
     let (mask, names) = layer_mask(board, request.layers.as_deref())?;
     let scene = Scene::build_with_variables(board, &input.text_variables);
-    let width = request.px.unwrap_or(DEFAULT_PX);
     let bounds = fit_bounds(&scene);
     let aspect = bounds
         .map(|[x0, y0, x1, y1]| (y1 - y0).max(1.0) / (x1 - x0).max(1.0))
         .unwrap_or(1.0);
-    let height = ((f64::from(width) * aspect).round() as u32).clamp(width.div_ceil(4), width);
+    let (width, height) = picture_size(aspect, request.px.unwrap_or(DEFAULT_PX));
     let (camera, center, width_mm) = view(request, bounds, (width, height));
     let height_mm = f64::from(height) * camera.iu_per_px / 1e6;
 
     let mut slot = RENDERER.lock().unwrap_or_else(|e| e.into_inner());
-    let renderer = slot
-        .get_or_insert_with(|| {
-            pollster::block_on(Renderer::new_offscreen((width, height))).map_err(|e| match e {
-                RenderError::NoAdapter(why)
-                | RenderError::Device(why)
-                | RenderError::Surface(why) => why,
-            })
-        })
-        .as_mut()
-        .map_err(|why| {
-            ApiError::unsupported(format!(
-                "no graphics adapter is available on this server, not even a software one: {why}"
-            ))
-        })?;
+    if slot.renderer.is_none() {
+        if let Some((when, why)) = &slot.failed
+            && when.elapsed() < RETRY_AFTER
+        {
+            return Err(no_adapter(why));
+        }
+        match pollster::block_on(Renderer::new_offscreen((width, height))) {
+            Ok(renderer) => {
+                BUILDS.fetch_add(1, Ordering::SeqCst);
+                slot.renderer = Some(renderer);
+                slot.failed = None;
+            }
+            Err(e) => {
+                let why = match e {
+                    RenderError::NoAdapter(w)
+                    | RenderError::Device(w)
+                    | RenderError::Surface(w) => w,
+                };
+                slot.failed = Some((Instant::now(), why.clone()));
+                return Err(no_adapter(&why));
+            }
+        }
+    }
+    let renderer = slot.renderer.as_mut().expect("a renderer was just made");
     renderer.resize((width, height));
-    renderer
-        .draw(&scene, &camera, &mask)
-        .map_err(|e| ApiError::internal(format!("drawing the board failed: {e}")))?;
-    let rgba = renderer
-        .read_pixels()
-        .ok_or_else(|| ApiError::internal("the picture couldn't be read back from the GPU"))?;
+    let drawn = if FAIL_NEXT.swap(false, Ordering::SeqCst) {
+        Err("a fault was injected".to_string())
+    } else {
+        renderer
+            .draw(&scene, &camera, &mask)
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                renderer
+                    .read_pixels()
+                    .ok_or_else(|| "the picture couldn't be read back from the GPU".to_string())
+            })
+    };
+    let rgba = match drawn {
+        Ok(rgba) => rgba,
+        Err(why) => {
+            // The device may be lost or hung: the next render starts a new renderer.
+            slot.renderer = None;
+            return Err(ApiError::internal(format!(
+                "drawing the board failed: {why}"
+            )));
+        }
+    };
     drop(slot);
 
     let png = encode(&rgba, width, height)?;
@@ -119,6 +180,23 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
         layers: names,
         revision: input.revision,
     })
+}
+
+fn no_adapter(why: &str) -> ApiError {
+    ApiError::unsupported(format!(
+        "no graphics adapter is available on this server, not even a software one: {why}"
+    ))
+}
+
+/// The picture's size: `px` along the longer side of the board's shape (`aspect` is height
+/// over width), the other side following it but at least a quarter of `px`.
+fn picture_size(aspect: f64, px: u32) -> (u32, u32) {
+    let short = |ratio: f64| ((f64::from(px) * ratio).round() as u32).clamp(px.div_ceil(4), px);
+    if aspect <= 1.0 {
+        (px, short(aspect))
+    } else {
+        (short(1.0 / aspect), px)
+    }
 }
 
 /// The layers to draw and their names: the ones asked for, or those the board shows.
@@ -233,4 +311,19 @@ fn encode(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, ApiError> {
     writer.write_image_data(&rgb).map_err(fail)?;
     writer.finish().map_err(fail)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn px_is_the_longer_side() {
+        assert_eq!(picture_size(0.5, 1000), (1000, 500));
+        assert_eq!(picture_size(2.0, 1000), (500, 1000));
+        assert_eq!(picture_size(1.0, 1000), (1000, 1000));
+        assert_eq!(picture_size(0.01, 1000), (1000, 250));
+        assert_eq!(picture_size(100.0, 1000), (250, 1000));
+        assert_eq!(picture_size(0.5, 1), (1, 1));
+    }
 }

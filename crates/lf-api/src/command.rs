@@ -101,38 +101,49 @@ pub enum Command {
         #[serde(default)]
         force: bool,
     },
-    /// Draw the board as a PNG picture, so you can see what you are editing. Returns `png` (the
-    /// image, base64), `width` and `height` in pixels, and the view it drew: `center` and
-    /// `width_mm` (and `height_mm`), in millimetres on the same sheet coordinates every other
-    /// command uses (origin at the top-left, Y pointing down), plus the `layers` shown.
+    /// Draw the board as a PNG picture, so you can see what you are editing.
+    ///
+    /// Returns `png` (the image, base64), `width` and `height` in pixels, `center`, `width_mm`
+    /// and `height_mm` of the view drawn (millimetres, in the same sheet coordinates every
+    /// other command uses: origin at the top-left, Y pointing down), the `layers` shown and the
+    /// board's `revision`.
     ///
     /// With no arguments it draws the whole board, fitted to the Edge.Cuts outline (to
-    /// everything drawn when there is none), 1024 pixels wide, with the layers the board shows
-    /// by default and KiCad's dark background. The picture is as wide as `px` and as tall as the
-    /// board's shape asks (the board's height over its width, kept between a quarter of `px`
-    /// and `px`). Give `center` and `width_mm` to zoom in on a part of the board: the view
-    /// shows that many millimetres across, and the height follows from the same pixel size.
-    /// Either can be left out alone: `center` then stays on the board's middle and `width_mm`
-    /// on the board's width.
+    /// everything drawn when there is none), with the layers the board shows by default on
+    /// KiCad's dark background. `px` is the length of the picture's longer side, 1024 by
+    /// default: the width for a wide board, the height for a tall one. The other side follows
+    /// the board's shape, and is never under a quarter of `px`.
     ///
-    /// Rendering is slow compared with other commands (the first one starts the renderer;
-    /// a large board takes a few seconds) but does not block other commands. It sees the board as it is now, including unsaved edits. Errors:
-    /// `invalid_argument` (`px` over 4096 or 0, a `width_mm` that is not positive, or a layer
-    /// the board doesn't have, which the message names), `unsupported` when the server has no
-    /// graphics adapter, not even a software one.
+    /// To zoom in, give `center` and `width_mm`: the picture then shows that many millimetres
+    /// across. Either can be left out alone: `center` then stays on the board's middle and
+    /// `width_mm` on the board's width. `center` may be up to 2000 mm from the origin on each
+    /// axis, and `width_mm` up to 2000.
+    ///
+    /// The default view fits Edge.Cuts, so items that hang past the outline can be clipped.
+    /// Give a larger `width_mm` and a `center` to see them.
+    ///
+    /// Rendering is slow compared with other commands: the first one starts the renderer, and
+    /// a large board takes a few seconds. It doesn't block other commands. It shows the board
+    /// as it is now, including unsaved edits.
+    ///
+    /// Errors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at
+    /// most 2000, a `center` out of range, or a layer the board doesn't have, which the message
+    /// names), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not
+    /// even a software one.
     RenderPng {
         /// The board point at the middle of the picture, as `[x, y]` in millimetres. Left out,
         /// the middle of the board.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         center: Option<(f64, f64)>,
-        /// How many millimetres the picture's width covers. Left out, the whole board fits.
+        /// How many millimetres the picture's width covers, up to 2000. Left out, the whole board
+        /// fits.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         width_mm: Option<f64>,
         /// The layers to draw, by name (such as `F.Cu` or `Edge.Cuts`); the layers the board
         /// shows by default when left out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layers: Option<Vec<String>>,
-        /// The picture's width in pixels, 1 to 4096. Default 1024.
+        /// The length in pixels of the picture's longer side, 1 to 4096. Default 1024.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         px: Option<u32>,
     },

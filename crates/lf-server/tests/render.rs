@@ -64,11 +64,20 @@ fn rendered(outcome: Result<Value, ApiError>) -> Option<Value> {
     match outcome {
         Ok(result) => Some(result),
         Err(e) if e.code == ErrorCode::Unsupported && e.message.contains("no graphics adapter") => {
-            println!("skipping the render test: {}", e.message);
+            require_render_or_skip(&e.message);
             None
         }
         Err(e) => panic!("render_png failed: {e}"),
     }
+}
+
+/// Fails when `LEADFRAME_REQUIRE_RENDER` is set (as on CI), and otherwise says why the test
+/// is skipping.
+fn require_render_or_skip(why: &str) {
+    let required =
+        std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
+    assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+    println!("skipping the render test: {why}");
 }
 
 struct Picture {
@@ -187,6 +196,8 @@ async fn bad_views_are_refused() {
     for (center, width_mm) in [
         (None, Some(0.0)),
         (None, Some(-3.0)),
+        (None, Some(2000.5)),
+        (Some((5000.0, 0.0)), None),
         (Some((f64::NAN, 0.0)), None),
     ] {
         let error = project
@@ -368,7 +379,7 @@ async fn the_mcp_result_has_an_image_block() {
     if result["isError"] == true {
         let text = result["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("no graphics adapter"), "{text}");
-        println!("skipping the MCP render test: {text}");
+        require_render_or_skip(text);
         server.shutdown().await;
         return;
     }
@@ -386,5 +397,61 @@ async fn the_mcp_result_has_an_image_block() {
     let view: Value = serde_json::from_str(text["text"].as_str().unwrap()).unwrap();
     assert_eq!(view["width"], 320);
     assert!(view.get("png").is_none(), "the picture is sent once");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn render_png_works_over_the_websocket() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let dir = scratch("render_png_works_over_the_websocket");
+    let server: Server = lf_server::start(Config {
+        root: dir.join("project"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        web_dist: dir.join("dist"),
+    })
+    .await
+    .unwrap();
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws", server.local_addr()))
+        .await
+        .unwrap();
+    ws.send(Message::text(
+        json!({"type": "subscribe", "board": BOARD}).to_string(),
+    ))
+    .await
+    .unwrap();
+    ws.send(Message::text(
+        json!({"type": "command", "id": 7, "envelope": {
+        "command": "render_png", "px": 240, "layers": ["Edge.Cuts"]}})
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let Message::Text(text) = ws.next().await.unwrap().unwrap() else {
+                continue;
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            if frame["id"] == 7 {
+                return frame;
+            }
+        }
+    })
+    .await
+    .expect("an answer");
+    if reply["type"] == "error" {
+        let message = reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(message.contains("no graphics adapter"), "{reply}");
+        require_render_or_skip(&message);
+    } else {
+        assert_eq!(reply["type"], "result", "{reply}");
+        assert_eq!(decode(reply["result"]["png"].as_str().unwrap()).width, 240);
+        assert_eq!(reply["result"]["layers"], json!(["Edge.Cuts"]));
+    }
     server.shutdown().await;
 }
