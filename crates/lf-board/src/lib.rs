@@ -11,6 +11,7 @@ pub mod board_stackup;
 pub mod design_settings;
 pub mod eda_text;
 pub mod footprint;
+pub mod footprint_transform;
 pub mod kiid;
 pub mod layer;
 pub mod netinfo;

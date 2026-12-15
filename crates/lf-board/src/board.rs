@@ -46,6 +46,8 @@ pub enum BoardError {
     DuplicateId(ItemId),
     /// No item has this ID.
     NoSuchItem(ItemId),
+    /// The item with this ID isn't a footprint.
+    NotAFootprint(ItemId),
 }
 
 impl fmt::Display for BoardError {
@@ -55,6 +57,7 @@ impl fmt::Display for BoardError {
                 write!(f, "an item with id {id} is already on the board")
             }
             BoardError::NoSuchItem(id) => write!(f, "no item with id {id}"),
+            BoardError::NotAFootprint(id) => write!(f, "item {id} is not a footprint"),
         }
     }
 }
@@ -156,6 +159,11 @@ impl Board {
         self.children
             .retain(|c| !matches!(c, BoardChild::Item(i) if i == id));
         Some(item)
+    }
+
+    /// The arena, for the item operations in other modules of this crate.
+    pub(crate) fn arena_mut(&mut self) -> &mut Arena {
+        &mut self.items
     }
 
     /// Every typed item, top-level or owned, in ID order.
