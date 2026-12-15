@@ -24,7 +24,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Serve a project directory: the web app at `/` and the live connection at `/ws`.
+    /// Serve a project directory: the web app at `/` and the live connection at `/ws` and MCP at `/mcp`.
     Serve {
         /// The project directory. Only boards inside it can be opened.
         project_dir: PathBuf,
@@ -35,6 +35,13 @@ enum Commands {
         /// The built web app.
         #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist"))]
         web_dir: PathBuf,
+    },
+    /// Relay an MCP client that speaks stdio (standard input and output) to a running
+    /// server's `/mcp` endpoint.
+    Mcp {
+        /// The server's MCP endpoint.
+        #[arg(long, default_value = "http://127.0.0.1:4310/mcp")]
+        url: String,
     },
 }
 
@@ -61,6 +68,16 @@ fn main() -> ExitCode {
             bind,
             web_dist: web_dir,
         })),
+        Commands::Mcp { url } => runtime.block_on(async {
+            let input = tokio::io::BufReader::new(tokio::io::stdin());
+            match lf_server::bridge::relay(&url, input, tokio::io::stdout()).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("leadframe mcp: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }),
     }
 }
 
