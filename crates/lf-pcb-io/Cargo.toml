@@ -5,3 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+
+[dependencies]
+lf-board = { path = "../lf-board" }
+lf-sexpr = { path = "../lf-sexpr" }
