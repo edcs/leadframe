@@ -42,7 +42,7 @@
     fill: none;
   }
   .halo {
-    stroke: #001023;
+    stroke: var(--canvas-bg);
     stroke-width: 4.5;
     opacity: 0.75;
   }

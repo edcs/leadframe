@@ -56,6 +56,31 @@ describe('dragging a footprint', () => {
     expect(get(store.notice)?.text).toMatch(/changed/i);
   });
 
+  it('is conditional on the revision seen at the press, not at the release', async () => {
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 200, y: 200 });
+    // An agent's change lands during the drag.
+    store.handleFrame({
+      type: 'change_set',
+      board: 'b',
+      revision: 8,
+      origin: { kind: 'agent', client: 'claude' },
+      items: [],
+    });
+    pointer.up({ x: 200, y: 200 });
+    await settle();
+    expect(link.commands[0].expected_revision).toBe(7);
+  });
+
+  it('keeps the footprint under the pointer when the zoom changes mid-drag', () => {
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 120, y: 200 });
+    // Zoom to 20 px per mm about the origin: the pointer now means other board points.
+    viewer.to_screen = (x: number, y: number) => new Float64Array([x * 20, y * 20]);
+    pointer.move({ x: 240, y: 400 });
+    expect(viewer.previews.at(-1)).toEqual(['a', 12, 20]);
+  });
+
   it('pans on the middle button without touching the footprint', () => {
     pointer.down({ x: 100, y: 200, button: 1, space: false });
     pointer.move({ x: 130, y: 210 });

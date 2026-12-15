@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The browser's end of the live connection (`/ws`): JSON text frames, as docs/interface/v0.md
 // describes them.
-import type { ApiError, ChangeSet } from './api';
+import type { ApiError, ChangeSet, Envelope } from './api';
 
 export type ConnectionState = 'connecting' | 'open' | 'closed';
 
@@ -165,7 +165,7 @@ export class LiveConnection {
   }
 
   /** Sends one command; resolves with its result, or rejects with a `CommandError`. */
-  command(envelope: Record<string, unknown>): Promise<unknown> {
+  command(envelope: Envelope): Promise<unknown> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });

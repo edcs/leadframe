@@ -64,6 +64,8 @@ export class FakeViewer {
     return this.rev;
   }
   set_layer_visible(_name: string, _visible: boolean) {}
+  resize(_w: number, _h: number) {}
+  render() {}
   fit() {
     this.calls.push('fit');
   }

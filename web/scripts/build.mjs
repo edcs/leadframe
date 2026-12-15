@@ -12,4 +12,11 @@ const run = (cmd, args) => execFileSync(cmd, args, { stdio: 'inherit', cwd: web 
 if (!existsSync(join(web, 'src', 'lib', 'wasm', 'lf_wasm_bg.wasm'))) {
   run(process.execPath, [join(web, 'scripts', 'build-wasm.mjs')]);
 }
+// Types first, so a type error stops the build.
+run(join(web, 'node_modules', '.bin', 'svelte-check'), [
+  '--tsconfig',
+  './tsconfig.json',
+  '--compiler-warnings',
+  'state_referenced_locally:ignore',
+]);
 run(join(web, 'node_modules', '.bin', 'vite'), ['build']);

@@ -93,7 +93,6 @@ describe('the live connection and the store', () => {
 
   it('subscribes again when the viewer goes stale', () => {
     const calls: string[] = [];
-    store.openBoard('b.kicad_pcb');
     socket.sent.length = 0;
     // A change set whose text can't be read leaves the replica stale.
     socket.push({

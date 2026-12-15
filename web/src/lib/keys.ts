@@ -7,13 +7,15 @@ export interface KeyLike {
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
-  target: { tagName?: string; isContentEditable?: boolean } | null;
+  /** The element the key went to (an `EventTarget` in the browser). */
+  target: unknown;
   preventDefault(): void;
 }
 
 /** True when typing should go to the element, not to a shortcut. */
-function typing(target: KeyLike['target']): boolean {
-  if (!target) return false;
+function typing(raw: unknown): boolean {
+  if (!raw) return false;
+  const target = raw as { tagName?: string; isContentEditable?: boolean };
   if (target.isContentEditable) return true;
   return ['INPUT', 'TEXTAREA', 'SELECT'].includes((target.tagName ?? '').toUpperCase());
 }

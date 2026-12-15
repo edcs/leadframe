@@ -85,10 +85,7 @@
     height = r.height;
     canvas.width = Math.max(1, Math.round(r.width * dpr));
     canvas.height = Math.max(1, Math.round(r.height * dpr));
-    (viewer as unknown as { resize?(w: number, h: number): void } | null)?.resize?.(
-      canvas.width,
-      canvas.height,
-    );
+    viewer?.resize(canvas.width, canvas.height);
     store?.invalidate();
   }
 
@@ -117,7 +114,7 @@
       if (!dirty || !viewer) return;
       dirty = false;
       const t = performance.now();
-      (viewer as unknown as { render(): void }).render();
+      viewer.render();
       times.push(performance.now() - t);
       if (times.length > 600) times.shift();
     }
@@ -131,10 +128,13 @@
 
 <svelte:window {onkeydown} {onkeyup} />
 
-<div class="host" bind:this={host} class:grab={space} class:grabbing={panning}>
+<div
+  class="host"
+  role="img"
+  aria-label="Board view. Drag a footprint to move it."
+  bind:this={host} class:grab={space} class:grabbing={panning}>
   <canvas
     bind:this={canvas}
-    aria-label="Board"
     {onpointerdown}
     {onpointermove}
     {onpointerup}
@@ -153,7 +153,7 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #001023;
+    background: var(--canvas-bg);
   }
   canvas {
     display: block;

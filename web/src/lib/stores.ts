@@ -2,7 +2,7 @@
 // The app's state, and what the server's frames and the user's actions do to it.
 import { get, writable, type Readable } from 'svelte/store';
 
-import type { Origin } from './api';
+import type { Command, Envelope, Origin } from './api';
 import { CommandError, type ConnectionState, type ServerFrame } from './ws';
 
 export interface LayerInfo {
@@ -36,13 +36,15 @@ export interface ViewerLike {
   pan(dx: number, dy: number): void;
   zoom_at(px: number, py: number, factor: number): void;
   fit(): void;
+  resize(width: number, height: number): void;
+  render(): void;
 }
 
 /** What the store needs from the connection. */
 export interface Link {
   subscribe(board: string): boolean;
   reload(board: string): boolean;
-  command(envelope: Record<string, unknown>): Promise<unknown>;
+  command(envelope: Envelope): Promise<unknown>;
 }
 
 export interface Notice {
@@ -65,6 +67,11 @@ export function normaliseAngle(degrees: number): number {
 }
 
 const NOTICE_MS = 4000;
+/** How long a command waits for the change set of the one before it. */
+const SETTLE_MS = 500;
+
+/** A command's own fields; the store adds the board and the revision. */
+type Fields = { command: Command['command'] } & Record<string, unknown>;
 
 export class BoardStore {
   readonly revision = writable(0);
@@ -87,6 +94,14 @@ export class BoardStore {
   private readonly viewer: ViewerLike;
   private readonly link: Link;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** True from asking for a board until its snapshot arrives. */
+  private awaiting = true;
+  /** True after a stale viewer asked for a snapshot, until one arrives. */
+  private resubscribing = false;
+  /** The newest revision a command result has announced. */
+  private announced = 0;
+  /** The end of the queue of conditional commands. */
+  private tail: Promise<unknown> = Promise.resolve();
 
   constructor(options: { viewer: ViewerLike; link: Link }) {
     this.viewer = options.viewer;
@@ -127,19 +142,30 @@ export class BoardStore {
         if (this.isOtherBoard(frame.board)) break;
         this.conflict.set(true);
         break;
+      case 'error':
+        // An error with no command id answers a subscribe or a reload, so no board is coming.
+        if (frame.id === null) this.say(frame.error.message, true);
+        break;
       default:
         // `result` and `error` frames answer commands; the connection settles those.
         break;
     }
   }
 
+  /** True for a frame about a board other than the open one, and for any frame but a
+   * snapshot while the open board's snapshot is still to come. */
   private isOtherBoard(name: string): boolean {
+    if (this.awaiting) return true;
     const current = get(this.board);
     return current !== null && current !== name;
   }
 
   private loadSnapshot(frame: Extract<ServerFrame, { type: 'snapshot' }>): void {
-    if (this.isOtherBoard(frame.board)) return;
+    // The first snapshot names the board the way the server does, which can differ from what
+    // was asked for (`./a.kicad_pcb` or an absolute path), so it is adopted, not compared.
+    if (!this.awaiting && this.isOtherBoard(frame.board)) return;
+    this.awaiting = false;
+    this.resubscribing = false;
     this.viewer.load_snapshot(frame.text, frame.revision, JSON.stringify(frame.text_variables ?? {}));
     this.board.set(frame.board);
     this.revision.set(frame.revision);
@@ -158,8 +184,11 @@ export class BoardStore {
       // The viewer now holds a half-applied board; the check below fetches a fresh one.
     }
     if (this.viewer.is_stale()) {
-      const board = get(this.board);
-      if (board) this.link.subscribe(board);
+      // One request per episode: every change set until the snapshot arrives finds it stale.
+      if (!this.resubscribing) {
+        this.resubscribing = true;
+        this.resubscribe();
+      }
       return;
     }
     this.revision.set(frame.revision);
@@ -184,6 +213,7 @@ export class BoardStore {
   // Choosing a board.
 
   openBoard(name: string): void {
+    this.awaiting = true;
     this.board.set(name);
     this.selection.set(null);
     this.selectedAt.set(null);
@@ -222,15 +252,59 @@ export class BoardStore {
 
   // Commands.
 
-  /** Sends a command to the open board, conditional on the revision the user has seen. */
-  private send(fields: Record<string, unknown>, conditional: boolean): Promise<unknown> {
-    const envelope: Record<string, unknown> = { board: get(this.board) ?? undefined };
-    if (conditional) envelope.expected_revision = get(this.revision);
-    return this.link.command({ ...envelope, ...fields });
+  /** The revision a conditional command sent now should expect. */
+  expectedRevision(): number {
+    return Math.max(get(this.revision), this.announced);
   }
 
-  move(id: string, x: number, y: number): Promise<unknown> {
-    return this.send({ command: 'move_footprint', id, x, y }, true);
+  /** Waits for the board to reach the newest announced revision, for a short time. */
+  private settle(): Promise<void> {
+    if (get(this.revision) >= this.announced) return Promise.resolve();
+    return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout>;
+      const stop = this.revision.subscribe((r) => {
+        if (r >= this.announced) done();
+      });
+      function done() {
+        clearTimeout(timer);
+        // `stop` is not assigned yet when the first call comes from subscribe itself.
+        queueMicrotask(() => stop());
+        resolve();
+      }
+      timer = setTimeout(done, SETTLE_MS);
+    });
+  }
+
+  /** Runs conditional commands one at a time, each after the previous result and its change. */
+  private serial<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.tail.then(run, run);
+    this.tail = next.catch(() => undefined);
+    return next;
+  }
+
+  /** Sends a command to the open board. A conditional one expects the revision the user
+   * has seen, or `expected` when the caller fixed it earlier (a drag fixes it at the press). */
+  private send(fields: Fields, conditional: boolean, expected?: number): Promise<unknown> {
+    if (conditional && expected === undefined) {
+      return this.serial(async () => {
+        await this.settle();
+        return this.transmit(fields, this.expectedRevision());
+      });
+    }
+    return this.transmit(fields, conditional ? expected : undefined);
+  }
+
+  private async transmit(fields: Fields, expected: number | undefined): Promise<unknown> {
+    const envelope: Record<string, unknown> = { board: get(this.board) ?? undefined };
+    if (expected !== undefined) envelope.expected_revision = expected;
+    const result = await this.link.command({ ...envelope, ...fields } as Envelope);
+    const revision = (result as { revision?: unknown } | null)?.revision;
+    if (typeof revision === 'number') this.announced = Math.max(this.announced, revision);
+    return result;
+  }
+
+  move(id: string, x: number, y: number, expected?: number): Promise<unknown> {
+    return this.send({ command: 'move_footprint', id, x, y }, true, expected);
   }
 
   /** Runs an action and shows its failure, so a key or button never throws. */
@@ -255,10 +329,20 @@ export class BoardStore {
   /** Turns the selected footprint 90 degrees counter-clockwise, as an absolute angle. */
   async rotateSelected(): Promise<boolean> {
     const id = get(this.selection);
-    const fp = id === null ? undefined : this.viewer.footprints().find((f) => f.id === id);
-    if (!fp) return false;
-    const angle = normaliseAngle(fp.angle + 90);
-    return this.attempt(() => this.send({ command: 'rotate_footprint', id: fp.id, angle }, true));
+    if (id === null) return false;
+    return this.attempt(() =>
+      this.serial(async () => {
+        // The angle is read once the previous change has landed, so two quick presses add up.
+        await this.settle();
+        const fp = this.viewer.footprints().find((f) => f.id === id);
+        if (!fp) return;
+        const angle = normaliseAngle(fp.angle + 90);
+        await this.transmit(
+          { command: 'rotate_footprint', id: fp.id, angle },
+          this.expectedRevision(),
+        );
+      }),
+    );
   }
 
   async save(force: boolean): Promise<boolean> {

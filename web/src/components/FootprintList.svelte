@@ -26,7 +26,10 @@
   <ul>
     {#each shown.slice(0, LIMIT) as fp (fp.id)}
       <li>
-        <button class:selected={$selection === fp.id} onclick={() => store.select(fp.id)}>
+        <button
+          class:selected={$selection === fp.id}
+          aria-current={$selection === fp.id ? 'true' : undefined}
+          onclick={() => store.select(fp.id)}>
           <span class="ref mono">{fp.reference || '(none)'}</span>
           <span class="value">{fp.value}</span>
         </button>

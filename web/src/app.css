@@ -34,11 +34,12 @@
   --bg-raised: #131b28;
   --bg-hover: #182233;
   --bg-input: #080d15;
+  --canvas-bg: #001023;
   --line: #1c2636;
   --line-strong: #2a374c;
   --text: #cdd6e4;
-  --text-dim: #8190a8;
-  --text-faint: #566379;
+  --text-dim: #9aa8be;
+  --text-faint: #7f8da5;
   --accent: #4cbfd0;
   --accent-ink: #04141a;
   --accent-soft: rgba(76, 191, 208, 0.14);
@@ -57,11 +58,13 @@
   --bg-raised: #ffffff;
   --bg-hover: #e8edf3;
   --bg-input: #ffffff;
+  /* The viewer always draws KiCad's dark canvas, in either theme. */
+  --canvas-bg: #001023;
   --line: #d3dae4;
   --line-strong: #b7c1d0;
   --text: #1c2533;
-  --text-dim: #566277;
-  --text-faint: #8693a8;
+  --text-dim: #475269;
+  --text-faint: #5a667b;
   --accent: #0a7f92;
   --accent-ink: #ffffff;
   --accent-soft: rgba(10, 127, 146, 0.12);

@@ -8,6 +8,7 @@
   import StatusBar from './components/StatusBar.svelte';
   import init, { Viewer } from './lib/wasm/lf_wasm.js';
   import { BoardStore, type ViewerLike } from './lib/stores';
+  import type { Envelope } from './lib/api';
   import { LiveConnection } from './lib/ws';
 
   let store = $state<BoardStore | null>(null);
@@ -15,6 +16,9 @@
   let boards = $state<string[]>([]);
   let choosing = $state(false);
   let failure = $state('');
+  /** Why the board list couldn't be read, when it couldn't. */
+  let listError = $state('');
+  let chooser = $state<HTMLDivElement>();
   let theme = $state(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 
   let conn: LiveConnection | null = null;
@@ -31,9 +35,12 @@
     const asked = new URLSearchParams(location.search).get('board');
     try {
       const response = await fetch('/boards.json');
+      if (!response.ok) throw new Error(`the server answered ${response.status}`);
       boards = ((await response.json()) as { boards: string[] }).boards;
-    } catch {
+    } catch (e) {
       boards = [];
+      listError = `Can't list the project's boards: ${e instanceof Error ? e.message : e}.`;
+      s.say(listError, true);
     }
     if (asked) return s.openBoard(asked);
     if (boards.length === 1) return s.openBoard(boards[0]);
@@ -62,8 +69,9 @@
   async function oncanvas(canvas: HTMLCanvasElement) {
     try {
       await init();
-      const v = await Viewer.create(canvas);
-      viewer = v as unknown as ViewerLike;
+      // WebGL2 unless the address asks for WebGPU, which is not yet checked on real GPUs.
+      const webgpu = new URLSearchParams(location.search).get('gpu') === 'webgpu';
+      viewer = (await Viewer.create(canvas, webgpu)) as unknown as ViewerLike;
     } catch (e) {
       failure = `The board view can't start: ${e}`;
       return;
@@ -76,7 +84,7 @@
       const link = {
         subscribe: (b: string) => conn?.subscribe(b) ?? false,
         reload: (b: string) => conn?.reload(b) ?? false,
-        command: (e: Record<string, unknown>) =>
+        command: (e: Envelope) =>
           conn ? conn.command(e) : Promise.reject(new Error('Not connected.')),
       };
       const s = new BoardStore({ viewer, link });
@@ -87,6 +95,11 @@
   });
 
   onMount(() => () => conn?.close());
+
+  // The chooser takes focus when it opens, so the keyboard works in it at once.
+  $effect(() => {
+    chooser?.querySelector('button')?.focus();
+  });
 
   function pick(path: string) {
     choosing = false;
@@ -142,7 +155,14 @@
     {#if failure}
       <p class="overlay-msg" role="alert">{failure}</p>
     {:else if choosing && boards.length}
-      <div class="overlay-msg chooser" role="dialog" aria-label="Choose a board">
+      <div
+        class="overlay-msg chooser"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Choose a board"
+        tabindex="-1"
+        bind:this={chooser}
+      >
         <h2>Open a board</h2>
         <ul>
           {#each boards as b (b)}
@@ -151,7 +171,9 @@
         </ul>
       </div>
     {:else if choosing}
-      <p class="overlay-msg">No board files in this project. Add a .kicad_pcb to the folder you served.</p>
+      <p class="overlay-msg" role={listError ? 'alert' : undefined}>
+        {listError || 'No board files in this project. Add a .kicad_pcb to the folder you served.'}
+      </p>
     {/if}
     {#if notice && $notice}
       <div class="notice" class:sticky={$notice.sticky} role="status">
