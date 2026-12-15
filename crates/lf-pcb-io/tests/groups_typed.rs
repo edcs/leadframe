@@ -1,5 +1,5 @@
-// Ported from KiCad: qa/tests/pcbnew/test_board_item.cpp, qa/tests/pcbnew/test_pcb_group.cpp (group membership), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (resolveGroups) @ 2608f6001b
-// Deliberate differences: the KiCad tests build items in memory; these start from the file text, check the typed items of the board model, and save and load through the reader and writer.
+// Ported from KiCad: qa/tests/pcbnew/test_generator_load_save.cpp (GeneratorLoading), qa/tests/pcbnew/test_group_load_save.cpp (GroupsLoadSave), qa/tests/pcbnew/group_saveload.cpp (HealthyGroups, SingleMemberGroupsSaved, InvalidGroups as a read of a cycle), qa/tests/pcbnew/test_tuning_pattern_layer.cpp (SetLayerPropagatesToMemberTracks), qa/tests/pcbnew/constraints/test_constraint_serialization.cpp (RoundTrip, VertexIndexRoundTrip, VertexIndexValidation, MissingShapeMemberPreservedAsError) @ 2608f6001b
+// Deliberate differences: the KiCad tests build items in memory, save them and load them back; these build the file text, read it, write it and read it again. Not ported: DeepCloneGroupMembership, DeepCloneNestedGeneratorMembership and DeepDuplicateGeneratorMembersAreDeepCopied (the model has no clone or duplicate of items), RecoverBaselineFollowsMovedLayer (needs the PNS router), AppendRemapsConstraintMembers (the reader has no append mode), and the GroupsSanityCheck call of InvalidGroups (the reader refuses a cycle instead, which the port checks).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #![cfg(not(target_arch = "wasm32"))]
@@ -206,4 +206,322 @@ fn terminal_pads_are_dropped_after_a_read_and_written_once_set() {
             .unwrap()
             .contains("(terminal_pad \"00000000-0000-0000-0000-0000000000b1\")")
     );
+}
+
+fn vendor_board(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew")
+        .join(name);
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// Reads, checks, writes, reads the written text and checks again, as `LoadAndTestBoardFile`.
+fn load_save_check(name: &str, version: u32, check: impl Fn(&lf_board::Board)) {
+    let board = read_board(&vendor_board(name)).unwrap();
+    assert_eq!(board.header.version, version);
+    check(&board);
+    let again = read_board(&write_board(&board).unwrap()).unwrap();
+    check(&again);
+}
+
+#[test]
+fn generator_loading() {
+    for (name, version) in [
+        ("tuning_generators_load_save.kicad_pcb", 20231231),
+        ("tuning_generators_load_save_v20231212.kicad_pcb", 20231212),
+    ] {
+        load_save_check(name, version, |board| {
+            let wanted = lf_board::Kiid::parse("4f22a815-3048-42b3-86fa-eb71720d35ae").unwrap();
+            let generator = board
+                .items()
+                .find_map(|(_, i)| match i {
+                    BoardItem::Generator(g) if g.uuid == Some(wanted) => Some(g),
+                    _ => None,
+                })
+                .expect("the generator is on the board");
+            assert!(!generator.locked);
+            assert_eq!(generator.name(), "Tuning Pattern");
+            assert_eq!(generator.members.len(), 47);
+        });
+    }
+}
+
+#[test]
+fn groups_load_save() {
+    for (name, version) in [
+        ("groups_load_save.kicad_pcb", 20231231),
+        ("groups_load_save_v20231212.kicad_pcb", 20231212),
+    ] {
+        load_save_check(name, version, |board| {
+            let wanted = lf_board::Kiid::parse("a78cc65c-451e-451e-9147-4460cc669685").unwrap();
+            let group = board
+                .items()
+                .find_map(|(_, i)| match i {
+                    BoardItem::Group(g) if g.uuid == Some(wanted) => Some(g),
+                    _ => None,
+                })
+                .expect("the group is on the board");
+            assert!(group.locked);
+            assert_eq!(group.name, "GroupName");
+            assert_eq!(group.members.len(), 2);
+        });
+    }
+}
+
+/// `SetLayerPropagatesToMemberTracks`: moving the pattern moves its member tracks.
+#[test]
+fn tuning_pattern_layer_follows_to_member_tracks() {
+    let mut board = read_board(&vendor_board("issue17971/issue17971.kicad_pcb")).unwrap();
+    let wanted = lf_board::Kiid::parse("24d674f0-f4fd-411b-8bf7-cc6e9297d826").unwrap();
+    let key = board
+        .items()
+        .find_map(|(k, i)| match i {
+            BoardItem::Generator(g) if g.uuid == Some(wanted) => Some(*k),
+            _ => None,
+        })
+        .unwrap();
+    let layer = |board: &lf_board::Board| match board.item(&key) {
+        Some(BoardItem::Generator(g)) => g.layer,
+        _ => unreachable!(),
+    };
+    assert_eq!(layer(&board), lf_board::PcbLayerId::B_CU);
+    let in2 = lf_board::PcbLayerId(6);
+    assert!(board.set_generator_layer(&key, in2));
+    assert_eq!(layer(&board), in2);
+    let Some(BoardItem::Generator(g)) = board.item(&key) else {
+        unreachable!()
+    };
+    let mut tracks = 0;
+    for member in &g.members {
+        let id = board.resolve_uuid(member).unwrap();
+        match board.item(&id) {
+            Some(BoardItem::Track(t)) => {
+                tracks += 1;
+                assert_eq!(t.layer, in2);
+            }
+            Some(BoardItem::Arc(a)) => {
+                tracks += 1;
+                assert_eq!(a.track.layer, in2);
+            }
+            _ => {}
+        }
+    }
+    assert!(tracks > 0);
+}
+
+// `group_saveload.cpp`'s candidates: nine texts, then the groups in spec order.
+fn text_uuid(n: usize) -> String {
+    format!("00000000-0000-0000-0000-0000000001{n:02}")
+}
+fn group_uuid(n: usize) -> String {
+    format!("00000000-0000-0000-0000-0000000002{n:02}")
+}
+
+/// A board with the nine texts and the groups of `spec`: each entry is a member list, where
+/// `T(n)` is text n and `G(n)` is group n. The fourth and later groups are named `group-n`.
+#[derive(Clone, Copy, Debug)]
+enum M {
+    T(usize),
+    G(usize),
+}
+
+fn spec_board(spec: &[&[M]]) -> String {
+    let mut body = String::new();
+    for n in 0..9 {
+        body.push_str(&format!(
+            "(gr_text \"some text-{n}\" (at 0 0) (layer \"F.SilkS\") (uuid \"{}\") (effects (font (size 1 1) (thickness 0.15))))\n",
+            text_uuid(n)
+        ));
+    }
+    for (n, members) in spec.iter().enumerate() {
+        let ids: Vec<String> = members
+            .iter()
+            .map(|m| match m {
+                M::T(t) => format!("\"{}\"", text_uuid(*t)),
+                M::G(g) => format!("\"{}\"", group_uuid(*g)),
+            })
+            .collect();
+        let name = if n >= 3 {
+            format!("group-{n}")
+        } else {
+            String::new()
+        };
+        body.push_str(&format!(
+            "(group \"{name}\" (uuid \"{}\") (members {}))\n",
+            group_uuid(n),
+            ids.join(" ")
+        ));
+    }
+    format!("{HEADER}{body})")
+}
+
+fn groups_of(board: &lf_board::Board) -> Vec<(String, String, Vec<String>)> {
+    let mut out: Vec<_> = board
+        .items()
+        .filter_map(|(_, i)| match i {
+            BoardItem::Group(g) => {
+                let mut m: Vec<String> = g.members.iter().map(|k| k.as_string()).collect();
+                m.sort();
+                Some((g.uuid.unwrap().as_string(), g.name.clone(), m))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// `HealthyGroups`: the groups read from a file come back unchanged after a write and a read.
+#[test]
+fn healthy_groups() {
+    use M::{G, T};
+    let cases: Vec<Vec<&[M]>> = vec![
+        vec![],
+        vec![&[T(0), T(1)]],
+        vec![&[T(0), T(1)], &[T(2), T(3)]],
+        vec![&[T(0), T(1)], &[T(2), G(0)]],
+        vec![&[T(0), T(1), G(1)], &[T(2), T(3)], &[T(4), G(0)]],
+        vec![&[T(0), T(1)], &[T(2), T(3)], &[G(1), G(0)]],
+        vec![&[T(0), T(1)], &[T(2), T(3)], &[T(4), G(3)], &[T(5), T(6)]],
+    ];
+    for spec in cases {
+        let board = read_board(&spec_board(&spec)).unwrap();
+        let groups = groups_of(&board);
+        assert_eq!(groups.len(), spec.len());
+        for (g, members) in groups.iter().zip(&spec) {
+            assert_eq!(g.2.len(), members.len(), "{spec:?}");
+        }
+        let again = read_board(&write_board(&board).unwrap()).unwrap();
+        assert_eq!(groups_of(&again), groups);
+    }
+}
+
+/// `SingleMemberGroupsSaved`.
+#[test]
+fn single_member_groups_are_saved() {
+    use M::T;
+    let board = read_board(&spec_board(&[&[T(0)]])).unwrap();
+    let again = read_board(&write_board(&board).unwrap()).unwrap();
+    assert_eq!(groups_of(&again).len(), 1);
+}
+
+/// `InvalidGroups`: two groups holding each other make a cycle, which the reader refuses to
+/// build, so no group ends up inside itself.
+#[test]
+fn group_cycles_are_not_built() {
+    use M::{G, T};
+    let board = read_board(&spec_board(&[&[T(0), G(1)], &[T(2), G(0)]])).unwrap();
+    let groups = groups_of(&board);
+    let g0: Vec<_> = groups.iter().filter(|g| g.0 == group_uuid(0)).collect();
+    let g1: Vec<_> = groups.iter().filter(|g| g.0 == group_uuid(1)).collect();
+    let holds = |g: &[&(String, String, Vec<String>)], other: usize| {
+        g.iter().any(|g| g.2.contains(&group_uuid(other)))
+    };
+    assert!(!(holds(&g0, 1) && holds(&g1, 0)));
+}
+
+fn constraint_board(constraints: &str) -> String {
+    format!(
+        "{HEADER}(gr_line (start 0 0) (end 10 0) (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-00000000000a\"))\n\
+         (gr_line (start 0 5) (end 8 6) (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-00000000000b\"))\n{constraints})"
+    )
+}
+
+const A: &str = "00000000-0000-0000-0000-00000000000a";
+const B: &str = "00000000-0000-0000-0000-00000000000b";
+
+fn constraints_of(board: &lf_board::Board) -> Vec<lf_board::Constraint> {
+    let mut v: Vec<_> = board
+        .items()
+        .filter_map(|(_, i)| match i {
+            BoardItem::Constraint(c) => Some((**c).clone()),
+            _ => None,
+        })
+        .collect();
+    v.sort_by_key(|c| c.uuid);
+    v
+}
+
+fn find(cs: &[lf_board::Constraint], t: lf_board::ConstraintType) -> &lf_board::Constraint {
+    cs.iter().find(|c| c.constraint_type == t).unwrap()
+}
+
+/// `RoundTrip`.
+#[test]
+fn constraints_round_trip() {
+    use lf_board::{ConstraintAnchor as An, ConstraintType as Ty};
+    let text = constraint_board(&format!(
+        "(constraint (type parallel) (uuid \"00000000-0000-0000-0000-0000000000c1\") (members (member \"{A}\" whole) (member \"{B}\" whole)))\n\
+         (constraint (type fixed_length) (uuid \"00000000-0000-0000-0000-0000000000c2\") (members (member \"{A}\" start) (member \"{A}\" end)) (value 10) (driving no))\n"
+    ));
+    let board = read_board(&text).unwrap();
+    let again = read_board(&write_board(&board).unwrap()).unwrap();
+    let cs = constraints_of(&again);
+    assert_eq!(cs.len(), 2);
+    let par = find(&cs, Ty::Parallel);
+    assert_eq!(par.members.len(), 2);
+    assert_eq!(par.members[0].anchor, An::Whole);
+    assert_eq!(par.members[0].item.as_string(), A);
+    assert_eq!(par.members[1].item.as_string(), B);
+    assert!(par.driving);
+    assert!(par.value.is_none());
+    let dim = find(&cs, Ty::FixedLength);
+    assert_eq!(dim.members[0].anchor, An::Start);
+    assert_eq!(dim.members[1].anchor, An::End);
+    assert!(!dim.driving);
+    // The value is in internal units, written in mm.
+    assert!((dim.value.unwrap() - 10_000_000.0).abs() < 1e-6);
+}
+
+/// `VertexIndexRoundTrip`.
+#[test]
+fn vertex_index_round_trips() {
+    use lf_board::{ConstraintAnchor as An, ConstraintType as Ty};
+    let text = constraint_board(&format!(
+        "(constraint (type coincident) (uuid \"00000000-0000-0000-0000-0000000000c1\") (members (member \"{A}\" vertex 1) (member \"{B}\" vertex 7)))\n\
+         (constraint (type horizontal) (uuid \"00000000-0000-0000-0000-0000000000c2\") (members (member \"{A}\" start)))\n"
+    ));
+    let out = write_board(&read_board(&text).unwrap()).unwrap();
+    assert!(out.contains(&format!("(member \"{A}\" vertex 1)")));
+    assert!(!out.contains("start 1") && !out.contains("start -1"));
+    let cs = constraints_of(&read_board(&out).unwrap());
+    let c = find(&cs, Ty::Coincident);
+    assert_eq!(c.members[0].anchor, An::Vertex);
+    assert_eq!(c.members[0].index, 1);
+    assert_eq!(c.members[1].index, 7);
+    let d = find(&cs, Ty::Horizontal);
+    assert_eq!(d.members[0].anchor, An::Start);
+    assert_eq!(d.members[0].index, -1);
+}
+
+/// `VertexIndexValidation`.
+#[test]
+fn vertex_index_is_validated() {
+    use lf_board::ConstraintAnchor as An;
+    let variant = |member: &str| {
+        read_board(&constraint_board(&format!(
+            "(constraint (type horizontal) (uuid \"00000000-0000-0000-0000-0000000000c1\") (members (member \"{A}\" {member})))\n"
+        )))
+    };
+    let board = variant("vertex").unwrap();
+    let cs = constraints_of(&board);
+    assert_eq!(cs[0].members[0].anchor, An::Vertex);
+    assert_eq!(cs[0].members[0].index, -1);
+    assert!(variant("start 4").is_err());
+    assert!(variant("vertex garbage").is_err());
+}
+
+/// `MissingShapeMemberPreservedAsError`.
+#[test]
+fn a_member_naming_no_item_is_kept() {
+    let dangling = "00000000-0000-0000-0000-0000000000ff";
+    let text = constraint_board(&format!(
+        "(constraint (type coincident) (uuid \"00000000-0000-0000-0000-0000000000c1\") (members (member \"{A}\" end) (member \"{dangling}\" start)))\n"
+    ));
+    let again = read_board(&write_board(&read_board(&text).unwrap()).unwrap()).unwrap();
+    let cs = constraints_of(&again);
+    assert_eq!(cs.len(), 1);
+    let items: Vec<String> = cs[0].members.iter().map(|m| m.item.as_string()).collect();
+    assert!(items.contains(&A.to_string()));
+    assert!(items.contains(&dangling.to_string()));
 }

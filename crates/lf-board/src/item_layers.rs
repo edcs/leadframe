@@ -144,6 +144,33 @@ impl Board {
         out
     }
 
+    /// `PCB_TUNING_PATTERN::SetLayer` (other generators: `PCB_GENERATOR::SetLayer`): the
+    /// generator's layer changes, and for a tuning pattern so does the layer of each member
+    /// track and arc. `false` when `id` is not a generator.
+    pub fn set_generator_layer(&mut self, id: &ItemId, layer: PcbLayerId) -> bool {
+        let Some(BoardItem::Generator(g)) = self.item_mut(id) else {
+            return false;
+        };
+        g.layer = layer;
+        if g.kind != crate::GeneratorKind::TuningPattern {
+            return true;
+        }
+        let members: Vec<ItemId> = g
+            .members
+            .clone()
+            .iter()
+            .filter_map(|m| self.resolve_uuid(m))
+            .collect();
+        for key in members {
+            match self.item_mut(&key) {
+                Some(BoardItem::Track(t)) => t.layer = layer,
+                Some(BoardItem::Arc(a)) => a.track.layer = layer,
+                _ => {}
+            }
+        }
+        true
+    }
+
     /// `LSET::Seq()`: the layers of the set, in ID order.
     pub fn layer_seq(set: LayerSet) -> Vec<PcbLayerId> {
         (0..PcbLayerId::COUNT)
