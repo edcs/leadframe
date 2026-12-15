@@ -22,6 +22,7 @@ pub mod page_info;
 pub mod pcb_barcode;
 pub mod pcb_constraint;
 pub mod pcb_dimension;
+pub mod pcb_drill_chart;
 pub mod pcb_drill_map;
 pub mod pcb_field;
 pub mod pcb_generator;
@@ -72,6 +73,11 @@ pub use page_info::{PageInfo, PageSizeType};
 pub use pcb_barcode::{Barcode, BarcodeEcc, BarcodeKind};
 pub use pcb_constraint::{Constraint, ConstraintAnchor, ConstraintMember, ConstraintType};
 pub use pcb_dimension::{ArrowDirection, DimOrientation, DimUnits, Dimension, DimensionKind};
+pub use pcb_drill_chart::{
+    ColumnDef, DRILL_CHART_COLUMNS, DRILL_CHART_DEFAULT_PRECISION, DRILL_CHART_DEFAULT_UNITS,
+    DrillChart, DrillChartFilter, GeneratedAlign, GeneratedColumn, GeneratedUnits, column_token,
+    find_column, find_column_token, validate_columns,
+};
 pub use pcb_drill_map::{DrillMap, is_documentation_layer};
 pub use pcb_field::{Field, FieldId};
 pub use pcb_generator::{Generator, GeneratorKind, GeneratorValue};

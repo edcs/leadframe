@@ -51,7 +51,7 @@
 # The conversion test also fails when a listed board starts to match and when an unlisted one
 # differs.
 [conversion_pending]
-"vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb" = { class = "raw", head = "kicad_pcb > drill_chart > cells > table_cell", reason = "drill charts are still kept raw" }
+"vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb" = { class = "other", head = "kicad_pcb > drill_chart > cells > table_cell", reason = "KiCad builds a drill chart's cells again from the board's holes when it saves, which adds the unit to a diameter (\"0.30\" becomes \"0.30 mm\"); the hole enumeration and the cell layout are not ported" }
 "vendor/kicad/qa/data/pcbnew/connect/connect.kicad_pcb" = { class = "raw", head = "kicad_pcb > embedded_files > file > checksum", reason = "embedded files are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/drc_via_stack/CoaxialButSeparatedMicroviasAreNotOneStack.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_text > uuid", reason = "KiCad invents the UUID of a text that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/dielectric-sublayer.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }

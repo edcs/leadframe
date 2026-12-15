@@ -93,6 +93,7 @@ fn item_sort_key(item: &BoardItem) -> Result<SortKey, WriteError> {
         | BoardItem::Text(_)
         | BoardItem::TextBox(_)
         | BoardItem::Target(_)
+        | BoardItem::DrillChart(_)
         | BoardItem::DrillMap(_)
         | BoardItem::Barcode(_)
         | BoardItem::Table(_)
@@ -244,6 +245,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         BoardItem::Text(t) => Some(t.layer),
         BoardItem::TextBox(t) => Some(t.shape.layer),
         BoardItem::Target(t) => Some(t.layer),
+        BoardItem::DrillChart(c) => Some(c.table.layer),
         BoardItem::DrillMap(m) => Some(m.layer),
         BoardItem::Barcode(b) => Some(b.layer),
         BoardItem::Table(t) => Some(t.layer),
@@ -257,6 +259,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         (BoardItem::TextBox(x), BoardItem::TextBox(y)) => x.compare(y),
         // A target has no comparison of its own: the UUID decides.
         (BoardItem::Target(_), BoardItem::Target(_)) => Ordering::Equal,
+        (BoardItem::DrillChart(_), BoardItem::DrillChart(_)) => Ordering::Equal,
         (BoardItem::DrillMap(_), BoardItem::DrillMap(_)) => Ordering::Equal,
         (BoardItem::Barcode(x), BoardItem::Barcode(y)) => x.compare(y, None, None),
         (BoardItem::Table(x), BoardItem::Table(y)) => x.compare(y),
@@ -269,6 +272,7 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         BoardItem::Text(t) => t.uuid.unwrap_or(id),
         BoardItem::TextBox(t) => t.uuid.unwrap_or(id),
         BoardItem::Target(t) => t.uuid.unwrap_or(id),
+        BoardItem::DrillChart(c) => c.table.uuid.unwrap_or(id),
         BoardItem::DrillMap(m) => m.uuid.unwrap_or(id),
         BoardItem::Barcode(b) => b.uuid.unwrap_or(id),
         BoardItem::Table(t) => t.uuid.unwrap_or(id),

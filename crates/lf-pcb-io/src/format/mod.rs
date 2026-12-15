@@ -14,6 +14,7 @@ pub(crate) mod header;
 pub(crate) mod pad;
 pub(crate) mod pcb_barcode;
 pub(crate) mod pcb_dimension;
+pub(crate) mod pcb_drill_chart;
 pub(crate) mod pcb_drill_map;
 pub(crate) mod pcb_generator;
 pub(crate) mod pcb_group;
@@ -68,6 +69,7 @@ pub(crate) fn format_item(
         BoardItem::Dimension(dim) => Ok(Some(pcb_dimension::format_dimension(dim, None))),
         BoardItem::Table(table) => Ok(Some(pcb_table::format_table(table, None))),
         BoardItem::Barcode(barcode) => Ok(Some(pcb_barcode::format_barcode(barcode, None))),
+        BoardItem::DrillChart(chart) => Ok(Some(pcb_drill_chart::format_drill_chart(chart))),
         BoardItem::DrillMap(map) => Ok(Some(pcb_drill_map::format_drill_map(map))),
         BoardItem::Point(point) => Ok(Some(pcb_point::format_point(point))),
         BoardItem::Target(target) => Ok(Some(pcb_point::format_target(target))),

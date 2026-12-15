@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    Arc, Barcode, Constraint, Dimension, DimensionKind, DrillMap, Field, Footprint, Generator,
-    Group, KicadT, Pad, Point, ReferenceImage, Shape, Table, Target, Text, TextBox, Track, Via,
-    Zone,
+    Arc, Barcode, Constraint, Dimension, DimensionKind, DrillChart, DrillMap, Field, Footprint,
+    Generator, Group, KicadT, Pad, Point, ReferenceImage, Shape, Table, Target, Text, TextBox,
+    Track, Via, Zone,
 };
 
 /// One typed item in a board's arena.
@@ -28,6 +28,7 @@ pub enum BoardItem {
     Group(Box<Group>),
     Generator(Box<Generator>),
     Constraint(Box<Constraint>),
+    DrillChart(Box<DrillChart>),
     DrillMap(Box<DrillMap>),
     Barcode(Box<Barcode>),
     ReferenceImage(Box<ReferenceImage>),
@@ -54,6 +55,7 @@ impl BoardItem {
             BoardItem::Group(_) => KicadT::PcbGroupT,
             BoardItem::Generator(_) => KicadT::PcbGeneratorT,
             BoardItem::Constraint(_) => KicadT::PcbConstraintT,
+            BoardItem::DrillChart(_) => KicadT::PcbDrillChartT,
             BoardItem::DrillMap(_) => KicadT::PcbDrillMapT,
             BoardItem::Barcode(_) => KicadT::PcbBarcodeT,
             BoardItem::ReferenceImage(_) => KicadT::PcbReferenceImageT,
@@ -86,6 +88,7 @@ impl BoardItem {
             BoardItem::Group(i) => i.raw_node_count(),
             BoardItem::Generator(i) => i.raw_node_count(),
             BoardItem::Constraint(i) => i.raw_node_count(),
+            BoardItem::DrillChart(i) => i.raw_node_count(),
             BoardItem::DrillMap(i) => i.raw_node_count(),
             BoardItem::Barcode(i) => i.raw_node_count(),
             BoardItem::ReferenceImage(i) => i.raw_node_count(),
@@ -112,6 +115,7 @@ impl BoardItem {
             BoardItem::Group(i) => i.uuid,
             BoardItem::Generator(i) => i.uuid,
             BoardItem::Constraint(i) => i.uuid,
+            BoardItem::DrillChart(i) => i.table.uuid,
             BoardItem::DrillMap(i) => i.uuid,
             BoardItem::Barcode(i) => i.uuid,
             BoardItem::ReferenceImage(i) => i.uuid,

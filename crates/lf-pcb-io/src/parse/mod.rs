@@ -24,6 +24,7 @@ pub(crate) mod mock;
 pub(crate) mod pad;
 pub(crate) mod pcb_barcode;
 pub(crate) mod pcb_dimension;
+pub(crate) mod pcb_drill_chart;
 pub(crate) mod pcb_drill_map;
 pub(crate) mod pcb_generator;
 pub(crate) mod pcb_group;
@@ -267,6 +268,15 @@ pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, R
             Ok(Parsed::Item(ParsedItem {
                 id,
                 item: BoardItem::Barcode(Box::new(barcode)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("drill_chart") => {
+            let chart = pcb_drill_chart::parse_pcb_drill_chart(node, ctx)?;
+            let id = ctx.alloc_id(chart.table.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::DrillChart(Box::new(chart)),
                 owned: Vec::new(),
             }))
         }
