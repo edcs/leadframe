@@ -300,3 +300,65 @@ fn rotate_turns_a_back_footprint_and_keeps_its_text_upright() {
     };
     assert_eq!(reference.text.attributes.h_align, swapped);
 }
+
+/// A board in the current file layout with one footprint at (20, 0) holding `children`.
+fn board_with_footprint(children: &str) -> String {
+    format!(
+        "(kicad_pcb\n\t(version 20261031)\n\t(generator \"pcbnew\")\n\t(generator_version \"10.99\")\n\t(general\n\t\t(thickness 1.6)\n\t)\n\t(paper \"A4\")\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t\t(5 \"F.SilkS\" user \"F.Silkscreen\")\n\t\t(35 \"F.Fab\" user)\n\t)\n\t(footprint \"Lib:Part\"\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"00000000-0000-0000-0000-000000000001\")\n\t\t(transform\n\t\t\t(translate 20 0)\n\t\t\t(rotate 0)\n\t\t\t(scale 1 1)\n\t\t)\n{children}\t)\n)\n"
+    )
+}
+
+fn only_footprint(board: &Board) -> ItemId {
+    board
+        .children
+        .iter()
+        .find_map(|c| match c {
+            BoardChild::Item(id) if matches!(board.item(id), Some(BoardItem::Footprint(_))) => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A raw dimension or reference image inside a footprint is written in board coordinates, which
+/// only its own family can work out again, so the footprint refuses to move or turn and the
+/// board is left as it was.
+#[test]
+fn footprint_with_a_raw_dimension_or_image_refuses_to_move() {
+    for (kind, child) in [
+        (
+            "dimension",
+            "\t\t(dimension\n\t\t\t(type aligned)\n\t\t\t(layer \"F.Fab\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000002\")\n\t\t\t(pts\n\t\t\t\t(xy 20 0) (xy 25 0)\n\t\t\t)\n\t\t)\n",
+        ),
+        (
+            "image",
+            "\t\t(image\n\t\t\t(at 20 0)\n\t\t\t(layer \"F.Fab\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000003\")\n\t\t)\n",
+        ),
+    ] {
+        let mut board = read_board(&board_with_footprint(child)).unwrap();
+        let id = only_footprint(&board);
+        let before = write_board(&board).unwrap();
+        let refused = lf_board::BoardError::UntypedFootprintChild {
+            footprint: id,
+            kind: kind.into(),
+        };
+        assert_eq!(
+            board.set_footprint_position(&id, Vector2I::new(30 * MM, 0)),
+            Err(refused.clone())
+        );
+        assert_eq!(
+            board.set_footprint_orientation(&id, EdaAngle(90.0)),
+            Err(refused.clone())
+        );
+        assert_eq!(
+            board.move_footprint(&id, Vector2I::new(MM, 0)),
+            Err(refused.clone())
+        );
+        assert_eq!(
+            board.rotate_footprint(&id, Vector2I::default(), EdaAngle(90.0)),
+            Err(refused)
+        );
+        assert_eq!(write_board(&board).unwrap(), before, "{kind}");
+    }
+}

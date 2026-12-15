@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::Move, Rotate, SetPosition, SetOrientation), pcbnew/pad.cpp (PAD::SetOrientation, GetOrientation, OnFootprintTransformed), pcbnew/pcb_text.cpp (OnFootprintTransformed, KeepUpright), pcbnew/pcb_textbox.cpp (OnFootprintTransformed) @ 2608f6001b
-// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A pad not typed yet is a raw node holding its board angle, so turning its footprint rewrites that angle as `PAD::GetOrientation` would give it. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept. Flipping a footprint isn't here: it has to flip its pads' layers, which needs pads typed.
+// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A pad not typed yet is a raw node holding its board angle, so turning its footprint rewrites that angle as `PAD::GetOrientation` would give it. A raw dimension or reference image holds board coordinates that only its family can recompute, so a footprint holding one refuses to move until that family is typed. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept. Flipping a footprint isn't here: it has to flip its pads' layers, which needs pads typed.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Moving and turning a footprint, as `FOOTPRINT::SetPosition`, `SetOrientation`, `Move` and
@@ -18,6 +18,19 @@ impl Board {
     ) -> Result<(TransformTrs, Vec<ItemId>, Vec<ItemId>), BoardError> {
         match self.item(id) {
             Some(BoardItem::Footprint(fp)) => {
+                // Dimensions and reference images write board coordinates, which only their
+                // own families can work out again from the footprint's transform.
+                if let Some(kind) = fp
+                    .raw
+                    .iter()
+                    .filter_map(|(_, node)| node.head())
+                    .find(|head| matches!(*head, "dimension" | "image"))
+                {
+                    return Err(BoardError::UntypedFootprintChild {
+                        footprint: *id,
+                        kind: kind.to_string(),
+                    });
+                }
                 Ok((fp.transform, fp.fields.clone(), fp.drawings.clone()))
             }
             Some(_) => Err(BoardError::NotAFootprint(*id)),

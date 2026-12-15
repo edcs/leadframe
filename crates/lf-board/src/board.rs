@@ -48,6 +48,10 @@ pub enum BoardError {
     NoSuchItem(ItemId),
     /// The item with this ID isn't a footprint.
     NotAFootprint(ItemId),
+    /// The footprint holds a child of a family not typed yet that a file gives in board
+    /// coordinates (`dimension` or `image`), so it can't be moved or turned without leaving
+    /// that child behind.
+    UntypedFootprintChild { footprint: ItemId, kind: String },
 }
 
 impl fmt::Display for BoardError {
@@ -58,6 +62,10 @@ impl fmt::Display for BoardError {
             }
             BoardError::NoSuchItem(id) => write!(f, "no item with id {id}"),
             BoardError::NotAFootprint(id) => write!(f, "item {id} is not a footprint"),
+            BoardError::UntypedFootprintChild { footprint, kind } => write!(
+                f,
+                "footprint {footprint} holds a `{kind}`, which can't move with it yet"
+            ),
         }
     }
 }
