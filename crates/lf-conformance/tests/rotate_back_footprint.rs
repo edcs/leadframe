@@ -2,7 +2,7 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Turns a back-side footprint of a demo board, saves it, and asks kicad-cli where the
+//! Moves and turns a back-side footprint of a demo board, saves it, and asks kicad-cli where the
 //! footprint is. Skips when kicad-cli isn't installed, unless `LEADFRAME_REQUIRE_ORACLE` is set.
 
 use std::path::Path;
@@ -11,7 +11,7 @@ use std::process::Command;
 use lf_board::{Board, BoardChild, BoardItem, ItemId};
 use lf_conformance::manifest::workspace_root;
 use lf_conformance::oracle::{find_cli_from_env, require_oracle_from_env};
-use lf_geom::EdaAngle;
+use lf_geom::{EdaAngle, Vector2I};
 use lf_pcb_io::{read_board, write_board};
 
 /// The key of the footprint whose reference is `reference`.
@@ -58,24 +58,62 @@ fn run(cli: &Path, args: &[&str], file: &Path) {
 ///
 /// PosX is the footprint's x in mm (`%f`), PosY its y negated, Rot
 /// `GetOrientation().AsDegrees()`, and Side `top` or `bottom`.
-fn row<'a>(csv: &'a str, reference: &str) -> Vec<(&'a str, &'a str)> {
+fn row(csv: &str, reference: &str) -> Vec<(String, String)> {
     let mut lines = csv.lines();
-    let header: Vec<&str> = lines.next().unwrap().split(',').collect();
+    let header = csv_cells(lines.next().unwrap());
     for line in lines {
-        let cells: Vec<&str> = line.split(',').map(|c| c.trim_matches('"')).collect();
-        let named: Vec<(&str, &str)> = header.iter().copied().zip(cells).collect();
-        if named.iter().any(|(h, v)| *h == "Ref" && *v == reference) {
+        let named: Vec<(String, String)> = header.iter().cloned().zip(csv_cells(line)).collect();
+        if named.iter().any(|(h, v)| h == "Ref" && v == reference) {
             return named;
         }
     }
     panic!("no {reference} in\n{csv}");
 }
 
-fn cell<'a>(row: &[(&str, &'a str)], name: &str) -> &'a str {
-    row.iter()
-        .find(|(h, _)| *h == name)
+/// The cells of one CSV line. A quoted cell may hold commas, and `""` inside quotes is a
+/// quote.
+fn csv_cells(line: &str) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => cells.push(std::mem::take(&mut cell)),
+            c => cell.push(c),
+        }
+    }
+    cells.push(cell);
+    cells
+}
+
+fn cell<'a>(row: &'a [(String, String)], name: &str) -> &'a str {
+    &row.iter()
+        .find(|(h, _)| h == name)
         .unwrap_or_else(|| panic!("no column {name}"))
         .1
+}
+
+#[test]
+fn csv_cells_keep_quoted_commas() {
+    assert_eq!(
+        csv_cells(r#""R1","10k, 1%","R_0603",1.000000,-2.000000,90.000000,top"#),
+        [
+            "R1",
+            "10k, 1%",
+            "R_0603",
+            "1.000000",
+            "-2.000000",
+            "90.000000",
+            "top"
+        ]
+    );
+    assert_eq!(csv_cells(r#""say ""hi""",x"#), [r#"say "hi""#, "x"]);
 }
 
 #[test]
@@ -95,6 +133,9 @@ fn rotate_back_footprint() {
     .unwrap();
     let mut board = read_board(&text).unwrap();
     let id = by_reference(&board, "JP1");
+    // Both moved and turned, so the export checks the position and the rotation.
+    let moved = Vector2I::new(150_500_000, 100_250_000);
+    board.set_footprint_position(&id, moved).unwrap();
     board
         .set_footprint_orientation(&id, EdaAngle(90.0))
         .unwrap();
@@ -103,6 +144,7 @@ fn rotate_back_footprint() {
     };
     assert!(fp.is_flipped());
     let (pos, rot) = (fp.position(), fp.orientation());
+    assert_eq!(pos, moved);
     let ours = write_board(&board).unwrap();
 
     let dir = root.join("target/tmp/rotate_back_footprint");
