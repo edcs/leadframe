@@ -434,6 +434,16 @@ impl Footprint {
     pub fn raw_node_count(&self) -> usize {
         self.raw.len()
     }
+
+    /// The head of each raw sub-node, in file order.
+    pub fn raw_node_heads(&self) -> Vec<String> {
+        self.raw.iter().map(|(_, n)| raw_head(n)).collect()
+    }
+}
+
+/// The head of a raw node, or `(atom)` for one that isn't a list.
+pub(crate) fn raw_head(node: &Node) -> String {
+    node.head().unwrap_or("(atom)").to_string()
 }
 
 #[cfg(test)]
