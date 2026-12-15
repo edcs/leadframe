@@ -16,6 +16,14 @@ use replica::Replica;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+/// Makes a panic show its message in the browser's console, where it would otherwise be a bare
+/// `unreachable`.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(start)]
+pub fn start() {
+    console_error_panic_hook::set_once();
+}
+
 /// The browser's board replica and the view onto it.
 #[wasm_bindgen]
 pub struct Viewer {
