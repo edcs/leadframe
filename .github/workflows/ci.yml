@@ -51,4 +51,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: >-
           cargo build --target wasm32-unknown-unknown
-          -p lf-sexpr -p lf-geom -p lf-board -p lf-pcb-io -p lf-commit -p lf-api -p lf-render
+          -p lf-sexpr -p lf-geom -p lf-board -p lf-pcb-io -p lf-commit -p lf-api -p lf-render -p lf-wasm
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-directories: target/tools
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the wasm bindings (installs the pinned wasm-bindgen-cli)
+        run: pnpm -C web build:wasm
+      - run: pnpm -C web test -- --maxWorkers=4
