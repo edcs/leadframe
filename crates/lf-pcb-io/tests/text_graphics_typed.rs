@@ -135,10 +135,8 @@ fn a_duplicate_uuid_across_two_graphics_stays_distinct_and_writes_back_unchanged
     }
     let written = write_board(&board).unwrap();
     assert_eq!(written.matches(&format!("(uuid \"{uuid}\")")).count(), 2);
-    assert_eq!(
-        read_board(&written).unwrap().children.len(),
-        board.children.len()
-    );
+    // The written board also has the `embedded_fonts` node that the file lacked.
+    assert_eq!(read_board(&written).unwrap().items().count(), ids.len());
 }
 
 /// A shape or text that the file gave no UUID writes none.

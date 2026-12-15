@@ -40,7 +40,10 @@ fn old_format_without_raw_children_writes() {
     let board = read_board("(kicad_pcb (version 20221018) (generator pcbnew))").unwrap();
     assert_eq!(
         write_board(&board).unwrap(),
-        format!("{}{DEFAULT_SECTIONS})\n", stamped_header())
+        format!(
+            "{}{DEFAULT_SECTIONS}\t(embedded_fonts no)\n)\n",
+            stamped_header()
+        )
     );
 }
 
@@ -67,7 +70,13 @@ fn header_is_always_stamped() {
     let out = roundtrip(
         "(kicad_pcb (version 20260206) (generator \"some_script\") (generator_version \"1.0\")\n  (general (thickness 1.6))\n)\n",
     );
-    assert_eq!(out, format!("{}{DEFAULT_SECTIONS})\n", stamped_header()));
+    assert_eq!(
+        out,
+        format!(
+            "{}{DEFAULT_SECTIONS}\t(embedded_fonts no)\n)\n",
+            stamped_header()
+        )
+    );
 }
 
 #[test]
