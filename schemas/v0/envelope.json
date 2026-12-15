@@ -1,7 +1,7 @@
 {
   "$defs": {
     "BatchStep": {
-      "description": "The commands a batch takes, as its schema gives them. [`Command::Batch`] holds [`Command`]s, and the dispatcher refuses any other kind with `batch_failed`.",
+      "description": "A command that can go in a batch: `move_footprint` or `rotate_footprint`.",
       "oneOf": [
         {
           "description": "As the `move_footprint` command: the anchor to (`x`, `y`) in millimetres.",

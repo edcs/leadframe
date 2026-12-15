@@ -132,8 +132,9 @@ impl Command {
     }
 }
 
-/// The commands a batch takes, as its schema gives them. [`Command::Batch`] holds
-/// [`Command`]s, and the dispatcher refuses any other kind with `batch_failed`.
+// The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
+// refuses any kind but these two with `batch_failed`.
+/// A command that can go in a batch: `move_footprint` or `rotate_footprint`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum BatchStep {
