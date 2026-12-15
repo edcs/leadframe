@@ -123,9 +123,9 @@ fn old_format_boards_resave_cleanly() {
     );
     oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    if skipped == 0 {
-        if let Err(e) = check_pending("resave_pending", &pending, &observed) {
-            panic!("{e}");
-        }
+    if skipped == 0
+        && let Err(e) = check_pending("resave_pending", &pending, &observed)
+    {
+        panic!("{e}");
     }
 }

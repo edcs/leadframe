@@ -111,10 +111,10 @@ fn input_conversion_matches_kicad() {
     }
     oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
     report_conversion(&root, &results, &pending);
-    if skipped == 0 {
-        if let Err(e) = check_pending("conversion_pending", &pending, &observed) {
-            panic!("{e}");
-        }
+    if skipped == 0
+        && let Err(e) = check_pending("conversion_pending", &pending, &observed)
+    {
+        panic!("{e}");
     }
 }
 
