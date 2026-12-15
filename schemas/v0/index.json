@@ -68,9 +68,9 @@
       "schema": "commands/save.json"
     },
     {
-      "description": "Reserved: render the board to a PNG. Returns `unsupported` in this version.",
+      "description": "Draw the board as a PNG picture, so you can see what you are editing. Returns `png` (the image, base64), `width` and `height` in pixels, and the view it drew: `center` and `width_mm` (and `height_mm`), in millimetres on the same sheet coordinates every other command uses (origin at the top-left, Y pointing down), plus the `layers` shown.\n\nWith no arguments it draws the whole board, fitted to the Edge.Cuts outline (to everything drawn when there is none), 1024 pixels wide, with the layers the board shows by default and KiCad's dark background. The picture is as wide as `px` and as tall as the board's shape asks (the board's height over its width, kept between a quarter of `px` and `px`). Give `center` and `width_mm` to zoom in on a part of the board: the view shows that many millimetres across, and the height follows from the same pixel size. Either can be left out alone: `center` then stays on the board's middle and `width_mm` on the board's width.\n\nRendering is slow compared with other commands (the first one starts the renderer; a large board takes a few seconds) but does not block other commands. It sees the board as it is now, including unsaved edits. Errors: `invalid_argument` (`px` over 4096 or 0, a `width_mm` that is not positive, or a layer the board doesn't have, which the message names), `unsupported` when the server has no graphics adapter, not even a software one.",
       "name": "render_png",
-      "result": null,
+      "result": "results/rendered_png.json",
       "schema": "commands/render_png.json"
     }
   ],

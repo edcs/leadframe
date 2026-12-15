@@ -101,14 +101,40 @@ pub enum Command {
         #[serde(default)]
         force: bool,
     },
-    /// Reserved: render the board to a PNG. Returns `unsupported` in this version.
+    /// Draw the board as a PNG picture, so you can see what you are editing. Returns `png` (the
+    /// image, base64), `width` and `height` in pixels, and the view it drew: `center` and
+    /// `width_mm` (and `height_mm`), in millimetres on the same sheet coordinates every other
+    /// command uses (origin at the top-left, Y pointing down), plus the `layers` shown.
+    ///
+    /// With no arguments it draws the whole board, fitted to the Edge.Cuts outline (to
+    /// everything drawn when there is none), 1024 pixels wide, with the layers the board shows
+    /// by default and KiCad's dark background. The picture is as wide as `px` and as tall as the
+    /// board's shape asks (the board's height over its width, kept between a quarter of `px`
+    /// and `px`). Give `center` and `width_mm` to zoom in on a part of the board: the view
+    /// shows that many millimetres across, and the height follows from the same pixel size.
+    /// Either can be left out alone: `center` then stays on the board's middle and `width_mm`
+    /// on the board's width.
+    ///
+    /// Rendering is slow compared with other commands (the first one starts the renderer;
+    /// a large board takes a few seconds) but does not block other commands. It sees the board as it is now, including unsaved edits. Errors:
+    /// `invalid_argument` (`px` over 4096 or 0, a `width_mm` that is not positive, or a layer
+    /// the board doesn't have, which the message names), `unsupported` when the server has no
+    /// graphics adapter, not even a software one.
     RenderPng {
-        /// The part of the board to show, in millimetres; the whole board when left out.
+        /// The board point at the middle of the picture, as `[x, y]` in millimetres. Left out,
+        /// the middle of the board.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        view: Option<ViewBox>,
-        /// The layers to draw, by name; every visible layer when left out.
+        center: Option<(f64, f64)>,
+        /// How many millimetres the picture's width covers. Left out, the whole board fits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width_mm: Option<f64>,
+        /// The layers to draw, by name (such as `F.Cu` or `Edge.Cuts`); the layers the board
+        /// shows by default when left out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layers: Option<Vec<String>>,
+        /// The picture's width in pixels, 1 to 4096. Default 1024.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        px: Option<u32>,
     },
 }
 
@@ -154,15 +180,6 @@ pub enum BatchStep {
         /// The orientation in degrees, counter-clockwise.
         angle: f64,
     },
-}
-
-/// A rectangle of the board, in millimetres.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ViewBox {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
 }
 
 /// A command with what every command may carry: the board it goes to and the revision it

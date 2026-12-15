@@ -307,7 +307,7 @@ impl Document {
                 Ok((to_json(&saved)?, None))
             }
             Command::RenderPng { .. } => Err(ApiError::unsupported(
-                "render_png is not available in this version",
+                "render_png needs a renderer, which only the server has",
             )),
         }
     }

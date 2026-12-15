@@ -1,41 +1,30 @@
 {
-  "$defs": {
-    "ViewBox": {
-      "description": "A rectangle of the board, in millimetres.",
-      "properties": {
-        "height": {
-          "format": "double",
-          "type": "number"
-        },
-        "width": {
-          "format": "double",
-          "type": "number"
-        },
-        "x": {
-          "format": "double",
-          "type": "number"
-        },
-        "y": {
-          "format": "double",
-          "type": "number"
-        }
-      },
-      "required": [
-        "x",
-        "y",
-        "width",
-        "height"
-      ],
-      "type": "object"
-    }
-  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Reserved: render the board to a PNG. Returns `unsupported` in this version.",
+  "description": "Draw the board as a PNG picture, so you can see what you are editing. Returns `png` (the image, base64), `width` and `height` in pixels, and the view it drew: `center` and `width_mm` (and `height_mm`), in millimetres on the same sheet coordinates every other command uses (origin at the top-left, Y pointing down), plus the `layers` shown.\n\nWith no arguments it draws the whole board, fitted to the Edge.Cuts outline (to everything drawn when there is none), 1024 pixels wide, with the layers the board shows by default and KiCad's dark background. The picture is as wide as `px` and as tall as the board's shape asks (the board's height over its width, kept between a quarter of `px` and `px`). Give `center` and `width_mm` to zoom in on a part of the board: the view shows that many millimetres across, and the height follows from the same pixel size. Either can be left out alone: `center` then stays on the board's middle and `width_mm` on the board's width.\n\nRendering is slow compared with other commands (the first one starts the renderer; a large board takes a few seconds) but does not block other commands. It sees the board as it is now, including unsaved edits. Errors: `invalid_argument` (`px` over 4096 or 0, a `width_mm` that is not positive, or a layer the board doesn't have, which the message names), `unsupported` when the server has no graphics adapter, not even a software one.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
       "type": [
         "string",
+        "null"
+      ]
+    },
+    "center": {
+      "description": "The board point at the middle of the picture, as `[x, y]` in millimetres. Left out, the middle of the board.",
+      "maxItems": 2,
+      "minItems": 2,
+      "prefixItems": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "format": "double",
+          "type": "number"
+        }
+      ],
+      "type": [
+        "array",
         "null"
       ]
     },
@@ -53,7 +42,7 @@
       ]
     },
     "layers": {
-      "description": "The layers to draw, by name; every visible layer when left out.",
+      "description": "The layers to draw, by name (such as `F.Cu` or `Edge.Cuts`); the layers the board shows by default when left out.",
       "items": {
         "type": "string"
       },
@@ -62,16 +51,22 @@
         "null"
       ]
     },
-    "view": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ViewBox"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "The part of the board to show, in millimetres; the whole board when left out."
+    "px": {
+      "description": "The picture's width in pixels, 1 to 4096. Default 1024.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "width_mm": {
+      "description": "How many millimetres the picture's width covers. Left out, the whole board fits.",
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
     }
   },
   "required": [

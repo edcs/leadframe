@@ -377,6 +377,18 @@ fn envelope(tool: &str, arguments: Value) -> Result<Envelope, ApiError> {
 
 fn tool_result(outcome: Result<Value, ApiError>) -> Value {
     match outcome {
+        Ok(mut result) if result["png"].is_string() => {
+            // A picture goes out once, as an image block, with the rest as text.
+            let data = result["png"].take();
+            result.as_object_mut().map(|o| o.remove("png"));
+            json!({
+                "content": [
+                    {"type": "image", "data": data, "mimeType": "image/png"},
+                    {"type": "text", "text": result.to_string()},
+                ],
+                "isError": false,
+            })
+        }
         Ok(result) => {
             let mut out = json!({
                 "content": [{"type": "text", "text": result.to_string()}],
