@@ -1,0 +1,231 @@
+// Ported from KiCad: qa/tests/pcbnew/test_footprint_load_save.cpp (FootprintFieldLockRoundTrip, FootprintUserFieldKeepsAutoThickness, LegacyFootprintPropertyTakesBoardDefaults) @ 2608f6001b
+// Deliberate differences: the KiCad tests build a FOOTPRINT, save it and load it back; these start from the file text, check the typed items of the board model, and save and load through the reader and writer. The legacy board can't be written back here, since its pads are still raw and the writer refuses to write a raw item into a file of the current version.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::path::{Path, PathBuf};
+
+use lf_board::{Board, BoardChild, BoardItem, Field, Footprint, PcbLayerId};
+use lf_pcb_io::{read_board, write_board};
+
+fn boards_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            boards_under(&path, out);
+        } else if path.extension().is_some_and(|e| e == "kicad_pcb") {
+            out.push(path);
+        }
+    }
+}
+
+fn vendor(sub: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad")
+        .join(sub)
+}
+
+fn demo_boards() -> Vec<PathBuf> {
+    let mut boards = Vec::new();
+    boards_under(&vendor("demos"), &mut boards);
+    boards.sort();
+    boards
+}
+
+fn footprints(board: &Board) -> Vec<&Footprint> {
+    board
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            BoardChild::Item(id) => match board.item(id) {
+                Some(BoardItem::Footprint(fp)) => Some(&**fp),
+                _ => None,
+            },
+            BoardChild::Raw(_) => None,
+        })
+        .collect()
+}
+
+fn field<'a>(board: &'a Board, fp: &Footprint, name: &str) -> Option<&'a Field> {
+    fp.fields.iter().find_map(|id| match board.item(id) {
+        Some(BoardItem::Field(f)) if f.name() == name => Some(&**f),
+        _ => None,
+    })
+}
+
+/// The children of other families that a footprint keeps raw until they are typed.
+const UNTYPED_CHILDREN: [&str; 9] = [
+    "pad",
+    "zone",
+    "group",
+    "dimension",
+    "point",
+    "image",
+    "table",
+    "barcode",
+    "constraint",
+];
+
+/// Footprints are typed on every demo board: none is a raw node, every field and drawing is a
+/// typed item with nothing raw inside it, and the only raw children a footprint keeps belong
+/// to families not typed yet.
+#[test]
+fn footprints_typed() {
+    let boards = demo_boards();
+    assert!(!boards.is_empty(), "no demo boards found");
+    let (mut count, mut fields, mut drawings, mut pads) = (0, 0, 0, 0);
+    for path in &boards {
+        let text = std::fs::read_to_string(path).unwrap();
+        let board = read_board(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for child in &board.children {
+            if let BoardChild::Raw(node) = child {
+                let head = node.head().unwrap_or("");
+                assert!(
+                    !matches!(head, "footprint" | "module"),
+                    "{}: `{head}` is still a raw node",
+                    path.display()
+                );
+            }
+        }
+        for fp in footprints(&board) {
+            count += 1;
+            for (_, node) in &fp.raw {
+                let head = node.head().unwrap_or("");
+                assert!(
+                    UNTYPED_CHILDREN.contains(&head),
+                    "{}: footprint {} keeps `{head}` raw",
+                    path.display(),
+                    fp.fpid.format()
+                );
+                if head == "pad" {
+                    pads += 1;
+                }
+            }
+            for id in fp.fields.iter().chain(&fp.drawings) {
+                let item = board.item(id).expect("a footprint child is in the arena");
+                assert_eq!(item.raw_node_count(), 0);
+                if matches!(item, BoardItem::Field(_)) {
+                    fields += 1;
+                } else {
+                    drawings += 1;
+                }
+            }
+            // Every footprint has its four mandatory fields.
+            for name in ["Reference", "Value", "Datasheet", "Description"] {
+                assert!(
+                    field(&board, fp, name).is_some(),
+                    "{}: footprint {} has no {name}",
+                    path.display(),
+                    fp.fpid.format()
+                );
+            }
+        }
+    }
+    assert!(
+        count > 0 && drawings > 0 && pads > 0,
+        "{count} footprints, {fields} fields, {drawings} drawings, {pads} pads"
+    );
+}
+
+/// A board in the current file layout with one footprint holding `children`.
+fn board_with_footprint(children: &str) -> String {
+    format!(
+        "(kicad_pcb\n\t(version 20261031)\n\t(generator \"pcbnew\")\n\t(generator_version \"10.99\")\n\t(general\n\t\t(thickness 1.6)\n\t)\n\t(paper \"A4\")\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t\t(5 \"F.SilkS\" user \"F.Silkscreen\")\n\t\t(35 \"F.Fab\" user)\n\t)\n\t(footprint \"Lib:Part\"\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"00000000-0000-0000-0000-000000000001\")\n\t\t(transform\n\t\t\t(translate 20 0)\n\t\t\t(rotate 0)\n\t\t\t(scale 1 1)\n\t\t)\n{children}\t)\n)\n"
+    )
+}
+
+fn saved_and_loaded(text: &str) -> Board {
+    let board = read_board(text).unwrap();
+    read_board(&write_board(&board).unwrap()).unwrap()
+}
+
+/// A locked field, a locked user field and a locked footprint text keep their locks through
+/// a save and load.
+#[test]
+fn footprint_field_lock_round_trip() {
+    let board = saved_and_loaded(&board_with_footprint(
+        "\t\t(property \"Reference\" \"U1\"\n\t\t\t(locked yes)\n\t\t\t(at 0 0 0)\n\t\t\t(layer \"F.SilkS\")\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1 1)\n\t\t\t\t)\n\t\t\t)\n\t\t)\n\t\t(property \"Label\" \"BezelSW0\"\n\t\t\t(locked yes)\n\t\t\t(at 0 0 0)\n\t\t\t(layer \"F.SilkS\")\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1 1)\n\t\t\t\t)\n\t\t\t)\n\t\t)\n\t\t(fp_text user \"fp text\"\n\t\t\t(locked yes)\n\t\t\t(at 0 0 0)\n\t\t\t(layer \"F.SilkS\")\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1 1)\n\t\t\t\t)\n\t\t\t)\n\t\t)\n",
+    ));
+    let fp = footprints(&board)[0];
+    assert!(field(&board, fp, "Reference").unwrap().text.locked);
+    assert!(field(&board, fp, "Label").unwrap().text.locked);
+    let mut texts = 0;
+    for id in &fp.drawings {
+        if let Some(BoardItem::Text(t)) = board.item(id) {
+            texts += 1;
+            assert!(t.locked);
+        }
+    }
+    assert_eq!(texts, 1);
+}
+
+/// A user field with no thickness token keeps auto thickness through a save and load, even
+/// when the board's default thickness for its layer isn't zero.
+#[test]
+fn footprint_user_field_keeps_auto_thickness() {
+    let text = board_with_footprint(
+        "\t\t(property \"Label\" \"BezelSW0\"\n\t\t\t(at 0 0 0)\n\t\t\t(layer \"F.SilkS\")\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1 1)\n\t\t\t\t)\n\t\t\t)\n\t\t)\n",
+    );
+    let text = text.replace(
+        "\t(footprint",
+        "\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t)\n\t(footprint",
+    );
+    let mut board = read_board(&text).unwrap();
+    // Auto thickness only differs from the board default when that default is not zero.
+    board.design_settings.legacy.text_thickness[0] = 150_000;
+    let fp = footprints(&board)[0];
+    assert!(
+        field(&board, fp, "Label")
+            .unwrap()
+            .text
+            .text
+            .auto_thickness()
+    );
+    let restored = saved_and_loaded(&write_board(&board).unwrap());
+    let fp = footprints(&restored)[0];
+    assert!(
+        field(&restored, fp, "Label")
+            .unwrap()
+            .text
+            .text
+            .auto_thickness()
+    );
+}
+
+/// A legacy property carries no effects at all, so the board defaults are the only style it
+/// can get.
+#[test]
+fn legacy_footprint_property_takes_board_defaults() {
+    let text = std::fs::read_to_string(vendor("qa/data/pcbnew/custom_fields.kicad_pcb")).unwrap();
+    let board = read_board(&text).unwrap();
+    let fp = footprints(&board)[0];
+    let f = field(&board, fp, "myfield").expect("myfield");
+    assert_eq!(f.text.layer, PcbLayerId::F_FAB);
+    assert!(!f.text.text.auto_thickness());
+    // F.Fab is the fab layer class.
+    assert_eq!(
+        f.text.text.attributes.stroke_width,
+        board.design_settings.legacy.text_thickness[4]
+    );
+    // A legacy property is hidden: it had no effects to say otherwise.
+    assert!(!f.text.text.visible);
+}
+
+/// What the board writer writes reads back and writes again unchanged: footprints are written
+/// in the library frame they are read in.
+#[test]
+fn written_footprints_write_back_unchanged() {
+    let mut checked = 0;
+    for path in demo_boards() {
+        let text = std::fs::read_to_string(&path).unwrap();
+        // An old board with raw items left can't be written in the current version.
+        let Ok(once) = write_board(&read_board(&text).unwrap()) else {
+            continue;
+        };
+        let twice = write_board(&read_board(&once).unwrap()).unwrap();
+        assert_eq!(once, twice, "{}", path.display());
+        checked += 1;
+    }
+    assert!(checked > 0, "no demo board could be written");
+}

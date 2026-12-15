@@ -113,7 +113,10 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
                 header::parse_layers(node, &mut board, &mut ctx)?;
                 ctx.copper_layer_count = board.layers.copper_layer_count();
             }
-            Some("setup") => header::parse_setup(node, &mut board, &mut ctx)?,
+            Some("setup") => {
+                header::parse_setup(node, &mut board, &mut ctx)?;
+                ctx.text_defaults = board.design_settings.legacy.clone();
+            }
             // `properties.insert`: a name already seen keeps its first value.
             Some("property") => {
                 let (name, value) = header::parse_property(node)?;
@@ -195,7 +198,7 @@ fn first_atom(node: &Node) -> Result<String, ReadError> {
 mod tests {
     use super::*;
     use crate::write_board;
-    use lf_board::{Footprint, Kiid, Pad};
+    use lf_board::{Kiid, Pad};
 
     fn kiid(s: &str) -> Kiid {
         Kiid::parse(s).unwrap()
@@ -216,26 +219,28 @@ mod tests {
 
     #[test]
     fn pad_with_a_duplicate_uuid_stays_linked_and_writes_back() {
-        // The pad's UUID is the same as the footprint before its owner.
+        // The pad's UUID is the same as the footprint before its owner. Footprints are
+        // written in UUID order, so the file is already in that order.
         let text = board_text(&format!(
-            "\t(test_footprint\n\t\t(uuid \"{B}\")\n\t)\n\t(test_footprint\n\t\t(uuid \"{A}\")\n\t\t(test_pad\n\t\t\t(uuid \"{B}\")\n\t\t)\n\t)\n"
+            "\t(test_footprint\n\t\t(uuid \"{A}\")\n\t)\n\t(test_footprint\n\t\t(uuid \"{B}\")\n\t\t(test_pad\n\t\t\t(uuid \"{A}\")\n\t\t)\n\t)\n"
         ));
         let board = read_board(&text).unwrap();
-        let Some(BoardItem::Footprint(fp)) = board.item(&kiid(A)) else {
+        let Some(BoardItem::Footprint(fp)) = board.item(&kiid(B)) else {
             panic!("footprint keyed by its UUID");
         };
         assert_eq!(fp.pads.len(), 1);
         let pad_key = fp.pads[0];
-        assert_ne!(pad_key, kiid(B), "the item before it holds that key");
+        assert_ne!(pad_key, kiid(A), "the item before it holds that key");
         assert!(!pad_key.is_nil());
         assert_eq!(
             board.item(&pad_key),
             Some(&BoardItem::Pad(Pad {
-                uuid: Some(kiid(B))
+                uuid: Some(kiid(A)),
+                ..Pad::default()
             }))
         );
         assert!(matches!(
-            board.item(&kiid(B)),
+            board.item(&kiid(A)),
             Some(BoardItem::Footprint(_))
         ));
         assert_eq!(write_board(&board).unwrap(), text);
@@ -256,10 +261,10 @@ mod tests {
         assert_eq!(keys.len(), 2);
         assert!(keys.iter().all(|k| !k.is_nil()));
         assert_ne!(keys[0], keys[1]);
-        assert_eq!(
+        assert!(matches!(
             board.item(&keys[0]),
-            Some(&BoardItem::Footprint(Footprint::default()))
-        );
+            Some(BoardItem::Footprint(fp)) if fp.uuid.is_none() && fp.pads.is_empty()
+        ));
         assert_eq!(write_board(&board).unwrap(), text);
     }
 }

@@ -93,7 +93,7 @@ fn item_sort_key(item: &BoardItem) -> Result<SortKey, WriteError> {
         }
         BoardItem::Track(_) | BoardItem::Arc(_) | BoardItem::Via(_) => Ok((Section::Tracks, None)),
         BoardItem::Zone(_) => Ok((Section::Zones, None)),
-        BoardItem::Pad(_) => Err(WriteError::NotTopLevel(t)),
+        BoardItem::Pad(_) | BoardItem::Field(_) => Err(WriteError::NotTopLevel(t)),
     }
 }
 
@@ -146,6 +146,7 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
     merge_sort_by(&mut keyed, |a, b| {
         a.key.cmp(&b.key).then_with(|| match (&a.item, &b.item) {
             (Some(x), Some(y)) if a.key.0 == Section::Tracks => compare_tracks(x, y),
+            (Some(x), Some(y)) if a.key.0 == Section::Footprints => compare_footprints(x, y),
             (Some(x), Some(y)) => compare_drawings(x, y),
             // A raw node has no drawing key to compare, so it stays where the file had it
             // relative to the typed items of its kind.
@@ -208,6 +209,21 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         .cmp(&layer_of(b.0))
         .then(own)
         .then_with(|| uuid_of(a.0, a.1).cmp(&uuid_of(b.0, b.1)))
+}
+
+/// `BOARD_ITEM::ptr_cmp` for footprints: the layer set (a front footprint before a back one),
+/// then the UUID. KiCad ends on the pointer, which the stable sort stands in for.
+fn compare_footprints(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Ordering {
+    fn parts(item: &BoardItem, id: ItemId) -> Option<(PcbLayerId, ItemId)> {
+        match item {
+            BoardItem::Footprint(fp) => Some((fp.layer, fp.uuid.unwrap_or(id))),
+            _ => None,
+        }
+    }
+    match (parts(a.0, a.1), parts(b.0, b.1)) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        _ => Ordering::Equal,
+    }
 }
 
 /// `PCB_TRACK::cmp_tracks`: the net's name, the layer, the type, then the UUID. KiCad ends on the

@@ -17,6 +17,7 @@ pub mod netinfo;
 pub mod pad;
 pub mod padstack;
 pub mod page_info;
+pub mod pcb_field;
 pub mod pcb_plot_params;
 pub mod pcb_shape;
 pub mod pcb_text;
@@ -42,7 +43,10 @@ pub use design_settings::{
     ZoneLayerProperties,
 };
 pub use eda_text::{EdaText, HorizAlign, RenderCache, TextAttributes, VertAlign};
-pub use footprint::Footprint;
+pub use footprint::{
+    BodyLayer, EmbeddedFile, EmbeddedFileType, ExtrudedBody, ExtrusionMaterial, Footprint,
+    FootprintStackup, FootprintVariant, FpUnitInfo, LibId, Model3D,
+};
 pub use kiid::{ItemId, Kiid};
 pub use layer::{LayerDef, LayerSet, LayerTable, LayerType, PcbLayerId};
 pub use netinfo::NetInfo;
@@ -52,6 +56,7 @@ pub use padstack::{
     PostMachiningProps, UnconnectedLayerMode,
 };
 pub use page_info::{PageInfo, PageSizeType};
+pub use pcb_field::{Field, FieldId};
 pub use pcb_plot_params::{
     DrillMarks, DxfOutlineMode, DxfUnits, PcbPlotParams, PlotFormat, PlotTextMode,
 };

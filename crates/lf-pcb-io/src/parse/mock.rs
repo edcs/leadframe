@@ -13,6 +13,8 @@ use super::{ParsedItem, ReadContext, file_uuid};
 use crate::writer::WriteError;
 
 pub(crate) const FOOTPRINT: &str = "test_footprint";
+/// The library nickname that marks a footprint as this family's stand-in.
+const MARK: &str = "\u{0}mock";
 pub(crate) const ITEM: &str = "test_item";
 const PAD: &str = "test_pad";
 
@@ -32,18 +34,31 @@ pub(crate) fn parse(node: &Node, ctx: &mut ReadContext) -> ParsedItem {
         let pad_uuid = file_uuid(child);
         owned.push(ParsedItem {
             id: ctx.alloc_id(pad_uuid),
-            item: BoardItem::Pad(Pad { uuid: pad_uuid }),
+            item: BoardItem::Pad(Pad {
+                uuid: pad_uuid,
+                ..Pad::default()
+            }),
             owned: Vec::new(),
         });
     }
     ParsedItem {
         id,
-        item: BoardItem::Footprint(Footprint {
+        item: BoardItem::Footprint(Box::new(Footprint {
             uuid,
+            fpid: lf_board::LibId {
+                nickname: MARK.into(),
+                item_name: String::new(),
+            },
             pads: owned.iter().map(|p| p.id).collect(),
-        }),
+            ..Footprint::default()
+        })),
         owned,
     }
+}
+
+/// Whether a footprint is this family's stand-in.
+pub(crate) fn is_mock(fp: &Footprint) -> bool {
+    fp.fpid.nickname == MARK
 }
 
 pub(crate) fn format(item: &BoardItem, board: Option<&Board>) -> Result<Node, WriteError> {

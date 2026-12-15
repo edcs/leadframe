@@ -1,23 +1,476 @@
-// Ported from KiCad: pcbnew/footprint.h @ 2608f6001b
-// Deliberate differences: a placeholder holding only its file UUID. Until this family is typed, the reader keeps these items as raw nodes and never builds one.
+// Ported from KiCad: pcbnew/footprint.h, pcbnew/footprint.cpp (FOOTPRINT constructor, AddVariant, GetNextFieldOrdinal, SetStackupMode, IsNetTie), common/lib_id.cpp (LIB_ID::Parse, Format, FixIllegalLibItemChars, GetLibIdForbiddenChars), common/jumper_group.cpp (JUMPER_GROUP::Make), include/case_insensitive_map.h, pcbnew/pcb_3d_body.h (EXTRUDED_3D_BODY), include/embedded_files.h @ 2608f6001b
+// Deliberate differences: a footprint lists its fields, drawings and pads by arena key, as the board lists its items. Children of families that aren't typed yet (pads, zones, groups, dimensions, points, images, tables, barcodes and constraints) stay inside the footprint as raw nodes, each with its place among the file's children. The footprint keeps the names of its component classes, as written, where KiCad resolves them to a class object shared across the board. An embedded file keeps the text of its data, unchecked; KiCad decompresses it and checks the hash.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{ItemId, Kiid};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// `FOOTPRINT`. A placeholder until its family is typed.
-#[derive(Debug, Clone, PartialEq, Default)]
+use lf_geom::{EdaAngle, TransformTrs, Vector2I};
+use lf_sexpr::Node;
+
+use crate::stroke_params::Color4;
+use crate::{ItemId, Kiid, LayerSet, PcbLayerId};
+
+/// `FOOTPRINT_ATTR_T`.
+pub const FP_THROUGH_HOLE: u32 = 0x0001;
+pub const FP_SMD: u32 = 0x0002;
+pub const FP_EXCLUDE_FROM_POS_FILES: u32 = 0x0004;
+pub const FP_EXCLUDE_FROM_BOM: u32 = 0x0008;
+pub const FP_BOARD_ONLY: u32 = 0x0010;
+pub const FP_JUST_ADDED: u32 = 0x0020;
+pub const FP_DNP: u32 = 0x0040;
+pub const FP_EXCLUDE_FROM_SIM: u32 = 0x0080;
+
+/// `GetDefaultVariantName()`.
+pub const DEFAULT_VARIANT_NAME: &str = "< Default >";
+
+/// `GetLibIdForbiddenChars()` plus the characters a file name forbids:
+/// `GetLibFilenameForbiddenChars()`.
+const LIB_FILENAME_FORBIDDEN_CHARS: &str = "<>\"\\:\t\n\r%$/";
+
+/// `LIB_ID`: a library nickname and an item name.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LibId {
+    pub nickname: String,
+    pub item_name: String,
+}
+
+impl LibId {
+    /// `LIB_ID::Parse( aId, true )`: the nickname is what comes before the first colon, and the
+    /// characters an item name may not hold are replaced with `_`.
+    pub fn parse(id: &str) -> LibId {
+        let (nickname, item) = match id.find(':') {
+            Some(i) => (&id[..i], &id[i + 1..]),
+            None => ("", id),
+        };
+        let item_name = item
+            .chars()
+            .map(|c| {
+                if LIB_FILENAME_FORBIDDEN_CHARS.contains(c) {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        LibId {
+            nickname: nickname.to_string(),
+            item_name,
+        }
+    }
+
+    /// `LIB_ID::Format`.
+    pub fn format(&self) -> String {
+        if self.nickname.is_empty() {
+            self.item_name.clone()
+        } else {
+            format!("{}:{}", self.nickname, self.item_name)
+        }
+    }
+}
+
+/// `FOOTPRINT_STACKUP`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FootprintStackup {
+    /// A single inner layer (In1) that rule areas expand to every inner layer of the board.
+    #[default]
+    ExpandInnerLayers,
+    /// The footprint names its own copper layers.
+    CustomLayers,
+}
+
+/// `FOOTPRINT::FP_UNIT_INFO`: one unit of a multi-unit footprint and its pins.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FpUnitInfo {
+    pub name: String,
+    pub pins: Vec<String>,
+}
+
+/// `FOOTPRINT_VARIANT`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FootprintVariant {
+    pub name: String,
+    pub dnp: bool,
+    pub excluded_from_bom: bool,
+    pub excluded_from_sim: bool,
+    pub excluded_from_pos_files: bool,
+    /// Field values that differ in this variant, by field name.
+    pub fields: BTreeMap<String, String>,
+}
+
+/// `wxString::CmpNoCase`: the characters compared lower-cased.
+pub fn cmp_no_case(a: &str, b: &str) -> Ordering {
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
+}
+
+/// `FP_3DMODEL`: a 3D model file placed on the footprint.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Model3D {
+    pub filename: String,
+    /// Scale factors, x, y and z.
+    pub scale: [f64; 3],
+    /// Rotation in degrees.
+    pub rotation: [f64; 3],
+    /// Offset in millimetres.
+    pub offset: [f64; 3],
+    pub opacity: f64,
+    pub show: bool,
+}
+
+impl Default for Model3D {
+    fn default() -> Self {
+        Model3D {
+            filename: String::new(),
+            scale: [1.0, 1.0, 1.0],
+            rotation: [0.0; 3],
+            offset: [0.0; 3],
+            opacity: 1.0,
+            show: true,
+        }
+    }
+}
+
+/// `EXTRUSION_MATERIAL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExtrusionMaterial {
+    #[default]
+    Plastic,
+    Matte,
+    Metal,
+    Copper,
+}
+
+impl ExtrusionMaterial {
+    pub fn token(self) -> &'static str {
+        match self {
+            ExtrusionMaterial::Plastic => "plastic",
+            ExtrusionMaterial::Matte => "matte",
+            ExtrusionMaterial::Metal => "metal",
+            ExtrusionMaterial::Copper => "copper",
+        }
+    }
+}
+
+/// The layer an extruded body takes its outline from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BodyLayer {
+    /// `UNDEFINED_LAYER`: worked out from the footprint.
+    #[default]
+    Auto,
+    /// `UNSELECTED_LAYER`: the pads' bounding box.
+    PadBbox,
+    Layer(PcbLayerId),
+}
+
+/// `PCB_3D_BODY` holding an `EXTRUDED_3D_BODY`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtrudedBody {
+    pub uuid: Option<Kiid>,
+    pub height: i32,
+    pub standoff: i32,
+    pub layer: BodyLayer,
+    /// `None` is `COLOR4D::UNSPECIFIED`.
+    pub color: Option<Color4>,
+    pub material: ExtrusionMaterial,
+    pub show: bool,
+    pub scale: [f64; 3],
+    pub rotation: [f64; 3],
+    pub offset: [f64; 3],
+}
+
+impl Default for ExtrudedBody {
+    fn default() -> Self {
+        ExtrudedBody {
+            uuid: None,
+            height: 0,
+            standoff: 0,
+            layer: BodyLayer::Auto,
+            color: None,
+            material: ExtrusionMaterial::Plastic,
+            show: true,
+            scale: [1.0, 1.0, 1.0],
+            rotation: [0.0; 3],
+            offset: [0.0; 3],
+        }
+    }
+}
+
+/// `EMBEDDED_FILES::EMBEDDED_FILE::FILE_TYPE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EmbeddedFileType {
+    Datasheet,
+    Font,
+    Model,
+    Worksheet,
+    #[default]
+    Other,
+}
+
+impl EmbeddedFileType {
+    pub fn token(self) -> &'static str {
+        match self {
+            EmbeddedFileType::Datasheet => "datasheet",
+            EmbeddedFileType::Font => "font",
+            EmbeddedFileType::Model => "model",
+            EmbeddedFileType::Worksheet => "worksheet",
+            EmbeddedFileType::Other => "other",
+        }
+    }
+}
+
+/// `EMBEDDED_FILES::EMBEDDED_FILE`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EmbeddedFile {
+    pub name: String,
+    pub file_type: EmbeddedFileType,
+    /// The compressed, base64-encoded data as written; empty when the file had none.
+    pub data: String,
+    pub checksum: String,
+}
+
+/// `FOOTPRINT`.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Footprint {
     /// The UUID exactly as the file gave it, written back unchanged; `None` when the file had
     /// none. The item's arena key can differ: the reader gives a duplicate or missing UUID a
     /// free key of its own.
     pub uuid: Option<Kiid>,
+    pub fpid: LibId,
+    pub locked: bool,
+    pub placed: bool,
+    /// `F_Cu` or `B_Cu`.
+    pub layer: PcbLayerId,
+    /// Places the library-frame children on the board: position, orientation (in
+    /// `(-180, 180]`) and scale.
+    pub transform: TransformTrs,
+    pub lib_description: String,
+    pub keywords: String,
+    pub height: i32,
+    /// The fields (`PCB_FIELD`), by arena key: Reference, Value, Datasheet and Description,
+    /// then the user fields in the order they were added.
+    pub fields: Vec<ItemId>,
+    /// Texts, text boxes and shapes, by arena key, in file order.
+    pub drawings: Vec<ItemId>,
     /// The footprint's pads, by arena key.
     pub pads: Vec<ItemId>,
+    pub filters: String,
+    /// The names of the component classes the footprint is in, as `(component_classes ...)`
+    /// lists them.
+    pub component_classes: Vec<String>,
+    /// `KIID_PATH::AsString` steps, each a UUID as text.
+    pub path: Vec<String>,
+    pub sheetname: String,
+    pub sheetfile: String,
+    pub unit_info: Vec<FpUnitInfo>,
+    pub local_solder_mask_margin: Option<i32>,
+    pub local_solder_paste_margin: Option<i32>,
+    pub local_solder_paste_margin_ratio: Option<f64>,
+    pub local_clearance: Option<i32>,
+    /// `ZONE_CONNECTION` as its number: -1 inherits.
+    pub zone_connection: i32,
+    /// `FOOTPRINT_ATTR_T` flags.
+    pub attributes: u32,
+    pub allow_missing_courtyard: bool,
+    pub allow_soldermask_bridges: bool,
+    pub stackup_mode: FootprintStackup,
+    pub stackup_layers: LayerSet,
+    pub private_layers: LayerSet,
+    pub net_tie_pad_groups: Vec<String>,
+    pub duplicate_pad_numbers_are_jumpers: bool,
+    /// `JUMPER_GROUP_SET`: each group a sorted set of pad names, never empty.
+    pub jumper_pad_groups: Vec<BTreeSet<String>>,
+    /// Kept sorted by name without regard to case, as KiCad's `CASE_INSENSITIVE_MAP` is.
+    pub variants: Vec<FootprintVariant>,
+    pub embedded_fonts: bool,
+    /// By name, as `EMBEDDED_FILES` keeps them.
+    pub embedded_files: BTreeMap<String, EmbeddedFile>,
+    pub body: Option<ExtrudedBody>,
+    pub models: Vec<Model3D>,
+    pub custom_properties: BTreeMap<String, String>,
+    /// Children of families not typed yet, each with its index among the file's children.
+    pub raw: Vec<(usize, Node)>,
+}
+
+impl Default for Footprint {
+    /// `FOOTPRINT( nullptr )` without its fields, which the caller adds as arena items.
+    fn default() -> Self {
+        Footprint {
+            uuid: None,
+            fpid: LibId::default(),
+            locked: false,
+            placed: false,
+            layer: PcbLayerId::F_CU,
+            transform: TransformTrs::default(),
+            lib_description: String::new(),
+            keywords: String::new(),
+            height: 0,
+            fields: Vec::new(),
+            drawings: Vec::new(),
+            pads: Vec::new(),
+            filters: String::new(),
+            component_classes: Vec::new(),
+            path: Vec::new(),
+            sheetname: String::new(),
+            sheetfile: String::new(),
+            unit_info: Vec::new(),
+            local_solder_mask_margin: None,
+            local_solder_paste_margin: None,
+            local_solder_paste_margin_ratio: None,
+            local_clearance: None,
+            zone_connection: -1,
+            attributes: 0,
+            allow_missing_courtyard: false,
+            allow_soldermask_bridges: false,
+            stackup_mode: FootprintStackup::ExpandInnerLayers,
+            stackup_layers: LayerSet::from_layers(&[
+                PcbLayerId::F_CU,
+                PcbLayerId::IN1_CU,
+                PcbLayerId::B_CU,
+            ]),
+            private_layers: LayerSet::new(),
+            net_tie_pad_groups: Vec::new(),
+            duplicate_pad_numbers_are_jumpers: false,
+            jumper_pad_groups: Vec::new(),
+            variants: Vec::new(),
+            embedded_fonts: false,
+            embedded_files: BTreeMap::new(),
+            body: None,
+            models: Vec::new(),
+            custom_properties: BTreeMap::new(),
+            raw: Vec::new(),
+        }
+    }
 }
 
 impl Footprint {
-    /// Raw sub-nodes this item still holds: those of its file text that aren't typed yet.
+    /// `GetPosition`.
+    pub fn position(&self) -> Vector2I {
+        self.transform.translate
+    }
+
+    /// `GetOrientation`.
+    pub fn orientation(&self) -> EdaAngle {
+        self.transform.rotate
+    }
+
+    /// `IsFlipped`: on the back.
+    pub fn is_flipped(&self) -> bool {
+        self.layer == PcbLayerId::B_CU
+    }
+
+    pub fn is_dnp(&self) -> bool {
+        self.attributes & FP_DNP != 0
+    }
+
+    pub fn is_excluded_from_bom(&self) -> bool {
+        self.attributes & FP_EXCLUDE_FROM_BOM != 0
+    }
+
+    pub fn is_excluded_from_sim(&self) -> bool {
+        self.attributes & FP_EXCLUDE_FROM_SIM != 0
+    }
+
+    pub fn is_excluded_from_pos_files(&self) -> bool {
+        self.attributes & FP_EXCLUDE_FROM_POS_FILES != 0
+    }
+
+    /// `IsNetTie`.
+    pub fn is_net_tie(&self) -> bool {
+        self.net_tie_pad_groups.iter().any(|g| !g.is_empty())
+    }
+
+    /// `SetStackupMode`: going back to the expanded mode resets the layers.
+    pub fn set_stackup_mode(&mut self, mode: FootprintStackup) {
+        self.stackup_mode = mode;
+        if mode == FootprintStackup::ExpandInnerLayers {
+            self.stackup_layers =
+                LayerSet::from_layers(&[PcbLayerId::F_CU, PcbLayerId::IN1_CU, PcbLayerId::B_CU]);
+        }
+    }
+
+    /// `AddVariant`: the variant with this name, made from the footprint's own flags when it is
+    /// new. `None` for an empty name or the default variant's.
+    pub fn add_variant(&mut self, name: &str) -> Option<&mut FootprintVariant> {
+        if name.is_empty() || cmp_no_case(name, DEFAULT_VARIANT_NAME) == Ordering::Equal {
+            return None;
+        }
+        let at = match self
+            .variants
+            .binary_search_by(|v| cmp_no_case(&v.name, name))
+        {
+            Ok(i) => i,
+            Err(i) => {
+                let variant = FootprintVariant {
+                    name: name.to_string(),
+                    dnp: self.is_dnp(),
+                    excluded_from_bom: self.is_excluded_from_bom(),
+                    excluded_from_sim: self.is_excluded_from_sim(),
+                    excluded_from_pos_files: self.is_excluded_from_pos_files(),
+                    fields: BTreeMap::new(),
+                };
+                self.variants.insert(i, variant);
+                i
+            }
+        };
+        self.variants.get_mut(at)
+    }
+
+    /// `JUMPER_GROUP_SET::Add( names )`: blank names are dropped, and a group left empty isn't
+    /// added.
+    pub fn add_jumper_pad_group(&mut self, mut names: BTreeSet<String>) {
+        names.retain(|n| !n.is_empty());
+        if !names.is_empty() {
+            self.jumper_pad_groups.push(names);
+        }
+    }
+
+    /// Raw sub-nodes this item still holds: the children of families not typed yet.
     pub fn raw_node_count(&self) -> usize {
-        0
+        self.raw.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lib_ids_split_at_the_first_colon_and_fix_the_item_name() {
+        let id = LibId::parse("Lib:Name:With/Bad");
+        assert_eq!(id.nickname, "Lib");
+        assert_eq!(id.item_name, "Name_With_Bad");
+        assert_eq!(id.format(), "Lib:Name_With_Bad");
+        assert_eq!(LibId::parse("Bare").format(), "Bare");
+    }
+
+    #[test]
+    fn variants_are_case_insensitive_and_start_from_the_footprint() {
+        let mut fp = Footprint {
+            attributes: FP_DNP,
+            ..Footprint::default()
+        };
+        assert!(fp.add_variant("< default >").is_none());
+        assert!(fp.add_variant("").is_none());
+        fp.add_variant("b").unwrap();
+        let a = fp.add_variant("A").unwrap();
+        assert!(a.dnp);
+        a.dnp = false;
+        assert!(!fp.add_variant("a").unwrap().dnp);
+        let names: Vec<&str> = fp.variants.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["A", "b"]);
+    }
+
+    #[test]
+    fn empty_jumper_groups_are_dropped() {
+        let mut fp = Footprint::default();
+        fp.add_jumper_pad_group(BTreeSet::from([String::new()]));
+        fp.add_jumper_pad_group(BTreeSet::from(["2".to_string(), "1".to_string()]));
+        assert_eq!(fp.jumper_pad_groups.len(), 1);
+        assert_eq!(
+            fp.jumper_pad_groups[0].iter().collect::<Vec<_>>(),
+            ["1", "2"]
+        );
     }
 }

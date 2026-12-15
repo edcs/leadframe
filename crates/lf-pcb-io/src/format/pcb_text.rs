@@ -5,7 +5,7 @@
 //! `gr_text` and `gr_text_box`, and their `fp_` forms.
 
 use lf_board::{ShapeKind, Text, TextBox};
-use lf_geom::format_angle;
+use lf_geom::{TransformTrs, format_angle};
 use lf_sexpr::Node;
 
 use super::eda_text::{
@@ -51,8 +51,9 @@ pub(crate) fn format_pcb_text(t: &Text, parent: Parent, fp_kind: Option<&str>) -
     Node::List(items)
 }
 
-/// `format( const PCB_TEXTBOX* )`.
-pub(crate) fn format_pcb_textbox(tb: &TextBox, parent: Parent) -> Node {
+/// `format( const PCB_TEXTBOX* )`. Inside a footprint placed by `fp`, the text box holds its
+/// library angle and the file gets the board angle less the footprint's rotation.
+pub(crate) fn format_pcb_textbox(tb: &TextBox, parent: Parent, fp: Option<&TransformTrs>) -> Node {
     let in_footprint = parent == Parent::Footprint;
     let mut items = vec![
         sym(if in_footprint {
@@ -81,7 +82,16 @@ pub(crate) fn format_pcb_textbox(tb: &TextBox, parent: Parent) -> Node {
         tb.margins.iter().map(|m| num(*m)).collect(),
     ));
 
-    let angle = tb.text.attributes.angle;
+    // `PCB_TEXTBOX::GetTextAngle`: the board angle.
+    let board_angle = match fp {
+        Some(t) => (tb.text.attributes.angle + t.rotate).normalized(),
+        None => tb.text.attributes.angle,
+    };
+    let mut angle = board_angle;
+    if let Some(t) = fp {
+        angle = angle - t.rotate;
+        angle.normalize720();
+    }
     if angle.0 != 0.0 {
         items.push(list("angle", vec![Node::Number(format_angle(angle.0))]));
     }
@@ -96,7 +106,7 @@ pub(crate) fn format_pcb_textbox(tb: &TextBox, parent: Parent) -> Node {
     items.push(boolean("knockout", tb.knockout));
     if let Some(cache) = &tb.text.render_cache {
         // `GetDrawRotation` of a text box is its text angle.
-        items.push(format_render_cache(cache, angle));
+        items.push(format_render_cache(cache, board_angle));
     }
     format_custom_properties(&tb.custom_properties, &mut items);
     Node::List(items)

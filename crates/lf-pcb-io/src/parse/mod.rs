@@ -14,6 +14,7 @@
 //! stores those keys in the owner's links. The keys are final, so links never need remapping.
 
 pub(crate) mod eda_text;
+pub(crate) mod footprint;
 pub(crate) mod header;
 pub(crate) mod ids;
 pub(crate) mod item_tokens;
@@ -29,7 +30,7 @@ pub(crate) mod stroke_params;
 
 use std::collections::HashMap;
 
-use lf_board::{BoardItem, ItemId, Kiid, PcbLayerId};
+use lf_board::{BoardItem, ItemId, Kiid, LegacyDesignSettings, PcbLayerId};
 use lf_sexpr::Node;
 
 use crate::reader::ReadError;
@@ -52,6 +53,9 @@ pub(crate) struct ReadContext {
     /// `BoardCopperLayerCount()`: the number of copper layers the board has. The reader sets it
     /// when it has read the `layers` section; an item read on its own sees KiCad's 32.
     pub copper_layer_count: usize,
+    /// The board's text defaults by layer class, which `StyleFromSettings` reads. The reader
+    /// sets them when it has read the `setup` section.
+    pub text_defaults: LegacyDesignSettings,
 }
 
 impl ReadContext {
@@ -65,6 +69,7 @@ impl ReadContext {
             layer_names: HashMap::new(),
             net_refs: Vec::new(),
             copper_layer_count: 32,
+            text_defaults: LegacyDesignSettings::default(),
         }
     }
 
@@ -89,7 +94,6 @@ impl ReadContext {
 
 /// The UUID a node gives itself: its `(uuid ...)` child, or `(tstamp ...)` in older files.
 /// `None` when it has neither or the text isn't a UUID.
-#[allow(dead_code)] // The footprint family finds its owner's UUID with this.
 pub(crate) fn file_uuid(node: &Node) -> Option<Kiid> {
     node.children().iter().find_map(|c| match c.head() {
         Some("uuid") | Some("tstamp") => match c.children() {
@@ -127,6 +131,8 @@ pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, R
         // Each family adds its heads here, as parseBOARD_unchecked's switch does.
         #[cfg(test)]
         Some(mock::FOOTPRINT) | Some(mock::ITEM) => Ok(Parsed::Item(mock::parse(node, ctx))),
+        // `module` is the legacy name of a footprint.
+        Some("footprint" | "module") => Ok(Parsed::Item(footprint::parse_footprint(node, ctx)?)),
         Some(
             "gr_arc" | "gr_curve" | "gr_line" | "gr_poly" | "gr_circle" | "gr_rect" | "gr_ellipse"
             | "gr_ellipse_arc",

@@ -184,7 +184,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Footprint, Kiid, Pad};
+    use crate::{Kiid, Pad};
 
     fn header() -> Header {
         Header {
@@ -209,7 +209,7 @@ mod tests {
                 "general".into(),
             )])));
         board
-            .add_item(id(1), BoardItem::Footprint(Footprint::default()))
+            .add_item(id(1), BoardItem::Footprint(Box::default()))
             .unwrap();
         board
             .add_owned_item(id(2), BoardItem::Pad(Pad::default()))
@@ -243,10 +243,10 @@ mod tests {
         );
         assert!(board.item(&id(1)).is_none());
         board
-            .add_item(id(1), BoardItem::Footprint(Footprint::default()))
+            .add_item(id(1), BoardItem::Footprint(Box::default()))
             .unwrap();
         let old = board.replace_item(&id(1), BoardItem::Pad(Pad::default()));
-        assert_eq!(old, Some(BoardItem::Footprint(Footprint::default())));
+        assert_eq!(old, Some(BoardItem::Footprint(Box::default())));
         assert_eq!(board.item(&id(1)), Some(&BoardItem::Pad(Pad::default())));
     }
 

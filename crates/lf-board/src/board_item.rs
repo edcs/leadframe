@@ -2,20 +2,21 @@
 // Deliberate differences: KiCad's BOARD_ITEM is a class hierarchy dispatched through virtual calls; here it is a closed enum over the item types a board file holds, and items refer to each other by ItemId rather than by pointer.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{Arc, Footprint, KicadT, Pad, Shape, Text, TextBox, Track, Via, Zone};
+use crate::{Arc, Field, Footprint, KicadT, Pad, Shape, Text, TextBox, Track, Via, Zone};
 
 /// One typed item in a board's arena.
-// Shapes, texts and vias are boxed: they are much bigger than the other variants, and every arena
+// Footprints, fields, shapes, texts and vias are boxed: they are much bigger than the other variants, and every arena
 // slot is as wide as the widest variant.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoardItem {
-    Footprint(Footprint),
+    Footprint(Box<Footprint>),
     Pad(Pad),
     Track(Track),
     Arc(Arc),
     Via(Box<Via>),
     Shape(Box<Shape>),
     Text(Box<Text>),
+    Field(Box<Field>),
     TextBox(Box<TextBox>),
     Zone(Zone),
 }
@@ -31,6 +32,7 @@ impl BoardItem {
             BoardItem::Via(_) => KicadT::PcbViaT,
             BoardItem::Shape(_) => KicadT::PcbShapeT,
             BoardItem::Text(_) => KicadT::PcbTextT,
+            BoardItem::Field(_) => KicadT::PcbFieldT,
             BoardItem::TextBox(_) => KicadT::PcbTextboxT,
             BoardItem::Zone(_) => KicadT::PcbZoneT,
         }
@@ -46,6 +48,7 @@ impl BoardItem {
             BoardItem::Via(i) => i.raw_node_count(),
             BoardItem::Shape(i) => i.raw_node_count(),
             BoardItem::Text(i) => i.raw_node_count(),
+            BoardItem::Field(i) => i.raw_node_count(),
             BoardItem::TextBox(i) => i.raw_node_count(),
             BoardItem::Zone(i) => i.raw_node_count(),
         }
