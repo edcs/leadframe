@@ -149,13 +149,24 @@ impl Renderer {
         ))
     }
 
-    /// A renderer that draws into a texture `size` pixels across, for tests and snapshots.
+    /// A renderer that draws into a texture `size` pixels across, for tests and snapshots. It
+    /// asks for any adapter, then for the fallback (software) one.
     pub async fn new_offscreen(size: (u32, u32)) -> Result<Renderer, RenderError> {
         let instance = new_instance(false).await;
-        let adapter = instance
+        // Any adapter first; a software one (such as Mesa's lavapipe) when there is no GPU.
+        let adapter = match instance
             .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
-            .map_err(|e| RenderError::NoAdapter(e.to_string()))?;
+        {
+            Ok(adapter) => adapter,
+            Err(first) => instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    force_fallback_adapter: true,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| RenderError::NoAdapter(format!("{first}; fallback: {e}")))?,
+        };
         let (device, queue) = request_device(&adapter).await?;
         let texture = offscreen_texture(&device, size);
         let samples = sample_count(&adapter, OFFSCREEN_FORMAT);
