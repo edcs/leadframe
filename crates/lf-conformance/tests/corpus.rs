@@ -187,6 +187,10 @@ fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
     }
     println!("board writer: {checked} KiCad-saved current-format board(s) checked");
     assert!(
+        checked > 0,
+        "no KiCad-saved current-format board was checked"
+    );
+    assert!(
         failures.is_empty(),
         "{} board(s) differ:\n{}",
         failures.len(),
