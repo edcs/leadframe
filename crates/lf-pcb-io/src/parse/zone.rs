@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseZONE, parseZoneLayerProperty, and parseOutlinePoints through item_tokens.rs; the zone cases of parseBOARD_unchecked and parseFOOTPRINT_unchecked) @ 2608f6001b
-// Deliberate differences: (1) KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". (2) A zone read from a file older than 20250210 that has no `filled_areas_thickness` holds a stroked fill, which KiCad turns into polygons with `InflateWithLinkedHoles`; that and the legacy `fill_segments` (`TransformOvalToPolygon` and a boolean union) need polygon offsetting and booleans that aren't ported, so such a fill keeps its polygons as written and the segments are read and dropped. Neither occurs in a file at the current format. (3) A teardrop zone's name-based UUID is not made: the zone keeps `None`, which the writer leaves out, and gets its arena key from the allocator. (4) KiCad adds a legacy zone's net to the board; the context records its name and the reader adds it.
+// Deliberate differences: (1) KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". (2) A zone read from a file older than 20250210 that has no `filled_areas_thickness` holds a stroked fill, which KiCad turns into polygons with `InflateWithLinkedHoles`; that and the legacy `fill_segments` (`TransformOvalToPolygon` and a boolean union) need polygon offsetting and booleans that aren't ported, so such a fill keeps its polygons as written and the segments are read and dropped. Neither occurs in a file at the current format. (3) A teardrop zone without a UUID gets KiCad's name-based one as its `uuid`, which the writer leaves out as KiCad does; the arena key follows from it. (4) KiCad adds a legacy zone's net to the board; the context records its name and the reader adds it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `zone`: a copper zone, a rule area or a teardrop area, on the board or in a footprint.
@@ -7,8 +7,9 @@
 use std::collections::BTreeMap;
 
 use lf_board::{
-    CornerSmoothing, IslandRemovalMode, PcbLayerId, PlacementSource, TeardropType, ThievingPattern,
-    Zone, ZoneBorderDisplayStyle, ZoneConnection, ZoneFillMode, ZoneLayerProperties,
+    CornerSmoothing, IslandRemovalMode, Kiid, PcbLayerId, PlacementSource, TeardropType,
+    ThievingPattern, Zone, ZoneBorderDisplayStyle, ZoneConnection, ZoneFillMode,
+    ZoneLayerProperties,
 };
 use lf_geom::{EdaAngle, ShapeLineChain, ShapePolySet, mm_to_iu};
 use lf_sexpr::Node;
@@ -271,7 +272,29 @@ pub(crate) fn parse_zone(node: &Node, ctx: &mut ReadContext) -> Result<Zone, Rea
         ctx.legacy_teardrops = true;
     }
 
+    // The writer omits teardrop UUIDs so refills don't churn the file, and a random one per
+    // load would make every DRC report differ.
+    if zone.is_teardrop_area() && zone.uuid.is_none() {
+        let mut uuid = Kiid::from_name(&teardrop_uuid_name(&zone));
+        while !ctx.teardrop_uuids.insert(uuid) {
+            uuid.increment();
+        }
+        zone.uuid = Some(uuid);
+    }
+
     Ok(zone)
+}
+
+/// What `parseZONE` hashes into a teardrop zone's UUID: `teardrop:`, the first layer's name,
+/// then `;x,y` for every vertex of every outline and hole.
+pub(crate) fn teardrop_uuid_name(zone: &Zone) -> String {
+    let mut key = format!("teardrop:{}", zone.first_layer().name());
+    for chain in zone.outline.polys.iter().flatten() {
+        for p in &chain.points {
+            key.push_str(&format!(";{},{}", p.x, p.y));
+        }
+    }
+    key
 }
 
 /// The `connect_pads` list: the connection and the clearance.
