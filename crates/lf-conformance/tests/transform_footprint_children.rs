@@ -162,7 +162,7 @@ fn fill(board: &mut Board, id: &ItemId) {
 
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC";
 
-/// Puts a table, a barcode and a reference image into the footprint, as items read from a
+/// Puts a table, a dimension, a barcode and a reference image into the footprint, as items read from a
 /// small board of their own.
 fn fill_drawings(board: &mut Board, id: &ItemId) {
     let cell = |text: &str, x0: i32, y0: i32, x1: i32, y1: i32, seed: u8| {
@@ -171,7 +171,7 @@ fn fill_drawings(board: &mut Board, id: &ItemId) {
         )
     };
     let text = format!(
-        "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n(layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user \"F.Silkscreen\") (7 \"B.SilkS\" user \"B.Silkscreen\"))\n(table (uuid \"00000000-0000-0000-0000-0000000000a1\") (layer \"F.SilkS\") (column_count 2) (border (external yes) (header yes) (stroke (width 0.1) (type solid))) (separators (rows yes) (cols yes) (stroke (width 0.1) (type solid))) (column_widths 6 3) (row_heights 2 2) (cells {} {} {} {}))\n(barcode (at 1 3 0) (layer \"F.SilkS\") (size 4 4) (text \"12345\") (text_height 1.5) (type qr) (ecc_level M) (hide no) (knockout no) (uuid \"00000000-0000-0000-0000-0000000000a2\"))\n(image (at 2 -4) (layer \"F.SilkS\") (scale 1) (data \"{PNG}\") (uuid \"00000000-0000-0000-0000-0000000000a3\")))",
+        "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n(layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user \"F.Silkscreen\") (7 \"B.SilkS\" user \"B.Silkscreen\"))\n(table (uuid \"00000000-0000-0000-0000-0000000000a1\") (layer \"F.SilkS\") (column_count 2) (border (external yes) (header yes) (stroke (width 0.1) (type solid))) (separators (rows yes) (cols yes) (stroke (width 0.1) (type solid))) (column_widths 6 3) (row_heights 2 2) (cells {} {} {} {}))\n(dimension (type aligned) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-0000000000a4\") (pts (xy 0 -3) (xy 5 -3)) (height 2) (format (prefix \"\") (suffix \"\") (units 2) (units_format 1) (precision 3)) (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (arrow_direction outward) (extension_height 0.58642) (extension_offset 0) (keep_text_aligned yes)) (gr_text \"x\" (at 2.5 -6 0) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-0000000000a4\") (effects (font (size 1 1) (thickness 0.15)))))\n(barcode (at 1 3 0) (layer \"F.SilkS\") (size 4 4) (text \"12345\") (text_height 1.5) (type qr) (ecc_level M) (hide no) (knockout no) (uuid \"00000000-0000-0000-0000-0000000000a2\"))\n(image (at 2 -4) (layer \"F.SilkS\") (scale 1) (data \"{PNG}\") (uuid \"00000000-0000-0000-0000-0000000000a3\")))",
         cell("a", 0, 0, 6, 2, 0xb1),
         cell("b", 6, 0, 9, 2, 0xb2),
         cell("c", 0, 2, 6, 4, 0xb3),
@@ -185,7 +185,12 @@ fn fill_drawings(board: &mut Board, id: &ItemId) {
     for (n, (_, item)) in source.items().enumerate() {
         let seed = 0x70 + u8::try_from(n).unwrap();
         let key = board.free_id(Kiid::from_bytes([seed; 16]));
-        board.add_owned_item(key, item.clone()).unwrap();
+        let mut item = item.clone();
+        // The source board has no footprint: a dimension works out its text again in this one.
+        if let BoardItem::Dimension(dim) = &mut item {
+            dim.update(Some(&fp.transform));
+        }
+        board.add_owned_item(key, item).unwrap();
         fp.drawings.push(key);
     }
     board.replace_item(id, BoardItem::Footprint(Box::new(fp)));
@@ -193,9 +198,13 @@ fn fill_drawings(board: &mut Board, id: &ItemId) {
 
 fn check(cli: &Path, dir: &Path, board: &Board, label: &str) {
     let resaved = dir.join("resaved.kicad_pcb");
-    let ours = write_board(board).unwrap();
-    std::fs::write(&resaved, &ours).unwrap();
+    let written = write_board(board).unwrap();
+    std::fs::write(&resaved, &written).unwrap();
     upgrade(cli, &resaved);
+    // A dimension works its text out again from the points it reads, which the file holds in
+    // the board frame: they round to the nearest unit. KiCad loads that file, so ours is the
+    // board as read from it.
+    let ours = write_board(&read_board(&written).unwrap()).unwrap();
     let theirs = std::fs::read_to_string(&resaved).unwrap();
     let line = ours.lines().zip(theirs.lines()).position(|(a, b)| a != b);
     assert!(
@@ -230,6 +239,7 @@ fn transform_footprint_children() {
         "\t\t(group",
         "\t\t(constraint",
         "\t\t(table",
+        "\t\t(dimension",
         "\t\t(barcode",
         "\t\t(image",
     ] {

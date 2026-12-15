@@ -54,12 +54,8 @@ fn field<'a>(board: &'a Board, fp: &Footprint, name: &str) -> Option<&'a Field> 
     })
 }
 
-/// The children of other families that a footprint keeps raw until they are typed.
-const UNTYPED_CHILDREN: [&str; 1] = ["dimension"];
-
 /// Footprints are typed on every demo board: none is a raw node, every field and drawing is a
-/// typed item with nothing raw inside it, and the only raw children a footprint keeps belong
-/// to families not typed yet.
+/// typed item with nothing raw inside it, and a footprint keeps no raw child.
 #[test]
 fn footprints_typed() {
     let boards = demo_boards();
@@ -80,15 +76,12 @@ fn footprints_typed() {
         }
         for fp in footprints(&board) {
             count += 1;
-            for (_, node) in &fp.raw {
-                let head = node.head().unwrap_or("");
-                assert!(
-                    UNTYPED_CHILDREN.contains(&head),
-                    "{}: footprint {} keeps `{head}` raw",
-                    path.display(),
-                    fp.fpid.format()
-                );
-            }
+            assert!(
+                fp.raw.is_empty(),
+                "{}: footprint {} keeps a child raw",
+                path.display(),
+                fp.fpid.format()
+            );
             pads += fp.pads.len();
             for id in fp.fields.iter().chain(&fp.drawings).chain(&fp.pads) {
                 let item = board.item(id).expect("a footprint child is in the arena");

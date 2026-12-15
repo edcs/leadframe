@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseFOOTPRINT, parseFOOTPRINT_unchecked, parseFootprintStackup, parseFootprintVariant, parse3DModel, parsePCB_TEXT's footprint branch, parsePCB_TEXT_effects' footprint placement), common/embedded_files.cpp (EMBEDDED_FILES_PARSER::ParseEmbedded), pcbnew/footprint.cpp (FOOTPRINT constructor, GetNextFieldOrdinal), pcbnew/pcb_text.cpp (StyleFromSettings), pcbnew/component_classes/component_class_manager.cpp (GetEffectiveStaticComponentClass, sortClassNames) @ 2608f6001b
-// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Children of families that aren't typed yet (dimension) stay raw inside the footprint. A group's members and a constraint's members are resolved after the whole board is read, by the reader. A zone is typed; the legacy conversion of its outline into the library frame moves the outline's points and its arcs' points, where KiCad moves the vertices. Pads get their arena keys as they are read, after the footprint's. A footprint scale other than 1 is read and written, but the children's sizes and widths aren't baked by it (`SetLibTextSize`, `SetLibStrokeWidth`, `OnFootprintRescaled`): they keep the values the file gave. An embedded file's data can't be read, as the lexer doesn't read `|` bars; its name, type and checksum are kept, and its hash isn't checked. The footprint `version`, `generator` and `generator_version` tokens aren't checked against the newest version, since the reader already refuses a board newer than that. Component class names are kept as names, sorted and deduplicated as the effective class orders them, where KiCad shares class objects across the board.
+// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Children of families that aren't typed yet (a dimension in the format before 6.0) stay raw inside the footprint. A group's members and a constraint's members are resolved after the whole board is read, by the reader. A zone is typed; the legacy conversion of its outline into the library frame moves the outline's points and its arcs' points, where KiCad moves the vertices. Pads get their arena keys as they are read, after the footprint's. A footprint scale other than 1 is read and written, but the children's sizes and widths aren't baked by it (`SetLibTextSize`, `SetLibStrokeWidth`, `OnFootprintRescaled`): they keep the values the file gave. An embedded file's data can't be read, as the lexer doesn't read `|` bars; its name, type and checksum are kept, and its hash isn't checked. The footprint `version`, `generator` and `generator_version` tokens aren't checked against the newest version, since the reader already refuses a board newer than that. Component class names are kept as names, sorted and deduplicated as the effective class orders them, where KiCad shares class objects across the board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `footprint` (and the legacy `module`): a footprint and everything it owns.
@@ -26,6 +26,7 @@ use super::item_tokens::{
 };
 use super::pad::parse_pad;
 use super::pcb_barcode::parse_pcb_barcode;
+use super::pcb_dimension::parse_pcb_dimension;
 use super::pcb_group::{parse_constraint, parse_group};
 use super::pcb_point::parse_pcb_point;
 use super::pcb_reference_image::parse_pcb_reference_image;
@@ -154,6 +155,7 @@ impl Building {
                 BoardItem::Text(text) => text.fp_on_footprint_transformed(&t),
                 BoardItem::TextBox(text_box) => text_box.text.render_cache = None,
                 BoardItem::Table(table) => table.on_footprint_transformed(),
+                BoardItem::Dimension(dim) => dim.fp_on_footprint_transformed(&t),
                 _ => {}
             }
         }
@@ -546,7 +548,15 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
                 b.drawings.push((key, BoardItem::Table(Box::new(table))));
             }
             "dimension" => {
-                b.fp.raw.push((index, child.clone()));
+                let transform = b.fp.transform;
+                match parse_pcb_dimension(child, ctx, Some(&transform))? {
+                    Some(dim) => {
+                        let key = ctx.alloc_id(dim.text.uuid);
+                        b.drawings.push((key, BoardItem::Dimension(Box::new(dim))));
+                    }
+                    // A dimension in the format before 6.0 stays raw.
+                    None => b.fp.raw.push((index, child.clone())),
+                }
             }
             "model" => parse_model(a, section, &mut b.fp)?,
             "embedded_fonts" => b.fp.embedded_fonts = parse_bool(a, section)?,

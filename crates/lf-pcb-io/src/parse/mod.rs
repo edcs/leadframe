@@ -23,6 +23,7 @@ pub(crate) mod item_tokens;
 pub(crate) mod mock;
 pub(crate) mod pad;
 pub(crate) mod pcb_barcode;
+pub(crate) mod pcb_dimension;
 pub(crate) mod pcb_drill_map;
 pub(crate) mod pcb_generator;
 pub(crate) mod pcb_group;
@@ -239,6 +240,18 @@ pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, R
                 owned: Vec::new(),
             }))
         }
+        Some("dimension") => Ok(match pcb_dimension::parse_pcb_dimension(node, ctx, None)? {
+            Some(dim) => {
+                let id = ctx.alloc_id(dim.text.uuid);
+                Parsed::Item(ParsedItem {
+                    id,
+                    item: BoardItem::Dimension(Box::new(dim)),
+                    owned: Vec::new(),
+                })
+            }
+            // A dimension in the format before 6.0 stays raw.
+            None => Parsed::Raw,
+        }),
         Some("table") => {
             let table = pcb_table::parse_pcb_table(node, ctx, None)?;
             let id = ctx.alloc_id(table.uuid);

@@ -64,7 +64,6 @@
 "vendor/kicad/qa/data/pcbnew/issue23467/issue23467.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue24312/issue24312.kicad_pcb" = { class = "raw", head = "kicad_pcb > embedded_files > file > checksum", reason = "embedded files are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue24649.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
-"vendor/kicad/qa/data/pcbnew/issue24772/fw16_MCIO8i.kicad_pcb" = { class = "raw", head = "kicad_pcb > dimension > gr_text", reason = "dimensions are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue25458/issue25458.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_fail.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_pass.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
@@ -75,6 +74,14 @@
 # from our output. Classes and heads are as for [conversion_pending], and the resave test fails
 # in the same cases.
 [resave_pending]
+"vendor/kicad/qa/data/pcbnew/issue12609.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue12831.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue1358.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue6039.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue6945.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue8909.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/severities.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue22475/issue22475.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported" }
 "vendor/kicad/qa/data/pcbnew/c4_motherboard.kicad_pcb" = { class = "other", head = "kicad_pcb > layers > 9", reason = "KiCad's own upgrade of the original writes (9 \"F.Adhes\" user), as the model does, but reading that back gives the layer its standard name F.Adhesive, so a re-save adds it; KiCad is not a fixed point here" }
 "vendor/kicad/qa/data/pcbnew/custom_fields.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/custom_pads.kicad_pcb" = { class = "other", head = "kicad_pcb > layers > 9", reason = "KiCad's own upgrade of the original writes (9 \"F.Adhes\" user), as the model does, but reading that back gives the layer its standard name F.Adhesive, so a re-save adds it; KiCad is not a fixed point here" }

@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), common/string_utils.cpp (StrNumCmp), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (dimension) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (a dimension in the format before 6.0) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `footprint`: a footprint and everything it owns.
@@ -23,6 +23,7 @@ use super::eda_text::{
 use super::header::{boolean, list, num, sym, text};
 use super::pad::format_pad;
 use super::pcb_barcode::format_barcode;
+use super::pcb_dimension::format_dimension;
 use super::pcb_group::{format_constraint, format_group};
 use super::pcb_point::format_point;
 use super::pcb_reference_image::format_reference_image;
@@ -131,6 +132,7 @@ fn format_drawing(item: &BoardItem, fp: &TransformTrs, board: Option<&Board>) ->
         BoardItem::TextBox(tb) => Some(format_pcb_textbox(tb, Parent::Footprint, Some(fp))),
         BoardItem::Barcode(b) => Some(format_barcode(b, Some(fp))),
         BoardItem::Table(t) => Some(format_table(t, Some(fp))),
+        BoardItem::Dimension(d) => Some(format_dimension(d, Some(fp))),
         BoardItem::ReferenceImage(i) => Some(format_reference_image(i)),
         BoardItem::Shape(s) => format_pcb_shape(&library_shape(s, fp), board, Parent::Footprint),
         _ => None,
@@ -236,6 +238,7 @@ fn drawing_layer(item: &BoardItem) -> Option<PcbLayerId> {
         BoardItem::TextBox(t) => Some(t.shape.layer),
         BoardItem::Barcode(b) => Some(b.layer),
         BoardItem::Table(t) => Some(t.layer),
+        BoardItem::Dimension(d) => Some(d.text.layer),
         BoardItem::ReferenceImage(i) => Some(i.layer),
         _ => None,
     }
@@ -248,6 +251,7 @@ fn drawing_uuid(item: &BoardItem, key: ItemId) -> ItemId {
         BoardItem::TextBox(t) => t.uuid,
         BoardItem::Barcode(b) => b.uuid,
         BoardItem::Table(t) => t.uuid,
+        BoardItem::Dimension(d) => d.text.uuid,
         BoardItem::ReferenceImage(i) => i.uuid,
         _ => None,
     };

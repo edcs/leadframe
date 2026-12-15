@@ -181,8 +181,8 @@ fn dimensions_sort_by_their_type() {
 #[test]
 fn untyped_item_text_is_refused() {
     assert_eq!(
-        item_from_sexpr("(dimension (type aligned))"),
-        Err(ReadError::Untyped("dimension".into()))
+        item_from_sexpr("(grid_item (layer \"F.Cu\"))"),
+        Err(ReadError::Untyped("grid_item".into()))
     );
 }
 

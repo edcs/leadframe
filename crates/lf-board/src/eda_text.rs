@@ -186,6 +186,25 @@ impl EdaText {
         name.is_empty() || name == "Default Font" || name == "KiCad Font"
     }
 
+    /// `GetEffectiveTextPenWidth( 0 )`: the pen width the text is drawn with. `size` and
+    /// `thickness` are the text's size and thickness as its owner reports them.
+    pub fn effective_pen_width(&self, size: Vector2I, thickness: i32) -> i32 {
+        let mut pen = thickness;
+        if pen <= 1 {
+            pen = 0;
+            if self.attributes.bold {
+                pen = ki_round(f64::from(size.x) / 5.0);
+            } else if pen <= 1 {
+                pen = ki_round(f64::from(size.x) / 8.0);
+            }
+        } else if self.attributes.bold && self.is_stroke_font() {
+            pen = ki_round(f64::from(pen) * BOLD_STROKE_MULTIPLIER);
+        }
+        // Clip pen size for small texts.
+        let max = ki_round(f64::from(size.x.abs().min(size.y.abs())) * 0.25);
+        pen.min(max)
+    }
+
     /// `MigrateLegacyBoldStrokeWidth`.
     pub fn migrate_legacy_bold_stroke_width(&mut self) {
         let thickness = self.attributes.stroke_width;

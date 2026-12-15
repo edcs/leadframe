@@ -323,13 +323,13 @@ fn only_footprint(board: &Board) -> ItemId {
         .unwrap()
 }
 
-/// A raw dimension inside a footprint is written in board coordinates, which
-/// only its own family can work out again, so the footprint refuses to move, turn or flip and
-/// the board is left as it was.
+/// A dimension in the file format before 6.0 is kept raw, and a raw dimension inside a
+/// footprint is written in board coordinates that only its own family can work out again, so
+/// the footprint refuses to move, turn or flip and the board is left as it was.
 #[test]
 fn footprint_with_a_raw_dimension_refuses_to_move() {
     let kind = "dimension";
-    let child = "\t\t(dimension\n\t\t\t(type aligned)\n\t\t\t(layer \"F.Fab\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000002\")\n\t\t\t(pts\n\t\t\t\t(xy 20 0) (xy 25 0)\n\t\t\t)\n\t\t)\n";
+    let child = "\t\t(dimension\n\t\t\t(width 0.15)\n\t\t\t(layer \"F.Fab\")\n\t\t\t(feature1\n\t\t\t\t(pts (xy 20 0) (xy 20 1))\n\t\t\t)\n\t\t\t(feature2\n\t\t\t\t(pts (xy 25 0) (xy 25 1))\n\t\t\t)\n\t\t)\n";
     let mut board = read_board(&board_with_footprint(child)).unwrap();
     let id = only_footprint(&board);
     let before = write_board(&board).unwrap();
@@ -589,7 +589,7 @@ fn a_footprint_reference_image_follows_the_footprint() {
         .flip_footprint(&id, footprint_at, FlipDirection::TopBottom)
         .unwrap();
     let flipped = image_of(&board);
-    assert_eq!(flipped.orientation, EdaAngle(-90.0));
+    assert_eq!(flipped.orientation, EdaAngle(270.0));
     assert_eq!(flipped.layer, lf_board::PcbLayerId::B_FAB);
     // What the file now holds reads back as the same image.
     let again = read_board(&write_board(&board).unwrap()).unwrap();

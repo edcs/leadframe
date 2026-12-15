@@ -21,6 +21,7 @@ pub mod padstack;
 pub mod page_info;
 pub mod pcb_barcode;
 pub mod pcb_constraint;
+pub mod pcb_dimension;
 pub mod pcb_drill_map;
 pub mod pcb_field;
 pub mod pcb_generator;
@@ -70,6 +71,7 @@ pub use padstack::{
 pub use page_info::{PageInfo, PageSizeType};
 pub use pcb_barcode::{Barcode, BarcodeEcc, BarcodeKind};
 pub use pcb_constraint::{Constraint, ConstraintAnchor, ConstraintMember, ConstraintType};
+pub use pcb_dimension::{ArrowDirection, DimOrientation, DimUnits, Dimension, DimensionKind};
 pub use pcb_drill_map::{DrillMap, is_documentation_layer};
 pub use pcb_field::{Field, FieldId};
 pub use pcb_generator::{Generator, GeneratorKind, GeneratorValue};
