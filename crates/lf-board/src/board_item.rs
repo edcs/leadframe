@@ -5,7 +5,7 @@
 use crate::{Arc, Footprint, KicadT, Pad, Shape, Text, TextBox, Track, Via, Zone};
 
 /// One typed item in a board's arena.
-// Shapes and texts are boxed: they are much bigger than the other variants, and every arena
+// Shapes, texts and vias are boxed: they are much bigger than the other variants, and every arena
 // slot is as wide as the widest variant.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoardItem {
@@ -13,7 +13,7 @@ pub enum BoardItem {
     Pad(Pad),
     Track(Track),
     Arc(Arc),
-    Via(Via),
+    Via(Box<Via>),
     Shape(Box<Shape>),
     Text(Box<Text>),
     TextBox(Box<TextBox>),

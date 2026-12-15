@@ -105,6 +105,7 @@ version = "0.0.0"
 name = "lf-conformance"
 version = "0.0.0"
 dependencies = [
+ "lf-board",
  "lf-geom",
  "lf-pcb-io",
  "lf-sexpr",

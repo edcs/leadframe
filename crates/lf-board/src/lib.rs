@@ -15,6 +15,7 @@ pub mod kiid;
 pub mod layer;
 pub mod netinfo;
 pub mod pad;
+pub mod padstack;
 pub mod page_info;
 pub mod pcb_plot_params;
 pub mod pcb_shape;
@@ -23,6 +24,7 @@ pub mod pcb_textbox;
 pub mod pcb_track;
 pub mod project;
 pub mod stroke_params;
+pub mod teardrop;
 pub mod title_block;
 pub mod typeinfo;
 pub mod zone;
@@ -45,6 +47,10 @@ pub use kiid::{ItemId, Kiid};
 pub use layer::{LayerDef, LayerSet, LayerTable, LayerType, PcbLayerId};
 pub use netinfo::NetInfo;
 pub use pad::Pad;
+pub use padstack::{
+    DrillProps, DrillShape, MaskLayerProps, Padstack, PadstackMode, PostMachiningMode,
+    PostMachiningProps, UnconnectedLayerMode,
+};
 pub use page_info::{PageInfo, PageSizeType};
 pub use pcb_plot_params::{
     DrillMarks, DxfOutlineMode, DxfUnits, PcbPlotParams, PlotFormat, PlotTextMode,
@@ -52,9 +58,10 @@ pub use pcb_plot_params::{
 pub use pcb_shape::{Ellipse, FillMode, Shape, ShapeKind};
 pub use pcb_text::Text;
 pub use pcb_textbox::TextBox;
-pub use pcb_track::{Arc, Track, Via};
+pub use pcb_track::{Arc, Track, Via, ViaType, ZoneLayerOverride};
 pub use project::{NetClass, ProjectSettings};
 pub use stroke_params::{Color4, LineEnding, LineEndingStyle, LineStyle, Stroke};
+pub use teardrop::TeardropParameters;
 pub use title_block::TitleBlock;
 pub use typeinfo::KicadT;
 pub use zone::Zone;

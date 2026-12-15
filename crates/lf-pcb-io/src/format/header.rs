@@ -338,7 +338,10 @@ pub(crate) fn format_net_chains(board: &Board) -> Option<Node> {
     }
     let mut chains: Vec<Chain> = Vec::new();
 
-    for net in &board.nets {
+    // `aBoard->GetNetInfo()` iterates `m_netNames`, a map ordered by net name.
+    let mut by_name: Vec<&NetInfo> = board.nets.iter().collect();
+    by_name.sort_by(|a, b| a.name.cmp(&b.name));
+    for net in by_name {
         let has_pad = net.terminal_pads.iter().any(Option::is_some);
         if net.net_chain.is_empty() && !has_pad {
             continue; // nothing to aggregate

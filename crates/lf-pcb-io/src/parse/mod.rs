@@ -22,6 +22,7 @@ pub(crate) mod mock;
 pub(crate) mod pcb_shape;
 pub(crate) mod pcb_text;
 pub(crate) mod pcb_textbox;
+pub(crate) mod pcb_track;
 pub(crate) mod plot_params;
 pub(crate) mod stackup;
 pub(crate) mod stroke_params;
@@ -48,6 +49,9 @@ pub(crate) struct ReadContext {
     /// The names of the nets items refer to, in the order they did. The reader adds each to
     /// the board, as `parseNet` adds a net the board hasn't got.
     pub net_refs: Vec<String>,
+    /// `BoardCopperLayerCount()`: the number of copper layers the board has. The reader sets it
+    /// when it has read the `layers` section; an item read on its own sees KiCad's 32.
+    pub copper_layer_count: usize,
 }
 
 impl ReadContext {
@@ -60,6 +64,7 @@ impl ReadContext {
             net_codes: HashMap::new(),
             layer_names: HashMap::new(),
             net_refs: Vec::new(),
+            copper_layer_count: 32,
         }
     }
 
@@ -104,22 +109,31 @@ pub(crate) struct ParsedItem {
     pub owned: Vec<ParsedItem>,
 }
 
-/// Parses a top-level node into a typed item, or gives `None` when its family isn't typed yet.
-pub(crate) fn parse_item(
-    node: &Node,
-    ctx: &mut ReadContext,
-) -> Result<Option<ParsedItem>, ReadError> {
+/// What the dispatcher makes of a top-level node.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Parsed {
+    /// A typed item.
+    Item(ParsedItem),
+    /// A node whose family isn't typed yet: the reader keeps it raw.
+    Raw,
+    /// A node KiCad's parser reads and then throws away, such as a track on a layer that isn't
+    /// copper.
+    Dropped,
+}
+
+/// Parses a top-level node into a typed item, or says its family isn't typed yet.
+pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, ReadError> {
     match node.head() {
         // Each family adds its heads here, as parseBOARD_unchecked's switch does.
         #[cfg(test)]
-        Some(mock::FOOTPRINT) | Some(mock::ITEM) => Ok(Some(mock::parse(node, ctx))),
+        Some(mock::FOOTPRINT) | Some(mock::ITEM) => Ok(Parsed::Item(mock::parse(node, ctx))),
         Some(
             "gr_arc" | "gr_curve" | "gr_line" | "gr_poly" | "gr_circle" | "gr_rect" | "gr_ellipse"
             | "gr_ellipse_arc",
         ) => {
             let shape = pcb_shape::parse_pcb_shape(node, ctx, pcb_shape::Parent::Board)?;
             let id = ctx.alloc_id(shape.uuid);
-            Ok(Some(ParsedItem {
+            Ok(Parsed::Item(ParsedItem {
                 id,
                 item: BoardItem::Shape(Box::new(shape)),
                 owned: Vec::new(),
@@ -128,7 +142,7 @@ pub(crate) fn parse_item(
         Some("gr_text") => {
             let parsed = pcb_text::parse_pcb_text(node, ctx, pcb_shape::Parent::Board)?;
             let id = ctx.alloc_id(parsed.text.uuid);
-            Ok(Some(ParsedItem {
+            Ok(Parsed::Item(ParsedItem {
                 id,
                 item: BoardItem::Text(Box::new(parsed.text)),
                 owned: Vec::new(),
@@ -137,15 +151,51 @@ pub(crate) fn parse_item(
         Some("gr_text_box") => {
             let text_box = pcb_textbox::parse_pcb_textbox(node, ctx)?;
             let id = ctx.alloc_id(text_box.uuid);
-            Ok(Some(ParsedItem {
+            Ok(Parsed::Item(ParsedItem {
                 id,
                 item: BoardItem::TextBox(Box::new(text_box)),
                 owned: Vec::new(),
             }))
         }
-        _ => {
-            let _ = ctx;
-            Ok(None)
+        Some("segment") => Ok(match pcb_track::parse_pcb_track(node, ctx)? {
+            pcb_track::ParsedTrack::Track(track) => {
+                let id = ctx.alloc_id(track.uuid);
+                Parsed::Item(ParsedItem {
+                    id,
+                    item: BoardItem::Track(track),
+                    owned: Vec::new(),
+                })
+            }
+            _ => Parsed::Dropped,
+        }),
+        Some("arc") => Ok(match pcb_track::parse_arc(node, ctx)? {
+            pcb_track::ParsedTrack::Track(track) => {
+                let id = ctx.alloc_id(track.uuid);
+                Parsed::Item(ParsedItem {
+                    id,
+                    item: BoardItem::Track(track),
+                    owned: Vec::new(),
+                })
+            }
+            pcb_track::ParsedTrack::Arc(arc) => {
+                let id = ctx.alloc_id(arc.track.uuid);
+                Parsed::Item(ParsedItem {
+                    id,
+                    item: BoardItem::Arc(arc),
+                    owned: Vec::new(),
+                })
+            }
+            pcb_track::ParsedTrack::Dropped => Parsed::Dropped,
+        }),
+        Some("via") => {
+            let via = pcb_track::parse_pcb_via(node, ctx)?;
+            let id = ctx.alloc_id(via.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::Via(Box::new(via)),
+                owned: Vec::new(),
+            }))
         }
+        _ => Ok(Parsed::Raw),
     }
 }
