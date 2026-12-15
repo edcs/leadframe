@@ -17,6 +17,11 @@ impl Kiid {
         Kiid([0; 16])
     }
 
+    /// True for the nil UUID, which KiCad uses as its "no link" value (`niluuid`).
+    pub fn is_nil(&self) -> bool {
+        self.0 == [0; 16]
+    }
+
     /// `KIID::FromBytes`.
     pub const fn from_bytes(bytes: [u8; 16]) -> Kiid {
         Kiid(bytes)

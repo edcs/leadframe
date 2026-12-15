@@ -15,8 +15,15 @@ use crate::writer::WriteError;
 
 /// `PCB_IO_KICAD_SEXPR::Format( const BOARD_ITEM* )` for one item.
 pub(crate) fn format_item(item: &BoardItem, board: Option<&Board>) -> Result<Node, WriteError> {
-    let _ = board;
-    // Placeholders have nothing to write until their family is typed; the reader never makes
-    // one, so only code that builds them by hand gets here.
-    Err(WriteError::Untyped(item.type_()))
+    #[cfg(test)]
+    {
+        crate::parse::mock::format(item, board)
+    }
+    #[cfg(not(test))]
+    {
+        let _ = board;
+        // Placeholders have nothing to write until their family is typed; the reader never
+        // makes one, so only code that builds them by hand gets here.
+        Err(WriteError::Untyped(item.type_()))
+    }
 }
