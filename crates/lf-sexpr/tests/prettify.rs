@@ -37,13 +37,17 @@ fn xy_run_wraps_at_column_99() {
         src.push_str(&format!(" (xy {i} {i})"));
     }
     src.push(')');
-    let out = prettify(&src, FormatMode::Normal);
-    for line in out.lines() {
-        // A point may start before column 99 and run past it, but never by more than one point.
-        assert!(line.len() < 99 + 12, "line too long: {line:?}");
-    }
-    assert!(out.lines().count() > 3);
-    assert!(out.ends_with(")\n"));
+    assert_eq!(
+        prettify(&src, FormatMode::Normal),
+        concat!(
+            "(pts\n",
+            "\t(xy 0 0) (xy 1 1) (xy 2 2) (xy 3 3) (xy 4 4) (xy 5 5) (xy 6 6) (xy 7 7) (xy 8 8) (xy 9 9) (xy 10 10)\n",
+            "\t(xy 11 11) (xy 12 12) (xy 13 13) (xy 14 14) (xy 15 15) (xy 16 16) (xy 17 17) (xy 18 18) (xy 19 19)\n",
+            "\t(xy 20 20) (xy 21 21) (xy 22 22) (xy 23 23) (xy 24 24) (xy 25 25) (xy 26 26) (xy 27 27) (xy 28 28)\n",
+            "\t(xy 29 29)\n",
+            ")\n"
+        )
+    );
 }
 
 #[test]
@@ -59,7 +63,14 @@ fn short_lists_stay_on_one_line() {
 fn long_token_lists_wrap_past_the_threshold() {
     let words: Vec<String> = (0..30).map(|i| format!("w{i:02}")).collect();
     let out = prettify(&format!("(group {})", words.join(" ")), FormatMode::Normal);
-    assert!(out.contains("\n\t"), "expected a wrapped line: {out:?}");
+    assert_eq!(
+        out,
+        concat!(
+            "(group w00 w01 w02 w03 w04 w05 w06 w07 w08 w09 w10 w11 w12 w13 w14 w15 w16\n",
+            "\tw17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29\n",
+            ")\n"
+        )
+    );
 }
 
 #[test]
@@ -81,17 +92,23 @@ fn compact_text_property_keeps_short_forms_inline() {
     let src = "(text (at 1 2) (effects (font (size 1 1)) (justify left)))";
     let normal = prettify(src, FormatMode::Normal);
     let compact = prettify(src, FormatMode::CompactTextProperty);
-    assert_ne!(normal, compact);
-    assert!(compact.contains("(font (size 1 1))"), "{compact}");
+    assert_eq!(
+        normal,
+        "(text\n\t(at 1 2)\n\t(effects\n\t\t(font\n\t\t\t(size 1 1)\n\t\t)\n\t\t(justify left)\n\t)\n)\n"
+    );
+    assert_eq!(
+        compact,
+        "(text\n\t(at 1 2)\n\t(effects\n\t\t(font (size 1 1))\n\t\t(justify left)\n\t)\n)\n"
+    );
 }
 
 #[test]
 fn library_table_rows_stay_on_one_line() {
     let src = "(fp_lib_table (version 7) (lib (name \"a\") (type \"KiCad\") (uri \"/x\")))";
     let out = prettify(src, FormatMode::LibraryTable);
-    assert!(
-        out.contains("(lib (name \"a\") (type \"KiCad\") (uri \"/x\"))"),
-        "{out}"
+    assert_eq!(
+        out,
+        "(fp_lib_table\n\t(version 7)\n\t(lib (name \"a\") (type \"KiCad\") (uri \"/x\"))\n)\n"
     );
 }
 
@@ -122,4 +139,114 @@ fn long_whitespace_runs_are_linear() {
         "prettify took {:?}",
         start.elapsed()
     );
+}
+
+/// Base64 of `len` bytes of 0x42, in 76-column chunks like `FormatStreamData`.
+fn base64_of_b(len: usize) -> Vec<String> {
+    let mut text = "QkJC".repeat(len / 3);
+    match len % 3 {
+        1 => text.push_str("Qg=="),
+        2 => text.push_str("QkI="),
+        _ => {}
+    }
+    text.as_bytes()
+        .chunks(76)
+        .map(|c| String::from_utf8(c.to_vec()).unwrap())
+        .collect()
+}
+
+/// `PrettifyLargeImageData` (qa/tests/common/test_richio.cpp): a 2 MiB image prettifies to one
+/// base64 chunk per line, none near `STRING_LINE_READER`'s 16 MB line limit.
+#[test]
+fn large_image_data_is_one_chunk_per_line() {
+    let chunks = base64_of_b(2 * 1024 * 1024);
+    let mut src =
+        String::from("(kicad_sch (version 20231120) (generator \"eeschema\")(image (at 0 0)(data");
+    for c in &chunks {
+        src.push_str(&format!("\n\"{c}\""));
+    }
+    src.push_str("))");
+    src.push(')');
+    let out = prettify(&src, FormatMode::Normal);
+
+    let mut expected = String::from(
+        "(kicad_sch\n\t(version 20231120)\n\t(generator \"eeschema\")\n\t(image\n\t\t(at 0 0)\n\t\t(data",
+    );
+    for (i, c) in chunks.iter().enumerate() {
+        expected.push_str(if i == 0 { " " } else { "\n\t\t\t" });
+        expected.push_str(&format!("\"{c}\""));
+    }
+    expected.push_str("\n\t\t)\n\t)\n)\n");
+    assert_eq!(out, expected);
+    assert!(out.lines().all(|l| l.len() < 16_000_000));
+}
+
+/// `PrettifyLongQuotedString` (qa/tests/common/test_richio.cpp): a 1.1 MB quoted value stays
+/// whole on its line.
+#[test]
+fn long_quoted_string_stays_on_one_line() {
+    let value = "A".repeat(1_100_000);
+    let src =
+        format!("(kicad_sch (version 20231120)(property \"Description\" \"{value}\" (at 0 0 0)))");
+    let out = prettify(&src, FormatMode::Normal);
+    assert_eq!(
+        out,
+        format!(
+            "(kicad_sch\n\t(version 20231120)\n\t(property \"Description\" \"{value}\"\n\t\t(at 0 0 0)\n\t)\n)\n"
+        )
+    );
+    assert!(out.lines().all(|l| l.len() < 16_000_000));
+}
+
+fn prettifier_case(base: &str, ext: &str) {
+    let input = fixture(&format!("{base}.{ext}"));
+    let golden = fixture(&format!("{base}_formatted.{ext}"));
+    // The file parses the same way before and after, and formats to the golden.
+    let out = prettify(&input, FormatMode::Normal);
+    assert_eq!(parse(&input).unwrap(), parse(&out).unwrap(), "{base}");
+    assert_eq!(out, golden, "{base} does not match its golden");
+}
+
+/// `BoardAndFootprintPrettifier` (qa/tests/pcbnew/test_prettifier.cpp).
+#[test]
+fn prettifier_matches_golden_footprint() {
+    prettifier_case("Reverb_BTDR-1V", "kicad_mod");
+}
+
+#[test]
+fn prettifier_matches_golden_dense_footprint() {
+    prettifier_case(
+        "Samtec_HLE-133-02-xx-DV-PE-LC_2x33_P2.54mm_Horizontal",
+        "kicad_mod",
+    );
+}
+
+#[test]
+fn prettifier_matches_golden_board_with_group_and_image() {
+    prettifier_case("group_and_image", "kicad_pcb");
+}
+
+/// The `ParseAndConstruct` case of qa/tests/common/test_library_tables.cpp: a table KiCad wrote
+/// formats back to itself in library-table mode, from its pretty and from its compact form.
+#[test]
+fn library_tables_format_back_to_themselves() {
+    for name in [
+        "nested-symbols",
+        "nested-disabled",
+        "nested-hidden",
+        "cycle",
+    ] {
+        let text = fixture(&format!("libraries/{name}"));
+        assert_eq!(
+            prettify(&text, FormatMode::LibraryTable),
+            text,
+            "{name} (pretty)"
+        );
+        let compact = lf_sexpr::write_compact(&parse(&text).unwrap());
+        assert_eq!(
+            prettify(&compact, FormatMode::LibraryTable),
+            text,
+            "{name} (compact)"
+        );
+    }
 }

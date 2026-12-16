@@ -24,11 +24,11 @@ impl Box2I {
     /// Make width and height non-negative, moving the origin to compensate.
     pub fn normalize(&mut self) -> &mut Self {
         if self.size.y < 0 {
-            self.size.y = self.size.y.wrapping_neg();
+            self.size.y = self.size.y.saturating_neg();
             self.origin.y = checked(i64::from(self.origin.y) - i64::from(self.size.y));
         }
         if self.size.x < 0 {
-            self.size.x = self.size.x.wrapping_neg();
+            self.size.x = self.size.x.saturating_neg();
             self.origin.x = checked(i64::from(self.origin.x) - i64::from(self.size.x));
         }
         self
@@ -87,5 +87,18 @@ impl Box2I {
         let bottom = (i64::from(me.origin.y) + i64::from(me.size.y))
             .min(i64::from(rect.origin.y) + i64::from(rect.size.y));
         left <= right && top <= bottom
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalising_the_most_negative_size_gives_a_non_negative_size() {
+        let mut b = Box2I::new(Vector2I::new(0, 0), Vector2I::new(i32::MIN, i32::MIN));
+        b.normalize();
+        assert_eq!(b.size, Vector2I::new(i32::MAX, i32::MAX));
+        assert!(b.origin.x <= 0 && b.origin.y <= 0);
     }
 }

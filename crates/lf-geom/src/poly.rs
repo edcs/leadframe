@@ -36,13 +36,42 @@ impl ShapeLineChain {
     /// `SHAPE_LINE_CHAIN( const std::vector<VECTOR2I>&, bool )`.
     pub fn from_points(points: Vec<Vector2I>, closed: bool) -> Self {
         let shapes = vec![(-1, -1); points.len()];
-        ShapeLineChain {
+        let mut chain = ShapeLineChain {
             points,
             shapes,
             arcs: Vec::new(),
-            closed,
+            closed: false,
             width: 0,
+        };
+        // The constructor calls `SetClosed( aClosed )`, which merges a repeated end point.
+        chain.set_closed(closed);
+        chain
+    }
+
+    /// Checks the invariants the fields must hold together: one shape per point, every arc
+    /// index inside `arcs`, and a second shape end only on a point whose first end is set.
+    pub fn check(&self) -> Result<(), String> {
+        if self.shapes.len() != self.points.len() {
+            return Err(format!(
+                "{} shapes for {} points",
+                self.shapes.len(),
+                self.points.len()
+            ));
         }
+        for (i, &(first, second)) in self.shapes.iter().enumerate() {
+            for index in [first, second] {
+                if index < -1 || index >= self.arcs.len() as isize {
+                    return Err(format!(
+                        "point {i} names arc {index}, but there are {} arcs",
+                        self.arcs.len()
+                    ));
+                }
+            }
+            if first == -1 && second != -1 {
+                return Err(format!("point {i} has a second arc end but no first"));
+            }
+        }
+        Ok(())
     }
 
     /// `Append( VECTOR2I )`: a point equal to the last one is skipped.
@@ -364,7 +393,8 @@ mod tests {
         chain.set_closed(true);
         assert_eq!(chain, once);
         // A closed chain made closed with a repeated point merges it, and only once.
-        let mut chain = ShapeLineChain::from_points(vec![v(0, 0), v(4, 0), v(0, 0), v(0, 0)], true);
+        let mut chain =
+            ShapeLineChain::from_points(vec![v(0, 0), v(4, 0), v(0, 0), v(0, 0)], false);
         chain.set_closed(true);
         assert_eq!(chain.points, vec![v(0, 0), v(4, 0), v(0, 0)]);
     }
@@ -407,5 +437,49 @@ mod tests {
         chain.set_closed(false);
         assert!(!chain.is_closed());
         assert_eq!(chain, two_arc_loop());
+    }
+
+    #[test]
+    fn from_points_merges_a_repeated_end_point_when_closed() {
+        let chain = ShapeLineChain::from_points(vec![v(0, 0), v(5, 0), v(5, 5), v(0, 0)], true);
+        assert_eq!(chain.points, vec![v(0, 0), v(5, 0), v(5, 5)]);
+        assert_eq!(chain.shapes.len(), 3);
+        assert!(chain.is_closed());
+        let open = ShapeLineChain::from_points(vec![v(0, 0), v(5, 0), v(0, 0)], false);
+        assert_eq!(open.points.len(), 3);
+    }
+
+    #[test]
+    fn check_accepts_chains_built_by_the_constructors() {
+        assert_eq!(ShapeLineChain::new().check(), Ok(()));
+        assert_eq!(square(v(0, 10)).check(), Ok(()));
+        let mut closed = two_arc_loop();
+        assert_eq!(closed.check(), Ok(()));
+        closed.set_closed(true);
+        assert_eq!(closed.check(), Ok(()));
+    }
+
+    #[test]
+    fn check_rejects_unequal_lengths() {
+        let mut chain = square(v(0, 10));
+        chain.shapes.pop();
+        assert!(chain.check().unwrap_err().contains("shapes for"));
+    }
+
+    #[test]
+    fn check_rejects_an_arc_index_out_of_range() {
+        let mut chain = square(v(0, 10));
+        chain.shapes[1] = (0, -1);
+        assert!(chain.check().unwrap_err().contains("names arc 0"));
+        let mut chain = square(v(0, 10));
+        chain.shapes[1] = (-2, -1);
+        assert!(chain.check().is_err());
+    }
+
+    #[test]
+    fn check_rejects_a_second_end_without_a_first() {
+        let mut chain = two_arc_loop();
+        chain.shapes[0] = (-1, 0);
+        assert!(chain.check().unwrap_err().contains("second arc end"));
     }
 }

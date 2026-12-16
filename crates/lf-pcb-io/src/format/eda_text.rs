@@ -126,6 +126,7 @@ pub(super) fn format_layers_for(
 
 /// `formatPolyPts`.
 pub(super) fn format_poly_pts(chain: &ShapeLineChain) -> Node {
+    debug_assert!(chain.check().is_ok(), "{:?}", chain.check());
     let mut items = vec![sym("pts")];
     let mut i = 0;
     while i < chain.point_count() {
