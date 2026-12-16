@@ -103,6 +103,8 @@ pub fn require_oracle_from_env() -> bool {
 pub struct RunSummary {
     pub generated: usize,
     pub cached: usize,
+    /// The package whose cached output was thrown away because another one is installed now.
+    pub cleared: Option<String>,
 }
 
 /// The oracle's output for these input bytes: the stored one, or the result of running
@@ -141,13 +143,17 @@ pub fn upgrade_bytes(root: &Path, input: &[u8], cli: &Path) -> Result<String, St
 /// already exists are left alone. Records the CLI's version in `target/oracle/oracle.toml`.
 pub fn run(root: &Path, entries: &[&Entry], cli: &Path) -> Result<RunSummary, String> {
     let version = cli_version(cli)?;
+    let installed = installed_package().ok();
+    let mut summary = RunSummary {
+        cleared: clear_stale(root, installed.as_deref())?,
+        ..RunSummary::default()
+    };
     let dir = oracle_dir(root);
     let work = dir.join("work");
     let expected_dir = dir.join("expected");
     for d in [&work, &expected_dir] {
         fs::create_dir_all(d).map_err(|e| format!("creating {d:?}: {e}"))?;
     }
-    let mut summary = RunSummary::default();
     for entry in entries {
         let src = root.join(&entry.path);
         let input = fs::read(&src).map_err(|e| format!("reading {src:?}: {e}"))?;
@@ -160,11 +166,42 @@ pub fn run(root: &Path, entries: &[&Entry], cli: &Path) -> Result<RunSummary, St
         summary.generated += 1;
     }
     let mut record = format!("kicad_cli_version = {}\n", toml_string(&version));
-    if let Ok(nevra) = installed_package() {
-        record.push_str(&format!("package = {}\n", toml_string(&nevra)));
+    if let Some(nevra) = &installed {
+        record.push_str(&format!("package = {}\n", toml_string(nevra)));
     }
     fs::write(dir.join("oracle.toml"), record).map_err(|e| format!("writing oracle.toml: {e}"))?;
     Ok(summary)
+}
+
+/// The package recorded beside the cached output in `target/oracle/oracle.toml`, if any.
+pub fn cached_package(root: &Path) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Record {
+        package: Option<String>,
+    }
+    let text = fs::read_to_string(oracle_dir(root).join("oracle.toml")).ok()?;
+    toml::from_str::<Record>(&text).ok()?.package
+}
+
+/// Throws away the cached oracle output (the corpus boards' and the re-saved boards', which share
+/// `target/oracle/expected/`) when it wasn't made with the installed package, so output from an
+/// older KiCad can't pass for the new one's. Returns what the cache was made with when it was
+/// cleared ("unknown" when nothing was recorded). Does nothing when the installed package isn't
+/// known, as without `rpm`.
+pub fn clear_stale(root: &Path, installed: Option<&str>) -> Result<Option<String>, String> {
+    let Some(installed) = installed else {
+        return Ok(None);
+    };
+    let expected = oracle_dir(root).join("expected");
+    if !expected.exists() {
+        return Ok(None);
+    }
+    let cached = cached_package(root);
+    if cached.as_deref() == Some(installed) {
+        return Ok(None);
+    }
+    fs::remove_dir_all(&expected).map_err(|e| format!("clearing {expected:?}: {e}"))?;
+    Ok(Some(cached.unwrap_or_else(|| "unknown".to_string())))
 }
 
 /// The RPM package the oracle's KiCad comes from.
@@ -223,10 +260,12 @@ pub fn package_mismatch(recorded: &str, installed: &str) -> Option<String> {
     (recorded != installed).then(|| {
         format!(
             "the oracle changed: the corpus baselines were made with {recorded}, but {installed} \
-             is installed. Re-baseline: run `cargo xtask oracle` and \
-             `LEADFRAME_REQUIRE_ORACLE=1 cargo test -p lf-conformance`, update \
-             corpus/allowlist.toml for any board whose result changed (`cargo xtask pending` lists \
-             them), then run `cargo xtask oracle-check --record` and commit both files."
+             is installed. To re-baseline: run `cargo xtask oracle`, which clears the output \
+             cached from the old build and makes it again; run \
+             `LEADFRAME_REQUIRE_ORACLE=1 cargo test -j 8 -p lf-conformance`, and for each board \
+             a gate reports, change or add the corpus/allowlist.toml entry the failure prints, \
+             until the tests pass; then run `cargo xtask oracle-check --record` and commit \
+             corpus/allowlist.toml and corpus/oracle.toml."
         )
     })
 }
@@ -283,6 +322,42 @@ mod tests {
         let why = package_mismatch(a, b).unwrap();
         assert!(why.contains(a) && why.contains(b), "{why}");
         assert!(why.contains("cargo xtask oracle-check --record"), "{why}");
+        assert!(why.contains("cargo xtask oracle`"), "{why}");
+    }
+
+    #[test]
+    fn output_cached_from_another_package_is_cleared() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/oracle-stale");
+        fs::remove_dir_all(&root).ok();
+        let expected = oracle_dir(&root).join("expected");
+        let cache = |package: Option<&str>| {
+            fs::create_dir_all(&expected).unwrap();
+            fs::write(expected.join("a.kicad_pcb"), "(kicad_pcb)").unwrap();
+            let record = package.map_or(String::new(), |p| format!("package = \"{p}\"\n"));
+            fs::write(
+                oracle_dir(&root).join("oracle.toml"),
+                format!("kicad_cli_version = \"10.99.0\"\n{record}"),
+            )
+            .unwrap();
+        };
+        let old = "kicad-nightly-10.99.0-1.20261214git2cd9f70.fc45.x86_64";
+        let new = "kicad-nightly-10.99.0-1.20261215gitabcdef0.fc45.x86_64";
+
+        cache(Some(old));
+        assert_eq!(clear_stale(&root, Some(old)).unwrap(), None);
+        assert!(expected.join("a.kicad_pcb").exists());
+        assert_eq!(clear_stale(&root, None).unwrap(), None);
+        assert!(expected.join("a.kicad_pcb").exists());
+        assert_eq!(clear_stale(&root, Some(new)).unwrap().as_deref(), Some(old));
+        assert!(!expected.exists());
+
+        cache(None);
+        assert_eq!(
+            clear_stale(&root, Some(new)).unwrap().as_deref(),
+            Some("unknown")
+        );
+        assert!(!expected.exists());
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]
