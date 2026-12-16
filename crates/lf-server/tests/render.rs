@@ -344,6 +344,7 @@ async fn the_mcp_result_has_an_image_block() {
         root: dir.join("project"),
         bind: "127.0.0.1:0".parse().unwrap(),
         web_dist: dir.join("dist"),
+        allow_hosts: Vec::new(),
     })
     .await
     .unwrap();
@@ -410,6 +411,7 @@ async fn render_png_works_over_the_websocket() {
         root: dir.join("project"),
         bind: "127.0.0.1:0".parse().unwrap(),
         web_dist: dir.join("dist"),
+        allow_hosts: Vec::new(),
     })
     .await
     .unwrap();

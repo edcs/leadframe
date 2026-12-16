@@ -135,6 +135,7 @@ async fn saved_file_passes_oracle() {
         root: dir.join("project"),
         bind: "127.0.0.1:0".parse().unwrap(),
         web_dist: dir.join("dist"),
+        allow_hosts: Vec::new(),
     })
     .await
     .unwrap();

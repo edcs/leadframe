@@ -73,6 +73,7 @@ async fn start(dir: &Path) -> Server {
         root: dir.join("project"),
         bind: "127.0.0.1:0".parse().unwrap(),
         web_dist: dir.join("dist"),
+        allow_hosts: Vec::new(),
     })
     .await
     .unwrap()
@@ -483,6 +484,54 @@ async fn foreign_host_refused() {
 
     // Pages are refused to a foreign host too.
     let page = http_get(addr, "/", &rebound).await;
+    assert!(page.starts_with("HTTP/1.1 403"), "{page}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn allowed_proxy_host_is_answered() {
+    let dir = scratch("allowed_proxy_host_is_answered");
+    let refused = start(&dir).await;
+    let page = http_get(refused.local_addr(), "/", "leadframe.test").await;
+    assert!(page.starts_with("HTTP/1.1 403"), "{page}");
+    refused.shutdown().await;
+
+    let server = lf_server::start(Config {
+        root: dir.join("project"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        web_dist: dir.join("dist"),
+        allow_hosts: vec!["leadframe.test".to_string()],
+    })
+    .await
+    .unwrap();
+    let addr = server.local_addr();
+    // A proxy on 443 sends the name without the server's port.
+    let page = http_get(addr, "/boards.json", "leadframe.test").await;
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(
+        connect_with(
+            addr,
+            &[
+                ("Host", "leadframe.test"),
+                ("Origin", "https://leadframe.test")
+            ]
+        )
+        .await
+        .is_ok()
+    );
+    assert_eq!(
+        connect_with(
+            addr,
+            &[
+                ("Host", "leadframe.test"),
+                ("Origin", "https://evil.example")
+            ]
+        )
+        .await
+        .err(),
+        Some(403)
+    );
+    let page = http_get(addr, "/", "evil.test").await;
     assert!(page.starts_with("HTTP/1.1 403"), "{page}");
     server.shutdown().await;
 }

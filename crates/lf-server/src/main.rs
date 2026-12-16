@@ -42,6 +42,10 @@ enum Commands {
         /// The built web app.
         #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist"))]
         web_dir: PathBuf,
+        /// Also answer to this host name, on any port, as a reverse proxy in front of the
+        /// server sends it (for example `leadframe.test`). Repeat for more names.
+        #[arg(long = "allow-host", value_name = "HOST")]
+        allow_hosts: Vec<String>,
     },
     /// Relay an MCP client that speaks stdio (standard input and output) to a running
     /// server's `/mcp` endpoint.
@@ -70,10 +74,12 @@ fn main() -> ExitCode {
             project_dir,
             bind,
             web_dir,
+            allow_hosts,
         } => runtime.block_on(serve(Config {
             root: project_dir,
             bind,
             web_dist: web_dir,
+            allow_hosts,
         })),
         Commands::Mcp { url } => runtime.block_on(async {
             let input = tokio::io::BufReader::new(tokio::io::stdin());
