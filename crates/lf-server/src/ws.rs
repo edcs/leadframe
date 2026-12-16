@@ -209,9 +209,15 @@ impl Client<'_> {
 /// Replaces a client's subscription to `board`. The new subscription is made first, so a
 /// failure leaves the old one running. Then the old forwarder is stopped and waited for, so
 /// nothing it held can follow the new snapshot, and the snapshot's frames are sent and a new
-/// forwarder started. A change set the old forwarder passed on in between reaches the client
-/// again after the snapshot, with a revision at or below the snapshot's, which the client
-/// ignores. Ok(false) when the client has gone.
+/// forwarder started.
+///
+/// Changes made while the subscription is being made reach the client twice. If the board is
+/// at N when the snapshot is taken, the old forwarder may pass on N+1 before it is stopped, so
+/// the client sees N+1, then snapshot N, then N+1 from the new forwarder. The snapshot resets
+/// the client's view to N, and the repeat brings it back to N+1. If the old forwarder was in
+/// the middle of a resync of its own, the client sees its snapshot M (M >= N), then snapshot
+/// N, then N+1 up to M again. Nothing is lost, and every snapshot resets the viewer.
+/// Ok(false) when the client has gone.
 async fn hand_over<F, Fut>(
     forwarders: &mut HashMap<String, JoinHandle<()>>,
     outgoing: &mpsc::Sender<Frame>,
@@ -628,6 +634,61 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(queue.try_recv().is_err(), "the change came once");
         assert_eq!(forwarders.len(), 1);
+        forwarders.drain().for_each(|(_, f)| f.abort());
+    }
+
+    /// A change that lands while the new subscription is being made, and that the old forwarder
+    /// passes on before it is stopped: the client gets it, the snapshot, and it again.
+    #[tokio::test]
+    async fn a_change_during_the_handover_is_not_lost() {
+        let board = demo_board();
+        let (outgoing, mut queue) = mpsc::channel(OUTGOING_CAPACITY);
+        let mut forwarders = HashMap::new();
+        assert!(
+            hand_over(&mut forwarders, &outgoing, &board, || board.subscribe())
+                .await
+                .unwrap()
+        );
+        queue.recv().await.unwrap();
+        for i in 1..=5 {
+            move_footprint(&board, f64::from(i)).await;
+        }
+        for _ in 1..=5 {
+            queue.recv().await.unwrap();
+        }
+
+        let probe = &outgoing;
+        assert!(
+            hand_over(&mut forwarders, &outgoing, &board, || async {
+                let subscription = board.subscribe().await?;
+                move_footprint(&board, 6.0).await;
+                // Wait for the old forwarder to put revision 6 on the client's queue.
+                while probe.capacity() == OUTGOING_CAPACITY {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                Ok(subscription)
+            })
+            .await
+            .unwrap()
+        );
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let frame: Value = serde_json::from_str(&queue.recv().await.unwrap()).unwrap();
+            seen.push((
+                frame["type"].as_str().unwrap().to_string(),
+                frame["revision"].as_u64().unwrap(),
+            ));
+        }
+        assert_eq!(
+            seen,
+            [
+                ("change_set".to_string(), 6),
+                ("snapshot".to_string(), 5),
+                ("change_set".to_string(), 6),
+            ]
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(queue.try_recv().is_err(), "nothing more follows");
         forwarders.drain().for_each(|(_, f)| f.abort());
     }
 

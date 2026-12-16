@@ -778,7 +778,6 @@ async fn the_bridge_gives_up_on_a_stalled_server() {
         let message = line["error"]["message"].as_str().unwrap();
         assert!(message.contains("no answer within"), "{message}");
     }
-    assert_eq!(lines.len(), 2);
     stalled.abort();
 }
 

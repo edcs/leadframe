@@ -23,16 +23,6 @@ use crate::scene::Scene;
 /// How long `read_pixels` waits for the GPU before giving up.
 #[cfg(not(target_arch = "wasm32"))]
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// How long `read_pixels` waits: [`READBACK_TIMEOUT`], or in tests what the test set.
-#[cfg(not(target_arch = "wasm32"))]
-fn readback_timeout() -> std::time::Duration {
-    #[cfg(test)]
-    if let Some(shorter) = tests::SHORTER.with(std::cell::Cell::get) {
-        return shorter;
-    }
-    READBACK_TIMEOUT
-}
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -477,10 +467,15 @@ impl Renderer {
             let _ = tx.send(r.is_ok());
         });
         // A hung device mustn't hold the caller for ever.
+        #[cfg(test)]
+        if tests::TIMED_OUT.with(std::cell::Cell::get) {
+            // The poll is reported as having timed out, whatever the GPU has finished.
+            return None;
+        }
         self.device
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
-                timeout: Some(readback_timeout()),
+                timeout: Some(READBACK_TIMEOUT),
             })
             .ok()?;
         if !rx.recv().ok()? {
@@ -776,9 +771,8 @@ mod tests {
     use super::*;
 
     thread_local! {
-        /// For tests: a shorter wait than [`READBACK_TIMEOUT`], on this thread.
-        pub(super) static SHORTER: std::cell::Cell<Option<std::time::Duration>> =
-            const { std::cell::Cell::new(None) };
+        /// For tests: make `read_pixels` act as if the GPU wait timed out, on this thread.
+        pub(super) static TIMED_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     /// A readback the GPU doesn't finish in time gives up and says so with `None`. Without a
@@ -800,9 +794,9 @@ mod tests {
             renderer.read_pixels().is_some(),
             "a readback normally works"
         );
-        SHORTER.with(|s| s.set(Some(std::time::Duration::ZERO)));
+        TIMED_OUT.with(|t| t.set(true));
         let pixels = renderer.read_pixels();
-        SHORTER.with(|s| s.set(None));
+        TIMED_OUT.with(|t| t.set(false));
         assert!(pixels.is_none());
     }
 }

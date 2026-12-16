@@ -301,13 +301,7 @@ impl Session {
                     let result = self.doc.reload().map(|()| self.reloaded());
                     let _ = reply.send(result);
                 }
-                Request::DiskChanged { retry } => {
-                    self.disk_check_queued.store(false, Ordering::Release);
-                    if !retry {
-                        self.retries = 0;
-                    }
-                    self.check_disk();
-                }
+                Request::DiskChanged { retry } => self.disk_requested(retry),
             }
         }
     }
@@ -345,6 +339,16 @@ impl Session {
             frames,
             events: self.events.subscribe(),
         })
+    }
+
+    /// A queued check has come up. A file event (`retry` false) starts the count of failed
+    /// looks afresh; the session's own timer does not.
+    fn disk_requested(&mut self, retry: bool) {
+        self.disk_check_queued.store(false, Ordering::Release);
+        if !retry {
+            self.retries = 0;
+        }
+        self.check_disk();
     }
 
     /// Looks at the board's file after the watcher saw it change.
@@ -598,14 +602,12 @@ mod tests {
                 break;
             };
             tries += 1;
-            session.disk_check_queued.store(false, Ordering::Release);
-            session.check_disk();
+            session.disk_requested(true);
         }
         assert_eq!(tries, MAX_RETRIES, "the first check and each retry fail");
 
         // A file event is a fresh start.
-        session.retries = 0;
-        session.check_disk();
+        session.disk_requested(false);
         let retry = queue.blocking_recv().unwrap();
         assert!(matches!(retry, Request::DiskChanged { retry: true }));
         let _ = std::fs::remove_dir_all(&dir);
