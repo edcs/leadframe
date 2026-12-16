@@ -66,6 +66,8 @@ static RENDERER: Mutex<Slot> = Mutex::new(Slot {
 static BUILDS: AtomicUsize = AtomicUsize::new(0);
 /// For tests: make the next draw fail.
 static FAIL_NEXT: AtomicBool = AtomicBool::new(false);
+/// For tests: make the next draw panic, with the renderer's lock held.
+static PANIC_NEXT: AtomicBool = AtomicBool::new(false);
 
 /// For tests: the number of renderers built so far.
 #[doc(hidden)]
@@ -77,6 +79,12 @@ pub fn renderer_builds() -> usize {
 #[doc(hidden)]
 pub fn fail_next_render() {
     FAIL_NEXT.store(true, Ordering::SeqCst);
+}
+
+/// For tests: the next render panics mid-draw, as a bug in the drawing code would.
+#[doc(hidden)]
+pub fn panic_next_render() {
+    PANIC_NEXT.store(true, Ordering::SeqCst);
 }
 
 /// Checks the arguments that don't need the board.
@@ -119,7 +127,14 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
     let (camera, center, width_mm) = view(request, bounds, (width, height));
     let height_mm = f64::from(height) * camera.iu_per_px / 1e6;
 
-    let mut slot = RENDERER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = RENDERER.lock().unwrap_or_else(|poisoned| {
+        // A draw panicked with the lock held, so the renderer may be half way through a frame
+        // or have a lost device. Don't trust it: the next step builds a new one.
+        let mut slot = poisoned.into_inner();
+        slot.renderer = None;
+        RENDERER.clear_poison();
+        slot
+    });
     if slot.renderer.is_none() {
         if let Some((when, why)) = &slot.failed
             && when.elapsed() < RETRY_AFTER
@@ -145,6 +160,9 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
     }
     let renderer = slot.renderer.as_mut().expect("a renderer was just made");
     renderer.resize((width, height));
+    if PANIC_NEXT.swap(false, Ordering::SeqCst) {
+        panic!("a panic was injected");
+    }
     let drawn = if FAIL_NEXT.swap(false, Ordering::SeqCst) {
         Err("a fault was injected".to_string())
     } else {

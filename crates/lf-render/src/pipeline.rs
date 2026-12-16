@@ -23,6 +23,16 @@ use crate::scene::Scene;
 /// How long `read_pixels` waits for the GPU before giving up.
 #[cfg(not(target_arch = "wasm32"))]
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long `read_pixels` waits: [`READBACK_TIMEOUT`], or in tests what the test set.
+#[cfg(not(target_arch = "wasm32"))]
+fn readback_timeout() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(shorter) = tests::SHORTER.with(std::cell::Cell::get) {
+        return shorter;
+    }
+    READBACK_TIMEOUT
+}
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -470,7 +480,7 @@ impl Renderer {
         self.device
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
-                timeout: Some(READBACK_TIMEOUT),
+                timeout: Some(readback_timeout()),
             })
             .ok()?;
         if !rx.recv().ok()? {
@@ -759,4 +769,40 @@ fn layer_uniforms(
         }],
     });
     (buffer, group)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// For tests: a shorter wait than [`READBACK_TIMEOUT`], on this thread.
+        pub(super) static SHORTER: std::cell::Cell<Option<std::time::Duration>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// A readback the GPU doesn't finish in time gives up and says so with `None`. Without a
+    /// GPU adapter it says so and passes, unless `LEADFRAME_REQUIRE_RENDER` is set.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_readback_that_times_out_returns_none() {
+        let renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
+            Ok(renderer) => renderer,
+            Err(why) => {
+                let required = std::env::var("LEADFRAME_REQUIRE_RENDER")
+                    .is_ok_and(|v| !v.is_empty() && v != "0");
+                assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+                println!("skipping the readback timeout: {why}");
+                return;
+            }
+        };
+        assert!(
+            renderer.read_pixels().is_some(),
+            "a readback normally works"
+        );
+        SHORTER.with(|s| s.set(Some(std::time::Duration::ZERO)));
+        let pixels = renderer.read_pixels();
+        SHORTER.with(|s| s.set(None));
+        assert!(pixels.is_none());
+    }
 }
