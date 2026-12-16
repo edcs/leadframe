@@ -295,29 +295,7 @@ fn decode(text: &str) -> Result<Incoming, (Option<u64>, ApiError)> {
                     )),
                 ));
             }
-            let envelope: Envelope = serde_json::from_value(given.clone()).map_err(|e| {
-                (
-                    Some(id),
-                    ApiError::invalid(format!("the command can't be read: {e}")),
-                )
-            })?;
-            let read = serde_json::to_value(&envelope).map_err(|e| {
-                (
-                    Some(id),
-                    ApiError::internal(format!("the command can't be written: {e}")),
-                )
-            })?;
-            let mut unknown = Vec::new();
-            unknown_keys(&given, &read, "", &mut unknown);
-            if !unknown.is_empty() {
-                return Err((
-                    Some(id),
-                    ApiError::invalid(format!(
-                        "unknown keys in the command: {}",
-                        unknown.join(", ")
-                    )),
-                ));
-            }
+            let envelope = envelope_from(&given).map_err(|e| (Some(id), e))?;
             Ok(Incoming::Command { id, envelope })
         }
         other => Err((
@@ -350,6 +328,24 @@ fn board_only(
         ));
     }
     Ok(board)
+}
+
+/// Reads an envelope from JSON, refusing a key it doesn't know (at any depth, a batch's
+/// commands included) so a misspelt `expected_revision` can't silently drop the guard.
+pub(crate) fn envelope_from(given: &Value) -> Result<Envelope, ApiError> {
+    let envelope: Envelope = serde_json::from_value(given.clone())
+        .map_err(|e| ApiError::invalid(format!("the command can't be read: {e}")))?;
+    let read = serde_json::to_value(&envelope)
+        .map_err(|e| ApiError::internal(format!("the command can't be written: {e}")))?;
+    let mut unknown = Vec::new();
+    unknown_keys(given, &read, "", &mut unknown);
+    if !unknown.is_empty() {
+        return Err(ApiError::invalid(format!(
+            "unknown keys in the command: {}",
+            unknown.join(", ")
+        )));
+    }
+    Ok(envelope)
 }
 
 /// The keys of `given` that reading it as a command dropped: those not in `read`, the same
@@ -456,6 +452,7 @@ mod tests {
             web_dist: std::sync::Arc::new(root.join("no-dist")),
             shutdown,
             connections: std::sync::Arc::default(),
+            mcp: std::sync::Arc::default(),
         };
         let (outgoing, mut queue) = mpsc::channel(OUTGOING_CAPACITY);
         let mut client = Client {

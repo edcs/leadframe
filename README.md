@@ -100,6 +100,22 @@ You get a `snapshot` of the board, a `result` for command 1, and a `change_set` 
 
 The web app isn't built yet, so `http://127.0.0.1:4310/` shows a page saying so.
 
+### From a coding agent
+
+The server also speaks MCP at `/mcp`, so a coding agent can drive the board you have open. For Claude Code:
+
+```sh
+claude mcp add leadframe --transport http http://127.0.0.1:4310/mcp
+```
+
+A client that only speaks stdio can run `leadframe mcp` instead. It relays to the server at `http://127.0.0.1:4310/mcp`, and `--url` points it elsewhere:
+
+```sh
+claude mcp add leadframe -- leadframe mcp
+```
+
+Each command is a tool, such as `list_footprints`, `move_footprint` and `batch`, and the agent's changes reach the browser as change sets with the agent's client name as their origin. The tools' schemas are the files in [`schemas/v0/`](schemas/v0/).
+
 ## Development
 
 You need Git, Rust (the repository pins its toolchain in `rust-toolchain.toml`, so `rustup` installs the right one), Node and pnpm.
@@ -190,7 +206,7 @@ Read [PORTING.md](PORTING.md) first. It sets out the provenance header every por
 
 ## Security
 
-Leadframe has no accounts or authentication, so `leadframe serve` binds to `127.0.0.1` by default. Don't expose it to a network you don't trust. The server answers only requests addressed to its own host and port, which stops a web page from reaching it through DNS rebinding, and it refuses WebSocket connections from pages on other origins. To report a vulnerability, email the maintainer or open a private security advisory on GitHub rather than a public issue.
+Leadframe has no accounts or authentication, so `leadframe serve` binds to `127.0.0.1` by default. Don't expose it to a network you don't trust. The server answers only requests addressed to its own host and port, which stops a web page from reaching it through DNS rebinding, and it refuses WebSocket and MCP connections from pages on other origins. To report a vulnerability, email the maintainer or open a private security advisory on GitHub rather than a public issue.
 
 ## Licence
 

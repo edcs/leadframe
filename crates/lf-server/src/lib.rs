@@ -7,10 +7,13 @@
 //! The server holds the only authoritative copy of each open board. Each board has one
 //! session thread that owns its [`lf_api::Document`]; commands reach it over a channel, and
 //! what changed goes out to every subscriber through a broadcast channel. Browsers talk to it
-//! over a WebSocket at `/ws` (see [`ws`]), and the server watches each open board's file so
-//! that edits made outside it reload the board or raise a conflict (see [`watch`]).
+//! over a WebSocket at `/ws` (see [`ws`]), and coding agents over MCP at `/mcp` (see
+//! [`mcp`]). The server watches each open board's file, so that edits made outside it reload
+//! the board or raise a conflict (see [`watch`]).
 
+pub mod bridge;
 pub mod guard;
+pub mod mcp;
 pub mod project;
 pub mod save;
 pub mod session;
@@ -54,6 +57,8 @@ pub struct AppState {
     pub shutdown: signal::Receiver<bool>,
     /// Numbers WebSocket connections, to name their clients.
     pub connections: Arc<AtomicU64>,
+    /// The MCP sessions.
+    pub mcp: Arc<mcp::Sessions>,
 }
 
 /// A running server.
@@ -75,9 +80,11 @@ pub async fn start(config: Config) -> io::Result<Server> {
         web_dist: Arc::new(config.web_dist),
         shutdown: shutdown.clone(),
         connections: Arc::new(AtomicU64::new(0)),
+        mcp: Arc::new(mcp::Sessions::default()),
     };
     let app = Router::new()
         .route("/ws", get(ws::upgrade))
+        .route("/mcp", axum::routing::any(mcp::endpoint))
         .fallback(web::serve)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
