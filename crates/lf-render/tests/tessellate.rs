@@ -871,3 +871,42 @@ fn a_value_change_redraws_only_the_text_that_reads_it() {
     assert_ne!(stamp(&scene, PcbLayerId::USER_1), title);
     assert_eq!(stamp(&scene, PcbLayerId::ECO1_USER), own, "self readers");
 }
+
+/// `draw( const PCB_TEXT* )` for a knockout text fills `GetKnockoutCache`: the box round the
+/// text's shape, grown by `GetKnockoutTextMargin`, with the text cut out of it.
+#[test]
+fn a_knockout_text_draws_its_box_with_the_text_cut_out() {
+    let scene_of = |knockout: bool| {
+        let mut board = Board::new(header());
+        let mut text = Text::default();
+        text.text.text = "HI".into();
+        text.text.pos = pt(10.0, 10.0);
+        text.text.attributes.size = pt(1.8, 1.8);
+        text.text.attributes.stroke_width = mm(0.3);
+        text.layer = PcbLayerId::F_SILKS;
+        text.knockout = knockout;
+        board
+            .add_item(id(1), BoardItem::Text(Box::new(text)))
+            .unwrap();
+        Scene::build(&board)
+    };
+    let layer = RenderLayer::Board(PcbLayerId::F_SILKS);
+    let plain = scene_of(false);
+    let knockout = scene_of(true);
+    let [x0, y0, x1, y1] = bounds_mm(&plain, layer);
+    let [kx0, ky0, kx1, ky1] = bounds_mm(&knockout, layer);
+    // `max( thickness / 2, size.y / 9 )`: 0.2 mm round the text's shape.
+    for (got, want) in [(kx0, x0 - 0.2), (ky0, y0 - 0.2), (kx1, x1 + 0.2), (ky1, y1 + 0.2)] {
+        assert!((got - want).abs() < 0.01, "knockout box {got} against {want}");
+    }
+    // The box with the text cut out: its area less the text's. The plain strokes overlap at
+    // their joins, which a mesh's area counts twice, so the cut is a little less.
+    let area = |s: &Scene| s.mesh(layer).unwrap().area() / 1e12;
+    let boxed = (kx1 - kx0) * (ky1 - ky0);
+    let cut = boxed - area(&knockout);
+    assert!(
+        cut > 0.8 * area(&plain) && cut <= 1.01 * area(&plain),
+        "cut out {cut} mm², the text {} mm²",
+        area(&plain)
+    );
+}

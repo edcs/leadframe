@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/board_item.cpp (BOARD_ITEM::IsSideSpecific), common/lset.cpp (LSET::SideSpecificMask), pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TEXT, PCB_FIELD and the text of PCB_TEXTBOX, PCB_TABLE and PCB_DIMENSION_BASE), pcbnew/pcb_textbox.cpp (GetDrawPos, GetShownText, TransformTextToPolySet's text shape), pcbnew/pcb_tablecell.cpp (GetShownText, GetAddr), common/eda_text.cpp (GetEffectiveTextPenWidth, GetRenderCache), pcbnew/pcb_text.cpp (GetTextSize, GetTextThickness, GetDrawRotation) @ 2608f6001b
-// Deliberate differences: a knockout text (not a text box) draws as ordinary strokes, not as the box with the text cut out of it; a knockout text box's text shape is an oval along each stroke, not simplified into one polygon. Underlined and hovered text isn't drawn, and neither is the umbilical line of a selected footprint text. A stored render cache is drawn only when its text is the text shown and its angle is the draw rotation; KiCad would regenerate it from the outline font, which Leadframe doesn't have, so the text is drawn in the stroke font. A text of zero pen width draws as one nanometre. Strokes are single strips with round end caps, joined by miters and cut in two at sharp turns, and cut at four times the board's maximum error. Text box borders, knockouts and table borders are the `table` module's. Text that isn't side-specific goes on a layer of its own with the line it reflects across on a flipped view, where KiCad strokes it again, mirrored at another anchor: the same strokes, but an outline-font text reflects its outline where KiCad strokes it in the stroke font, and a knockout text box's cut-out text stays as it is.
+// Deliberate differences: a knockout's text shape, a text's or a text box's, is an oval along each stroke, not simplified into one polygon, and a knockout text's box is worked out on each draw rather than cached. Underlined and hovered text isn't drawn, and neither is the umbilical line of a selected footprint text. A stored render cache is drawn only when its text is the text shown and its angle is the draw rotation; KiCad would regenerate it from the outline font, which Leadframe doesn't have, so the text is drawn in the stroke font. A text of zero pen width draws as one nanometre. Strokes are single strips with round end caps, joined by miters and cut in two at sharp turns, and cut at four times the board's maximum error. Text box borders, knockouts and table borders are the `table` module's. Text that isn't side-specific goes on a layer of its own with the line it reflects across on a flipped view, where KiCad strokes it again, mirrored at another anchor: the same strokes, but an outline-font text reflects its outline where KiCad strokes it in the stroke font, and a knockout text box's cut-out text stays as it is.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Drawing text on the scene: text items, footprint fields, dimension text, and the text of
@@ -41,6 +41,8 @@ struct Placed<'a> {
     angle: EdaAngle,
     size: Vector2I,
     thickness: i32,
+    /// `IsKnockout`: drawn as the box round the text with the text cut out.
+    knockout: bool,
     /// Where it goes when drawn to read on a flipped view.
     flip: Flip,
 }
@@ -99,6 +101,7 @@ pub(super) fn draw_text(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Op
                 angle,
                 size: scaled_size(text.text.attributes.size, t),
                 thickness: scaled_thickness(text.text.attributes.stroke_width, t),
+                knockout: text.knockout,
                 flip: Flip::Shift,
             };
             draw_placed(ctx, sink, &placed);
@@ -122,6 +125,7 @@ pub(super) fn draw_text(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Op
                 angle,
                 size: scaled_size(text.text.attributes.size, t),
                 thickness: scaled_thickness(text.text.attributes.stroke_width, t),
+                knockout: text.knockout,
                 flip: Flip::Shift,
             };
             draw_placed(ctx, sink, &placed);
@@ -152,6 +156,7 @@ pub(super) fn draw_text(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Op
                 angle,
                 size: scaled_size(dim.text.text.attributes.size, t),
                 thickness: scaled_thickness(dim.text.text.attributes.stroke_width, t),
+                knockout: false,
                 flip: Flip::Stay,
             };
             draw_placed(ctx, sink, &placed);
@@ -206,7 +211,19 @@ fn draw_placed(ctx: &Context, sink: &mut Sink, p: &Placed) {
         RenderLayer::SidelessText(p.layer)
     };
 
-    if !is_stroke_font(&attrs.font_name)
+    if p.knockout {
+        // `GetKnockoutCache`: `TransformTextToPolySet` with the text cut out of its hull.
+        let (cuts, keeps) = text_shape(
+            ctx,
+            p.text,
+            p.shown,
+            (p.pos, p.angle, p.size, p.thickness),
+        );
+        let margin = knockout_margin(p.size, pen);
+        if let Some(hull) = bounding_hull(&cuts, p.pos, p.angle, margin) {
+            sink.draw(layer, |m| m.add_knockout(&hull, &cuts, &keeps));
+        }
+    } else if !is_stroke_font(&attrs.font_name)
         && let Some(cache) = &p.text.render_cache
         && cache.text == p.shown
         && (cache.angle.normalized().0 - p.angle.normalized().0).abs() < 1e-6
@@ -385,25 +402,42 @@ pub(super) fn draw_box_text(ctx: &Context, sink: &mut Sink, tb: &TextBox, text: 
         angle: text.angle,
         size: text.size,
         thickness: text.thickness,
+        knockout: false,
         flip: Flip::At(text.flipped_pos),
     };
     draw_placed(ctx, sink, &placed);
 }
 
-/// `TransformTextToPolySet`'s text shape, for a knockout: the rings the text covers, and the
-/// holes inside them (an outline glyph's counters), in the board frame. Stroke text is an oval
-/// along each stroke, at the text's pen width.
+/// `TransformTextToPolySet`'s text shape, for a knockout text box: see [`text_shape`].
 pub(super) fn knockout_cuts(
     ctx: &Context,
     tb: &TextBox,
     text: &BoxText,
 ) -> (Vec<Vec<Point>>, Vec<Vec<Point>>) {
-    let attrs = &tb.text.attributes;
+    text_shape(
+        ctx,
+        &tb.text,
+        &text.shown,
+        (text.pos, text.angle, text.size, text.thickness),
+    )
+}
+
+/// `TransformTextToPolySet`'s text shape, for a knockout: the rings the text covers, and the
+/// holes inside them (an outline glyph's counters), in the board frame. Stroke text is an oval
+/// along each stroke, at the text's pen width. `at` is the text's position, angle, size and
+/// thickness.
+fn text_shape(
+    ctx: &Context,
+    text: &EdaText,
+    shown: &str,
+    (pos, angle, size, thickness): (Vector2I, EdaAngle, Vector2I, i32),
+) -> (Vec<Vec<Point>>, Vec<Vec<Point>>) {
+    let attrs = &text.attributes;
     let (mut cuts, mut keeps) = (Vec::new(), Vec::new());
     if !is_stroke_font(&attrs.font_name)
-        && let Some(cache) = &tb.text.render_cache
-        && cache.text == text.shown
-        && (cache.angle.normalized().0 - text.angle.normalized().0).abs() < 1e-6
+        && let Some(cache) = &text.render_cache
+        && cache.text == shown
+        && (cache.angle.normalized().0 - angle.normalized().0).abs() < 1e-6
     {
         for glyph in &cache.glyphs {
             for poly in &glyph.polys {
@@ -419,14 +453,11 @@ pub(super) fn knockout_cuts(
         }
         return (cuts, keeps);
     }
-    let pen = tb
-        .text
-        .effective_pen_width(text.size, text.thickness)
-        .max(1);
+    let pen = text.effective_pen_width(size, thickness).max(1);
     let mut laid = attrs.clone();
-    laid.size = text.size;
+    laid.size = size;
     laid.stroke_width = pen;
-    for line in font::stroke_polylines(&text.shown, &laid, text.pos, text.angle) {
+    for line in font::stroke_polylines(shown, &laid, pos, angle) {
         let at = |p: &Point| Vector2I::new(ki_round(p.0), ki_round(p.1));
         let ovals: Vec<(Vector2I, Vector2I)> = match line.as_slice() {
             [p] => vec![(at(p), at(p))],
@@ -438,4 +469,42 @@ pub(super) fn knockout_cuts(
         }
     }
     (cuts, keeps)
+}
+
+/// `GetKnockoutTextMargin`.
+fn knockout_margin(size: Vector2I, thickness: i32) -> f64 {
+    f64::from(ki_round(f64::from(thickness) / 2.0).max(ki_round(f64::from(size.y) / 9.0)))
+}
+
+/// `PCB_TEXT::buildBoundingHull`: the box round the text's shape, turned back by the text's
+/// angle about its position, grown by `margin`, and turned again: its corners. `None` when the
+/// text has no shape.
+fn bounding_hull(
+    rings: &[Vec<Point>],
+    pos: Vector2I,
+    angle: EdaAngle,
+    margin: f64,
+) -> Option<Vec<Point>> {
+    let (cx, cy) = (f64::from(pos.x), f64::from(pos.y));
+    let turn = |(x, y): Point, a: EdaAngle| -> Point {
+        // `VECTOR2I::Rotate`, about the text's position.
+        let (s, c) = (a.sin(), a.cos());
+        let (dx, dy) = (x - cx, y - cy);
+        (cx + dy * s + dx * c, cy + dy * c - dx * s)
+    };
+    let back = EdaAngle(-angle.0);
+    let mut bbox: Option<[f64; 4]> = None;
+    for p in rings.iter().flatten() {
+        let (x, y) = turn(*p, back);
+        let b = bbox.get_or_insert([x, y, x, y]);
+        *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    }
+    let [x0, y0, x1, y1] = bbox?;
+    let (x0, y0, x1, y1) = (x0 - margin, y0 - margin, x1 + margin, y1 + margin);
+    Some(
+        [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            .into_iter()
+            .map(|p| turn(p, angle))
+            .collect(),
+    )
 }
