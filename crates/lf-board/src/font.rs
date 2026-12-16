@@ -1,5 +1,5 @@
 // Ported from KiCad: common/font/stroke_font.cpp (STROKE_FONT::loadNewStrokeFont, GetInterline, GetTextAsGlyphs), common/font/glyph.cpp (STROKE_GLYPH::Transform), common/font/font.cpp (FONT::Draw, getLinePositions, drawMarkup, drawSingleLineText, boundingBoxSingleLine, StringBoundaryLimits), include/font/font.h (ITALIC_TILT), include/font/font_metrics.h (METRICS), include/font/stroke_font.h (the super and subscript constants), common/newstroke_font.cpp (the glyph table, through `cargo xtask gen-font`), pcbnew/pcb_painter.cpp (PCB_PAINTER::strokeText) @ 2608f6001b
-// Deliberate differences: the glyph table is the strings of newstroke_font.cpp in a binary file, decoded when a glyph is first used rather than all at once at start-up; glyphs below U+0100 are kept after decoding. A glyph's strokes are `(f64, f64)` polylines and a text's strokes come back as polylines, because the GAL draws them as doubles; `stroke_text` rounds them to the nearest nanometre. Underline and hover are left out, as a board file can't set them. The text's angle is an argument instead of the attributes' `angle`, so a caller can pass a footprint field's draw rotation. `stroke_polylines` includes the half-pen shift `PCB_PAINTER::strokeText` applies before it calls `FONT::Draw`. Outline fonts aren't loaded: a text in one with no stored glyph cache falls back to this font.
+// Deliberate differences: the glyph table is the strings of newstroke_font.cpp in a binary file, decoded when a glyph is first used rather than all at once at start-up; glyphs below U+0100 are kept after decoding. A glyph's strokes are `(f64, f64)` polylines and a text's strokes come back as polylines, because the GAL draws them as doubles; `stroke_text` rounds them to the nearest nanometre. Underline and hover are left out, as a board file can't set them. The text's angle is an argument instead of the attributes' `angle`, so a caller can pass a footprint field's draw rotation. `stroke_polylines` includes the half-pen shift `PCB_PAINTER::strokeText` applies before it calls `FONT::Draw`; `draw_polylines` leaves it out, as the plotter and `TransformTextToPolySet` do. Outline fonts aren't loaded: a text in one with no stored glyph cache falls back to this font.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! KiCad's stroke font and the layout of text drawn with it.
@@ -505,9 +505,6 @@ pub fn stroke_polylines(
     pos: Vector2I,
     angle: EdaAngle,
 ) -> Vec<Vec<(f64, f64)>> {
-    if text.is_empty() {
-        return Vec::new();
-    }
     // `PCB_PAINTER::strokeText`: the half-pen shift of the anchor.
     let mut fudge = Vector2I::new(ki_round(0.16 * f64::from(attrs.stroke_width)), 0);
     fudge = fudge.rotate(angle);
@@ -517,7 +514,21 @@ pub fn stroke_polylines(
         (HorizAlign::Right, false) | (HorizAlign::Left, true) => pos = pos + fudge,
         _ => {}
     }
+    draw_polylines(text, attrs, pos, angle)
+}
 
+/// `FONT::Draw` itself, without [`stroke_polylines`]'s shift of the anchor: the strokes as
+/// KiCad's plotter (`PLOTTER::Text`) and a text's polygons (`TransformTextToPolySet`) place
+/// them.
+pub fn draw_polylines(
+    text: &str,
+    attrs: &TextAttributes,
+    pos: Vector2I,
+    angle: EdaAngle,
+) -> Vec<Vec<(f64, f64)>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
     let lines = split_lines(text);
     let positions = line_positions(&lines, pos, attrs);
     let at = Placement {

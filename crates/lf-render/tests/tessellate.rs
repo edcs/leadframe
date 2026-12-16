@@ -950,6 +950,45 @@ fn a_knockout_text_draws_its_box_with_the_text_cut_out() {
     );
 }
 
+/// `PCB_PAINTER::strokeText` shifts a left-aligned text left by 0.16 pen widths; the plotter
+/// (`PLOTTER::Text`) and a knockout's shape (`TransformTextToPolySet`) call `FONT::Draw`
+/// without the shift.
+#[test]
+fn only_the_view_shifts_a_left_aligned_text() {
+    let scene_of = |knockout: bool, options: SceneOptions| {
+        let mut board = Board::new(header());
+        let mut text = Text::default();
+        text.text.text = "HI".into();
+        text.text.pos = pt(10.0, 10.0);
+        text.text.attributes.size = pt(2.0, 2.0);
+        text.text.attributes.stroke_width = mm(0.5);
+        text.text.attributes.h_align = lf_board::HorizAlign::Left;
+        text.layer = PcbLayerId::F_SILKS;
+        text.knockout = knockout;
+        board
+            .add_item(id(1), BoardItem::Text(Box::new(text)))
+            .unwrap();
+        Scene::build_with_options(&board, &Default::default(), options)
+    };
+    let layer = RenderLayer::Board(PcbLayerId::F_SILKS);
+    let plotted = SceneOptions { as_plotted: true };
+    let view = bounds_mm(&scene_of(false, SceneOptions::default()), layer)[0];
+    let plot = bounds_mm(&scene_of(false, plotted), layer)[0];
+    // 0.16 of a 0.5 mm pen.
+    assert!(
+        (plot - view - 0.08).abs() < 0.002,
+        "view {view}, plot {plot}"
+    );
+    // A knockout's box is 0.25 mm round the unshifted text, in the view and the plot alike.
+    for options in [SceneOptions::default(), plotted] {
+        let knockout = bounds_mm(&scene_of(true, options), layer)[0];
+        assert!(
+            (knockout - (plot - 0.25)).abs() < 0.002,
+            "knockout {knockout}, plot {plot}"
+        );
+    }
+}
+
 /// `draw( const PCB_SHAPE* )` with line endings: the body stops short of an arrow by its
 /// length, five line widths, and the arrow's tip sits on the end, five line widths across.
 #[test]
@@ -977,6 +1016,43 @@ fn a_segment_draws_its_arrow_ending() {
     assert_eq!(
         bounds_mm(&scene, RenderLayer::Board(PcbLayerId::F_SILKS)),
         [-0.1, -0.5, 10.0, 0.5]
+    );
+}
+
+/// A knockout's text is laid out by `FONT::Draw` with the text's own thickness
+/// (`TransformTextToPolySet` passes `GetAttributes()`), which moves the anchor by a part of
+/// it, and stroked at the effective pen width; a plain text is laid out at the pen width.
+#[test]
+fn a_knockout_is_laid_out_by_its_own_thickness() {
+    let scene_of = |knockout: bool| {
+        let mut board = Board::new(header());
+        let mut text = Text::default();
+        text.text.text = "HI".into();
+        text.text.pos = pt(10.0, 10.0);
+        text.text.attributes.size = pt(4.0, 4.0);
+        text.text.attributes.stroke_width = mm(0.5);
+        text.text.attributes.bold = true;
+        text.text.attributes.h_align = lf_board::HorizAlign::Left;
+        text.layer = PcbLayerId::F_SILKS;
+        text.knockout = knockout;
+        board
+            .add_item(id(1), BoardItem::Text(Box::new(text)))
+            .unwrap();
+        Scene::build_with_options(
+            &board,
+            &Default::default(),
+            SceneOptions { as_plotted: true },
+        )
+    };
+    let layer = RenderLayer::Board(PcbLayerId::F_SILKS);
+    let plain = bounds_mm(&scene_of(false), layer)[0];
+    let knockout = bounds_mm(&scene_of(true), layer)[0];
+    // Bold makes the pen 0.8 mm: the knockout's anchor is (0.8 - 0.5) / 1.52 to the left, and
+    // its box 4 / 9 mm round the text.
+    let want = plain - 0.3 / 1.52 - 4.0 / 9.0;
+    assert!(
+        (knockout - want).abs() < 0.003,
+        "knockout {knockout}, want {want}"
     );
 }
 
@@ -1094,9 +1170,7 @@ fn a_pad_opens_the_mask_by_its_margin_only_when_drawn_as_plotted() {
     let plotted = Scene::build_with_options(
         &board,
         &Default::default(),
-        SceneOptions {
-            plot_mask_margins: true,
-        },
+        SceneOptions { as_plotted: true },
     );
     assert_eq!(bounds_mm(&plotted, mask), [4.4, 4.4, 5.6, 5.6]);
 }

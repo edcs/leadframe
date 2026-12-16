@@ -865,7 +865,7 @@ fn check_board(
     let opts = Options {
         text_variables,
         theme: offscreen::coverage_theme(),
-        plot_mask_margins: true,
+        as_plotted: true,
         ..Options::default()
     };
     let mut scene = offscreen::scene(&board, &opts);

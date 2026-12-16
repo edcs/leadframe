@@ -232,7 +232,11 @@ fn draw_placed(ctx: &Context, sink: &mut Sink, p: &Placed) {
         let mut laid = attrs.clone();
         laid.size = p.size;
         laid.stroke_width = pen;
-        let lines = font::stroke_polylines(p.shown, &laid, p.pos, p.angle);
+        let lines = if ctx.options.as_plotted {
+            font::draw_polylines(p.shown, &laid, p.pos, p.angle)
+        } else {
+            font::stroke_polylines(p.shown, &laid, p.pos, p.angle)
+        };
         if !lines.is_empty() {
             let width = f64::from(pen);
             // Text is cut finer than other items need: KiCad's GAL also draws stroke text at
@@ -451,8 +455,10 @@ fn text_shape(
     let pen = text.effective_pen_width(size, thickness).max(1);
     let mut laid = attrs.clone();
     laid.size = size;
-    laid.stroke_width = pen;
-    for line in font::stroke_polylines(shown, &laid, pos, angle) {
+    // `TransformTextToPolySet` calls `FONT::Draw` itself, without the view's anchor shift,
+    // and with the text's own attributes: its layout takes the stored thickness, not the pen.
+    laid.stroke_width = thickness;
+    for line in font::draw_polylines(shown, &laid, pos, angle) {
         let at = |p: &Point| Vector2I::new(ki_round(p.0), ki_round(p.1));
         let ovals: Vec<(Vector2I, Vector2I)> = match line.as_slice() {
             [p] => vec![(at(p), at(p))],

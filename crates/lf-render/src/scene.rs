@@ -370,10 +370,13 @@ pub struct Scene {
 /// Ways a scene may draw other than as KiCad's view does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SceneOptions {
-    /// Open the solder mask over a pad by its mask margin, as KiCad's plotter does
+    /// Draw as KiCad's plotter does where it differs from the view, for comparing with a plot;
+    /// the editor never sets it. The plot opens the solder mask over a pad by its mask margin
     /// (`PlotStandardLayer`'s `GetSolderMaskExpansion`), where the view draws the opening at
-    /// the pad's size. For comparing with a plot; the editor never sets it.
-    pub plot_mask_margins: bool,
+    /// the pad's size; and it places text where `FONT::Draw` does (`PLOTTER::Text`), where the
+    /// view shifts left- and right-aligned text by 0.16 pen widths
+    /// (`PCB_PAINTER::strokeText`).
+    pub as_plotted: bool,
 }
 
 impl Scene {
@@ -1553,7 +1556,7 @@ fn draw_pad(ctx: &Context, sink: &mut Sink, pad: &Pad, fp: Option<&Footprint>) {
         let margin = if layer == PcbLayerId::F_PASTE || layer == PcbLayerId::B_PASTE {
             let m = solder_paste_margin(pad, layer, fp.map(|f| (f, &f.transform)), ctx.board);
             (m.x, m.y)
-        } else if ctx.options.plot_mask_margins
+        } else if ctx.options.as_plotted
             && (layer == PcbLayerId::F_MASK || layer == PcbLayerId::B_MASK)
         {
             let m = solder_mask_expansion(pad, layer, fp.map(|f| (f, &f.transform)), ctx.board);

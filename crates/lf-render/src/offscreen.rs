@@ -56,10 +56,9 @@ pub struct Options {
     pub text_variables: BTreeMap<String, String>,
     /// The colours; KiCad's default theme when left at its default.
     pub theme: ColorTheme,
-    /// Open the solder mask over pads by their mask margin, as KiCad's plotter does, rather
-    /// than at the pad's size as its view does ([`SceneOptions::plot_mask_margins`]). Only the
-    /// render check against plots sets it.
-    pub plot_mask_margins: bool,
+    /// Draw as KiCad's plotter does where it differs from the view: pad mask margins and text
+    /// placement ([`SceneOptions::as_plotted`]). Only the render check against plots sets it.
+    pub as_plotted: bool,
 }
 
 /// The scene [`render`] draws `board` with for `opts`: [`render_scene`] takes one built so.
@@ -68,7 +67,7 @@ pub fn scene(board: &Board, opts: &Options) -> Scene {
         board,
         &opts.text_variables,
         SceneOptions {
-            plot_mask_margins: opts.plot_mask_margins,
+            as_plotted: opts.as_plotted,
         },
     )
 }
