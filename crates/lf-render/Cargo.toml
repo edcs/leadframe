@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 bytemuck = { version = "1.24.0", features = ["derive"] }
+half = "2.7.1"
 lf-board = { path = "../lf-board" }
 lf-geom = { path = "../lf-geom" }
 lf-inspect = { path = "../lf-inspect" }

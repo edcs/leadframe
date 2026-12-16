@@ -38,12 +38,50 @@ pub use lf_geom::flatten::{ArcGeom, Point};
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mesh {
     pub vertices: Vec<[f32; 2]>,
-    /// For each vertex, its offset from the centre line of the stroke it belongs to, in board
-    /// units; zero for a fill. The vertex shader widens strokes thinner than a pixel with it.
-    pub offsets: Vec<[f32; 2]>,
+    /// For each vertex, its offset from the centre line of the stroke it belongs to, packed
+    /// (see [`pack_offset`]); zero for a fill. The vertex shader widens strokes thinner than a
+    /// pixel with it. A scene layer of fills alone keeps none; otherwise there is one per
+    /// vertex. Each drawing call pushes one per vertex it adds.
+    pub offsets: Vec<Offset>,
     pub indices: Vec<u32>,
     /// How many polygon fills the tessellator refused, which draw nothing.
     pub dropped_polygons: u32,
+}
+
+/// A stroke vertex's offset from its centre line: two half-precision floats in micrometres
+/// (the shader's `Float16x2`), 4 bytes where two `f32`s would take 8.
+pub type Offset = [u16; 2];
+
+/// A fill vertex's offset: none.
+pub const NO_OFFSET: Offset = [0, 0];
+
+/// Board units in a packed offset's unit: a micrometre, so a hairline's half nanometre and a
+/// 65 mm half width both fit a half float.
+pub const OFFSET_UNIT: f64 = 1_000.0;
+
+/// The longest offset packed, in packed units: beyond it a stroke is wider than any pixel and
+/// needs no widening, so it packs as [`NO_OFFSET`].
+const MAX_PACKED_REACH: f64 = 60_000.0;
+
+/// Packs an offset in board units.
+pub fn pack_offset(off: (f64, f64)) -> Offset {
+    let (x, y) = (off.0 / OFFSET_UNIT, off.1 / OFFSET_UNIT);
+    let reach = x.hypot(y);
+    if reach.is_nan() || reach >= MAX_PACKED_REACH {
+        return NO_OFFSET;
+    }
+    [
+        half::f16::from_f64(x).to_bits(),
+        half::f16::from_f64(y).to_bits(),
+    ]
+}
+
+/// A packed offset in board units.
+pub fn unpack_offset(o: Offset) -> (f64, f64) {
+    (
+        half::f16::from_bits(o[0]).to_f64() * OFFSET_UNIT,
+        half::f16::from_bits(o[1]).to_f64() * OFFSET_UNIT,
+    )
 }
 
 /// A finite number above zero.
@@ -136,7 +174,7 @@ impl Mesh {
     fn push_vertex(&mut self, p: Point) -> u32 {
         let index = self.vertices.len() as u32;
         self.vertices.push([p.0 as f32, p.1 as f32]);
-        self.offsets.push([0.0, 0.0]);
+        self.offsets.push(NO_OFFSET);
         index
     }
 
@@ -145,7 +183,7 @@ impl Mesh {
         let index = self.vertices.len() as u32;
         self.vertices
             .push([(centre.0 + off.0) as f32, (centre.1 + off.1) as f32]);
-        self.offsets.push([off.0 as f32, off.1 as f32]);
+        self.offsets.push(pack_offset(off));
         index
     }
 
@@ -603,7 +641,8 @@ impl Mesh {
         let base = self.vertices.len() as u32;
         self.vertices
             .extend(points.iter().map(|p| [p.0 as f32, p.1 as f32]));
-        self.offsets.resize(self.vertices.len(), [0.0, 0.0]);
+        self.offsets
+            .extend(std::iter::repeat_n(NO_OFFSET, points.len()));
         self.indices.extend(indices.iter().map(|i| base + *i));
     }
 }
@@ -822,12 +861,14 @@ mod tests {
         m.add_stroke_ring((5_000.0, 0.0), 1_000.0, 200.0, 1);
         assert_eq!(m.offsets.len(), m.vertices.len());
         for (v, o) in m.vertices.iter().zip(&m.offsets) {
-            let reach = f64::from(o[0]).hypot(f64::from(o[1]));
+            let o = unpack_offset(*o);
+            let reach = o.0.hypot(o.1);
+            // A half float keeps 11 bits: a tenth of a nanometre on 100 nm.
             assert!(
                 (reach - 100.0).abs() < 0.1 || (reach - 100.0 * 2f64.sqrt()).abs() < 0.1,
                 "{v:?} {o:?}"
             );
-            let c = (f64::from(v[0] - o[0]), f64::from(v[1] - o[1]));
+            let c = (f64::from(v[0]) - o.0, f64::from(v[1]) - o.1);
             let on_line = [0.0, 500.0, 900.0].iter().any(|y| (c.1 - y).abs() < 0.1)
                 || ((c.0 - 1_000.0).hypot(c.1 - 3_000.0) - 1_000.0).abs() < 0.5
                 || ((c.0 - 5_000.0).hypot(c.1) - 1_000.0).abs() < 0.5;
@@ -837,7 +878,24 @@ mod tests {
         fill.add_circle((0.0, 0.0), 100.0, 1);
         fill.add_polygons(&[vec![(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)]]);
         assert_eq!(fill.offsets.len(), fill.vertices.len());
-        assert!(fill.offsets.iter().all(|o| *o == [0.0, 0.0]));
+        assert!(fill.offsets.iter().all(|o| *o == NO_OFFSET));
+    }
+
+    /// Offsets pack into half floats of micrometres: a hairline's half nanometre and a wide
+    /// stroke's millimetres both survive to a part in a thousand, and a reach no pixel could
+    /// need packs as none.
+    #[test]
+    fn offsets_pack_into_half_floats() {
+        for off in [(0.5, 0.0), (0.0, -0.5), (300.0, -400.0), (-2.5e7, 1e6)] {
+            let back = unpack_offset(pack_offset(off));
+            let reach = off.0.hypot(off.1);
+            assert!(
+                (back.0 - off.0).abs() <= reach * 1e-3 && (back.1 - off.1).abs() <= reach * 1e-3,
+                "{off:?} -> {back:?}"
+            );
+        }
+        assert_eq!(pack_offset((7e7, 0.0)), NO_OFFSET);
+        assert_eq!(pack_offset((f64::NAN, 0.0)), NO_OFFSET);
     }
 
     #[test]

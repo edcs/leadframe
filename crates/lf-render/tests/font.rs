@@ -824,9 +824,9 @@ fn dimension_text_draws_on_its_layer() {
         .unwrap();
     let scene = Scene::build(&board);
     let b = scene
-        .mesh(RenderLayer::Board(PcbLayerId::DWGS_USER))
+        .mesh(RenderLayer::SidelessText(PcbLayerId::DWGS_USER))
         .and_then(|m| m.bounds())
-        .expect("the text draws on Dwgs.User");
+        .expect("the text draws on Dwgs.User, a layer of neither side");
     assert!(b[0] < 3e6 && b[2] > 3e6);
 }
 

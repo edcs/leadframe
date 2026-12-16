@@ -159,6 +159,7 @@ pub(crate) fn is_high_contrast(layer: RenderLayer, active: PcbLayerId) -> bool {
         | R::ZoneOutline(l)
         | R::RuleAreaOutline(l)
         | R::TeardropFill(l)
+        | R::SidelessText(l)
         | R::Point(l)
         | R::PointRing(l) => l == active,
         R::TrackNetnames(l) | R::Bitmap(l) => copper && l == active,

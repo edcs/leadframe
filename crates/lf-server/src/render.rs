@@ -290,10 +290,11 @@ fn fit_bounds(scene: &Scene) -> Option<[f64; 4]> {
         .mesh(RenderLayer::Board(PcbLayerId::EDGE_CUTS))
         .and_then(|m| m.bounds());
     edge.or_else(|| {
+        // Every layer drawn, the text placed on layers of its own included.
         scene
-            .draw_order()
-            .iter()
-            .filter_map(|l| scene.mesh(*l).and_then(|m| m.bounds()))
+            .mesh_layers()
+            .filter(|l| !l.is_netname())
+            .filter_map(|l| scene.mesh(l).and_then(|m| m.bounds()))
             .reduce(|a, b| {
                 [
                     a[0].min(b[0]),

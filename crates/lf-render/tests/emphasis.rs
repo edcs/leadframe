@@ -72,7 +72,17 @@ struct Frame(Vec<u8>);
 
 impl Frame {
     fn draw(r: &mut Renderer, scene: &Scene, opts: &ViewOptions, emphasis: &Emphasis) -> Frame {
-        r.draw(scene, &camera(), &LayerMask::all(), opts, emphasis)
+        Frame::draw_shown(r, scene, &LayerMask::all(), opts, emphasis)
+    }
+
+    fn draw_shown(
+        r: &mut Renderer,
+        scene: &Scene,
+        visible: &LayerMask,
+        opts: &ViewOptions,
+        emphasis: &Emphasis,
+    ) -> Frame {
+        r.draw(scene, &camera(), visible, opts, emphasis)
             .expect("a frame");
         Frame(r.read_pixels().expect("the pixels"))
     }
@@ -371,6 +381,135 @@ fn zone_outline_mode_has_no_fill() {
     assert_close(hidden.at(0.0, 0.0), bg, "no fill");
     assert_close(hidden.at(3.05, 0.0), bg, "no fill outline");
     assert_ne!(hidden.at(4.05, 0.0), bg, "the zone's outline, hidden fill");
+}
+
+/// The zones switch hides a zone's outline with its fill, in every zone display mode, and with
+/// a net highlight on (which draws the emphasis meshes too).
+#[test]
+fn zones_off_hides_zone_outlines() {
+    let mut board = board();
+    let mut zone = Zone::default();
+    zone.outline = square(4.05);
+    zone.is_filled = true;
+    zone.set_layer(PcbLayerId::F_CU);
+    zone.set_filled_polys_list(PcbLayerId::F_CU, square(3.05));
+    zone.net = Some("GND".into());
+    board
+        .add_item(id(1), BoardItem::Zone(Box::new(zone)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let Some(mut r) = renderer() else { return };
+    let bg = rgb(r.theme.background);
+    let off = LayerMask {
+        zones: false,
+        ..LayerMask::all()
+    };
+    let gnd = Emphasis {
+        highlight_net: Some("GND".into()),
+        ..Emphasis::default()
+    };
+    for zone_display in [
+        ZoneDisplay::Filled,
+        ZoneDisplay::Outline,
+        ZoneDisplay::Hidden,
+    ] {
+        let opts = ViewOptions {
+            zone_display,
+            ..ViewOptions::default()
+        };
+        for emphasis in [&Emphasis::default(), &gnd] {
+            let frame = Frame::draw_shown(&mut r, &scene, &off, &opts, emphasis);
+            let what = format!("{zone_display:?}, {:?}", emphasis.highlight_net);
+            assert_close(frame.at(4.05, 0.0), bg, &format!("no outline: {what}"));
+            assert_close(frame.at(3.05, 0.0), bg, &format!("no fill edge: {what}"));
+            assert_close(frame.at(0.0, 0.0), bg, &format!("no fill: {what}"));
+        }
+    }
+    // With zones on, the outline draws.
+    let on = Frame::draw(
+        &mut r,
+        &scene,
+        &ViewOptions::default(),
+        &Emphasis::default(),
+    );
+    assert_ne!(on.at(4.05, 0.0), bg);
+}
+
+/// Seen from the back, text on a layer of neither side still reads: a centred "F" on
+/// Dwgs.User draws the same pixels from either side, as `draw( const PCB_TEXT* )` mirrors it
+/// again on a flipped view, while the same text on F.SilkS is mirrored.
+#[test]
+fn from_back_keeps_sideless_text_readable() {
+    let text_on = |layer: PcbLayerId| {
+        let mut board = board();
+        let mut text = lf_board::Text::default();
+        text.text.text = "F".into();
+        text.text.pos = pt(0.0, 0.0);
+        text.text.attributes.size = Vector2I::new(mm_to_iu(4.0), mm_to_iu(4.0));
+        text.text.attributes.stroke_width = mm_to_iu(0.5);
+        text.text.attributes.h_align = lf_board::HorizAlign::Center;
+        text.text.attributes.v_align = lf_board::VertAlign::Center;
+        text.layer = layer;
+        board
+            .add_item(id(1), BoardItem::Text(Box::new(text)))
+            .unwrap();
+        Scene::build(&board)
+    };
+    let Some(mut r) = renderer() else { return };
+    let back = ViewOptions {
+        from_back: true,
+        ..ViewOptions::default()
+    };
+    let lit = |f: &Frame| -> Vec<bool> {
+        let bg = rgb(r_background());
+        f.0.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| [p[0], p[1], p[2]].map(i32::from) != bg)
+            .collect()
+    };
+    let mirrored = |v: &[bool]| -> Vec<bool> {
+        let n = SIZE as usize;
+        (0..v.len())
+            .map(|i| v[(i / n) * n + (n - 1 - i % n)])
+            .collect()
+    };
+    let user = text_on(PcbLayerId::DWGS_USER);
+    let front = lit(&Frame::draw(
+        &mut r,
+        &user,
+        &ViewOptions::default(),
+        &Emphasis::default(),
+    ));
+    let from_back = lit(&Frame::draw(&mut r, &user, &back, &Emphasis::default()));
+    assert!(front.iter().filter(|p| **p).count() > 100, "the text draws");
+    let differ = |a: &[bool], b: &[bool]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+    // The view is mirrored about the pixel grid's centre line, a half pixel from the text's:
+    // a few edge pixels may move.
+    assert!(
+        differ(&front, &from_back) < differ(&front, &mirrored(&front)) / 4,
+        "Dwgs.User text reads the same from the back: {} pixels differ, {} when mirrored",
+        differ(&front, &from_back),
+        differ(&front, &mirrored(&front))
+    );
+
+    let silk = text_on(PcbLayerId::F_SILKS);
+    let front = lit(&Frame::draw(
+        &mut r,
+        &silk,
+        &ViewOptions::default(),
+        &Emphasis::default(),
+    ));
+    let from_back = lit(&Frame::draw(&mut r, &silk, &back, &Emphasis::default()));
+    assert!(
+        differ(&from_back, &mirrored(&front)) < differ(&from_back, &front) / 4,
+        "F.SilkS text is mirrored from the back"
+    );
+}
+
+/// The theme's background, for helpers without a renderer.
+fn r_background() -> Color {
+    lf_render::ColorTheme::default().background
 }
 
 #[test]

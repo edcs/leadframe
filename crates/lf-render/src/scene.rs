@@ -33,7 +33,7 @@ use lf_inspect::Inspector;
 use lf_inspect::image_decode::Decoded;
 
 use crate::layers::{PAD_TECH_LAYERS, RenderLayer, draw_order};
-use crate::tessellate::{ArcGeom, Mesh, Point};
+use crate::tessellate::{ArcGeom, Mesh, NO_OFFSET, Offset, Point, pack_offset, unpack_offset};
 use lf_board::pad_shape::{
     PadPolygon, effective_hole_shape, round_rect_radius, solder_paste_margin,
     transform_shape_to_polygon,
@@ -65,8 +65,77 @@ struct Span {
     dead: bool,
     /// `ViewGetLOD` of what drew it: the view scale it shows above. 0 is `LOD_SHOW`.
     lod: f64,
+    /// For a text on a layer of neither side: how it is reflected to read on a flipped view.
+    flip: Option<FlipAxis>,
     vertices: (u32, u32),
     indices: (u32, u32),
+}
+
+/// The line a text is reflected across to read on a flipped view: through `at`, across the
+/// text's baseline direction `dir` (a unit vector). `draw( const PCB_TEXT* )` and its kin draw
+/// a text that isn't side-specific on a flipped view mirrored (`attrs.m_Mirrored` toggled) at
+/// a moved anchor; the stroke font mirrors a text about its anchor, so that is the text as it
+/// was, reflected across the line through the midpoint of the two anchors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FlipAxis {
+    pub at: (f64, f64),
+    pub dir: (f64, f64),
+}
+
+impl FlipAxis {
+    /// A point reflected across the axis.
+    fn point(&self, p: (f64, f64)) -> (f64, f64) {
+        let (dx, dy) = (p.0 - self.at.0, p.1 - self.at.1);
+        let along = dx * self.dir.0 + dy * self.dir.1;
+        (
+            p.0 - 2.0 * along * self.dir.0,
+            p.1 - 2.0 * along * self.dir.1,
+        )
+    }
+
+    /// A direction reflected: an offset.
+    fn vector(&self, v: (f64, f64)) -> (f64, f64) {
+        let along = v.0 * self.dir.0 + v.1 * self.dir.1;
+        (
+            v.0 - 2.0 * along * self.dir.0,
+            v.1 - 2.0 * along * self.dir.1,
+        )
+    }
+}
+
+/// Appends a span's triangles from `from` to `out`, reflected by its flip axis when `flip` is
+/// set, and gives the indices' end in `out`.
+fn copy_span(out: &mut Mesh, from: &Mesh, span: &Span, flip: bool) -> u32 {
+    let (v0, v1) = (span.vertices.0 as usize, span.vertices.1 as usize);
+    let base = out.vertices.len() as u32;
+    let axis = span.flip.filter(|_| flip);
+    match axis {
+        Some(a) => out.vertices.extend(from.vertices[v0..v1].iter().map(|v| {
+            let p = a.point((f64::from(v[0]), f64::from(v[1])));
+            [p.0 as f32, p.1 as f32]
+        })),
+        None => out.vertices.extend_from_slice(&from.vertices[v0..v1]),
+    }
+    if !from.offsets.is_empty() {
+        match axis {
+            Some(a) => out.offsets.extend(from.offsets[v0..v1].iter().map(|o| {
+                if *o == NO_OFFSET {
+                    NO_OFFSET
+                } else {
+                    pack_offset(a.vector(unpack_offset(*o)))
+                }
+            })),
+            None => out.offsets.extend_from_slice(&from.offsets[v0..v1]),
+        }
+    }
+    // A reflection turns the triangles over; the pipeline culls neither face.
+    let (i0, i1) = (span.indices.0 as usize, span.indices.1 as usize);
+    out.indices.extend(
+        from.indices[i0..i1]
+            .iter()
+            .map(|i| i - span.vertices.0 + base),
+    );
+    out.indices.len() as u32
 }
 
 /// A layer mesh's indices in level-of-detail order: see [`LayerMesh::lod_runs`].
@@ -94,9 +163,10 @@ impl LayerMesh {
         &self.mesh.vertices
     }
 
-    /// Each vertex's offset from its stroke's centre line, in board units; zero for fills.
-    /// The renderer widens strokes thinner than a pixel with them.
-    pub fn offsets(&self) -> &[[f32; 2]] {
+    /// Each vertex's offset from its stroke's centre line, packed (see
+    /// [`crate::tessellate::pack_offset`]); zero for fills, and empty for a layer of fills
+    /// alone. The renderer widens strokes thinner than a pixel with them.
+    pub fn offsets(&self) -> &[Offset] {
         &self.mesh.offsets
     }
 
@@ -185,9 +255,11 @@ impl LayerMesh {
             self.mesh
                 .vertices
                 .extend_from_slice(&old.vertices[v0 as usize..v1 as usize]);
-            self.mesh
-                .offsets
-                .extend_from_slice(&old.offsets[v0 as usize..v1 as usize]);
+            if !old.offsets.is_empty() {
+                self.mesh
+                    .offsets
+                    .extend_from_slice(&old.offsets[v0 as usize..v1 as usize]);
+            }
             self.mesh.indices.extend(
                 old.indices[i0 as usize..i1 as usize]
                     .iter()
@@ -198,6 +270,7 @@ impl LayerMesh {
                 item: span.item,
                 dead: false,
                 lod: span.lod,
+                flip: span.flip,
                 vertices: (base, self.mesh.vertices.len() as u32),
                 indices: (first, self.mesh.indices.len() as u32),
             });
@@ -632,6 +705,7 @@ impl Scene {
         &self,
         layer: RenderLayer,
         class: &dyn Fn(&ItemId, &ItemId) -> Option<C>,
+        flip: bool,
     ) -> Vec<Emphasised<C>> {
         let Some(mesh) = self.mesh(layer) else {
             return Vec::new();
@@ -652,15 +726,7 @@ impl Scene {
                 let mut out = Mesh::default();
                 let mut runs: Vec<(f64, u32)> = Vec::new();
                 for span in spans {
-                    let (v0, v1) = (span.vertices.0 as usize, span.vertices.1 as usize);
-                    let base = out.vertices.len() as u32;
-                    out.vertices.extend_from_slice(&mesh.mesh.vertices[v0..v1]);
-                    out.offsets.extend_from_slice(&mesh.mesh.offsets[v0..v1]);
-                    out.indices.extend(
-                        mesh.mesh.indices[span.indices.0 as usize..span.indices.1 as usize]
-                            .iter()
-                            .map(|i| i - span.vertices.0 + base),
-                    );
+                    copy_span(&mut out, &mesh.mesh, span, flip);
                     let end = out.indices.len() as u32;
                     match runs.last_mut() {
                         Some((lod, n)) if *lod == span.lod => *n = end,
@@ -673,6 +739,17 @@ impl Scene {
                 (c, out, runs)
             })
             .collect()
+    }
+
+    /// A layer's triangles with each text reflected across its flip axis, to read on a
+    /// flipped view; `None` when the layer has no mesh.
+    pub(crate) fn flipped(&self, layer: RenderLayer) -> Option<Mesh> {
+        let mesh = self.mesh(layer)?;
+        let mut out = Mesh::default();
+        for span in mesh.spans.iter().filter(|s| !s.dead) {
+            copy_span(&mut out, &mesh.mesh, span, true);
+        }
+        Some(out)
     }
 
     /// The box around what `ids` drew (as owners or as the footprint children drawing), on
@@ -907,6 +984,8 @@ struct Sink<'a> {
     item: ItemId,
     /// The items drawn that have names to draw when a view needs them.
     names: Vec<netname::NameItem>,
+    /// While set, how what is drawn now reflects on a flipped view.
+    flip: Option<FlipAxis>,
 }
 
 impl<'a> Sink<'a> {
@@ -930,6 +1009,7 @@ impl<'a> Sink<'a> {
             extent: None,
             item: owner,
             names: Vec::new(),
+            flip: None,
         }
     }
 
@@ -938,6 +1018,8 @@ impl<'a> Sink<'a> {
         let created = !self.layers.contains_key(&layer);
         let target = self.layers.entry(layer).or_default();
         let v0 = target.mesh.vertices.len();
+        // A layer keeps offsets only once something on it is a stroke.
+        let had_offsets = !target.mesh.offsets.is_empty();
         let i0 = target.mesh.indices.len();
         let d0 = target.mesh.dropped_polygons;
         draw(&mut target.mesh);
@@ -945,12 +1027,27 @@ impl<'a> Sink<'a> {
         let (v1, i1) = (target.mesh.vertices.len(), target.mesh.indices.len());
         if i1 == i0 {
             target.mesh.vertices.truncate(v0);
-            target.mesh.offsets.truncate(v0);
+            if had_offsets {
+                target.mesh.offsets.truncate(v0);
+            } else {
+                target.mesh.offsets.clear();
+            }
             // A layer nothing has drawn on stays out of the scene.
             if created {
                 self.layers.remove(&layer);
             }
             return;
+        }
+        if !had_offsets {
+            // The new vertices' offsets are all there is: dropped when they are fills too,
+            // else put after the earlier fills' zeros.
+            if target.mesh.offsets.iter().all(|o| *o == NO_OFFSET) {
+                target.mesh.offsets.clear();
+            } else if v0 > 0 {
+                let fresh = std::mem::take(&mut target.mesh.offsets);
+                target.mesh.offsets = vec![NO_OFFSET; v0];
+                target.mesh.offsets.extend(fresh);
+            }
         }
         if let Some(t) = &self.transform {
             for v in &mut target.mesh.vertices[v0..v1] {
@@ -959,10 +1056,12 @@ impl<'a> Sink<'a> {
             }
             // Offsets are directions: they take the transform without its move.
             let origin = t.apply_f64(0.0, 0.0);
-            for o in &mut target.mesh.offsets[v0..v1] {
-                if *o != [0.0, 0.0] {
-                    let (x, y) = t.apply_f64(f64::from(o[0]), f64::from(o[1]));
-                    *o = [(x - origin.0) as f32, (y - origin.1) as f32];
+            let end = v1.min(target.mesh.offsets.len());
+            for o in &mut target.mesh.offsets[v0.min(end)..end] {
+                if *o != NO_OFFSET {
+                    let (x, y) = unpack_offset(*o);
+                    let (x, y) = t.apply_f64(x, y);
+                    *o = pack_offset((x - origin.0, y - origin.1));
                 }
             }
         }
@@ -978,6 +1077,7 @@ impl<'a> Sink<'a> {
                     && last.owner == self.owner
                     && last.item == self.item
                     && last.lod == self.lod
+                    && last.flip == self.flip
                     && last.vertices.1 as usize == v0 =>
             {
                 last.vertices.1 = v1 as u32;
@@ -988,6 +1088,7 @@ impl<'a> Sink<'a> {
                 item: self.item,
                 dead: false,
                 lod: self.lod,
+                flip: self.flip,
                 vertices: (v0 as u32, v1 as u32),
                 indices: (i0 as u32, i1 as u32),
             }),

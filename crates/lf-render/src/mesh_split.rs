@@ -4,9 +4,11 @@
 
 //! Cutting a layer mesh into pieces that each fit in a GPU buffer.
 
-/// Bytes a vertex takes in a vertex buffer (its offset takes as many again, in a buffer of
-/// its own).
-const VERTEX_BYTES: u64 = std::mem::size_of::<[f32; 2]>() as u64;
+use crate::tessellate::{NO_OFFSET, Offset};
+
+/// Bytes a vertex takes in a vertex buffer, at most: its position, and its offset when it has
+/// one, interleaved.
+const VERTEX_BYTES: u64 = (std::mem::size_of::<[f32; 2]>() + std::mem::size_of::<Offset>()) as u64;
 /// Bytes an index takes in an index buffer.
 const INDEX_BYTES: u64 = std::mem::size_of::<u32>() as u64;
 
@@ -14,8 +16,9 @@ const INDEX_BYTES: u64 = std::mem::size_of::<u32>() as u64;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MeshChunk {
     pub vertices: Vec<[f32; 2]>,
-    /// Each vertex's stroke offset (see [`crate::tessellate::Mesh::offsets`]).
-    pub offsets: Vec<[f32; 2]>,
+    /// Each vertex's stroke offset (see [`crate::tessellate::Mesh::offsets`]); empty when the
+    /// mesh had none.
+    pub offsets: Vec<Offset>,
     pub indices: Vec<u32>,
 }
 
@@ -29,7 +32,7 @@ pub(crate) fn fits(vertices: usize, indices: usize, max_bytes: u64) -> bool {
 /// small for one triangle is raised to hold one.
 pub(crate) fn split_mesh(
     vertices: &[[f32; 2]],
-    offsets: &[[f32; 2]],
+    offsets: &[Offset],
     indices: &[u32],
     max_bytes: u64,
 ) -> Vec<MeshChunk> {
@@ -73,9 +76,11 @@ pub(crate) fn split_mesh(
             if *at == u32::MAX {
                 *at = current.vertices.len() as u32;
                 current.vertices.push(vertices[v as usize]);
-                current
-                    .offsets
-                    .push(offsets.get(v as usize).copied().unwrap_or_default());
+                if !offsets.is_empty() {
+                    current
+                        .offsets
+                        .push(offsets.get(v as usize).copied().unwrap_or(NO_OFFSET));
+                }
                 used.push(v);
             }
             current.indices.push(*at);
@@ -90,6 +95,11 @@ pub(crate) fn split_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each vertex's position as its offset, so a test can see that offsets travel with it.
+    fn tags(v: &[[f32; 2]]) -> Vec<Offset> {
+        v.iter().map(|p| [p[0] as u16, p[1] as u16]).collect()
+    }
 
     /// A strip of `n` unit squares, two triangles each.
     fn strip(n: u32) -> (Vec<[f32; 2]>, Vec<u32>) {
@@ -108,27 +118,33 @@ mod tests {
     fn a_mesh_that_fits_is_one_chunk() {
         let (v, i) = strip(3);
         assert!(fits(v.len(), i.len(), 1 << 20));
-        let chunks = split_mesh(&v, &v, &i, 1 << 20);
+        let chunks = split_mesh(&v, &tags(&v), &i, 1 << 20);
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].indices, i);
         assert_eq!(chunks[0].vertices, v);
-        assert_eq!(chunks[0].offsets, v);
+        assert_eq!(chunks[0].offsets, tags(&v));
+        // A mesh without offsets splits into chunks without them.
+        assert!(split_mesh(&v, &[], &i, 1 << 20)[0].offsets.is_empty());
     }
 
     #[test]
     fn a_low_limit_splits_into_chunks_that_fit_and_draw_the_same_triangles() {
         let (v, i) = strip(10);
-        // 20 triangles; room for 6 triangles' indices (72 bytes) and 12 vertices (96 bytes).
+        // 20 triangles; room for 6 triangles' indices (72 bytes) and 6 vertices (72 bytes).
         let limit = 72;
         assert!(!fits(v.len(), i.len(), limit));
-        let chunks = split_mesh(&v, &v, &i, limit);
+        let chunks = split_mesh(&v, &tags(&v), &i, limit);
         assert!(chunks.len() > 1);
         let mut drawn = Vec::new();
         for c in &chunks {
             assert!(fits(c.vertices.len(), c.indices.len(), limit));
             assert!(c.indices.iter().all(|k| (*k as usize) < c.vertices.len()));
             drawn.extend(c.indices.iter().map(|k| c.vertices[*k as usize]));
-            assert_eq!(c.offsets, c.vertices, "offsets travel with their vertices");
+            assert_eq!(
+                c.offsets,
+                tags(&c.vertices),
+                "offsets travel with their vertices"
+            );
         }
         let want: Vec<[f32; 2]> = i.iter().map(|k| v[*k as usize]).collect();
         assert_eq!(drawn, want);
@@ -137,7 +153,7 @@ mod tests {
     #[test]
     fn a_limit_below_one_triangle_still_draws_every_triangle() {
         let (v, i) = strip(2);
-        let chunks = split_mesh(&v, &v, &i, 1);
+        let chunks = split_mesh(&v, &tags(&v), &i, 1);
         assert_eq!(
             chunks.iter().map(|c| c.indices.len()).sum::<usize>(),
             i.len()

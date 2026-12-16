@@ -275,7 +275,7 @@ impl ColorTheme {
         let o = &self.opacity;
         let scaled = |c: Color, k: f64| c.with_alpha(c.a * k);
         match layer {
-            RenderLayer::Board(l) => self.board_layer(l),
+            RenderLayer::Board(l) | RenderLayer::SidelessText(l) => self.board_layer(l),
             // `GetColor` scales a pad's alpha by the pad opacity on every layer it draws on.
             RenderLayer::PadTech(l) => scaled(self.board_layer(l), o.pads),
             RenderLayer::Zone(l) | RenderLayer::TeardropFill(l) => {

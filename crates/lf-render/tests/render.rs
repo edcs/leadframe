@@ -189,6 +189,26 @@ fn vcu118_scene_build_time() {
         "Scene::build on VCU118: {:.3} s, {vertices} vertices, {triangles} triangles",
         elapsed.as_secs_f64()
     );
+    // What the vertices take: positions, and the stroke offsets the layers of fills alone
+    // don't keep.
+    let (mut all, mut offsets, mut uploaded) = (0usize, 0usize, 0usize);
+    for layer in scene.mesh_layers() {
+        if let Some(mesh) = scene.mesh(layer) {
+            all += mesh.vertices().len();
+            offsets += mesh.offsets().len();
+            // The renderer uploads no offsets for a mesh of fills alone.
+            if mesh.offsets().iter().any(|o| *o != [0, 0]) {
+                uploaded += mesh.offsets().len();
+            }
+        }
+    }
+    println!(
+        "vertex memory: {all} vertices, {} MB of positions, {} MB of offsets for {offsets} \
+         of them on the CPU, {} MB on the GPU",
+        all * 8 / 1_000_000,
+        offsets * 4 / 1_000_000,
+        uploaded * 4 / 1_000_000
+    );
     let enforce = perf_enforced();
     assert!(
         !enforce || elapsed.as_secs_f64() < 10.0,

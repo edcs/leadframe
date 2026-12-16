@@ -65,6 +65,11 @@ pub enum RenderLayer {
     /// The fills of the teardrops on a board layer, which KiCad fills whatever the zone display
     /// mode. Not in [`draw_order`]: the renderer draws them with the zone layer.
     TeardropFill(PcbLayerId),
+    /// Text, text box text and dimension text on a board layer of neither side (User, Dwgs,
+    /// Cmts, Eco, Edge.Cuts, Margin and the like). Not in [`draw_order`]: the renderer draws
+    /// it with the board layer, and seen from the back reflects each text to read as `draw`
+    /// strokes it on a flipped view (see [`crate::Scene`]'s flip axes).
+    SidelessText(PcbLayerId),
 }
 
 impl RenderLayer {
@@ -83,7 +88,8 @@ impl RenderLayer {
             | RenderLayer::TrackNetnames(l)
             | RenderLayer::ZoneOutline(l)
             | RenderLayer::RuleAreaOutline(l)
-            | RenderLayer::TeardropFill(l) => Some(l),
+            | RenderLayer::TeardropFill(l)
+            | RenderLayer::SidelessText(l) => Some(l),
             _ => None,
         }
     }
@@ -502,7 +508,7 @@ impl LayerMask {
         let on = |l: PcbLayerId| l.0 >= 0 && self.layers.contains(l);
         let any_copper = self.layers.0 & LayerSet::all_cu_mask().0 != 0;
         match layer {
-            RenderLayer::Board(l) => on(l),
+            RenderLayer::Board(l) | RenderLayer::SidelessText(l) => on(l),
             RenderLayer::PadTech(l) => self.pads && on(l),
             RenderLayer::Zone(l)
             | RenderLayer::ZoneOutline(l)

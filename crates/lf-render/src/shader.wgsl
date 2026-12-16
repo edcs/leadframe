@@ -22,20 +22,28 @@ struct Layer {
 @group(0) @binding(0) var<uniform> view: View;
 @group(1) @binding(0) var<uniform> layer: Layer;
 
-// `offset` is the vertex's offset from its stroke's centre line, zero for a fill. As KiCad's
-// GAL widens a line to `u_minLinePixelWidth`, a stroke thinner than a pixel is pushed out to
-// half a pixel each side.
+// `offset` is the vertex's offset from its stroke's centre line in micrometres (a pair of
+// half floats), zero for a fill. As KiCad's GAL widens a line to `u_minLinePixelWidth`, a
+// stroke thinner than a pixel is pushed out to half a pixel each side.
 @vertex
 fn vs_main(
     @location(0) position: vec2<f32>,
-    @location(1) offset: vec2<f32>,
+    @location(1) offset_um: vec2<f32>,
 ) -> @builtin(position) vec4<f32> {
+    let offset = offset_um * 1000.0;
     let reach = length(offset);
     var at = position;
     if (reach > 0.0 && reach < view.half_px) {
         at = position + offset * (view.half_px / reach - 1.0);
     }
     let p = (at - view.center) * view.scale;
+    return vec4<f32>(p, layer.depth, 1.0);
+}
+
+// A mesh of fills alone, which has no offsets.
+@vertex
+fn vs_fill(@location(0) position: vec2<f32>) -> @builtin(position) vec4<f32> {
+    let p = (position - view.center) * view.scale;
     return vec4<f32>(p, layer.depth, 1.0);
 }
 

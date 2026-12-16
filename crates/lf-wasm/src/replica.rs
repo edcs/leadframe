@@ -456,8 +456,9 @@ impl Replica {
             .and_then(|m| m.bounds());
         let mut bounds: Option<[f64; 4]> = edges;
         if edges.is_none() {
-            for layer in self.scene.draw_order() {
-                let Some(b) = self.scene.mesh(*layer).and_then(|m| m.bounds()) else {
+            // Every layer drawn, the text placed on layers of its own included.
+            for layer in self.scene.mesh_layers().filter(|l| !l.is_netname()) {
+                let Some(b) = self.scene.mesh(layer).and_then(|m| m.bounds()) else {
                     continue;
                 };
                 bounds = Some(match bounds {
