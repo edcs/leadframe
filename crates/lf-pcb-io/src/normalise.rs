@@ -68,7 +68,14 @@ pub fn normalise_as_saved_keeping_keys(board: &Board) -> Board {
     let mut moved_files = Vec::new();
     for id in &ids {
         match board.item_mut(id) {
-            Some(BoardItem::Shape(shape)) => clamp(&mut shape.stroke),
+            Some(BoardItem::Shape(shape)) => {
+                clamp(&mut shape.stroke);
+                // A closed shape has no ends, so the writer leaves its line endings out.
+                if shape.is_closed() {
+                    shape.start_ending = Default::default();
+                    shape.end_ending = Default::default();
+                }
+            }
             Some(BoardItem::TextBox(text_box)) => clamp(&mut text_box.shape.stroke),
             Some(BoardItem::Pad(pad)) => {
                 let mask = pad.layer_set();

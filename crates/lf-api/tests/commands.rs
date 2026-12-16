@@ -814,6 +814,16 @@ fn uuidless_items_in_another_order_are_not_lossy() {
     }
 }
 
+/// KiCad writes no line endings for a closed shape, so endings a file gives one are not a loss.
+#[test]
+fn line_endings_on_a_closed_shape_are_not_lossy() {
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+        (gr_rect (start 0 0) (end 5 5) (stroke (width 0.1) (type solid)) (fill no) (layer \"F.SilkS\")\n\
+          (start_shape arrow (length 1) (width 1)) (uuid \"00000000-0000-0000-0000-000000000001\"))\n)\n";
+    let board = lf_pcb_io::read_board(text).unwrap();
+    assert_eq!(lf_api::document::lossy_reason(&board), None);
+}
+
 /// A real loss is still found: the writer never writes a legacy net class, which KiCad moves
 /// to the project file.
 #[test]
