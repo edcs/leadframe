@@ -55,7 +55,16 @@ impl Document {
             .map_err(|_| ApiError::io(format!("{} is not UTF-8 text", path.display())))?;
         let (board, drops) = read_board_reporting(&text)
             .map_err(|e| ApiError::io(format!("can't read {}: {e}", path.display())))?;
-        let warnings = drops.into_iter().map(ReadWarning::from).collect();
+        let mut warnings: Vec<ReadWarning> = drops.into_iter().map(ReadWarning::from).collect();
+        // A save that died part way leaves its temporary file. Someone else's save may still be
+        // writing one, so they are reported, never removed.
+        let strays = lf_pcb_io::stray_temp_files(path).len();
+        if strays > 0 {
+            warnings.push(ReadWarning {
+                kind: WARN_STRAY_TEMP_FILE.to_string(),
+                count: strays as u64,
+            });
+        }
         let project_path = path.with_extension("kicad_pro");
         let project =
             if project_path.is_file() {
@@ -163,6 +172,9 @@ impl Document {
         }]
     }
 }
+
+/// A temporary file beside the board that a save left behind, found when the board was read.
+pub const WARN_STRAY_TEMP_FILE: &str = "stray_temp_file";
 
 /// A font file embedded in a board whose `embedded_fonts` is off, left out of the saved file.
 pub const WARN_EMBEDDED_FONT_NOT_SAVED: &str = "embedded_font_not_saved";

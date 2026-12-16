@@ -203,6 +203,9 @@ fn tuning_pattern_properties(file: &Props) -> Props {
         Some("right") => "right",
         _ => "default",
     };
+    // `SetProperties` then calls `get_to( "side", m_initialSide )`, but `parseGENERATOR` stores
+    // a number, a string or a bool, and wxAny converts none of them to the `MEANDER_SIDE`
+    // enum, so `side` never overrides `initial_side`. kicad-cli's output confirms it.
     out.insert("initial_side".into(), text(side));
     let status = match get_text(file, "last_status") {
         Some("too_long") => "too_long",

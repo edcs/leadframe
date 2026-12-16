@@ -55,12 +55,25 @@ pub(crate) fn symbol_or_number(
     }
 }
 
-/// `parseDouble( aExpected )`: a number.
+/// `parseDouble( aExpected )`: a number. `DSNLEXER::parseDouble` reads it with
+/// `fast_float::from_chars`, which reports a value too large for a double, or one whose
+/// nonzero digits round to zero, as out of range, and KiCad refuses the file.
 pub(crate) fn double(node: Option<&Node>, section: &str, what: &str) -> Result<f64, ReadError> {
     match node {
-        Some(Node::Number(n)) => n
-            .parse::<f64>()
-            .map_err(|_| bad(section, format!("`{n}` is not a number for {what}"))),
+        Some(Node::Number(n)) => {
+            let v = n
+                .parse::<f64>()
+                .map_err(|_| bad(section, format!("`{n}` is not a number for {what}")))?;
+            let mantissa = n.split(['e', 'E']).next().unwrap_or("");
+            let underflow = v == 0.0 && mantissa.bytes().any(|b| (b'1'..=b'9').contains(&b));
+            if !v.is_finite() || underflow {
+                return Err(bad(
+                    section,
+                    format!("invalid floating point number `{n}` for {what}"),
+                ));
+            }
+            Ok(v)
+        }
         _ => Err(bad(section, format!("expecting a number for {what}"))),
     }
 }

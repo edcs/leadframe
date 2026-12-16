@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseHeader, parseBOARD_unchecked, CurStrToKIID) @ 2608f6001b
-// Deliberate differences: (1) KiCad fails on a token it doesn't know; here a top-level node of a family that isn't typed yet, or of no family, is kept raw so it can be written back. (2) Each typed item keeps two IDs. Its `uuid` field holds the UUID exactly as the file wrote it, or None when there was none, and the writer writes that back, so the file keeps its canonical form. Its arena key is unique: the file UUID the first time it appears, otherwise a non-nil key made by KIID::Increment that no UUID in the file uses (parse/ids.rs). KiCad keeps duplicate UUIDs in memory as read and gives a missing one a random or name-based UUID. (3) A file newer than SEXPR_BOARD_FILE_VERSION is refused outright with FutureFormat; KiCad lets the parse run and reports FUTURE_FORMAT_ERROR only once a token fails or the generator version is read. (4) The board-level sections are parsed into board fields; legacy `net` and `net_class` sections are read and then dropped on write, as KiCad 11's `format` writes neither. A project file read error is a ReadError variant, not a KiCad IO_ERROR. (3) KiCad leaves some items out, or changes them, without a word (a track on a layer that isn't copper, a zone with no corners, a member-less tuning pattern, an unknown layer name, a straight arc); `read_board_reporting` counts each by kind so the API can report them.
+// Deliberate differences: (1) KiCad fails on a token it doesn't know; here a top-level node of a family that isn't typed yet, or of no family, is kept raw so it can be written back. (2) Each typed item keeps two IDs. Its `uuid` field holds the UUID exactly as the file wrote it, or None when there was none, and the writer writes that back, so the file keeps its canonical form. Its arena key is unique: the file UUID the first time it appears, otherwise a non-nil key made by KIID::Increment that no UUID in the file uses (parse/ids.rs). KiCad keeps duplicate UUIDs in memory as read and gives a missing one a random or name-based UUID. (3) A file newer than SEXPR_BOARD_FILE_VERSION is refused outright with FutureFormat; KiCad lets the parse run and reports FUTURE_FORMAT_ERROR only once a token fails or the generator version is read. (4) The board-level sections are parsed into board fields; legacy `net` and `net_class` sections are read and then dropped on write, as KiCad 11's `format` writes neither. A project file read error is a ReadError variant, not a KiCad IO_ERROR. (5) KiCad leaves some items out, or changes them, without a word (a track on a layer that isn't copper, a zone with no corners, a member-less tuning pattern, an unknown layer name, a straight arc, a pad whose net number and name disagree), and this reader keeps a legacy zone fill KiCad converts; `read_board_reporting` counts each by kind so the API can report them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Reading a `.kicad_pcb` file into a [`Board`].
@@ -94,6 +94,13 @@ pub const DROP_ZONE_WITHOUT_OUTLINE: &str = "zone_without_outline";
 pub const DROP_GENERATOR_WITHOUT_MEMBERS: &str = "generator_without_members";
 /// A layer name the board doesn't have, read as the Rescue layer.
 pub const DROP_UNKNOWN_LAYER: &str = "unknown_layer_read_as_rescue";
+/// A pad whose legacy net number and net name name different nets, read with no net.
+pub const DROP_PAD_ORPHANED_NET: &str = "pad_orphaned_net";
+/// A zone fill from before KiCad 6 drawn with a stroke, kept as written where KiCad grows it
+/// by the stroke.
+pub const DROP_LEGACY_STROKED_FILL: &str = "legacy_stroked_fill_kept";
+/// A zone's legacy segment fill, left out where KiCad turns it into polygons.
+pub const DROP_FILL_SEGMENTS: &str = "fill_segments_dropped";
 
 thread_local! {
     static DROPS: std::cell::RefCell<Option<std::collections::BTreeMap<&'static str, usize>>> =

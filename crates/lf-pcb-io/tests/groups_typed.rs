@@ -1,5 +1,5 @@
 // Ported from KiCad: qa/tests/pcbnew/test_generator_load_save.cpp (GeneratorLoading), qa/tests/pcbnew/test_group_load_save.cpp (GroupsLoadSave), qa/tests/pcbnew/group_saveload.cpp (HealthyGroups, SingleMemberGroupsSaved, InvalidGroups as a read of a cycle), qa/tests/pcbnew/test_tuning_pattern_layer.cpp (SetLayerPropagatesToMemberTracks), qa/tests/pcbnew/constraints/test_constraint_serialization.cpp (RoundTrip, VertexIndexRoundTrip, VertexIndexValidation, MissingShapeMemberPreservedAsError) @ 2608f6001b
-// Deliberate differences: the KiCad tests build items in memory, save them and load them back; these build the file text, read it, write it and read it again. Not ported: DeepCloneGroupMembership, DeepCloneNestedGeneratorMembership and DeepDuplicateGeneratorMembersAreDeepCopied (the model has no clone or duplicate of items), RecoverBaselineFollowsMovedLayer (needs the PNS router), AppendRemapsConstraintMembers (the reader has no append mode), and the GroupsSanityCheck call of InvalidGroups (the reader refuses a cycle instead, which the port checks).
+// Deliberate differences: the KiCad tests build items in memory, save them and load them back; these build the file text, read it, write it and read it again. Not ported: DeepCloneGroupMembership, DeepCloneNestedGeneratorMembership and DeepDuplicateGeneratorMembersAreDeepCopied (the model has no clone or duplicate of items), RecoverBaselineFollowsMovedLayer (needs the PNS router), AppendRemapsConstraintMembers (the reader has no append mode), and the GroupsSanityCheck call of InvalidGroups, which builds the cycle in memory: a read refuses the link that would close one, as KiCad's does, so the reads below check which links remain, and the sanity check's own unit tests sit beside it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #![cfg(not(target_arch = "wasm32"))]
@@ -419,6 +419,69 @@ fn group_cycles_are_not_built() {
         g.iter().any(|g| g.2.contains(&group_uuid(other)))
     };
     assert!(!(holds(&g0, 1) && holds(&g1, 0)));
+}
+
+/// A loop of three groups and a group that lists itself: as in kicad-cli's output for the same
+/// file, the link that would close each loop is left out and every group stays.
+#[test]
+fn longer_group_cycles_and_self_cycles_lose_the_closing_link() {
+    use M::{G, T};
+    let board = read_board(&spec_board(&[
+        &[T(0), G(1)],
+        &[T(1), G(2)],
+        &[T(2), G(0)],
+        &[T(3), G(3)],
+    ]))
+    .unwrap();
+    let mut want = vec![
+        (
+            group_uuid(0),
+            String::new(),
+            vec![text_uuid(0), group_uuid(1)],
+        ),
+        (
+            group_uuid(1),
+            String::new(),
+            vec![text_uuid(1), group_uuid(2)],
+        ),
+        (group_uuid(2), String::new(), vec![text_uuid(2)]),
+        (group_uuid(3), "group-3".to_string(), vec![text_uuid(3)]),
+    ];
+    for g in &mut want {
+        g.2.sort();
+    }
+    assert_eq!(groups_of(&board), want);
+    let again = read_board(&write_board(&board).unwrap()).unwrap();
+    assert_eq!(groups_of(&again), want);
+}
+
+/// A tuning pattern's numeric `side` never overrides `initial_side`: KiCad's `get_to` can't
+/// turn the number into its side enum, and kicad-cli writes `initial_side` as if `side` were
+/// absent.
+#[test]
+fn a_numeric_side_leaves_the_initial_side() {
+    let pattern = |n: usize, props: &str| {
+        format!(
+            "(segment (start 0 {n}) (end 10 {n}) (width 0.2) (layer \"F.Cu\") (net 0) (uuid \"00000000-0000-0000-0000-00000000000{n}\"))\n\
+             (generated (uuid \"00000000-0000-0000-0000-0000000000d{n}\") (type tuning_pattern) (name \"Tuning Pattern\") (layer \"F.Cu\") {props} (members \"00000000-0000-0000-0000-00000000000{n}\"))\n"
+        )
+    };
+    let out = roundtrip(&format!(
+        "{}{}{}{}",
+        pattern(1, "(side 1) (initial_side \"left\")"),
+        pattern(2, "(side -1)"),
+        pattern(3, "(initial_side \"right\") (side 0)"),
+        pattern(4, "(side 1)"),
+    ));
+    let sides: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("(initial_side "))
+        .collect();
+    assert_eq!(
+        sides,
+        ["\"left\")", "\"default\")", "\"right\")", "\"default\")"]
+    );
+    assert!(!out.contains("(side "));
 }
 
 fn constraint_board(constraints: &str) -> String {

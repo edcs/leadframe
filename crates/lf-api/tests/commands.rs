@@ -901,6 +901,45 @@ fn get_item_names_every_item_by_its_id() {
     }
 }
 
+/// Temporary files a save left beside the board are reported when it opens, and left alone:
+/// another process may still be writing one.
+#[test]
+fn open_board_reports_stray_temp_files() {
+    let dir = scratch("stray_temp");
+    let text =
+        "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\"))\n";
+    std::fs::write(dir.join("main.kicad_pcb"), text).unwrap();
+    let strays = [
+        "main.kicad_pcb.4242-0.leadframe-tmp",
+        "main.kicad_pcb.4242-1.leadframe-tmp",
+    ];
+    for name in strays {
+        std::fs::write(dir.join(name), "half a board").unwrap();
+    }
+    // Neither of these is a temp file of this board.
+    std::fs::write(dir.join("other.kicad_pcb.4242-0.leadframe-tmp"), "x").unwrap();
+    std::fs::write(dir.join("main.kicad_pcb.leadframe-tmp"), "x").unwrap();
+    let mut ws = Workspace::new(&dir);
+    let opened = run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "main.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        opened["warnings"],
+        serde_json::json!([{"kind": "stray_temp_file", "count": 2}]),
+        "{opened}"
+    );
+    for name in strays {
+        assert_eq!(
+            std::fs::read_to_string(dir.join(name)).unwrap(),
+            "half a board"
+        );
+    }
+}
+
 /// What the reader leaves out, as KiCad's does, is reported by kind and count when the board
 /// opens, and the board can still be saved.
 #[test]

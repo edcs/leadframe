@@ -191,7 +191,8 @@ pub(crate) fn parse_plot_params(
             "plotframeref" => p.plot_drawing_sheet = parse_bool(args)?,
             "viasonmask" => p.plot_via_on_mask_layer = Some(parse_bool(args)?),
             "useauxorigin" => p.use_aux_origin = parse_bool(args)?,
-            // HPGL is no longer supported.
+            // HPGL is no longer supported. `mode` is written from the DXF plot mode, then read
+            // and dropped here, as `PCB_PLOT_PARAMS_PARSER::Parse` does.
             "mode" | "hpglpennumber" | "hpglpenspeed" | "hpglpenoverlay" => {
                 parse_int(args, i32::MIN, i32::MAX)?;
             }

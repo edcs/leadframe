@@ -457,7 +457,11 @@ fn parse_pad_net(args: &[Node], ctx: &mut ReadContext) -> Result<Option<String>,
     };
     if let Some(code_name) = from_code {
         // An orphaned net when the names differ.
-        return Ok((code_name == name && !name.is_empty()).then_some(name));
+        if code_name != name {
+            crate::reader::note_drop(crate::reader::DROP_PAD_ORPHANED_NET);
+            return Ok(None);
+        }
+        return Ok((!name.is_empty()).then_some(name));
     }
     if name.is_empty() {
         return Ok(None);
