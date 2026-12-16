@@ -31,7 +31,10 @@ pub struct Document {
     pub dirty: bool,
     /// The SHA-256 of the file as it was opened or last saved.
     pub disk_hash: [u8; 32],
-    /// Why the board can't be saved without loss, if it can't. Set when it is opened.
+    /// Why the board can't be saved without loss, if it can't. Set when it is opened, and not
+    /// checked again: every edit the API offers changes only what the writer writes and the
+    /// reader reads back. A new kind of edit that could make the board lossy (one that
+    /// touches raw nodes, say) must set this again after it runs.
     pub lossy: Option<String>,
     /// What the reader left out of the file or changed, as KiCad's reader does, by kind. Set
     /// when it is opened. Saving writes the board as read, without these.
