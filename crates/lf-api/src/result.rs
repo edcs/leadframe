@@ -203,8 +203,8 @@ pub struct ItemDetail {
     /// The item's properties, as KiCad's Properties panel lists them, in its order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub properties: Option<Vec<Property>>,
-    /// True when the shape is a stand-in: a barcode, a reference image that isn't a readable
-    /// PNG or JPEG (drawn as a labelled 10 mm square times its scale), or text in an outline
+    /// True when the shape is a stand-in: a barcode, a reference image that isn't a PNG or
+    /// JPEG it can decode (one too large included), drawn as a labelled outline, or text in an outline
     /// font the file doesn't carry, measured with the stroke font.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approximate: Option<bool>,

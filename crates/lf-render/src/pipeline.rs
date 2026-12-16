@@ -11,9 +11,8 @@
 //! overlap; later layers sit nearer and blend over earlier ones.
 //!
 //! Reference images draw on their bitmap layers as textured quads, with a pipeline of their
-//! own that WebGL2 can run: an RGBA8 texture per image, sampled with linear filtering and no
-//! mipmaps, uploaded once per image stamp and shrunk first when it is bigger than the device
-//! allows.
+//! own that WebGL2 can run: an RGBA8 texture per image, sampled nearest as KiCad's OpenGL GAL
+//! does, with no mipmaps, uploaded once per image stamp.
 
 use std::collections::{HashMap, HashSet};
 
@@ -348,8 +347,10 @@ impl Renderer {
         );
         let image_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("image"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            // `OPENGL_GAL`'s bitmap cache sets `GL_NEAREST` for both
+            // (common/gal/opengl/opengl_gal.cpp, `GL_TEXTURE_MAG_FILTER` and `_MIN_FILTER`).
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
         Renderer {
@@ -646,28 +647,18 @@ impl Renderer {
         }
     }
 
-    /// An image's texture and quad, or `None` when its pixels don't match its size. An image
-    /// larger than the device's largest texture is shrunk to fit.
+    /// An image's texture and quad, or `None` when its pixels don't match its size or the
+    /// device can't hold it.
     fn upload_image(&self, image: &SceneImage) -> Option<GpuImage> {
         let (w, h) = image.size;
         if w == 0 || h == 0 || image.rgba.len() as u64 != 4 * u64::from(w) * u64::from(h) {
             return None;
         }
-        let max = self.device.limits().max_texture_dimension_2d.max(1);
-        let shrunk;
-        let (pixels, (w, h)) = if w > max || h > max {
-            let k = f64::from(max) / f64::from(w.max(h));
-            let (nw, nh) = (
-                ((f64::from(w) * k) as u32).clamp(1, max),
-                ((f64::from(h) * k) as u32).clamp(1, max),
-            );
-            let full = image::RgbaImage::from_raw(w, h, image.rgba.to_vec())?;
-            shrunk = image::imageops::resize(&full, nw, nh, image::imageops::FilterType::Triangle)
-                .into_raw();
-            (&shrunk[..], (nw, nh))
-        } else {
-            (&image.rgba[..], (w, h))
-        };
+        // The scene shrinks images to 2048 pixels a side at decode, which every device takes.
+        if w.max(h) > self.device.limits().max_texture_dimension_2d {
+            return None;
+        }
+        let pixels = &image.rgba[..];
         // An sRGB target encodes what the shader returns, so the texture decodes first.
         let format = if is_srgb(self.format) {
             wgpu::TextureFormat::Rgba8UnormSrgb

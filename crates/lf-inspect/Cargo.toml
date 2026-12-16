@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 lf-board = { path = "../lf-board" }
 lf-geom = { path = "../lf-geom" }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 rustc-hash = "2.1.4"
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }

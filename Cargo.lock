@@ -968,6 +968,7 @@ version = "0.0.0"
 name = "lf-inspect"
 version = "0.0.0"
 dependencies = [
+ "image",
  "lf-board",
  "lf-geom",
  "lf-pcb-io",

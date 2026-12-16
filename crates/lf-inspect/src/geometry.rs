@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_track.cpp (PCB_TRACK::GetEffectiveShape, PCB_ARC::GetEffectiveShape, PCB_VIA::GetEffectiveShape), pcbnew/pad.cpp (PAD::GetEffectiveShape, GetEffectiveHoleShape, through lf_board::pad_shape), pcbnew/pcb_shape.cpp and common/eda_shape.cpp (PCB_SHAPE::GetEffectiveShape, EDA_SHAPE::MakeEffectiveShapes), pcbnew/zone.cpp (ZONE::GetEffectiveShape), pcbnew/footprint.cpp (FOOTPRINT::BuildCourtyardCaches), pcbnew/pcb_text.cpp and common/eda_text.cpp (EDA_TEXT::TextHitTest's box, GetTextBox, GetDrawRotation), pcbnew/pcb_textbox.cpp (PCB_TEXTBOX::GetEffectiveShape), pcbnew/pcb_table.cpp (PCB_TABLE::GetEffectiveShape), pcbnew/pcb_drill_map.cpp (GetBoardOutlines, as PCB_PAINTER draws a map), pcbnew/pcb_point.cpp (PCB_POINT::GetEffectiveShape), pcbnew/pcb_target.cpp (PCB_TARGET::GetEffectiveShape), pcbnew/pcb_reference_image.cpp and common/reference_image.cpp and common/bitmap_base.cpp (GetSize, updatePixelSizeInIU), pcbnew/pcb_barcode.cpp (AssembleBarcode's placement), pcbnew/pcb_dimension.cpp (PCB_DIMENSION_BASE::GetEffectiveShape's shapes) @ 2608f6001b
-// Deliberate differences: geometry comes back as plain shapes in millimetres in the caller's frame, not as SHAPE objects. Arcs, circles in outlines, beziers and ellipses are flattened at the board's maximum error through `lf_geom::flatten`, the renderer's own cutting, beziers and ellipses in even steps. A custom pad isn't merged into one polygon: its anchor and each primitive come back as separate polygons (a segment, arc or bezier primitive as ovals along it, a circle as its outer edge, a rectangle or polygon as its outline without its stroke). A footprint's courtyard chains its shapes with KiCad's 0.02 mm epsilon, but a side whose shapes don't close comes back empty; the chaining and the holes are `crate::chain`'s. A text's box is measured with the stroke font, or from its cached outline glyphs when the cache matches the text shown. A text box is its drawn corners (`GetCorners`, turned by its text angle) at its border's width, where KiCad's effective shape is its unturned box and its text. A table is the box around all its cells' corners at its outside border's width, without its inner separators. A reference image is its turned quad rather than the axis-aligned box around it, and its size and resolution come from `crate::image_header`; one whose header can't be read (a format other than PNG or JPEG, or a broken file, which KiCad refuses to load) is a 10 mm square times its scale, the labelled outline the renderer draws for it, and approximate. A barcode is its width-by-height quad, a stand-in (see `is_approximate`). Groups, generators and constraints have no geometry of their own (`none`). A drill map is the board outline it draws, moved by its offset, at the drill symbol width, as polygons without holes (an outline and its cutouts each a polygon); its marks on the holes aren't part of it. A dimension carries its value and units, and the shapes `lf_board::pcb_dimension_update` works out from it (its text is a separate item in KiCad's effective shape and isn't repeated here).
+// Deliberate differences: geometry comes back as plain shapes in millimetres in the caller's frame, not as SHAPE objects. Arcs, circles in outlines, beziers and ellipses are flattened at the board's maximum error through `lf_geom::flatten`, the renderer's own cutting, beziers and ellipses in even steps. A custom pad isn't merged into one polygon: its anchor and each primitive come back as separate polygons (a segment, arc or bezier primitive as ovals along it, a circle as its outer edge, a rectangle or polygon as its outline without its stroke). A footprint's courtyard chains its shapes with KiCad's 0.02 mm epsilon, but a side whose shapes don't close comes back empty; the chaining and the holes are `crate::chain`'s. A text's box is measured with the stroke font, or from its cached outline glyphs when the cache matches the text shown. A text box is its drawn corners (`GetCorners`, turned by its text angle) at its border's width, where KiCad's effective shape is its unturned box and its text. A table is the box around all its cells' corners at its outside border's width, without its inner separators. A reference image is its turned quad rather than the axis-aligned box around it, and its size and resolution come from `crate::image_header`; one whose header can't be read (a format other than PNG or JPEG, or a broken file, which KiCad refuses to load) is a 10 mm square times its scale, the labelled outline the renderer draws for it. An image is approximate when `crate::image_decode` can't decode it within its limits, the check the renderer draws by. A barcode is its width-by-height quad, a stand-in (see `is_approximate`). Groups, generators and constraints have no geometry of their own (`none`). A drill map is the board outline it draws, moved by its offset, at the drill symbol width, as polygons without holes (an outline and its cutouts each a polygon); its marks on the holes aren't part of it. A dimension carries its value and units, and the shapes `lf_board::pcb_dimension_update` works out from it (its text is a separate item in KiCad's effective shape and isn't repeated here).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Item geometry: each item's exact shape, in millimetres in a coordinate frame.
@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::chain;
 use crate::frame::{PointMm, ResolvedFrame};
+use crate::image_decode::image_decodes;
 use crate::image_header::image_header;
 use crate::outline::board_polygon_rings;
 
@@ -392,7 +393,7 @@ fn geometry_of(
     })
 }
 
-/// `PCB_BARCODE`'s stand-in, a reference image whose header can't be read, and outline-font
+/// `PCB_BARCODE`'s stand-in, a reference image that won't decode (`image_decode`), and outline-font
 /// text without a cache matching what it shows: the item is drawn and measured as a labelled
 /// approximation. Text is read with the board's
 /// own variables; [`is_approximate_with_variables`] adds the project's.
@@ -433,9 +434,9 @@ fn approximate(
     };
     match item {
         BoardItem::Barcode(_) => true,
-        // Only PNG and JPEG images are drawn; another format, or a header that can't be read,
-        // draws as a labelled outline.
-        BoardItem::ReferenceImage(image) => image_header(&image.data).is_none(),
+        // Only PNG and JPEG images within the decoder's limits are drawn; anything else draws
+        // as a labelled outline.
+        BoardItem::ReferenceImage(image) => !image_decodes(&image.data),
         BoardItem::Text(t) => uncached(&t.text, t.layer),
         BoardItem::Field(field) => uncached(&field.text.text, field.text.layer),
         BoardItem::Dimension(d) => uncached(&d.text.text, d.text.layer),

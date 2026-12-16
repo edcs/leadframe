@@ -78,7 +78,7 @@ Within the first slice:
 - **Frame times are measured by hand, not in CI.** Pan and zoom on the largest demo board (VCU118, 2,079 footprints) keep up with the display. WebGL2 in Chrome on an AMD integrated GPU gives a 16.7 ms median frame at 60 Hz. WebGPU and WebGL2 in Chrome on an Apple Silicon Mac both give an 8.4 ms median at 120 Hz, with a 95th percentile under 17 ms.
 - **No outline fonts.** Text in an outline font draws in KiCad's stroke font unless the board file caches the glyph outlines.
 - **Barcodes are stand-ins.** A barcode draws as the outline of its box with a `<kind>: <text>` label, not as the symbol KiCad builds. The API marks it `approximate`.
-- **Reference images must be PNG or JPEG.** An image in another format, or one that won't decode, draws as a labelled outline and is marked `approximate`.
+- **Reference images must be PNG or JPEG.** An image in another format, one that won't decode, or one over 16384 pixels a side or 128 MiB decoded draws as a labelled outline and is marked `approximate`.
 - **There is no release.** You build it from source.
 
 After that, the work comes in five more stages, each usable on its own:

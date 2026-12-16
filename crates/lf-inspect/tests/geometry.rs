@@ -268,7 +268,7 @@ fn geometry_dimension_shapes() {
 
 /// A reference image the renderer can't draw (another format, or a file whose header can't
 /// be read) is the 10 mm square, times its scale, that the renderer outlines, and is
-/// approximate; a PNG is neither.
+/// approximate; a PNG that decodes is neither, and one whose data is cut short is approximate.
 #[test]
 fn unreadable_reference_image_is_an_approximate_square() {
     use lf_board::ReferenceImage;
@@ -288,12 +288,11 @@ fn unreadable_reference_image_is_an_approximate_square() {
             })),
         )
         .unwrap();
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    png.extend(13u32.to_be_bytes());
-    png.extend(b"IHDR");
-    png.extend(300u32.to_be_bytes());
-    png.extend(600u32.to_be_bytes());
-    png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(300, 600, image::Rgb([9, 9, 9]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
     let good = Kiid::from_bytes([8; 16]);
     board
         .add_item(
@@ -306,6 +305,18 @@ fn unreadable_reference_image_is_an_approximate_square() {
         .unwrap();
     assert!(is_approximate(&board, &gif));
     assert!(!is_approximate(&board, &good));
+    let cut = Kiid::from_bytes([9; 16]);
+    let Some(BoardItem::ReferenceImage(whole)) = board.item(&good) else {
+        unreachable!()
+    };
+    let truncated = ReferenceImage {
+        data: whole.data[..60].to_vec(),
+        ..ReferenceImage::default()
+    };
+    board
+        .add_item(cut, BoardItem::ReferenceImage(Box::new(truncated)))
+        .unwrap();
+    assert!(is_approximate(&board, &cut));
     let page = Frame::default().resolve(&board);
     let Some(Geometry::Image { corners }) = item_geometry(&board, &gif, &page, &opts()) else {
         panic!("an image's geometry");

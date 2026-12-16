@@ -12,6 +12,7 @@ mod distance;
 pub mod frame;
 pub mod geometry;
 pub mod hit;
+pub mod image_decode;
 pub mod image_header;
 pub mod index;
 pub mod measure;

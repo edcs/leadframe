@@ -441,7 +441,8 @@ fn jpeg_decodes() {
 }
 
 /// A file that won't decode, or a format other than PNG and JPEG, draws as a labelled outline
-/// of the box the query core gives it, on the image's bitmap layer, and is approximate.
+/// of the box the query core gives it, on the image's bitmap layer, and is approximate, even
+/// when its header reads.
 #[test]
 fn corrupt_image_draws_outline() {
     for data in [
@@ -483,8 +484,8 @@ fn corrupt_image_draws_outline() {
             x > x0 + 2.0 * pen && x < x1 - 2.0 * pen && y > y0 + 2.0 * pen && y < y1 - 2.0 * pen
         });
         assert!(inner, "no label");
-        let header_ok = lf_inspect::image_header::image_header(&image.data).is_some();
-        assert_eq!(lf_inspect::is_approximate(&board, &id(1)), !header_ok);
+        // The query core decodes by the same check, so a good header over bad data counts too.
+        assert!(lf_inspect::is_approximate(&board, &id(1)));
     }
 }
 
@@ -602,4 +603,62 @@ fn uncached_outline_font_is_approximate() {
     assert!(!approx);
     let b = cached.unwrap().bounds().unwrap().map(|v| v / 1e6);
     assert!((b[2] - b[0] - 1.0).abs() < 1e-6, "{b:?}");
+}
+
+/// An image past the decoder's limits draws as an `image: too large` stand-in the size its
+/// header gives, and is approximate.
+#[test]
+fn too_large_image_draws_outline() {
+    let mut data = encoded(image::ImageFormat::Png, 1, 1, [0, 0, 0]);
+    // The header now claims 20000 by 300 pixels: over the 16384 a side.
+    data[16..20].copy_from_slice(&20000u32.to_be_bytes());
+    data[20..24].copy_from_slice(&300u32.to_be_bytes());
+    assert_eq!(
+        lf_inspect::image_decode::decode_image(&data),
+        Err("image: too large".to_string())
+    );
+    let mut board = board(mm_to_iu(0.005));
+    let image = lf_board::ReferenceImage {
+        data,
+        ..lf_board::ReferenceImage::default()
+    };
+    board
+        .add_item(id(1), BoardItem::ReferenceImage(Box::new(image)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    assert!(scene.images().is_empty());
+    let b = scene
+        .mesh(RenderLayer::Bitmap(PcbLayerId::F_CU))
+        .and_then(|m| m.bounds())
+        .expect("an outline")
+        .map(|v| v / 1e6);
+    // 20000 pixels at 300 PPI is 1693.33 mm.
+    assert!((b[2] - b[0] - 1693.33).abs() < 20.0, "{b:?}");
+    assert!(lf_inspect::is_approximate(&board, &id(1)));
+}
+
+/// The scene decodes an image's bytes once: drawing it again reuses the pixels, and the
+/// decode goes when no image on the board has those bytes.
+#[test]
+fn a_decode_is_kept_while_an_image_uses_it() {
+    let mut board = board(mm_to_iu(0.005));
+    let image = lf_board::ReferenceImage {
+        data: encoded(image::ImageFormat::Png, 3, 3, [5, 6, 7]),
+        ..lf_board::ReferenceImage::default()
+    };
+    board
+        .add_item(id(1), BoardItem::ReferenceImage(Box::new(image.clone())))
+        .unwrap();
+    let mut scene = Scene::build(&board);
+    let first = scene.images()[0].rgba.clone();
+    scene.update_items(&board, &[id(1)]);
+    assert!(std::sync::Arc::ptr_eq(&first, &scene.images()[0].rgba));
+    // Rebuilt for new variables, the scene keeps its decodes.
+    let vars = std::collections::BTreeMap::from([("A".to_string(), "1".to_string())]);
+    scene.set_text_variables(&board, &vars);
+    assert!(std::sync::Arc::ptr_eq(&first, &scene.images()[0].rgba));
+    assert_eq!(scene.decoded.len(), 1);
+    board.remove_item(&id(1));
+    scene.update_items(&board, &[id(1)]);
+    assert!(scene.decoded.is_empty());
 }

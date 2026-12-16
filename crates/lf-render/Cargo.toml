@@ -8,7 +8,6 @@ publish = false
 
 [dependencies]
 bytemuck = { version = "1.24.0", features = ["derive"] }
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 lf-board = { path = "../lf-board" }
 lf-geom = { path = "../lf-geom" }
 lf-inspect = { path = "../lf-inspect" }
@@ -20,6 +19,7 @@ wgpu = { version = "31.0.1", features = ["webgl"] }
 fault-injection = []
 
 [dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 lf-pcb-io = { path = "../lf-pcb-io" }
 pollster = "1.0.3"
 
