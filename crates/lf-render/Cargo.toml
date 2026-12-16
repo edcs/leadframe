@@ -13,6 +13,10 @@ lf-geom = { path = "../lf-geom" }
 lyon_tessellation = "1.0.23"
 wgpu = { version = "31.0.1", features = ["webgl"] }
 
+[features]
+# A hook to make the next readback time out, for tests of what callers do about it.
+fault-injection = []
+
 [dev-dependencies]
 lf-pcb-io = { path = "../lf-pcb-io" }
 pollster = "1.0.3"

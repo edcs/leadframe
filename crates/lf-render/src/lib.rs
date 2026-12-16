@@ -18,5 +18,8 @@ pub use camera::Camera;
 pub use colors::{Color, ColorTheme, Opacity};
 pub use layers::{LayerMask, RenderLayer, draw_order};
 pub use pick::pick_footprint;
+#[cfg(any(test, feature = "fault-injection"))]
+#[doc(hidden)]
+pub use pipeline::time_out_next_readback;
 pub use pipeline::{RenderError, Renderer};
 pub use scene::{LayerMesh, Scene};
