@@ -1,5 +1,5 @@
-// Ported from KiCad: common/preview_items/ruler_item.cpp (RULER_ITEM's θ: `-EDA_ANGLE( rulerVec )`), libs/kimath/src/geometry/shape_collide.cpp, libs/kimath/src/geometry/shape_segment.cpp, libs/kimath/src/geometry/shape_arc.cpp (Collide as an exact minimum distance), pcbnew/pad.cpp (PAD::buildEffectiveShape), pcbnew/footprint.cpp (FOOTPRINT::GetEffectiveShape), pcbnew/zone.cpp (ZONE::GetEffectiveShape, ZONE::GetPosition), common/eda_shape.cpp (EDA_SHAPE::getCenter, EDA_SHAPE::getPosition) @ 2608f6001b
-// Deliberate differences: KiCad has no "measure two items" command; this combines the ruler's numbers with the minimum distance DRC computes between effective shapes. The distance is computed in `f64` nanometres from closed forms (segment, arc, circle, polygon pairs) rather than KiCad's integer `Collide` with a clearance, so it is exact to well under a nanometre and never rounded to whole nanometres. Shapes come from `crate::geometry`, so a polygon's arcs, an ellipse, a chamfered or custom pad, and a zone fill's arcs are measured on their flattened outlines (at the board's max error), and a bezier on its flattened curve; a drawn rectangle's rounded corners are exact. Text, text boxes, tables, dimensions, targets and points measure on the shapes hit testing uses (their boxes), not their glyph strokes. A zone that isn't a rule area measures on its fill on the layer, falling back to its outline when it has no fill there (KiCad gives such a zone no shape). A footprint off its courtyard layers measures on its pads, drawings and barcodes, as KiCad's; with no layer, every one of its shapes on every layer counts. A group or generator measures on its members. A pad's hole is not part of its shape. Anchors: a track's is its midpoint and a track arc's its middle point (KiCad's `GetPosition` is the start and the centre); a table's is its first cell's corner; a drill map, constraint, group or generator answers its box's centre.
+// Ported from KiCad: common/preview_items/ruler_item.cpp (RULER_ITEM's θ: `-EDA_ANGLE( rulerVec )`), pcbnew/pad.cpp (PAD::buildEffectiveShape), pcbnew/footprint.cpp (FOOTPRINT::GetEffectiveShape), pcbnew/zone.cpp (ZONE::GetEffectiveShape, ZONE::GetPosition), pcbnew/pcb_track.cpp (PCB_ARC::GetPosition), common/eda_shape.cpp (EDA_SHAPE::getCenter, EDA_SHAPE::getPosition) @ 2608f6001b
+// Deliberate differences: KiCad has no "measure two items" command; this combines the ruler's numbers with the minimum distance DRC computes between effective shapes, computed exactly by `crate::distance` (see its header). Segments, arcs (a track's, a drawn shape's, and an arc inside a drawn polygon's or a zone's chains), circles and polygons are exact, as is a drawn rectangle's rounded corners. Flattened, at the board's max error, as KiCad's own effective shapes polygonise them: a chamfered or custom pad (its polygons), a footprint's courtyard outline, and an ellipse or elliptical arc (ellipse_points at the board's max error); a bezier is flattened too. Text, text boxes, tables, dimensions, targets and points measure on the shapes hit testing uses (their boxes), not their glyph strokes. A zone that isn't a rule area measures on its fill on the layer, falling back to its outline when it has no fill there (KiCad gives such a zone no shape). A footprint off its courtyard layers measures on its pads, drawings and barcodes, as KiCad's; with no layer, every one of its shapes on every layer counts. A group or generator measures on its members. A pad's hole is not part of its shape. Anchors: a track's is its midpoint (KiCad's `GetPosition` is its start); a table's is its first cell's corner; a drill map, constraint, group or generator answers its box's centre.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Measurements between two points or items: the ruler's distance and angle between their
@@ -10,7 +10,7 @@
 //! - footprint: its position
 //! - pad: its centre, its position on the board
 //! - via: its centre
-//! - track: the midpoint of its two ends; track arc: its middle point
+//! - track: the midpoint of its two ends; track arc: its centre (`PCB_ARC::GetPosition`)
 //! - drawn shape: `EDA_SHAPE::getCenter`: a segment's midpoint, an arc's or circle's centre,
 //!   an ellipse's centre, and the centre of the box around a rectangle, polygon or bezier
 //! - zone: `ZONE::GetPosition`, its outline's first corner
@@ -20,23 +20,20 @@
 //! - anything else (groups, generators, drill maps, constraints): the centre of its box
 
 use std::collections::BTreeMap;
-use std::f64::consts::TAU;
 use std::fmt;
 
 use lf_board::pad_shape::{round_rect_radius, shape_pos};
 use lf_board::padstack::PadShape;
 use lf_board::{Board, BoardItem, Footprint, ItemId, LayerSet, Pad, PcbLayerId, ShapeKind};
 use lf_geom::arc::{angle_of_vector, calc_arc_center};
-use lf_geom::flatten::{ArcGeom, chain_points};
-use lf_geom::{IU_PER_MM, TransformTrs, Vector2I, ki_round, mm_to_iu};
+use lf_geom::{IU_PER_MM, ShapePolySet, TransformTrs, Vector2I, ki_round, mm_to_iu};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::distance::{Flat, chain_curves, shapes_gap};
 use crate::frame::{FrameError, PointMm, ResolvedFrame};
 use crate::geometry::{Geometry, GeometryOptions, footprint_owners, item_geometry_with_variables};
-use crate::hit::{
-    P, Prim, dist, geometry_prims, inside_rings, item_prims, segment_distance, segments_meet,
-};
+use crate::hit::{P, Prim, dist, f, geometry_prims, item_prims, pm};
 use crate::index::{Bbox, Inspector, bbox_union, max_error, page_frame};
 
 /// One end of a measurement: a point in the frame, or an item on the board.
@@ -174,14 +171,14 @@ impl<'a> Ctx<'a> {
             match t {
                 MeasureTarget::Point(p) => {
                     let v = frame.from_frame(*p).map_err(MeasureError::Point)?;
-                    Ok((pf(v), pf(v)))
+                    Ok((f(v), f(v)))
                 }
                 MeasureTarget::Item(id) => {
                     let a = self.anchor(id).ok_or(MeasureError::UnknownItem(*id))?;
                     let c = self
                         .bbox(id, 0)
-                        .map_or(pf(a), |b| ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0));
-                    Ok((pf(a), c))
+                        .map_or(f(a), |b| ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0));
+                    Ok((f(a), c))
                 }
             }
         };
@@ -248,7 +245,7 @@ impl<'a> Ctx<'a> {
             BoardItem::Pad(pad) => pad.position(t),
             BoardItem::Via(via) => via.position,
             BoardItem::Track(track) => midpoint(track.start, track.end),
-            BoardItem::Arc(arc) => arc.mid,
+            BoardItem::Arc(arc) => calc_arc_center(arc.track.start, arc.mid, arc.track.end),
             BoardItem::Shape(shape) => match shape.kind {
                 ShapeKind::Segment => midpoint(place(shape.start), place(shape.end)),
                 ShapeKind::Arc => {
@@ -339,7 +336,7 @@ impl<'a> Ctx<'a> {
                 {
                     b = bbox_union(b, self.bbox(child, depth + 1));
                 }
-                return b.or(Some(around(pf(fp.position()))));
+                return b.or(Some(around(f(fp.position()))));
             }
             BoardItem::Group(g) => &g.members,
             BoardItem::Generator(g) => &g.members,
@@ -359,12 +356,21 @@ impl<'a> Ctx<'a> {
     }
 
     /// The item's shapes on `layer`, or on every layer: KiCad's `GetEffectiveShape`.
-    fn shapes(&self, id: &ItemId, layer: Option<PcbLayerId>, depth: usize) -> Vec<Prim> {
+    fn shapes(&self, id: &ItemId, layer: Option<PcbLayerId>, depth: usize) -> Vec<Flat> {
         let Some(item) = self.board.item(id) else {
             return Vec::new();
         };
         let layers = self.board.item_layer_set(id);
         let on = |l: Option<PcbLayerId>| l.is_none_or(|l| layers.contains(l));
+        let flats = |prims: Vec<Prim>| prims.iter().map(Flat::new).collect::<Vec<_>>();
+        // The same shape on several layers counts once.
+        let unique = |prims: &mut Vec<Prim>, more: Vec<Prim>| {
+            for prim in more {
+                if !prims.contains(&prim) {
+                    prims.push(prim);
+                }
+            }
+        };
         match item {
             BoardItem::Pad(pad) => {
                 let layers = match layer {
@@ -372,15 +378,11 @@ impl<'a> Ctx<'a> {
                     Some(_) => Vec::new(),
                     None => layers.seq(),
                 };
-                let mut out: Vec<Prim> = Vec::new();
+                let mut prims = Vec::new();
                 for l in layers {
-                    for prim in self.pad_shapes(id, pad, l) {
-                        if !out.contains(&prim) {
-                            out.push(prim);
-                        }
-                    }
+                    unique(&mut prims, self.pad_shapes(id, pad, l));
                 }
-                out
+                flats(prims)
             }
             BoardItem::Via(via) => {
                 let layers = match layer {
@@ -388,23 +390,21 @@ impl<'a> Ctx<'a> {
                     Some(_) => Vec::new(),
                     None => LayerSet(layers.0 & LayerSet::all_cu_mask().0).seq(),
                 };
-                let mut out: Vec<Prim> = Vec::new();
+                let mut prims = Vec::new();
                 for l in layers {
-                    let prim = Prim::Disc {
-                        center: pf(via.position),
+                    let disc = Prim::Disc {
+                        center: f(via.position),
                         radius: f64::from(via.width(l) / 2),
                     };
-                    if !out.contains(&prim) {
-                        out.push(prim);
-                    }
+                    unique(&mut prims, vec![disc]);
                 }
-                out
+                flats(prims)
             }
             BoardItem::Zone(zone) => {
                 if !on(layer) {
                     return Vec::new();
                 }
-                let fills: Vec<&lf_geom::ShapePolySet> = if zone.is_rule_area {
+                let fills: Vec<&ShapePolySet> = if zone.is_rule_area {
                     Vec::new()
                 } else {
                     zone.filled
@@ -414,20 +414,15 @@ impl<'a> Ctx<'a> {
                         .collect()
                 };
                 if fills.is_empty() {
-                    return self
-                        .geometry(id)
-                        .map_or_else(Vec::new, |g| geometry_prims(&g));
+                    // A footprint's zone outline is in its library frame; its fill is already
+                    // on the board.
+                    let t = self.transform(id);
+                    let place = |p: P| t.map_or(p, |t| t.apply_f64(p.0, p.1));
+                    return poly_flats(&zone.outline, &place, 0.0, true);
                 }
                 fills
                     .into_iter()
-                    .flat_map(|set| &set.polys)
-                    .map(|poly| Prim::Fill {
-                        rings: poly
-                            .iter()
-                            .map(|c| chain_points(c, self.max_error))
-                            .collect(),
-                        half: 0.0,
-                    })
+                    .flat_map(|set| poly_flats(set, &|p| p, 0.0, true))
                     .collect()
             }
             BoardItem::Footprint(fp) => {
@@ -440,14 +435,15 @@ impl<'a> Ctx<'a> {
                     } else {
                         courtyard.back
                     };
-                    return side
-                        .first()
-                        .map(|poly| Prim::Fill {
-                            rings: vec![poly.outline.iter().map(pm).collect()],
-                            half: 0.0,
-                        })
-                        .into_iter()
-                        .collect();
+                    return flats(
+                        side.first()
+                            .map(|poly| Prim::Fill {
+                                rings: vec![poly.outline.iter().map(pm).collect()],
+                                half: 0.0,
+                            })
+                            .into_iter()
+                            .collect(),
+                    );
                 }
                 let graphics = fp.drawings.iter().filter(|d| {
                     matches!(
@@ -475,9 +471,16 @@ impl<'a> Ctx<'a> {
                     .flat_map(|m| self.shapes(m, layer, depth + 1))
                     .collect()
             }
-            BoardItem::Shape(_) => {
+            BoardItem::Shape(shape) => {
                 if !on(layer) {
                     return Vec::new();
+                }
+                let t = self.transform(id);
+                if shape.kind == ShapeKind::Poly {
+                    // The polygon's own chains, so its arcs stay arcs.
+                    let place = |p: P| t.map_or(p, |t| t.apply_f64(p.0, p.1));
+                    let half = (f64::from(shape.width(t)) / 2.0).max(0.0);
+                    return poly_flats(&shape.poly, &place, half, shape.is_any_fill());
                 }
                 match self.geometry(id) {
                     Some(Geometry::Rect {
@@ -485,13 +488,13 @@ impl<'a> Ctx<'a> {
                         corner_radius_mm,
                         width_mm,
                         filled,
-                    }) if corner_radius_mm > 0.0 => rounded_rect(
+                    }) if corner_radius_mm > 0.0 => flats(rounded_rect(
                         &corners.iter().map(pm).collect::<Vec<_>>(),
                         corner_radius_mm * IU_PER_MM,
                         (width_mm * IU_PER_MM / 2.0).max(0.0),
                         filled,
-                    ),
-                    Some(g) => geometry_prims(&g),
+                    )),
+                    Some(g) => flats(geometry_prims(&g)),
                     None => Vec::new(),
                 }
             }
@@ -500,7 +503,13 @@ impl<'a> Ctx<'a> {
                     return Vec::new();
                 }
                 let owner = (self.owner)(id);
-                item_prims(self.board, id, owner.as_ref(), &self.page, self.variables)
+                flats(item_prims(
+                    self.board,
+                    id,
+                    owner.as_ref(),
+                    &self.page,
+                    self.variables,
+                ))
             }
         }
     }
@@ -519,7 +528,7 @@ impl<'a> Ctx<'a> {
                 let half = Vector2I::new(size.x / 2, size.y / 2);
                 if shape == PadShape::Circle || size.x == size.y {
                     vec![Prim::Disc {
-                        center: pf(pos),
+                        center: f(pos),
                         radius: f64::from(half.x),
                     }]
                 } else {
@@ -527,7 +536,7 @@ impl<'a> Ctx<'a> {
                     let half_len =
                         Vector2I::new(half.x - half_width, half.y - half_width).rotate(orientation);
                     vec![Prim::Stroke {
-                        points: vec![pf(pos - half_len), pf(pos + half_len)],
+                        points: vec![f(pos - half_len), f(pos + half_len)],
                         half: f64::from(half_width),
                         closed: false,
                     }]
@@ -547,7 +556,7 @@ impl<'a> Ctx<'a> {
                     let min_len = mm_to_iu(0.0001);
                     if half.x < min_len && half.y < min_len {
                         return vec![Prim::Disc {
-                            center: pf(pos),
+                            center: f(pos),
                             radius: f64::from(r),
                         }];
                     }
@@ -561,7 +570,7 @@ impl<'a> Ctx<'a> {
                     Vector2I::new(half.x - trap.y, -half.y + trap.x),
                     Vector2I::new(-half.x + trap.y, -half.y - trap.x),
                 ]
-                .map(|c| pf(c.rotate(orientation) + pos));
+                .map(|c| f(c.rotate(orientation) + pos));
                 vec![Prim::Fill {
                     rings: vec![corners.to_vec()],
                     half: f64::from(r),
@@ -590,13 +599,17 @@ impl<'a> Ctx<'a> {
     }
 }
 
-fn pf(v: Vector2I) -> P {
-    (f64::from(v.x), f64::from(v.y))
-}
-
-/// A page-frame point in board units.
-fn pm(p: &PointMm) -> P {
-    (p.x * IU_PER_MM, p.y * IU_PER_MM)
+/// A polygon set's polygons, each its outline and holes with their arcs kept, placed through
+/// `place` and drawn with a pen of `half` the width; with `filled`, their insides too.
+fn poly_flats(set: &ShapePolySet, place: &dyn Fn(P) -> P, half: f64, filled: bool) -> Vec<Flat> {
+    set.polys
+        .iter()
+        .filter(|poly| !poly.is_empty())
+        .map(|poly| {
+            let rings: Vec<_> = poly.iter().map(|c| chain_curves(c, place)).collect();
+            Flat::from_rings(&rings, half, filled)
+        })
+        .collect()
 }
 
 fn around(p: P) -> Bbox {
@@ -680,466 +693,14 @@ fn rounded_rect(corners: &[P], radius: f64, half: f64, filled: bool) -> Vec<Prim
     out
 }
 
-/// The least distance between two sets of shapes, in board units: 0 when any touch.
-fn shapes_gap(a: &[Prim], b: &[Prim]) -> f64 {
-    let a: Vec<Flat> = a.iter().map(Flat::new).collect();
-    let b: Vec<Flat> = b.iter().map(Flat::new).collect();
-    let mut best = f64::INFINITY;
-    for x in &a {
-        for y in &b {
-            best = best.min(x.gap(y, best));
-            if best <= 0.0 {
-                return 0.0;
-            }
-        }
-    }
-    best
-}
-
-/// A curve a shape is drawn along: a point, a straight segment, or an arc (a full circle
-/// when its sweep is a whole turn) with its two ends.
-#[derive(Debug, Clone, Copy)]
-enum Curve {
-    Point(P),
-    Segment(P, P),
-    Arc { arc: ArcGeom, start: P, end: P },
-}
-
-/// A curve drawn with a pen of `half` the width, and the box around it.
-#[derive(Debug, Clone, Copy)]
-struct Part {
-    curve: Curve,
-    half: f64,
-    bbox: Bbox,
-}
-
-/// A shape as the curves around it and the polygons it fills (closed rings, read even-odd).
-struct Flat {
-    parts: Vec<Part>,
-    area: Option<Vec<Vec<P>>>,
-    bbox: Option<Bbox>,
-}
-
-impl Flat {
-    fn new(prim: &Prim) -> Flat {
-        let mut parts = Vec::new();
-        let mut area = None;
-        let ring = |parts: &mut Vec<Part>, pts: &[P], half: f64, closed: bool| match pts {
-            [] => {}
-            [only] => parts.push(Part::new(Curve::Point(*only), half)),
-            _ => {
-                for w in pts.windows(2) {
-                    parts.push(Part::new(Curve::Segment(w[0], w[1]), half));
-                }
-                if closed && pts.len() > 2 {
-                    parts.push(Part::new(Curve::Segment(pts[pts.len() - 1], pts[0]), half));
-                }
-            }
-        };
-        match prim {
-            Prim::Stroke {
-                points,
-                half,
-                closed,
-            } => ring(&mut parts, points, *half, *closed),
-            Prim::Arc {
-                start,
-                mid,
-                end,
-                half,
-            } => match ArcGeom::through(*start, *mid, *end) {
-                Some(arc) => parts.push(Part::new(
-                    Curve::Arc {
-                        arc,
-                        start: *start,
-                        end: *end,
-                    },
-                    *half,
-                )),
-                None => ring(&mut parts, &[*start, *end], *half, false),
-            },
-            Prim::Disc { center, radius } => parts.push(Part::new(Curve::Point(*center), *radius)),
-            Prim::Ring {
-                center,
-                radius,
-                half,
-            } => {
-                let start = (center.0 + radius, center.1);
-                parts.push(Part::new(
-                    Curve::Arc {
-                        arc: ArcGeom {
-                            center: *center,
-                            radius: *radius,
-                            start: 0.0,
-                            sweep: TAU,
-                        },
-                        start,
-                        end: start,
-                    },
-                    *half,
-                ));
-            }
-            Prim::Fill { rings, half } => {
-                for r in rings {
-                    ring(&mut parts, r, *half, true);
-                }
-                area = Some(rings.clone());
-            }
-            Prim::Box { corners } => {
-                ring(&mut parts, corners, 0.0, true);
-                area = Some(vec![corners.to_vec()]);
-            }
-        }
-        let bbox = parts.iter().fold(None, |b, p| bbox_union(b, Some(p.bbox)));
-        Flat { parts, area, bbox }
-    }
-
-    /// A point on the shape's curves.
-    fn some_point(&self) -> Option<P> {
-        self.parts.first().map(|p| match p.curve {
-            Curve::Point(p) | Curve::Segment(p, _) => p,
-            Curve::Arc { start, .. } => start,
-        })
-    }
-
-    /// The least distance to `other`, 0 when they touch; anything at `best` or beyond may
-    /// answer `best`.
-    fn gap(&self, other: &Flat, best: f64) -> f64 {
-        let (Some(ba), Some(bb)) = (self.bbox, other.bbox) else {
-            return best;
-        };
-        if bbox_gap(&ba, &bb) >= best {
-            return best;
-        }
-        // One inside the other's filled area: the shape is in one piece, so one of its
-        // points tells.
-        let inside = |f: &Flat, g: &Flat| {
-            f.area
-                .as_ref()
-                .is_some_and(|rings| g.some_point().is_some_and(|p| inside_rings(rings, p)))
-        };
-        if inside(self, other) || inside(other, self) {
-            return 0.0;
-        }
-        let mut best = best;
-        for x in &self.parts {
-            for y in &other.parts {
-                if bbox_gap(&x.bbox, &y.bbox) >= best {
-                    continue;
-                }
-                let d = (curve_distance(&x.curve, &y.curve) - x.half - y.half).max(0.0);
-                if d < best {
-                    best = d;
-                    if best <= 0.0 {
-                        return 0.0;
-                    }
-                }
-            }
-        }
-        best
-    }
-}
-
-impl Part {
-    fn new(curve: Curve, half: f64) -> Part {
-        let b = match curve {
-            Curve::Point(p) => around(p),
-            Curve::Segment(a, b) => [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)],
-            // The whole circle's box: loose, but it only prunes.
-            Curve::Arc { arc, .. } => {
-                let (c, r) = (arc.center, arc.radius);
-                [c.0 - r, c.1 - r, c.0 + r, c.1 + r]
-            }
-        };
-        Part {
-            curve,
-            half,
-            bbox: [b[0] - half, b[1] - half, b[2] + half, b[3] + half],
-        }
-    }
-}
-
-/// The distance between two boxes, 0 when they meet.
-fn bbox_gap(a: &Bbox, b: &Bbox) -> f64 {
-    let dx = (b[0] - a[2]).max(a[0] - b[2]).max(0.0);
-    let dy = (b[1] - a[3]).max(a[1] - b[3]).max(0.0);
-    dx.hypot(dy)
-}
-
-/// The least distance between two curves, exactly: 0 when they cross.
-fn curve_distance(a: &Curve, b: &Curve) -> f64 {
-    match (a, b) {
-        (Curve::Point(p), Curve::Point(q)) => dist(*p, *q),
-        (Curve::Point(p), Curve::Segment(s, e)) | (Curve::Segment(s, e), Curve::Point(p)) => {
-            segment_distance(*s, *e, *p)
-        }
-        (Curve::Point(p), Curve::Arc { arc, start, end })
-        | (Curve::Arc { arc, start, end }, Curve::Point(p)) => {
-            point_arc_distance(*p, arc, *start, *end)
-        }
-        (Curve::Segment(a0, a1), Curve::Segment(b0, b1)) => {
-            if segments_meet(*a0, *a1, *b0, *b1) {
-                0.0
-            } else {
-                segment_distance(*b0, *b1, *a0)
-                    .min(segment_distance(*b0, *b1, *a1))
-                    .min(segment_distance(*a0, *a1, *b0))
-                    .min(segment_distance(*a0, *a1, *b1))
-            }
-        }
-        (Curve::Segment(s, e), Curve::Arc { arc, start, end })
-        | (Curve::Arc { arc, start, end }, Curve::Segment(s, e)) => {
-            segment_arc_distance(*s, *e, arc, *start, *end)
-        }
-        (
-            Curve::Arc {
-                arc: a,
-                start: a0,
-                end: a1,
-            },
-            Curve::Arc {
-                arc: b,
-                start: b0,
-                end: b1,
-            },
-        ) => arc_arc_distance((a, *a0, *a1), (b, *b0, *b1)),
-    }
-}
-
-/// Whether the direction `angle` (radians) from the arc's centre falls inside its sweep.
-fn in_sweep(arc: &ArcGeom, angle: f64) -> bool {
-    if arc.sweep.abs() >= TAU {
-        true
-    } else if arc.sweep >= 0.0 {
-        (angle - arc.start).rem_euclid(TAU) <= arc.sweep
-    } else {
-        (arc.start - angle).rem_euclid(TAU) <= -arc.sweep
-    }
-}
-
-fn direction(from: P, to: P) -> f64 {
-    (to.1 - from.1).atan2(to.0 - from.0)
-}
-
-/// From a point to an arc: to its circle inside the sweep, to the nearer end outside it.
-fn point_arc_distance(p: P, arc: &ArcGeom, start: P, end: P) -> f64 {
-    let d = dist(p, arc.center);
-    if d == 0.0 {
-        return arc.radius;
-    }
-    if in_sweep(arc, direction(arc.center, p)) {
-        (d - arc.radius).abs()
-    } else {
-        dist(p, start).min(dist(p, end))
-    }
-}
-
-/// From a segment to an arc: 0 where the segment crosses the arc; otherwise the least of
-/// each one's ends to the other, and of the segment's nearest point to the centre to the
-/// circle, when that is inside the sweep.
-fn segment_arc_distance(s: P, e: P, arc: &ArcGeom, start: P, end: P) -> f64 {
-    let c = arc.center;
-    let r = arc.radius;
-    let mut best = point_arc_distance(s, arc, start, end)
-        .min(point_arc_distance(e, arc, start, end))
-        .min(segment_distance(s, e, start))
-        .min(segment_distance(s, e, end));
-    let d = (e.0 - s.0, e.1 - s.1);
-    let len2 = d.0 * d.0 + d.1 * d.1;
-    if len2 == 0.0 {
-        return best;
-    }
-    let f = (s.0 - c.0, s.1 - c.1);
-    let along = |t: f64| (s.0 + t * d.0, s.1 + t * d.1);
-    // Where the line meets the circle: |f + t d|² = r².
-    let half_b = f.0 * d.0 + f.1 * d.1;
-    let cc = f.0 * f.0 + f.1 * f.1 - r * r;
-    let disc = half_b * half_b - len2 * cc;
-    if disc >= 0.0 {
-        let root = disc.sqrt();
-        for t in [(-half_b - root) / len2, (-half_b + root) / len2] {
-            if (0.0..=1.0).contains(&t) && in_sweep(arc, direction(c, along(t))) {
-                return 0.0;
-            }
-        }
-    }
-    // The foot of the centre on the segment, and the circle's point toward it.
-    let t0 = -half_b / len2;
-    if t0 > 0.0 && t0 < 1.0 {
-        let q = along(t0);
-        let dq = dist(q, c);
-        if dq > 0.0 && in_sweep(arc, direction(c, q)) {
-            best = best.min((dq - r).abs());
-        }
-    }
-    best
-}
-
-/// Between two arcs: 0 where they cross; otherwise the least of each one's ends to the other,
-/// and of the pairs of their points on the line through both centres, inside both sweeps.
-fn arc_arc_distance(a: (&ArcGeom, P, P), b: (&ArcGeom, P, P)) -> f64 {
-    let (aa, a0, a1) = a;
-    let (ab, b0, b1) = b;
-    let mut best = point_arc_distance(a0, ab, b0, b1)
-        .min(point_arc_distance(a1, ab, b0, b1))
-        .min(point_arc_distance(b0, aa, a0, a1))
-        .min(point_arc_distance(b1, aa, a0, a1));
-    let (ca, cb) = (aa.center, ab.center);
-    let (ra, rb) = (aa.radius, ab.radius);
-    let d = dist(ca, cb);
-    if d == 0.0 {
-        // Concentric: where the sweeps overlap, an end of one lies inside the other's.
-        return best;
-    }
-    let u = ((cb.0 - ca.0) / d, (cb.1 - ca.1) / d);
-    // Where the circles cross.
-    if d <= ra + rb && d >= (ra - rb).abs() {
-        let along = (d * d + ra * ra - rb * rb) / (2.0 * d);
-        let h = (ra * ra - along * along).max(0.0).sqrt();
-        let base = (ca.0 + along * u.0, ca.1 + along * u.1);
-        for s in [1.0, -1.0] {
-            let p = (base.0 - s * h * u.1, base.1 + s * h * u.0);
-            if in_sweep(aa, direction(ca, p)) && in_sweep(ab, direction(cb, p)) {
-                return 0.0;
-            }
-        }
-    }
-    for sa in [1.0, -1.0] {
-        let pa = (ca.0 + sa * ra * u.0, ca.1 + sa * ra * u.1);
-        if !in_sweep(aa, direction(ca, pa)) {
-            continue;
-        }
-        for sb in [1.0, -1.0] {
-            let pb = (cb.0 + sb * rb * u.0, cb.1 + sb * rb * u.1);
-            if in_sweep(ab, direction(cb, pb)) {
-                best = best.min(dist(pa, pb));
-            }
-        }
-    }
-    best
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn arc(start: P, mid: P, end: P) -> Curve {
-        Curve::Arc {
-            arc: ArcGeom::through(start, mid, end).unwrap(),
-            start,
-            end,
-        }
-    }
-
-    #[test]
-    fn segment_to_arc_crossing_tangent_and_apart() {
-        // The upper half circle of radius 10 (Y down: through (0, -10)).
-        let a = arc((10.0, 0.0), (0.0, -10.0), (-10.0, 0.0));
-        // Crossing it.
-        assert_eq!(
-            curve_distance(&Curve::Segment((0.0, -5.0), (0.0, -15.0)), &a),
-            0.0
-        );
-        // Above it, along the line y = −12: the foot of the centre answers.
-        let d = curve_distance(&Curve::Segment((-5.0, -12.0), (5.0, -12.0)), &a);
-        assert!((d - 2.0).abs() < 1e-9);
-        // Below the centre, off the sweep: the ends answer.
-        let d = curve_distance(&Curve::Segment((-5.0, 3.0), (5.0, 3.0)), &a);
-        assert!((d - (25.0f64 + 9.0).sqrt()).abs() < 1e-9);
-        // Inside the circle, wholly: from the segment's ends outward.
-        let d = curve_distance(&Curve::Segment((-1.0, -2.0), (1.0, -2.0)), &a);
-        assert!((d - (10.0 - 5f64.sqrt())).abs() < 1e-9);
-    }
-
-    #[test]
-    fn arc_to_arc_on_the_centre_line_and_concentric() {
-        let a = arc((10.0, 0.0), (0.0, -10.0), (-10.0, 0.0));
-        // A small circle above: 30 between centres, radii 10 and 5.
-        let b = Curve::Arc {
-            arc: ArcGeom {
-                center: (0.0, -30.0),
-                radius: 5.0,
-                start: 0.0,
-                sweep: TAU,
-            },
-            start: (5.0, -30.0),
-            end: (5.0, -30.0),
-        };
-        assert!((curve_distance(&a, &b) - 15.0).abs() < 1e-9);
-        // Concentric, overlapping sweeps: the difference of the radii.
-        let c = arc(
-            (0.0, -12.0),
-            (-12.0f64 / 2f64.sqrt(), -12.0 / 2f64.sqrt()),
-            (-12.0, 0.0),
-        );
-        assert!((curve_distance(&a, &c) - 2.0).abs() < 1e-9);
-        // An arc reaching out through it from inside crosses it.
-        let e = arc((-5.0, 0.0), (0.0, -12.0), (5.0, 0.0));
-        assert_eq!(curve_distance(&a, &e), 0.0);
-        // The lower half of a circle about (0, −20) of radius 5: 5 between the two tops.
-        let d = arc((-5.0, -20.0), (0.0, -15.0), (5.0, -20.0));
-        assert!((curve_distance(&a, &d) - 5.0).abs() < 1e-9);
-    }
-
-    /// Points along a curve, at most `step` apart.
-    fn samples(c: &Curve, n: usize) -> Vec<P> {
-        match c {
-            Curve::Point(p) => vec![*p],
-            Curve::Segment(a, b) => (0..=n)
-                .map(|k| {
-                    let t = k as f64 / n as f64;
-                    (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
-                })
-                .collect(),
-            Curve::Arc { arc, .. } => (0..=n).map(|k| arc.point_at(k as f64 / n as f64)).collect(),
-        }
-    }
-
-    #[test]
-    fn curve_distance_agrees_with_sampling() {
-        // A small linear congruential generator, so the cases are the same every run.
-        let mut seed = 0x2545_f491_4f6c_dd1du64;
-        let mut next = move || {
-            seed = seed
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (seed >> 11) as f64 / (1u64 << 53) as f64 * 20.0 - 10.0
-        };
-        let n = 400;
-        for case in 0..300 {
-            let mut curve = |kind: usize| -> Curve {
-                let (a, b, m) = ((next(), next()), (next(), next()), (next(), next()));
-                if kind == 0 {
-                    Curve::Segment(a, b)
-                } else {
-                    match ArcGeom::through(a, m, b) {
-                        Some(arc) if arc.radius < 100.0 => Curve::Arc {
-                            arc,
-                            start: a,
-                            end: b,
-                        },
-                        _ => Curve::Segment(a, b),
-                    }
-                }
-            };
-            let (x, y) = (curve(case % 2), curve((case / 2) % 2));
-            let (sx, sy) = (samples(&x, n), samples(&y, n));
-            let sampled = sx
-                .iter()
-                .flat_map(|p| sy.iter().map(move |q| dist(*p, *q)))
-                .fold(f64::INFINITY, f64::min);
-            let exact = curve_distance(&x, &y);
-            // The longest a curve here can be is a few hundred units: the samples are within
-            // that over `n` of the curve, so the sampled answer is at most that much over.
-            let slack = 2.0 * 2.0 * std::f64::consts::PI * 100.0 / n as f64;
-            assert!(exact <= sampled + 1e-9, "case {case}: {exact} > {sampled}");
-            assert!(
-                exact >= sampled - slack,
-                "case {case}: {exact} well under {sampled}"
-            );
-            // The exact distance is one between two real points: none closer is sampled.
-            assert!(exact >= 0.0);
-        }
+    /// Shapes' least distance.
+    fn gap(a: &[Prim], b: &[Prim]) -> f64 {
+        let flat = |s: &[Prim]| s.iter().map(Flat::new).collect::<Vec<_>>();
+        shapes_gap(&flat(a), &flat(b))
     }
 
     #[test]
@@ -1152,17 +713,17 @@ mod tests {
             center: (-2.0, -2.0),
             radius: 0.0,
         };
-        let d = shapes_gap(&outline, std::slice::from_ref(&p));
+        let d = gap(&outline, std::slice::from_ref(&p));
         assert!((d - (3.0 * 2f64.sqrt() - 1.0)).abs() < 1e-9);
         // Inside the outline: the nearer side.
         let inside = Prim::Disc {
             center: (5.0, 1.5),
             radius: 0.0,
         };
-        assert!((shapes_gap(&outline, std::slice::from_ref(&inside)) - 1.5).abs() < 1e-9);
+        assert!((gap(&outline, std::slice::from_ref(&inside)) - 1.5).abs() < 1e-9);
         // Filled, the same point inside touches.
         let filled = rounded_rect(&corners, 1.0, 0.0, true);
-        assert_eq!(shapes_gap(&filled, &[inside]), 0.0);
-        assert!((shapes_gap(&filled, &[p]) - (3.0 * 2f64.sqrt() - 1.0)).abs() < 1e-9);
+        assert_eq!(gap(&filled, &[inside]), 0.0);
+        assert!((gap(&filled, &[p]) - (3.0 * 2f64.sqrt() - 1.0)).abs() < 1e-9);
     }
 }

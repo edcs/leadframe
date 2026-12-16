@@ -173,9 +173,34 @@ fn gap_arc_to_circle() {
     // A track arc of a width: the same circle 20 − 10 − 3 away, less its half width.
     let m = measure(&board, &item(5), &item(2), None, &frame).unwrap();
     close(gap(&m), 20.0 - 10.0 - 3.0 - 0.25 - 0.05);
-    // A track arc's anchor is its middle point.
-    assert_eq!(anchor(&board, &uuid(5)), Vector2I::new(0, 10_000_000));
+    // A track arc's anchor is its centre, as `PCB_ARC::GetPosition` gives it.
+    assert_eq!(anchor(&board, &uuid(5)), Vector2I::new(0, 0));
     assert_eq!(anchor(&board, &uuid(1)), Vector2I::new(0, 0));
+}
+
+const POLY_WITH_ARC: &str = r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user))
+  (gr_poly (pts (arc (start 10 0) (mid 0 10) (end -10 0))) (stroke (width 0.2) (type solid))
+    (fill yes) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-000000000001"))
+  (gr_circle (center 0 20) (end 0 23) (stroke (width 0.1) (type solid)) (fill no) (layer "F.SilkS")
+    (uuid "00000000-0000-0000-0000-000000000002"))
+  (gr_line (start 0 9.99) (end 0.001 9.99) (stroke (width 0.001) (type solid)) (layer "F.SilkS")
+    (uuid "00000000-0000-0000-0000-000000000003")))
+"#;
+
+#[test]
+fn gap_polygon_arc_is_exact() {
+    let board = read(POLY_WITH_ARC);
+    let frame = page(&board);
+    // A half disc whose edge is an arc of radius 10: the circle of radius 3 about (0, 20) is
+    // exactly 7 from it, less the two half pens. Flattened, the arc would sit inside the true
+    // one and read more.
+    let m = measure(&board, &item(1), &item(2), None, &frame).unwrap();
+    close(gap(&m), 20.0 - 10.0 - 3.0 - 0.1 - 0.05);
+    // A short line just inside the arc, more than a pen's width from it: inside the half disc,
+    // whose only chord is the straight edge, so the arc alone bounds it there.
+    let m = measure(&board, &item(1), &item(3), None, &frame).unwrap();
+    assert_eq!(gap(&m), 0.0);
 }
 
 const OVERLAPS: &str = r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")

@@ -7,6 +7,7 @@
 //! reading they rest on, and the `Inspector`, which indexes a board for hit testing and `find`.
 
 pub mod chain;
+mod distance;
 pub mod frame;
 pub mod geometry;
 pub mod hit;
