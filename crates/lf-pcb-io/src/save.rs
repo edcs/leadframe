@@ -1,5 +1,5 @@
 // Ported from KiCad: none (Leadframe's save; KiCad's PRETTIFIED_FILE_OUTPUTFORMATTER writes the target file in place)
-// Deliberate differences: none
+// Deliberate differences: KiCad writes the board file in place; this writes a temporary file beside it and renames it over the board, so a failed save never leaves half a file. The new file takes the old one's permissions, and a read-only board is refused rather than replaced.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Saving a board file without ever leaving a half-written one behind.
@@ -23,9 +23,29 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 ///
 /// After the rename the directory is flushed too, so the rename survives a crash. That step is
 /// best-effort: the new file is already in place, so a failure there doesn't fail the save.
+///
+/// A board that exists keeps its permissions: the new file gets them before the rename. A
+/// read-only board is refused with [`io::ErrorKind::PermissionDenied`], as writing it in place
+/// would be, though the rename itself could replace it.
 pub fn save_atomic(path: &Path, text: &str) -> io::Result<()> {
+    let permissions = match fs::metadata(path) {
+        Ok(meta) if meta.permissions().readonly() => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} is read-only", path.display()),
+            ));
+        }
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
     let (tmp, file) = create_temp(path)?;
-    let result = write_and_sync(file, text).and_then(|()| fs::rename(&tmp, path));
+    let result = write_and_sync(file, text)
+        .and_then(|()| match permissions {
+            Some(p) => fs::set_permissions(&tmp, p),
+            None => Ok(()),
+        })
+        .and_then(|()| fs::rename(&tmp, path));
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
         return Err(e);
