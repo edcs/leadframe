@@ -40,6 +40,13 @@ pub fn orientation(angle: EdaAngle) -> EdaAngle {
     if a.0 == 0.0 { EdaAngle::ANGLE_0 } else { a }
 }
 
+/// Whether a font face name is KiCad's stroke font: no name, the legacy `Default Font`, or
+/// `KiCad Font` (`FONT::GetFont` takes any name that starts with it). Every other name is an
+/// outline font.
+pub fn is_stroke_font_name(name: &str) -> bool {
+    name.is_empty() || name == "Default Font" || name.starts_with("KiCad Font")
+}
+
 /// `TEXT_ATTRIBUTES`, less what a board file can't set.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextAttributes {
@@ -179,11 +186,9 @@ impl EdaText {
         self.attributes.stroke_width == 0
     }
 
-    /// `isStrokeFont` for a font that isn't resolved: an unnamed face is the stroke font, and
-    /// so are the two names KiCad gives it.
+    /// `isStrokeFont` for a font that isn't resolved: see [`is_stroke_font_name`].
     fn is_stroke_font(&self) -> bool {
-        let name = &self.attributes.font_name;
-        name.is_empty() || name == "Default Font" || name == "KiCad Font"
+        is_stroke_font_name(&self.attributes.font_name)
     }
 
     /// `GetEffectiveTextPenWidth( 0 )`: the pen width the text is drawn with. `size` and

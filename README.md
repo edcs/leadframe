@@ -147,6 +147,14 @@ The JSON Schemas in `schemas/v0/` come from the Rust command types. After you ch
 cargo xtask schema
 ```
 
+The renderer draws text with KiCad's stroke font. Its glyph table, `crates/lf-render/src/font/newstroke.bin`, is generated from `vendor/kicad/common/newstroke_font.cpp` and committed, so a build doesn't need `vendor/`. Regenerate it only when the KiCad pin moves:
+
+```sh
+cargo xtask gen-font
+```
+
+Text in an outline font that has no cached glyph outlines in the board file also draws in the stroke font, because Leadframe has no outline fonts. `Scene::build_with_variables` takes the project's `text_variables` so that `${NAME}` in text resolves; `Scene::build` resolves only what the board itself holds.
+
 Conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force` from KiCad's nightly build. On Fedora, install it with:
 
 ```sh
@@ -195,7 +203,7 @@ gh run download <run-id> --name kicad-oracle --dir target/oracle
 | `crates/lf-render` | The `wgpu` renderer |
 | `crates/lf-wasm` | WebAssembly bindings for the browser |
 | `crates/lf-conformance` | The harness that checks the port against `kicad-cli` |
-| `xtask` | `cargo xtask`: codegen, the test corpus and oracle runs |
+| `xtask` | `cargo xtask`: codegen (keywords, schemas, the stroke font), the test corpus and oracle runs |
 | `schemas/v0` | JSON Schemas of the public commands and results, generated |
 | `web` | The Svelte app |
 | `vendor/kicad` | KiCad's source, as a submodule |
