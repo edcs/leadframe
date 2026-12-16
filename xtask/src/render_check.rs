@@ -48,8 +48,19 @@ const MASK_MARGIN_MM: f64 = 0.5;
 /// The share of a masked box's larger side added round it as well.
 const MASK_MARGIN_SHARE: f64 = 0.1;
 /// The share for a barcode, whose stand-in is its symbol's box where KiCad adds the text and
-/// the knockout margins round it, and for text in a font the oracle's machine lacks.
+/// the knockout margins round it.
 const BARCODE_MARGIN_SHARE: f64 = 0.25;
+/// For text in a font the oracle's machine lacks, set in a substitute: the margin across the
+/// lines, in text heights (another font's ascenders and descenders), ...
+const FONT_MARGIN_ACROSS: f64 = 0.5;
+/// ... and along them, in text heights or as a share of the run, whichever is more (another
+/// font's advances make a run longer or shorter by about that much).
+const FONT_MARGIN_ALONG: f64 = 1.0;
+const FONT_MARGIN_ALONG_SHARE: f64 = 0.15;
+/// The most of what a layer draws (either side) that the missing-font mask may hide before the
+/// layer fails: past it the check no longer says much about the layer, or fontconfig failed
+/// and every outline-font text was masked.
+pub const FONT_MASK_CAP: f64 = 0.10;
 
 /// What `kicad-cli pcb export svg` is asked for; part of the cache key. Black and white plots
 /// every layer opaque, where the theme's colours carry the layer's alpha.
@@ -513,7 +524,7 @@ fn plots(
 /// on their layers, each drill chart on every layer but its own, as KiCad's plotter draws
 /// a chart's symbols on every layer it plots (`PlotChartSymbols` doesn't check the layer)
 /// where its view draws them on the chart's, and each via's hole (see [`via_holes`]).
-fn masks(board: &Board, scene: &mut lf_render::Scene) -> BTreeMap<PcbLayerId, Vec<[f64; 4]>> {
+fn masks(board: &Board, scene: &mut lf_render::Scene) -> Masks {
     let ids: Vec<_> = {
         let inspector = scene.inspector(board);
         board
@@ -552,23 +563,19 @@ fn masks(board: &Board, scene: &mut lf_render::Scene) -> BTreeMap<PcbLayerId, Ve
                 .iter()
                 .any(|file| file.starts_with(&font_key(face)))
     };
+    let mut fonts: BTreeMap<PcbLayerId, Vec<[f64; 4]>> = BTreeMap::new();
     for (id, item) in board.items() {
-        if !item_faces(item).iter().any(|face| missing(face)) {
+        let texts = item_texts(item);
+        if !texts.iter().any(|t| missing(&t.font_name)) {
             continue;
         }
         let Some(rect) = scene.items_bounds(&[*id]) else {
             continue;
         };
-        // Another font sets the text wider or narrower: the margin a barcode takes.
-        let margin = BARCODE_MARGIN_SHARE * (rect[2] - rect[0]).max(rect[3] - rect[1]);
-        let rect = [
-            rect[0] - margin,
-            rect[1] - margin,
-            rect[2] + margin,
-            rect[3] + margin,
-        ];
+        let rect = font_mask(&texts, rect);
         for layer in board.item_layer_set(id).seq() {
             out.entry(layer).or_default().push(rect);
+            fonts.entry(layer).or_default().push(rect);
         }
     }
     for (id, item) in board.items() {
@@ -586,6 +593,49 @@ fn masks(board: &Board, scene: &mut lf_render::Scene) -> BTreeMap<PcbLayerId, Ve
     }
     for (layer, holes) in via_holes(board) {
         out.entry(layer).or_default().extend(holes);
+    }
+    Masks { all: out, fonts }
+}
+
+/// The boxes [`masks`] leaves out, by layer, in board units: all of them, and those for text
+/// in a font the machine lacks, whose share of a layer is capped ([`FONT_MASK_CAP`]).
+struct Masks {
+    all: BTreeMap<PcbLayerId, Vec<[f64; 4]>>,
+    fonts: BTreeMap<PcbLayerId, Vec<[f64; 4]>>,
+}
+
+/// The box to mask round text set in a substitute font, from the box Leadframe draws it in
+/// (board units): a margin across the lines of [`FONT_MARGIN_ACROSS`] text heights, and along
+/// them of [`FONT_MARGIN_ALONG`] text heights or [`FONT_MARGIN_ALONG_SHARE`] of the run. The
+/// lines run along x unless the first text is turned nearer upright than flat.
+fn font_mask(texts: &[&lf_board::eda_text::TextAttributes], rect: [f64; 4]) -> [f64; 4] {
+    let height = texts
+        .iter()
+        .map(|t| f64::from(t.size.y.abs()))
+        .fold(0.0, f64::max);
+    let degrees = texts
+        .first()
+        .map_or(0.0, |t| t.angle.as_degrees().rem_euclid(180.0));
+    let upright = (45.0..135.0).contains(&degrees);
+    let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
+    let along = |run: f64| (FONT_MARGIN_ALONG * height).max(FONT_MARGIN_ALONG_SHARE * run);
+    let across = FONT_MARGIN_ACROSS * height;
+    let (mx, my) = if upright {
+        (across, along(h))
+    } else {
+        (along(w), across)
+    };
+    [rect[0] - mx, rect[1] - my, rect[2] + mx, rect[3] + my]
+}
+
+/// Of the pixels either side covers, how many `masked` leaves out, and how many there are.
+fn masked_share(kicad: &[u8], leadframe: &[u8], masked: &[bool]) -> (u64, u64) {
+    let mut out = (0, 0);
+    for ((k, l), m) in kicad.iter().zip(leadframe).zip(masked) {
+        if *k >= COVERED || *l >= COVERED {
+            out.1 += 1;
+            out.0 += u64::from(*m);
+        }
     }
     out
 }
@@ -612,24 +662,24 @@ fn via_holes(board: &Board) -> BTreeMap<PcbLayerId, Vec<[f64; 4]>> {
     out
 }
 
-/// The font faces an item's text names.
-fn item_faces(item: &lf_board::BoardItem) -> Vec<&str> {
+/// The text attributes of an item's text: its font, size and angle.
+fn item_texts(item: &lf_board::BoardItem) -> Vec<&lf_board::eda_text::TextAttributes> {
     use lf_board::BoardItem;
     match item {
-        BoardItem::Text(t) => vec![t.text.attributes.font_name.as_str()],
-        BoardItem::Field(f) => vec![f.text.text.attributes.font_name.as_str()],
-        BoardItem::TextBox(tb) => vec![tb.text.attributes.font_name.as_str()],
-        BoardItem::Dimension(d) => vec![d.text.text.attributes.font_name.as_str()],
+        BoardItem::Text(t) => vec![&t.text.attributes],
+        BoardItem::Field(f) => vec![&f.text.text.attributes],
+        BoardItem::TextBox(tb) => vec![&tb.text.attributes],
+        BoardItem::Dimension(d) => vec![&d.text.text.attributes],
         BoardItem::Table(t) => t
             .cells
             .iter()
-            .map(|c| c.text_box.text.attributes.font_name.as_str())
+            .map(|c| &c.text_box.text.attributes)
             .collect(),
         BoardItem::DrillChart(c) => c
             .table
             .cells
             .iter()
-            .map(|c| c.text_box.text.attributes.font_name.as_str())
+            .map(|c| &c.text_box.text.attributes)
             .collect(),
         _ => Vec::new(),
     }
@@ -679,6 +729,8 @@ struct Tally {
     layers: usize,
     passed: usize,
     excepted: usize,
+    /// For each layer with text in a font this machine lacks, the share of it masked.
+    font_masked: Vec<String>,
     /// Layers that differ by a known gap `[render_gaps]` lists.
     gaps: usize,
     empty: usize,
@@ -742,6 +794,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     for layer in &tally.too_big {
         println!("render-check: {layer}: the plot has more elements than resvg reads");
     }
+    for line in &tally.font_masked {
+        println!("render-check: {line}");
+    }
     oracle::check_skips(tally.skipped, oracle::require_oracle_from_env())?;
     if tally.failures.is_empty() {
         Ok(())
@@ -785,6 +840,20 @@ fn check_board(
     key.extend(project.as_deref().unwrap_or_default());
     key.push(0);
     key.extend(EXPORT_ARGS.join(" ").bytes());
+    // kicad-cli lays out outline-font text in the fonts installed, so a plot holds for the
+    // faces the board names being there or not.
+    let installed = installed_fonts();
+    let faces: BTreeSet<&str> = board
+        .items()
+        .flat_map(|(_, item)| item_texts(item))
+        .map(|t| t.font_name.as_str())
+        .filter(|face| !face.is_empty() && !lf_board::eda_text::is_stroke_font_name(face))
+        .collect();
+    for face in faces {
+        key.push(0);
+        key.extend(face.bytes());
+        key.push(u8::from(installed.contains(&font_key(face))));
+    }
     let Some(dir) = plots(root, &path, &board, &key, oracle)? else {
         tally.skipped += 1;
         return Ok(());
@@ -834,20 +903,36 @@ fn check_board(
             Err(e) => return Err(format!("{name}: {e}")),
         };
         let ours = leadframe_coverage(&image.pixels);
-        let masked = mask_pixels(&image, masks.get(&layer).map_or(&[][..], |m| &m[..]));
+        let masked = mask_pixels(&image, masks.all.get(&layer).map_or(&[][..], |m| &m[..]));
         let c = compare(&kicad, &ours, &masked, image.width as usize);
         if c.empty() {
             tally.empty += 1;
             continue;
         }
         tally.layers += 1;
-        let summary = format!(
+        let mut summary = format!(
             "{rel} {name}: {:.3}% differ ({} of {} KiCad pixels; Leadframe covers {})",
             100.0 * c.ratio(),
             c.differ,
             c.kicad,
             c.leadframe
         );
+        let mut passes = c.passes();
+        if let Some(rects) = masks.fonts.get(&layer) {
+            let fonts = mask_pixels(&image, rects);
+            let (hidden, drawn) = masked_share(&kicad, &ours, &fonts);
+            let share = hidden as f64 / drawn.max(1) as f64;
+            let line = format!(
+                "{rel} {name}: {:.1}% of what is drawn masked for fonts this machine lacks",
+                100.0 * share
+            );
+            if share > FONT_MASK_CAP {
+                summary = format!("{line}, more than {:.0}%", 100.0 * FONT_MASK_CAP);
+                passes = false;
+            } else {
+                tally.font_masked.push(line);
+            }
+        }
         let listed = match (
             exceptions.and_then(|e| e.get(&name)),
             gaps.and_then(|g| g.get(&name)),
@@ -865,7 +950,7 @@ fn check_board(
         if listed.is_some() {
             excepted_seen.insert(name.clone());
         }
-        match (c.passes(), listed) {
+        match (passes, listed) {
             (true, None) => tally.passed += 1,
             (false, Some("render_gaps")) => tally.gaps += 1,
             (false, Some(_)) => tally.excepted += 1,
@@ -969,6 +1054,35 @@ mod tests {
         assert_eq!(holes.get(&PcbLayerId::IN1_CU), Some(&vec![hole]));
         assert_eq!(holes.get(&PcbLayerId(6)), None);
         assert_eq!(holes.get(&PcbLayerId::B_CU), None);
+    }
+
+    /// Text in a substitute font is masked by its height across the lines, and along them by
+    /// its height or a share of the run, whichever is more.
+    #[test]
+    fn a_missing_font_is_masked_by_its_text_height() {
+        let mut attrs = lf_board::eda_text::TextAttributes {
+            size: lf_geom::Vector2I::new(1_000_000, 1_000_000),
+            ..Default::default()
+        };
+        // A 20 mm run of 1 mm text: 3 mm along (15%), 0.5 mm across.
+        assert_eq!(
+            font_mask(&[&attrs], [0.0, 0.0, 20e6, 1e6]),
+            [-3e6, -0.5e6, 23e6, 1.5e6]
+        );
+        // A short run takes a text height along it.
+        assert_eq!(
+            font_mask(&[&attrs], [0.0, 0.0, 2e6, 1e6]),
+            [-1e6, -0.5e6, 3e6, 1.5e6]
+        );
+        // Turned upright, the run is along y.
+        attrs.angle = lf_geom::EdaAngle::from_degrees(90.0);
+        assert_eq!(
+            font_mask(&[&attrs], [0.0, 0.0, 1e6, 20e6]),
+            [-0.5e6, -3e6, 1.5e6, 23e6]
+        );
+        // The share counts only pixels either side covers.
+        let (k, l) = ([255u8, 255, 0, 0], [0u8, 255, 255, 0]);
+        assert_eq!(masked_share(&k, &l, &[true, false, false, true]), (1, 3));
     }
 
     #[test]

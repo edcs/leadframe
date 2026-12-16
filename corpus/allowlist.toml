@@ -157,6 +157,15 @@
 [render_exceptions."vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb"]
 "B.Paste" = "circles narrower than their line: SVG_PLOTTER::Circle fills them by radius after it has written a stroked style, so the SVG draws each as a ring a line wider than the circle KiCad means"
 
+[render_exceptions."vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb"]
+"F.Silkscreen" = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed: kicad-cli sets it in a substitute, so the missing-font mask hides more of the layer than the check allows"
+"B.Silkscreen" = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed: kicad-cli sets it in a substitute, so the missing-font mask hides more of the layer than the check allows"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue14549.kicad_pcb"]
+"F.Silkscreen" = "text in Calibri, a proprietary font no oracle machine has and the board doesn't embed: kicad-cli sets it in a substitute, so the missing-font mask hides more of the layer than the check allows"
+"B.Silkscreen" = "text in Calibri, a proprietary font no oracle machine has and the board doesn't embed: kicad-cli sets it in a substitute, so the missing-font mask hides more of the layer than the check allows"
+"B.Mask" = "text in Calibri, a proprietary font no oracle machine has and the board doesn't embed: kicad-cli sets it in a substitute, so the missing-font mask hides more of the layer than the check allows"
+
 [render_exceptions."vendor/kicad/qa/data/pcbnew/soldermask_bridge_all_tracks.kicad_pcb"]
 "F.Cu" = "an NPTH pad as big as its hole: the plot leaves out copper of a round or oval NPTH pad whose size is its drill's (PlotLayer's SkipPlotNPTH_Pads), whatever the drill's shape; the view draws it, as PAD::FlashLayer only drops one with a matching drill shape"
 "B.Cu" = "an NPTH pad as big as its hole: the plot leaves out copper of a round or oval NPTH pad whose size is its drill's (PlotLayer's SkipPlotNPTH_Pads), whatever the drill's shape; the view draws it, as PAD::FlashLayer only drops one with a matching drill shape"
