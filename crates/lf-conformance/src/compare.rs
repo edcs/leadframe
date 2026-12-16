@@ -132,6 +132,24 @@ pub fn check_oracle_idempotent(entry: &Entry) -> Outcome {
 
 /// [`check_oracle_idempotent`] against an explicit workspace root.
 pub fn check_oracle_idempotent_in(root: &Path, entry: &Entry) -> Outcome {
+    check_oracle_idempotent_with_in(root, entry, &raw_writer)
+}
+
+/// The writer must reproduce the oracle's output for this board from that output, byte for
+/// byte. Only KiCad 11's canonical text is involved, so no format upgrade is asked of the writer.
+pub fn check_oracle_idempotent_with(
+    entry: &Entry,
+    writer: &dyn Fn(&str) -> Result<String, String>,
+) -> Outcome {
+    check_oracle_idempotent_with_in(&crate::manifest::workspace_root(), entry, writer)
+}
+
+/// [`check_oracle_idempotent_with`] against an explicit workspace root.
+pub fn check_oracle_idempotent_with_in(
+    root: &Path,
+    entry: &Entry,
+    writer: &dyn Fn(&str) -> Result<String, String>,
+) -> Outcome {
     let input = match fs::read(root.join(&entry.path)) {
         Ok(t) => t,
         Err(e) => return missing(format!("reading {}: {e}", entry.path)),
@@ -141,7 +159,7 @@ pub fn check_oracle_idempotent_in(root: &Path, entry: &Entry) -> Outcome {
         Ok(None) => return missing(format!("no oracle output for {}", entry.path)),
         Err(e) => return missing(e),
     };
-    let outcome = match raw_writer(&expected) {
+    let outcome = match writer(&expected) {
         Ok(actual) => diff(&expected, &actual),
         Err(e) => missing(format!("writer failed: {e}")),
     };
@@ -248,6 +266,12 @@ mod tests {
             check_oracle_idempotent_in(&root, &entry),
             Outcome::Fail { .. }
         ));
+        // The writer is the caller's: one that leaves text alone passes the same output.
+        let identity = |t: &str| Ok(t.to_string());
+        assert_eq!(
+            check_oracle_idempotent_with_in(&root, &entry, &identity),
+            Outcome::Pass
+        );
         fs::remove_dir_all(&root).ok();
     }
 

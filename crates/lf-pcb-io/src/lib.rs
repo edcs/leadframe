@@ -1,1 +1,21 @@
 //! Reader and writer for .kicad_pcb files.
+//!
+//! [`read_board`] turns a file into a [`lf_board::Board`]; [`write_board`] writes it back in
+//! KiCad's layout. Item families that aren't typed yet travel as raw nodes and come back out
+//! unchanged.
+
+mod format;
+mod parse;
+pub mod raw;
+pub mod reader;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod save;
+pub mod writer;
+
+pub use reader::{ReadError, item_from_sexpr, read_board};
+#[cfg(not(target_arch = "wasm32"))]
+pub use save::save_atomic;
+pub use writer::{
+    CURRENT_FORMAT_VERSION, GENERATOR, GENERATOR_VERSION, SEXPR_BOARD_FILE_VERSION, WriteError,
+    item_to_sexpr, write_board,
+};

@@ -7,6 +7,7 @@
 
 # Boards whose bytes are not KiCad-canonical (hand-edited), so they can't round-trip.
 [non_canonical]
+"vendor/kicad/qa/data/pcbnew/drc_via_stack/CoaxialButSeparatedMicroviasAreNotOneStack.kicad_pcb" = "hand-appended gr_text after embedded_fonts"
 "vendor/kicad/qa/data/pcbnew/embedded_table_rotated_legacy_v10.kicad_pcb" = "CRLF line endings"
 "vendor/kicad/qa/data/pcbnew/ipc2581/dielectric-sublayer.kicad_pcb" = "hand-written compact layout with one-line items"
 "vendor/kicad/qa/data/pcbnew/ipc2581/edgecuts-circles-only.kicad_pcb" = "hand-written compact layout with one-line items"
@@ -20,7 +21,9 @@
 "vendor/kicad/qa/data/pcbnew/issue23389/issue23389.kicad_pcb" = "hand-edited: trailing spaces and two-space indent"
 "vendor/kicad/qa/data/pcbnew/issue23418_diffnet/testing.kicad_pcb" = "hand-compacted tenting, covering and plugging lines"
 "vendor/kicad/qa/data/pcbnew/issue23578/issue23578.kicad_pcb" = "hand-edited: trailing spaces and two-space indent"
+"vendor/kicad/qa/data/pcbnew/issue24649.kicad_pcb" = "hand-edited: zones before gr_rect, out of KiCad's item order"
 "vendor/kicad/qa/data/pcbnew/issue24924/keepout_self_exclude.kicad_pcb" = "hand-written footprint with uneven indentation"
+"vendor/kicad/qa/data/pcbnew/issue24935/issue24935.kicad_pcb" = "hand-edited: zones before a segment, out of KiCad's item order"
 "vendor/kicad/qa/data/pcbnew/issue25458/issue25458.kicad_pcb" = "hand-compacted effects lines"
 "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_fail.kicad_pcb" = "blank line between items"
 "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_pass.kicad_pcb" = "blank line between items"
@@ -28,6 +31,8 @@
 "vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/Issue23625_CorruptedStackup/corrupted_stackup.kicad_pcb" = "hand-written compact layout with two-space indent"
 "vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/Issue24133_DuplicatedStackup/duplicated_stackup.kicad_pcb" = "hand-written compact layout with two-space indent"
 "vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/ScientificNotation.kicad_pcb" = "mixed spaces and tabs in hand-edited arc"
+"vendor/kicad/qa/data/pcbnew/teardrop_close_via.kicad_pcb" = "hand-edited: tracks before gr_rect, out of KiCad's item order"
+"vendor/kicad/qa/data/pcbnew/teardrop_close_via_rotated_pad.kicad_pcb" = "hand-edited: tracks before gr_rect, out of KiCad's item order"
 "vendor/kicad/qa/data/pcbnew/teardrop_qfn_thermal_pad_zone.kicad_pcb" = "footprint not indented under the board"
 
 # Boards with a known conformance failure, mapped to the tracking issue URL.

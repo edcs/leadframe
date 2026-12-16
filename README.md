@@ -99,7 +99,15 @@ cargo xtask oracle   # run kicad-cli over the current-format boards, cached in t
 cargo test -j 8 -p lf-conformance
 ```
 
-The oracle output is cached by input hash, along with the `kicad-cli version` that made it. Without it, the oracle check skips the boards it has no output for and prints a count. That check parses and writes each oracle output and requires the same bytes back. A second check needs no KiCad: every current-format board that KiCad wrote must survive a parse and write unchanged. Boards that were edited by hand are listed under `[non_canonical]` in `corpus/allowlist.toml`.
+The oracle output is cached by input hash, along with the `kicad-cli version` that made it. Without it, the oracle checks skip the boards they have no output for and print a count. The first check reads each oracle output into a board, writes it back and requires the same bytes. The second converts each corpus board and compares the result with KiCad's. It doesn't fail yet: it prints how many boards match and lists the rest in `target/conformance/conversion.txt`, with the first differing line of each.
+
+The other checks need no KiCad. Every current-format board that KiCad wrote must survive a parse and write unchanged, and the board writer may change only the header lines it stamps. Boards edited by hand go under `[non_canonical]` in `corpus/allowlist.toml`.
+
+You can get KiCad's output without installing it. Each run of the `Oracle` workflow keeps it for 14 days as the `kicad-oracle` artifact:
+
+```sh
+gh run download <run-id> --name kicad-oracle --dir target/oracle
+```
 
 ### Layout
 

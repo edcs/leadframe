@@ -85,6 +85,9 @@ version = "0.0.0"
 [[package]]
 name = "lf-board"
 version = "0.0.0"
+dependencies = [
+ "lf-sexpr",
+]
 
 [[package]]
 name = "lf-commit"
@@ -94,6 +97,7 @@ version = "0.0.0"
 name = "lf-conformance"
 version = "0.0.0"
 dependencies = [
+ "lf-pcb-io",
  "lf-sexpr",
  "serde",
  "sha2",
@@ -107,6 +111,10 @@ version = "0.0.0"
 [[package]]
 name = "lf-pcb-io"
 version = "0.0.0"
+dependencies = [
+ "lf-board",
+ "lf-sexpr",
+]
 
 [[package]]
 name = "lf-render"

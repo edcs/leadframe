@@ -1,0 +1,88 @@
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseBOARD_unchecked's item dispatch, CurStrToKIID) @ 2608f6001b
+// Deliberate differences: a token whose family isn't typed yet is not an error; the dispatcher returns None and the reader keeps the node raw. Item IDs come from an allocator (see ids.rs) because the arena needs unique keys where KiCad keeps duplicates as read.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Item parsers, one module per family, and the dispatch from a node's head to them.
+//!
+//! A family plugs in by adding its `parse/<family>.rs` and a match arm in [`parse_item`] for
+//! its heads. Its parser returns a [`ParsedItem`]; sub-nodes it doesn't understand yet stay
+//! inside the item as raw sub-nodes, so the writer can put them back.
+//!
+//! IDs: the parser keeps the UUID as the file wrote it in the item's `uuid` field, and asks
+//! [`ReadContext::alloc_id`] for the item's arena key. It allocates the owner's key first
+//! (find the owner's UUID with [`file_uuid`]), then each owned item's key as it parses it, and
+//! stores those keys in the owner's links. The keys are final, so links never need remapping.
+
+pub(crate) mod ids;
+#[cfg(test)]
+pub(crate) mod mock;
+
+use lf_board::{BoardItem, ItemId, Kiid};
+use lf_sexpr::Node;
+
+use crate::reader::ReadError;
+pub(crate) use ids::IdAllocator;
+
+/// What the parser state carries between items: KiCad's `m_requiredVersion` and friends.
+#[derive(Debug, Clone)]
+pub(crate) struct ReadContext {
+    /// The file's `(version N)`: `m_requiredVersion`. Family parsers branch on it.
+    #[allow(dead_code)]
+    pub version: u32,
+    pub ids: IdAllocator,
+}
+
+impl ReadContext {
+    /// A context for reading `root` at `version`. Every UUID in `root` is reserved first, so
+    /// a key made up for a duplicate or a missing UUID never takes one the file uses later.
+    pub fn new(version: u32, root: &Node) -> ReadContext {
+        ReadContext {
+            version,
+            ids: IdAllocator::reserving(root),
+        }
+    }
+
+    /// The arena key for an item whose file UUID is `file_id`.
+    #[allow(dead_code)]
+    pub fn alloc_id(&mut self, file_id: Option<Kiid>) -> ItemId {
+        self.ids.alloc(file_id)
+    }
+}
+
+/// The UUID a node gives itself: its `(uuid ...)` child, or `(tstamp ...)` in older files.
+/// `None` when it has neither or the text isn't a UUID.
+#[allow(dead_code)]
+pub(crate) fn file_uuid(node: &Node) -> Option<Kiid> {
+    node.children().iter().find_map(|c| match c.head() {
+        Some("uuid") | Some("tstamp") => match c.children() {
+            [Node::Str(s) | Node::Symbol(s) | Node::Number(s)] => Kiid::parse(s),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// One parsed item and the items it owns (a footprint's pads, for one). `id` is the arena key
+/// from [`ReadContext::alloc_id`], final for the item and every link to it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ParsedItem {
+    pub id: ItemId,
+    pub item: BoardItem,
+    pub owned: Vec<ParsedItem>,
+}
+
+/// Parses a top-level node into a typed item, or gives `None` when its family isn't typed yet.
+pub(crate) fn parse_item(
+    node: &Node,
+    ctx: &mut ReadContext,
+) -> Result<Option<ParsedItem>, ReadError> {
+    match node.head() {
+        // Each family adds its heads here, as parseBOARD_unchecked's switch does.
+        #[cfg(test)]
+        Some(mock::FOOTPRINT) | Some(mock::ITEM) => Ok(Some(mock::parse(node, ctx))),
+        _ => {
+            let _ = ctx;
+            Ok(None)
+        }
+    }
+}
