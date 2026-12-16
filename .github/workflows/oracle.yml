@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+    # Nothing here reads these paths, so a change to only them skips the oracle run. Pushes to
+    # main always run it.
+    paths-ignore:
+      - "web/**"
+      - "**/*.md"
+      - ".github/assets/**"
+      - "interface/**"
+      - "schemas/**"
   workflow_dispatch:
 
 permissions:
