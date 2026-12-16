@@ -148,11 +148,6 @@ impl<'a> Resolved<'a> {
         }
     }
 
-    /// Whether anything is emphasised.
-    pub(crate) fn any(&self) -> bool {
-        !self.selected.is_empty() || !self.brightened.is_empty() || self.net.is_some()
-    }
-
     /// How the triangles a span's `owner` drew for `item` are emphasised, if they are.
     pub(crate) fn class(&self, owner: &ItemId, item: &ItemId) -> Option<Class> {
         // A footprint child's, or a pad's name (whose owner is the pad), footprint.
@@ -201,6 +196,17 @@ impl<'a> Resolved<'a> {
 /// to a pixel.
 const GROUP_LINE_WIDTH: f64 = 2.0;
 
+/// The size `draw( const PCB_GROUP* )` gives a group's name at `iu_per_px` board units per
+/// pixel: scaled by zoom a bit, but not too much.
+pub(crate) fn group_text_size(iu_per_px: f64) -> i32 {
+    let pt_size = 12.0;
+    // `GetScreenWorldMatrix().GetScale().x`: board units per pixel.
+    let scaled = ki_round(iu_per_px * pt_size).abs();
+    // `pcbIUScale.MilsToIU( ptSize )`.
+    let unscaled = ki_round(pt_size * 25_400.0);
+    (scaled + unscaled * 2) / 3
+}
+
 /// `draw( const PCB_GROUP* )` for a selected group: its box, and when its name fits above the
 /// box, the name in a tab.
 fn group_box(mesh: &mut Mesh, bbox: [f64; 4], name: &str, iu_per_px: f64, max_error: i32) {
@@ -213,13 +219,7 @@ fn group_box(mesh: &mut Mesh, bbox: [f64; 4], name: &str, iu_per_px: f64, max_er
     if name.is_empty() {
         return;
     }
-    let pt_size = 12.0;
-    // `GetScreenWorldMatrix().GetScale().x`: board units per pixel.
-    let scaled = ki_round(iu_per_px * pt_size).abs();
-    // `pcbIUScale.MilsToIU( ptSize )`.
-    let unscaled = ki_round(pt_size * 25_400.0);
-    // Scale by zoom a bit, but not too much.
-    let text_size = (scaled + unscaled * 2) / 3;
+    let text_size = group_text_size(iu_per_px);
     let offset = (
         f64::from(ki_round(width / 2.0)),
         f64::from(ki_round(-f64::from(text_size) * 0.5)),

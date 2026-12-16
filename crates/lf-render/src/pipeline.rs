@@ -39,7 +39,7 @@ use lf_board::PcbLayerId;
 
 use crate::camera::Camera;
 use crate::colors::{Color, ColorTheme};
-use crate::emphasis::{Class, Emphasis, Resolved, emphasis_color, selected_color};
+use crate::emphasis::{Class, Emphasis, Resolved, emphasis_color, group_text_size, selected_color};
 use crate::layers::{LayerMask, RenderLayer, draw_order};
 use crate::mesh_split;
 use crate::scene::{LodRuns, Scene, SceneImage};
@@ -79,6 +79,13 @@ struct Draw {
     group: u32,
     color: Color,
     what: What,
+}
+
+/// The selected groups' boxes on the GPU, and the emphasis generation, upload generation and
+/// name size they were built for.
+struct GroupBoxes {
+    key: (u64, u64, i32),
+    chunks: Vec<GpuChunk>,
 }
 
 /// What a frame's draw list depends on, other than the theme.
@@ -362,6 +369,14 @@ pub struct Renderer {
     emphasis_built: HashMap<RenderLayer, u64>,
     /// The layers whose emphasis meshes the last frame built again, for tests.
     emphasis_rebuilt: Vec<RenderLayer>,
+    /// Counts uploads of scene layer meshes, which can move a group's box.
+    upload_generation: u64,
+    /// How many zone border and reflected text meshes are kept.
+    view_meshes: usize,
+    /// The selected groups' boxes, and what they were built for.
+    group_boxes: Option<GroupBoxes>,
+    /// How many times the boxes were built, for tests.
+    group_box_builds: u64,
     /// The stamps of the scene's images, in its order, as last uploaded.
     image_stamps: Vec<u64>,
     /// Each bitmap layer's images, in the scene's order.
@@ -618,6 +633,10 @@ impl Renderer {
             emphasis_for: None,
             emphasis_built: HashMap::new(),
             emphasis_rebuilt: Vec::new(),
+            upload_generation: 0,
+            view_meshes: 0,
+            group_boxes: None,
+            group_box_builds: 0,
             image_stamps: Vec::new(),
             image_layers: HashMap::new(),
             image_pipeline,
@@ -673,13 +692,17 @@ impl Renderer {
             self.emphasis = Some(emphasis.clone());
             self.emphasis_generation += 1;
         }
-        let resolved = (!emphasis.is_empty()).then(|| Resolved::new(scene, emphasis));
-        self.update_emphasis(scene, resolved.as_ref(), opts.zone_display, opts.from_back);
+        self.update_emphasis(scene, emphasis, opts.zone_display, opts.from_back);
         if opts.zone_display == ZoneDisplay::Outline {
             self.update_borders(scene);
+        } else {
+            self.drop_view_meshes(|k| matches!(k, GpuKey::Borders(_)));
         }
         if opts.from_back {
             self.update_flipped(scene);
+        } else {
+            // Back to the front: the reflections go until the board is turned over again.
+            self.drop_view_meshes(|k| matches!(k, GpuKey::Flipped(_)));
         }
         self.orders
             .entry(opts.active())
@@ -688,7 +711,7 @@ impl Renderer {
             opts: *opts,
             visible: *visible,
             net: emphasis.net().is_some(),
-            emphasised: resolved.as_ref().is_some_and(|r| r.any()),
+            emphasised: !emphasis.is_empty(),
             meshes: self.mesh_generation,
         };
         if self
@@ -701,16 +724,12 @@ impl Renderer {
             self.draws = Some(draws);
         }
         // The selected groups' boxes, drawn for this zoom above everything.
-        let boxes = resolved
+        self.update_group_boxes(scene, emphasis, &camera);
+        if self
+            .group_boxes
             .as_ref()
-            .filter(|r| !r.groups.is_empty())
-            .map(|r| r.group_boxes(camera.iu_per_px, GROUP_TEXT_ERROR))
-            .filter(|m| !m.indices.is_empty())
-            .map(|m| {
-                let limit = self.device.limits().max_buffer_size;
-                self.upload_chunks(&m.vertices, &m.offsets, &m.indices, limit)
-            });
-        if boxes.is_some() {
+            .is_some_and(|b| !b.chunks.is_empty())
+        {
             let (slot, groups) = self
                 .draws
                 .as_ref()
@@ -818,7 +837,12 @@ impl Renderer {
                     }
                 }
             }
-            if let Some(chunks) = &boxes {
+            if let Some(chunks) = self
+                .group_boxes
+                .as_ref()
+                .map(|b| &b.chunks[..])
+                .filter(|c| !c.is_empty())
+            {
                 let offset = (list.len() as u64 * self.layer_stride) as u32;
                 pass.set_bind_group(1, &self.layer_group, &[offset]);
                 draw_chunks(&mut pass, chunks, scale, &mut strokes, pipelines);
@@ -910,12 +934,12 @@ impl Renderer {
     fn update_emphasis(
         &mut self,
         scene: &Scene,
-        resolved: Option<&Resolved>,
+        emphasis: &Emphasis,
         zones: ZoneDisplay,
         from_back: bool,
     ) {
         self.emphasis_rebuilt.clear();
-        let Some(resolved) = resolved.filter(|r| r.any()) else {
+        if emphasis.is_empty() {
             if !self.emphasis_built.is_empty() {
                 self.meshes
                     .retain(|k, _| !matches!(k, GpuKey::Emphasis(..)));
@@ -923,7 +947,7 @@ impl Renderer {
                 self.mesh_generation += 1;
             }
             return;
-        };
+        }
         let state = (self.emphasis_generation, zones, from_back);
         if self.emphasis_for != Some(state) {
             self.meshes
@@ -949,6 +973,11 @@ impl Renderer {
             .filter_map(|l| scene.mesh(l).map(|m| (l, m.stamp())))
             .filter(|(l, stamp)| self.emphasis_built.get(l) != Some(stamp))
             .collect();
+        if layers.is_empty() {
+            return;
+        }
+        // Resolved (groups expanded) only when a layer is to be built.
+        let resolved = Resolved::new(scene, emphasis);
         for (layer, stamp) in layers {
             self.drop_emphasis(layer);
             self.emphasis_built.insert(layer, stamp);
@@ -1022,12 +1051,17 @@ impl Renderer {
             if self.meshes.get(&key).is_some_and(|m| m.stamp == stamp) {
                 continue;
             }
-            let Some(mesh) = scene.flipped(layer).filter(|m| !m.indices.is_empty()) else {
-                continue;
+            // A layer whose texts are all gone keeps an empty mesh at its stamp, which draws
+            // nothing and isn't reflected again every frame.
+            let chunks = match scene.flipped(layer) {
+                Some(mesh) if !mesh.indices.is_empty() => {
+                    self.upload_chunks(&mesh.vertices, &mesh.offsets, &mesh.indices, limit)
+                }
+                _ => Vec::new(),
             };
-            let chunks = self.upload_chunks(&mesh.vertices, &mesh.offsets, &mesh.indices, limit);
             if self.meshes.insert(key, GpuMesh { stamp, chunks }).is_none() {
                 self.mesh_generation += 1;
+                self.view_meshes += 1;
             }
         }
     }
@@ -1061,17 +1095,70 @@ impl Renderer {
                 continue;
             }
             let borders = fill_borders(mesh.vertices(), mesh.indices());
-            let chunks =
-                self.upload_chunks(&borders.vertices, &borders.offsets, &borders.indices, limit);
-            self.meshes.insert(
-                key,
-                GpuMesh {
-                    stamp: mesh.stamp(),
-                    chunks,
-                },
-            );
+            let chunks = if borders.indices.is_empty() {
+                Vec::new()
+            } else {
+                self.upload_chunks(&borders.vertices, &borders.offsets, &borders.indices, limit)
+            };
+            if self
+                .meshes
+                .insert(
+                    key,
+                    GpuMesh {
+                        stamp: mesh.stamp(),
+                        chunks,
+                    },
+                )
+                .is_none()
+            {
+                self.mesh_generation += 1;
+                self.view_meshes += 1;
+            }
+        }
+    }
+
+    /// Drops the meshes `which` picks, which a view option no longer asks for.
+    fn drop_view_meshes(&mut self, which: impl Fn(&GpuKey) -> bool) {
+        let before = self.meshes.len();
+        if self.view_meshes == 0 {
+            return;
+        }
+        self.meshes.retain(|k, _| !which(k));
+        self.view_meshes = self
+            .meshes
+            .keys()
+            .filter(|k| matches!(k, GpuKey::Borders(_) | GpuKey::Flipped(_)))
+            .count();
+        if self.meshes.len() != before {
             self.mesh_generation += 1;
         }
+    }
+
+    /// Keeps the selected groups' boxes for the emphasis, the scene's meshes and the size the
+    /// view gives their names, built again only when one of them changes.
+    fn update_group_boxes(&mut self, scene: &Scene, emphasis: &Emphasis, camera: &Camera) {
+        if emphasis.selected.is_empty() {
+            self.group_boxes = None;
+            return;
+        }
+        let key = (
+            self.emphasis_generation,
+            self.upload_generation,
+            group_text_size(camera.iu_per_px),
+        );
+        if self.group_boxes.as_ref().is_some_and(|b| b.key == key) {
+            return;
+        }
+        let resolved = Resolved::new(scene, emphasis);
+        let mesh = resolved.group_boxes(camera.iu_per_px, GROUP_TEXT_ERROR);
+        let chunks = if mesh.indices.is_empty() {
+            Vec::new()
+        } else {
+            let limit = self.device.limits().max_buffer_size;
+            self.upload_chunks(&mesh.vertices, &mesh.offsets, &mesh.indices, limit)
+        };
+        self.group_boxes = Some(GroupBoxes { key, chunks });
+        self.group_box_builds += 1;
     }
 
     /// The offscreen frame as RGBA bytes, row by row. `None` for a surface renderer, or when the
@@ -1154,8 +1241,7 @@ impl Renderer {
             self.mesh_generation += 1;
         }
         let limit = self.device.limits().max_buffer_size;
-        let layers: Vec<RenderLayer> = scene.mesh_layers().collect();
-        for layer in layers {
+        for layer in scene.mesh_layers() {
             let Some(mesh) = scene.mesh(layer) else {
                 continue;
             };
@@ -1179,6 +1265,7 @@ impl Renderer {
                     self.upload_lod_chunks(mesh.vertices(), mesh.offsets(), &indices, runs, limit)
                 }
             };
+            self.upload_generation += 1;
             if self
                 .meshes
                 .insert(
@@ -1933,6 +2020,152 @@ mod tests {
             before,
             "the copper's emphasis is kept"
         );
+    }
+
+    fn test_renderer() -> Option<Renderer> {
+        match pollster::block_on(Renderer::new_offscreen((128, 128))) {
+            Ok(renderer) => Some(renderer),
+            Err(why) => {
+                let required = std::env::var("LEADFRAME_REQUIRE_RENDER")
+                    .is_ok_and(|v| !v.is_empty() && v != "0");
+                assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+                None
+            }
+        }
+    }
+
+    fn test_board() -> lf_board::Board {
+        lf_board::Board::new(lf_board::Header {
+            version: 20261031,
+            generator: "pcbnew".into(),
+            generator_version: None,
+        })
+    }
+
+    /// Seen from the back, a text layer's reflection follows the layer: when its last text is
+    /// deleted it draws nothing more, and back on the front view the reflections are let go.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_deleted_text_leaves_no_reflection() {
+        use lf_board::{BoardItem, Kiid, PcbLayerId, Text};
+        let mut board = test_board();
+        let mut text = Text::default();
+        text.text.text = "GONE".into();
+        text.text.attributes.size = lf_geom::Vector2I::new(1_000_000, 1_000_000);
+        text.layer = PcbLayerId::CMTS_USER;
+        let id = Kiid::from_bytes([1; 16]);
+        board.add_item(id, BoardItem::Text(Box::new(text))).unwrap();
+        let mut scene = Scene::build(&board);
+        let Some(mut r) = test_renderer() else { return };
+        let camera = Camera {
+            center_iu: (0.0, 0.0),
+            iu_per_px: 50_000.0,
+            mirrored: false,
+        };
+        let back = ViewOptions {
+            from_back: true,
+            ..ViewOptions::default()
+        };
+        let none = Emphasis::default();
+        let key = GpuKey::Flipped(RenderLayer::SidelessText(PcbLayerId::CMTS_USER));
+        let drawn = |r: &Renderer| r.meshes.get(&key).is_some_and(|m| !m.chunks.is_empty());
+        r.draw(&scene, &camera, &LayerMask::all(), &back, &none)
+            .unwrap();
+        assert!(drawn(&r), "the text is reflected");
+        board.remove_item(&id);
+        scene.update_items(&board, &[id]);
+        r.draw(&scene, &camera, &LayerMask::all(), &back, &none)
+            .unwrap();
+        assert!(!drawn(&r), "the deleted text's reflection still draws");
+        let pixels = r.read_pixels().unwrap();
+        let bg = r
+            .surface_color(r.theme.background)
+            .map(|c| (c * 255.0).round() as u8);
+        assert!(
+            pixels.as_chunks::<4>().0.iter().all(|p| p[..3] == bg[..3]),
+            "nothing is left on the frame"
+        );
+        r.draw(
+            &scene,
+            &camera,
+            &LayerMask::all(),
+            &ViewOptions::default(),
+            &none,
+        )
+        .unwrap();
+        assert!(!r.meshes.keys().any(|k| matches!(k, GpuKey::Flipped(_))));
+    }
+
+    /// A selected group's box is built once for a selection and zoom, not every frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn group_boxes_are_built_once() {
+        use lf_board::{BoardItem, Group, Kiid, PcbLayerId, Track};
+        use lf_geom::Vector2I;
+        let mut board = test_board();
+        let track = Track {
+            start: Vector2I::new(-2_000_000, 0),
+            end: Vector2I::new(2_000_000, 0),
+            width: 200_000,
+            layer: PcbLayerId::F_CU,
+            ..Track::default()
+        };
+        let member = Kiid::from_bytes([1; 16]);
+        board.add_item(member, BoardItem::Track(track)).unwrap();
+        let group = Group {
+            members: vec![member],
+            ..Group::default()
+        };
+        let gid = Kiid::from_bytes([2; 16]);
+        board
+            .add_item(gid, BoardItem::Group(Box::new(group)))
+            .unwrap();
+        let scene = Scene::build(&board);
+        let Some(mut r) = test_renderer() else { return };
+        let camera = Camera {
+            center_iu: (0.0, 0.0),
+            iu_per_px: 50_000.0,
+            mirrored: false,
+        };
+        let selected = Emphasis {
+            selected: [gid].into_iter().collect(),
+            ..Emphasis::default()
+        };
+        for _ in 0..3 {
+            r.draw(
+                &scene,
+                &camera,
+                &LayerMask::all(),
+                &ViewOptions::default(),
+                &selected,
+            )
+            .unwrap();
+        }
+        assert_eq!(r.group_box_builds, 1);
+        assert!(r.group_boxes.as_ref().is_some_and(|b| !b.chunks.is_empty()));
+        // A zoom that changes the name's size builds them again.
+        let zoomed = Camera {
+            iu_per_px: 5_000.0,
+            ..camera
+        };
+        r.draw(
+            &scene,
+            &zoomed,
+            &LayerMask::all(),
+            &ViewOptions::default(),
+            &selected,
+        )
+        .unwrap();
+        assert_eq!(r.group_box_builds, 2);
+        r.draw(
+            &scene,
+            &zoomed,
+            &LayerMask::all(),
+            &ViewOptions::default(),
+            &Emphasis::default(),
+        )
+        .unwrap();
+        assert!(r.group_boxes.is_none());
     }
 
     /// Net names carry their `ViewGetLOD` scale: a frame below it leaves them out, a frame
