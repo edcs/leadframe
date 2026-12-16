@@ -6,6 +6,7 @@
 //   LEADFRAME_CHROMIUM_NO_SANDBOX  pass --no-sandbox (set automatically when CI is)
 //   LEADFRAME_CHROMIUM   path to a Chromium or Chrome binary; without it playwright-core's own
 //                        browser is used (`npx playwright-core install chromium`)
+//   LEADFRAME_HEADED     show the browser window, which on a Mac gives WebGPU the real GPU
 //
 // One browser at a time, a few pages: well inside the "Playwright --workers=2" budget.
 import { chromium } from 'playwright-core';
@@ -29,8 +30,9 @@ export function flags(argv = process.argv.slice(2)) {
   return out;
 }
 
-export async function launch({ webgpu = false } = {}) {
+export async function launch({ webgpu = false, headed = !!process.env.LEADFRAME_HEADED } = {}) {
   return chromium.launch({
+    headless: !headed,
     executablePath: process.env.LEADFRAME_CHROMIUM || undefined,
     args: [
       ...(process.env.CI || process.env.LEADFRAME_CHROMIUM_NO_SANDBOX ? ['--no-sandbox'] : []),
@@ -40,13 +42,26 @@ export async function launch({ webgpu = false } = {}) {
 }
 
 /** Opens the app on a board and waits for its footprints. */
-export async function openBoard(browser, board, { webgpu = false, width = 1600, height = 1000 } = {}) {
-  const context = await browser.newContext({ viewport: { width, height } });
+export async function openBoard(
+  browser,
+  board,
+  { webgpu = false, width = 1600, height = 1000, deviceScaleFactor = 1, init, log } = {},
+) {
+  const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor });
   const page = await context.newPage();
-  page.on('pageerror', (e) => console.log('pageerror:', e.message.slice(0, 300)));
+  // A script run in the page before the app, for example to watch which GPU APIs it calls.
+  if (init) await page.addInitScript(init);
+  // `log`, if given, also collects them, for a script that fails on any.
+  page.on('pageerror', (e) => {
+    console.log('pageerror:', e.message.slice(0, 300));
+    log?.push(`pageerror: ${e.message}`);
+  });
   page.on('console', (m) => {
     const text = m.text();
-    if (m.type() === 'error' || text.includes('panicked')) console.log('console:', text.slice(0, 300));
+    if (m.type() === 'error' || text.includes('panicked')) {
+      console.log('console:', text.slice(0, 300));
+      log?.push(`console: ${text}`);
+    }
   });
   const gpu = webgpu ? '&gpu=webgpu' : '';
   await page.goto(`${URL_BASE}/?debug&board=${encodeURIComponent(board)}${gpu}`);
