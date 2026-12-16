@@ -344,7 +344,13 @@ export class BoardStore {
     // Queued before a board switch or a new snapshot: sending it now would apply the old
     // board's command to the one shown.
     if (generation !== this.generation) {
-      return Promise.reject(new Error('The board changed before the command was sent.'));
+      // A CommandError, so `fail` shows the message alone.
+      return Promise.reject(
+        new CommandError({
+          code: 'invalid_argument',
+          message: 'The board changed before the command was sent.',
+        }),
+      );
     }
     const envelope: Record<string, unknown> = { board: get(this.board) ?? undefined };
     if (expected !== undefined) envelope.expected_revision = expected;

@@ -113,12 +113,15 @@ describe('the revision commands expect', () => {
     const second = store.move('a', 3, 4);
     await settle();
     const refused = expect(second).rejects.toThrow('board changed');
+    // `fail` shows the message alone, with no "Error:" prefix.
+    second.catch((e) => store.fail(e));
     store.openBoard('b.kicad_pcb');
     store.handleFrame(snap('b.kicad_pcb', 0));
     link.reply = async () => ({ revision: 9, changed: [{}] });
     finish({ revision: 5, changed: [{}] });
     await first;
     await refused;
+    expect(get(store.notice)?.text).toBe('The board changed before the command was sent.');
     // Only the first command reached the link; the queued one was never sent to board b.
     expect(link.commands).toHaveLength(1);
     expect(link.commands[0].board).toBe('a.kicad_pcb');
