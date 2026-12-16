@@ -26,7 +26,6 @@ const DEFAULT_LINE_WIDTH: f64 = 0.10;
 
 /// What an item is parsed under: the `aParent` of KiCad's item parsers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // The footprint family reads its items with `Footprint`.
 pub(crate) enum Parent {
     Board,
     Footprint,

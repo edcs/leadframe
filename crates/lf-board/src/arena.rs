@@ -24,6 +24,10 @@ impl Arena {
         self.items.get(id)
     }
 
+    pub fn get_mut(&mut self, id: &ItemId) -> Option<&mut BoardItem> {
+        self.items.get_mut(id)
+    }
+
     pub fn contains(&self, id: &ItemId) -> bool {
         self.items.contains_key(id)
     }

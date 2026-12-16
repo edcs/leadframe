@@ -1,0 +1,655 @@
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_points_opt), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 2608f6001b
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (dimension, image, table, barcode) sort among the typed drawings by type only, then keep their file order, and points, pads, zones, groups and constraints keep their file order in their sections, where KiCad sorts each set by its own comparator. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `footprint`: a footprint and everything it owns.
+
+use std::cmp::Ordering;
+
+use lf_board::footprint::{
+    FP_BOARD_ONLY, FP_DNP, FP_EXCLUDE_FROM_BOM, FP_EXCLUDE_FROM_POS_FILES, FP_EXCLUDE_FROM_SIM,
+    FP_SMD, FP_THROUGH_HOLE,
+};
+use lf_board::{
+    Board, BoardItem, BodyLayer, Footprint, FootprintStackup, ItemId, KicadT, PcbLayerId, Shape,
+    ShapeKind, Text,
+};
+use lf_geom::{EdaAngle, TransformTrs, Vector2I, format_angle, format_double};
+use lf_sexpr::Node;
+
+use super::eda_text::{
+    format_custom_properties, format_eda_text, format_layer, format_render_cache, format_uuid,
+};
+use super::header::{boolean, list, num, sym, text};
+use super::pcb_shape::format_pcb_shape;
+use super::pcb_text::format_pcb_textbox;
+use crate::parse::pcb_shape::Parent;
+use crate::raw::raw_sort_key;
+use crate::writer::{Section, WriteError};
+
+/// Where a child goes among the footprint's sets, in the order `format( const FOOTPRINT* )`
+/// writes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ChildSet {
+    Drawings,
+    Points,
+    Pads,
+    Zones,
+    Groups,
+    Constraints,
+}
+
+/// One child of the footprint, typed or raw, with the set it is written in.
+struct Child<'a> {
+    set: ChildSet,
+    /// The KICAD_T of a drawing, the first key of `cmp_drawings`.
+    kind: Option<KicadT>,
+    typed: Option<(&'a BoardItem, ItemId)>,
+    node: Node,
+}
+
+fn xy(name: &str, p: Vector2I) -> Node {
+    list(name, vec![num(p.x), num(p.y)])
+}
+
+fn xyz(name: &str, v: &[f64; 3]) -> Node {
+    list(
+        name,
+        vec![list(
+            "xyz",
+            v.iter().map(|c| Node::Number(format_double(*c))).collect(),
+        )],
+    )
+}
+
+fn angle(a: EdaAngle) -> Node {
+    Node::Number(format_angle(a.0))
+}
+
+/// The body `format( const PCB_TEXT* )` writes for a footprint text: everything after the
+/// `fp_text user "text"` header, or after a field's `property "name" "text"`.
+fn format_fp_text_body(t: &Text, fp: &TransformTrs, field: bool) -> Vec<Node> {
+    let mut items = Vec::new();
+    if t.locked {
+        items.push(boolean("locked", true));
+    }
+    let pos = t.fp_relative_pos(fp);
+    items.push(list(
+        "at",
+        vec![num(pos.x), num(pos.y), angle(t.fp_text_angle(fp))],
+    ));
+    if !t.text.attributes.keep_upright {
+        items.push(boolean("unlocked", true));
+    }
+    items.push(format_layer(t.layer, t.knockout));
+    if field && !t.text.visible {
+        items.push(boolean("hide", true));
+    }
+    if let Some(uuid) = &t.uuid {
+        items.push(format_uuid(uuid));
+    }
+    // The library-frame attributes, which are what the text holds.
+    items.push(format_eda_text(&t.text));
+    if let Some(cache) = &t.text.render_cache {
+        items.push(format_render_cache(cache, t.fp_draw_rotation(fp)));
+    }
+    format_custom_properties(&t.custom_properties, &mut items);
+    items
+}
+
+/// A footprint shape as written: the library values, except that a bezier's points go out
+/// through the board frame and back, as `formatInternalUnits( point, parentFP )` does.
+fn library_shape(shape: &Shape, fp: &TransformTrs) -> Shape {
+    let mut s = shape.clone();
+    if s.kind == ShapeKind::Bezier {
+        let round_trip = |p: Vector2I| fp.inverse_apply(fp.apply(p));
+        s.start = round_trip(s.start);
+        s.bezier_c1 = round_trip(s.bezier_c1);
+        s.bezier_c2 = round_trip(s.bezier_c2);
+        s.end = round_trip(s.end);
+    }
+    s
+}
+
+/// `Format` for one typed drawing of a footprint.
+fn format_drawing(item: &BoardItem, fp: &TransformTrs, board: Option<&Board>) -> Option<Node> {
+    match item {
+        BoardItem::Text(t) => {
+            let mut items = vec![sym("fp_text"), sym("user"), text(&t.text.text)];
+            items.extend(format_fp_text_body(t, fp, false));
+            Some(Node::List(items))
+        }
+        BoardItem::TextBox(tb) => Some(format_pcb_textbox(tb, Parent::Footprint, Some(fp))),
+        BoardItem::Shape(s) => format_pcb_shape(&library_shape(s, fp), board, Parent::Footprint),
+        _ => None,
+    }
+}
+
+/// `cmp_points_opt`.
+fn cmp_points(a: Vector2I, b: Vector2I) -> Ordering {
+    a.x.cmp(&b.x).then(a.y.cmp(&b.y))
+}
+
+fn cmp_f64(a: f64, b: f64) -> Ordering {
+    if a == b {
+        Ordering::Equal
+    } else if a < b {
+        Ordering::Less
+    } else {
+        Ordering::Greater
+    }
+}
+
+/// `AsTenthsOfADegree`.
+fn tenths(a: EdaAngle) -> i32 {
+    lf_geom::ki_round(a.0 * 10.0)
+}
+
+/// The vertices of a polygon set in `CVertex` order: each outline, then its holes.
+fn vertices(shape: &Shape) -> Vec<Vector2I> {
+    shape
+        .poly
+        .polys
+        .iter()
+        .flatten()
+        .flat_map(|chain| chain.points.iter().copied())
+        .collect()
+}
+
+/// `FOOTPRINT::cmp_drawings` after the type and layer, for two drawings of the same type.
+fn cmp_same_type(a: &BoardItem, b: &BoardItem, fp: &TransformTrs) -> Ordering {
+    match (a, b) {
+        (BoardItem::Shape(x), BoardItem::Shape(y)) => {
+            let kind = (x.kind as i32).cmp(&(y.kind as i32));
+            if kind != Ordering::Equal {
+                return kind;
+            }
+            let mut ord = Ordering::Equal;
+            if x.kind != ShapeKind::Poly {
+                ord = cmp_points(x.start, y.start).then(cmp_points(x.end, y.end));
+            }
+            ord = ord.then_with(|| match x.kind {
+                ShapeKind::Arc => cmp_points(x.arc_mid, y.arc_mid),
+                ShapeKind::Bezier => {
+                    cmp_points(x.bezier_c1, y.bezier_c1).then(cmp_points(x.bezier_c2, y.bezier_c2))
+                }
+                ShapeKind::Poly => {
+                    let (va, vb) = (vertices(x), vertices(y));
+                    va.len().cmp(&vb.len()).then_with(|| {
+                        va.iter()
+                            .zip(&vb)
+                            .map(|(p, q)| cmp_points(*p, *q))
+                            .find(|o| *o != Ordering::Equal)
+                            .unwrap_or(Ordering::Equal)
+                    })
+                }
+                ShapeKind::Ellipse | ShapeKind::EllipseArc => {
+                    let (e, f) = (&x.ellipse, &y.ellipse);
+                    let mut o = cmp_points(e.center, f.center)
+                        .then(e.major_radius.cmp(&f.major_radius))
+                        .then(e.minor_radius.cmp(&f.minor_radius))
+                        .then(tenths(e.rotation).cmp(&tenths(f.rotation)));
+                    if x.kind == ShapeKind::EllipseArc {
+                        o = o
+                            .then(tenths(e.start_angle).cmp(&tenths(f.start_angle)))
+                            .then(tenths(e.end_angle).cmp(&tenths(f.end_angle)));
+                    }
+                    o
+                }
+                _ => Ordering::Equal,
+            });
+            ord.then(x.stroke.width.cmp(&y.stroke.width))
+        }
+        (BoardItem::Text(x), BoardItem::Text(y)) => {
+            let (ax, ay) = (&x.text.attributes, &y.text.attributes);
+            cmp_points(x.fp_relative_pos(fp), y.fp_relative_pos(fp))
+                .then_with(|| cmp_f64(x.fp_text_angle(fp).0, y.fp_text_angle(fp).0))
+                .then_with(|| cmp_points(ax.size, ay.size))
+                .then(ax.stroke_width.cmp(&ay.stroke_width))
+                .then(ax.bold.cmp(&ay.bold))
+                .then(ax.italic.cmp(&ay.italic))
+                .then(ax.mirrored.cmp(&ay.mirrored))
+                .then_with(|| cmp_f64(ax.line_spacing, ay.line_spacing))
+                .then_with(|| x.text.text.cmp(&y.text.text))
+        }
+        // These items don't have their own specific sorting criteria.
+        _ => Ordering::Equal,
+    }
+}
+
+fn drawing_layer(item: &BoardItem) -> Option<PcbLayerId> {
+    match item {
+        BoardItem::Shape(s) => Some(s.layer),
+        BoardItem::Text(t) => Some(t.layer),
+        BoardItem::TextBox(t) => Some(t.shape.layer),
+        _ => None,
+    }
+}
+
+fn drawing_uuid(item: &BoardItem, key: ItemId) -> ItemId {
+    let uuid = match item {
+        BoardItem::Shape(s) => s.uuid,
+        BoardItem::Text(t) => t.uuid,
+        BoardItem::TextBox(t) => t.uuid,
+        _ => None,
+    };
+    uuid.unwrap_or(key)
+}
+
+/// `FOOTPRINT::cmp_drawings`, or for the other sets the file order. A raw child compares by
+/// its set and type only.
+fn cmp_children(a: &Child, b: &Child, fp: &TransformTrs) -> Ordering {
+    let set = a.set.cmp(&b.set).then(a.kind.cmp(&b.kind));
+    if set != Ordering::Equal || a.set != ChildSet::Drawings {
+        return set;
+    }
+    match (a.typed, b.typed) {
+        (Some((x, xk)), Some((y, yk))) => drawing_layer(x)
+            .cmp(&drawing_layer(y))
+            .then_with(|| cmp_same_type(x, y, fp))
+            .then_with(|| drawing_uuid(x, xk).cmp(&drawing_uuid(y, yk))),
+        _ => Ordering::Equal,
+    }
+}
+
+/// A stable merge sort, as the board writer uses: `cmp_drawings` is tolerant of ties.
+fn stable_sort<T>(items: Vec<T>, cmp: &impl Fn(&T, &T) -> Ordering) -> Vec<T> {
+    if items.len() <= 1 {
+        return items;
+    }
+    let mut left = items;
+    let right = left.split_off(left.len() / 2);
+    let (left, right) = (stable_sort(left, cmp), stable_sort(right, cmp));
+    let mut out = Vec::with_capacity(left.len() + right.len());
+    let (mut l, mut r) = (left.into_iter().peekable(), right.into_iter().peekable());
+    while let (Some(a), Some(b)) = (l.peek(), r.peek()) {
+        if cmp(b, a) == Ordering::Less {
+            out.extend(r.next());
+        } else {
+            out.extend(l.next());
+        }
+    }
+    out.extend(l);
+    out.extend(r);
+    out
+}
+
+/// The set a raw child of a footprint is written in.
+fn raw_child_set(node: &Node) -> (ChildSet, Option<KicadT>) {
+    if node.head() == Some("pad") {
+        return (ChildSet::Pads, None);
+    }
+    match raw_sort_key(node) {
+        Some((Section::Drawings, kind)) => (ChildSet::Drawings, kind),
+        Some((Section::Points, _)) => (ChildSet::Points, None),
+        Some((Section::Zones, _)) => (ChildSet::Zones, None),
+        Some((Section::Groups, _)) => (ChildSet::Groups, None),
+        Some((Section::Constraints, _)) => (ChildSet::Constraints, None),
+        _ => (ChildSet::Drawings, None),
+    }
+}
+
+fn lookup<'a>(board: &'a Board, id: &ItemId) -> Result<&'a BoardItem, WriteError> {
+    board.item(id).ok_or(WriteError::MissingItem(*id))
+}
+
+/// `format( const FOOTPRINT* )` as a board writes it.
+pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<Node, WriteError> {
+    let t = &fp.transform;
+    let mut items = vec![sym("footprint"), text(&fp.fpid.format())];
+
+    if fp.locked {
+        items.push(boolean("locked", true));
+    }
+    if fp.placed {
+        items.push(boolean("placed", true));
+    }
+    items.push(format_layer(fp.layer, false));
+    if let Some(uuid) = &fp.uuid {
+        items.push(format_uuid(uuid));
+    }
+    items.push(list(
+        "transform",
+        vec![
+            xy("translate", t.translate),
+            list("rotate", vec![angle(t.rotate)]),
+            list(
+                "scale",
+                vec![
+                    Node::Number(format_double(t.scale_x)),
+                    Node::Number(format_double(t.scale_y)),
+                ],
+            ),
+        ],
+    ));
+    if !fp.lib_description.is_empty() {
+        items.push(list("descr", vec![text(&fp.lib_description)]));
+    }
+    if !fp.keywords.is_empty() {
+        items.push(list("tags", vec![text(&fp.keywords)]));
+    }
+    if fp.height != 0 {
+        items.push(list("height", vec![num(fp.height)]));
+    }
+
+    // The fields, as `(property "name" "text" ...)`.
+    let mut field_values: Vec<(String, String)> = Vec::new();
+    if let Some(board) = board {
+        for key in &fp.fields {
+            let BoardItem::Field(field) = lookup(board, key)? else {
+                return Err(WriteError::MissingItem(*key));
+            };
+            let mut property = vec![
+                sym("property"),
+                text(&field.name()),
+                text(&field.text.text.text),
+            ];
+            property.extend(format_fp_text_body(&field.text, t, true));
+            items.push(Node::List(property));
+            field_values.push((field.name(), field.text.text.text.clone()));
+        }
+    }
+
+    if !fp.component_classes.is_empty() {
+        let mut classes = vec![sym("component_classes")];
+        for class in &fp.component_classes {
+            classes.push(list("class", vec![text(class)]));
+        }
+        items.push(Node::List(classes));
+    }
+    if !fp.filters.is_empty() {
+        items.push(list(
+            "property",
+            vec![sym("ki_fp_filters"), text(&fp.filters)],
+        ));
+    }
+    if !fp.path.is_empty() {
+        let path: String = fp.path.iter().map(|s| format!("/{s}")).collect();
+        items.push(list("path", vec![text(&path)]));
+    }
+    if !fp.sheetname.is_empty() {
+        items.push(list("sheetname", vec![text(&fp.sheetname)]));
+    }
+    if !fp.sheetfile.is_empty() {
+        items.push(list("sheetfile", vec![text(&fp.sheetfile)]));
+    }
+    if !fp.unit_info.is_empty() {
+        let mut units = vec![sym("units")];
+        for u in &fp.unit_info {
+            units.push(list(
+                "unit",
+                vec![
+                    list("name", vec![text(&u.name)]),
+                    list("pins", u.pins.iter().map(|p| text(p)).collect()),
+                ],
+            ));
+        }
+        items.push(Node::List(units));
+    }
+    if let Some(v) = fp.local_solder_mask_margin {
+        items.push(list("solder_mask_margin", vec![num(v)]));
+    }
+    if let Some(v) = fp.local_solder_paste_margin {
+        items.push(list("solder_paste_margin", vec![num(v)]));
+    }
+    if let Some(v) = fp.local_solder_paste_margin_ratio {
+        items.push(list(
+            "solder_paste_margin_ratio",
+            vec![Node::Number(format_double(v))],
+        ));
+    }
+    if let Some(v) = fp.local_clearance {
+        items.push(list("clearance", vec![num(v)]));
+    }
+    if fp.zone_connection != -1 {
+        items.push(list(
+            "zone_connect",
+            vec![Node::Number(fp.zone_connection.to_string())],
+        ));
+    }
+
+    // Attributes.
+    if fp.attributes != 0 || fp.allow_missing_courtyard || fp.allow_soldermask_bridges {
+        let mut attr = vec![sym("attr")];
+        let a = fp.attributes;
+        for (bit, name) in [
+            (FP_SMD, "smd"),
+            (FP_THROUGH_HOLE, "through_hole"),
+            (FP_BOARD_ONLY, "board_only"),
+            (FP_EXCLUDE_FROM_POS_FILES, "exclude_from_pos_files"),
+            (FP_EXCLUDE_FROM_BOM, "exclude_from_bom"),
+            (FP_EXCLUDE_FROM_SIM, "exclude_from_sim"),
+        ] {
+            if a & bit != 0 {
+                attr.push(sym(name));
+            }
+        }
+        if fp.allow_missing_courtyard {
+            attr.push(sym("allow_missing_courtyard"));
+        }
+        if a & FP_DNP != 0 {
+            attr.push(sym("dnp"));
+        }
+        if fp.allow_soldermask_bridges {
+            attr.push(sym("allow_soldermask_bridges"));
+        }
+        items.push(Node::List(attr));
+    }
+
+    // Expand inner layers is the default stackup mode.
+    if fp.stackup_mode != FootprintStackup::ExpandInnerLayers {
+        let mut stackup = vec![sym("stackup")];
+        for layer in seq(fp.stackup_layers) {
+            stackup.push(list("layer", vec![text(&layer.name())]));
+        }
+        items.push(Node::List(stackup));
+    }
+    if fp.private_layers.0 != 0 {
+        let mut private = vec![sym("private_layers")];
+        private.extend(seq(fp.private_layers).iter().map(|l| text(&l.name())));
+        items.push(Node::List(private));
+    }
+    if fp.is_net_tie() {
+        let mut groups = vec![sym("net_tie_pad_groups")];
+        groups.extend(fp.net_tie_pad_groups.iter().map(|g| text(g)));
+        items.push(Node::List(groups));
+    }
+    items.push(boolean(
+        "duplicate_pad_numbers_are_jumpers",
+        fp.duplicate_pad_numbers_are_jumpers,
+    ));
+    if !fp.jumper_pad_groups.is_empty() {
+        let mut groups = vec![sym("jumper_pad_groups")];
+        for group in &fp.jumper_pad_groups {
+            groups.push(Node::List(group.iter().map(|n| text(n)).collect()));
+        }
+        items.push(Node::List(groups));
+    }
+
+    // Drawings, points, pads, zones, groups and constraints, each set in its order.
+    let mut children: Vec<Child> = Vec::new();
+    if let Some(board) = board {
+        for key in &fp.drawings {
+            let item = lookup(board, key)?;
+            if let Some(node) = format_drawing(item, t, Some(board)) {
+                children.push(Child {
+                    set: ChildSet::Drawings,
+                    kind: Some(item.type_()),
+                    typed: Some((item, *key)),
+                    node,
+                });
+            }
+        }
+        for key in &fp.pads {
+            let item = lookup(board, key)?;
+            children.push(Child {
+                set: ChildSet::Pads,
+                kind: None,
+                typed: Some((item, *key)),
+                node: super::format_item(item, Some(board))?
+                    .ok_or(WriteError::Untyped(item.type_()))?,
+            });
+        }
+    }
+    // Raw children go in file order, ahead of typed ones of the same set and kind, which
+    // the stable sort keeps.
+    let mut raw: Vec<Child> = fp
+        .raw
+        .iter()
+        .map(|(_, node)| {
+            let (set, kind) = raw_child_set(node);
+            Child {
+                set,
+                kind,
+                typed: None,
+                node: node.clone(),
+            }
+        })
+        .collect();
+    raw.append(&mut children);
+    let sorted = stable_sort(raw, &|a: &Child, b: &Child| cmp_children(a, b, t));
+    items.extend(sorted.into_iter().map(|c| c.node));
+
+    // Variants: only what differs from the footprint itself.
+    for variant in &fp.variants {
+        let mut v = vec![sym("variant"), list("name", vec![text(&variant.name)])];
+        if variant.dnp != fp.is_dnp() {
+            v.push(boolean("dnp", variant.dnp));
+        }
+        if variant.excluded_from_bom != fp.is_excluded_from_bom() {
+            v.push(boolean("exclude_from_bom", variant.excluded_from_bom));
+        }
+        if variant.excluded_from_sim != fp.is_excluded_from_sim() {
+            v.push(boolean("exclude_from_sim", variant.excluded_from_sim));
+        }
+        if variant.excluded_from_pos_files != fp.is_excluded_from_pos_files() {
+            v.push(boolean(
+                "exclude_from_pos_files",
+                variant.excluded_from_pos_files,
+            ));
+        }
+        for (name, value) in &variant.fields {
+            let base = field_values
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or("", |(_, v)| v.as_str());
+            if value == base {
+                continue;
+            }
+            v.push(list(
+                "field",
+                vec![
+                    list("name", vec![text(name)]),
+                    list("value", vec![text(value)]),
+                ],
+            ));
+        }
+        items.push(Node::List(v));
+    }
+
+    items.push(boolean("embedded_fonts", fp.embedded_fonts));
+
+    // Files without data are skipped, and an empty block would vanish on the next save. A
+    // footprint's file gets its data from the board's file of the same name when the board
+    // is read (`FixupEmbeddedData`), and a board doesn't write the data a second time.
+    let has_data = |f: &&lf_board::EmbeddedFile| {
+        !f.data.is_empty() || board.is_some_and(|b| board_file_has_data(b, &f.name))
+    };
+    if fp.embedded_files.values().any(|f| has_data(&f)) {
+        let mut files = vec![sym("embedded_files")];
+        for file in fp.embedded_files.values().filter(has_data) {
+            files.push(list(
+                "file",
+                vec![
+                    list("name", vec![text(&file.name)]),
+                    list("type", vec![sym(file.file_type.token())]),
+                    list("checksum", vec![text(&file.checksum)]),
+                ],
+            ));
+        }
+        items.push(Node::List(files));
+    }
+
+    // Extruded 3D body.
+    if let Some(body) = fp.body.as_ref().filter(|b| b.height > 0) {
+        let mut m = vec![sym("model"), list("type", vec![sym("extruded")])];
+        if let Some(uuid) = &body.uuid {
+            m.push(format_uuid(uuid));
+        }
+        m.push(boolean("hide", !body.show));
+        m.push(list("overall_height", vec![num(body.height)]));
+        m.push(list("body_pcb_gap", vec![num(body.standoff)]));
+        m.push(match body.layer {
+            BodyLayer::PadBbox => list("layer", vec![sym("pad_bbox")]),
+            BodyLayer::Layer(l) => list("layer", vec![text(&l.name())]),
+            BodyLayer::Auto => list("layer", vec![sym("auto")]),
+        });
+        m.push(list("material", vec![sym(body.material.token())]));
+        m.push(match &body.color {
+            Some(c) => list(
+                "color",
+                [c.r, c.g, c.b, c.a]
+                    .iter()
+                    .map(|v| Node::Number(format_double(*v)))
+                    .collect(),
+            ),
+            None => list("color", vec![sym("unspecified")]),
+        });
+        m.push(xyz("offset", &body.offset));
+        m.push(xyz("scale", &body.scale));
+        m.push(xyz("rotate", &body.rotation));
+        items.push(Node::List(m));
+    }
+
+    // 3D models.
+    for model in fp.models.iter().filter(|m| !m.filename.is_empty()) {
+        let mut m = vec![sym("model"), text(&model.filename)];
+        if !model.show {
+            m.push(boolean("hide", true));
+        }
+        if model.opacity != 1.0 {
+            m.push(list(
+                "opacity",
+                vec![Node::Number(format!("{:.4}", model.opacity))],
+            ));
+        }
+        m.push(xyz("offset", &model.offset));
+        m.push(xyz("scale", &model.scale));
+        m.push(xyz("rotate", &model.rotation));
+        items.push(Node::List(m));
+    }
+
+    format_custom_properties(&fp.custom_properties, &mut items);
+    Ok(Node::List(items))
+}
+
+/// Whether the board's own `embedded_files` hold data for a file of this name.
+fn board_file_has_data(board: &Board, name: &str) -> bool {
+    board.children.iter().any(|child| {
+        let lf_board::BoardChild::Raw(node) = child else {
+            return false;
+        };
+        node.head() == Some("embedded_files")
+            && node.children().iter().any(|file| {
+                let part = |head: &str| file.children().iter().find(|p| p.head() == Some(head));
+                let named = part("name")
+                    .and_then(|n| n.children().first())
+                    .and_then(crate::parse::header::atom)
+                    == Some(name);
+                let data = part("data").is_some_and(|d| {
+                    d.children()
+                        .iter()
+                        .any(|c| crate::parse::header::atom(c).is_some_and(|a| !a.is_empty()))
+                });
+                named && data
+            })
+    })
+}
+
+/// `LSET::Seq()`: the layers in ID order.
+fn seq(set: lf_board::LayerSet) -> Vec<PcbLayerId> {
+    (0..PcbLayerId::COUNT)
+        .map(PcbLayerId)
+        .filter(|l| set.contains(*l))
+        .collect()
+}

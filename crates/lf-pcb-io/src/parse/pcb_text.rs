@@ -1,11 +1,11 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_TEXT, parsePCB_TEXT_effects) @ 2608f6001b
-// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A text holds the values the file gave, which are relative to the footprint inside one: what the footprint family does with them (the move into the board frame for files older than 20260616, `SetLibTextSize`, and turning a hidden `fp_text` into a field) isn't done here. The type word of an `fp_text` is returned beside the text.
+// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Inside a footprint the `at` values are returned as written, because placing them needs the footprint's transform; the footprint parser does that, and turns a hidden `fp_text` into a field. The type word of an `fp_text` is returned beside the text.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `gr_text` and `fp_text`.
 
 use lf_board::Text;
-use lf_geom::{EdaAngle, Vector2I};
+use lf_geom::Vector2I;
 use lf_sexpr::Node;
 
 use super::ReadContext;
@@ -19,7 +19,6 @@ use crate::reader::ReadError;
 
 /// The type word of an `fp_text`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // The footprint family reads `fp_text`.
 pub(crate) enum FpTextKind {
     Reference,
     Value,
@@ -30,8 +29,8 @@ pub(crate) enum FpTextKind {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ParsedText {
     pub text: Text,
-    #[allow(dead_code)] // The footprint family reads `fp_text`.
     pub fp_kind: Option<FpTextKind>,
+    pub effects: TextEffects,
 }
 
 /// `parsePCB_TEXT`.
@@ -85,12 +84,55 @@ pub(crate) fn parse_pcb_text(
         return Err(bad(section, "expecting ("));
     }
 
-    let mut has_angle = false;
-    let mut angle = EdaAngle::ANGLE_0;
-    for child in &children[at..] {
+    let effects = parse_pcb_text_effects(&children[at..], &mut text, ctx, parent, section)?;
+    if parent == Parent::Board {
+        if let Some(pos) = effects.pos {
+            text.text.pos = pos;
+        }
+        // If there is no orientation defined, then it is the default value of 0 degrees.
+        text.text.attributes.angle = text_angle(effects.angle.unwrap_or(0.0));
+        // Hidden PCB text is no longer supported.
+        text.text.visible = true;
+    }
+    Ok(ParsedText {
+        text,
+        fp_kind,
+        effects,
+    })
+}
+
+/// What `parsePCB_TEXT_effects` read that its caller places: the `at` values as the file
+/// wrote them, which a footprint turns into library-frame values, and whether there was an
+/// `(effects ...)` node.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct TextEffects {
+    pub pos: Option<Vector2I>,
+    /// The angle in degrees, as written.
+    pub angle: Option<f64>,
+    pub saw_effects: bool,
+}
+
+/// `parsePCB_TEXT_effects`: the children after a text's value (or a field's name and value),
+/// read into `text`. The position and angle are returned for the caller to place, because
+/// inside a footprint they depend on the footprint's transform.
+pub(crate) fn parse_pcb_text_effects(
+    children: &[Node],
+    text: &mut Text,
+    ctx: &mut ReadContext,
+    parent: Parent,
+    section: &str,
+) -> Result<TextEffects, ReadError> {
+    let mut effects = TextEffects::default();
+
+    // By default, texts in footprints have a locked rotation (i.e. rot = -90 ... 90 deg).
+    if parent == Parent::Footprint {
+        text.text.attributes.keep_upright = true;
+    }
+
+    for child in children {
         // A bare `hide`, as older files write it.
         if matches!(child, Node::Symbol(s) if s == "hide") {
-            set_hidden(&mut text, true, parent, section)?;
+            set_hidden(text, true, parent, section)?;
             continue;
         }
         let (head, a) = child_list(child, section)?;
@@ -98,11 +140,10 @@ pub(crate) fn parse_pcb_text(
             "at" => {
                 let x = units(a.first(), section, "X coordinate")?;
                 let y = units(a.get(1), section, "Y coordinate")?;
-                text.text.pos = Vector2I::new(x, y);
+                effects.pos = Some(Vector2I::new(x, y));
                 let mut used = 2;
                 if let Some(Node::Number(_)) = a.get(used) {
-                    angle = text_angle(double(a.get(used), section, "angle")?);
-                    has_angle = true;
+                    effects.angle = Some(double(a.get(used), section, "angle")?);
                     used += 1;
                 }
                 // Legacy location of this token; presence implies true.
@@ -123,13 +164,15 @@ pub(crate) fn parse_pcb_text(
                     _ => (a, false),
                 };
                 text.layer = parse_board_item_layer(name, ctx, section)?;
-                text.knockout = knockout;
+                if knockout {
+                    text.knockout = true;
+                }
             }
             "tstamp" | "uuid" => text.uuid = parse_uuid(a, section)?,
             "hide" => {
                 // In older files the hide token appears bare; in newer ones it is `(hide yes)`.
                 let hide = maybe_absent_bool(child, true, section)?;
-                set_hidden(&mut text, hide, parent, section)?;
+                set_hidden(text, hide, parent, section)?;
             }
             // Newer list-enclosed locked.
             "locked" => text.locked = parse_bool(a, section)?,
@@ -145,7 +188,10 @@ pub(crate) fn parse_pcb_text(
                     ));
                 }
             }
-            "effects" => parse_eda_text(a, &mut text.text, ctx.version, section)?,
+            "effects" => {
+                effects.saw_effects = true;
+                parse_eda_text(a, &mut text.text, ctx.version, section)?;
+            }
             "render_cache" => text.text.render_cache = Some(parse_render_cache(a, section)?),
             "custom_property" => parse_custom_property(a, &mut text.custom_properties, section)?,
             _ => {
@@ -160,15 +206,7 @@ pub(crate) fn parse_pcb_text(
             }
         }
     }
-
-    // If there is no orientation defined, then it is the default value of 0 degrees.
-    text.text.attributes.angle = if has_angle { angle } else { EdaAngle::ANGLE_0 };
-
-    // Hidden PCB text is no longer supported.
-    if parent == Parent::Board {
-        text.text.visible = true;
-    }
-    Ok(ParsedText { text, fp_kind })
+    Ok(effects)
 }
 
 /// `hide` in a text: only a footprint's text can be hidden.

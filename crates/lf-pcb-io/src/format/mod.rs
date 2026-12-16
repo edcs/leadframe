@@ -9,6 +9,7 @@
 //! refers to by ID.
 
 pub(crate) mod eda_text;
+pub(crate) mod footprint;
 pub(crate) mod header;
 pub(crate) mod pcb_shape;
 pub(crate) mod pcb_text;
@@ -32,12 +33,21 @@ pub(crate) fn format_item(
     match item {
         BoardItem::Shape(shape) => Ok(pcb_shape::format_pcb_shape(shape, board, Parent::Board)),
         BoardItem::Text(text) => Ok(Some(pcb_text::format_pcb_text(text, Parent::Board, None))),
-        BoardItem::TextBox(text_box) => {
-            Ok(Some(pcb_text::format_pcb_textbox(text_box, Parent::Board)))
-        }
+        BoardItem::TextBox(text_box) => Ok(Some(pcb_text::format_pcb_textbox(
+            text_box,
+            Parent::Board,
+            None,
+        ))),
         BoardItem::Track(track) => Ok(Some(pcb_track::format_track(track, board))),
         BoardItem::Arc(arc) => Ok(Some(pcb_track::format_arc(arc, board))),
         BoardItem::Via(via) => Ok(Some(pcb_track::format_via(via, board))),
+        #[cfg(test)]
+        BoardItem::Footprint(fp) if crate::parse::mock::is_mock(fp) => {
+            crate::parse::mock::format(item, board).map(Some)
+        }
+        BoardItem::Footprint(fp) => Ok(Some(footprint::format_footprint(fp, board)?)),
+        // A field is written inside its footprint.
+        BoardItem::Field(_) => Err(WriteError::NotTopLevel(item.type_())),
         #[cfg(test)]
         other => crate::parse::mock::format(other, board).map(Some),
         #[cfg(not(test))]

@@ -189,7 +189,11 @@ fn from_first_item(text: &str) -> Vec<&str> {
 
 /// Boards KiCad 11 does not save back as they are, though a current KiCad wrote them: it
 /// changes their drawings on load. The oracle conversion check covers each one.
-const ITEMS_KICAD_REWRITES: [(&str, &str); 7] = [
+const ITEMS_KICAD_REWRITES: [(&str, &str); 10] = [
+    (
+        "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
+        "a footprint's units after its attributes, which KiCad writes before them",
+    ),
     (
         "vendor/kicad/qa/data/pcbnew/issue23467/issue23467.kicad_pcb",
         "a rectangle with no fill token, which KiCad writes as (fill no)",
@@ -211,6 +215,14 @@ const ITEMS_KICAD_REWRITES: [(&str, &str); 7] = [
         "text at -45 degrees, which KiCad writes as 315",
     ),
     (
+        "vendor/kicad/qa/data/pcbnew/issue25265.kicad_pcb",
+        "footprint embedded files whose data the board doesn't hold, which KiCad leaves out",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue25303.kicad_pcb",
+        "footprint embedded files whose data the board doesn't hold, which KiCad leaves out",
+    ),
+    (
         "vendor/kicad/qa/data/pcbnew/issue25650/issue25650.kicad_pcb",
         "an arc whose three points are in a line, which KiCad writes as a line",
     ),
@@ -220,21 +232,89 @@ const ITEMS_KICAD_REWRITES: [(&str, &str); 7] = [
     ),
 ];
 
+/// Footprints in a board older than this version have their children in the board frame;
+/// KiCad 11 moves them into the library frame and writes a `transform`, so it rewrites every
+/// footprint. The oracle conversion check covers them.
+const FIRST_FP_AFFINE_TRANSFORM: u32 = 20260616;
+
+/// The angle KiCad 11 writes for a footprint's text or pad that an older save wrote as it was
+/// given: the library angle it stores is in `[0, 360)`, so the board angle it writes back is
+/// normalized too, and a pad leaves out an angle of zero. Applied to the expected side.
+fn normalize_footprint_angles(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut in_footprint = false;
+    let mut child = String::new();
+    for line in text.lines() {
+        if line.starts_with("\t(") && !line.starts_with("\t\t") {
+            in_footprint = line.starts_with("\t(footprint");
+        } else if in_footprint && line.starts_with("\t\t(") && !line.starts_with("\t\t\t") {
+            child = line.trim_start().to_string();
+        } else if in_footprint && line.starts_with("\t\t\t(at ") && !line.starts_with("\t\t\t\t") {
+            let is_pad = child.starts_with("(pad ");
+            let is_text = child.starts_with("(property ") || child.starts_with("(fp_text ");
+            let parts: Vec<&str> = line
+                .trim()
+                .trim_start_matches("(at ")
+                .trim_end_matches(')')
+                .split(' ')
+                .collect();
+            if (is_pad || is_text) && parts.len() == 3 {
+                let a: f64 = parts[2].parse().unwrap();
+                let n = lf_geom::EdaAngle(a).normalized().0;
+                let angle = if is_pad && n == 0.0 {
+                    String::new()
+                } else {
+                    format!(" {}", lf_geom::format_angle(n))
+                };
+                out.push(format!("\t\t\t(at {} {}{angle})", parts[0], parts[1]));
+                continue;
+            }
+        }
+        out.push(line.to_string());
+    }
+    let mut joined = out.join("\n");
+    if text.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
+/// The lines without the top-level footprint blocks.
+fn without_footprints<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut in_footprint = false;
+    for line in lines {
+        if line.starts_with("\t(footprint") {
+            in_footprint = true;
+        } else if in_footprint && *line == "\t)" {
+            in_footprint = false;
+        } else if !in_footprint {
+            out.push(*line);
+        }
+    }
+    out
+}
+
 /// Bold text in a board older than this version has its stroke width divided by 1.6 on load.
 const BOLD_WIDTH_MIGRATION_VERSION: u32 = 20260826;
 
 /// What KiCad's `MigrateLegacyBoldStrokeWidth` does to the `(thickness ...)` of a bold,
-/// stroke-font `(font ...)` inside a top-level `gr_text` or `gr_text_box`. Applied to the
-/// expected side so the rest of the board is still compared.
+/// stroke-font `(font ...)` inside a top-level `gr_text` or `gr_text_box`, or a footprint's
+/// `fp_text`, `fp_text_box` or `property`. Applied to the expected side so the rest of the
+/// board is still compared.
 fn migrate_bold_widths(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
     let mut in_text_item = false;
+    let mut in_footprint = false;
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
         if line.starts_with("\t(") && !line.starts_with("\t\t") {
             in_text_item = line.starts_with("\t(gr_text");
+            in_footprint = line.starts_with("\t(footprint");
+        } else if in_footprint && line.starts_with("\t\t(") && !line.starts_with("\t\t\t") {
+            in_text_item = line.starts_with("\t\t(fp_text") || line.starts_with("\t\t(property");
         }
         if in_text_item && line.trim() == "(font" {
             let depth = line.len() - line.trim_start().len();
@@ -354,7 +434,7 @@ fn sort_tracks(text: &str) -> String {
 /// must come back unchanged. The board-level sections before it are typed and rebuilt, so
 /// the oracle conversion check covers them. Raw item children make the writer a parse and
 /// print plus KiCad's section order, so this holds until item families start to change
-/// content.
+/// content. Footprints are left out of boards saved before footprints had a `transform`.
 #[test]
 fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
     let root = workspace_root();
@@ -380,12 +460,16 @@ fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
         } else {
             input.clone()
         };
-        let kept = sort_tracks(&kept);
+        let kept = normalize_footprint_angles(&sort_tracks(&kept));
         checked += 1;
         match board_writer(&input) {
             Ok(out) => {
-                let expected = from_first_item(&kept);
-                let actual = from_first_item(&out);
+                let mut expected = from_first_item(&kept);
+                let mut actual = from_first_item(&out);
+                if entry.version < FIRST_FP_AFFINE_TRANSFORM {
+                    expected = without_footprints(&expected);
+                    actual = without_footprints(&actual);
+                }
                 if expected != actual {
                     let line = expected
                         .iter()

@@ -1,0 +1,413 @@
+// Ported from KiCad: qa/tests/pcbnew/test_footprint_transform_sync.cpp (DefaultIsIdentity, SetPositionUpdatesTransform, SetOrientationUpdatesTransform, MoveUpdatesTransform, RotateUpdatesTransform) @ 2608f6001b
+// Deliberate differences: the footprint's transform is the only place its position and orientation are kept, so "the transform matches the legacy fields" becomes "the transform holds what was set". The other tests here check a demo board's footprint against values worked out from FOOTPRINT::SetPosition, SetOrientation and Rotate.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::path::{Path, PathBuf};
+
+use lf_board::{Board, BoardChild, BoardItem, Footprint, HorizAlign, ItemId};
+use lf_geom::{EdaAngle, TransformTrs, Vector2I};
+use lf_pcb_io::{read_board, write_board};
+
+const MM: i32 = 1_000_000;
+
+fn vendor(sub: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad")
+        .join(sub)
+}
+
+fn pic_programmer() -> Board {
+    let text =
+        std::fs::read_to_string(vendor("demos/pic_programmer/pic_programmer.kicad_pcb")).unwrap();
+    read_board(&text).unwrap()
+}
+
+fn footprint<'a>(board: &'a Board, id: &ItemId) -> &'a Footprint {
+    match board.item(id) {
+        Some(BoardItem::Footprint(fp)) => fp,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The key of the footprint whose reference is `reference`.
+fn by_reference(board: &Board, reference: &str) -> ItemId {
+    board
+        .children
+        .iter()
+        .find_map(|c| {
+            let BoardChild::Item(id) = c else {
+                return None;
+            };
+            let Some(BoardItem::Footprint(fp)) = board.item(id) else {
+                return None;
+            };
+            fp.fields
+                .iter()
+                .any(|f| {
+                    matches!(board.item(f), Some(BoardItem::Field(field))
+                        if field.name() == "Reference" && field.text.text.text == reference)
+                })
+                .then_some(*id)
+        })
+        .unwrap_or_else(|| panic!("no footprint {reference}"))
+}
+
+/// The lines of the written footprint whose UUID line is `uuid_line`.
+fn written_block(text: &str, uuid: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let uuid_line = format!("\t\t(uuid \"{uuid}\")");
+    let at = lines.iter().position(|l| *l == uuid_line).unwrap();
+    let start = (0..at)
+        .rev()
+        .find(|&i| lines[i].starts_with("\t(footprint "))
+        .unwrap();
+    let end = (at..lines.len()).find(|&i| lines[i] == "\t)").unwrap();
+    lines[start..=end].iter().map(|l| l.to_string()).collect()
+}
+
+/// The `(at x y)` of each pad in a written footprint block, in nanometres.
+fn pad_positions(block: &[String]) -> Vec<Vector2I> {
+    let mut out = Vec::new();
+    let mut in_pad = false;
+    for line in block {
+        if line.starts_with("\t\t(pad ") {
+            in_pad = true;
+        } else if in_pad && line.starts_with("\t\t\t(at ") {
+            let parts: Vec<f64> = line
+                .trim()
+                .trim_start_matches("(at ")
+                .trim_end_matches(')')
+                .split(' ')
+                .map(|v| v.parse().unwrap())
+                .collect();
+            out.push(Vector2I::new(
+                (parts[0] * 1e6).round() as i32,
+                (parts[1] * 1e6).round() as i32,
+            ));
+            in_pad = false;
+        }
+    }
+    out
+}
+
+#[test]
+fn default_is_identity() {
+    assert!(Footprint::default().transform.is_identity());
+}
+
+#[test]
+fn set_position_and_orientation_update_the_transform() {
+    let mut board = pic_programmer();
+    let id = by_reference(&board, "JP1");
+    board
+        .set_footprint_position(&id, Vector2I::new(1234, -5678))
+        .unwrap();
+    assert_eq!(
+        footprint(&board, &id).transform.translate,
+        Vector2I::new(1234, -5678)
+    );
+    board
+        .set_footprint_orientation(&id, EdaAngle(45.0))
+        .unwrap();
+    assert_eq!(footprint(&board, &id).orientation(), EdaAngle(45.0));
+    // Stored in (-180, 180].
+    board
+        .set_footprint_orientation(&id, EdaAngle(270.0))
+        .unwrap();
+    assert_eq!(footprint(&board, &id).orientation(), EdaAngle(-90.0));
+    let t = footprint(&board, &id).transform;
+    assert_eq!((t.scale_x, t.scale_y), (1.0, 1.0));
+}
+
+#[test]
+fn move_updates_the_transform() {
+    let mut board = pic_programmer();
+    let id = by_reference(&board, "JP1");
+    board
+        .set_footprint_position(&id, Vector2I::new(100, 200))
+        .unwrap();
+    board.move_footprint(&id, Vector2I::new(50, -25)).unwrap();
+    assert_eq!(
+        footprint(&board, &id).transform.translate,
+        Vector2I::new(150, 175)
+    );
+}
+
+#[test]
+fn rotate_updates_the_transform() {
+    let mut board = pic_programmer();
+    let id = by_reference(&board, "JP1");
+    board
+        .set_footprint_position(&id, Vector2I::new(100, 0))
+        .unwrap();
+    board
+        .rotate_footprint(&id, Vector2I::new(0, 0), EdaAngle(90.0))
+        .unwrap();
+    let fp = footprint(&board, &id);
+    // KiCad's y axis points down, so a quarter turn takes +x to -y.
+    assert_eq!(fp.transform.translate, Vector2I::new(0, -100));
+    assert_eq!(fp.orientation(), EdaAngle(90.0));
+}
+
+/// After moving a footprint 10 mm along x, every pad's absolute position has moved 10 mm, and
+/// everything the file gives relative to the footprint is written as before.
+#[test]
+fn move_footprint_moves_children() {
+    let mut board = pic_programmer();
+    // U2 is turned 90 degrees, so its children's relative and absolute frames differ.
+    let id = by_reference(&board, "U2");
+    let uuid = footprint(&board, &id).uuid.unwrap().as_string();
+    let before_t = footprint(&board, &id).transform;
+    let before = written_block(&write_board(&board).unwrap(), &uuid);
+
+    board
+        .set_footprint_position(&id, before_t.translate + Vector2I::new(10 * MM, 0))
+        .unwrap();
+    let after_t = footprint(&board, &id).transform;
+    let after = written_block(&write_board(&board).unwrap(), &uuid);
+
+    // Only the translation changes.
+    let changed: Vec<(&String, &String)> =
+        before.iter().zip(&after).filter(|(a, b)| a != b).collect();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(changed[0].1.starts_with("\t\t\t(translate "));
+
+    let pads_before = pad_positions(&before);
+    let pads_after = pad_positions(&after);
+    assert!(!pads_before.is_empty());
+    for (b, a) in pads_before.iter().zip(&pads_after) {
+        assert_eq!(
+            after_t.apply(*a) - before_t.apply(*b),
+            Vector2I::new(10 * MM, 0)
+        );
+    }
+}
+
+/// The same check on typed pads: their absolute positions move with the footprint.
+#[test]
+#[ignore = "pads are raw nodes until their family is typed"]
+fn move_footprint_moves_typed_pads() {
+    let mut board = pic_programmer();
+    let id = by_reference(&board, "U2");
+    let fp = footprint(&board, &id);
+    let t = fp.transform;
+    let pad_ids = fp.pads.clone();
+    assert!(!pad_ids.is_empty(), "the footprint's pads aren't typed");
+    let before: Vec<Vector2I> = pad_ids
+        .iter()
+        .map(|p| match board.item(p) {
+            Some(BoardItem::Pad(pad)) => pad.fp_position(&t),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    board
+        .set_footprint_position(&id, t.translate + Vector2I::new(10 * MM, 0))
+        .unwrap();
+    let t = footprint(&board, &id).transform;
+    for (p, b) in pad_ids.iter().zip(before) {
+        let Some(BoardItem::Pad(pad)) = board.item(p) else {
+            panic!()
+        };
+        assert_eq!(pad.fp_position(&t) - b, Vector2I::new(10 * MM, 0));
+    }
+}
+
+/// The board-frame text of a footprint's field.
+fn field_text(board: &Board, id: &ItemId, name: &str) -> lf_board::Text {
+    let fp = footprint(board, id);
+    fp.fields
+        .iter()
+        .find_map(|f| match board.item(f) {
+            Some(BoardItem::Field(field)) if field.name() == name => Some(field.text.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// JP1 on pic_programmer sits on the back at (148.082, 97.79) with no rotation. Turning it to
+/// 90 degrees with `SetOrientation` keeps its anchor, turns its children about it, and keeps
+/// every text's library angle (`OnFootprintTransformed` stores back the board angle it reads).
+#[test]
+fn set_orientation_turns_a_back_footprint_as_kicad_does() {
+    let mut board = pic_programmer();
+    let id = by_reference(&board, "JP1");
+    let fp = footprint(&board, &id);
+    assert!(fp.is_flipped());
+    assert_eq!(
+        fp.transform.translate,
+        Vector2I::new(148_082_000, 97_790_000)
+    );
+    assert_eq!(fp.orientation(), EdaAngle(0.0));
+    let uuid = fp.uuid.unwrap().as_string();
+    let reference = field_text(&board, &id, "Reference");
+    // The file's (at 0 1.8 180) at no rotation: the library frame is the file's.
+    assert_eq!(reference.text.pos, Vector2I::new(0, 1_800_000));
+    assert_eq!(reference.text.attributes.angle, EdaAngle(180.0));
+
+    board
+        .set_footprint_orientation(&id, EdaAngle(90.0))
+        .unwrap();
+    let t: TransformTrs = footprint(&board, &id).transform;
+    assert_eq!(t.translate, Vector2I::new(148_082_000, 97_790_000));
+    assert_eq!(t.rotate, EdaAngle(90.0));
+
+    let reference = field_text(&board, &id, "Reference");
+    assert_eq!(reference.text.pos, Vector2I::new(0, 1_800_000));
+    // RotatePoint turns (0, 1.8) a quarter turn to (1.8, 0).
+    assert_eq!(
+        reference.fp_text_pos(&t),
+        Vector2I::new(148_082_000 + 1_800_000, 97_790_000)
+    );
+    assert_eq!(reference.fp_text_angle(&t), EdaAngle(270.0));
+
+    // Written: the transform, the relative position as before, the board angle, and the pads'
+    // board angles.
+    let block = written_block(&write_board(&board).unwrap(), &uuid);
+    assert!(block.contains(&"\t\t\t(rotate 90)".to_string()));
+    assert!(block.contains(&"\t\t\t(at 0 1.8 270)".to_string()));
+    assert!(block.contains(&"\t\t\t(at -0.725 0 90)".to_string()));
+    assert!(block.contains(&"\t\t\t(at 0.725 0 90)".to_string()));
+}
+
+/// `FOOTPRINT::Rotate` about a point: the anchor turns about it, the orientation adds up, and
+/// a keep-upright text that ends up at 180 degrees or more turns back half a turn with its
+/// justification swapped.
+#[test]
+fn rotate_turns_a_back_footprint_and_keeps_its_text_upright() {
+    let mut board = pic_programmer();
+    let id = by_reference(&board, "JP1");
+    let before = field_text(&board, &id, "Reference");
+    assert!(before.text.attributes.keep_upright);
+    let centre = Vector2I::new(148_082_000, 90_000_000);
+    board.rotate_footprint(&id, centre, EdaAngle(90.0)).unwrap();
+    let t = footprint(&board, &id).transform;
+    // (0, 7.79) from the centre turns to (7.79, 0).
+    assert_eq!(
+        t.translate,
+        Vector2I::new(148_082_000 + 7_790_000, 90_000_000)
+    );
+    assert_eq!(t.rotate, EdaAngle(90.0));
+    let reference = field_text(&board, &id, "Reference");
+    // 180 + 90 = 270, turned back to 90.
+    assert_eq!(reference.fp_text_angle(&t), EdaAngle(90.0));
+    let swapped = match before.text.attributes.h_align {
+        HorizAlign::Left => HorizAlign::Right,
+        HorizAlign::Right => HorizAlign::Left,
+        other => other,
+    };
+    assert_eq!(reference.text.attributes.h_align, swapped);
+}
+
+/// A board in the current file layout with one footprint at (20, 0) holding `children`.
+fn board_with_footprint(children: &str) -> String {
+    format!(
+        "(kicad_pcb\n\t(version 20261031)\n\t(generator \"pcbnew\")\n\t(generator_version \"10.99\")\n\t(general\n\t\t(thickness 1.6)\n\t)\n\t(paper \"A4\")\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t\t(5 \"F.SilkS\" user \"F.Silkscreen\")\n\t\t(35 \"F.Fab\" user)\n\t)\n\t(footprint \"Lib:Part\"\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"00000000-0000-0000-0000-000000000001\")\n\t\t(transform\n\t\t\t(translate 20 0)\n\t\t\t(rotate 0)\n\t\t\t(scale 1 1)\n\t\t)\n{children}\t)\n)\n"
+    )
+}
+
+fn only_footprint(board: &Board) -> ItemId {
+    board
+        .children
+        .iter()
+        .find_map(|c| match c {
+            BoardChild::Item(id) if matches!(board.item(id), Some(BoardItem::Footprint(_))) => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A raw dimension or reference image inside a footprint is written in board coordinates, which
+/// only its own family can work out again, so the footprint refuses to move or turn and the
+/// board is left as it was.
+#[test]
+fn footprint_with_a_raw_dimension_or_image_refuses_to_move() {
+    for (kind, child) in [
+        (
+            "dimension",
+            "\t\t(dimension\n\t\t\t(type aligned)\n\t\t\t(layer \"F.Fab\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000002\")\n\t\t\t(pts\n\t\t\t\t(xy 20 0) (xy 25 0)\n\t\t\t)\n\t\t)\n",
+        ),
+        (
+            "image",
+            "\t\t(image\n\t\t\t(at 20 0)\n\t\t\t(layer \"F.Fab\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000003\")\n\t\t)\n",
+        ),
+    ] {
+        let mut board = read_board(&board_with_footprint(child)).unwrap();
+        let id = only_footprint(&board);
+        let before = write_board(&board).unwrap();
+        let refused = lf_board::BoardError::UntypedFootprintChild {
+            footprint: id,
+            kind: kind.into(),
+        };
+        assert_eq!(
+            board.set_footprint_position(&id, Vector2I::new(30 * MM, 0)),
+            Err(refused.clone())
+        );
+        assert_eq!(
+            board.set_footprint_orientation(&id, EdaAngle(90.0)),
+            Err(refused.clone())
+        );
+        assert_eq!(
+            board.move_footprint(&id, Vector2I::new(MM, 0)),
+            Err(refused.clone())
+        );
+        assert_eq!(
+            board.rotate_footprint(&id, Vector2I::default(), EdaAngle(90.0)),
+            Err(refused)
+        );
+        assert_eq!(write_board(&board).unwrap(), before, "{kind}");
+    }
+}
+
+/// `OnFootprintTransformed` clears a text's render cache, so a moved footprint writes no
+/// cached glyphs for its outline-font text.
+#[test]
+fn transforming_a_footprint_drops_its_render_caches() {
+    let text = board_with_footprint(
+        "\t\t(fp_text user \"X\"\n\t\t\t(at 0 0 0)\n\t\t\t(layer \"F.SilkS\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000002\")\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(face \"Liberation Mono\")\n\t\t\t\t\t(size 1 1)\n\t\t\t\t\t(thickness 0.15)\n\t\t\t\t)\n\t\t\t)\n\t\t\t(render_cache \"X\" 0\n\t\t\t\t(polygon\n\t\t\t\t\t(pts\n\t\t\t\t\t\t(xy 20 0) (xy 21 0) (xy 21 1)\n\t\t\t\t\t)\n\t\t\t\t)\n\t\t\t)\n\t\t)\n",
+    );
+    let mut board = read_board(&text).unwrap();
+    assert!(write_board(&board).unwrap().contains("(render_cache"));
+    let id = only_footprint(&board);
+    board
+        .rotate_footprint(&id, Vector2I::default(), EdaAngle(90.0))
+        .unwrap();
+    assert!(!write_board(&board).unwrap().contains("(render_cache"));
+
+    // The same on a demo board's footprint text that carries a cache.
+    let demo =
+        std::fs::read_to_string(vendor("demos/tiny_tapeout/tinytapeout-demo.kicad_pcb")).unwrap();
+    let mut board = read_board(&demo).unwrap();
+    let cached = |board: &Board, id: &ItemId| {
+        let fp = footprint(board, id);
+        fp.fields
+            .iter()
+            .chain(&fp.drawings)
+            .filter(|k| match board.item(k) {
+                Some(BoardItem::Field(f)) => f.text.text.render_cache.is_some(),
+                Some(BoardItem::Text(t)) => t.text.render_cache.is_some(),
+                Some(BoardItem::TextBox(t)) => t.text.render_cache.is_some(),
+                _ => false,
+            })
+            .count()
+    };
+    let id = board
+        .children
+        .iter()
+        .find_map(|c| match c {
+            BoardChild::Item(id)
+                if matches!(board.item(id), Some(BoardItem::Footprint(_)))
+                    && cached(&board, id) > 0 =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("a footprint text with a render cache");
+    board.move_footprint(&id, Vector2I::new(MM, 0)).unwrap();
+    assert_eq!(cached(&board, &id), 0);
+}

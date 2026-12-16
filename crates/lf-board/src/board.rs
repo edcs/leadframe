@@ -46,6 +46,12 @@ pub enum BoardError {
     DuplicateId(ItemId),
     /// No item has this ID.
     NoSuchItem(ItemId),
+    /// The item with this ID isn't a footprint.
+    NotAFootprint(ItemId),
+    /// The footprint holds a child of a family not typed yet that a file gives in board
+    /// coordinates (`dimension` or `image`), so it can't be moved or turned without leaving
+    /// that child behind.
+    UntypedFootprintChild { footprint: ItemId, kind: String },
 }
 
 impl fmt::Display for BoardError {
@@ -55,6 +61,11 @@ impl fmt::Display for BoardError {
                 write!(f, "an item with id {id} is already on the board")
             }
             BoardError::NoSuchItem(id) => write!(f, "no item with id {id}"),
+            BoardError::NotAFootprint(id) => write!(f, "item {id} is not a footprint"),
+            BoardError::UntypedFootprintChild { footprint, kind } => write!(
+                f,
+                "footprint {footprint} holds a `{kind}`, which can't move with it yet"
+            ),
         }
     }
 }
@@ -158,6 +169,11 @@ impl Board {
         Some(item)
     }
 
+    /// The arena, for the item operations in other modules of this crate.
+    pub(crate) fn arena_mut(&mut self) -> &mut Arena {
+        &mut self.items
+    }
+
     /// Every typed item, top-level or owned, in ID order.
     pub fn items(&self) -> impl Iterator<Item = (&ItemId, &BoardItem)> {
         self.items.iter()
@@ -184,7 +200,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Footprint, Kiid, Pad};
+    use crate::{Kiid, Pad};
 
     fn header() -> Header {
         Header {
@@ -209,7 +225,7 @@ mod tests {
                 "general".into(),
             )])));
         board
-            .add_item(id(1), BoardItem::Footprint(Footprint::default()))
+            .add_item(id(1), BoardItem::Footprint(Box::default()))
             .unwrap();
         board
             .add_owned_item(id(2), BoardItem::Pad(Pad::default()))
@@ -243,10 +259,10 @@ mod tests {
         );
         assert!(board.item(&id(1)).is_none());
         board
-            .add_item(id(1), BoardItem::Footprint(Footprint::default()))
+            .add_item(id(1), BoardItem::Footprint(Box::default()))
             .unwrap();
         let old = board.replace_item(&id(1), BoardItem::Pad(Pad::default()));
-        assert_eq!(old, Some(BoardItem::Footprint(Footprint::default())));
+        assert_eq!(old, Some(BoardItem::Footprint(Box::default())));
         assert_eq!(board.item(&id(1)), Some(&BoardItem::Pad(Pad::default())));
     }
 

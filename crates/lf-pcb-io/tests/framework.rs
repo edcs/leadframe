@@ -27,10 +27,9 @@ fn stamped_header() -> String {
 
 #[test]
 fn lossy_old_format_refused() {
-    let board = read_board(
-        "(kicad_pcb (version 20221018) (generator pcbnew)\n  (footprint \"R\" (layer \"F.Cu\"))\n)\n",
-    )
-    .unwrap();
+    let board =
+        read_board("(kicad_pcb (version 20221018) (generator pcbnew)\n  (target plus)\n)\n")
+            .unwrap();
     assert_eq!(board.header.version, 20221018);
     assert_eq!(board.raw_node_count(), 1);
     assert_eq!(write_board(&board), Err(WriteError::Lossy { raw_nodes: 1 }));
@@ -46,7 +45,7 @@ fn old_format_without_raw_children_writes() {
 }
 
 #[test]
-fn board_sections_are_fields_and_the_rest_is_raw_in_file_order() {
+fn board_sections_are_fields_and_untyped_items_are_raw_in_file_order() {
     let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n  (general (thickness 1.6) (legacy_teardrops no))\n  (paper \"A4\")\n  (footprint \"R\" (layer \"F.Cu\"))\n  (target plus)\n  (embedded_fonts no)\n)\n";
     let board = read_board(text).unwrap();
     let heads: Vec<&str> = board
@@ -54,10 +53,10 @@ fn board_sections_are_fields_and_the_rest_is_raw_in_file_order() {
         .iter()
         .map(|c| match c {
             BoardChild::Raw(n) => n.head().unwrap(),
-            BoardChild::Item(_) => panic!("nothing is typed yet"),
+            BoardChild::Item(_) => "(typed)",
         })
         .collect();
-    assert_eq!(heads, ["footprint", "target", "embedded_fonts"]);
+    assert_eq!(heads, ["(typed)", "target", "embedded_fonts"]);
     assert_eq!(board.design_settings.board_thickness, 1_600_000);
     assert_eq!(board.header.generator, "pcbnew");
     assert_eq!(board.header.generator_version.as_deref(), Some("10.99"));
@@ -209,8 +208,23 @@ fn with_kicad_11_defaults(text: &str) -> String {
     )
 }
 
+/// The text without its footprints. These fixtures were saved before footprints were written
+/// with a `transform` and their children in the library frame, so KiCad 11 rewrites every
+/// footprint in them; the conformance oracle checks footprints against what it writes.
+fn without_footprints(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("\t(footprint ") {
+        out.push_str(&rest[..at]);
+        let end = rest[at..].find("\n\t)\n").unwrap() + at + 4;
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The local stand-in for the oracle: KiCad-saved boards come back byte for byte, apart from
-/// the stamped header and the defaults KiCad 11 adds to an older save.
+/// the stamped header, the defaults KiCad 11 adds to an older save and the footprints.
 #[test]
 fn kicad_saved_fixtures_roundtrip() {
     for name in [
@@ -219,8 +233,8 @@ fn kicad_saved_fixtures_roundtrip() {
     ] {
         let text = fixture(name);
         assert_eq!(
-            roundtrip(&text),
-            with_kicad_11_defaults(&with_stamped_header(&text)),
+            without_footprints(&roundtrip(&text)),
+            without_footprints(&with_kicad_11_defaults(&with_stamped_header(&text))),
             "{name}"
         );
     }
@@ -263,7 +277,8 @@ fn from_first_item(text: &str) -> &str {
 /// board outline, and they name their net by number. format( const BOARD* ) writes drawings
 /// before tracks and the tracks by net name, layer and type (a segment before a via), and a
 /// track writes the name of its net, so the writer moves the outline up, swaps the two tracks
-/// and names the net, and changes nothing else from the first item on.
+/// and names the net, and changes nothing else from the first item on but the footprint,
+/// which KiCad 11 writes in its own form.
 #[test]
 fn hand_ordered_fixture_is_put_in_kicad_order() {
     let text = with_stamped_header(&fixture("teardrop_close_via.kicad_pcb"));
@@ -283,7 +298,7 @@ fn hand_ordered_fixture_is_put_in_kicad_order() {
         &text[rect_end..]
     );
     assert_eq!(
-        from_first_item(&roundtrip(&text)),
-        from_first_item(&expected)
+        without_footprints(from_first_item(&roundtrip(&text))),
+        without_footprints(from_first_item(&expected))
     );
 }

@@ -1,13 +1,13 @@
-// Ported from KiCad: pcbnew/pcb_text.h, pcbnew/pcb_text.cpp (PCB_TEXT, GetDrawRotation, Compare), common/eda_text.cpp @ 2608f6001b
-// Deliberate differences: the text's position and angle live in the `EdaText` and are the values the file gave, which inside a footprint are relative to it; the footprint family adds the baked board-frame values. A hidden board text isn't kept, as in KiCad, which makes it visible on load.
+// Ported from KiCad: pcbnew/pcb_text.h, pcbnew/pcb_text.cpp (PCB_TEXT, GetDrawRotation, Compare, GetTextAngle, SetTextAngle, GetTextPos, SetLibTextPos, Offset, Rotate, KeepUpright, OnFootprintTransformed), common/eda_text.cpp @ 2608f6001b
+// Deliberate differences: the text's position and angle live in the `EdaText`. Inside a footprint they are the library-frame values (`EDA_TEXT::GetTextPos` and `m_libTextAngle`), and the board-frame ones are worked out from the footprint's transform, which the caller passes because a text doesn't point at its footprint. A hidden board text isn't kept, as in KiCad, which makes it visible on load. Moving or turning a text keeps its cached glyphs, where KiCad clears them and lays the text out again.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use lf_geom::EdaAngle;
+use lf_geom::{EdaAngle, TransformTrs, Vector2I};
 
-use crate::eda_text::EdaText;
+use crate::eda_text::{EdaText, HorizAlign, VertAlign, orientation};
 use crate::{Kiid, PcbLayerId};
 
 /// `PCB_TEXT`: the text of `gr_text`, and of `fp_text` inside a footprint.
@@ -50,6 +50,113 @@ impl Text {
     pub fn draw_rotation(&self, in_footprint: bool) -> EdaAngle {
         let mut rotation = self.text_angle();
         if in_footprint && self.text.attributes.keep_upright {
+            while rotation.0 > 90.0 {
+                rotation = rotation - EdaAngle::ANGLE_180;
+            }
+            while rotation.0 <= -90.0 {
+                rotation = rotation + EdaAngle::ANGLE_180;
+            }
+            rotation
+        } else {
+            rotation.normalized()
+        }
+    }
+
+    /// `PCB_TEXT( FOOTPRINT* )`: a footprint text keeps upright and sits on the silkscreen of
+    /// the footprint's side, at the footprint's position (the library origin).
+    pub fn new_in_footprint(back: bool) -> Text {
+        let mut text = Text {
+            layer: if back {
+                PcbLayerId::B_SILKS
+            } else {
+                PcbLayerId::F_SILKS
+            },
+            ..Text::default()
+        };
+        text.text.attributes.keep_upright = true;
+        text
+    }
+
+    /// `PCB_TEXT::GetTextAngle` in a footprint placed by `fp`: the library angle plus the
+    /// footprint's rotation, in `[0, 360)`.
+    pub fn fp_text_angle(&self, fp: &TransformTrs) -> EdaAngle {
+        (self.text.attributes.angle + fp.rotate).normalized()
+    }
+
+    /// `PCB_TEXT::SetTextAngle` in a footprint: the board angle less the footprint's rotation
+    /// becomes the library angle.
+    pub fn fp_set_text_angle(&mut self, fp: &TransformTrs, angle: EdaAngle) {
+        self.text.attributes.angle = orientation(angle - fp.rotate);
+    }
+
+    /// `PCB_TEXT::GetTextPos` in a footprint: the board position.
+    pub fn fp_text_pos(&self, fp: &TransformTrs) -> Vector2I {
+        fp.apply(self.text.pos)
+    }
+
+    /// `PCB_TEXT::SetTextPos` in a footprint: the library position the board position maps
+    /// back to.
+    pub fn fp_set_text_pos(&mut self, fp: &TransformTrs, pos: Vector2I) {
+        self.text.pos = fp.inverse_apply(pos);
+    }
+
+    /// `PCB_TEXT::Offset` (and `Move`) in a footprint: a board-frame move.
+    pub fn fp_offset(&mut self, fp: &TransformTrs, offset: Vector2I) {
+        let board = fp.apply(self.text.pos);
+        self.text.pos = fp.inverse_apply(board + offset);
+    }
+
+    /// `PCB_TEXT::GetFPRelativePosition`: the position the file writes inside a footprint.
+    pub fn fp_relative_pos(&self, fp: &TransformTrs) -> Vector2I {
+        fp.inverse_apply(self.fp_text_pos(fp))
+    }
+
+    /// `PCB_TEXT::Rotate` in a footprint.
+    pub fn fp_rotate(&mut self, fp: &TransformTrs, centre: Vector2I, angle: EdaAngle) {
+        let pt = self.fp_text_pos(fp).rotate_about(centre, angle);
+        self.fp_set_text_pos(fp, pt);
+        let new_angle = (self.fp_text_angle(fp) + angle).normalized();
+        self.fp_set_text_angle(fp, new_angle);
+    }
+
+    /// `PCB_TEXT::KeepUpright` in a footprint: a keep-upright text turned past 180 degrees is
+    /// turned back half a turn with its justification swapped.
+    pub fn fp_keep_upright(&mut self, fp: &TransformTrs) {
+        if !self.text.attributes.keep_upright {
+            return;
+        }
+        let mut new_angle = self.fp_text_angle(fp);
+        new_angle.normalize();
+        if new_angle.0 >= 180.0 {
+            let a = &mut self.text.attributes;
+            a.h_align = match a.h_align {
+                HorizAlign::Left => HorizAlign::Right,
+                HorizAlign::Center => HorizAlign::Center,
+                HorizAlign::Right => HorizAlign::Left,
+            };
+            a.v_align = match a.v_align {
+                VertAlign::Top => VertAlign::Bottom,
+                VertAlign::Center => VertAlign::Center,
+                VertAlign::Bottom => VertAlign::Top,
+            };
+            new_angle = (new_angle + EdaAngle::ANGLE_180).normalized();
+            self.fp_set_text_angle(fp, new_angle);
+        }
+    }
+
+    /// `PCB_TEXT::OnFootprintTransformed`: the library angle is worked out again from the
+    /// board angle, as `SetTextAngle( GetTextAngle() )` does, and the glyphs cached for the
+    /// old placement are dropped.
+    pub fn fp_on_footprint_transformed(&mut self, fp: &TransformTrs) {
+        let angle = self.fp_text_angle(fp);
+        self.fp_set_text_angle(fp, angle);
+        self.text.render_cache = None;
+    }
+
+    /// `PCB_TEXT::GetDrawRotation` in a footprint.
+    pub fn fp_draw_rotation(&self, fp: &TransformTrs) -> EdaAngle {
+        let mut rotation = self.fp_text_angle(fp);
+        if self.text.attributes.keep_upright {
             while rotation.0 > 90.0 {
                 rotation = rotation - EdaAngle::ANGLE_180;
             }
