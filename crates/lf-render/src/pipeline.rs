@@ -20,6 +20,7 @@ use crate::layers::{LayerMask, RenderLayer};
 use crate::scene::Scene;
 
 /// How long `read_pixels` waits for the GPU before giving up.
+#[cfg(not(target_arch = "wasm32"))]
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
