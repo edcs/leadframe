@@ -153,9 +153,44 @@ fn board_writer_keeps_current_version_boards() {
     assert_all(results);
 }
 
-/// The wider local stand-in: every KiCad-saved current-format board must come back unchanged
-/// apart from the stamped header. Raw children make the writer a parse and print plus the
-/// header and KiCad's section order, so this holds until typed families start to change
+/// The top-level sections the board reader turns into board fields. The writer rebuilds
+/// them the way KiCad 11 does (defaults added, layers a board can't do without, legacy
+/// `net` entries dropped), so they are checked against the oracle's output, not here.
+const BOARD_LEVEL_HEADS: [&str; 12] = [
+    "version",
+    "generator",
+    "generator_version",
+    "general",
+    "paper",
+    "title_block",
+    "layers",
+    "setup",
+    "property",
+    "variants",
+    "net",
+    "net_class",
+];
+
+/// The lines of a KiCad-formatted board from its first item on: everything after the
+/// board-level sections that sit at the top of the file.
+fn from_first_item(text: &str) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let first_item = lines.iter().position(|line| {
+        line.strip_prefix("\t(").is_some_and(|rest| {
+            let head: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            !BOARD_LEVEL_HEADS.contains(&head.as_str())
+        })
+    });
+    lines[first_item.unwrap_or(lines.len())..].to_vec()
+}
+
+/// The wider local stand-in: from the first item on, every KiCad-saved current-format board
+/// must come back unchanged. The board-level sections before it are typed and rebuilt, so
+/// the oracle conversion check covers them. Raw item children make the writer a parse and
+/// print plus KiCad's section order, so this holds until item families start to change
 /// content.
 #[test]
 fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
@@ -168,19 +203,26 @@ fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
             continue;
         }
         let input = std::fs::read_to_string(root.join(&entry.path)).unwrap();
-        let Some(expected) = with_stamped_header(&input) else {
+        if with_stamped_header(&input).is_none() {
             continue;
-        };
+        }
         checked += 1;
         match board_writer(&input) {
-            Ok(out) if out == expected => {}
             Ok(out) => {
-                let line = expected
-                    .lines()
-                    .zip(out.lines())
-                    .position(|(a, b)| a != b)
-                    .map_or(0, |i| i + 1);
-                failures.push(format!("{}: first difference at line {line}", entry.path));
+                let expected = from_first_item(&input);
+                let actual = from_first_item(&out);
+                if expected != actual {
+                    let line = expected
+                        .iter()
+                        .zip(actual.iter())
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(expected.len().min(actual.len()));
+                    failures.push(format!(
+                        "{}: first difference {} line(s) after the first item",
+                        entry.path,
+                        line + 1
+                    ));
+                }
             }
             Err(e) => failures.push(format!("{}: {e}", entry.path)),
         }

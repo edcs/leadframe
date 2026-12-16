@@ -8,6 +8,9 @@
 //! [`format_item`]. The formatter gets the board, when there is one, to look up items it
 //! refers to by ID.
 
+pub(crate) mod header;
+pub(crate) mod value_string;
+
 use lf_board::{Board, BoardItem};
 use lf_sexpr::Node;
 

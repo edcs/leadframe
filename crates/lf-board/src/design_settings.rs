@@ -1,0 +1,396 @@
+// Ported from KiCad: pcbnew/board_design_settings.cpp (constructor defaults), include/board_design_settings.h, include/board_design_settings_defaults.h, pcbnew/drill/drill_symbol_profile.cpp, pcbnew/drill/drill_symbol_profile.h, common/project/net_settings.cpp @ 2608f6001b
+// Deliberate differences: BOARD_DESIGN_SETTINGS is a settings object tied to the project file; this is plain data with the same constructor defaults, for the fields a board file reads or writes. DRC severities, meander and BOM settings, and the other project-only fields aren't modelled. The stackup and the plot parameters are kept as the raw nodes read from the file until their own parsers are ported. Values the legacy `setup` tokens fed into the default net class or the project file are kept in `LegacyDesignSettings` and `NetSettings`, as read.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use lf_geom::mm_to_iu;
+use lf_sexpr::Node;
+
+use crate::PcbLayerId;
+use crate::project::NetClass;
+
+/// `LAYER_CLASS_*`: how defaults are grouped by layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerClass {
+    Silk = 0,
+    Copper = 1,
+    Edges = 2,
+    Courtyard = 3,
+    Fab = 4,
+    Others = 5,
+}
+
+/// `LAYER_CLASS_COUNT`.
+pub const LAYER_CLASS_COUNT: usize = 6;
+
+/// `ZONE_LAYER_PROPERTIES`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ZoneLayerProperties {
+    /// `hatching_offset`, as x and y in internal units.
+    pub hatching_offset: Option<(i32, i32)>,
+}
+
+/// `DRILL_GROUP_KEY`, in the enum's order (the order `std::set` iterates).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DrillGroupKey {
+    Size,
+    Slot,
+    Plating,
+    Span,
+    Operation,
+    HoleFunction,
+    Protection,
+    PostMachining,
+}
+
+impl DrillGroupKey {
+    pub const ALL: [DrillGroupKey; 8] = [
+        DrillGroupKey::Size,
+        DrillGroupKey::Slot,
+        DrillGroupKey::Plating,
+        DrillGroupKey::Span,
+        DrillGroupKey::Operation,
+        DrillGroupKey::HoleFunction,
+        DrillGroupKey::Protection,
+        DrillGroupKey::PostMachining,
+    ];
+
+    /// `DrillGroupKeyToken`.
+    pub fn token(self) -> &'static str {
+        match self {
+            DrillGroupKey::Size => "size",
+            DrillGroupKey::Slot => "slot",
+            DrillGroupKey::Plating => "plating",
+            DrillGroupKey::Span => "span",
+            DrillGroupKey::Operation => "operation",
+            DrillGroupKey::HoleFunction => "hole_function",
+            DrillGroupKey::Protection => "protection",
+            DrillGroupKey::PostMachining => "post_machining",
+        }
+    }
+
+    /// `DrillGroupKeyFromToken`.
+    pub fn from_token(token: &str) -> Option<DrillGroupKey> {
+        Self::ALL.into_iter().find(|k| k.token() == token)
+    }
+}
+
+/// `DRILL_MARK_POLICY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrillMarkPolicy {
+    Shapes,
+    Letters,
+    ShapesThenLetters,
+    SizeText,
+}
+
+impl DrillMarkPolicy {
+    /// `DrillMarkPolicyToken`.
+    pub fn token(self) -> &'static str {
+        match self {
+            DrillMarkPolicy::Shapes => "shapes",
+            DrillMarkPolicy::Letters => "letters",
+            DrillMarkPolicy::ShapesThenLetters => "shapes_then_letters",
+            DrillMarkPolicy::SizeText => "size_text",
+        }
+    }
+
+    /// `DrillMarkPolicyFromToken`.
+    pub fn from_token(token: &str) -> Option<DrillMarkPolicy> {
+        [
+            DrillMarkPolicy::Shapes,
+            DrillMarkPolicy::Letters,
+            DrillMarkPolicy::ShapesThenLetters,
+            DrillMarkPolicy::SizeText,
+        ]
+        .into_iter()
+        .find(|p| p.token() == token)
+    }
+}
+
+/// `DRILL_MARK_MODE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrillMarkMode {
+    Shape,
+    Letter,
+    SizeText,
+}
+
+impl DrillMarkMode {
+    /// `DrillMarkModeToken`.
+    pub fn token(self) -> &'static str {
+        match self {
+            DrillMarkMode::Shape => "shape",
+            DrillMarkMode::Letter => "letter",
+            DrillMarkMode::SizeText => "size_text",
+        }
+    }
+
+    /// `DrillMarkModeFromToken`.
+    pub fn from_token(token: &str) -> Option<DrillMarkMode> {
+        [
+            DrillMarkMode::Shape,
+            DrillMarkMode::Letter,
+            DrillMarkMode::SizeText,
+        ]
+        .into_iter()
+        .find(|m| m.token() == token)
+    }
+}
+
+/// `DRILL_SYMBOL_ASSIGNMENT`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrillSymbolAssignment {
+    pub mark_mode: DrillMarkMode,
+    pub shape_index: i32,
+    pub letter: String,
+    pub description: String,
+}
+
+impl Default for DrillSymbolAssignment {
+    fn default() -> Self {
+        DrillSymbolAssignment {
+            mark_mode: DrillMarkMode::Shape,
+            shape_index: 0,
+            letter: String::new(),
+            description: String::new(),
+        }
+    }
+}
+
+/// `DRILL_SYMBOL_PROFILE`. `operator==` ignores the profile's UUID, which a board file doesn't
+/// carry, so this struct has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrillSymbolProfile {
+    pub name: String,
+    pub group_by: BTreeSet<DrillGroupKey>,
+    pub mark_policy: DrillMarkPolicy,
+    pub symbol_size: i32,
+    pub symbol_width: i32,
+    pub freeze_assignments: bool,
+    /// `Assignments`, ordered by key as `std::map<std::string, ...>` is.
+    pub assignments: BTreeMap<String, DrillSymbolAssignment>,
+}
+
+impl Default for DrillSymbolProfile {
+    /// `DRILL_SYMBOL_PROFILE::DRILL_SYMBOL_PROFILE`.
+    fn default() -> Self {
+        DrillSymbolProfile {
+            name: String::new(),
+            group_by: BTreeSet::from([
+                DrillGroupKey::Size,
+                DrillGroupKey::Slot,
+                DrillGroupKey::Plating,
+                DrillGroupKey::Span,
+                DrillGroupKey::Operation,
+                DrillGroupKey::PostMachining,
+            ]),
+            mark_policy: DrillMarkPolicy::ShapesThenLetters,
+            symbol_size: mm_to_iu(1.5),
+            symbol_width: mm_to_iu(0.15),
+            freeze_assignments: true,
+            assignments: BTreeMap::new(),
+        }
+    }
+}
+
+/// `NET_SETTINGS`: the net classes a legacy board file carries. Current files keep these in
+/// the project file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetSettings {
+    /// `GetDefaultNetclass`.
+    pub default_netclass: NetClass,
+    /// `m_netClasses`, in the order the file listed them.
+    pub netclasses: Vec<NetClass>,
+    /// `SetNetclassPatternAssignment`: a net name pattern and the class it assigns, in the
+    /// order the file listed them.
+    pub netclass_patterns: Vec<(String, String)>,
+}
+
+impl Default for NetSettings {
+    /// `NET_SETTINGS::NET_SETTINGS`: a default class that outranks nothing.
+    fn default() -> Self {
+        NetSettings {
+            default_netclass: NetClass {
+                name: NetClass::DEFAULT_NAME.to_string(),
+                description: "This is the default net class.".to_string(),
+                priority: Some(i32::MAX),
+                ..NetClass::default()
+            },
+            netclasses: Vec::new(),
+            netclass_patterns: Vec::new(),
+        }
+    }
+}
+
+impl NetSettings {
+    /// `HasNetclass`.
+    pub fn has_netclass(&self, name: &str) -> bool {
+        self.netclasses.iter().any(|c| c.name == name)
+    }
+}
+
+/// Values that legacy `setup` tokens set and that current files keep in the project file. A
+/// board file written today carries none of them, so none are written back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyDesignSettings {
+    /// `m_TrackWidthList`: the first entry stands in for the net class width.
+    pub track_width_list: Vec<i32>,
+    /// `m_ViasDimensionsList`: diameter and drill; the first stands in for the net class.
+    pub vias_dimensions_list: Vec<(i32, i32)>,
+    /// `m_DiffPairDimensionsList`: width, gap and via gap.
+    pub diff_pair_dimensions_list: Vec<(i32, i32, i32)>,
+    pub min_clearance: i32,
+    pub track_min_width: i32,
+    pub vias_min_annular_width: i32,
+    pub vias_min_size: i32,
+    pub min_through_drill: i32,
+    pub micro_vias_min_size: i32,
+    pub micro_vias_min_drill: i32,
+    pub copper_edge_clearance: i32,
+    pub hole_to_hole_min: i32,
+    pub max_error: i32,
+    /// `ZONE_SETTINGS::m_ZoneClearance`, only when the file set it.
+    pub zone_clearance: Option<i32>,
+    /// `m_LineThickness`, by [`LayerClass`].
+    pub line_thickness: [i32; LAYER_CLASS_COUNT],
+    /// `m_TextSize`, by [`LayerClass`]: width and height.
+    pub text_size: [(i32, i32); LAYER_CLASS_COUNT],
+    /// `m_TextThickness`.
+    pub text_thickness: [i32; LAYER_CLASS_COUNT],
+    /// `m_TextItalic`.
+    pub text_italic: [bool; LAYER_CLASS_COUNT],
+    /// `m_TextUpright`.
+    pub text_upright: [bool; LAYER_CLASS_COUNT],
+    /// `m_DimensionUnitsMode` (`DIM_UNITS_MODE`): inch, mils, mm, automatic.
+    pub dimension_units_mode: i32,
+    /// `m_DimensionPrecision` (`DIM_PRECISION`).
+    pub dimension_precision: i32,
+}
+
+impl Default for LegacyDesignSettings {
+    /// The `BOARD_DESIGN_SETTINGS` constructor's values.
+    fn default() -> Self {
+        let class = |line: f64, size: f64, width: f64| {
+            (
+                mm_to_iu(line),
+                (mm_to_iu(size), mm_to_iu(size)),
+                mm_to_iu(width),
+            )
+        };
+        // Silk, copper, edges, courtyard, fab, others.
+        let by_class = [
+            class(0.1, 1.0, 0.1),
+            class(0.2, 1.5, 0.3),
+            class(0.05, 1.0, 0.15),
+            class(0.05, 1.0, 0.15),
+            class(0.1, 1.0, 0.15),
+            class(0.1, 1.0, 0.15),
+        ];
+        LegacyDesignSettings {
+            track_width_list: Vec::new(),
+            vias_dimensions_list: Vec::new(),
+            diff_pair_dimensions_list: Vec::new(),
+            min_clearance: mm_to_iu(0.0),
+            track_min_width: mm_to_iu(0.2),
+            vias_min_annular_width: mm_to_iu(0.5 - 0.3) / 2,
+            vias_min_size: mm_to_iu(0.5),
+            min_through_drill: mm_to_iu(0.3),
+            micro_vias_min_size: mm_to_iu(0.2),
+            micro_vias_min_drill: mm_to_iu(0.1),
+            copper_edge_clearance: mm_to_iu(0.5),
+            hole_to_hole_min: mm_to_iu(0.25),
+            max_error: mm_to_iu(0.005),
+            zone_clearance: None,
+            line_thickness: by_class.map(|c| c.0),
+            text_size: by_class.map(|c| c.1),
+            text_thickness: by_class.map(|c| c.2),
+            text_italic: [false; LAYER_CLASS_COUNT],
+            text_upright: [false; LAYER_CLASS_COUNT],
+            dimension_units_mode: 3,
+            dimension_precision: 4,
+        }
+    }
+}
+
+/// `BOARD_DESIGN_SETTINGS`, for the fields a board file reads and writes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardDesignSettings {
+    /// `GetBoardThickness`: `(general (thickness ...))`.
+    pub board_thickness: i32,
+    /// `m_SolderMaskExpansion`.
+    pub solder_mask_expansion: i32,
+    /// `m_SolderMaskMinWidth`.
+    pub solder_mask_min_width: i32,
+    /// `m_SolderPasteMargin`.
+    pub solder_paste_margin: i32,
+    /// `m_SolderPasteMarginRatio`.
+    pub solder_paste_margin_ratio: f64,
+    /// `m_AllowSoldermaskBridgesInFPs`.
+    pub allow_soldermask_bridges_in_fps: bool,
+    pub tent_vias_front: bool,
+    pub tent_vias_back: bool,
+    pub cover_vias_front: bool,
+    pub cover_vias_back: bool,
+    pub plug_vias_front: bool,
+    pub plug_vias_back: bool,
+    /// `m_CapVias`.
+    pub cap_vias: bool,
+    /// `m_FillVias`.
+    pub fill_vias: bool,
+    /// `m_ZoneLayerProperties`.
+    pub zone_layer_properties: BTreeMap<PcbLayerId, ZoneLayerProperties>,
+    /// `GetAuxOrigin`, in internal units.
+    pub aux_origin: (i32, i32),
+    /// `GetGridOrigin`.
+    pub grid_origin: (i32, i32),
+    /// `GetDrillSymbolProfile`.
+    pub drill_symbol_profile: DrillSymbolProfile,
+    /// The `(stackup ...)` node as read, until the stackup is typed. `m_HasStackup` is true
+    /// exactly when this is `Some`.
+    pub stackup: Option<Node>,
+    /// The `(pcbplotparams ...)` node as read, until the plot parameters are typed.
+    pub plot_params: Option<Node>,
+    /// The net classes a legacy board file carries.
+    pub net_settings: NetSettings,
+    /// Values only legacy `setup` tokens set.
+    pub legacy: LegacyDesignSettings,
+}
+
+impl Default for BoardDesignSettings {
+    /// The `BOARD_DESIGN_SETTINGS` constructor's values.
+    fn default() -> Self {
+        BoardDesignSettings {
+            board_thickness: mm_to_iu(1.6),
+            solder_mask_expansion: 0,
+            solder_mask_min_width: 0,
+            solder_paste_margin: 0,
+            solder_paste_margin_ratio: 0.0,
+            allow_soldermask_bridges_in_fps: false,
+            tent_vias_front: true,
+            tent_vias_back: true,
+            cover_vias_front: false,
+            cover_vias_back: false,
+            plug_vias_front: false,
+            plug_vias_back: false,
+            cap_vias: false,
+            fill_vias: false,
+            zone_layer_properties: BTreeMap::new(),
+            aux_origin: (0, 0),
+            grid_origin: (0, 0),
+            drill_symbol_profile: DrillSymbolProfile::default(),
+            stackup: None,
+            plot_params: None,
+            net_settings: NetSettings::default(),
+            legacy: LegacyDesignSettings::default(),
+        }
+    }
+}
+
+impl BoardDesignSettings {
+    /// Raw sub-nodes still held: the stackup and the plot parameters.
+    pub fn raw_node_count(&self) -> usize {
+        usize::from(self.stackup.is_some()) + usize::from(self.plot_params.is_some())
+    }
+}

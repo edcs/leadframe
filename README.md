@@ -81,7 +81,7 @@ pnpm install
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -j 8
-cargo build --target wasm32-unknown-unknown -p lf-board
+cargo build --target wasm32-unknown-unknown -p lf-board -p lf-pcb-io
 ```
 
 Conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force` from KiCad's nightly build. On Fedora, install it with:
@@ -101,7 +101,7 @@ cargo test -j 8 -p lf-conformance
 
 The oracle output is cached by input hash, along with the `kicad-cli version` that made it. Without it, the oracle checks skip the boards they have no output for and print a count. The first check reads each oracle output into a board, writes it back and requires the same bytes. The second converts each corpus board and compares the result with KiCad's. It doesn't fail yet: it prints how many boards match and lists the rest in `target/conformance/conversion.txt`, with the first differing line of each.
 
-The other checks need no KiCad. Every current-format board that KiCad wrote must survive a parse and write unchanged, and the board writer may change only the header lines it stamps. Boards edited by hand go under `[non_canonical]` in `corpus/allowlist.toml`.
+The other checks need no KiCad. Every current-format board that KiCad wrote must survive a parse and write unchanged from its first item on. The writer stamps the header lines and rebuilds the board-level sections the way KiCad 11 does, so those are checked against the oracle. Boards edited by hand go under `[non_canonical]` in `corpus/allowlist.toml`.
 
 You can get KiCad's output without installing it. Each run of the `Oracle` workflow keeps it for 14 days as the `kicad-oracle` artifact:
 

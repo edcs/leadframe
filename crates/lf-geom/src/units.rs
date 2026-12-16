@@ -1,4 +1,4 @@
-// Ported from KiCad: common/eda_units.cpp, libs/kimath/include/math/util.h @ 2608f6001b
+// Ported from KiCad: common/eda_units.cpp, libs/kimath/include/math/util.h, common/string_utils.cpp (FormatDouble2Str) @ 2608f6001b
 // Deliberate differences: KiROUND is fixed to f64 -> i32 and saturates without logging; the C++ overflow log is dropped. fmt's {:.10g} is reimplemented because Rust has no %g. Only the DISTANCE data type is ported (1 mm = 1e6 IU).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -83,6 +83,19 @@ pub fn format_iu(iu: i32) -> String {
         buf.strip_suffix('.').unwrap_or(buf).to_string()
     } else {
         format_g(eng_units, 10)
+    }
+}
+
+/// Port of `FormatDouble2Str` (common/string_utils.cpp), which the board writer uses for plain
+/// doubles such as ratios and paper sizes: `{:.10g}`, except that a value of magnitude 0.0001
+/// or less is written in fixed notation with 16 decimals and its trailing zeros stripped.
+pub fn format_double(v: f64) -> String {
+    if v != 0.0 && v.abs() <= 0.0001 {
+        let buf = format!("{v:.16}");
+        let buf = buf.trim_end_matches('0');
+        buf.strip_suffix('.').unwrap_or(buf).to_string()
+    } else {
+        format_g(v, 10)
     }
 }
 

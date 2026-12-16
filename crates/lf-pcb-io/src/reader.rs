@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseHeader, parseBOARD_unchecked, CurStrToKIID) @ 2608f6001b
-// Deliberate differences: (1) KiCad fails on a token it doesn't know; here a top-level node of a family that isn't typed yet, or of no family, is kept raw so it can be written back. (2) Each typed item keeps two IDs. Its `uuid` field holds the UUID exactly as the file wrote it, or None when there was none, and the writer writes that back, so the file keeps its canonical form. Its arena key is unique: the file UUID the first time it appears, otherwise a non-nil key made by KIID::Increment that no UUID in the file uses (parse/ids.rs). KiCad keeps duplicate UUIDs in memory as read and gives a missing one a random or name-based UUID. (3) A file newer than SEXPR_BOARD_FILE_VERSION is refused outright with FutureFormat; KiCad lets the parse run and reports FUTURE_FORMAT_ERROR only once a token fails or the generator version is read.
+// Deliberate differences: (1) KiCad fails on a token it doesn't know; here a top-level node of a family that isn't typed yet, or of no family, is kept raw so it can be written back. (2) Each typed item keeps two IDs. Its `uuid` field holds the UUID exactly as the file wrote it, or None when there was none, and the writer writes that back, so the file keeps its canonical form. Its arena key is unique: the file UUID the first time it appears, otherwise a non-nil key made by KIID::Increment that no UUID in the file uses (parse/ids.rs). KiCad keeps duplicate UUIDs in memory as read and gives a missing one a random or name-based UUID. (3) A file newer than SEXPR_BOARD_FILE_VERSION is refused outright with FutureFormat; KiCad lets the parse run and reports FUTURE_FORMAT_ERROR only once a token fails or the generator version is read. (4) The board-level sections are parsed into board fields; legacy `net` and `net_class` sections are read and then dropped on write, as KiCad 11's `format` writes neither. A project file read error is a ReadError variant, not a KiCad IO_ERROR.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Reading a `.kicad_pcb` file into a [`Board`].
@@ -9,7 +9,7 @@ use std::fmt;
 use lf_board::{Board, BoardChild, BoardItem, Header, ItemId};
 use lf_sexpr::Node;
 
-use crate::parse::{ParsedItem, ReadContext, parse_item};
+use crate::parse::{ParsedItem, ReadContext, header, parse_item};
 use crate::writer::SEXPR_BOARD_FILE_VERSION;
 
 /// The version KiCad assumes for a file with no `(version N)`: the last one before footprint
@@ -30,6 +30,12 @@ pub enum ReadError {
     Untyped(String),
     /// A parser handed back the same arena key twice.
     DuplicateId(ItemId),
+    /// A board-level section (`setup`, `layers`, ...) holds something KiCad's parser rejects.
+    BadSection { section: String, message: String },
+    /// A project file couldn't be read from disk.
+    Io(String),
+    /// A project file isn't valid JSON.
+    Json(String),
 }
 
 impl fmt::Display for ReadError {
@@ -44,6 +50,9 @@ impl fmt::Display for ReadError {
             ),
             ReadError::Untyped(head) => write!(f, "`{head}` items can't be read on their own yet"),
             ReadError::DuplicateId(id) => write!(f, "arena key {id} was handed out twice"),
+            ReadError::BadSection { section, message } => write!(f, "in `{section}`: {message}"),
+            ReadError::Io(why) => write!(f, "can't read the file: {why}"),
+            ReadError::Json(why) => write!(f, "not a project file: {why}"),
         }
     }
 }
@@ -83,6 +92,7 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
         generator_version: None,
     });
     let mut ctx = ReadContext::new(version, &root);
+    let mut properties = std::collections::BTreeMap::new();
     for node in rest {
         match node.head() {
             // The legacy `host` token carries the generator too; older files add a build string.
@@ -93,12 +103,29 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
                     "`version` must be the first child".into(),
                 ));
             }
+            Some("general") => header::parse_general(node, &mut board)?,
+            // `page` is the name of `paper` in files up to 20200119.
+            Some("paper") => header::parse_paper(node, &mut board)?,
+            Some("page") if version <= 20200119 => header::parse_paper(node, &mut board)?,
+            Some("title_block") => header::parse_title_block(node, &mut board)?,
+            Some("layers") => header::parse_layers(node, &mut board, &mut ctx)?,
+            Some("setup") => header::parse_setup(node, &mut board, &mut ctx)?,
+            // `properties.insert`: a name already seen keeps its first value.
+            Some("property") => {
+                let (name, value) = header::parse_property(node)?;
+                properties.entry(name).or_insert(value);
+            }
+            Some("variants") => header::parse_variants(node, &mut board)?,
+            Some("net") => header::parse_netinfo_item(node, &mut board, &mut ctx)?,
+            Some("net_chains") => header::parse_net_chains(node, &mut board, &mut ctx)?,
+            Some("net_class") => header::parse_net_class(node, &mut board, &mut ctx)?,
             _ => match parse_item(node, &mut ctx)? {
                 Some(parsed) => add_parsed(&mut board, parsed, true)?,
                 None => board.children.push(BoardChild::Raw(node.clone())),
             },
         }
     }
+    board.properties = properties;
     Ok(board)
 }
 
@@ -163,9 +190,13 @@ mod tests {
     const A: &str = "0000000a-0000-0000-0000-000000000000";
     const B: &str = "0000000b-0000-0000-0000-000000000000";
 
+    /// The sections the writer always puts before the items, for a board that has none of
+    /// its own: a two-layer board with KiCad's defaults.
+    const DEFAULT_SECTIONS: &str = "\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper \"A4\")\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t\t(9 \"F.Adhes\" user \"F.Adhesive\")\n\t\t(11 \"B.Adhes\" user \"B.Adhesive\")\n\t\t(13 \"F.Paste\" user)\n\t\t(15 \"B.Paste\" user)\n\t\t(5 \"F.SilkS\" user \"F.Silkscreen\")\n\t\t(7 \"B.SilkS\" user \"B.Silkscreen\")\n\t\t(1 \"F.Mask\" user)\n\t\t(3 \"B.Mask\" user)\n\t\t(17 \"Dwgs.User\" user \"User.Drawings\")\n\t\t(19 \"Cmts.User\" user \"User.Comments\")\n\t\t(21 \"Eco1.User\" user \"User.Eco1\")\n\t\t(23 \"Eco2.User\" user \"User.Eco2\")\n\t\t(25 \"Edge.Cuts\" user)\n\t\t(27 \"Margin\" user)\n\t\t(31 \"F.CrtYd\" user \"F.Courtyard\")\n\t\t(29 \"B.CrtYd\" user \"B.Courtyard\")\n\t\t(35 \"F.Fab\" user)\n\t\t(33 \"B.Fab\" user)\n\t\t(39 \"User.1\" user)\n\t\t(41 \"User.2\" user)\n\t\t(43 \"User.3\" user)\n\t\t(45 \"User.4\" user)\n\t)\n\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t\t(allow_soldermask_bridges_in_footprints no)\n\t\t(tenting\n\t\t\t(front yes)\n\t\t\t(back yes)\n\t\t)\n\t\t(covering\n\t\t\t(front no)\n\t\t\t(back no)\n\t\t)\n\t\t(plugging\n\t\t\t(front no)\n\t\t\t(back no)\n\t\t)\n\t\t(capping no)\n\t\t(filling no)\n\t)\n";
+
     fn board_text(items: &str) -> String {
         format!(
-            "(kicad_pcb\n\t(version 20261031)\n\t(generator \"pcbnew\")\n\t(generator_version \"10.99\")\n{items})\n"
+            "(kicad_pcb\n\t(version 20261031)\n\t(generator \"pcbnew\")\n\t(generator_version \"10.99\")\n{DEFAULT_SECTIONS}{items})\n"
         )
     }
 

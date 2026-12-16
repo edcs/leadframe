@@ -9,3 +9,5 @@ publish = false
 [dependencies]
 lf-board = { path = "../lf-board" }
 lf-sexpr = { path = "../lf-sexpr" }
+lf-geom = { path = "../lf-geom" }
+serde_json = "1"

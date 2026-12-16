@@ -1,0 +1,391 @@
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatHeader, formatGeneral, formatBoardLayers, formatSetup, formatDrillSymbolProfile, formatProperties, formatVariants, format( const ZONE_LAYER_PROPERTIES& ), the net chains block of format( const BOARD* )), common/page_info.cpp (PAGE_INFO::Format), common/title_block.cpp (TITLE_BLOCK::Format), common/io/kicad/kicad_io_utils.cpp (FormatBool) @ 2608f6001b
+// Deliberate differences: KiCad prints each section to the output formatter; these functions build the section's node and the board writer prettifies the whole tree. A net's terminal pad counts as present when the net holds the pad's UUID, because pads aren't looked up while the nets are typed apart from the items.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Writers for the board-level sections.
+
+use lf_board::{Board, DrillMarkMode, DrillSymbolProfile, LayerType, NetInfo, PcbLayerId};
+use lf_geom::{format_double, format_iu};
+use lf_sexpr::Node;
+
+use super::value_string::value_string_compare;
+use crate::writer::Section;
+
+fn sym(s: &str) -> Node {
+    Node::Symbol(s.to_string())
+}
+
+fn text(s: &str) -> Node {
+    Node::Str(s.to_string())
+}
+
+fn num(iu: i32) -> Node {
+    Node::Number(format_iu(iu))
+}
+
+fn list(head: &str, mut rest: Vec<Node>) -> Node {
+    let mut items = vec![sym(head)];
+    items.append(&mut rest);
+    Node::List(items)
+}
+
+/// `KICAD_FORMAT::FormatBool`.
+fn boolean(key: &str, value: bool) -> Node {
+    list(key, vec![sym(if value { "yes" } else { "no" })])
+}
+
+/// `formatHeader` for the sections that come before the items, each with the container it
+/// belongs to: general, paper and title block (`formatGeneral`), layers, setup, properties
+/// and variants.
+pub(crate) fn format_header(board: &Board) -> Vec<(Section, Node)> {
+    let mut out = vec![
+        (Section::General, format_general(board)),
+        (Section::Paper, format_paper(board)),
+    ];
+    if let Some(tb) = format_title_block(board) {
+        out.push((Section::TitleBlock, tb));
+    }
+    out.push((Section::Layers, format_board_layers(board)));
+    out.push((Section::Setup, format_setup(board)));
+    for (name, value) in &board.properties {
+        out.push((
+            Section::Properties,
+            list("property", vec![text(name), text(value)]),
+        ));
+    }
+    if let Some(v) = format_variants(board) {
+        out.push((Section::Variants, v));
+    }
+    out
+}
+
+/// `formatGeneral`, the `(general ...)` part.
+fn format_general(board: &Board) -> Node {
+    list(
+        "general",
+        vec![
+            list(
+                "thickness",
+                vec![num(board.design_settings.board_thickness)],
+            ),
+            boolean("legacy_teardrops", board.legacy_teardrops),
+        ],
+    )
+}
+
+/// `PAGE_INFO::Format`.
+fn format_paper(board: &Board) -> Node {
+    let page = &board.page;
+    let mut items = vec![text(page.page_type().name())];
+    // The page dimensions are only required for user defined page sizes.
+    if page.is_custom() {
+        items.push(Node::Number(format_double(
+            page.width_mils() * 25.4 / 1000.0,
+        )));
+        items.push(Node::Number(format_double(
+            page.height_mils() * 25.4 / 1000.0,
+        )));
+    }
+    if !page.is_custom() && page.is_portrait() {
+        items.push(sym("portrait"));
+    }
+    list("paper", items)
+}
+
+/// `TITLE_BLOCK::Format`: nothing when every text is empty.
+fn format_title_block(board: &Board) -> Option<Node> {
+    let tb = &board.title_block;
+    if tb.is_empty() {
+        return None;
+    }
+    let mut items = Vec::new();
+    for (key, value) in [
+        ("title", &tb.title),
+        ("date", &tb.date),
+        ("rev", &tb.revision),
+        ("company", &tb.company),
+    ] {
+        if !value.is_empty() {
+            items.push(list(key, vec![text(value)]));
+        }
+    }
+    for (i, comment) in tb.comments.iter().enumerate() {
+        if !comment.is_empty() {
+            items.push(list(
+                "comment",
+                vec![Node::Number((i + 1).to_string()), text(comment)],
+            ));
+        }
+    }
+    Some(list("title_block", items))
+}
+
+/// `formatBoardLayers`.
+fn format_board_layers(board: &Board) -> Node {
+    let layers = &board.layers;
+    let mut items = vec![sym("layers")];
+
+    // Save only the used copper layers from front to back.
+    for id in layers.cu_stack() {
+        let mut entry = vec![
+            Node::Number(id.0.to_string()),
+            text(&id.name()),
+            sym(layers.layer_type(id).show()),
+        ];
+        let name = layers.layer_name(id);
+        if id.name() != name {
+            entry.push(text(&name));
+        }
+        items.push(Node::List(entry));
+    }
+
+    // Save used non-copper layers in the order they are defined.
+    for id in layers.tech_and_user_order() {
+        // User layers (layer id >= User_1) have a qualifier; the default is "user", but
+        // layers off the board's front or back say so.
+        let mut print_type = false;
+        if id >= PcbLayerId::USER_1 {
+            if id.is_copper() {
+                print_type = true;
+            }
+            if matches!(layers.layer_type(id), LayerType::Front | LayerType::Back) {
+                print_type = true;
+            }
+        }
+        let mut entry = vec![
+            Node::Number(id.0.to_string()),
+            text(&id.name()),
+            sym(if print_type {
+                layers.layer_type(id).show()
+            } else {
+                "user"
+            }),
+        ];
+        let name = layers.layer_name(id);
+        if name != id.name() {
+            entry.push(text(&name));
+        }
+        items.push(Node::List(entry));
+    }
+    Node::List(items)
+}
+
+/// `formatSetup`.
+fn format_setup(board: &Board) -> Node {
+    let bds = &board.design_settings;
+    let mut items = vec![sym("setup")];
+
+    // The stackup comes first, when the file had one.
+    if let Some(stackup) = &bds.stackup {
+        items.push(stackup.clone());
+    }
+
+    items.push(list(
+        "pad_to_mask_clearance",
+        vec![num(bds.solder_mask_expansion)],
+    ));
+    if bds.solder_mask_min_width != 0 {
+        items.push(list(
+            "solder_mask_min_width",
+            vec![num(bds.solder_mask_min_width)],
+        ));
+    }
+    if bds.solder_paste_margin != 0 {
+        items.push(list(
+            "pad_to_paste_clearance",
+            vec![num(bds.solder_paste_margin)],
+        ));
+    }
+    if bds.solder_paste_margin_ratio != 0.0 {
+        items.push(list(
+            "pad_to_paste_clearance_ratio",
+            vec![Node::Number(format_double(bds.solder_paste_margin_ratio))],
+        ));
+    }
+    items.push(boolean(
+        "allow_soldermask_bridges_in_footprints",
+        bds.allow_soldermask_bridges_in_fps,
+    ));
+    items.push(list(
+        "tenting",
+        vec![
+            boolean("front", bds.tent_vias_front),
+            boolean("back", bds.tent_vias_back),
+        ],
+    ));
+    items.push(list(
+        "covering",
+        vec![
+            boolean("front", bds.cover_vias_front),
+            boolean("back", bds.cover_vias_back),
+        ],
+    ));
+    items.push(list(
+        "plugging",
+        vec![
+            boolean("front", bds.plug_vias_front),
+            boolean("back", bds.plug_vias_back),
+        ],
+    ));
+    items.push(boolean("capping", bds.cap_vias));
+    items.push(boolean("filling", bds.fill_vias));
+
+    if !bds.zone_layer_properties.is_empty() {
+        let mut zone_defaults = vec![sym("zone_defaults")];
+        for (layer, props) in &bds.zone_layer_properties {
+            // Do not store the layer properties if no value is actually set.
+            if let Some((x, y)) = props.hatching_offset {
+                zone_defaults.push(list(
+                    "property",
+                    vec![
+                        list("layer", vec![text(&layer.name())]),
+                        list("hatch_position", vec![list("xy", vec![num(x), num(y)])]),
+                    ],
+                ));
+            }
+        }
+        items.push(Node::List(zone_defaults));
+    }
+
+    if bds.aux_origin != (0, 0) {
+        items.push(list(
+            "aux_axis_origin",
+            vec![num(bds.aux_origin.0), num(bds.aux_origin.1)],
+        ));
+    }
+    if bds.grid_origin != (0, 0) {
+        items.push(list(
+            "grid_origin",
+            vec![num(bds.grid_origin.0), num(bds.grid_origin.1)],
+        ));
+    }
+
+    if let Some(profile) = format_drill_symbol_profile(&bds.drill_symbol_profile) {
+        items.push(profile);
+    }
+
+    if let Some(plot) = &bds.plot_params {
+        items.push(plot.clone());
+    }
+    Node::List(items)
+}
+
+/// `formatDrillSymbolProfile`: nothing for a profile nobody has configured.
+fn format_drill_symbol_profile(profile: &DrillSymbolProfile) -> Option<Node> {
+    if *profile == DrillSymbolProfile::default() {
+        return None;
+    }
+    let mut items = vec![sym("drill_symbol_profile")];
+    if !profile.name.is_empty() {
+        items.push(list("name", vec![text(&profile.name)]));
+    }
+    items.push(list(
+        "group_by",
+        profile.group_by.iter().map(|k| sym(k.token())).collect(),
+    ));
+    items.push(list(
+        "default_marks",
+        vec![sym(profile.mark_policy.token())],
+    ));
+    items.push(list("size", vec![num(profile.symbol_size)]));
+    items.push(list("width", vec![num(profile.symbol_width)]));
+    items.push(boolean("freeze_assignments", profile.freeze_assignments));
+    for (key, assignment) in &profile.assignments {
+        let mut mark = vec![sym(assignment.mark_mode.token())];
+        match assignment.mark_mode {
+            DrillMarkMode::Shape => mark.push(Node::Number(assignment.shape_index.to_string())),
+            DrillMarkMode::Letter => mark.push(text(&assignment.letter)),
+            DrillMarkMode::SizeText => {}
+        }
+        let mut entry = vec![
+            sym("assignment"),
+            list("key", vec![text(key)]),
+            list("mark", mark),
+        ];
+        if !assignment.description.is_empty() {
+            entry.push(list("descr", vec![text(&assignment.description)]));
+        }
+        items.push(Node::List(entry));
+    }
+    Some(Node::List(items))
+}
+
+/// `formatVariants`.
+fn format_variants(board: &Board) -> Option<Node> {
+    if board.variants.is_empty() {
+        return None;
+    }
+    let mut items = vec![sym("variants")];
+    for v in &board.variants {
+        let mut entry = vec![sym("variant"), list("name", vec![text(&v.name)])];
+        if !v.description.is_empty() {
+            entry.push(list("description", vec![text(&v.description)]));
+        }
+        items.push(Node::List(entry));
+    }
+    Some(Node::List(items))
+}
+
+/// The `(net_chains ...)` block at the end of `format( const BOARD* )`: nets grouped by chain
+/// name, the chains in `ValueStringCompare` order. `None` when nothing is worth saving.
+pub(crate) fn format_net_chains(board: &Board) -> Option<Node> {
+    struct Chain<'a> {
+        name: String,
+        nets: Vec<&'a NetInfo>,
+        pads: [Option<lf_board::Kiid>; 2],
+    }
+    let mut chains: Vec<Chain> = Vec::new();
+
+    for net in &board.nets {
+        let has_pad = net.terminal_pads.iter().any(Option::is_some);
+        if net.net_chain.is_empty() && !has_pad {
+            continue; // nothing to aggregate
+        }
+        let mut name = net.net_chain.clone();
+        if name.is_empty() && has_pad {
+            name = net.name.clone(); // synthetic name for unnamed terminal association
+        }
+        let slot = match chains.iter().position(|c| c.name == name) {
+            Some(i) => i,
+            None => {
+                chains.push(Chain {
+                    name,
+                    nets: Vec::new(),
+                    pads: [None, None],
+                });
+                chains.len() - 1
+            }
+        };
+        let chain = &mut chains[slot];
+        chain.nets.push(net);
+        for i in 0..2 {
+            if net.terminal_pads[i].is_some() && chain.pads[i].is_none() {
+                chain.pads[i] = net.terminal_pads[i];
+            }
+        }
+    }
+    // `std::map` with the `ValueStringCompare` comparator.
+    chains.sort_by(|a, b| value_string_compare(&a.name, &b.name));
+
+    // Persist if: multi-net OR terminal pads OR explicit (non-empty) chain name.
+    let keep = |c: &Chain| {
+        c.nets.len() > 1 || c.pads[0].is_some() || c.pads[1].is_some() || !c.name.is_empty()
+    };
+    if !chains.iter().any(keep) {
+        return None;
+    }
+    let mut items = vec![sym("net_chains")];
+    for chain in chains.iter().filter(|c| keep(c)) {
+        let mut entry = vec![sym("net_chain"), list("name", vec![text(&chain.name)])];
+        let mut members = vec![sym("members")];
+        for n in &chain.nets {
+            members.push(list("net", vec![text(&n.name)]));
+        }
+        entry.push(Node::List(members));
+        for pad in chain.pads.iter().flatten() {
+            entry.push(list("terminal_pad", vec![text(&pad.as_string())]));
+        }
+        items.push(Node::List(entry));
+    }
+    Some(Node::List(items))
+}

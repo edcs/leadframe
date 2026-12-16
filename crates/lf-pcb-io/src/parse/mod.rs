@@ -13,11 +13,14 @@
 //! (find the owner's UUID with [`file_uuid`]), then each owned item's key as it parses it, and
 //! stores those keys in the owner's links. The keys are final, so links never need remapping.
 
+pub(crate) mod header;
 pub(crate) mod ids;
 #[cfg(test)]
 pub(crate) mod mock;
 
-use lf_board::{BoardItem, ItemId, Kiid};
+use std::collections::HashMap;
+
+use lf_board::{BoardItem, ItemId, Kiid, PcbLayerId};
 use lf_sexpr::Node;
 
 use crate::reader::ReadError;
@@ -27,9 +30,13 @@ pub(crate) use ids::IdAllocator;
 #[derive(Debug, Clone)]
 pub(crate) struct ReadContext {
     /// The file's `(version N)`: `m_requiredVersion`. Family parsers branch on it.
-    #[allow(dead_code)]
     pub version: u32,
     pub ids: IdAllocator,
+    /// `m_netCodes`: the net names of legacy `(net code "name")` entries, by code.
+    pub net_codes: HashMap<i32, String>,
+    /// The layer names the file's `layers` section adds to `m_layerIndices`: custom copper
+    /// names and translated names. The fixed names come from [`PcbLayerId::from_name`].
+    pub layer_names: HashMap<String, PcbLayerId>,
 }
 
 impl ReadContext {
@@ -39,7 +46,23 @@ impl ReadContext {
         ReadContext {
             version,
             ids: IdAllocator::reserving(root),
+            net_codes: HashMap::new(),
+            layer_names: HashMap::new(),
         }
+    }
+
+    /// `m_layerIndices.find( name )`.
+    pub fn look_up_fixed_layer(&self, name: &str) -> Option<PcbLayerId> {
+        self.layer_names
+            .get(name)
+            .copied()
+            .or_else(|| PcbLayerId::from_name(name))
+    }
+
+    /// `lookUpLayer`: a name no layer has is the Rescue layer.
+    #[allow(dead_code)]
+    pub fn look_up_layer(&self, name: &str) -> PcbLayerId {
+        self.look_up_fixed_layer(name).unwrap_or(PcbLayerId::RESCUE)
     }
 
     /// The arena key for an item whose file UUID is `file_id`.

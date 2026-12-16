@@ -14,6 +14,10 @@ fn roundtrip(text: &str) -> String {
     write_board(&read_board(text).unwrap()).unwrap()
 }
 
+/// The sections the writer puts after the header for a board with none of its own: a
+/// two-layer board with KiCad's defaults.
+const DEFAULT_SECTIONS: &str = "\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper \"A4\")\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t\t(9 \"F.Adhes\" user \"F.Adhesive\")\n\t\t(11 \"B.Adhes\" user \"B.Adhesive\")\n\t\t(13 \"F.Paste\" user)\n\t\t(15 \"B.Paste\" user)\n\t\t(5 \"F.SilkS\" user \"F.Silkscreen\")\n\t\t(7 \"B.SilkS\" user \"B.Silkscreen\")\n\t\t(1 \"F.Mask\" user)\n\t\t(3 \"B.Mask\" user)\n\t\t(17 \"Dwgs.User\" user \"User.Drawings\")\n\t\t(19 \"Cmts.User\" user \"User.Comments\")\n\t\t(21 \"Eco1.User\" user \"User.Eco1\")\n\t\t(23 \"Eco2.User\" user \"User.Eco2\")\n\t\t(25 \"Edge.Cuts\" user)\n\t\t(27 \"Margin\" user)\n\t\t(31 \"F.CrtYd\" user \"F.Courtyard\")\n\t\t(29 \"B.CrtYd\" user \"B.Courtyard\")\n\t\t(35 \"F.Fab\" user)\n\t\t(33 \"B.Fab\" user)\n\t\t(39 \"User.1\" user)\n\t\t(41 \"User.2\" user)\n\t\t(43 \"User.3\" user)\n\t\t(45 \"User.4\" user)\n\t)\n\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t\t(allow_soldermask_bridges_in_footprints no)\n\t\t(tenting\n\t\t\t(front yes)\n\t\t\t(back yes)\n\t\t)\n\t\t(covering\n\t\t\t(front no)\n\t\t\t(back no)\n\t\t)\n\t\t(plugging\n\t\t\t(front no)\n\t\t\t(back no)\n\t\t)\n\t\t(capping no)\n\t\t(filling no)\n\t)\n";
+
 /// The header lines the writer always puts first.
 fn stamped_header() -> String {
     format!(
@@ -24,7 +28,7 @@ fn stamped_header() -> String {
 #[test]
 fn lossy_old_format_refused() {
     let board = read_board(
-        "(kicad_pcb (version 20221018) (generator pcbnew)\n  (general (thickness 1.6))\n)\n",
+        "(kicad_pcb (version 20221018) (generator pcbnew)\n  (footprint \"R\" (layer \"F.Cu\"))\n)\n",
     )
     .unwrap();
     assert_eq!(board.header.version, 20221018);
@@ -37,13 +41,13 @@ fn old_format_without_raw_children_writes() {
     let board = read_board("(kicad_pcb (version 20221018) (generator pcbnew))").unwrap();
     assert_eq!(
         write_board(&board).unwrap(),
-        format!("{})\n", stamped_header())
+        format!("{}{DEFAULT_SECTIONS})\n", stamped_header())
     );
 }
 
 #[test]
-fn every_child_is_raw_in_file_order() {
-    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n  (general (thickness 1.6) (legacy_teardrops no))\n  (paper \"A4\")\n  (layers (0 \"F.Cu\" signal))\n  (footprint \"R\" (layer \"F.Cu\"))\n  (segment (start 0 0) (end 1 1))\n  (embedded_fonts no)\n)\n";
+fn board_sections_are_fields_and_the_rest_is_raw_in_file_order() {
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n  (general (thickness 1.6) (legacy_teardrops no))\n  (paper \"A4\")\n  (footprint \"R\" (layer \"F.Cu\"))\n  (segment (start 0 0) (end 1 1))\n  (embedded_fonts no)\n)\n";
     let board = read_board(text).unwrap();
     let heads: Vec<&str> = board
         .children
@@ -53,17 +57,8 @@ fn every_child_is_raw_in_file_order() {
             BoardChild::Item(_) => panic!("nothing is typed yet"),
         })
         .collect();
-    assert_eq!(
-        heads,
-        [
-            "general",
-            "paper",
-            "layers",
-            "footprint",
-            "segment",
-            "embedded_fonts"
-        ]
-    );
+    assert_eq!(heads, ["footprint", "segment", "embedded_fonts"]);
+    assert_eq!(board.design_settings.board_thickness, 1_600_000);
     assert_eq!(board.header.generator, "pcbnew");
     assert_eq!(board.header.generator_version.as_deref(), Some("10.99"));
 }
@@ -73,13 +68,7 @@ fn header_is_always_stamped() {
     let out = roundtrip(
         "(kicad_pcb (version 20260206) (generator \"some_script\") (generator_version \"1.0\")\n  (general (thickness 1.6))\n)\n",
     );
-    assert_eq!(
-        out,
-        format!(
-            "{}\t(general\n\t\t(thickness 1.6)\n\t)\n)\n",
-            stamped_header()
-        )
-    );
+    assert_eq!(out, format!("{}{DEFAULT_SECTIONS})\n", stamped_header()));
 }
 
 #[test]
@@ -123,7 +112,7 @@ fn sections_are_written_in_kicad_order() {
         (segment (start 0 0))\n\
         (gr_text \"T\")\n\
         (gr_line (start 0 0))\n\
-        (net_class \"legacy\")\n\
+        (mystery_item)\n\
         (gr_rect (start 1 1))\n\
         (footprint \"R2\")\n\
         (footprint \"R1\")\n\
@@ -148,11 +137,13 @@ fn sections_are_written_in_kicad_order() {
             "generator",
             "generator_version",
             "general",
+            "paper",
+            "layers",
             "setup",
             "footprint",
             "footprint",
             "gr_line",
-            "net_class",
+            "mystery_item",
             "gr_rect",
             "gr_text",
             "segment",
@@ -218,9 +209,42 @@ fn kicad_saved_fixtures_roundtrip() {
     }
 }
 
+/// The text from the first item on: the board-level sections before it are typed, so the
+/// writer rebuilds them (KiCad 11's defaults, and no legacy `net` entries).
+fn from_first_item(text: &str) -> &str {
+    let heads = [
+        "version",
+        "generator",
+        "generator_version",
+        "general",
+        "paper",
+        "title_block",
+        "layers",
+        "setup",
+        "property",
+        "variants",
+        "net",
+        "net_class",
+    ];
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some(rest) = line.strip_prefix("\t(") {
+            let head: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !heads.contains(&head.as_str()) {
+                return &text[at..];
+            }
+        }
+        at += line.len();
+    }
+    ""
+}
+
 /// This fixture was edited by hand after KiCad saved it: its via and segment sit before the
 /// board outline. format( const BOARD* ) writes drawings before tracks, so the writer moves
-/// the outline up and changes nothing else.
+/// the outline up and changes nothing else from the first item on.
 #[test]
 fn hand_ordered_fixture_is_put_in_kicad_order() {
     let text = with_stamped_header(&fixture("teardrop_close_via.kicad_pcb"));
@@ -235,5 +259,8 @@ fn hand_ordered_fixture_is_put_in_kicad_order() {
         &text[via_at..rect_at],
         &text[rect_end..]
     );
-    assert_eq!(roundtrip(&text), expected);
+    assert_eq!(
+        from_first_item(&roundtrip(&text)),
+        from_first_item(&expected)
+    );
 }
