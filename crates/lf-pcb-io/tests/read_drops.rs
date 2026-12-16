@@ -41,3 +41,19 @@ fn each_kind_of_drop_is_counted() {
         r#"(kicad_pcb (version 20261031) (generator "pcbnew") (generator_version "10.99"))"#;
     assert_eq!(read_board_reporting(clean).unwrap().1, Vec::new());
 }
+
+/// An item that fails to read is named by its place among the board's children and its UUID.
+#[test]
+fn a_bad_item_says_where_it_is() {
+    let text = r#"(kicad_pcb (version 20261031) (generator "pcbnew") (generator_version "10.99")
+  (segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000001"))
+  (segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (bogus 1) (uuid "00000000-0000-0000-0000-000000000002"))
+)
+"#;
+    let err = read_board(text).unwrap_err().to_string();
+    assert!(err.contains("child 5 of the board"), "{err}");
+    assert!(
+        err.contains("00000000-0000-0000-0000-000000000002"),
+        "{err}"
+    );
+}

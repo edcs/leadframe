@@ -158,7 +158,8 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
     let mut ctx = ReadContext::new(version, &root);
     ctx.copper_layer_count = board.layers.copper_layer_count();
     let mut properties = std::collections::BTreeMap::new();
-    for node in rest {
+    let skipped = root.children().len() - rest.len();
+    for (ordinal, node) in rest.iter().enumerate() {
         match node.head() {
             // The legacy `host` token carries the generator too; older files add a build string.
             Some("generator") | Some("host") => board.header.generator = first_atom(node)?,
@@ -197,7 +198,7 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
             }
             Some("net_class") => header::parse_net_class(node, &mut board, &mut ctx)?,
             _ => {
-                match parse_item(node, &mut ctx)? {
+                match parse_item(node, &mut ctx).map_err(|e| locate(e, skipped + ordinal, node))? {
                     Parsed::Item(parsed) => add_parsed(&mut board, parsed, true)?,
                     Parsed::Raw => board.children.push(BoardChild::Raw(node.clone())),
                     // KiCad's parser reads the node and the board never gets it.
@@ -224,6 +225,27 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
 
 /// `PCB_IO_KICAD_SEXPR::Parse` for one item's text, as copied or sent in a change set. The
 /// text is read at the current file version.
+/// Says where in the file a top-level item that failed to read is: its place among the
+/// board's children, counting from 1, and its UUID when it has one.
+fn locate(error: ReadError, ordinal: usize, node: &Node) -> ReadError {
+    match error {
+        ReadError::BadSection { section, message } => {
+            let uuid = crate::parse::file_uuid(node)
+                .map(|id| format!(", uuid {id}"))
+                .unwrap_or_default();
+            ReadError::BadSection {
+                section,
+                message: format!(
+                    "{message} (in child {} of the board, `{}`{uuid})",
+                    ordinal + 1,
+                    node.head().unwrap_or("")
+                ),
+            }
+        }
+        other => other,
+    }
+}
+
 pub fn item_from_sexpr(text: &str) -> Result<BoardItem, ReadError> {
     let node = lf_sexpr::parse(text)?;
     let mut ctx = ReadContext::new(SEXPR_BOARD_FILE_VERSION, &node);
