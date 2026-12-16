@@ -301,6 +301,11 @@ impl Scene {
         self.owners.get(id).and_then(|o| o.footprint.as_ref())
     }
 
+    /// The layers a top-level item drew on.
+    pub(crate) fn drawn_layers(&self, id: &ItemId) -> Option<&BTreeSet<RenderLayer>> {
+        self.owners.get(id).map(|o| &o.layers)
+    }
+
     /// Draws one top-level item and returns the layers it drew on.
     fn add_owner(&mut self, ctx: &Context, owner: ItemId) -> BTreeSet<RenderLayer> {
         let Some(item) = ctx.board.item(&owner) else {

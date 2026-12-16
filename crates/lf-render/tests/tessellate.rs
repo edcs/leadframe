@@ -10,7 +10,7 @@ use lf_board::{
     Shape, ShapeKind, Track, Via, Zone,
 };
 use lf_geom::{EdaAngle, ShapeLineChain, ShapePolySet, Vector2I, mm_to_iu};
-use lf_render::{Camera, Color, ColorTheme, RenderLayer, Scene, pick_footprint};
+use lf_render::{Camera, Color, ColorTheme, LayerMask, RenderLayer, Scene, pick_footprint};
 
 fn header() -> Header {
     Header {
@@ -147,10 +147,40 @@ fn pick_topmost() {
     add_footprint(&mut board, id(1), id(2), pt(10.0, 10.0), 2.0, false);
     add_footprint(&mut board, id(3), id(4), pt(10.5, 10.0), 2.0, true);
     let scene = Scene::build(&board);
-    assert_eq!(pick_footprint(&scene, &board, pt(10.2, 10.0)), Some(id(1)));
+    assert_eq!(
+        pick_footprint(&scene, &board, pt(10.2, 10.0), &LayerMask::all()),
+        Some(id(1))
+    );
     // Only the back footprint is under this point.
-    assert_eq!(pick_footprint(&scene, &board, pt(11.3, 10.0)), Some(id(3)));
-    assert_eq!(pick_footprint(&scene, &board, pt(30.0, 30.0)), None);
+    assert_eq!(
+        pick_footprint(&scene, &board, pt(11.3, 10.0), &LayerMask::all()),
+        Some(id(3))
+    );
+    assert_eq!(
+        pick_footprint(&scene, &board, pt(30.0, 30.0), &LayerMask::all()),
+        None
+    );
+}
+
+#[test]
+fn a_footprint_on_hidden_layers_is_not_picked() {
+    let mut board = Board::new(header());
+    add_footprint(&mut board, id(1), id(2), pt(10.0, 10.0), 2.0, false);
+    let scene = Scene::build(&board);
+    let nothing = LayerMask {
+        layers: lf_board::LayerSet::new(),
+        pads: false,
+        vias: false,
+        zones: false,
+    };
+    assert_eq!(
+        pick_footprint(&scene, &board, pt(10.2, 10.0), &nothing),
+        None
+    );
+    assert_eq!(
+        pick_footprint(&scene, &board, pt(10.2, 10.0), &LayerMask::all()),
+        Some(id(1))
+    );
 }
 
 #[test]
@@ -159,7 +189,10 @@ fn later_drawn_wins_among_footprints_on_one_side() {
     add_footprint(&mut board, id(1), id(2), pt(0.0, 0.0), 2.0, false);
     add_footprint(&mut board, id(3), id(4), pt(0.5, 0.0), 2.0, false);
     let scene = Scene::build(&board);
-    assert_eq!(pick_footprint(&scene, &board, pt(0.2, 0.0)), Some(id(3)));
+    assert_eq!(
+        pick_footprint(&scene, &board, pt(0.2, 0.0), &LayerMask::all()),
+        Some(id(3))
+    );
 }
 
 #[test]
@@ -181,8 +214,14 @@ fn picking_uses_the_courtyard_when_there_is_one() {
         fp.drawings.push(id(5));
     }
     let scene = Scene::build(&board);
-    assert_eq!(pick_footprint(&scene, &board, pt(2.5, 2.5)), Some(id(1)));
-    assert_eq!(pick_footprint(&scene, &board, pt(3.5, 0.0)), None);
+    assert_eq!(
+        pick_footprint(&scene, &board, pt(2.5, 2.5), &LayerMask::all()),
+        Some(id(1))
+    );
+    assert_eq!(
+        pick_footprint(&scene, &board, pt(3.5, 0.0), &LayerMask::all()),
+        None
+    );
 }
 
 #[test]
@@ -360,7 +399,10 @@ fn odd_geometry_does_not_panic() {
 
     let scene = Scene::build(&board);
     assert!(scene.mesh(RenderLayer::Board(PcbLayerId::F_CU)).is_some());
-    assert_eq!(pick_footprint(&scene, &board, pt(5.0, 5.0)), Some(id(21)));
+    assert_eq!(
+        pick_footprint(&scene, &board, pt(5.0, 5.0), &LayerMask::all()),
+        Some(id(21))
+    );
 }
 
 #[test]
