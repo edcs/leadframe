@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The browser's end of the live connection (`/ws`): JSON text frames, as docs/interface/v0.md
+// The browser's end of the live connection (`/ws`): JSON text frames, as interface/v0.md
 // describes them.
 import type { ApiError, ChangeSet, Envelope } from './api';
 

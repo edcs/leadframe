@@ -37,7 +37,7 @@ Leadframe ports KiCad's PCB editor core to Rust, compiles it to WebAssembly for 
 
 ## Why Leadframe
 
-- **Agents are first-class users.** Each command is defined once, in Rust, and offered both as an MCP tool and over the browser's live connection. Their JSON Schemas sit in `schemas/v0/`, a versioned public contract. The browser sends the same commands, plus two frames that only the live connection has: `subscribe`, to follow a board, and `reload`, to read its file again.
+- **Agents are first-class users.** Each command is defined once, in Rust, and offered both as an MCP tool and over the browser's live connection. [`interface/v0.md`](interface/v0.md) is the versioned public contract, and the JSON Schemas in `schemas/v0/` say the same in machine-readable form. The browser sends the same commands, plus two frames that only the live connection has: `subscribe`, to follow a board, and `reload`, to read its file again.
 - **KiCad-compatible files.** Leadframe reads and writes KiCad 11 board files, and the conformance checks compare what it writes with what KiCad writes. If a board can't be written back without loss, Leadframe refuses to save it rather than drop data.
 - **Runs in the browser, and you host it.** One native binary, `leadframe serve`, holds the open design, serves the web app and keeps every connected browser in sync. It listens on localhost by default.
 - **Ported from KiCad.** Each ported file names the KiCad source file and commit it came from, and the tests check the results against `kicad-cli`. Where KiCad decides something, Leadframe copies the decision.
@@ -148,7 +148,7 @@ A client that only speaks stdio can run `leadframe mcp` instead. It relays to th
 claude mcp add leadframe -- leadframe mcp
 ```
 
-The agent's changes reach the browser as change sets, labelled with the agent's client name. The tools' schemas are the files in [`schemas/v0/`](schemas/v0/).
+The agent's changes reach the browser as change sets, labelled with the agent's client name. [`interface/v0.md`](interface/v0.md) describes each tool, its errors and the conventions for units, IDs and revisions. The tools' schemas are the files in [`schemas/v0/`](schemas/v0/).
 
 ### Over the WebSocket
 
@@ -301,6 +301,7 @@ gh run download <run-id> --name kicad-oracle --dir target/oracle
 | `crates/lf-wasm` | WebAssembly bindings for the browser |
 | `crates/lf-conformance` | The harness that checks the port against `kicad-cli` |
 | `xtask` | `cargo xtask`: codegen (keywords, schemas, TypeScript types, the stroke font), the test corpus, the census, the pending lists and oracle runs |
+| `interface` | The public interface contract, one page per version |
 | `schemas/v0` | JSON Schemas of the public commands and results, generated |
 | `web` | The Svelte app |
 | `web/e2e` | Playwright tests of browsers and an agent on one board |
