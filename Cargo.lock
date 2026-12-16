@@ -924,6 +924,19 @@ version = "0.0.0"
 [[package]]
 name = "lf-wasm"
 version = "0.0.0"
+dependencies = [
+ "js-sys",
+ "lf-board",
+ "lf-geom",
+ "lf-pcb-io",
+ "lf-render",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
+]
 
 [[package]]
 name = "libc"

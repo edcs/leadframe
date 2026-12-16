@@ -9,7 +9,9 @@ use std::fmt;
 use lf_board::{Board, BoardChild, BoardItem, Header, ItemId};
 use lf_sexpr::Node;
 
-use crate::parse::embedded_files::{fixup_embedded_data, parse_embedded_files};
+use crate::parse::embedded_files::{
+    fixup_embedded_data, fixup_footprint_embedded_data, parse_embedded_files,
+};
 use crate::parse::item_tokens::parse_bool;
 use crate::parse::pcb_group::{resolve_constraints, resolve_groups};
 use crate::parse::{Parsed, ParsedItem, ReadContext, header, parse_item};
@@ -171,6 +173,109 @@ pub fn item_from_sexpr(text: &str) -> Result<BoardItem, ReadError> {
         Parsed::Raw | Parsed::Dropped => {
             Err(ReadError::Untyped(node.head().unwrap_or("").to_string()))
         }
+    }
+}
+
+/// One item read in the context of a board, with everything it owns, ready to go into that
+/// board. See [`item_from_sexpr_in`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemTree {
+    parsed: ParsedItem,
+    net_refs: Vec<String>,
+}
+
+/// `PCB_IO_KICAD_SEXPR::Parse` for one item's text, read the way the board file would read it:
+/// layer names resolve against the board's own layer table (custom copper names included),
+/// the copper layer count is the board's, and text takes the board's defaults. The item keeps
+/// what it owns, so a footprint comes with its fields and pads. [`item_from_sexpr`] has no
+/// board, so it drops owned items and assumes 32 copper layers.
+///
+/// The board is only read. [`ItemTree::insert_into`] puts the result on a board.
+pub fn item_from_sexpr_in(board: &Board, text: &str) -> Result<ItemTree, ReadError> {
+    let node = lf_sexpr::parse(text)?;
+    let mut ctx = ReadContext::new(SEXPR_BOARD_FILE_VERSION, &node);
+    ctx.copper_layer_count = board.layers.copper_layer_count();
+    ctx.text_defaults = board.design_settings.legacy.clone();
+    for (id, def) in board.layers.iter() {
+        ctx.layer_names.insert(def.name.clone(), id);
+    }
+    match parse_item(&node, &mut ctx)? {
+        Parsed::Item(parsed) => Ok(ItemTree {
+            parsed,
+            net_refs: std::mem::take(&mut ctx.net_refs),
+        }),
+        Parsed::Raw | Parsed::Dropped => {
+            Err(ReadError::Untyped(node.head().unwrap_or("").to_string()))
+        }
+    }
+}
+
+impl ItemTree {
+    /// The arena key of the item itself.
+    pub fn id(&self) -> ItemId {
+        self.parsed.id
+    }
+
+    /// The keys of the item and everything it owns.
+    pub fn ids(&self) -> Vec<ItemId> {
+        fn walk(item: &ParsedItem, out: &mut Vec<ItemId>) {
+            out.push(item.id);
+            for owned in &item.owned {
+                walk(owned, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.parsed, &mut out);
+        out
+    }
+
+    /// Puts the item on the board as a top-level child, in place of the top-level item
+    /// `replacing` and everything that one owns (the new item takes its place in the order),
+    /// or at the end when `replacing` is `None`. Nets the item names are added to the board.
+    ///
+    /// Gives the item's key. Nothing changes when a key the item uses belongs to some other
+    /// item of the board.
+    pub fn insert_into(
+        self,
+        board: &mut Board,
+        replacing: Option<&ItemId>,
+    ) -> Result<ItemId, ReadError> {
+        let mut old = Vec::new();
+        if let Some(root) = replacing
+            && let Some(item) = board.item(root)
+        {
+            old.push(*root);
+            old.extend(Board::referenced_ids(item));
+        }
+        for id in self.ids() {
+            if board.item(&id).is_some() && !old.contains(&id) {
+                return Err(ReadError::DuplicateId(id));
+            }
+        }
+        let at = replacing.and_then(|root| {
+            board
+                .children
+                .iter()
+                .position(|c| matches!(c, BoardChild::Item(i) if i == root))
+        });
+        for id in &old {
+            board.remove_item(id);
+        }
+        let id = self.parsed.id;
+        add_parsed(board, self.parsed, true)?;
+        // `add_item` put it last; move it to where the old one was.
+        if let Some(at) = at {
+            let child = board.children.pop();
+            if let Some(child) = child {
+                board.children.insert(at.min(board.children.len()), child);
+            }
+        }
+        // The board file holds an embedded file's data once.
+        fixup_footprint_embedded_data(board, &id);
+        for name in self.net_refs {
+            board.find_or_add_net(&name);
+        }
+        Ok(id)
     }
 }
 

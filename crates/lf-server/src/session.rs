@@ -262,7 +262,7 @@ impl Session {
 
     /// The whole board as the file would hold it, with the project's text variables.
     fn snapshot(&self) -> Result<Frame, ApiError> {
-        let text = lf_pcb_io::write_board(&self.doc.board)
+        let text = lf_pcb_io::write_board_transport(&self.doc.board)
             .map_err(|e| ApiError::unsupported(format!("the board can't be sent as text: {e}")))?;
         let text_variables = self
             .doc

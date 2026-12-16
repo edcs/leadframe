@@ -228,6 +228,83 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
     Ok(lf_sexpr::to_kicad_text(&Node::List(list)))
 }
 
+thread_local! {
+    static TRANSPORT_IDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the text being written is for transport: see [`write_board_transport`].
+pub(crate) fn transport_ids() -> bool {
+    TRANSPORT_IDS.with(std::cell::Cell::get)
+}
+
+/// Sets the transport mode and puts the old one back when dropped.
+struct TransportGuard(bool);
+
+impl TransportGuard {
+    fn on() -> TransportGuard {
+        TransportGuard(TRANSPORT_IDS.with(|t| t.replace(true)))
+    }
+}
+
+impl Drop for TransportGuard {
+    fn drop(&mut self) {
+        TRANSPORT_IDS.with(|t| t.set(self.0));
+    }
+}
+
+/// [`write_board`] for sending the board to a replica, not for saving it: every item's arena
+/// key is written as its `(uuid ...)`, including items the file gave none (their key was made
+/// up when the file was read), pads and fields, and teardrop zones, which a saved file leaves
+/// the UUID out of. A reader of this text gets the same keys as `board` has. Never use it to
+/// save: a saved file must not carry UUIDs KiCad wouldn't write.
+pub fn write_board_transport(board: &Board) -> Result<String, WriteError> {
+    let mut stamped = board.clone();
+    let ids: Vec<ItemId> = stamped.items().map(|(id, _)| *id).collect();
+    for id in ids {
+        if let Some(item) = stamped.item_mut(&id) {
+            item.set_file_uuid(Some(id));
+        }
+    }
+    let _guard = TransportGuard::on();
+    write_board(&stamped)
+}
+
+/// [`item_to_sexpr_in`] with the keys written as UUIDs, as [`write_board_transport`] does for
+/// the whole board: the text a replica reads with `item_from_sexpr_in`, whose items then get
+/// the keys they have here. The item must be a top-level item of `board`.
+pub fn item_to_sexpr_transport(board: &Board, id: &ItemId) -> Result<String, WriteError> {
+    let item = lookup(board, id)?;
+    if matches!(item, BoardItem::Pad(_) | BoardItem::Field(_)) {
+        return Err(WriteError::NotTopLevel(item.type_()));
+    }
+    // A board with the same settings and only this item, so no other item is copied.
+    let mut one = Board::new(board.header.clone());
+    one.legacy_teardrops = board.legacy_teardrops;
+    one.page = board.page;
+    one.title_block = board.title_block.clone();
+    one.layers = board.layers.clone();
+    one.design_settings = board.design_settings.clone();
+    one.properties = board.properties.clone();
+    one.variants = board.variants.clone();
+    one.nets = board.nets.clone();
+    one.embedded_fonts = board.embedded_fonts;
+    one.embedded_files = board.embedded_files.clone();
+    let mut keys = vec![*id];
+    keys.extend(Board::referenced_ids(item));
+    for (n, key) in keys.iter().enumerate() {
+        let mut copy = lookup(board, key)?.clone();
+        copy.set_file_uuid(Some(*key));
+        let added = if n == 0 {
+            one.add_item(*key, copy)
+        } else {
+            one.add_owned_item(*key, copy)
+        };
+        added.map_err(|_| WriteError::MissingItem(*key))?;
+    }
+    let _guard = TransportGuard::on();
+    item_to_sexpr_in(&one, id)
+}
+
 /// `PCB_IO_KICAD_SEXPR::Format` for one item, as KiCad puts it on the clipboard: the item's
 /// text, prettified.
 pub fn item_to_sexpr(item: &BoardItem) -> Result<String, WriteError> {

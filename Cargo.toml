@@ -7,3 +7,12 @@ version = "0.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/edcs/leadframe"
+
+# The browser build: `web/scripts/build-wasm.mjs` builds with this profile, tuned for size.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

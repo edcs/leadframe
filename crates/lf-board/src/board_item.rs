@@ -124,6 +124,33 @@ impl BoardItem {
         }
     }
 
+    /// Sets the UUID the item has in the file: the write side of [`BoardItem::file_uuid`].
+    pub fn set_file_uuid(&mut self, uuid: Option<crate::Kiid>) {
+        match self {
+            BoardItem::Footprint(i) => i.uuid = uuid,
+            BoardItem::Pad(i) => i.uuid = uuid,
+            BoardItem::Track(i) => i.uuid = uuid,
+            BoardItem::Arc(i) => i.track.uuid = uuid,
+            BoardItem::Via(i) => i.uuid = uuid,
+            BoardItem::Shape(i) => i.uuid = uuid,
+            BoardItem::Text(i) => i.uuid = uuid,
+            BoardItem::Field(i) => i.text.uuid = uuid,
+            BoardItem::TextBox(i) => i.uuid = uuid,
+            BoardItem::Zone(i) => i.uuid = uuid,
+            BoardItem::Point(i) => i.uuid = uuid,
+            BoardItem::Target(i) => i.uuid = uuid,
+            BoardItem::Group(i) => i.uuid = uuid,
+            BoardItem::Generator(i) => i.uuid = uuid,
+            BoardItem::Constraint(i) => i.uuid = uuid,
+            BoardItem::DrillChart(i) => i.table.uuid = uuid,
+            BoardItem::DrillMap(i) => i.uuid = uuid,
+            BoardItem::Barcode(i) => i.uuid = uuid,
+            BoardItem::ReferenceImage(i) => i.uuid = uuid,
+            BoardItem::Table(i) => i.uuid = uuid,
+            BoardItem::Dimension(i) => i.text.uuid = uuid,
+        }
+    }
+
     /// The head of each raw sub-node this item holds.
     pub fn raw_node_heads(&self) -> Vec<String> {
         match self {
