@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Project 1's exit criteria in real browsers: an agent edits live, the browser sees it, undo
+// works across clients. Each test has its own server and board copy, so a board opens at
+// revision 0. Waits are on status-bar text, never fixed sleeps.
+import { expect, openApp, originText, revText, REF, spot, test } from './support';
+
+test('agent_batch_updates_browser_and_undo_reverts', async ({ browser, served, agent }) => {
+  const one = await (await browser.newContext()).newPage();
+  const two = await (await browser.newContext()).newPage();
+  await Promise.all([openApp(one, served), openApp(two, served)]);
+  const before = await spot(two, REF);
+  const start = await agent.footprint(REF);
+
+  // One batch: a move and a rotation, one revision.
+  const x = start.position_mm.x + 10;
+  const y = start.position_mm.y + 5;
+  const batch = await agent.call('batch', {
+    commands: [
+      { command: 'move_footprint', id: REF, x, y },
+      { command: 'rotate_footprint', id: REF, angle: start.rotation_deg + 90 },
+    ],
+  });
+  expect(batch.revision).toBe(1);
+
+  for (const page of [one, two]) {
+    await expect(revText(page)).toHaveText('rev 1', { timeout: 1000 });
+    await expect(originText(page)).toHaveText('agent e2e-agent', { timeout: 1000 });
+    const now = await spot(page, REF);
+    expect(now.x).toBeCloseTo(x, 3);
+    expect(now.y).toBeCloseTo(y, 3);
+  }
+
+  // Ctrl+Z in the second browser is one more revision, seen by both.
+  await two.locator('canvas').hover();
+  await two.keyboard.press('Control+z');
+  for (const page of [one, two]) {
+    await expect(revText(page)).toHaveText('rev 2', { timeout: 1000 });
+    const back = await spot(page, REF);
+    expect(back.x).toBeCloseTo(before.x, 3);
+    expect(back.y).toBeCloseTo(before.y, 3);
+    expect(back.angle).toBeCloseTo(before.angle, 3);
+  }
+  const reverted = await agent.footprint(REF);
+  expect(reverted.position_mm.x).toBeCloseTo(start.position_mm.x, 3);
+  expect(reverted.position_mm.y).toBeCloseTo(start.position_mm.y, 3);
+  expect(reverted.rotation_deg).toBeCloseTo(start.rotation_deg, 3);
+});
+
+test('browser_drag_seen_by_agent', async ({ browser, served, agent }) => {
+  const one = await (await browser.newContext()).newPage();
+  const two = await (await browser.newContext()).newPage();
+  await Promise.all([openApp(one, served), openApp(two, served)]);
+  const before = await spot(one, REF);
+  const start = await agent.footprint(REF);
+
+  await one.mouse.move(before.px, before.py);
+  await one.mouse.down();
+  await one.mouse.move(before.px + 40, before.py + 30, { steps: 8 });
+  await one.mouse.up();
+
+  await expect(revText(one)).toHaveText('rev 1', { timeout: 1000 });
+  await expect(revText(two)).toHaveText('rev 1', { timeout: 1000 });
+  await expect(originText(two)).toHaveText('browser', { timeout: 1000 });
+  const dragged = await spot(one, REF);
+  expect(dragged.x).not.toBeCloseTo(before.x, 1);
+
+  // The agent sees the new position, one revision up.
+  const seen = await agent.footprint(REF);
+  expect(seen.position_mm.x).toBeCloseTo(dragged.x, 3);
+  expect(seen.position_mm.y).toBeCloseTo(dragged.y, 3);
+  expect(seen.position_mm.x).not.toBeCloseTo(start.position_mm.x, 1);
+  const board = await agent.call('list_footprints', { board: 'pic_programmer.kicad_pcb' });
+  expect(board.revision).toBe(1);
+});

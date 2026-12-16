@@ -12,5 +12,5 @@ export default defineConfig({
       '/boards.json': 'http://127.0.0.1:4310',
     },
   },
-  test: { environment: 'node' },
+  test: { environment: 'node', include: ['src/**/*.test.ts'] },
 });
