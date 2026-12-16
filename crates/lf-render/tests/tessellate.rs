@@ -977,3 +977,36 @@ fn a_segment_draws_its_arrow_ending() {
         [-0.1, -0.5, 10.0, 0.5]
     );
 }
+
+/// `PCB_VIA_STITCH::ViewDraw`: a via-stitching area strokes its outline on
+/// `LAYER_VIA_STITCHING`, vias or no vias.
+#[test]
+fn a_via_stitching_area_draws_its_outline() {
+    use lf_board::pcb_generator::{Generator, GeneratorKind, GeneratorValue};
+    let mut board = Board::new(header());
+    let mut outline = ShapeLineChain::new();
+    for p in [pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 6.0), pt(0.0, 6.0)] {
+        outline.append(p);
+    }
+    outline.set_closed(true);
+    let g = Generator {
+        uuid: None,
+        kind: GeneratorKind::ViaStitch,
+        layer: PcbLayerId::F_CU,
+        locked: false,
+        members: Vec::new(),
+        properties: [("outline".to_string(), GeneratorValue::Chain(outline))].into(),
+        templates: Vec::new(),
+        custom_properties: Default::default(),
+    };
+    board
+        .add_item(id(1), BoardItem::Generator(Box::new(g)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    // The outline, 0.1 mm wide.
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::ViaStitching),
+        [-0.05, -0.05, 10.05, 6.05]
+    );
+    assert!(scene.drawn_items().contains(&id(1)));
+}

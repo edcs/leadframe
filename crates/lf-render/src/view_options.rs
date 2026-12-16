@@ -170,7 +170,7 @@ pub(crate) fn is_high_contrast(layer: RenderLayer, active: PcbLayerId) -> bool {
         R::ViaHoles | R::ViaHoleWalls | R::PadPlatedHoles | R::PadHoleWalls | R::NonPlatedHoles => {
             copper
         }
-        R::DrillSymbol(_) => false,
+        R::DrillSymbol(_) | R::ViaStitching => false,
     }
 }
 

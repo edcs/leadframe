@@ -798,12 +798,6 @@ fn every_item_type_draws() {
         let text = match item {
             BoardItem::Text(t) => &t.text,
             BoardItem::Field(f) => &f.text.text,
-            // A via-stitching generator with no vias yet has no members to box. KiCad strokes its
-            // outline whether selected or not (`PCB_VIA_STITCH::ViewDraw` on
-            // `LAYER_VIA_STITCHING`), which isn't ported yet: a known gap, not checked here.
-            BoardItem::Generator(g) => {
-                return !(g.kind == lf_board::GeneratorKind::ViaStitch && g.members.is_empty());
-            }
             _ => return true,
         };
         let layer = match item {
