@@ -107,7 +107,7 @@ pnpm -C web build
 cargo install --locked --path crates/lf-server
 ```
 
-`pnpm -C web build` builds the WebAssembly bindings and then the web app into `web/dist`. The first time, it installs `wasm-bindgen-cli`, at the version `Cargo.lock` pins, under `target/tools`, so nothing goes in globally. `cargo install` puts the `leadframe` binary in `~/.cargo/bin`.
+`pnpm -C web build` builds the WebAssembly bindings and then the web app into `web/dist`. The first time, it installs `wasm-bindgen-cli`, at the version `Cargo.lock` pins, under `target/tools`, so nothing goes in globally. It then shrinks the WebAssembly file with `wasm-opt -Oz` from the `binaryen` npm package, so nothing is installed globally for that either. The step is part of the build and has no switch to turn it off. `cargo install` puts the `leadframe` binary in `~/.cargo/bin`.
 
 The binary serves the web app from `web/dist` in this checkout. If you move or delete the checkout, pass `--web-dir` with the path to a built `web/dist`. The submodule holds KiCad's source and demo boards, which the quick start uses. It is large, so the first update takes a while.
 
@@ -229,7 +229,7 @@ pnpm -C web exec playwright install chromium
 pnpm -C web exec playwright test --workers=2
 ```
 
-A failed run keeps its trace in `target/tmp/playwright-results/` and an HTML report in `target/tmp/playwright-report/`. Set `LEADFRAME_CHROMIUM` to use another Chromium binary.
+A failed run keeps its trace in `target/tmp/playwright-results/` and an HTML report in `target/tmp/playwright-report/`. Set `LEADFRAME_CHROMIUM` to use another Chromium binary. Chromium refuses to start its sandbox when run as root, as in a container. Set `LEADFRAME_CHROMIUM_NO_SANDBOX=1` there to pass `--no-sandbox`; CI does this already. The scripts below read the same variable.
 
 Three scripts in `web/scripts/browser/` drive a real Chromium against a running `leadframe serve` on a scratch copy of a demo project. Set `LEADFRAME_CHROMIUM` to a Chromium binary, or install one with `pnpm -C web exec playwright-core install chromium`. `LEADFRAME_URL` points them at a server that isn't on the default address.
 
