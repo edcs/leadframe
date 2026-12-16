@@ -159,9 +159,76 @@ pub fn run(root: &Path, entries: &[&Entry], cli: &Path) -> Result<RunSummary, St
         upgrade_bytes(root, &input, cli).map_err(|e| format!("{}: {e}", entry.path))?;
         summary.generated += 1;
     }
-    let record = format!("kicad_cli_version = {}\n", toml_string(&version));
+    let mut record = format!("kicad_cli_version = {}\n", toml_string(&version));
+    if let Ok(nevra) = installed_package() {
+        record.push_str(&format!("package = {}\n", toml_string(&nevra)));
+    }
     fs::write(dir.join("oracle.toml"), record).map_err(|e| format!("writing oracle.toml: {e}"))?;
     Ok(summary)
+}
+
+/// The RPM package the oracle's KiCad comes from.
+pub const PACKAGE: &str = "kicad-nightly";
+
+/// Where the package the corpus baselines were made with is recorded.
+pub fn recorded_path(root: &Path) -> PathBuf {
+    root.join("corpus/oracle.toml")
+}
+
+/// The installed oracle package's name, version, release and architecture, from `rpm`.
+pub fn installed_package() -> Result<String, String> {
+    let out = Command::new("rpm")
+        .args([
+            "-q",
+            "--qf",
+            "%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}",
+            PACKAGE,
+        ])
+        .output()
+        .map_err(|e| format!("running rpm: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{PACKAGE} isn't installed: {}",
+            String::from_utf8_lossy(&out.stdout).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The package recorded in `corpus/oracle.toml`.
+pub fn recorded_package(root: &Path) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Record {
+        package: String,
+    }
+    let path = recorded_path(root);
+    let text = fs::read_to_string(&path).map_err(|e| format!("reading {path:?}: {e}"))?;
+    let record: Record = toml::from_str(&text).map_err(|e| format!("parsing {path:?}: {e}"))?;
+    Ok(record.package)
+}
+
+/// The text of `corpus/oracle.toml` for a package.
+pub fn record_text(package: &str) -> String {
+    format!(
+        "# The KiCad package the corpus baselines (corpus/allowlist.toml) were made with. CI\n\
+         # checks the installed one against it; `cargo xtask oracle-check --record` rewrites it.\n\
+         package = {}\n",
+        toml_string(package)
+    )
+}
+
+/// Why the installed package differs from the recorded one, with how to re-baseline; `None`
+/// when they match.
+pub fn package_mismatch(recorded: &str, installed: &str) -> Option<String> {
+    (recorded != installed).then(|| {
+        format!(
+            "the oracle changed: the corpus baselines were made with {recorded}, but {installed} \
+             is installed. Re-baseline: run `cargo xtask oracle` and \
+             `LEADFRAME_REQUIRE_ORACLE=1 cargo test -p lf-conformance`, update \
+             corpus/allowlist.toml for any board whose result changed (`cargo xtask pending` lists \
+             them), then run `cargo xtask oracle-check --record` and commit both files."
+        )
+    })
 }
 
 fn toml_string(s: &str) -> String {
@@ -206,5 +273,25 @@ mod tests {
     #[test]
     fn nothing_found_is_none() {
         assert_eq!(find_cli(None, Some("/nonexistent".into())), None);
+    }
+
+    #[test]
+    fn a_changed_oracle_package_says_how_to_re_baseline() {
+        let a = "kicad-nightly-10.99.0-1.20261214git2cd9f70.fc45.x86_64";
+        let b = "kicad-nightly-10.99.0-1.20261215gitabcdef0.fc45.x86_64";
+        assert_eq!(package_mismatch(a, a), None);
+        let why = package_mismatch(a, b).unwrap();
+        assert!(why.contains(a) && why.contains(b), "{why}");
+        assert!(why.contains("cargo xtask oracle-check --record"), "{why}");
+    }
+
+    #[test]
+    fn the_recorded_package_reads_back() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/oracle-record");
+        fs::create_dir_all(dir.join("corpus")).unwrap();
+        let package = "kicad-nightly-10.99.0-1.fc45.x86_64";
+        fs::write(recorded_path(&dir), record_text(package)).unwrap();
+        assert_eq!(recorded_package(&dir).unwrap(), package);
+        fs::remove_dir_all(&dir).ok();
     }
 }

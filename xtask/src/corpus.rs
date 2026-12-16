@@ -133,3 +133,24 @@ pub fn run_oracle(root: &Path) -> Result<(), String> {
     );
     Ok(())
 }
+
+/// Checks the installed oracle package is the one the corpus baselines were made with, or with
+/// `--record`, records the installed one.
+pub fn check_oracle(root: &Path, record: bool) -> Result<(), String> {
+    let installed = oracle::installed_package()?;
+    if record {
+        let path = oracle::recorded_path(root);
+        std::fs::write(&path, oracle::record_text(&installed))
+            .map_err(|e| format!("writing {path:?}: {e}"))?;
+        println!("recorded {installed} in {path:?}");
+        return Ok(());
+    }
+    let recorded = oracle::recorded_package(root)?;
+    match oracle::package_mismatch(&recorded, &installed) {
+        Some(why) => Err(why),
+        None => {
+            println!("oracle {installed} matches the baselines");
+            Ok(())
+        }
+    }
+}
