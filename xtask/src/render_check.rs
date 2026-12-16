@@ -733,15 +733,13 @@ fn check_board(
         .types
         .extend(board.items().map(|(_, item)| item.type_()));
     let project_path = path.with_extension("kicad_pro");
-    let project = fs::read(&project_path).ok();
-    let text_variables = match &project {
-        Some(_) => {
-            lf_pcb_io::read_project(&project_path)
-                .map_err(|e| format!("reading its project: {e}"))?
-                .text_variables
-        }
-        None => BTreeMap::new(),
-    };
+    let project = fs::read(&project_path)
+        .or_else(|_| fs::read(path.with_extension("pro")))
+        .ok();
+    let text_variables = lf_pcb_io::read_board_project(&path)
+        .map_err(|e| format!("reading its project: {e}"))?
+        .map(|p| p.text_variables)
+        .unwrap_or_default();
     // The cache key: the board, its project and what is asked of kicad-cli.
     let mut key = bytes;
     key.push(0);

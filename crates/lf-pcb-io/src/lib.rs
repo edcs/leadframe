@@ -18,9 +18,9 @@ pub mod writer;
 
 pub use format::footprint::str_num_cmp;
 pub use normalise::{normalise_as_saved, normalise_as_saved_keeping_keys};
-pub use project::parse_project;
+pub use project::{parse_legacy_project, parse_project};
 #[cfg(not(target_arch = "wasm32"))]
-pub use project::read_project;
+pub use project::{read_board_project, read_project};
 pub use reader::{
     DROP_ARC_OFF_COPPER, DROP_FILL_SEGMENTS, DROP_GENERATOR_WITHOUT_MEMBERS,
     DROP_LEGACY_STROKED_FILL, DROP_PAD_ORPHANED_NET, DROP_STRAIGHT_ARC, DROP_TRACK_OFF_COPPER,
