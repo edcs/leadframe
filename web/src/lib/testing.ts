@@ -24,7 +24,7 @@ export class FakeViewer {
   /** The id `pick` finds, or undefined. */
   hit: string | undefined = 'a';
   previews: [string, number, number][] = [];
-  loaded: { text: string; revision: number }[] = [];
+  loaded: { text: string; revision: number; netSettings: string }[] = [];
   rev = 0;
   /** Makes `apply_change_set` and `preview_move` throw, as the wasm viewer does on bad input. */
   throwOnApply = false;
@@ -53,8 +53,8 @@ export class FakeViewer {
   is_stale() {
     return this.stale;
   }
-  load_snapshot(text: string, revision: number, _vars: string) {
-    this.loaded.push({ text, revision });
+  load_snapshot(text: string, revision: number, _vars: string, netSettings = '{}') {
+    this.loaded.push({ text, revision, netSettings });
     this.rev = revision;
   }
   apply_change_set(json: string) {

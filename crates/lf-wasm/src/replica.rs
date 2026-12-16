@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use lf_board::net_settings::NetSettings;
 use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, Kiid, LayerSet, PcbLayerId};
 use lf_geom::{Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
@@ -71,6 +72,7 @@ pub struct Replica {
     scene: Scene,
     revision: u64,
     text_variables: BTreeMap<String, String>,
+    net_settings: NetSettings,
     camera: Camera,
     viewport: (f64, f64),
     mask: LayerMask,
@@ -100,6 +102,7 @@ impl Replica {
             scene,
             revision: 0,
             text_variables: BTreeMap::new(),
+            net_settings: NetSettings::default(),
             camera: Camera::default(),
             viewport: (size.0.max(1.0), size.1.max(1.0)),
             mask,
@@ -109,6 +112,11 @@ impl Replica {
             loaded: false,
             stale: false,
         }
+    }
+
+    /// The project's net settings, as the last snapshot gave them.
+    pub fn net_settings(&self) -> &NetSettings {
+        &self.net_settings
     }
 
     pub fn scene(&self) -> &Scene {
@@ -138,12 +146,15 @@ impl Replica {
         text: &str,
         revision: u64,
         text_variables: &str,
+        net_settings: &str,
     ) -> Result<(), String> {
         let variables = parse_variables(text_variables)?;
+        let net_settings = parse_net_settings(net_settings)?;
         let board = read_board(text).map_err(|e| format!("the board can't be read: {e}"))?;
         self.scene = Scene::build_with_variables(&board, &variables);
         self.board = board;
         self.text_variables = variables;
+        self.net_settings = net_settings;
         self.revision = revision;
         self.previews.clear();
         self.stale = false;
@@ -475,6 +486,13 @@ fn finite(values: &[f64]) -> Result<(), String> {
     } else {
         Err("a number was not finite".into())
     }
+}
+
+fn parse_net_settings(json: &str) -> Result<NetSettings, String> {
+    if json.trim().is_empty() {
+        return Ok(NetSettings::default());
+    }
+    serde_json::from_str(json).map_err(|e| format!("net settings must be an object: {e}"))
 }
 
 fn parse_variables(json: &str) -> Result<BTreeMap<String, String>, String> {

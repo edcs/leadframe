@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::net_settings::NetSettings;
+
 /// `NETCLASS`: the routing rules shared by a group of nets. A field is `None` when the class
 /// leaves it to the default class.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -21,6 +23,13 @@ pub struct NetClass {
     pub diff_pair_width: Option<i32>,
     pub diff_pair_gap: Option<i32>,
     pub diff_pair_via_gap: Option<i32>,
+    /// `GetWireWidth`, a schematic width, kept in mils as the file gives it. Only whether it
+    /// is set matters here: it decides whether a net's classes need the default class.
+    pub wire_width: Option<i32>,
+    /// `GetBusWidth`, as `wire_width`.
+    pub bus_width: Option<i32>,
+    /// `GetTuningProfile`; empty when the class has none.
+    pub tuning_profile: String,
 }
 
 impl NetClass {
@@ -50,4 +59,7 @@ pub struct ProjectSettings {
     /// `board.design_settings.rules`: the board's design rule minima, as the JSON the file
     /// holds. `Null` when the file has none.
     pub design_rules: serde_json::Value,
+    /// `net_settings`: the classes plus the pattern and explicit assignments that give each
+    /// net its classes.
+    pub net_settings: NetSettings,
 }

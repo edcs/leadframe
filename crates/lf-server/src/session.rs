@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use axum::extract::ws::Utf8Bytes;
 use lf_api::{ApiError, BoardInfo, Command, Document, Envelope, board_info};
+use lf_board::net_settings::NetSettings;
 use lf_commit::Origin;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
@@ -459,6 +460,7 @@ impl Session {
         let text = lf_pcb_io::write_board_transport(&self.doc.board)
             .map_err(|e| ApiError::unsupported(format!("the board can't be sent as text: {e}")))?;
         let empty = std::collections::BTreeMap::new();
+        let no_net_settings = NetSettings::default();
         let frame = SnapshotFrame {
             kind: "snapshot",
             board: &self.doc.key,
@@ -469,6 +471,11 @@ impl Session {
                 .project
                 .as_ref()
                 .map_or(&empty, |p| &p.text_variables),
+            net_settings: self
+                .doc
+                .project
+                .as_ref()
+                .map_or(&no_net_settings, |p| &p.net_settings),
         };
         let json = serde_json::to_string(&frame)
             .map_err(|e| ApiError::internal(format!("the snapshot can't be written: {e}")))?;
@@ -503,6 +510,7 @@ struct SnapshotFrame<'a> {
     revision: u64,
     text: &'a str,
     text_variables: &'a std::collections::BTreeMap<String, String>,
+    net_settings: &'a NetSettings,
 }
 
 #[cfg(test)]

@@ -66,17 +66,19 @@ impl Viewer {
     }
 
     /// Replaces the board with the server's snapshot: its `.kicad_pcb` text, its revision,
-    /// and its `text_variables` as a JSON object of strings (`"{}"` when it has none). The
-    /// first snapshot fits the view to the board.
+    /// its `text_variables` as a JSON object of strings (`"{}"` when it has none) and its
+    /// `net_settings` as the `.kicad_pro` object (`"{}"` when it has none). The first snapshot
+    /// fits the view to the board.
     pub fn load_snapshot(
         &mut self,
         text: &str,
         revision: f64,
         text_variables_json: &str,
+        net_settings_json: &str,
     ) -> Result<(), JsValue> {
         let revision = revision_of(revision)?;
         self.replica
-            .load_snapshot(text, revision, text_variables_json)
+            .load_snapshot(text, revision, text_variables_json, net_settings_json)
             .map_err(js_error)
     }
 

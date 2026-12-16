@@ -16,6 +16,7 @@ pub mod footprint_transform;
 pub mod item_layers;
 pub mod kiid;
 pub mod layer;
+pub mod net_settings;
 pub mod netinfo;
 pub mod pad;
 pub mod pad_shape;

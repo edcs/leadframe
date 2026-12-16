@@ -17,7 +17,7 @@ fn loaded() -> Replica {
         .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb");
     let mut replica = Replica::new((800.0, 600.0));
     replica
-        .load_snapshot(&std::fs::read_to_string(path).unwrap(), 3, "{}")
+        .load_snapshot(&std::fs::read_to_string(path).unwrap(), 3, "{}", "{}")
         .unwrap();
     replica
 }
@@ -77,8 +77,12 @@ fn bad_input_is_an_error_not_a_panic() {
     assert!(replica.preview_move(&id, f64::NAN, 0.0).is_err());
     assert!(replica.preview_move(&id, 1e30, 0.0).is_err());
     assert!(replica.zoom_at(0.0, 0.0, 0.0).is_err());
-    assert!(replica.load_snapshot("", 0, "{}").is_err());
-    assert!(replica.load_snapshot("(kicad_pcb)", 0, "[1]").is_err());
+    assert!(replica.load_snapshot("", 0, "{}", "{}").is_err());
+    assert!(
+        replica
+            .load_snapshot("(kicad_pcb)", 0, "[1]", "{}")
+            .is_err()
+    );
     assert_eq!(replica.revision(), 3, "a refused snapshot changes nothing");
 }
 
@@ -113,7 +117,7 @@ fn legacy_replica() -> (lf_board::Board, Replica) {
     let server = legacy_server();
     let mut replica = Replica::new((800.0, 600.0));
     replica
-        .load_snapshot(&write_board_transport(&server).unwrap(), 0, "{}")
+        .load_snapshot(&write_board_transport(&server).unwrap(), 0, "{}", "{}")
         .unwrap();
     (server, replica)
 }
@@ -157,7 +161,7 @@ fn a_set_that_fails_its_checks_changes_nothing_and_goes_stale() {
     let error = replica.apply_change_set(&good.to_string()).unwrap_err();
     assert!(error.contains("stale"), "{error}");
     replica
-        .load_snapshot(&write_board_transport(&server).unwrap(), 5, "{}")
+        .load_snapshot(&write_board_transport(&server).unwrap(), 5, "{}", "{}")
         .unwrap();
     assert!(!replica.is_stale());
     let next = json!({"revision": 6, "items": [item(&server, &keys[0])]});
@@ -184,7 +188,7 @@ fn layers_go_by_the_user_s_names() {
 )
 "#;
     let mut replica = Replica::new((800.0, 600.0));
-    replica.load_snapshot(text, 1, "{}").unwrap();
+    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
     let names: Vec<String> = replica.layers().into_iter().map(|l| l.name).collect();
     assert!(names.contains(&"Top".to_string()), "{names:?}");
     assert!(names.contains(&"B.Cu".to_string()), "{names:?}");
@@ -206,7 +210,7 @@ fn an_item_with_no_text_that_stays_is_kept() {
 )
 "#;
     let mut replica = Replica::new((800.0, 600.0));
-    replica.load_snapshot(text, 1, "{}").unwrap();
+    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
     let set = json!({"revision": 2, "items": [
         {"id": "00000000-0000-0000-0000-0000000000a1", "deleted": false, "sexpr": null}
     ]});
@@ -228,7 +232,7 @@ fn fit_frames_the_board_outline_not_a_stray_track() {
 )
 "#;
     let mut replica = Replica::new((800.0, 600.0));
-    replica.load_snapshot(text, 1, "{}").unwrap();
+    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
     replica.fit();
     let camera = replica.camera();
     let mm = 1_000_000.0;
@@ -241,4 +245,18 @@ fn fit_frames_the_board_outline_not_a_stray_track() {
         "{camera:?}"
     );
     assert!(camera.iu_per_px < 0.1 * mm, "{camera:?}");
+}
+
+#[test]
+fn a_snapshot_carries_net_settings() {
+    let mut replica = Replica::new((100.0, 100.0));
+    let settings = r#"{"classes":[],"netclass_patterns":[{"netclass":"POWER","pattern":"GND"}],"netclass_assignments":{}}"#;
+    replica
+        .load_snapshot("(kicad_pcb)", 1, "{}", settings)
+        .unwrap();
+    assert_eq!(
+        replica.net_settings().effective_classes("GND"),
+        ["POWER", "Default"]
+    );
+    assert!(replica.load_snapshot("(kicad_pcb)", 2, "{}", "[1").is_err());
 }
