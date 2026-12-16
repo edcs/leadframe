@@ -865,6 +865,63 @@ fn layer_wildcards_are_not_lossy() {
     assert_eq!(lf_api::document::lossy_reason(&board), None);
 }
 
+/// A move or a turn that would put one of a footprint's children past the coordinate range is
+/// refused before anything changes, though the footprint's own position is in range.
+#[test]
+fn a_move_or_turn_that_pushes_a_child_out_of_range_is_refused() {
+    let dir = scratch("child_out_of_range");
+    let pad = |n: u8, x: i32, y: i32| {
+        format!(
+            "(pad \"{n}\" smd rect (at {x} {y}) (size 1 1) (layers \"F.Cu\") (uuid \"00000000-0000-0000-0000-00000000000{n}\"))"
+        )
+    };
+    let text = format!(
+        "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+         (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user \"F.Silkscreen\"))\n\
+         (footprint \"Lib:Part\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-0000000000f1\") (at 2140 0)\n\
+         (property \"Reference\" \"U1\" (at 0 0 0) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-0000000000f2\") (effects (font (size 1 1) (thickness 0.15))))\n\
+         {}\n{}\n{}))\n",
+        pad(1, 5, 0),
+        pad(2, 0, 8),
+        pad(3, 0, -8)
+    );
+    std::fs::write(dir.join("edge.kicad_pcb"), text).unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "edge.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let before = board(&ws).clone();
+    // The range ends a little past 2147 mm. The anchor fits each time; the pad 5 mm to its
+    // right doesn't after the move, and one of the pads 8 mm above and below doesn't after
+    // a quarter turn either way.
+    for command in [mv("U1", 2147.0, 0.0), rot("U1", 90.0), rot("U1", -90.0)] {
+        let err = run(&mut ws, command.clone()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{command:?}: {err}");
+        assert!(err.message.contains("range"), "{err}");
+        assert_eq!(revision(&ws), 0);
+        assert_eq!(board(&ws), &before);
+    }
+    // In a batch the step fails as `invalid_argument`, and the steps before it come off.
+    let err = run(
+        &mut ws,
+        Command::Batch {
+            commands: vec![mv("U1", 2141.0, 0.0), mv("U1", 2147.0, 0.0)],
+            expected_revision: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::BatchFailed, "{err}");
+    assert!(err.message.contains("invalid_argument"), "{err}");
+    assert_eq!(board(&ws), &before);
+    // Inside the range it moves.
+    run(&mut ws, mv("U1", 2141.0, 0.0)).unwrap();
+    assert_eq!(revision(&ws), 1);
+}
+
 /// A real loss is still found: the writer never writes a legacy net class, which KiCad moves
 /// to the project file.
 #[test]

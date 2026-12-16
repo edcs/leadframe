@@ -53,6 +53,54 @@ impl Board {
         }
     }
 
+    /// Refuses a transform that would put the footprint's anchor or any board value of its
+    /// children outside the `i32` range, before anything changes. Children keep library
+    /// values, so each of their points is placed by `transform`; a reference image keeps a
+    /// board position, which follows the footprint from `old` to `transform`.
+    fn check_in_range(
+        &self,
+        id: &ItemId,
+        old: &TransformTrs,
+        transform: &TransformTrs,
+    ) -> Result<(), BoardError> {
+        let Some(BoardItem::Footprint(fp)) = self.item(id) else {
+            return Err(BoardError::NotAFootprint(*id));
+        };
+        let fits = |(x, y): (f64, f64)| {
+            let range = f64::from(i32::MIN)..=f64::from(i32::MAX);
+            range.contains(&x.round()) && range.contains(&y.round())
+        };
+        let placed = |p: &Vector2I| fits(transform.apply_f64(f64::from(p.x), f64::from(p.y)));
+        let followed = |p: &Vector2I| {
+            let (x, y) = old.inverse_apply_f64(f64::from(p.x), f64::from(p.y));
+            fits(transform.apply_f64(x, y))
+        };
+        let mut points: Vec<Vector2I> = vec![Vector2I::default()];
+        let children = fp
+            .fields
+            .iter()
+            .chain(&fp.drawings)
+            .chain(&fp.pads)
+            .chain(&fp.zones)
+            .chain(&fp.points);
+        for child in children {
+            match self.item(child) {
+                Some(BoardItem::ReferenceImage(image)) => {
+                    if !followed(&image.pos) {
+                        return Err(BoardError::OutOfRange { footprint: *id });
+                    }
+                }
+                Some(item) => library_points(item, &mut points),
+                None => {}
+            }
+        }
+        if points.iter().all(placed) {
+            Ok(())
+        } else {
+            Err(BoardError::OutOfRange { footprint: *id })
+        }
+    }
+
     /// Sets the footprint's transform, then lets each child refresh what it stores from it:
     /// the `OnFootprintTransformed` loop of `SetPosition` and `SetOrientation`.
     ///
@@ -65,6 +113,7 @@ impl Board {
         rotation: Option<EdaAngle>,
     ) -> Result<(), BoardError> {
         let (old, fields, drawings) = self.footprint_parts(id)?;
+        self.check_in_range(id, &old, &transform)?;
         let delta = transform.translate - old.translate;
         let arena = self.arena_mut();
         let mut zones = Vec::new();
@@ -145,7 +194,22 @@ impl Board {
             return Ok(());
         }
         let new_orientation = transform.rotate + angle;
+        let (x, y) = lf_geom::rotate_point_f64(
+            f64::from(transform.translate.x) - f64::from(centre.x),
+            f64::from(transform.translate.y) - f64::from(centre.y),
+            angle,
+        );
+        let (x, y) = (x + f64::from(centre.x), y + f64::from(centre.y));
+        let range = f64::from(i32::MIN)..=f64::from(i32::MAX);
+        if !range.contains(&x.round()) || !range.contains(&y.round()) {
+            return Err(BoardError::OutOfRange { footprint: *id });
+        }
         let new_pos = transform.translate.rotate_about(centre, angle);
+        let mut turned = transform;
+        turned.translate = new_pos;
+        turned.rotate = new_orientation;
+        turned.rotate.normalize180();
+        self.check_in_range(id, &transform, &turned)?;
         self.set_footprint_position(id, new_pos)?;
         self.set_footprint_orientation(id, new_orientation)?;
 
@@ -297,6 +361,51 @@ impl Board {
             self.rotate_footprint(id, centre, EdaAngle::ANGLE_180)?;
         }
         Ok(())
+    }
+}
+
+/// The library-frame points of a footprint's child that the footprint's transform places on
+/// the board: positions, ends, corners, control points and outline vertices.
+fn library_points(item: &BoardItem, out: &mut Vec<Vector2I>) {
+    fn shape(s: &crate::Shape, out: &mut Vec<Vector2I>) {
+        out.extend([
+            s.start,
+            s.end,
+            s.arc_mid,
+            s.bezier_c1,
+            s.bezier_c2,
+            s.ellipse.center,
+        ]);
+        poly(&s.poly, out);
+    }
+    fn poly(p: &lf_geom::ShapePolySet, out: &mut Vec<Vector2I>) {
+        out.extend(
+            p.polys
+                .iter()
+                .flatten()
+                .flat_map(|c| c.points.iter().copied()),
+        );
+    }
+    match item {
+        BoardItem::Field(f) => out.push(f.text.text.pos),
+        BoardItem::Text(t) => out.push(t.text.pos),
+        BoardItem::TextBox(t) => {
+            out.push(t.text.pos);
+            shape(&t.shape, out);
+        }
+        BoardItem::Shape(s) => shape(s, out),
+        BoardItem::Pad(p) => out.push(p.lib_pos),
+        BoardItem::Zone(z) => poly(&z.outline, out),
+        BoardItem::Point(p) => out.push(p.lib_pos),
+        BoardItem::Barcode(b) => out.push(b.lib_pos),
+        BoardItem::Dimension(d) => out.extend([d.start, d.end, d.text.text.pos]),
+        BoardItem::Table(t) => {
+            for cell in &t.cells {
+                out.push(cell.text_box.text.pos);
+                shape(&cell.text_box.shape, out);
+            }
+        }
+        _ => {}
     }
 }
 

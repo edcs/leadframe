@@ -57,6 +57,9 @@ pub enum BoardError {
     /// A flip mirrors a reference image's pixels, and KiCad then writes the image again with
     /// its own encoder, which this port can't match byte for byte.
     FlipRewritesImage { footprint: ItemId },
+    /// Moving or turning the footprint would put it, or one of its children, outside the
+    /// coordinate range: a board coordinate is an `i32` of nanometres.
+    OutOfRange { footprint: ItemId },
 }
 
 impl fmt::Display for BoardError {
@@ -70,6 +73,10 @@ impl fmt::Display for BoardError {
             BoardError::FlipRewritesImage { footprint } => write!(
                 f,
                 "footprint {footprint} holds a reference image, which a flip would have to mirror and encode again"
+            ),
+            BoardError::OutOfRange { footprint } => write!(
+                f,
+                "moving footprint {footprint} there would put it or one of its children outside the board's coordinate range"
             ),
             BoardError::UntypedFootprintChild { footprint, kind } => write!(
                 f,
