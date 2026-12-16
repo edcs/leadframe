@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseGROUP, parseGROUP_members, parseCONSTRAINT, resolveGroups, resolveConstraints) @ 2608f6001b
-// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". `parseGROUP` and `parseCONSTRAINT` return the item, where KiCad queues it as a `GROUP_INFO` or `CONSTRAINT_INFO` and resolves the queue after the whole file is read; `resolve_groups` and `resolve_constraints` do that against the finished board. A member UUID that isn't a UUID reads as the nil UUID, where KiCad makes up a random one; neither names an item. A length constraint's value is converted to internal units when the constraint is read, and back when it is written, as KiCad does.
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseGROUP, parseGROUP_members, parseCONSTRAINT, resolveGroups, resolveConstraints), pcbnew/board.cpp (GroupsSanityCheck, GroupsSanityCheckInternal), common/eda_group.cpp (EDA_GROUP::AddItem) @ 2608f6001b
+// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". `parseGROUP` and `parseCONSTRAINT` return the item, where KiCad queues it as a `GROUP_INFO` or `CONSTRAINT_INFO` and resolves the queue after the whole file is read; `resolve_groups` and `resolve_constraints` do that against the finished board. A member UUID that isn't a UUID reads as the nil UUID, where KiCad makes up a random one; neither names an item. A length constraint's value is converted to internal units when the constraint is read, and back when it is written, as KiCad does. The group sanity check starts each chain at the first group in file order, where KiCad takes the first of an `unordered_set` of pointers.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `group` and `constraint`, and the pass that resolves what they refer to.
@@ -276,6 +276,18 @@ pub(crate) fn resolve_groups(board: &mut Board) {
         resolved.insert(group_key, kept);
     }
 
+    // `GroupsSanityCheck( true )`: no group cycles. The checks above refuse every link that
+    // would close one, as `EDA_GROUP::AddItem` does, so this finds nothing in a file read here,
+    // as in KiCad.
+    let board_level: Vec<ItemId> = order
+        .iter()
+        .filter(|k| owner.get(*k).copied().flatten().is_none())
+        .copied()
+        .collect();
+    for gone in groups_sanity_check(&board_level, &mut resolved) {
+        board.remove_item(&gone);
+    }
+
     // Write the resolved lists back as file UUIDs.
     for key in &order {
         let Some(list) = resolved.get(key) else {
@@ -311,6 +323,75 @@ pub(crate) fn resolve_groups(board: &mut Board) {
             g.layer = layer;
         }
     }
+}
+
+/// `BOARD::GroupsSanityCheck( true )` over the board's own groups and generators, in `groups`
+/// order, with `members` the resolved member lists: while a chain of parent groups loops,
+/// `GroupsSanityCheckInternal` finds the loop and the group it reached twice is removed, which
+/// takes it out of its parent's list. Gives the removed groups. KiCad starts each chain at
+/// whichever group its `unordered_set` gives first; this starts at the first in `groups`.
+fn groups_sanity_check(
+    groups: &[ItemId],
+    members: &mut HashMap<ItemId, Vec<ItemId>>,
+) -> Vec<ItemId> {
+    let mut removed = Vec::new();
+    loop {
+        let alive: Vec<ItemId> = groups
+            .iter()
+            .filter(|g| !removed.contains(*g))
+            .copied()
+            .collect();
+        // Each group has at most one parent group.
+        let mut parent: HashMap<ItemId, ItemId> = HashMap::new();
+        for g in &alive {
+            for m in members.get(g).into_iter().flatten() {
+                if alive.contains(m) {
+                    parent.insert(*m, *g);
+                }
+            }
+        }
+        let Some(group) = groups_sanity_check_internal(&alive, &parent) else {
+            return removed;
+        };
+        // `BOARD::Remove`: out of its parent group, then off the board.
+        if let Some(p) = parent.get(&group)
+            && let Some(list) = members.get_mut(p)
+        {
+            list.retain(|k| *k != group);
+        }
+        members.remove(&group);
+        removed.push(group);
+    }
+}
+
+/// `BOARD::GroupsSanityCheckInternal`: walks each chain of parent groups, and gives the first
+/// group seen twice in one chain.
+fn groups_sanity_check_internal(
+    groups: &[ItemId],
+    parent: &HashMap<ItemId, ItemId>,
+) -> Option<ItemId> {
+    let mut cycle_free: std::collections::HashSet<ItemId> = Default::default();
+    let mut to_check: Vec<ItemId> = groups.to_vec();
+    while let Some(&start) = to_check.first() {
+        let mut chain: Vec<ItemId> = Vec::new();
+        let mut group = start;
+        loop {
+            if chain.contains(&group) {
+                return Some(group);
+            }
+            if cycle_free.contains(&group) {
+                break;
+            }
+            chain.push(group);
+            to_check.retain(|k| *k != group);
+            match parent.get(&group) {
+                Some(p) => group = *p,
+                None => break,
+            }
+        }
+        cycle_free.extend(chain);
+    }
+    None
 }
 
 /// Whether `group` (transitively) holds `item`.
@@ -372,5 +453,45 @@ pub(crate) fn resolve_constraints(board: &mut Board) {
         if let Some(BoardItem::Constraint(c)) = board.item_mut(&key) {
             c.members = members;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(n: u8) -> ItemId {
+        let mut bytes = [0; 16];
+        bytes[15] = n;
+        Kiid::from_bytes(bytes)
+    }
+
+    /// A loop of three groups, which the read never builds: the walk from the first group
+    /// reaches it again, so that one goes, and leaves its parent's list.
+    #[test]
+    fn a_loop_of_three_groups_loses_the_group_reached_twice() {
+        let (a, b, c, t) = (key(1), key(2), key(3), key(9));
+        let mut members = HashMap::from([(a, vec![t, b]), (b, vec![c]), (c, vec![a])]);
+        assert_eq!(groups_sanity_check(&[a, b, c], &mut members), vec![a]);
+        assert_eq!(members.get(&c), Some(&vec![]));
+        assert_eq!(members.get(&b), Some(&vec![c]));
+        assert!(!members.contains_key(&a));
+    }
+
+    #[test]
+    fn a_group_holding_itself_is_removed_and_others_stay() {
+        let (a, b, t) = (key(1), key(2), key(9));
+        let mut members = HashMap::from([(a, vec![t]), (b, vec![b, a])]);
+        assert_eq!(groups_sanity_check(&[a, b], &mut members), vec![b]);
+        assert_eq!(members.get(&a), Some(&vec![t]));
+    }
+
+    #[test]
+    fn nested_groups_without_a_loop_are_kept() {
+        let (a, b, c) = (key(1), key(2), key(3));
+        let mut members = HashMap::from([(a, vec![b]), (b, vec![c]), (c, vec![])]);
+        let before = members.clone();
+        assert!(groups_sanity_check(&[a, b, c], &mut members).is_empty());
+        assert_eq!(members, before);
     }
 }

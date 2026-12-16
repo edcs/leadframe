@@ -63,6 +63,7 @@ pub(crate) fn format_plot_params(p: &PcbPlotParams) -> Node {
     items.push(boolean("pngantialias", p.png_antialias));
 
     items.push(boolean("plotframeref", p.plot_drawing_sheet));
+    // Written from the DXF plot mode; the reader reads `mode` and drops it, as KiCad's does.
     items.push(list(
         "mode",
         vec![int(if p.dxf_plot_mode == DxfOutlineMode::Sketch {

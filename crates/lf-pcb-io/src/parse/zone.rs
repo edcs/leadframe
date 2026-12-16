@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseZONE, parseZoneLayerProperty, and parseOutlinePoints through item_tokens.rs; the zone cases of parseBOARD_unchecked and parseFOOTPRINT_unchecked) @ 2608f6001b
-// Deliberate differences: (1) KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". (2) A zone read from a file older than 20250210 that has no `filled_areas_thickness` holds a stroked fill, which KiCad turns into polygons with `InflateWithLinkedHoles`; that and the legacy `fill_segments` (`TransformOvalToPolygon` and a boolean union) need polygon offsetting and booleans that aren't ported, so such a fill keeps its polygons as written and the segments are read and dropped. Neither occurs in a file at the current format. (3) A teardrop zone without a UUID gets KiCad's name-based one as its `uuid`, which the writer leaves out as KiCad does; the arena key follows from it. (4) KiCad adds a legacy zone's net to the board; the context records its name and the reader adds it.
+// Deliberate differences: (1) KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". (2) A zone read from a file older than 20250210 that has no `filled_areas_thickness` holds a stroked fill, which KiCad turns into polygons with `InflateWithLinkedHoles`; that and the legacy `fill_segments` (`TransformOvalToPolygon` and a boolean union) need polygon offsetting and booleans that aren't ported, so such a fill keeps its polygons as written and the segments are read and dropped; `read_board_reporting` counts each zone that differs from KiCad's this way. Neither occurs in a file at the current format. (3) A teardrop zone without a UUID gets KiCad's name-based one as its `uuid`, which the writer leaves out as KiCad does; the arena key follows from it. (4) KiCad adds a legacy zone's net to the board; the context records its name and the reader adds it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `zone`: a copper zone, a rule area or a teardrop area, on the board or in a footprint.
@@ -71,6 +71,9 @@ pub(crate) fn parse_zone(node: &Node, ctx: &mut ReadContext) -> Result<Zone, Rea
     // Each filled_polygon is concatenated per layer.
     let mut fills: BTreeMap<PcbLayerId, ShapePolySet> = BTreeMap::new();
     let mut added_filled_polygons = false;
+    // A fill from before 20250210 is drawn with a stroke, unless `filled_areas_thickness` says no.
+    let mut is_stroked_fill = ctx.version < 20250210;
+    let mut has_fill_segments = false;
     let mut fill_islands: Vec<(PcbLayerId, usize)> = Vec::new();
 
     let mut zone = Zone::default();
@@ -133,9 +136,10 @@ pub(crate) fn parse_zone(node: &Node, ctx: &mut ReadContext) -> Result<Zone, Rea
                 end(args, 1, S)?;
             }
             "filled_areas_thickness" => {
-                // Only the presence of the token matters to the stroked-fill conversion that
-                // isn't ported (see the header).
-                parse_bool(args, S)?;
+                // The change was made as a new token, so only `no` matters, not its absence.
+                if !parse_bool(args, S)? {
+                    is_stroked_fill = false;
+                }
             }
             "fill" => parse_fill(args, ctx, &mut zone)?,
             "placement" => parse_placement(args, &mut zone)?,
@@ -199,6 +203,7 @@ pub(crate) fn parse_zone(node: &Node, ctx: &mut ReadContext) -> Result<Zone, Rea
                     parse_xy(a.first(), S)?;
                     parse_xy(a.get(1), S)?;
                     end(a, 2, S)?;
+                    has_fill_segments = true;
                 }
             }
             "name" => {
@@ -248,12 +253,19 @@ pub(crate) fn parse_zone(node: &Node, ctx: &mut ReadContext) -> Result<Zone, Rea
     }
 
     if added_filled_polygons {
+        // KiCad grows a stroked fill by half the stroke width (see the header).
+        if is_stroked_fill && !zone.is_rule_area && zone.min_thickness > 0 {
+            crate::reader::note_drop(crate::reader::DROP_LEGACY_STROKED_FILL);
+        }
         for (layer, polys) in fills {
             zone.set_filled_polys_list(layer, polys);
         }
         for (layer, idx) in fill_islands {
             zone.set_is_island(layer, idx);
         }
+    } else if has_fill_segments {
+        // KiCad turns the segments into the fill when the zone has no fill polygons.
+        crate::reader::note_drop(crate::reader::DROP_FILL_SEGMENTS);
     }
 
     // Ensure keepout and non copper zones do not have a net (which has no sense for them).
@@ -564,13 +576,14 @@ fn parse_filled_polygon(
     added: &mut bool,
 ) -> Result<(), ReadError> {
     let mut rest = args;
-    let mut layer = zone.first_layer();
-    if let Some(first) = rest.first()
-        && first.head() == Some("layer")
-    {
-        layer = parse_board_item_layer(first.children(), ctx, S)?;
-        rest = &rest[1..];
-    }
+    let layer = match rest.first() {
+        Some(first) if first.head() == Some("layer") => {
+            rest = &rest[1..];
+            parse_board_item_layer(first.children(), ctx, S)?
+        }
+        // For legacy, single-layer zones.
+        _ => zone.first_layer(),
+    };
     let mut island = false;
     if let Some(first) = rest.first()
         && first.head() == Some("island")

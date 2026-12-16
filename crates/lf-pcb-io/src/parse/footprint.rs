@@ -527,7 +527,6 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
                 let key = ctx.alloc_id(point.uuid);
                 b.points.push((key, BoardItem::Point(Box::new(point))));
             }
-            // Families typed elsewhere: kept as written, in their place.
             "barcode" => {
                 let transform = b.fp.transform;
                 let barcode = parse_pcb_barcode(child, ctx, Some(&transform))?;

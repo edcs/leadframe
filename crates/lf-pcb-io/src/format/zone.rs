@@ -100,6 +100,8 @@ pub(crate) fn format_zone(zone: &Zone, board: Option<&Board>) -> Node {
     ));
 
     if zone.priority > 0 {
+        // KiCad prints the unsigned priority with `%d` (pcb_io_kicad_sexpr.cpp), so a value
+        // above `i32::MAX` comes out negative.
         items.push(list(
             "priority",
             vec![Node::Number((zone.priority as i32).to_string())],

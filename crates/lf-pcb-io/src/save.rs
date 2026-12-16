@@ -54,6 +54,40 @@ pub fn save_atomic(path: &Path, text: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// The temporary files beside `path` that a save of it can leave behind when the process dies
+/// mid-save: `<path>.<anything>.leadframe-tmp`, sorted. A save in progress has one too. They
+/// are only listed: another process may still be writing one.
+pub fn stray_temp_files(path: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let Some(name) = name.to_str() else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}.");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name().to_str().is_some_and(|n| {
+                n.len() > prefix.len() + TEMP_SUFFIX.len()
+                    && n.starts_with(&prefix)
+                    && n.ends_with(TEMP_SUFFIX)
+            })
+        })
+        .map(|e| e.path())
+        .collect();
+    found.sort();
+    found
+}
+
 /// Creates a temp file that didn't exist before, so cleanup never removes someone else's.
 fn create_temp(path: &Path) -> io::Result<(PathBuf, File)> {
     loop {
