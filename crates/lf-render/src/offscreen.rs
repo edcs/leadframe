@@ -21,7 +21,7 @@ use lf_geom::{IU_PER_MM, mm_to_iu};
 
 use crate::{
     Camera, ColorTheme, Emphasis, LayerMask, Overlay, RenderError, RenderLayer, Renderer, Scene,
-    ViewOptions,
+    SceneOptions, ViewOptions,
 };
 
 /// The margin added around the items a view focuses on, on each side, in millimetres, before
@@ -56,6 +56,21 @@ pub struct Options {
     pub text_variables: BTreeMap<String, String>,
     /// The colours; KiCad's default theme when left at its default.
     pub theme: ColorTheme,
+    /// Open the solder mask over pads by their mask margin, as KiCad's plotter does, rather
+    /// than at the pad's size as its view does ([`SceneOptions::plot_mask_margins`]). Only the
+    /// render check against plots sets it.
+    pub plot_mask_margins: bool,
+}
+
+/// The scene [`render`] draws `board` with for `opts`: [`render_scene`] takes one built so.
+pub fn scene(board: &Board, opts: &Options) -> Scene {
+    Scene::build_with_options(
+        board,
+        &opts.text_variables,
+        SceneOptions {
+            plot_mask_margins: opts.plot_mask_margins,
+        },
+    )
 }
 
 /// A picture: its RGBA pixels, row by row from the top, and the view it shows.
@@ -157,11 +172,11 @@ pub fn render(
     px: u32,
     opts: &Options,
 ) -> Result<RgbaImage, OffscreenError> {
-    let mut scene = Scene::build_with_variables(board, &opts.text_variables);
+    let mut scene = scene(board, opts);
     render_scene(board, &mut scene, view, layers, px, opts)
 }
 
-/// [`render`] with a scene already built from `board` (with `opts`'s text variables), so many
+/// [`render`] with a scene already built from `board` by [`scene`], so many
 /// pictures of one board tessellate it once. The scene's pad numbers and net names are drawn
 /// again for this picture's view.
 pub fn render_scene(

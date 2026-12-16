@@ -154,90 +154,12 @@
 # here; a layer listed that passes fails the check.
 [render_exceptions]
 
-[render_exceptions."vendor/kicad/demos/cm5_minima/CM5_MINIMA_3.kicad_pcb"]
-"F.Mask" = "pads with their own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "pads with their own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pcb"]
-"F.Mask" = "pads with their own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
 [render_exceptions."vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb"]
 "B.Paste" = "circles narrower than their line: SVG_PLOTTER::Circle fills them by radius after it has written a stroked style, so the SVG draws each as a ring a line wider than the circle KiCad means"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb"]
-"F.Mask" = "a pad with its own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "a pad with its own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/c4_motherboard.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/complex_hierarchy.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/ipc2581/round_unequal_drill.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/issue14650/KiCAD_Fiducial.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/issue22751/issue22751.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/issue24643/issue24643.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/issue24951/issue24951.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/issue25101.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/issue2904.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/issue4257.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/issue5102.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/issue5567.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/issue6039.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/issue7086.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/odbpp/custom_pad_mask_split.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/odbpp/pad_margin_shapes.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/padstacks.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/solder_mask_bridge_test.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
 
 [render_exceptions."vendor/kicad/qa/data/pcbnew/soldermask_bridge_all_tracks.kicad_pcb"]
 "F.Cu" = "an NPTH pad as big as its hole: the plot leaves out copper of a round or oval NPTH pad whose size is its drill's (PlotLayer's SkipPlotNPTH_Pads), whatever the drill's shape; the view draws it, as PAD::FlashLayer only drops one with a matching drill shape"
 "B.Cu" = "an NPTH pad as big as its hole: the plot leaves out copper of a round or oval NPTH pad whose size is its drill's (PlotLayer's SkipPlotNPTH_Pads), whatever the drill's shape; the view draws it, as PAD::FlashLayer only drops one with a matching drill shape"
-
-[render_exceptions."vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb"]
-"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
 
 [render_exceptions."vendor/kicad/qa/data/pcbnew/zone_filler.kicad_pcb"]
 "F.Mask" = "the board's solder mask minimum web width (1 mm): the plot joins mask openings closer than it (PlotSolderMaskLayer), the view draws each opening alone"
@@ -271,6 +193,7 @@
 "In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
 
 [render_gaps."vendor/kicad/qa/data/pcbnew/odbpp/custom_pad_mask_split.kicad_pcb"]
+"F.Mask" = "a custom pad's mask margin: Leadframe draws a custom pad's primitives one by one and doesn't grow or shrink them by a margin, where KiCad merges and inflates them (PAD::TransformShapeToPolygon with a clearance)"
 "B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
 
 [render_gaps."vendor/kicad/qa/data/pcbnew/odbpp/pad_margin_shapes.kicad_pcb"]

@@ -792,13 +792,15 @@ fn check_board(
     tally.boards += 1;
     let exceptions = allow.render_exceptions.get(rel);
     let gaps = allow.render_gaps.get(rel);
-    let mut scene = lf_render::Scene::build_with_variables(&board, &text_variables);
-    let masks = masks(&board, &mut scene);
+    // The plot opens the mask over a pad by its margin, where the view doesn't.
     let opts = Options {
         text_variables,
         theme: offscreen::coverage_theme(),
+        plot_mask_margins: true,
         ..Options::default()
     };
+    let mut scene = offscreen::scene(&board, &opts);
+    let masks = masks(&board, &mut scene);
     let mut excepted_seen = BTreeSet::new();
     for (layer, _) in board.layers.iter() {
         let name = layer.standard_name();

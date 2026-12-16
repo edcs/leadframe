@@ -36,8 +36,8 @@ use lf_inspect::image_decode::Decoded;
 use crate::layers::{PAD_TECH_LAYERS, RenderLayer, draw_order};
 use crate::tessellate::{ArcGeom, Mesh, NO_OFFSET, Offset, Point, pack_offset, unpack_offset};
 use lf_board::pad_shape::{
-    PadPolygon, effective_hole_shape, round_rect_radius, solder_paste_margin,
-    transform_shape_to_polygon,
+    PadPolygon, effective_hole_shape, round_rect_radius, solder_mask_expansion,
+    solder_paste_margin, transform_shape_to_polygon,
 };
 use lf_board::text_vars::TextReads;
 use lf_geom::flatten::{bezier_points, poly_contours};
@@ -364,6 +364,16 @@ pub struct Scene {
     /// A stamp taken whenever the scene may have changed, from the same counter as the mesh
     /// stamps, so no two scenes or states share one.
     generation: u64,
+    options: SceneOptions,
+}
+
+/// Ways a scene may draw other than as KiCad's view does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SceneOptions {
+    /// Open the solder mask over a pad by its mask margin, as KiCad's plotter does
+    /// (`PlotStandardLayer`'s `GetSolderMaskExpansion`), where the view draws the opening at
+    /// the pad's size. For comparing with a plot; the editor never sets it.
+    pub plot_mask_margins: bool,
 }
 
 impl Scene {
@@ -376,7 +386,17 @@ impl Scene {
     /// [`Scene::build`] with the project's `text_variables` (from its `.kicad_pro`, as the
     /// server's snapshot carries them), so `${REVISION}` and the like resolve in text.
     pub fn build_with_variables(board: &Board, text_variables: &BTreeMap<String, String>) -> Scene {
-        Scene::build_with_cache(board, text_variables, HashMap::new())
+        Scene::build_with_options(board, text_variables, SceneOptions::default())
+    }
+
+    /// [`Scene::build_with_variables`] with `options`, which change what is drawn from what
+    /// the view draws (see [`SceneOptions`]).
+    pub fn build_with_options(
+        board: &Board,
+        text_variables: &BTreeMap<String, String>,
+        options: SceneOptions,
+    ) -> Scene {
+        Scene::build_with_cache(board, text_variables, HashMap::new(), options)
     }
 
     /// Builds the scene, reusing the decoded images in `decoded`; those no image on the board
@@ -385,6 +405,7 @@ impl Scene {
         board: &Board,
         text_variables: &BTreeMap<String, String>,
         decoded: HashMap<u64, Arc<Decoded>>,
+        options: SceneOptions,
     ) -> Scene {
         let mut scene = Scene {
             generation: next_stamp(),
@@ -401,10 +422,11 @@ impl Scene {
             drill: Arc::new(marker::DrillMarks::of(board)),
             names: netname::Names::default(),
             nets: HashMap::new(),
+            options,
         };
         let vars = scene.text_variables.clone();
         let drill = scene.drill.clone();
-        let ctx = Context::new(board, &vars, &drill);
+        let ctx = Context::new(board, &vars, &drill, scene.options);
         for child in &board.children {
             if let BoardChild::Item(id) = child {
                 scene.add_owner(&ctx, *id);
@@ -440,7 +462,7 @@ impl Scene {
             let inspector = self.inspector.take();
             let decoded = std::mem::take(&mut self.decoded);
             let view = self.names.view();
-            *self = Scene::build_with_cache(board, text_variables, decoded);
+            *self = Scene::build_with_cache(board, text_variables, decoded, self.options);
             if let Some(mut inspector) = inspector {
                 inspector.set_text_variables(board, text_variables.clone());
                 let _ = self.inspector.set(inspector);
@@ -577,7 +599,8 @@ impl Scene {
         // The names of what changed, if the view shows them.
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
-        self.names.refresh(&Context::new(board, &vars, &drill));
+        self.names
+            .refresh(&Context::new(board, &vars, &drill, self.options));
     }
 
     /// Lays out the pad numbers and net names for a view of `viewport`
@@ -595,7 +618,7 @@ impl Scene {
         }
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
-        let ctx = Context::new(board, &vars, &drill);
+        let ctx = Context::new(board, &vars, &drill, self.options);
         let changed = self.names.lay_out(&ctx, viewport, scale, false);
         if changed {
             self.generation = next_stamp();
@@ -647,7 +670,7 @@ impl Scene {
         }
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
-        let ctx = Context::new(board, &vars, &drill);
+        let ctx = Context::new(board, &vars, &drill, self.options);
         for owner in top_level {
             let drawn = self.add_owner(&ctx, owner);
             touched.extend(drawn);
@@ -1002,6 +1025,7 @@ struct Context<'a> {
     drill: &'a marker::DrillMarks,
     /// The nets' display names, worked out the first time a net name is drawn.
     display_names: std::cell::OnceCell<netname::DisplayNames>,
+    options: SceneOptions,
 }
 
 impl<'a> Context<'a> {
@@ -1009,6 +1033,7 @@ impl<'a> Context<'a> {
         board: &'a Board,
         variables: &'a BTreeMap<String, String>,
         drill: &'a marker::DrillMarks,
+        options: SceneOptions,
     ) -> Context<'a> {
         let mut enabled = LayerSet::new();
         for (layer, _) in board.layers.iter() {
@@ -1022,6 +1047,7 @@ impl<'a> Context<'a> {
             copper_count: board.layers.copper_layer_count().max(2),
             drill,
             display_names: std::cell::OnceCell::new(),
+            options,
         }
     }
 
@@ -1522,10 +1548,16 @@ fn draw_pad(ctx: &Context, sink: &mut Sink, pad: &Pad, fp: Option<&Footprint>) {
         {
             continue;
         }
-        // The mask opening draws at the pad's size in filled mode; paste shrinks or grows.
+        // The mask opening draws at the pad's size in filled mode (unless drawn as plotted);
+        // paste shrinks or grows.
         let margin = if layer == PcbLayerId::F_PASTE || layer == PcbLayerId::B_PASTE {
             let m = solder_paste_margin(pad, layer, fp.map(|f| (f, &f.transform)), ctx.board);
             (m.x, m.y)
+        } else if ctx.options.plot_mask_margins
+            && (layer == PcbLayerId::F_MASK || layer == PcbLayerId::B_MASK)
+        {
+            let m = solder_mask_expansion(pad, layer, fp.map(|f| (f, &f.transform)), ctx.board);
+            (m, m)
         } else {
             (0, 0)
         };

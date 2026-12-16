@@ -10,7 +10,9 @@ use lf_board::{
     PadAttrib, PcbLayerId, Shape, ShapeKind, Text, Track, Via, ViaType, Zone,
 };
 use lf_geom::{EdaAngle, ShapeLineChain, ShapePolySet, Vector2I, mm_to_iu};
-use lf_render::{Camera, Color, ColorTheme, LayerMask, RenderLayer, Scene, pick_footprint};
+use lf_render::{
+    Camera, Color, ColorTheme, LayerMask, RenderLayer, Scene, SceneOptions, pick_footprint,
+};
 
 fn header() -> Header {
     Header {
@@ -1077,4 +1079,24 @@ fn a_track_arc_whose_middle_is_past_its_end_draws_the_short_arc() {
     let scene = Scene::build(&board);
     let [x0, y0, x1, y1] = bounds_mm(&scene, RenderLayer::Board(PcbLayerId::F_CU));
     assert!(x1 - x0 < 2.0 && y1 - y0 < 1.0, "{:?}", [x0, y0, x1, y1]);
+}
+
+/// The view draws a pad's mask opening at the pad's size; drawn as plotted, it opens by the
+/// pad's mask margin (`GetSolderMaskExpansion`), here the board's.
+#[test]
+fn a_pad_opens_the_mask_by_its_margin_only_when_drawn_as_plotted() {
+    let mut board = Board::new(header());
+    board.design_settings.solder_mask_expansion = mm(0.1);
+    add_footprint(&mut board, id(1), id(2), pt(5.0, 5.0), 1.0, false);
+    let mask = RenderLayer::PadTech(PcbLayerId::F_MASK);
+    let view = Scene::build(&board);
+    assert_eq!(bounds_mm(&view, mask), [4.5, 4.5, 5.5, 5.5]);
+    let plotted = Scene::build_with_options(
+        &board,
+        &Default::default(),
+        SceneOptions {
+            plot_mask_margins: true,
+        },
+    );
+    assert_eq!(bounds_mm(&plotted, mask), [4.4, 4.4, 5.6, 5.6]);
 }
