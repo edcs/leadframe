@@ -57,3 +57,26 @@ fn unterminated_string_and_trailing_text() {
     assert!(parse("(a) b").is_err());
     assert!(parse(")").is_err());
 }
+
+#[test]
+fn deep_nesting_is_a_parse_error_not_a_crash() {
+    // Run on a small stack, like a tokio blocking thread, so unbounded recursion would abort.
+    let handle = std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let deep = "(a ".repeat(20_000) + &")".repeat(20_000);
+            parse(&deep)
+        })
+        .unwrap();
+    let err = handle.join().unwrap().unwrap_err();
+    assert!(err.message.contains("nested too deeply"), "{err}");
+    assert_eq!(err.line, 1);
+}
+
+#[test]
+fn nesting_up_to_the_limit_parses() {
+    let ok = "(a ".repeat(256) + &")".repeat(256);
+    assert!(parse(&ok).is_ok());
+    let over = "(a ".repeat(257) + &")".repeat(257);
+    assert!(parse(&over).is_err());
+}
