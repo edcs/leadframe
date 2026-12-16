@@ -161,9 +161,9 @@ pub struct ItemDetail {
     /// The item that owns this one (a pad's footprint), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
-    /// The item as KiCad writes it. An item a footprint owns is given in the footprint's
-    /// frame, as the board file holds it. Null for an item KiCad writes nothing for, such as
-    /// an empty group.
+    /// The item as KiCad writes it, except that every item carries its id as `(uuid ...)`,
+    /// as change sets do. An item a footprint owns is given in the footprint's frame, as the
+    /// board file holds it. Null for an item KiCad writes nothing for, such as an empty group.
     pub sexpr: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footprint: Option<FootprintDetail>,

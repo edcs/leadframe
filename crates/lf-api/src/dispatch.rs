@@ -627,9 +627,11 @@ impl Document {
     }
 }
 
-/// The item as the board file writes it, or `None` when KiCad writes nothing for it.
+/// The item as the board file writes it, but with every item's key written as its UUID, as a
+/// change set has it, or `None` when KiCad writes nothing for it. A pad or a field is written
+/// on its own, as on the clipboard.
 fn written(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::WriteError> {
-    lf_pcb_io::item_to_sexpr_in(board, id).map(|text| (!text.is_empty()).then_some(text))
+    lf_pcb_io::item_to_sexpr_in_transport(board, id).map(|text| (!text.is_empty()).then_some(text))
 }
 
 /// [`written`] for a change set: the item's keys are written as its UUIDs, so a replica reads

@@ -128,7 +128,7 @@
       "type": "object"
     },
     {
-      "description": "Describe one item in full: its kind, its owner if it has one, and its KiCad S-expression. A footprint also gets its fields and its pads with their board positions (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a footprint's reference designator when only one footprint has it. Errors: `not_found`, `ambiguous_ref`.",
+      "description": "Describe one item in full: its kind, its owner if it has one, and its KiCad S-expression, in which every item carries its id as `(uuid ...)`, as in change sets, even where the file gave it none. A footprint also gets its fields and its pads with their board positions (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a footprint's reference designator when only one footprint has it. Errors: `not_found`, `ambiguous_ref`.",
       "properties": {
         "command": {
           "const": "get_item",

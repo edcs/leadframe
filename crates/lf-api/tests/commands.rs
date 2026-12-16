@@ -830,3 +830,43 @@ fn a_batch_longer_than_the_cap_is_refused() {
     )
     .unwrap();
 }
+
+/// `get_item` writes items as change sets do: every item carries its arena key as its UUID,
+/// so a footprint whose pads the file gave no UUID still names each pad by its id.
+#[test]
+fn get_item_names_every_item_by_its_id() {
+    let dir = scratch("get_item_transport");
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+        (footprint \"R\" (layer \"F.Cu\") (at 10 10)\n\
+          (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\"))\n\
+          (pad \"1\" smd rect (at -1 0) (size 1 1) (layers \"F.Cu\"))\n\
+          (pad \"2\" smd rect (at 1 0) (size 1 1) (layers \"F.Cu\"))\n\
+        )\n)\n";
+    std::fs::write(dir.join("bare.kicad_pcb"), text).unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "bare.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let item = run(&mut ws, Command::GetItem { id: "R1".into() }).unwrap();
+    let sexpr = item["sexpr"].as_str().unwrap();
+    assert!(
+        sexpr.contains(&format!("(uuid \"{}\")", item["id"].as_str().unwrap())),
+        "{sexpr}"
+    );
+    let pads = item["footprint"]["pads"].as_array().unwrap();
+    assert_eq!(pads.len(), 2);
+    for pad in pads {
+        let id = pad["id"].as_str().unwrap();
+        assert!(
+            sexpr.contains(&format!("(uuid \"{id}\")")),
+            "{id} in {sexpr}"
+        );
+        let detail = run(&mut ws, Command::GetItem { id: id.into() }).unwrap();
+        let own = detail["sexpr"].as_str().unwrap();
+        assert!(own.contains(&format!("(uuid \"{id}\")")), "{own}");
+    }
+}
