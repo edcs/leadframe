@@ -312,9 +312,11 @@ impl Document {
                         "there is nothing to redo",
                     ));
                 }
-                self.history.redo(&mut self.board).ok_or_else(|| {
-                    ApiError::internal("the board no longer matches its history; nothing redone")
-                })?;
+                if !self.history.redo(&mut self.board) {
+                    return Err(ApiError::internal(
+                        "the board no longer matches its history; nothing redone",
+                    ));
+                }
                 self.dirty = true;
                 let applied = self.history.latest().map_or(&[][..], |c| &c.changes);
                 self.changed(applied, origin)

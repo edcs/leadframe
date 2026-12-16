@@ -993,3 +993,29 @@ fn a_command_finds_an_open_board_by_a_differently_spelt_path() {
     envelope.board = Some(format!("./{}", board_file()));
     ws.execute(envelope, agent()).unwrap();
 }
+
+/// The warning comes through the `save` command's JSON result.
+#[test]
+fn save_command_result_carries_the_font_warning() {
+    use lf_board::{EmbeddedFile, EmbeddedFileType};
+    let (ws, _dir) = opened("save_result_font_warning");
+    let mut doc = ws.documents()[0].clone();
+    doc.board.embedded_fonts = false;
+    doc.board.embedded_files.insert(
+        "a.ttf".into(),
+        EmbeddedFile {
+            name: "a.ttf".into(),
+            file_type: EmbeddedFileType::Font,
+            data: String::new(),
+            checksum: String::new(),
+        },
+    );
+    let (result, _) = doc
+        .execute(Envelope::new(Command::Save { force: false }), agent())
+        .unwrap();
+    assert_eq!(
+        result["warnings"],
+        json!([{"kind": "embedded_font_not_saved", "count": 1}]),
+        "{result}"
+    );
+}

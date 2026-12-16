@@ -83,7 +83,7 @@ fn undo_redo_revisions() {
     assert_eq!(inverse.changes[0].after, None);
     assert_eq!(h.revision(), 3);
     assert_eq!(b, after_first);
-    assert!(h.redo(&mut b).is_some());
+    assert!(h.redo(&mut b));
     assert_eq!(h.revision(), 4);
     assert!(b.item(&id(2)).is_some());
 }
@@ -96,7 +96,7 @@ fn redo_is_cleared_by_a_push() {
     h.undo(&mut b).unwrap();
     h.commit(&mut b, add_fp(2)).unwrap();
     let rev = h.revision();
-    assert!(h.redo(&mut b).is_none());
+    assert!(!h.redo(&mut b));
     assert_eq!(h.revision(), rev);
     assert!(b.item(&id(1)).is_none());
 }
@@ -140,7 +140,7 @@ fn removing_a_footprint_takes_its_pads_and_undo_restores_the_index() {
     h.undo(&mut b).unwrap();
     assert_eq!(b, original);
     assert_eq!(b.children[1], BoardChild::Item(id(1)));
-    h.redo(&mut b).unwrap();
+    assert!(h.redo(&mut b));
     assert!(b.item(&id(3)).is_none());
 }
 
@@ -416,7 +416,7 @@ fn a_failed_redo_leaves_history_and_board_alone() {
     b.add_item(id(1), fp(true, &[])).unwrap();
     let snapshot = b.clone();
     let rev = h.revision();
-    assert!(h.redo(&mut b).is_none());
+    assert!(!h.redo(&mut b));
     assert_eq!(b, snapshot);
     assert_eq!(h.revision(), rev);
     assert!(h.can_redo());
@@ -443,7 +443,7 @@ fn undo_of_a_footprint_modify_that_changes_its_pad_list() {
     assert!(b.item(&id(4)).is_some());
     h.undo(&mut b).unwrap();
     assert_eq!(b, original);
-    h.redo(&mut b).unwrap();
+    assert!(h.redo(&mut b));
     assert!(b.item(&id(4)).is_some());
 }
 

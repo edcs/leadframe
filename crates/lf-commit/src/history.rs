@@ -56,18 +56,20 @@ impl History {
         Some(inverse)
     }
 
-    /// Applies the latest undone commit again and records it as the latest commit, see
-    /// [`History::latest`]. `None` when there is nothing to
-    /// redo or the board no longer matches; then nothing changes.
-    pub fn redo(&mut self, board: &mut Board) -> Option<()> {
-        let commit = self.redo.pop()?;
+    /// Applies the latest undone commit again; it then becomes [`History::latest`]. Gives
+    /// true when a commit was redone, and false when there is nothing to redo or the board no
+    /// longer matches the commit: then nothing changes.
+    pub fn redo(&mut self, board: &mut Board) -> bool {
+        let Some(commit) = self.redo.pop() else {
+            return false;
+        };
         if apply(board, &commit).is_err() {
             self.redo.push(commit);
-            return None;
+            return false;
         }
         self.undo.push(commit);
         self.revision += 1;
-        Some(())
+        true
     }
 
     /// The commit applied last, which after a redo is the one that was redone, whose changes
