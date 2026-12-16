@@ -17,6 +17,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use lf_server::{Config, Server};
 use serde_json::{Value, json};
+use tokio::io::AsyncBufReadExt;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -454,6 +455,67 @@ async fn the_bridge_relays_initialize_and_tools_list() {
             .unwrap()
             .contains("can't reach")
     );
+    server.shutdown().await;
+}
+
+/// A server that restarted has forgotten the bridge's session: the bridge starts a new one
+/// with the client's `initialize` and sends the request again, so the client never sees it.
+#[tokio::test]
+async fn the_bridge_starts_a_new_session_after_a_restart() {
+    let dir = scratch("the_bridge_starts_a_new_session_after_a_restart");
+    let server = start(&dir).await;
+    let addr = server.local_addr();
+    let (mut to_bridge, input) = tokio::io::duplex(1 << 16);
+    let (output, from_bridge) = tokio::io::duplex(1 << 20);
+    let url = format!("http://{addr}/mcp");
+    let bridge = tokio::spawn(async move {
+        lf_server::bridge::relay(&url, tokio::io::BufReader::new(input), output).await
+    });
+    let mut replies = tokio::io::BufReader::new(from_bridge).lines();
+    let mut ask = async |message: Value| -> Value {
+        use tokio::io::AsyncWriteExt;
+        to_bridge
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+        if message.get("id").is_none() {
+            return Value::Null;
+        }
+        let line = timeout(Duration::from_secs(30), replies.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let init = ask(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "stdio-agent", "version": "1"}}}),
+    )
+    .await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "leadframe");
+    ask(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+    let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+    assert!(ask(list.clone()).await["result"]["tools"].is_array());
+
+    server.shutdown().await;
+    let server = lf_server::start(Config {
+        root: dir.join("project"),
+        bind: addr,
+        web_dist: dir.join("dist"),
+    })
+    .await
+    .unwrap();
+
+    let again = ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "list_open", "arguments": {}}}))
+    .await;
+    assert_eq!(again["id"], 3, "{again}");
+    assert_eq!(again["result"]["isError"], false, "{again}");
+    drop(ask);
+    drop(to_bridge);
+    bridge.await.unwrap().unwrap();
     server.shutdown().await;
 }
 

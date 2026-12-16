@@ -8,6 +8,10 @@
 //! `Mcp-Session-Id` the server gave at `initialize` on every request after that, and what
 //! comes back is written as one line. A notification gets no reply. When the input closes
 //! the session is ended and the relay returns.
+//!
+//! The server forgets a session when it restarts or when it drops its least recently used
+//! one, and then answers 404. The relay keeps the client's `initialize`, so on a 404 it starts
+//! a new session the same way, quietly, and sends the request once more.
 
 use std::io;
 
@@ -61,23 +65,46 @@ where
     let client: Http = Client::builder(TokioExecutor::new()).build_http();
     let mut session: Option<String> = None;
     let mut version: Option<String> = None;
+    // The client's `initialize`, to start a new session the same way.
+    let mut initialize: Option<Bytes> = None;
     let mut lines = input.lines();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
         }
-        let id = serde_json::from_str::<Value>(&line)
-            .ok()
-            .and_then(|m| m.get("id").cloned());
-        let replies = match send(
+        let message = serde_json::from_str::<Value>(&line).ok();
+        let id = message.as_ref().and_then(|m| m.get("id").cloned());
+        let body = Bytes::from(line);
+        if message.as_ref().and_then(|m| m["method"].as_str()) == Some("initialize") {
+            initialize = Some(body.clone());
+        }
+        let mut sent = send(
             &client,
             url,
             Method::POST,
             Target::new(&session, &version),
-            line.into(),
+            body.clone(),
         )
-        .await
+        .await;
+        if let Ok(reply) = &sent
+            && reply.status == StatusCode::NOT_FOUND
+            && session.is_some()
+            && let Some(init) = &initialize
+            && *init != body
+            && let Some((new, v)) = reinitialise(&client, url, init.clone()).await
         {
+            session = Some(new);
+            version = v;
+            sent = send(
+                &client,
+                url,
+                Method::POST,
+                Target::new(&session, &version),
+                body,
+            )
+            .await;
+        }
+        let replies = match sent {
             Ok(reply) => {
                 if let Some(new) = &reply.session {
                     session = Some(new.clone());
@@ -107,6 +134,34 @@ where
         .await;
     }
     Ok(())
+}
+
+/// Starts a new session with the client's `initialize`, and tells the server it is ready.
+/// Returns the new session id and protocol version; `None` when the server won't start one.
+async fn reinitialise(
+    client: &Http,
+    url: &str,
+    initialize: Bytes,
+) -> Option<(String, Option<String>)> {
+    let none = Target {
+        session: None,
+        version: None,
+    };
+    let reply = send(client, url, Method::POST, none, initialize)
+        .await
+        .ok()?;
+    if !reply.status.is_success() {
+        return None;
+    }
+    let session = Some(reply.session.clone()?);
+    let version = negotiated(&reply);
+    let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
+    let target = Target::new(&session, &version);
+    send(client, url, Method::POST, target, ready.into())
+        .await
+        .ok()?;
+    eprintln!("leadframe mcp: the server had forgotten the session; started a new one");
+    Some((session?, version))
 }
 
 async fn send(
