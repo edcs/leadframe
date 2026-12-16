@@ -13,9 +13,9 @@ use lf_board::{
 use lf_geom::{EdaAngle, TransformTrs, Vector2I, ki_round};
 
 use super::{Context, Sink, point, poly_contours};
-use crate::font;
 use crate::layers::RenderLayer;
-use crate::text_vars::{TextEnv, shown_cell_text, shown_text};
+use lf_board::font;
+use lf_board::text_vars::{TextEnv, shown_cell_text, shown_text};
 
 fn env<'a>(ctx: &'a Context) -> TextEnv<'a> {
     TextEnv {

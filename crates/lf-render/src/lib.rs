@@ -3,16 +3,14 @@
 
 mod camera;
 mod colors;
-mod convert_basic_shapes_to_polygon;
-pub mod font;
+pub use lf_board::font;
 mod layers;
 mod mesh_split;
-mod pad_shape;
 mod pick;
 mod pipeline;
 mod scene;
 mod tessellate;
-mod text_vars;
+pub use lf_board::text_vars;
 
 pub use camera::Camera;
 pub use colors::{Color, ColorTheme, Opacity};

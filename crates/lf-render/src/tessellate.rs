@@ -20,8 +20,8 @@ use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
 };
 
-use crate::convert_basic_shapes_to_polygon::get_arc_to_segment_count;
 use lf_geom::ki_round;
+use lf_geom::shape_polygon::get_arc_to_segment_count;
 
 /// A point in board units, as `f64`.
 pub type Point = (f64, f64);

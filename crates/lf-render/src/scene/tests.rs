@@ -8,8 +8,8 @@ use lf_board::{Arc, Board, BoardItem, Header, Kiid, PcbLayerId, Track, Zone};
 use lf_geom::{ShapeArc, ShapeLineChain, ShapePolySet, Vector2I, ki_round, mm_to_iu};
 
 use super::Scene;
-use crate::convert_basic_shapes_to_polygon::get_arc_to_segment_count;
 use crate::layers::RenderLayer;
+use lf_geom::shape_polygon::get_arc_to_segment_count;
 
 fn board(max_error: i32) -> Board {
     let mut board = Board::new(Header {

@@ -4,11 +4,11 @@
 
 //! The polygon of a pad's shape on a layer, its hole, and its paste margin.
 
-use lf_board::padstack::{DrillShape, PadShape, is_back_layer, is_front_layer};
-use lf_board::{Board, Footprint, LayerSet, Pad, PcbLayerId};
+use crate::padstack::{DrillShape, PadShape, is_back_layer, is_front_layer};
+use crate::{Board, Footprint, LayerSet, Pad, PcbLayerId};
 use lf_geom::{EdaAngle, TransformTrs, Vector2I, ki_round};
 
-use crate::convert_basic_shapes_to_polygon::{
+use lf_geom::shape_polygon::{
     RectPlacement, transform_circle_to_polygon, transform_oval_to_polygon,
     transform_round_chamfered_rect_to_polygon, transform_trapezoid_to_polygon,
 };

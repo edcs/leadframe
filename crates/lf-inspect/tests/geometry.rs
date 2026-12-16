@@ -1,0 +1,231 @@
+// Ported from KiCad: none (tests for Leadframe's item geometry)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Item geometry: tracks, pads, and every item of every tier 1 demo board.
+
+use lf_board::{Board, BoardChild, BoardItem, Header, Kiid, PcbLayerId, Track};
+use lf_geom::{Vector2I, mm_to_iu};
+use lf_inspect::frame::{Frame, PointMm};
+use lf_inspect::geometry::{
+    Geometry, GeometryOptions, footprint_owners, item_geometry, item_geometry_with_owner,
+};
+
+fn empty_board() -> Board {
+    Board::new(Header {
+        version: 20241229,
+        generator: "pcbnew".into(),
+        generator_version: None,
+    })
+}
+
+fn opts() -> GeometryOptions {
+    GeometryOptions {
+        include_fill: false,
+    }
+}
+
+#[test]
+fn geometry_track() {
+    let mut board = empty_board();
+    let id = Kiid::from_bytes([1; 16]);
+    let track = Track {
+        start: Vector2I::new(0, 0),
+        end: Vector2I::new(mm_to_iu(10.0), 0),
+        width: mm_to_iu(0.25),
+        layer: PcbLayerId::F_CU,
+        ..Track::default()
+    };
+    board.add_item(id, BoardItem::Track(track)).unwrap();
+    let frame = Frame::default().resolve(&board);
+    assert_eq!(
+        item_geometry(&board, &id, &frame, &opts()),
+        Some(Geometry::Segment {
+            start: PointMm { x: 0.0, y: 0.0 },
+            end: PointMm { x: 10.0, y: 0.0 },
+            width_mm: 0.25,
+        })
+    );
+    let json = serde_json::to_value(item_geometry(&board, &id, &frame, &opts())).unwrap();
+    assert_eq!(json["type"], "segment");
+    assert_eq!(json["width_mm"], 0.25);
+}
+
+const ROUNDRECT_BOARD: &str = r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (13 "F.Paste" user))
+  (footprint "Test:R" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000001") (at 20 30 90)
+    (pad "1" smd roundrect (at 1 0) (size 1 2) (layers "F.Cu" "F.Paste" "F.Mask")
+      (roundrect_rratio 0.25) (uuid "00000000-0000-0000-0000-000000000002"))))
+"#;
+
+#[test]
+fn geometry_pad_polygon() {
+    let board = lf_pcb_io::read_board(ROUNDRECT_BOARD).expect("the test board reads");
+    let fp = board
+        .children
+        .iter()
+        .find_map(|c| match c {
+            BoardChild::Item(id) => match board.item(id) {
+                Some(BoardItem::Footprint(fp)) => Some(fp),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    let pad = fp.pads[0];
+    let frame = Frame::default().resolve(&board);
+    let Some(Geometry::Pad {
+        position,
+        shapes,
+        drill,
+    }) = item_geometry(&board, &pad, &frame, &opts())
+    else {
+        panic!("a pad gives pad geometry");
+    };
+    assert_eq!(drill.shape, "none");
+    assert_eq!(drill.size_mm, PointMm { x: 0.0, y: 0.0 });
+    // The footprint turns 90°, so the pad sits at (20, 29). A pad's angle in a board file is
+    // its board angle, here 0, so it stays 1 mm wide and 2 mm high.
+    assert_eq!(position, PointMm { x: 20.0, y: 29.0 });
+    assert_eq!(shapes.len(), 1);
+    assert_eq!(shapes[0].layers, vec!["F.Cu".to_string()]);
+    let pts: Vec<&PointMm> = shapes[0].polygons.iter().flatten().collect();
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for p in pts {
+        x0 = x0.min(p.x);
+        y0 = y0.min(p.y);
+        x1 = x1.max(p.x);
+        y1 = y1.max(p.y);
+    }
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    assert!(
+        close(x1 - x0, 1.0) && close(y1 - y0, 2.0),
+        "{x0} {y0} {x1} {y1}"
+    );
+    assert!(close((x0 + x1) / 2.0, 20.0) && close((y0 + y1) / 2.0, 29.0));
+}
+
+/// The tier 1 boards of the corpus that come from KiCad's demos.
+fn demo_boards() -> Vec<String> {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let manifest = std::fs::read_to_string(format!("{root}/corpus/manifest.toml"))
+        .expect("corpus/manifest.toml");
+    let mut boards = Vec::new();
+    let mut path: Option<String> = None;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line == "[[board]]" {
+            path = None;
+        } else if let Some(p) = line.strip_prefix("path = ") {
+            path = Some(p.trim_matches('"').to_string());
+        } else if line == "tier = 1"
+            && let Some(p) = &path
+            && p.starts_with("vendor/kicad/demos/")
+        {
+            boards.push(format!("{root}/{p}"));
+        }
+    }
+    boards
+}
+
+#[test]
+fn geometry_every_kind() {
+    let boards = demo_boards();
+    assert!(boards.len() >= 10, "found {} demo boards", boards.len());
+    let mut kinds = std::collections::BTreeSet::new();
+    for path in boards {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let board = lf_pcb_io::read_board(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let page = Frame::default().resolve(&board);
+        let up = Frame {
+            origin: lf_inspect::frame::Origin::Aux,
+            y_up: true,
+        }
+        .resolve(&board);
+        let with_fill = GeometryOptions { include_fill: true };
+        let owners = footprint_owners(&board);
+        let mut checked_alone = std::collections::BTreeSet::new();
+        for (id, item) in board.items() {
+            let kind = format!("{:?}", item.type_());
+            for frame in [&page, &up] {
+                let geometry =
+                    item_geometry_with_owner(&board, id, owners.get(id), frame, &with_fill);
+                assert!(geometry.is_some(), "{path}: {kind} {id:?}");
+                serde_json::to_string(&geometry).unwrap();
+                // `item_geometry` finds the owner itself and agrees: checked once per kind
+                // and board, as it walks the board for each item.
+                if checked_alone.insert((kind.clone(), frame.frame().y_up)) {
+                    assert_eq!(item_geometry(&board, id, frame, &with_fill), geometry);
+                }
+            }
+            kinds.insert(kind);
+        }
+    }
+    // The demos hold most of the kinds; make sure the walk saw them.
+    for kind in [
+        "PcbFootprintT",
+        "PcbPadT",
+        "PcbTraceT",
+        "PcbViaT",
+        "PcbZoneT",
+        "PcbShapeT",
+    ] {
+        assert!(kinds.contains(kind), "no {kind} in {kinds:?}");
+    }
+}
+
+/// A footprint's reference is boxed around its anchor, about as tall as the text, and turned
+/// with it.
+#[test]
+fn geometry_reference_text_box() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+    );
+    let board = lf_pcb_io::read_board(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let frame = Frame::default().resolve(&board);
+    let mut checked = 0;
+    for (id, item) in board.items() {
+        let BoardItem::Field(field) = item else {
+            continue;
+        };
+        let attrs = &field.text.text.attributes;
+        if field.name() != "Reference" || attrs.h_align != lf_board::HorizAlign::Center {
+            continue;
+        }
+        let Some(Geometry::Text {
+            anchor,
+            angle_deg,
+            polygon,
+        }) = item_geometry(&board, id, &frame, &opts())
+        else {
+            panic!("a field gives text geometry");
+        };
+        assert_eq!(polygon.len(), 4);
+        // The box's sides: the first along the text, the second across it.
+        let side = |a: &PointMm, b: &PointMm| (b.x - a.x).hypot(b.y - a.y);
+        let (along, across) = (
+            side(&polygon[0], &polygon[1]),
+            side(&polygon[1], &polygon[2]),
+        );
+        let height = f64::from(attrs.size.y) / 1e6;
+        assert!(
+            across > height && across < 2.0 * height,
+            "{across} for {height}"
+        );
+        assert!(along > 0.0);
+        // Centred text: the anchor is midway along the box.
+        let mid = PointMm {
+            x: (polygon[0].x + polygon[2].x) / 2.0,
+            y: (polygon[0].y + polygon[2].y) / 2.0,
+        };
+        let a = angle_deg.to_radians();
+        let along_offset = (mid.x - anchor.x) * a.cos() - (mid.y - anchor.y) * a.sin();
+        assert!(
+            along_offset.abs() < 0.05 * along,
+            "{along_offset} of {along}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 10);
+}

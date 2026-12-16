@@ -1,16 +1,18 @@
-// Ported from KiCad: libs/kimath/src/convert_basic_shapes_to_polygon.cpp (TransformCircleToPolygon for a SHAPE_LINE_CHAIN, TransformOvalToPolygon, ROUNDED_CORNER, CornerListToPolygon, CornerListRemoveDuplicates, TransformTrapezoidToPolygon, TransformRoundChamferedRectToPolygon), libs/kimath/src/geometry/geometry_utils.cpp (GetArcToSegmentCount, MIN_SEGCOUNT_FOR_CIRCLE), libs/kimath/include/math/vector2d.h (VECTOR2I::Resize, Perpendicular, EuclideanNorm), libs/kimath/src/geometry/seg.cpp (SEG::ReflectPoint), libs/kimath/include/math/util.h (rescale) @ 2608f6001b
+// Ported from KiCad: libs/kimath/src/convert_basic_shapes_to_polygon.cpp and libs/kimath/include/convert_basic_shapes_to_polygon.h (RECT_CHAMFER_POSITIONS, TransformCircleToPolygon for a SHAPE_LINE_CHAIN, TransformOvalToPolygon, ROUNDED_CORNER, CornerListToPolygon, CornerListRemoveDuplicates, TransformTrapezoidToPolygon, TransformRoundChamferedRectToPolygon), libs/kimath/src/geometry/geometry_utils.cpp (GetArcToSegmentCount, MIN_SEGCOUNT_FOR_CIRCLE), libs/kimath/include/math/vector2d.h (VECTOR2I::Resize, Perpendicular, EuclideanNorm), libs/kimath/src/geometry/seg.cpp (SEG::ReflectPoint), libs/kimath/include/math/util.h (rescale) @ 2608f6001b
 // Deliberate differences: only ERROR_INSIDE is ported, which is what the painter asks for, so the corner rounding never moves its error outside. TransformOvalToPolygon skips its final BooleanIntersection with the segment's box: with the error inside, every vertex is already within the box, so the intersection changes nothing. A polygon is returned as one outline, a Vec of points, rather than appended to a SHAPE_POLY_SET. `rescale` rounds in i128, and `RoundedHypot` is a rounded `f64::hypot`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! KiCad's polygon approximations of circles, ovals, trapezoids and rounded or chamfered
 //! rectangles.
 
-use lf_board::padstack::{
-    RECT_CHAMFER_BOTTOM_LEFT, RECT_CHAMFER_BOTTOM_RIGHT, RECT_CHAMFER_TOP_LEFT,
-    RECT_CHAMFER_TOP_RIGHT,
-};
-use lf_geom::arc::angle_of_vector;
-use lf_geom::{EdaAngle, Vector2I, ki_round};
+use crate::arc::angle_of_vector;
+use crate::{EdaAngle, Vector2I, ki_round};
+
+/// `RECT_CHAMFER_POSITIONS`: which corners of a rectangle are chamfered, as bits.
+pub const RECT_CHAMFER_TOP_LEFT: i32 = 1;
+pub const RECT_CHAMFER_TOP_RIGHT: i32 = 2;
+pub const RECT_CHAMFER_BOTTOM_LEFT: i32 = 4;
+pub const RECT_CHAMFER_BOTTOM_RIGHT: i32 = 8;
 
 /// `MIN_SEGCOUNT_FOR_CIRCLE`.
 const MIN_SEGCOUNT_FOR_CIRCLE: f64 = 8.0;

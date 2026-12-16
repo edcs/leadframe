@@ -47,12 +47,12 @@ pub enum CustomShapeZoneMode {
     Convexhull,
 }
 
-/// `RECT_CHAMFER_POSITIONS`.
+/// `RECT_CHAMFER_POSITIONS`, kept with the polygon builders in `lf_geom::shape_polygon`.
 pub const RECT_NO_CHAMFER: i32 = 0;
-pub const RECT_CHAMFER_TOP_LEFT: i32 = 1;
-pub const RECT_CHAMFER_TOP_RIGHT: i32 = 2;
-pub const RECT_CHAMFER_BOTTOM_LEFT: i32 = 4;
-pub const RECT_CHAMFER_BOTTOM_RIGHT: i32 = 8;
+pub use lf_geom::shape_polygon::{
+    RECT_CHAMFER_BOTTOM_LEFT, RECT_CHAMFER_BOTTOM_RIGHT, RECT_CHAMFER_TOP_LEFT,
+    RECT_CHAMFER_TOP_RIGHT,
+};
 
 /// `ZONE_CONNECTION::INHERITED`.
 pub const ZONE_CONNECTION_INHERITED: i32 = -1;

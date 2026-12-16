@@ -43,7 +43,7 @@ fn main() -> ExitCode {
             println!(
                 "usage: cargo xtask <subcommand>\n\n\
                  subcommands:\n  gen-keywords   regenerate crates/lf-sexpr/src/keywords.rs from vendor/kicad/common/pcb.keywords\n  \
-                 gen-font       regenerate crates/lf-render/src/font/newstroke.bin from vendor/kicad/common/newstroke_font.cpp\n  \
+                 gen-font       regenerate crates/lf-board/src/font/newstroke.bin from vendor/kicad/common/newstroke_font.cpp\n  \
                  corpus         scan vendor/kicad boards into corpus/manifest.toml and build kicad-yaml's examples (tier 2)\n  \
                  census         list the raw nodes each corpus board still keeps, by tier\n  \
                  pending        list the boards on each pending list of corpus/allowlist.toml, by class and reason\n  \

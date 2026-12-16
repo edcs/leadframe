@@ -21,16 +21,14 @@ mod text;
 
 use lf_geom::{ShapeLineChain, ShapePolySet, TransformTrs, Vector2I};
 
-use crate::convert_basic_shapes_to_polygon::{
-    RectPlacement, transform_round_chamfered_rect_to_polygon,
-};
 use crate::layers::{PAD_TECH_LAYERS, RenderLayer, draw_order};
-use crate::pad_shape::{
+use crate::tessellate::{ArcGeom, Mesh, Point, bounds_of};
+use lf_board::pad_shape::{
     PadPolygon, effective_hole_shape, round_rect_radius, solder_paste_margin,
     transform_shape_to_polygon,
 };
-use crate::tessellate::{ArcGeom, Mesh, Point, bounds_of};
-use crate::text_vars::TextReads;
+use lf_board::text_vars::TextReads;
+use lf_geom::shape_polygon::{RectPlacement, transform_round_chamfered_rect_to_polygon};
 
 /// `ADVANCED_CFG::m_HoleWallThickness`: 0.020 mm, the plating drawn around a hole.
 const HOLE_WALL_THICKNESS: f64 = 20_000.0;
@@ -989,7 +987,7 @@ fn ellipse_points(shape: &Shape, arc: bool, max_error: i32) -> Vec<Point> {
     if t1 <= t0 {
         t1 += 360.0;
     }
-    let segs = crate::convert_basic_shapes_to_polygon::get_arc_to_segment_count(
+    let segs = lf_geom::shape_polygon::get_arc_to_segment_count(
         lf_geom::ki_round(a.max(b)),
         max_error,
         t1 - t0,
