@@ -1010,3 +1010,18 @@ fn a_via_stitching_area_draws_its_outline() {
     );
     assert!(scene.drawn_items().contains(&id(1)));
 }
+
+/// `BOARD::ResolveTextVar`: `${<uuid>:TOKEN}` finds the footprint by its id before trying it as
+/// a reference designator.
+#[test]
+fn text_reads_a_footprint_field_by_its_id() {
+    let layer = RenderLayer::SidelessText(PcbLayerId::DWGS_USER);
+    let bounds = |source: &str| {
+        let mut board = Board::new(header());
+        add_u1(&mut board, "1");
+        add_note(&mut board, 20, source, PcbLayerId::DWGS_USER);
+        Scene::build(&board).mesh(layer).unwrap().bounds()
+    };
+    let by_id = format!("${{{}:VALUE}}", id(10));
+    assert_eq!(bounds(&by_id), bounds("${U1:VALUE}"));
+}
