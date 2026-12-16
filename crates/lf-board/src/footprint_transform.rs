@@ -56,7 +56,8 @@ impl Board {
     /// Refuses a transform that would put the footprint's anchor or any board value of its
     /// children outside the `i32` range, before anything changes. Children keep library
     /// values, so each of their points is placed by `transform`; a reference image keeps a
-    /// board position, which follows the footprint from `old` to `transform`.
+    /// board position, which follows the footprint from `old` to `transform`; a dimension also
+    /// works out a crossbar, a text position and a knee from its points, all checked in `f64`.
     fn check_in_range(
         &self,
         id: &ItemId,
@@ -87,6 +88,12 @@ impl Board {
             match self.item(child) {
                 Some(BoardItem::ReferenceImage(image)) => {
                     if !followed(&image.pos) {
+                        return Err(BoardError::OutOfRange { footprint: *id });
+                    }
+                }
+                Some(BoardItem::Dimension(dim)) => {
+                    points.extend([dim.start, dim.end, dim.text.text.pos]);
+                    if !dim.derived_board_values(transform).into_iter().all(fits) {
                         return Err(BoardError::OutOfRange { footprint: *id });
                     }
                 }
@@ -398,7 +405,6 @@ fn library_points(item: &BoardItem, out: &mut Vec<Vector2I>) {
         BoardItem::Zone(z) => poly(&z.outline, out),
         BoardItem::Point(p) => out.push(p.lib_pos),
         BoardItem::Barcode(b) => out.push(b.lib_pos),
-        BoardItem::Dimension(d) => out.extend([d.start, d.end, d.text.text.pos]),
         BoardItem::Table(t) => {
             for cell in &t.cells {
                 out.push(cell.text_box.text.pos);

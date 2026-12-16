@@ -922,6 +922,36 @@ fn a_move_or_turn_that_pushes_a_child_out_of_range_is_refused() {
     assert_eq!(revision(&ws), 1);
 }
 
+/// A dimension in a footprint pushes its crossbar out by its height and puts its text beside
+/// it. Its points fit after a move that would push the crossbar past the range, and the server
+/// refuses that move too.
+#[test]
+fn a_move_that_pushes_a_dimension_crossbar_out_of_range_is_refused() {
+    let dir = scratch("dimension_out_of_range");
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+         (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user \"F.Silkscreen\") (17 \"Dwgs.User\" user \"User.Drawings\"))\n\
+         (footprint \"Lib:Part\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-0000000000f1\") (at 2130 0)\n\
+         (property \"Reference\" \"U1\" (at 0 0 0) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-0000000000f2\") (effects (font (size 1 1) (thickness 0.15))))\n\
+         (dimension (type aligned) (layer \"Dwgs.User\") (uuid \"00000000-0000-0000-0000-0000000000f3\") (pts (xy 2130 0) (xy 2130 1)) (height -6) (format (prefix \"\") (suffix \"\") (units 2) (units_format 1) (precision 3)) (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (arrow_direction outward) (extension_height 0.58642) (extension_offset 0) (keep_text_aligned yes)) (gr_text \"1\" (at 2131 0 90) (layer \"Dwgs.User\") (uuid \"00000000-0000-0000-0000-0000000000f4\") (effects (font (size 1 1) (thickness 0.15))))))\n)\n";
+    std::fs::write(dir.join("edge.kicad_pcb"), text).unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "edge.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let before = board(&ws).clone();
+    // The file gives a footprint's dimension in board coordinates. At 2142 mm the
+    // dimension's ends and stored text fit, but its crossbar 6 mm to the right doesn't.
+    let err = run(&mut ws, mv("U1", 2142.0, 0.0)).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument, "{err}");
+    assert_eq!(board(&ws), &before);
+    run(&mut ws, mv("U1", 2135.0, 0.0)).unwrap();
+    assert_eq!(revision(&ws), 1);
+}
+
 /// A real loss is still found: the writer never writes a legacy net class, which KiCad moves
 /// to the project file.
 #[test]
