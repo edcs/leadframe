@@ -974,6 +974,7 @@ dependencies = [
  "lf-geom",
  "lf-pcb-io",
  "lf-render",
+ "lf-server",
  "mimalloc",
  "notify-debouncer-full",
  "png",
