@@ -74,8 +74,8 @@ In the browser, the CPU side of a frame stays small: `render()` took under 1 ms 
 Within the first slice:
 
 - **Some boards can't be saved yet.** Leadframe refuses to save some boards from KiCad's demos and test data because saving would lose data. The causes are dimension text inside footprints, which KiCad itself moves on a reload, legacy design rules and net classes, which KiCad moves into the project file, and a 1 nm drift in some footprint fields. The corpus boards with this refusal are listed under `[lossy_refused]` in `corpus/allowlist.toml`.
-- **WebGPU is checked by hand only.** Add `?gpu=webgpu` to the address to use it. It runs well in Chrome on an Apple Silicon Mac, but the end-to-end tests cover only WebGL2: Chrome on Linux has no WebGPU, and headless Chromium's software adapter draws a blank canvas.
-- **WebGPU frame times are unmeasured.** With WebGL2 in Chrome on an AMD integrated GPU, pan and zoom on the largest demo board (VCU118, 2,079 footprints) hold a 16.7 ms median frame. WebGPU hasn't been timed.
+- **WebGPU isn't in CI.** Add `?gpu=webgpu` to the address to use it. In Chrome on an Apple Silicon Mac it gets a Metal adapter, draws the same picture as WebGL2, and drags and undoes. That was checked by hand and with a one-off Playwright run. The end-to-end tests cover only WebGL2, because Chrome on Linux has no WebGPU and headless Chromium's software adapter draws a blank canvas.
+- **Frame times are measured by hand, not in CI.** Pan and zoom on the largest demo board (VCU118, 2,079 footprints) keep up with the display. WebGL2 in Chrome on an AMD integrated GPU gives a 16.7 ms median frame at 60 Hz. WebGPU and WebGL2 in Chrome on an Apple Silicon Mac both give an 8.4 ms median at 120 Hz, with a 95th percentile under 17 ms.
 - **No outline fonts.** Text in an outline font draws in KiCad's stroke font unless the board file caches the glyph outlines.
 - **There is no release.** You build it from source.
 
