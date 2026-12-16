@@ -12,7 +12,8 @@
     "check": "svelte-check --tsconfig ./tsconfig.json --compiler-warnings state_referenced_locally:ignore && tsc -p e2e",
     "browser:hero": "node scripts/browser/hero.mjs",
     "browser:drag": "node scripts/browser/check-drag.mjs",
-    "browser:perf": "node scripts/browser/check-perf.mjs"
+    "browser:perf": "node scripts/browser/check-perf.mjs",
+    "browser:webgpu": "node scripts/browser/check-webgpu.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
