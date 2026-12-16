@@ -7,7 +7,8 @@
 use lf_board::eda_text::{HorizAlign, VertAlign};
 use lf_board::padstack::DrillShape;
 use lf_board::{
-    Board, BoardItem, EdaText, FillMode, Footprint, ItemId, LineStyle, Pad, PadAttrib, PadShape,
+    ArrowDirection, Board, BoardItem, ConstraintAnchor, ConstraintType, DimUnits, Dimension,
+    DimensionKind, EdaText, FillMode, Footprint, ItemId, LineStyle, Pad, PadAttrib, PadShape,
     PcbLayerId, Shape, ShapeKind, Text, Track, Via, ViaType, Zone,
 };
 use lf_geom::{EdaAngle, IU_PER_MM, TransformTrs, Vector2I};
@@ -137,18 +138,7 @@ pub fn item_properties(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Vec
             p.point("Position X", "Position Y", dim.board_start(t));
             p.layer("Layer", dim.text.layer);
             p.flag("Locked", dim.text.locked);
-            p.text("Value", dim.value_text());
-            p.text("Prefix", dim.prefix.clone());
-            p.text("Suffix", dim.suffix.clone());
-            p.flag("Override Text", dim.override_text_enabled);
-            if dim.override_text_enabled {
-                p.text("Override Text", dim.override_text.clone());
-            }
-            p.text("Precision", dim.precision.to_string());
-            p.flag("Suppress Trailing Zeroes", dim.suppress_zeroes);
-            p.length("Line Thickness", f64::from(dim.line_thickness));
-            p.length("Arrow Length", f64::from(dim.arrow_length));
-            p.length("Extension Line Offset", f64::from(dim.extension_offset));
+            dimension_props(&mut p, board, dim);
         }
         BoardItem::Point(point) => {
             p.point("Position X", "Position Y", point.position(t));
@@ -272,7 +262,7 @@ fn pad_props(p: &mut Props, pad: &Pad, fp: Option<&Footprint>) {
             PadAttrib::Smd => "SMD",
             PadAttrib::Conn => "Edge connector",
             PadAttrib::Npth => "NPTH, mechanical",
-            PadAttrib::NonComponent => "Aperture",
+            PadAttrib::NonComponent => "Non-component",
         },
     );
     let layer = PcbLayerId::F_CU;
@@ -553,4 +543,150 @@ fn zone_props(p: &mut Props, zone: &Zone) {
         "Thermal Relief Spoke Width",
         f64::from(zone.thermal_relief_spoke_width),
     );
+}
+
+/// `DIM_VALUE_MODE`, as `DimensionValueMode` works it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValueMode {
+    Driven,
+    Driving,
+    Arbitrary,
+}
+
+/// `DimensionValueMode`: driving when a driving fixed-length constraint holds exactly the
+/// dimension's two ends, arbitrary when the text is overridden, otherwise driven.
+fn value_mode(board: &Board, dim: &Dimension) -> ValueMode {
+    let ends = |members: &[lf_board::ConstraintMember]| {
+        let uuid = dim.text.uuid;
+        let is = |m: &lf_board::ConstraintMember, a: ConstraintAnchor| {
+            Some(m.item) == uuid && m.anchor == a
+        };
+        members.len() == 2
+            && ((is(&members[0], ConstraintAnchor::Start)
+                && is(&members[1], ConstraintAnchor::End))
+                || (is(&members[0], ConstraintAnchor::End)
+                    && is(&members[1], ConstraintAnchor::Start)))
+    };
+    let driving = dim.text.uuid.is_some()
+        && board.items().any(|(_, item)| {
+            matches!(item, BoardItem::Constraint(c)
+                if c.constraint_type == ConstraintType::FixedLength && c.driving && ends(&c.members))
+        });
+    if driving {
+        ValueMode::Driving
+    } else if dim.override_text_enabled {
+        ValueMode::Arbitrary
+    } else {
+        ValueMode::Driven
+    }
+}
+
+/// `PCB_DIMENSION_BASE`'s "Dimension Properties" and "Text Properties", then
+/// `PCB_DIM_ALIGNED`'s own, in the order KiCad registers them, each only where its
+/// availability function lets it show.
+fn dimension_props(p: &mut Props, board: &Board, dim: &Dimension) {
+    let kind = dim.kind;
+    let leader = kind == DimensionKind::Leader;
+    let center = kind == DimensionKind::Center;
+    // `DimensionHasValueMode`.
+    let has_value_mode = matches!(
+        kind,
+        DimensionKind::Aligned | DimensionKind::Orthogonal | DimensionKind::Radial
+    );
+    // `PCB_DIM_ORTHOGONAL` is a `PCB_DIM_ALIGNED`.
+    let aligned = matches!(kind, DimensionKind::Aligned | DimensionKind::Orthogonal);
+    if !leader {
+        p.text("Prefix", dim.prefix.clone());
+        p.text("Suffix", dim.suffix.clone());
+    }
+    if !leader && !has_value_mode {
+        p.text("Override Text", dim.override_text.clone());
+    }
+    if has_value_mode {
+        let mode = value_mode(board, dim);
+        p.text(
+            "Value Mode",
+            match mode {
+                ValueMode::Driven => "Driven",
+                ValueMode::Driving => "Driving",
+                ValueMode::Arbitrary => "Arbitrary",
+            },
+        );
+        // `GetValueFieldText`.
+        let value = match mode {
+            ValueMode::Arbitrary => dim.override_text.clone(),
+            ValueMode::Driven | ValueMode::Driving => dim.value_text(),
+        };
+        p.text("Value", value);
+    }
+    if leader {
+        p.text("Text", dim.override_text.clone());
+    }
+    if !leader {
+        let units = if dim.auto_units {
+            "Automatic"
+        } else {
+            match dim.units {
+                DimUnits::Inch => "Inches",
+                DimUnits::Mils => "Mils",
+                DimUnits::Mm => "Millimeters",
+            }
+        };
+        p.text("Units", units);
+        let format = match dim.units_format {
+            0 => "1234.0".to_string(),
+            1 => "1234.0 mm".to_string(),
+            2 => "1234.0 (mm)".to_string(),
+            other => other.to_string(),
+        };
+        p.text("Units Format", format);
+        let precision = match dim.precision {
+            0 => "0",
+            1 => "0.0",
+            2 => "0.00",
+            3 => "0.000",
+            4 => "0.0000",
+            5 => "0.00000",
+            6 => "0.00 in / 0 mils / 0.0 mm",
+            7 => "0.000 / 0 / 0.00",
+            8 => "0.0000 / 0.0 / 0.000",
+            9 => "0.00000 / 0.00 / 0.0000",
+            _ => "",
+        };
+        if precision.is_empty() {
+            p.text("Precision", dim.precision.to_string());
+        } else {
+            p.text("Precision", precision);
+        }
+        p.flag("Suppress Trailing Zeroes", dim.suppress_zeroes);
+    }
+    if aligned {
+        p.text(
+            "Arrow Direction",
+            match dim.arrow_direction {
+                ArrowDirection::Inward => "Inward",
+                ArrowDirection::Outward => "Outward",
+            },
+        );
+    }
+    p.length("Line Thickness", f64::from(dim.line_thickness));
+    if !center {
+        p.length("Arrow Length", f64::from(dim.arrow_length));
+        p.length("Extension Line Offset", f64::from(dim.extension_offset));
+    }
+    if !leader {
+        let position = match dim.text_position {
+            0 => "Outside".to_string(),
+            1 => "Inline".to_string(),
+            2 => "Manual".to_string(),
+            other => other.to_string(),
+        };
+        p.text("Text Position", position);
+    }
+    p.flag("Keep Aligned with Dimension", dim.keep_text_aligned);
+    p.angle("Orientation", dim.text.text.attributes.angle);
+    if aligned {
+        p.length("Crossbar Height", f64::from(dim.height));
+        p.length("Extension Line Overshoot", f64::from(dim.extension_height));
+    }
 }
