@@ -13,6 +13,8 @@
 
 <p align="center">
   <a href="#why-leadframe">Why Leadframe</a> ·
+  <a href="#what-it-does-today">What it does today</a> ·
+  <a href="#not-there-yet">Not there yet</a> ·
   <a href="#how-it-compares">How it compares</a> ·
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
@@ -23,42 +25,68 @@
 
 ---
 
-Leadframe is at the start. It serves a project's boards to your browser, where you can move and rotate footprints while an agent edits the same board over MCP.
+Leadframe serves a project's KiCad boards to your browser. You move and rotate footprints there while a coding agent edits the same board over MCP, and each of you sees the other's changes as they land.
 
 <p align="center">
-  <img src=".github/assets/hero.png" alt="The Leadframe board view in its dark theme, showing the PIC programmer demo board fitted to the window. A layer list with colour swatches is on the left, the board with copper, silkscreen and outline in the middle, and a footprint list with a properties panel is on the right. One footprint, U3, is selected, with a ring on its anchor and its position and angle in the properties panel. The status bar shows the board's revision and an open connection." width="100%">
+  <img src=".github/assets/hero.png" alt="The Leadframe board view in its dark theme, showing KiCad's PIC programmer demo board fitted to the window. A toolbar across the top has undo, redo, fit, save and a light-theme switch. On the left, a layer list gives each layer by the board's own name, such as top_layer and bottom_layer, with a colour swatch. The board fills the middle with copper, silkscreen and outline. On the right, a footprint list with a filter box sits above a properties panel. Footprint U3, a 7805 regulator, is selected: a ring marks its anchor on the board, and the panel shows its layer, X and Y position in millimetres, angle and pad count. The status bar shows revision 0 and a live connection." width="100%">
 </p>
 
 An agent that edits a PCB today has two poor choices. It can generate a file and hope, because it can't update a design a person has open in KiCad. Or it can use KiCad's IPC API, which in KiCad 10 only covers the PCB editor. Neither lets you watch the agent work and step in yourself.
 
-Leadframe is a port of KiCad's PCB editor core to Rust, compiled to WebAssembly, with a Svelte interface. A person and an agent drive the same open design through one public command interface, and each sees the other's changes as they happen.
+Leadframe ports KiCad's PCB editor core to Rust, compiles it to WebAssembly for the browser, and puts a Svelte interface on top. You and an agent drive the same open design through one public command interface.
 
 ## Why Leadframe
 
-- **Agents are first-class users.** Commands are defined once and exposed as MCP tools and over the browser's live connection. Their JSON Schemas sit in `schemas/v0/`, a versioned public contract. The browser has no private back doors.
-- **KiCad-compatible files.** It reads and writes KiCad 11 board files, and a saved board should match what KiCad itself would write. Saving fails if a value can't be written back, so data is never dropped silently.
-- **Runs in the browser, and you host it.** One native binary, `leadframe serve`, holds the open design, serves the web UI and keeps every connected browser in sync. It binds to localhost by default.
-- **Ported from KiCad.** Each module names the KiCad file and commit it came from, and is checked against `kicad-cli`. Where KiCad decides something, Leadframe copies the decision.
+- **Agents are first-class users.** Each command is defined once, in Rust, and offered both as an MCP tool and over the browser's live connection. Their JSON Schemas sit in `schemas/v0/`, a versioned public contract. The browser sends the same commands, plus two frames that only the live connection has: `subscribe`, to follow a board, and `reload`, to read its file again.
+- **KiCad-compatible files.** Leadframe reads and writes KiCad 11 board files, and the conformance checks compare what it writes with what KiCad writes. If a board can't be written back without loss, Leadframe refuses to save it rather than drop data.
+- **Runs in the browser, and you host it.** One native binary, `leadframe serve`, holds the open design, serves the web app and keeps every connected browser in sync. It listens on localhost by default.
+- **Ported from KiCad.** Each ported file names the KiCad source file and commit it came from, and the tests check the results against `kicad-cli`. Where KiCad decides something, Leadframe copies the decision.
 - **Open source.** GPL-3.0-or-later, in public from the first commit.
 
-### What it does today
+## What it does today
 
-The libraries read every board in KiCad's demos and test data into typed items and write them back, and the conformance checks compare the result with `kicad-cli`. What still differs is listed in the allowlist and the porting backlog.
+The first working slice is done: open a board, see it, move and turn footprints from the browser or an agent, and save a file KiCad reads.
 
-`leadframe serve` holds a project's boards open and serves the web app. In the app you pan, zoom, hide layers, pick a footprint from the list or the board, drag it, turn it, undo, redo and save. Any client on the WebSocket or MCP can do the same, and each one sees the others' changes. If KiCad or another program writes a board while it is open, the server reloads it, or reports a conflict when you have unsaved edits.
+- **Server.** `leadframe serve` opens the boards in a project folder and serves the web app, a WebSocket at `/ws` and MCP at `/mcp`. If KiCad or another program changes a board file while it is open, the server reloads it, or reports a conflict when the board has unsaved edits.
+- **Browser.** You pan, zoom, hide layers, pick a footprint from the list or the board, drag it, turn it, undo, redo and save. The browser draws with WebGL2, and with WebGPU as an option.
+- **Agents.** The MCP tools are `open_board`, `list_open`, `board_summary`, `list_footprints`, `get_item`, `move_footprint`, `rotate_footprint`, `batch`, `undo`, `redo`, `save` and `render_png`, which returns a picture of the board. A `batch` applies up to 1000 moves and rotations as one revision and one undo step. Undo history is shared, so a person can undo an agent's change and the other way round.
+- **Files.** The reader takes every board in the test corpus, which is KiCad's demos and test data, into typed items, and the writer puts them back. For boards in the current format, the tests compare the output byte for byte with what `kicad-cli` writes. Older boards must come back unchanged when KiCad saves Leadframe's output again. The boards that still differ are listed in `corpus/allowlist.toml`, each with a digest of every line that differs.
+- **Lossless saves.** When Leadframe opens a board, it checks that the board survives a write and a read. If it doesn't, `open_board` returns `lossless_save: false` with a reason, and `save` refuses with `lossy_save`. When KiCad's own reader would drop or change something, such as a track on a layer that isn't copper or a zone with no outline, Leadframe does the same and lists it in `open_board`'s `warnings`, by kind and count. Those boards still save.
+- **Item details.** `get_item` returns an item's KiCad S-expression with every item's id written as its `uuid`, the same form change sets use, even where the file gave the item none.
 
-### Not there yet
+### Speed and memory
 
-The work comes in six stages, each usable on its own:
+These figures come from a release build of `leadframe` on a Fedora machine with an AMD Ryzen 9 9955HX and 60 GB of RAM, measured in December 2026. The board is VCU118 from KiCad's test data, a 46 MB file with 2,079 footprints, the largest board in KiCad's demos and test data by footprint count.
 
-1. **Open and move.** Read a KiCad 11 board, draw it in the browser, let a person or an agent move and rotate footprints, and save a file KiCad opens cleanly.
-2. **A full viewer.** Every board item type drawn, with tools to inspect them.
-3. **Board editing.** Connectivity, design rule checks, zone filling, and commands for arrays, per-cell edits and chains.
-4. **Routing.** A port of KiCad's push-and-shove router.
-5. **Schematics.** The schematic editor and electrical rule checks, with the schematic synced to the board.
-6. **Libraries and outputs.** Footprint and symbol editors, fabrication outputs, 3D and a desktop app.
+| Action | Time |
+| --- | --- |
+| Open the board, with the lossy-save check | 3.0 s |
+| Move one footprint | under 1 ms |
+| A batch of 20 moves | 6 ms |
+| Undo that batch | 5 ms |
 
-There is no release yet.
+The server used about 860 MiB once the board was open, and peaked at about 1,060 MiB while three `render_png` calls ran at once.
+
+In the browser, the CPU side of a frame stays small: `render()` took under 1 ms a call on VCU118 and on vme-wren, the largest of KiCad's demo boards. That run used headless Chromium drawing through a software rasteriser, so its frame rates say nothing about a real GPU.
+
+## Not there yet
+
+Within the first slice:
+
+- **Some boards can't be saved yet.** In a scan of the 471 boards in KiCad's demos and test data that Leadframe reads, 14 were refused as lossy (measured December 2026). The causes are dimension text inside footprints, which KiCad itself moves on a reload, legacy design rules and net classes, which KiCad moves into the project file, and a 1 nm drift in some footprint fields. The corpus boards with this refusal are listed under `[lossy_refused]` in `corpus/allowlist.toml`.
+- **WebGPU is unverified on real GPUs.** Add `?gpu=webgpu` to the address to try it. The one place it has run is headless Chromium's software adapter, where it draws a blank canvas.
+- **No 60 fps check on a real GPU.** Pan and zoom on the largest demo board still need timing in Chrome on a machine with a GPU, for both WebGL2 and WebGPU.
+- **CI doesn't pass on GitHub yet.** The commands its jobs run pass locally on Fedora, but on GitHub's runners two conformance tests still fail.
+- **No outline fonts.** Text in an outline font draws in KiCad's stroke font unless the board file caches the glyph outlines.
+- **There is no release.** You build it from source.
+
+After that, the work comes in five more stages, each usable on its own:
+
+1. **A full viewer.** Every board item type drawn, with tools to inspect them.
+2. **Board editing.** Connectivity, design rule checks, zone filling, and commands for arrays, per-cell edits and chains.
+3. **Routing.** A port of KiCad's push-and-shove router.
+4. **Schematics.** The schematic editor and electrical rule checks, with the schematic synced to the board.
+5. **Libraries and outputs.** Footprint and symbol editors, fabrication outputs, 3D and a desktop app.
 
 ## How it compares
 
@@ -69,16 +97,20 @@ There is no release yet.
 
 ## Install
 
-Leadframe has no release yet, so you build it from source. You need Git and Rust; `rustup` installs the toolchain the repository pins.
+Leadframe has no release yet, so you build it from source. You need Git, Rust through `rustup`, Node and pnpm. `rustup` installs the toolchain and the `wasm32-unknown-unknown` target that `rust-toolchain.toml` pins. The steps in this README were checked on Fedora Linux with Node 26 and pnpm 12.
 
 ```sh
 git clone https://github.com/edcs/leadframe.git
 cd leadframe
 git submodule update --init
-cargo install --path crates/lf-server
+pnpm install
+pnpm -C web build
+cargo install --locked --path crates/lf-server
 ```
 
-That puts the `leadframe` binary in `~/.cargo/bin`. The submodule holds KiCad's demo boards, which the quick start uses.
+`pnpm -C web build` builds the WebAssembly bindings and then the web app into `web/dist`. The first time, it installs `wasm-bindgen-cli`, at the version `Cargo.lock` pins, under `target/tools`, so nothing goes in globally. `cargo install` puts the `leadframe` binary in `~/.cargo/bin`.
+
+The binary serves the web app from `web/dist` in this checkout. If you move or delete the checkout, pass `--web-dir` with the path to a built `web/dist`. The submodule holds KiCad's source and demo boards, which the quick start uses. It is large, so the first update takes a while.
 
 ## Quick start
 
@@ -91,40 +123,47 @@ cp vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pro target/demo/
 leadframe serve target/demo
 ```
 
-Build the web app with `pnpm install` and `pnpm -C web build`, then open http://127.0.0.1:4310. The server listens there until you press Ctrl-C. If the folder holds one board, the app opens it. If it holds several, you pick one, or add `?board=name.kicad_pcb` to the address. `--bind` picks another address. It only opens boards inside the directory you give it, and it never writes the `.kicad_pro`.
+Open http://127.0.0.1:4310. The server listens there until you press Ctrl-C, and unsaved edits are lost when it stops. If the folder holds one board, the app opens it. If it holds several, you pick one, or add `?board=name.kicad_pcb` to the address. `--bind` picks another address. The server only opens boards inside the folder you give it, and it never writes the `.kicad_pro`. If the web app hasn't been built, the address shows a page that says how to build it.
 
-Clients talk to it at `ws://127.0.0.1:4310/ws` in JSON text frames. Subscribe to a board, then send a command in an envelope:
+In the app:
+
+- Drag a footprint to move it, or click it in the list or on the board to select it. A ring marks the selected footprint's anchor, and Escape clears the selection.
+- `R` turns the selected footprint by 90 degrees, and `F` fits the board to the window.
+- Ctrl or Cmd with `Z` undoes, and adding Shift redoes. Ctrl or Cmd with `S` saves, even from a text field.
+- The wheel zooms at the cursor. The middle button, or Space with a drag, pans.
+
+If another program changes the file while you have unsaved edits, a banner offers to reload the file, or to keep your edits and save over it.
+
+### From a coding agent
+
+The server speaks MCP at `/mcp`, so a coding agent can drive the board you have open. For Claude Code:
+
+```sh
+claude mcp add --transport http leadframe http://127.0.0.1:4310/mcp
+```
+
+A client that only speaks stdio can run `leadframe mcp` instead. It relays to the server at `http://127.0.0.1:4310/mcp`, and `--url` points it elsewhere. If the server restarts, the relay starts a new MCP session on the next request, so the client keeps working.
+
+```sh
+claude mcp add leadframe -- leadframe mcp
+```
+
+The agent's changes reach the browser as change sets, labelled with the agent's client name. The tools' schemas are the files in [`schemas/v0/`](schemas/v0/).
+
+### Over the WebSocket
+
+Other clients talk to `ws://127.0.0.1:4310/ws` in JSON text frames. Subscribe to a board, then send a command in an envelope:
 
 ```json
 {"type": "subscribe", "board": "pic_programmer.kicad_pcb"}
 {"type": "command", "id": 1, "envelope": {"board": "pic_programmer.kicad_pcb", "command": "move_footprint", "id": "U3", "x": 120, "y": 80}}
 ```
 
-You get a `snapshot` of the board, a `result` for command 1, and a `change_set` that every subscriber receives too. The JSON Schemas in `schemas/v0/` describe each command and its result. Send `{"type": "command", "id": 2, "envelope": {"board": "pic_programmer.kicad_pcb", "command": "save"}}` to write the file.
-
-Until the app is built, that address shows a page that says how to build it.
-
-In the app: drag a footprint to move it, press `R` to turn the selected one by 90 degrees, `F` to fit the board, Ctrl or Cmd with `Z` to undo (add Shift to redo) and Ctrl or Cmd with `S` to save. The wheel zooms at the cursor, and the middle button or Space with a drag pans. If another program changes the file while you have unsaved edits, a banner offers to reload the file or keep your edits and save.
-
-### From a coding agent
-
-The server also speaks MCP at `/mcp`, so a coding agent can drive the board you have open. For Claude Code:
-
-```sh
-claude mcp add leadframe --transport http http://127.0.0.1:4310/mcp
-```
-
-A client that only speaks stdio can run `leadframe mcp` instead. It relays to the server at `http://127.0.0.1:4310/mcp`, and `--url` points it elsewhere:
-
-```sh
-claude mcp add leadframe -- leadframe mcp
-```
-
-Each command is a tool, such as `list_footprints`, `move_footprint` and `batch`, and the agent's changes reach the browser as change sets with the agent's client name as their origin. The tools' schemas are the files in [`schemas/v0/`](schemas/v0/).
+You get a `snapshot` of the board, a `change_set` that every subscriber receives, and a `result` for command 1. Send `{"type": "command", "id": 2, "envelope": {"board": "pic_programmer.kicad_pcb", "command": "save"}}` to write the file.
 
 ## Development
 
-You need Git, Rust (the repository pins its toolchain in `rust-toolchain.toml`, so `rustup` installs the right one), Node and pnpm.
+You need what [Install](#install) needs. KiCad's nightly build is optional, for the conformance checks.
 
 ### Check out and build
 
@@ -136,53 +175,74 @@ cargo build
 pnpm install
 ```
 
-`vendor/kicad` is KiCad's source at the commit Leadframe ports from. It is large, so the first update takes a while.
+`vendor/kicad` is KiCad's source at the commit Leadframe ports from.
 
 ### Test
+
+These match the CI jobs:
 
 ```sh
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -j 8
-cargo build --target wasm32-unknown-unknown -p lf-board -p lf-pcb-io -p lf-api
+cargo build --target wasm32-unknown-unknown -p lf-sexpr -p lf-geom -p lf-board -p lf-pcb-io -p lf-commit -p lf-api -p lf-render -p lf-wasm
 ```
 
-The JSON Schemas in `schemas/v0/` come from the Rust command types. After you change a command or a result, regenerate them and commit the result. CI fails if they don't match:
+The render tests need a graphics adapter, and a software one such as Mesa's lavapipe will do. Without one they skip, unless `LEADFRAME_REQUIRE_RENDER=1` is set, as it is in CI.
+
+The JSON Schemas in `schemas/v0/` come from the Rust command types, and the TypeScript types in `web/src/lib/api.ts` come from the schemas. After you change a command or a result, regenerate both and commit them. CI fails if either differs from what these write:
 
 ```sh
 cargo xtask schema
+cargo xtask ts-types
 ```
 
-The renderer draws text with KiCad's stroke font. Its glyph table, `crates/lf-render/src/font/newstroke.bin`, is generated from `vendor/kicad/common/newstroke_font.cpp` and committed, so a build doesn't need `vendor/`. Regenerate it only when the KiCad pin moves:
+The renderer draws text with KiCad's stroke font. Its glyph table, `crates/lf-render/src/font/newstroke.bin`, is generated from `vendor/kicad/common/newstroke_font.cpp` and committed, so a build doesn't need `vendor/`. CI checks that it matches KiCad's source. Regenerate it when the KiCad pin moves:
 
 ```sh
 cargo xtask gen-font
 ```
 
-Text in an outline font that has no cached glyph outlines in the board file also draws in the stroke font, because Leadframe has no outline fonts. `Scene::build_with_variables` takes the project's `text_variables` so that `${NAME}` in text resolves; `Scene::build` resolves only what the board itself holds.
+### Web app
 
-The browser bindings in `crates/lf-wasm` build into `web/src/lib/wasm/`, which is generated and not committed. The script installs `wasm-bindgen-cli` at the version in `Cargo.lock` under `target/tools`, so nothing goes in globally. It needs the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`). Build it before the web tests, which read the demo board from `vendor/kicad`:
+The browser bindings in `crates/lf-wasm` build into `web/src/lib/wasm/`, which is generated and not committed. `pnpm -C web build` rebuilds them when any Rust source is newer. The web tests read the demo board from `vendor/kicad`:
 
 ```sh
 pnpm -C web build:wasm
+pnpm -C web check
 pnpm -C web test --maxWorkers=4
 ```
 
-`pnpm -C web build` builds the wasm bindings if they are missing, then the app into `web/dist`, which `leadframe serve` serves. `pnpm -C web dev` runs the app on Vite's dev server and proxies the WebSocket to a `leadframe serve` on the default address. The TypeScript types in `web/src/lib/api.ts` come from the schemas, so after `cargo xtask schema` run `cargo xtask ts-types` and commit both.
+`pnpm -C web check` type-checks the app and the browser tests. `pnpm -C web dev` runs the app on Vite's dev server and proxies `/ws` and `/boards.json` to a `leadframe serve` on the default address, so start one first.
 
 `Viewer` is the browser's copy of the open board. Give it the server's snapshot with `load_snapshot(text, revision, text_variables_json)`, feed it each `change_set` frame's JSON to `apply_change_set`, and call `render()` for a frame. `Viewer.headless(width, height)` has no canvas, so it runs in Node, where `render()` does nothing.
 
-The browser view draws with WebGL2. WebGPU is opt-in: add `?gpu=webgpu` to the address. It isn't checked on real desktop GPUs yet, and on the software adapter in headless Chromium it draws a blank canvas, so leave it off unless you are testing it. A GPU error or a lost device is logged to the browser console.
+The browser view draws with WebGL2. WebGPU is opt-in with `?gpu=webgpu`, and a GPU error or a lost device is logged to the browser console.
 
-Three scripts in `web/scripts/browser/` drive a real Chromium (through `playwright-core`) against a running `leadframe serve` on a scratch copy of a demo project. Set `LEADFRAME_CHROMIUM` to a Chromium binary, or install one with `pnpm -C web exec playwright-core install chromium`; `LEADFRAME_URL` points at a server that isn't on the default address.
+### Browser tests
+
+The Playwright tests in `web/e2e/` start their own `leadframe serve`, from `target/debug/leadframe`, on a free port over a scratch copy of a demo project in `target/tmp/e2e/`. Two pages and an MCP client edit the same board, and the tests check that each sees the others' changes and that undo reverts them. Build the server and the app first:
 
 ```sh
-pnpm -C web browser:hero --select U3 --out .github/assets/hero.png   # regenerate the README screenshot
+cargo build -p lf-server
+pnpm -C web build
+pnpm -C web exec playwright install chromium
+pnpm -C web exec playwright test --workers=2
+```
+
+A failed run keeps its trace in `target/tmp/playwright-results/` and an HTML report in `target/tmp/playwright-report/`. Set `LEADFRAME_CHROMIUM` to use another Chromium binary.
+
+Three scripts in `web/scripts/browser/` drive a real Chromium against a running `leadframe serve` on a scratch copy of a demo project. Set `LEADFRAME_CHROMIUM` to a Chromium binary, or install one with `pnpm -C web exec playwright-core install chromium`. `LEADFRAME_URL` points them at a server that isn't on the default address.
+
+```sh
+pnpm -C web browser:hero --select U3   # regenerate the README screenshot in .github/assets/hero.png
 pnpm -C web browser:drag     # drag in one browser, check a second one sees it; keys and save
 pnpm -C web browser:perf --board big.kicad_pcb   # load time, heap, pan and zoom frame times
 ```
 
-`pnpm -C web check` type-checks the app and runs in `pnpm -C web build`.
+`browser:drag` expects a board nobody has edited since the server opened it.
+
+### Conformance
 
 Conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force` from KiCad's nightly build. On Fedora, install it with:
 
@@ -194,19 +254,25 @@ sudo dnf install kicad-nightly
 Set `LEADFRAME_KICAD_CLI` to the `kicad-cli` path, or leave `kicad-cli-nightly` or `kicad-cli` on your `PATH`. Then:
 
 ```sh
+cargo xtask oracle-check   # check the installed kicad-nightly is the one the baselines were made with
 cargo xtask corpus   # rescan vendor/kicad into corpus/manifest.toml, and build kicad-yaml's examples
 cargo xtask oracle   # run kicad-cli over the current-format boards, cached in target/oracle/
 cargo xtask census   # list the raw nodes each board still keeps, by tier
-cargo test -j 8 -p lf-conformance
+cargo xtask pending  # list the boards on each pending list of corpus/allowlist.toml
+LEADFRAME_REQUIRE_ORACLE=1 cargo test -j 8 -p lf-conformance
 ```
 
-The oracle output is cached by input hash, along with the `kicad-cli version` that made it. Without it, the oracle checks skip the boards they have no output for and print a count. Three checks use it:
+The nightly moves every day. `corpus/oracle.toml` records the package the baselines in `corpus/allowlist.toml` were made with, and `cargo xtask oracle-check` fails with the steps to re-baseline when the installed one differs. Once the baselines are updated, `cargo xtask oracle-check --record` writes the new package.
+
+The oracle output is cached by input hash, with the `kicad-cli version` and the package that made it. `cargo xtask oracle` clears the cache when that package isn't the installed one, so output from an older build can't stand in for the new one's. Without the output, the oracle checks skip the boards they have none for and print a count. `LEADFRAME_REQUIRE_ORACLE=1` turns a skip into a failure, as in CI. Three checks use the output:
 
 - Reading each oracle output into a board and writing it back must give the same bytes.
-- Converting each current-format corpus board must give KiCad's output. The boards that don't yet are listed under `[conversion_pending]` in `corpus/allowlist.toml`, with the head of the first difference and a class: `raw` (the difference sits inside a family the model still keeps as raw nodes), `random-uuid` (KiCad invents a UUID for an item that has none, so no writer can match it; the board must match once those UUIDs are left out of KiCad's side) or `other`. The test fails when a listed board starts to match, when an unlisted board differs, and when a listed board differs anywhere but at its stored head. The per-board report goes to `target/conformance/conversion.txt`.
+- Converting each current-format corpus board must give KiCad's output. The boards that don't yet are listed under `[conversion_pending]` in `corpus/allowlist.toml`, with the head of the first difference, a count and digest of the lines that differ, and a class: `raw` (the difference sits inside a family the model still keeps as raw nodes), `random-uuid` (KiCad invents a UUID for an item that has none, so no writer can match it; the board must match once those UUIDs are left out of KiCad's side) or `other`. The test fails when a listed board starts to match, when an unlisted board differs, and when a listed board differs in any other way than its entry says. A failure prints the entry to add or change. The per-board report goes to `target/conformance/conversion.txt`.
 - Boards older than the current format are written, and KiCad's re-save of that output must equal it. Differences are listed under `[resave_pending]` in the same way. KiCad is not always a fixed point of its own output: it writes `F.Adhes` without a user name, then adds `F.Adhesive` when it reads that back, so the boards with that layer are listed.
 
-The corpus has tiers. Tier 1 is KiCad's demos and test boards, and tier 3 is any other board in the manifest. Tier 2 is the boards that kicad-yaml builds from its examples. `cargo xtask corpus` builds them into `target/corpus/kicad-yaml/` and lists them in `target/corpus/tier2.toml`, so the checked-in manifest is the same with or without kicad-yaml. It looks for kicad-yaml at `../kicad-yaml`, or at `LEADFRAME_KICAD_YAML`, runs it with `uv`, and takes `KICAD_SHARE` from the `kicad-cli` install unless you set it. With any of those missing, it prints that tier 2 is skipped.
+The lossy-save check runs over the corpus too. The boards it refuses must be the ones under `[lossy_refused]`, no more and no fewer.
+
+The corpus has tiers. Tier 1 is KiCad's demos and test boards, and tier 3 is any other board in the manifest. Tier 2 is the boards that kicad-yaml builds from its examples. `cargo xtask corpus` builds them into `target/corpus/kicad-yaml/` and lists them in `target/corpus/tier2.toml`, so the checked-in manifest is the same with or without kicad-yaml. It looks for kicad-yaml at `../kicad-yaml`, or at `LEADFRAME_KICAD_YAML`, runs it with `uv`, and takes `KICAD_SHARE` from the `kicad-cli` install unless you set it. With any of those missing, it prints that tier 2 is skipped. A board that won't parse stops the scan, unless it is listed under `[malformed]`.
 
 `cargo xtask census` prints, for each board, the heads of the raw nodes left, then totals per head and tier. Every tier 1 and tier 2 board now reads with none left, and `demos_fully_typed` holds that. A raw node can still appear in a file the corpus doesn't hold: a dimension in the format before 6.0, or a stackup table.
 
@@ -228,13 +294,14 @@ gh run download <run-id> --name kicad-oracle --dir target/oracle
 | `crates/lf-pcb-io` | Reading and writing `.kicad_pcb` files |
 | `crates/lf-commit` | Commits and undo history |
 | `crates/lf-api` | The public command interface |
-| `crates/lf-server` | The `leadframe serve` design server |
+| `crates/lf-server` | The `leadframe` binary: `leadframe serve` and the `leadframe mcp` relay |
 | `crates/lf-render` | The `wgpu` renderer |
 | `crates/lf-wasm` | WebAssembly bindings for the browser |
 | `crates/lf-conformance` | The harness that checks the port against `kicad-cli` |
-| `xtask` | `cargo xtask`: codegen (keywords, schemas, the stroke font), the test corpus and oracle runs |
+| `xtask` | `cargo xtask`: codegen (keywords, schemas, TypeScript types, the stroke font), the test corpus, the census, the pending lists and oracle runs |
 | `schemas/v0` | JSON Schemas of the public commands and results, generated |
 | `web` | The Svelte app |
+| `web/e2e` | Playwright tests of browsers and an agent on one board |
 | `vendor/kicad` | KiCad's source, as a submodule |
 
 ### Contributing
@@ -243,7 +310,9 @@ Read [PORTING.md](PORTING.md) first. It sets out the provenance header every por
 
 ## Security
 
-Leadframe has no accounts or authentication, so `leadframe serve` binds to `127.0.0.1` by default. Don't expose it to a network you don't trust. The server answers only requests addressed to its own host and port, which stops a web page from reaching it through DNS rebinding, and it refuses WebSocket and MCP connections from pages on other origins. To report a vulnerability, email the maintainer or open a private security advisory on GitHub rather than a public issue.
+Leadframe has no accounts or authentication, so `leadframe serve` listens on `127.0.0.1` by default. Don't expose it to a network you don't trust. The server answers only requests addressed to its own host and port, which stops a web page from reaching it through DNS rebinding, and it refuses WebSocket and MCP connections from pages on other origins.
+
+To report a vulnerability, open a [private security advisory](https://github.com/edcs/leadframe/security/advisories/new) on GitHub. Please don't open a public issue.
 
 ## Licence
 
