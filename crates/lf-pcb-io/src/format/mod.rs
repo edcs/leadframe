@@ -12,6 +12,7 @@ pub(crate) mod eda_text;
 pub(crate) mod header;
 pub(crate) mod pcb_shape;
 pub(crate) mod pcb_text;
+pub(crate) mod pcb_track;
 pub(crate) mod plot_params;
 pub(crate) mod stackup;
 pub(crate) mod value_string;
@@ -34,6 +35,9 @@ pub(crate) fn format_item(
         BoardItem::TextBox(text_box) => {
             Ok(Some(pcb_text::format_pcb_textbox(text_box, Parent::Board)))
         }
+        BoardItem::Track(track) => Ok(Some(pcb_track::format_track(track, board))),
+        BoardItem::Arc(arc) => Ok(Some(pcb_track::format_arc(arc, board))),
+        BoardItem::Via(via) => Ok(Some(pcb_track::format_via(via, board))),
         #[cfg(test)]
         other => crate::parse::mock::format(other, board).map(Some),
         #[cfg(not(test))]

@@ -9,7 +9,7 @@ use std::fmt;
 use lf_board::{Board, BoardChild, BoardItem, Header, ItemId};
 use lf_sexpr::Node;
 
-use crate::parse::{ParsedItem, ReadContext, header, parse_item};
+use crate::parse::{Parsed, ParsedItem, ReadContext, header, parse_item};
 use crate::writer::SEXPR_BOARD_FILE_VERSION;
 
 /// The version KiCad assumes for a file with no `(version N)`: the last one before footprint
@@ -92,6 +92,7 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
         generator_version: None,
     });
     let mut ctx = ReadContext::new(version, &root);
+    ctx.copper_layer_count = board.layers.copper_layer_count();
     let mut properties = std::collections::BTreeMap::new();
     for node in rest {
         match node.head() {
@@ -108,7 +109,10 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
             Some("paper") => header::parse_paper(node, &mut board)?,
             Some("page") if version <= 20200119 => header::parse_paper(node, &mut board)?,
             Some("title_block") => header::parse_title_block(node, &mut board)?,
-            Some("layers") => header::parse_layers(node, &mut board, &mut ctx)?,
+            Some("layers") => {
+                header::parse_layers(node, &mut board, &mut ctx)?;
+                ctx.copper_layer_count = board.layers.copper_layer_count();
+            }
             Some("setup") => header::parse_setup(node, &mut board, &mut ctx)?,
             // `properties.insert`: a name already seen keeps its first value.
             Some("property") => {
@@ -120,14 +124,16 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
             Some("net_chains") => header::parse_net_chains(node, &mut board, &mut ctx)?,
             Some("net_class") => header::parse_net_class(node, &mut board, &mut ctx)?,
             _ => match parse_item(node, &mut ctx)? {
-                Some(parsed) => {
+                Parsed::Item(parsed) => {
                     add_parsed(&mut board, parsed, true)?;
                     // `parseNet` adds a net the board doesn't have yet.
                     for name in ctx.net_refs.drain(..) {
                         board.find_or_add_net(&name);
                     }
                 }
-                None => board.children.push(BoardChild::Raw(node.clone())),
+                Parsed::Raw => board.children.push(BoardChild::Raw(node.clone())),
+                // KiCad's parser reads the node and the board never gets it.
+                Parsed::Dropped => {}
             },
         }
     }
@@ -141,8 +147,10 @@ pub fn item_from_sexpr(text: &str) -> Result<BoardItem, ReadError> {
     let node = lf_sexpr::parse(text)?;
     let mut ctx = ReadContext::new(SEXPR_BOARD_FILE_VERSION, &node);
     match parse_item(&node, &mut ctx)? {
-        Some(parsed) => Ok(parsed.item),
-        None => Err(ReadError::Untyped(node.head().unwrap_or("").to_string())),
+        Parsed::Item(parsed) => Ok(parsed.item),
+        Parsed::Raw | Parsed::Dropped => {
+            Err(ReadError::Untyped(node.head().unwrap_or("").to_string()))
+        }
     }
 }
 

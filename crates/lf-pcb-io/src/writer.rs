@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FormatBoardToFormatter, format( const BOARD* ), formatHeader), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h (SEXPR_BOARD_FILE_VERSION), common/build_version.cpp (GetMajorMinorVersion) @ 2608f6001b
-// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed; the later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded.
+// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed. Tracks, arcs and vias are ordered by `PCB_TRACK::cmp_tracks` (net name, layer, type, UUID); the later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writing a [`Board`] as a `.kicad_pcb` file.
@@ -8,7 +8,7 @@ use std::fmt;
 
 use std::cmp::Ordering;
 
-use lf_board::{Board, BoardChild, BoardItem, ItemId, KicadT};
+use lf_board::{Board, BoardChild, BoardItem, ItemId, KicadT, PcbLayerId};
 use lf_sexpr::Node;
 
 use crate::format::format_item;
@@ -145,6 +145,7 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
     // Stable, so children that compare equal keep their order.
     merge_sort_by(&mut keyed, |a, b| {
         a.key.cmp(&b.key).then_with(|| match (&a.item, &b.item) {
+            (Some(x), Some(y)) if a.key.0 == Section::Tracks => compare_tracks(x, y),
             (Some(x), Some(y)) => compare_drawings(x, y),
             // A raw node has no drawing key to compare, so it stays where the file had it
             // relative to the typed items of its kind.
@@ -207,6 +208,29 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         .cmp(&layer_of(b.0))
         .then(own)
         .then_with(|| uuid_of(a.0, a.1).cmp(&uuid_of(b.0, b.1)))
+}
+
+/// `PCB_TRACK::cmp_tracks`: the net's name, the layer, the type, then the UUID. KiCad ends on the
+/// pointer, which the stable sort stands in for. A via's layer is its start layer.
+fn compare_tracks(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Ordering {
+    fn parts(item: &BoardItem, id: ItemId) -> Option<(&str, PcbLayerId, KicadT, ItemId)> {
+        let (net, layer, uuid) = match item {
+            BoardItem::Track(t) => (&t.net, t.layer, t.uuid),
+            BoardItem::Arc(a) => (&a.track.net, a.track.layer, a.track.uuid),
+            BoardItem::Via(v) => (&v.net, v.layer(), v.uuid),
+            _ => return None,
+        };
+        Some((
+            net.as_deref().unwrap_or(""),
+            layer,
+            item.type_(),
+            uuid.unwrap_or(id),
+        ))
+    }
+    match (parts(a.0, a.1), parts(b.0, b.1)) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        _ => Ordering::Equal,
+    }
 }
 
 /// A stable merge sort. It never panics, whatever the comparator does.

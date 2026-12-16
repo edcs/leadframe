@@ -47,7 +47,7 @@ fn old_format_without_raw_children_writes() {
 
 #[test]
 fn board_sections_are_fields_and_the_rest_is_raw_in_file_order() {
-    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n  (general (thickness 1.6) (legacy_teardrops no))\n  (paper \"A4\")\n  (footprint \"R\" (layer \"F.Cu\"))\n  (segment (start 0 0) (end 1 1))\n  (embedded_fonts no)\n)\n";
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n  (general (thickness 1.6) (legacy_teardrops no))\n  (paper \"A4\")\n  (footprint \"R\" (layer \"F.Cu\"))\n  (target plus)\n  (embedded_fonts no)\n)\n";
     let board = read_board(text).unwrap();
     let heads: Vec<&str> = board
         .children
@@ -57,7 +57,7 @@ fn board_sections_are_fields_and_the_rest_is_raw_in_file_order() {
             BoardChild::Item(_) => panic!("nothing is typed yet"),
         })
         .collect();
-    assert_eq!(heads, ["footprint", "segment", "embedded_fonts"]);
+    assert_eq!(heads, ["footprint", "target", "embedded_fonts"]);
     assert_eq!(board.design_settings.board_thickness, 1_600_000);
     assert_eq!(board.header.generator, "pcbnew");
     assert_eq!(board.header.generator_version.as_deref(), Some("10.99"));
@@ -173,8 +173,8 @@ fn dimensions_sort_by_their_type() {
 #[test]
 fn untyped_item_text_is_refused() {
     assert_eq!(
-        item_from_sexpr("(segment (start 0 0) (end 1 1))"),
-        Err(ReadError::Untyped("segment".into()))
+        item_from_sexpr("(zone (net_name \"\"))"),
+        Err(ReadError::Untyped("zone".into()))
     );
 }
 
@@ -260,8 +260,10 @@ fn from_first_item(text: &str) -> &str {
 }
 
 /// This fixture was edited by hand after KiCad saved it: its via and segment sit before the
-/// board outline. format( const BOARD* ) writes drawings before tracks, so the writer moves
-/// the outline up and changes nothing else from the first item on.
+/// board outline, and they name their net by number. format( const BOARD* ) writes drawings
+/// before tracks and the tracks by net name, layer and type (a segment before a via), and a
+/// track writes the name of its net, so the writer moves the outline up, swaps the two tracks
+/// and names the net, and changes nothing else from the first item on.
 #[test]
 fn hand_ordered_fixture_is_put_in_kicad_order() {
     let text = with_stamped_header(&fixture("teardrop_close_via.kicad_pcb"));
@@ -269,11 +271,15 @@ fn hand_ordered_fixture_is_put_in_kicad_order() {
     let rect_end = rect_at + text[rect_at..].find("\n\t)\n").unwrap() + 4;
     let via_at = text.find("\t(via").unwrap();
     assert!(via_at < rect_at);
+    let segment_at = text.find("\t(segment").unwrap();
+    assert!(via_at < segment_at && segment_at < rect_at);
+    let named = |block: &str| block.replace("(net 1)", "(net \"Net1\")");
     let expected = format!(
-        "{}{}{}{}",
+        "{}{}{}{}{}",
         &text[..via_at],
         &text[rect_at..rect_end],
-        &text[via_at..rect_at],
+        named(&text[segment_at..rect_at]),
+        named(&text[via_at..segment_at]),
         &text[rect_end..]
     );
     assert_eq!(

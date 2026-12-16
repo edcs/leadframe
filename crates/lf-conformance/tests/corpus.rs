@@ -189,7 +189,7 @@ fn from_first_item(text: &str) -> Vec<&str> {
 
 /// Boards KiCad 11 does not save back as they are, though a current KiCad wrote them: it
 /// changes their drawings on load. The oracle conversion check covers each one.
-const ITEMS_KICAD_REWRITES: [(&str, &str); 6] = [
+const ITEMS_KICAD_REWRITES: [(&str, &str); 7] = [
     (
         "vendor/kicad/qa/data/pcbnew/issue23467/issue23467.kicad_pcb",
         "a rectangle with no fill token, which KiCad writes as (fill no)",
@@ -213,6 +213,10 @@ const ITEMS_KICAD_REWRITES: [(&str, &str); 6] = [
     (
         "vendor/kicad/qa/data/pcbnew/issue25650/issue25650.kicad_pcb",
         "an arc whose three points are in a line, which KiCad writes as a line",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/teardrop_multi_inside_via.kicad_pcb",
+        "a net written as a number, which KiCad reads and writes as the net's name",
     ),
 ];
 
@@ -269,6 +273,83 @@ fn migrate_bold_widths(text: &str) -> String {
     joined
 }
 
+/// The sort `PCB_TRACK::cmp_tracks` gives a run of tracks, arcs and vias in a KiCad-formatted
+/// board: by net name, layer, type, then UUID. A board saved by an older KiCad has them in
+/// another order, which KiCad 11 changes on its next save, so the expected side is sorted the
+/// same way. Each block is compared by its own text; nothing inside a block changes.
+fn sort_tracks(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut run: Vec<Vec<&str>> = Vec::new();
+    let head_of = |line: &str| -> Option<String> {
+        line.strip_prefix("\t(").map(|rest| {
+            rest.chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect()
+        })
+    };
+    let is_track = |head: &str| matches!(head, "segment" | "arc" | "via");
+    let flush = |run: &mut Vec<Vec<&str>>, out: &mut Vec<String>| {
+        let key = |block: &Vec<&str>| {
+            let find = |prefix: &str| -> Option<String> {
+                // Only the block's own children, not what a padstack nests.
+                block.iter().find_map(|l| {
+                    l.strip_prefix("\t\t")
+                        .filter(|rest| !rest.starts_with('\t'))
+                        .and_then(|rest| rest.strip_prefix(prefix))
+                        .map(str::to_string)
+                })
+            };
+            let quoted = |s: String| -> Vec<String> {
+                s.trim_end_matches(')')
+                    .split('"')
+                    .skip(1)
+                    .step_by(2)
+                    .map(str::to_string)
+                    .collect()
+            };
+            let net = find("(net ").map(quoted).unwrap_or_default();
+            let layer_name = find("(layer ")
+                .or_else(|| find("(layers "))
+                .map(quoted)
+                .and_then(|v| v.into_iter().next())
+                .unwrap_or_default();
+            let layer = lf_board::PcbLayerId::from_name(&layer_name).map_or(-1, |l| l.0);
+            let kind = match head_of(block[0]).as_deref() {
+                Some("segment") => 0,
+                Some("via") => 1,
+                _ => 2,
+            };
+            let uuid = find("(uuid ").map(quoted).unwrap_or_default();
+            (net, layer, kind, uuid)
+        };
+        run.sort_by_key(key);
+        for block in run.drain(..) {
+            out.extend(block.iter().map(|l| l.to_string()));
+        }
+    };
+    for line in lines {
+        match head_of(line) {
+            Some(head) if is_track(&head) && !line.starts_with("\t\t") => {
+                run.push(vec![line]);
+            }
+            _ if !run.is_empty() && (line.starts_with("\t\t") || line == "\t)") => {
+                run.last_mut().unwrap().push(line);
+            }
+            _ => {
+                flush(&mut run, &mut out);
+                out.push(line.to_string());
+            }
+        }
+    }
+    flush(&mut run, &mut out);
+    let mut joined = out.join("\n");
+    if text.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
 /// The wider local stand-in: from the first item on, every KiCad-saved current-format board
 /// must come back unchanged. The board-level sections before it are typed and rebuilt, so
 /// the oracle conversion check covers them. Raw item children make the writer a parse and
@@ -299,6 +380,7 @@ fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
         } else {
             input.clone()
         };
+        let kept = sort_tracks(&kept);
         checked += 1;
         match board_writer(&input) {
             Ok(out) => {
