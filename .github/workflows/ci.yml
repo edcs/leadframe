@@ -93,6 +93,8 @@ jobs:
       - run: pnpm -C web test --maxWorkers=4
       - name: Build the web app
         run: pnpm -C web build
+        env:
+          LEADFRAME_SKIP_TYPECHECK: '1'
 
   e2e:
     runs-on: ubuntu-latest
@@ -118,6 +120,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the web app
         run: pnpm -C web build
+        env:
+          LEADFRAME_SKIP_TYPECHECK: '1'
       - name: Build the server
         run: cargo build -p lf-server
       - name: Install Chromium

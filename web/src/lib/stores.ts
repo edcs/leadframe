@@ -108,6 +108,8 @@ export class BoardStore {
   private resubscribing = false;
   /** The newest revision a command result has announced, for the board shown now. */
   private announced = 0;
+  /** Bumped when a snapshot or a board switch resets `announced`; results sent before it are stale. */
+  private generation = 0;
   /** The board last asked for, as it was asked for. */
   private requested: string | null = null;
   /** The board shown before the one asked for, whose frames can still come: the server has
@@ -194,6 +196,7 @@ export class BoardStore {
     // again lower, and an older announcement would make every command expect a revision the
     // board never reaches.
     this.announced = frame.revision;
+    this.generation++;
     this.conflict.set(false);
     this.refresh();
   }
@@ -246,6 +249,7 @@ export class BoardStore {
     this.awaiting = true;
     this.requested = name;
     this.announced = 0;
+    this.generation++;
     this.revision.set(0);
     this.board.set(name);
     this.selection.set(null);
@@ -320,21 +324,37 @@ export class BoardStore {
   /** Sends a command to the open board. A conditional one expects the revision the user
    * has seen, or `expected` when the caller fixed it earlier (a drag fixes it at the press). */
   private send(fields: Fields, conditional: boolean, expected?: number): Promise<unknown> {
+    // The generation at issue time: a command that waits in the queue across a board switch
+    // is still the old board's.
+    const generation = this.generation;
     if (conditional && expected === undefined) {
       return this.serial(async () => {
         await this.settle();
-        return this.transmit(fields, this.expectedRevision());
+        return this.transmit(fields, this.expectedRevision(), generation);
       });
     }
     return this.transmit(fields, conditional ? expected : undefined);
   }
 
-  private async transmit(fields: Fields, expected: number | undefined): Promise<unknown> {
+  private async transmit(
+    fields: Fields,
+    expected: number | undefined,
+    generation = this.generation,
+  ): Promise<unknown> {
+    // Queued before a board switch or a new snapshot: sending it now would apply the old
+    // board's command to the one shown.
+    if (generation !== this.generation) {
+      return Promise.reject(new Error('The board changed before the command was sent.'));
+    }
     const envelope: Record<string, unknown> = { board: get(this.board) ?? undefined };
     if (expected !== undefined) envelope.expected_revision = expected;
     const result = await this.link.command({ ...envelope, ...fields } as Envelope);
     const revision = (result as { revision?: unknown } | null)?.revision;
-    if (typeof revision === 'number') this.announced = Math.max(this.announced, revision);
+    // A result for a board the store has since left, or replaced by a snapshot, counts
+    // revisions the current board doesn't share.
+    if (typeof revision === 'number' && generation === this.generation) {
+      this.announced = Math.max(this.announced, revision);
+    }
     return result;
   }
 
@@ -365,6 +385,7 @@ export class BoardStore {
   async rotateSelected(): Promise<boolean> {
     const id = get(this.selection);
     if (id === null) return false;
+    const generation = this.generation;
     return this.attempt(() =>
       this.serial(async () => {
         // The angle is read once the previous change has landed, so two quick presses add up.
@@ -375,6 +396,7 @@ export class BoardStore {
         await this.transmit(
           { command: 'rotate_footprint', id: fp.id, angle },
           this.expectedRevision(),
+          generation,
         );
       }),
     );

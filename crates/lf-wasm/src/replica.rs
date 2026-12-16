@@ -385,22 +385,30 @@ impl Replica {
         Ok(())
     }
 
-    /// Fits everything the scene drew into the viewport.
+    /// Fits the board into the viewport: its outline when it has one, else everything the
+    /// scene drew. `PCB_BASE_FRAME::GetDocumentExtents` asks `BOARD::ComputeBoundingBox` for
+    /// the board edges only, which falls back to every item when there are none.
     pub fn fit(&mut self) {
-        let mut bounds: Option<[f64; 4]> = None;
-        for layer in self.scene.draw_order() {
-            let Some(b) = self.scene.mesh(*layer).and_then(|m| m.bounds()) else {
-                continue;
-            };
-            bounds = Some(match bounds {
-                None => b,
-                Some(a) => [
-                    a[0].min(b[0]),
-                    a[1].min(b[1]),
-                    a[2].max(b[2]),
-                    a[3].max(b[3]),
-                ],
-            });
+        let edges = self
+            .scene
+            .mesh(RenderLayer::Board(PcbLayerId::EDGE_CUTS))
+            .and_then(|m| m.bounds());
+        let mut bounds: Option<[f64; 4]> = edges;
+        if edges.is_none() {
+            for layer in self.scene.draw_order() {
+                let Some(b) = self.scene.mesh(*layer).and_then(|m| m.bounds()) else {
+                    continue;
+                };
+                bounds = Some(match bounds {
+                    None => b,
+                    Some(a) => [
+                        a[0].min(b[0]),
+                        a[1].min(b[1]),
+                        a[2].max(b[2]),
+                        a[3].max(b[3]),
+                    ],
+                });
+            }
         }
         if let Some(bounds) = bounds {
             let mut camera = Camera::fit(bounds, self.viewport);
