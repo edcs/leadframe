@@ -30,6 +30,17 @@ fn zone_blocks(text: &str) -> Vec<String> {
     blocks
 }
 
+/// True when the block has a direct `uuid` child.
+fn has_uuid(block: &str) -> bool {
+    let indent: String = block
+        .lines()
+        .next()
+        .map(|l| l.chars().take_while(|c| *c == '\t').collect())
+        .unwrap_or_default();
+    let prefix = format!("{indent}\t(uuid ");
+    block.lines().any(|l| l.starts_with(&prefix))
+}
+
 /// A block without its direct `uuid` line: KiCad makes up a UUID for a zone that has none.
 fn without_uuid(block: &str) -> String {
     let indent: String = block
@@ -73,6 +84,8 @@ fn zones_match_the_oracle() {
             }
         };
         let (ours, theirs) = (zone_blocks(&actual), zone_blocks(&expected));
+        // KiCad makes up a UUID for each zone the input gave none, and for those alone.
+        let mut unnumbered = zone_blocks(&text).iter().filter(|b| !has_uuid(b)).count();
         checked += 1;
         zones += theirs.len();
         if ours.len() != theirs.len() {
@@ -85,8 +98,12 @@ fn zones_match_the_oracle() {
             continue;
         }
         for (i, (a, b)) in ours.iter().zip(&theirs).enumerate() {
-            // A zone with no UUID gets one from KiCad that nothing can reproduce.
-            let same = a == b || (!a.contains("(uuid ") && *a == without_uuid(b));
+            // A zone the input gave no UUID gets one from KiCad that nothing can reproduce.
+            let mut same = a == b;
+            if !same && unnumbered > 0 && !has_uuid(a) && *a == without_uuid(b) {
+                unnumbered -= 1;
+                same = true;
+            }
             if !same {
                 let line = a
                     .lines()

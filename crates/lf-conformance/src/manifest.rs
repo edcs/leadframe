@@ -48,6 +48,22 @@ impl Manifest {
         toml::from_str(&text).map_err(|e| format!("parsing {path:?}: {e}"))
     }
 
+    /// Where `cargo xtask corpus` writes the tier-2 boards it built from kicad-yaml, under
+    /// `target/` so the checked-in manifest is the same on a machine without kicad-yaml.
+    pub fn tier2_path(root: &Path) -> PathBuf {
+        root.join("target/corpus/tier2.toml")
+    }
+
+    /// The tier-2 boards, or an empty manifest when none were built on this machine.
+    pub fn load_tier2(root: &Path) -> Result<Manifest, String> {
+        let path = Self::tier2_path(root);
+        if !path.exists() {
+            return Ok(Manifest::default());
+        }
+        let text = fs::read_to_string(&path).map_err(|e| format!("reading {path:?}: {e}"))?;
+        toml::from_str(&text).map_err(|e| format!("parsing {path:?}: {e}"))
+    }
+
     pub fn to_toml(&self) -> Result<String, String> {
         let body = toml::to_string(self).map_err(|e| e.to_string())?;
         Ok(format!(
@@ -72,6 +88,46 @@ pub struct Allowlist {
     /// Boards with a known conformance failure, mapped to the tracking issue URL.
     #[serde(default)]
     pub known_failures: BTreeMap<String, String>,
+    /// Current-format boards whose input doesn't convert to KiCad 11's output yet.
+    #[serde(default)]
+    pub conversion_pending: BTreeMap<String, Pending>,
+    /// Older boards with every family typed whose re-save by KiCad differs from our output.
+    #[serde(default)]
+    pub resave_pending: BTreeMap<String, Pending>,
+}
+
+/// Why a board is on a `*_pending` list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pending {
+    pub class: Class,
+    /// The heads from the board down to where it first differs from KiCad's output (for a
+    /// `random-uuid` board, down to its first UUID that KiCad made up).
+    pub head: String,
+    pub reason: String,
+}
+
+/// What keeps a board from matching KiCad's output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Class {
+    /// A family the board model still keeps as raw nodes; typing it removes the entry.
+    Raw,
+    /// KiCad invents a UUID for an item with none or an invalid one. The board matches once
+    /// those UUIDs are masked, and no writer can match them byte for byte, so it stays.
+    RandomUuid,
+    /// Anything else: a gap in a typed family.
+    Other,
+}
+
+impl Class {
+    pub fn name(self) -> &'static str {
+        match self {
+            Class::Raw => "raw",
+            Class::RandomUuid => "random-uuid",
+            Class::Other => "other",
+        }
+    }
 }
 
 impl Allowlist {

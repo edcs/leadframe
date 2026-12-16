@@ -217,7 +217,7 @@ mod tests {
 
     fn board_text(items: &str) -> String {
         format!(
-            "(kicad_pcb\n\t(version 20261031)\n\t(generator \"pcbnew\")\n\t(generator_version \"10.99\")\n{DEFAULT_SECTIONS}{items})\n"
+            "(kicad_pcb\n\t(version 20261031)\n\t(generator \"pcbnew\")\n\t(generator_version \"10.99\")\n{DEFAULT_SECTIONS}{items}\t(embedded_fonts no)\n)\n"
         )
     }
 
@@ -258,8 +258,10 @@ mod tests {
         let keys: Vec<ItemId> = board
             .children
             .iter()
-            .map(|c| match c {
-                BoardChild::Item(id) => *id,
+            .filter_map(|c| match c {
+                BoardChild::Item(id) => Some(*id),
+                // The board's own `embedded_fonts` node.
+                BoardChild::Raw(node) if node.head() == Some("embedded_fonts") => None,
                 BoardChild::Raw(_) => panic!("typed in tests"),
             })
             .collect();

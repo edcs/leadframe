@@ -53,4 +53,12 @@ impl BoardItem {
             BoardItem::Zone(i) => i.raw_node_count(),
         }
     }
+
+    /// The head of each raw sub-node this item holds.
+    pub fn raw_node_heads(&self) -> Vec<String> {
+        match self {
+            BoardItem::Footprint(i) => i.raw_node_heads(),
+            _ => Vec::new(),
+        }
+    }
 }

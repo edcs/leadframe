@@ -183,6 +183,43 @@ pub fn check_self_roundtrip(
     resolve(outcome, excused_self_roundtrip(&root, entry))
 }
 
+/// The heads from the board down to the line at `line` (1-based) of KiCad-formatted text, such as
+/// `kicad_pcb > footprint > point > at`. On a line that only closes an item, the path stops at
+/// that item's parent.
+pub fn head_path(text: &str, line: usize) -> String {
+    let mut stack: Vec<&str> = Vec::new();
+    let mut last = None;
+    for l in text.lines().take(line) {
+        let depth = l.chars().take_while(|c| *c == '\t').count();
+        let rest = &l[depth..];
+        last = Some((depth, rest));
+        if let Some(open) = rest.strip_prefix('(') {
+            let end = open
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(open.len());
+            stack.truncate(depth);
+            stack.push(&open[..end]);
+        }
+    }
+    if let Some((depth, rest)) = last
+        && rest.starts_with(')')
+    {
+        stack.truncate(depth);
+    }
+    stack.join(" > ")
+}
+
+/// True when line `line` (1-based) of `expected` is a `(uuid "...")` whose value the board
+/// `input` doesn't contain: KiCad made it up on load, so no writer can match it byte for byte.
+pub fn is_invented_uuid(expected: &str, line: usize, input: &str) -> bool {
+    expected
+        .lines()
+        .nth(line.saturating_sub(1))
+        .and_then(|l| l.trim().strip_prefix("(uuid \""))
+        .and_then(|l| l.strip_suffix("\")"))
+        .is_some_and(|id| !input.contains(id))
+}
+
 /// A failure report: the board, the first differing line and the context around it.
 pub fn format_failure(entry: &Entry, outcome: &Outcome) -> String {
     match outcome {
@@ -273,6 +310,23 @@ mod tests {
             Outcome::Pass
         );
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn head_path_follows_the_indentation() {
+        let text = "(kicad_pcb\n\t(footprint\n\t\t(point\n\t\t\t(at 1 2)\n\t\t)\n\t)\n)\n";
+        assert_eq!(head_path(text, 4), "kicad_pcb > footprint > point > at");
+        assert_eq!(head_path(text, 5), "kicad_pcb > footprint");
+        assert_eq!(head_path(text, 7), "");
+        assert_eq!(head_path(text, 2), "kicad_pcb > footprint");
+    }
+
+    #[test]
+    fn an_invented_uuid_is_one_the_input_lacks() {
+        let expected = "(a\n\t(uuid \"x-1\")\n)\n";
+        assert!(is_invented_uuid(expected, 2, "(a)"));
+        assert!(!is_invented_uuid(expected, 2, "(a (uuid \"x-1\"))"));
+        assert!(!is_invented_uuid(expected, 1, "(a)"));
     }
 
     #[test]

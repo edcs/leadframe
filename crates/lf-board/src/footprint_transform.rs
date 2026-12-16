@@ -325,4 +325,60 @@ mod tests {
             Err(BoardError::NotAFootprint(key(3)))
         );
     }
+
+    /// A footprint's zone fill is dropped when the footprint moves, turns or flips
+    /// (`ZONE::OnFootprintTransformed`): the zone reads as unfilled with empty fills.
+    #[test]
+    fn a_filled_footprint_zone_is_unfilled_after_every_transform() {
+        use crate::{LayerSet, PcbLayerId, Zone};
+        use lf_geom::{ShapeLineChain, ShapePolySet};
+
+        fn v(x: i32, y: i32) -> Vector2I {
+            Vector2I::new(x, y)
+        }
+        type Transform = fn(&mut Board);
+        let transforms: [(&str, Transform); 3] = [
+            ("move", |b| {
+                b.move_footprint(&key(1), v(1_000, 2_000)).unwrap();
+            }),
+            ("rotate", |b| {
+                b.rotate_footprint(&key(1), v(0, 0), EdaAngle(90.0))
+                    .unwrap();
+            }),
+            ("flip", |b| {
+                b.flip_footprint(&key(1), v(0, 0), FlipDirection::TopBottom)
+                    .unwrap();
+            }),
+        ];
+        for (name, transform) in transforms {
+            let mut b = board();
+            let mut zone = Zone::default();
+            zone.set_layer_set(LayerSet::from_layers(&[PcbLayerId::F_CU]));
+            let mut outline = ShapePolySet::new();
+            outline.add_outline(ShapeLineChain::from_points(
+                vec![v(0, 0), v(10_000, 0), v(10_000, 10_000), v(0, 10_000)],
+                true,
+            ));
+            zone.outline = outline.clone();
+            zone.is_filled = true;
+            zone.set_filled_polys_list(PcbLayerId::F_CU, outline);
+            b.add_owned_item(key(2), BoardItem::Zone(Box::new(zone)))
+                .unwrap();
+            let fp = Footprint {
+                zones: vec![key(2)],
+                ..Footprint::default()
+            };
+            b.add_item(key(1), BoardItem::Footprint(Box::new(fp)))
+                .unwrap();
+            transform(&mut b);
+            let Some(BoardItem::Zone(zone)) = b.item(&key(2)) else {
+                panic!("{name}: no zone")
+            };
+            assert!(!zone.is_filled, "{name}: still marked filled");
+            assert!(
+                zone.filled.values().all(|f| f.is_empty()),
+                "{name}: fills left"
+            );
+        }
+    }
 }

@@ -3,8 +3,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lf_conformance::manifest::workspace_root;
+use std::collections::BTreeMap;
+
+use lf_conformance::pending::{Kind, Observation, check_pending};
 use lf_conformance::{
-    Allowlist, Manifest, Outcome, check_board, check_oracle_idempotent_with, check_self_roundtrip,
+    Allowlist, Manifest, Outcome, check_oracle_idempotent_with, check_self_roundtrip,
     format_failure, oracle, raw_writer,
 };
 
@@ -47,24 +50,15 @@ fn board_writer(text: &str) -> Result<String, String> {
     lf_pcb_io::write_board(&board).map_err(|e| e.to_string())
 }
 
-/// Two checks against the oracle, on every current-format board it has output for.
-///
-/// (a) Asserted: the board writer reproduces KiCad 11's own output from that output, byte for
-/// byte. That proves the board framework, the raw fallback and the header stamping on
-/// canonical text.
-///
-/// (b) Reported, not asserted yet: converting the corpus input itself. KiCad's re-save of an
-/// older board can add defaults and reorder or rename fields, and raw children can't do that.
-/// The gap closes as item families are typed, and becomes a gate once the corpus census says
-/// it can. The per-board list goes to `target/conformance/conversion.txt`.
+/// Asserted: the board writer reproduces KiCad 11's own output from that output, byte for
+/// byte, on every current-format board the oracle has output for. That proves the board
+/// framework, the raw fallback and the header stamping on canonical text.
 #[test]
 fn all_raw_roundtrip() {
     let root = workspace_root();
-    let manifest = manifest();
     let mut gate = Vec::new();
-    let mut conversion = Vec::new();
     let mut skipped = 0;
-    for entry in manifest.current_format() {
+    for entry in manifest().current_format() {
         let input = std::fs::read(root.join(&entry.path)).unwrap();
         if !oracle::expected_path(&root, &input).exists() {
             skipped += 1;
@@ -74,32 +68,83 @@ fn all_raw_roundtrip() {
             entry.clone(),
             check_oracle_idempotent_with(entry, &board_writer),
         ));
-        conversion.push((entry.clone(), check_board(entry, &board_writer)));
     }
     oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
-    report_conversion(&root, &conversion);
     assert_all(gate);
 }
 
-fn report_conversion(root: &std::path::Path, results: &[(lf_conformance::Entry, Outcome)]) {
-    let matching = results.iter().filter(|(_, o)| *o == Outcome::Pass).count();
-    let failures: Vec<String> = results
+/// Converting the corpus input itself gives KiCad 11's output, byte for byte. KiCad's re-save
+/// of an older board can add defaults and reorder or rename fields, and raw children can't do
+/// that, so the boards that don't convert yet are listed under `[conversion_pending]` in
+/// `corpus/allowlist.toml`, each with its class and the head of its first difference:
+///
+/// - `raw`: the first difference is inside a family the board still keeps as raw nodes; typing
+///   the family removes the entry.
+/// - `random-uuid`: the board matches once the UUIDs KiCad made up are left out of its side.
+///   KiCad invents a UUID for an item with none or an invalid one, so those can't match byte
+///   for byte and the entry stays.
+/// - `other`: a gap in a typed family.
+///
+/// The test fails when a listed board starts to match, when an unlisted board differs, and
+/// when a listed board differs anywhere but at its stored head. The per-board report goes to
+/// `target/conformance/conversion.txt`.
+#[test]
+fn input_conversion_matches_kicad() {
+    let root = workspace_root();
+    let pending = Allowlist::load(&root).unwrap().conversion_pending;
+    let mut observed = BTreeMap::new();
+    let mut skipped = 0;
+    for entry in manifest().current_format() {
+        let input = std::fs::read(root.join(&entry.path)).unwrap();
+        let Some(expected) = oracle::expected_text(&root, &input).unwrap() else {
+            skipped += 1;
+            continue;
+        };
+        let text = String::from_utf8_lossy(&input).into_owned();
+        let raw_heads = lf_pcb_io::read_board(&text)
+            .map(|b| b.raw_node_heads())
+            .unwrap_or_default();
+        let seen = match board_writer(&text) {
+            Ok(ours) => Observation::observe(&expected, &ours, &text, raw_heads),
+            Err(_) => Observation::writer_failed(raw_heads),
+        };
+        observed.insert(entry.path.clone(), seen);
+    }
+    oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
+    report_conversion(&root, &observed, &pending);
+    if skipped == 0
+        && let Err(e) = check_pending("conversion_pending", &pending, &observed)
+    {
+        panic!("{e}");
+    }
+}
+
+fn report_conversion(
+    root: &std::path::Path,
+    observed: &BTreeMap<String, Observation>,
+    pending: &BTreeMap<String, lf_conformance::Pending>,
+) {
+    let matching = observed.values().filter(|o| o.kind == Kind::Match).count();
+    let failures: Vec<String> = observed
         .iter()
-        .filter(|(_, o)| *o != Outcome::Pass)
-        .map(|(e, o)| format_failure(e, o))
+        .filter(|(_, o)| o.kind != Kind::Match)
+        .map(|(path, o)| {
+            let class = pending.get(path).map_or("unlisted", |p| p.class.name());
+            format!("[{class}] {path}: {:?} at {}", o.kind, o.head)
+        })
         .collect();
     let dir = root.join("target/conformance");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("conversion.txt");
     let mut text = format!(
         "{matching} of {} current-format inputs convert to the oracle's output.\n\n",
-        results.len()
+        observed.len()
     );
     text.push_str(&failures.join("\n"));
     std::fs::write(&path, text).unwrap();
     println!(
         "input conversion: {matching} of {} current-format inputs match the oracle; failures in {}",
-        results.len(),
+        observed.len(),
         path.display()
     );
 }
@@ -202,7 +247,7 @@ fn from_first_item(text: &str) -> Vec<&str> {
 
 /// Boards KiCad 11 does not save back as they are, though a current KiCad wrote them: it
 /// changes their drawings on load. The oracle conversion check covers each one.
-const ITEMS_KICAD_REWRITES: [(&str, &str); 11] = [
+const ITEMS_KICAD_REWRITES: [(&str, &str); 10] = [
     (
         "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
         "a footprint's units after its attributes, which KiCad writes before them",
@@ -238,10 +283,6 @@ const ITEMS_KICAD_REWRITES: [(&str, &str); 11] = [
     (
         "vendor/kicad/qa/data/pcbnew/issue25650/issue25650.kicad_pcb",
         "an arc whose three points are in a line, which KiCad writes as a line",
-    ),
-    (
-        "vendor/kicad/qa/data/pcbnew/issue23790/issue23790.kicad_pcb",
-        "two zones that differ only in thermal bridge width, which KiCad 11 sorts by and an older save didn't",
     ),
     (
         "vendor/kicad/qa/data/pcbnew/teardrop_multi_inside_via.kicad_pcb",
@@ -370,108 +411,24 @@ fn migrate_bold_widths(text: &str) -> String {
     joined
 }
 
-/// The sort `ZONE::cmp_zones` gives the zones of a KiCad-formatted board, for the keys that
-/// tell zones apart in the corpus: the layers, whether it is a teardrop and of which kind, the
-/// priority, the net name, the zone name, whether it is a rule area, then the outline's
-/// vertices. A board saved by an older KiCad has them in another order (nets compared by code,
-/// where KiCad 11 compares names), which KiCad 11 changes on its next save, so the expected
-/// side is sorted the same way. Each block is compared by its own text; nothing inside a block
-/// changes.
+/// The sort `ZONE::cmp_zones` gives the zones of a KiCad-formatted board, from the model's own
+/// comparator: each zone block is read into a zone and the blocks are ordered by `cmp_zones`
+/// (with `StrNumCmp` for names), then by UUID. A board saved by an older KiCad has them in
+/// another order (nets compared by code, where KiCad 11 compares names), which KiCad 11
+/// changes on its next save, so the expected side is sorted the same way. Each block keeps its
+/// own text; nothing inside a block changes.
 fn sort_zones(text: &str) -> String {
-    type Key = (Vec<i32>, i32, i64, String, String, bool, Vec<(f64, f64)>);
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<String> = Vec::new();
-    let mut run: Vec<(Key, Vec<&str>)> = Vec::new();
-    let flush = |run: &mut Vec<(Key, Vec<&str>)>, out: &mut Vec<String>| {
-        // The merge is stable, and KiCad's keys are tolerant, so equal keys keep their order.
+    let mut run: Vec<(lf_board::Zone, Vec<&str>)> = Vec::new();
+    let flush = |run: &mut Vec<(lf_board::Zone, Vec<&str>)>, out: &mut Vec<String>| {
+        // The sort is stable, so zones that compare equal keep their order.
         run.sort_by(|a, b| {
-            let (x, y) = (&a.0, &b.0);
-            x.0.cmp(&y.0)
-                .then(x.1.cmp(&y.1))
-                .then(x.2.cmp(&y.2))
-                .then(x.3.cmp(&y.3))
-                .then(x.4.cmp(&y.4))
-                .then(x.5.cmp(&y.5))
-                .then(x.6.len().cmp(&y.6.len()))
-                .then_with(|| {
-                    x.6.iter()
-                        .zip(&y.6)
-                        .map(|(p, q)| p.partial_cmp(q).unwrap())
-                        .find(|o| o.is_ne())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
+            lf_board::cmp_zones(&a.0, &b.0, &lf_pcb_io::str_num_cmp).then(a.0.uuid.cmp(&b.0.uuid))
         });
         for (_, block) in run.drain(..) {
             out.extend(block.into_iter().map(str::to_string));
         }
-    };
-    let key_of = |block: &[&str]| -> Key {
-        // Only the zone's own children, not what a polygon nests.
-        let own = |prefix: &str| {
-            block.iter().find_map(|l| {
-                l.strip_prefix("\t\t")
-                    .filter(|rest| !rest.starts_with('\t'))
-                    .and_then(|rest| rest.strip_prefix(prefix))
-            })
-        };
-        let quoted = |s: &str| -> Vec<String> {
-            s.trim_end_matches(')')
-                .split('"')
-                .skip(1)
-                .step_by(2)
-                .map(str::to_string)
-                .collect()
-        };
-        let mut layers: Vec<i32> = own("(layers ")
-            .or_else(|| own("(layer "))
-            .map(quoted)
-            .unwrap_or_default()
-            .iter()
-            .flat_map(|n| match n.as_str() {
-                "F&B.Cu" => vec![0, 2],
-                "*.Mask" => vec![1, 3],
-                n => vec![lf_board::PcbLayerId::from_name(n).map_or(-1, |l| l.0)],
-            })
-            .collect();
-        layers.sort();
-        let teardrop = block.iter().any(|l| l.starts_with("\t\t(attr"));
-        let kind = if !teardrop {
-            0
-        } else if block.iter().any(|l| l.contains("(type padvia)")) {
-            2
-        } else {
-            3
-        };
-        let priority = own("(priority ")
-            .and_then(|r| r.trim_end_matches(')').parse().ok())
-            .unwrap_or(0);
-        let net = own("(net ").map(quoted).unwrap_or_default().concat();
-        let name = own("(name ").map(quoted).unwrap_or_default().concat();
-        let rule_area = block.iter().any(|l| l.starts_with("\t\t(keepout"));
-        let mut vertices = Vec::new();
-        let mut in_polygon = false;
-        for line in block {
-            if line.starts_with("\t\t(polygon") {
-                in_polygon = true;
-            } else if line.starts_with("\t\t(") {
-                in_polygon = false;
-            }
-            if in_polygon {
-                for xy in line.split("(xy ").skip(1) {
-                    let nums: Vec<f64> = xy
-                        .split(')')
-                        .next()
-                        .unwrap_or("")
-                        .split(' ')
-                        .filter_map(|n| n.parse().ok())
-                        .collect();
-                    if let [x, y] = nums[..] {
-                        vertices.push((x, y));
-                    }
-                }
-            }
-        }
-        (layers, kind, priority, net, name, rule_area, vertices)
     };
     let mut i = 0;
     while i < lines.len() {
@@ -480,7 +437,11 @@ fn sort_zones(text: &str) -> String {
                 .find(|&j| lines[j] == "\t)")
                 .unwrap_or(lines.len() - 1);
             let block = &lines[i..=end];
-            run.push((key_of(block), block.to_vec()));
+            let zone = match lf_pcb_io::item_from_sexpr(&block.join("\n")) {
+                Ok(lf_board::BoardItem::Zone(zone)) => *zone,
+                other => panic!("a zone block did not read as a zone: {other:?}"),
+            };
+            run.push((zone, block.to_vec()));
             i = end + 1;
         } else {
             flush(&mut run, &mut out);

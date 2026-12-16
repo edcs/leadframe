@@ -9,3 +9,5 @@ publish = false
 [dependencies]
 lf-conformance = { path = "../crates/lf-conformance" }
 lf-sexpr = { path = "../crates/lf-sexpr" }
+lf-board = { path = "../crates/lf-board" }
+lf-pcb-io = { path = "../crates/lf-pcb-io" }

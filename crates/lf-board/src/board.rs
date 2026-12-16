@@ -196,6 +196,23 @@ impl Board {
         let inner: usize = self.items.iter().map(|(_, i)| i.raw_node_count()).sum();
         top + inner
     }
+
+    /// The head of every raw node counted by [`Board::raw_node_count`], top-level ones in file
+    /// order, then those inside items. A raw node that isn't a list reads as `(atom)`.
+    pub fn raw_node_heads(&self) -> Vec<String> {
+        let mut heads: Vec<String> = self
+            .children
+            .iter()
+            .filter_map(|c| match c {
+                BoardChild::Raw(n) => Some(crate::footprint::raw_head(n)),
+                BoardChild::Item(_) => None,
+            })
+            .collect();
+        for (_, item) in self.items.iter() {
+            heads.extend(item.raw_node_heads());
+        }
+        heads
+    }
 }
 
 #[cfg(test)]
@@ -234,6 +251,7 @@ mod tests {
         assert_eq!(board.children.len(), 2);
         assert_eq!(board.children[1], BoardChild::Item(id(1)));
         assert_eq!(board.raw_node_count(), 1);
+        assert_eq!(board.raw_node_heads(), vec!["general".to_string()]);
         assert_eq!(board.items().count(), 2);
     }
 

@@ -37,6 +37,7 @@ fn zones_typed() {
     let boards = demo_boards();
     assert!(!boards.is_empty(), "no demo boards found");
     let (mut on_board, mut in_footprints, mut teardrops) = (0, 0, 0);
+    let mut refused = Vec::new();
     for path in &boards {
         let text = std::fs::read_to_string(path).unwrap();
         let board = read_board(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -88,8 +89,12 @@ fn zones_typed() {
 
         // A save and a load give the same zones back. An old board with other raw families
         // is refused by the writer, as the format would lose them.
-        let Ok(saved) = write_board(&board) else {
-            continue;
+        let saved = match write_board(&board) {
+            Ok(saved) => saved,
+            Err(e) => {
+                refused.push(format!("{name}: {e}"));
+                continue;
+            }
         };
         let again = read_board(&saved).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(write_board(&again).unwrap(), saved, "{name}: second save");
@@ -110,6 +115,13 @@ fn zones_typed() {
     }
     assert!(on_board > 0, "no board zone in the demos");
     println!("{on_board} board zones, {in_footprints} footprint zones, {teardrops} teardrops");
+    // These boards got no save and load check, so say which they are.
+    println!(
+        "{} of {} board(s) refused by the writer, so not saved and loaded:\n{}",
+        refused.len(),
+        boards.len(),
+        refused.join("\n")
+    );
 }
 
 /// `ZONE_TEST_FIXTURE` cases `SingleLayer`, `MultipleLayers` and `RescuedLayers`, through the

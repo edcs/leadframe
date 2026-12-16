@@ -4,8 +4,10 @@
 
 //! `cargo xtask`: the entry point for codegen, the corpus and oracle runs.
 
+mod census;
 mod corpus;
 mod keywords;
+mod yaml;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -23,12 +25,14 @@ fn main() -> ExitCode {
             }
         },
         Some("corpus") => report("corpus", corpus::generate(root)),
+        Some("census") => report("census", census::run(root)),
         Some("oracle") => report("oracle", corpus::run_oracle(root)),
         _ => {
             println!(
                 "usage: cargo xtask <subcommand>\n\n\
                  subcommands:\n  gen-keywords   regenerate crates/lf-sexpr/src/keywords.rs from vendor/kicad/common/pcb.keywords\n  \
-                 corpus         scan vendor/kicad boards and write corpus/manifest.toml\n  \
+                 corpus         scan vendor/kicad boards into corpus/manifest.toml and build kicad-yaml's examples (tier 2)\n  \
+                 census         list the raw nodes each corpus board still keeps, by tier\n  \
                  oracle         run kicad-cli over current-format boards into target/oracle/"
             );
             ExitCode::SUCCESS

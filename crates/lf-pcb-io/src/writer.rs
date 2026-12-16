@@ -143,6 +143,20 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
             item: None,
         });
     }
+    // `format( const BOARD* )` always prints `(embedded_fonts yes|no)`, from the board's flag,
+    // which is off for a board that has none. Until the flag is typed, a board's own node is kept
+    // raw and this adds the default for one without it.
+    let has_fonts_node = board
+        .children
+        .iter()
+        .any(|c| matches!(c, BoardChild::Raw(n) if n.head() == Some("embedded_fonts")));
+    if !has_fonts_node {
+        keyed.push(Keyed {
+            key: (Section::EmbeddedFonts, None),
+            node: pair("embedded_fonts", Node::Symbol("no".into())),
+            item: None,
+        });
+    }
     // Stable, so children that compare equal keep their order.
     merge_sort_by(&mut keyed, |a, b| {
         a.key.cmp(&b.key).then_with(|| match (&a.item, &b.item) {
