@@ -9,9 +9,10 @@
 //!   the drawing sheet and with no drill marks, so a page millimetre is a board millimetre. The
 //!   SVGs are cached under the oracle cache (`target/oracle/svg/`), keyed by the board's bytes
 //!   and its project's, so a run without KiCad reuses them.
-//! - Each SVG is rasterised with `resvg`, the page `PX` pixels across, and Leadframe draws the
-//!   same page and layer offscreen, only what KiCad plots (`LayerMask::plotted`), in a theme of
-//!   white on black.
+//! - Each SVG is rasterised with `resvg` at [`MM_PER_PX`] over what either side draws on the
+//!   layer, in [`tiles`] of at most [`TILE_PX`] pixels a side, and Leadframe draws the same
+//!   tiles offscreen, only what KiCad plots (`LayerMask::plotted`), in a theme of white on
+//!   black.
 //! - A pixel is covered at [`COVERED`] ink: alpha in KiCad's picture, brightness in
 //!   Leadframe's. Colours aren't compared: KiCad's plot colours aren't its editor's. A pixel
 //!   differs when one side covers it and the other has no ink within a pixel of it (see
@@ -24,8 +25,10 @@
 //!   allowed to because KiCad's plot and view differ, and `[render_gaps]` those allowed to
 //!   because of a known gap in Leadframe, each with why; one that passes is reported, so the
 //!   lists stay honest.
-//! - Each failure's picture goes to `target/tmp/render-check/`: grey where both cover, red where
-//!   only KiCad does, cyan where only Leadframe does, dark blue where masked.
+//! - Each failing layer's pictures, one a tile with differences, go to
+//!   `target/tmp/render-check/`: grey where both cover, bright red or cyan where a pixel differs
+//!   (only KiCad or only Leadframe covers it), dull red or cyan where one side covers it but the
+//!   other has ink within a pixel, dark blue where masked.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -40,8 +43,16 @@ use lf_render::offscreen::{self, Options, RgbaImage, View};
 
 /// The most pixels that may differ in coverage, over the pixels KiCad covers (exit criterion 2).
 pub const TOLERANCE: f64 = 0.005;
-/// The picture's longer side, in pixels.
-pub const PX: u32 = 2048;
+/// The scale every layer is drawn at, in millimetres a pixel, whatever the page: fine enough
+/// that a line drawn a pixel too wide on each side (0.05 mm), a dash drawn solid or a gap
+/// filled shows, coarse enough that both sides' arc approximations (5 µm) don't.
+pub const MM_PER_PX: f64 = 0.05;
+/// The most pixels along a picture's side. A layer whose drawing is larger is drawn in tiles,
+/// one at a time, so a run holds one tile's pictures at once: Leadframe's RGBA, KiCad's RGBA
+/// and four maps of a byte a pixel, about 200 MB at this size.
+pub const TILE_PX: u32 = 4096;
+/// The margin round what either side draws that a layer's pictures take in, in millimetres.
+pub const REGION_MARGIN_MM: f64 = 1.0;
 /// The margin round a masked item's box, in millimetres, for an approximate outline-font text
 /// whose stand-in is smaller or larger than KiCad's glyphs.
 const MASK_MARGIN_MM: f64 = 0.5;
@@ -225,6 +236,21 @@ impl Coverage {
 /// (antialiasing) or a hairline one side draws fainter than the other (the view's one-pixel
 /// minimum line width) isn't a difference, a missing or extra shape is.
 pub fn compare(kicad: &[u8], leadframe: &[u8], masked: &[bool], width: usize) -> Coverage {
+    let mut c = Coverage::default();
+    let differ = differing(kicad, leadframe, masked, width);
+    for (((k, l), m), d) in kicad.iter().zip(leadframe).zip(masked).zip(&differ) {
+        if *m {
+            continue;
+        }
+        c.kicad += u64::from(*k >= COVERED);
+        c.leadframe += u64::from(*l >= COVERED);
+        c.differ += u64::from(*d);
+    }
+    c
+}
+
+/// The pixels [`compare`] counts as differing.
+fn differing(kicad: &[u8], leadframe: &[u8], masked: &[bool], width: usize) -> Vec<bool> {
     let height = kicad.len() / width.max(1);
     let near = |map: &[u8], i: usize| {
         let (x, y) = (i % width, i / width);
@@ -232,22 +258,19 @@ pub fn compare(kicad: &[u8], leadframe: &[u8], masked: &[bool], width: usize) ->
             (x.saturating_sub(1)..=(x + 1).min(width - 1)).any(|xx| map[yy * width + xx] >= TOUCHED)
         })
     };
-    let mut c = Coverage::default();
-    for (i, ((k, l), m)) in kicad.iter().zip(leadframe).zip(masked).enumerate() {
-        if *m {
-            continue;
-        }
-        let (k, l) = (*k >= COVERED, *l >= COVERED);
-        c.kicad += u64::from(k);
-        c.leadframe += u64::from(l);
-        let differs = match (k, l) {
-            (true, false) => !near(leadframe, i),
-            (false, true) => !near(kicad, i),
-            _ => false,
-        };
-        c.differ += u64::from(differs);
-    }
-    c
+    kicad
+        .iter()
+        .zip(leadframe)
+        .zip(masked)
+        .enumerate()
+        .map(|(i, ((k, l), m))| {
+            !*m && match (*k >= COVERED, *l >= COVERED) {
+                (true, false) => !near(leadframe, i),
+                (false, true) => !near(kicad, i),
+                _ => false,
+            }
+        })
+        .collect()
 }
 
 /// The page an SVG plot covers, in millimetres, from its `viewBox`.
@@ -281,33 +304,120 @@ const COVERED: u8 = 16;
 /// than a pixel, which the plot antialiases below [`COVERED`].
 const TOUCHED: u8 = 2;
 
-/// The ink of KiCad's plot, `width` by `height` pixels, the SVG's page `width` across: each
-/// pixel's alpha. A line thinner than a pixel is drawn a pixel wide, as the view draws it
-/// (`GAL`'s minimum line width), rather than as an antialiased trace too faint to see.
-pub fn kicad_coverage(svg: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
-    let text = String::from_utf8_lossy(svg);
-    let (page_width, _) = page_mm(&text)?;
-    let svg = widen_hairlines(&text, page_width / f64::from(width.max(1)));
-    let tree = resvg::usvg::Tree::from_data(
-        svg.as_bytes(),
-        &resvg::usvg::Options::default(),
-        &resvg::usvg::Resolvers::default(),
-    )
-    .map_err(|e| format!("reading the SVG: {e}"))?;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).ok_or("an empty picture")?;
-    let scale = width as f32 / tree.size().width();
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
-    Ok(pixmap
-        .data()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| p[3])
-        .collect())
+/// A KiCad SVG plot, read with each line thinner than a pixel at `mm_per_px` drawn a pixel
+/// wide, as the view draws it (`GAL`'s minimum line width), rather than as an antialiased
+/// trace too faint to see.
+pub struct KicadPlot {
+    tree: resvg::usvg::Tree,
+    /// Page millimetres in a unit of the tree.
+    mm_per_unit: f64,
+}
+
+impl KicadPlot {
+    pub fn read(svg: &[u8], mm_per_px: f64) -> Result<KicadPlot, String> {
+        let text = String::from_utf8_lossy(svg);
+        let (page_width, _) = page_mm(&text)?;
+        // The viewBox is in millimetres, so the least width is too.
+        let svg = widen_hairlines(&text, mm_per_px);
+        let tree = resvg::usvg::Tree::from_data(
+            svg.as_bytes(),
+            &resvg::usvg::Options::default(),
+            &resvg::usvg::Resolvers::default(),
+        )
+        .map_err(|e| format!("reading the SVG: {e}"))?;
+        let mm_per_unit = page_width / f64::from(tree.size().width());
+        Ok(KicadPlot { tree, mm_per_unit })
+    }
+
+    /// The box the plot draws in, in page millimetres, or `None` when it draws nothing.
+    pub fn extent(&self) -> Option<[f64; 4]> {
+        let b = self.tree.root().abs_stroke_bounding_box()?;
+        let k = self.mm_per_unit;
+        Some([
+            f64::from(b.left()) * k,
+            f64::from(b.top()) * k,
+            f64::from(b.right()) * k,
+            f64::from(b.bottom()) * k,
+        ])
+    }
+
+    /// The ink of the plot, `width` by `height` pixels of `mm_per_px` with the top-left
+    /// corner at `left`, `top` (page millimetres): each pixel's alpha.
+    pub fn ink(
+        &self,
+        left: f64,
+        top: f64,
+        mm_per_px: f64,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, String> {
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).ok_or("an empty picture")?;
+        let scale = self.mm_per_unit / mm_per_px;
+        resvg::render(
+            &self.tree,
+            resvg::tiny_skia::Transform::from_row(
+                scale as f32,
+                0.0,
+                0.0,
+                scale as f32,
+                (-left / mm_per_px) as f32,
+                (-top / mm_per_px) as f32,
+            ),
+            &mut pixmap.as_mut(),
+        );
+        Ok(pixmap
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3])
+            .collect())
+    }
+}
+
+/// A part of a layer drawn as one picture: its top-left corner in page millimetres and its
+/// size in pixels of [`MM_PER_PX`]. The picture takes a pixel more on each side, which only
+/// answers for its neighbours in [`compare`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tile {
+    pub left: f64,
+    pub top: f64,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The tiles that cover `region` (page millimetres) on a grid of [`MM_PER_PX`] from its corner,
+/// none with a picture more than [`TILE_PX`] pixels along a side.
+pub fn tiles(region: [f64; 4]) -> Vec<Tile> {
+    let [x0, y0, x1, y1] = region;
+    let px = |mm: f64| (mm / MM_PER_PX).ceil().max(1.0) as u32;
+    let (w, h) = (px(x1 - x0), px(y1 - y0));
+    let most = TILE_PX - 2;
+    let (cols, rows) = (w.div_ceil(most), h.div_ceil(most));
+    // Even splits: the first `n % parts` parts take a pixel more.
+    let split = |n: u32, parts: u32| -> Vec<(u32, u32)> {
+        let mut at = 0;
+        (0..parts)
+            .map(|k| {
+                let len = n / parts + u32::from(k < n % parts);
+                let part = (at, len);
+                at += len;
+                part
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (y, height) in split(h, rows) {
+        for (x, width) in split(w, cols) {
+            out.push(Tile {
+                left: x0 + f64::from(x) * MM_PER_PX,
+                top: y0 + f64::from(y) * MM_PER_PX,
+                width,
+                height,
+            });
+        }
+    }
+    out
 }
 
 /// The SVG with each `stroke-width:` below `least` raised to it.
@@ -345,11 +455,12 @@ pub fn leadframe_coverage(rgba: &[u8]) -> Vec<u8> {
 /// masked, black elsewhere.
 fn diff_png(kicad: &[u8], leadframe: &[u8], masked: &[bool], width: u32, height: u32) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
+    let differ = differing(kicad, leadframe, masked, w);
     let kicad: Vec<bool> = kicad.iter().map(|v| *v >= COVERED).collect();
     let leadframe: Vec<bool> = leadframe.iter().map(|v| *v >= COVERED).collect();
     let mut bbox: Option<[usize; 4]> = None;
     for i in 0..kicad.len() {
-        if kicad[i] || leadframe[i] || masked[i] {
+        if kicad[i] || leadframe[i] {
             let (x, y) = (i % w, i / w);
             let b = bbox.get_or_insert([x, y, x, y]);
             *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
@@ -368,12 +479,15 @@ fn diff_png(kicad: &[u8], leadframe: &[u8], masked: &[bool], width: u32, height:
     for y in y0..=y1 {
         for x in x0..=x1 {
             let i = y * w + x;
-            rgb.extend_from_slice(match (masked[i], kicad[i], leadframe[i]) {
-                (true, _, _) => &[0, 0, 96],
-                (false, true, true) => &[128, 128, 128],
-                (false, true, false) => &[255, 40, 40],
-                (false, false, true) => &[0, 230, 230],
-                (false, false, false) => &[0, 0, 0],
+            rgb.extend_from_slice(match (masked[i], kicad[i], leadframe[i], differ[i]) {
+                (true, _, _, _) => &[0, 0, 96],
+                (false, true, true, _) => &[128, 128, 128],
+                (false, true, false, true) => &[255, 40, 40],
+                (false, false, true, true) => &[0, 230, 230],
+                // Covered on one side, with the other's ink within a pixel: not a difference.
+                (false, true, false, false) => &[110, 60, 60],
+                (false, false, true, false) => &[50, 100, 100],
+                (false, false, false, _) => &[0, 0, 0],
             });
         }
     }
@@ -594,6 +708,9 @@ fn masks(board: &Board, scene: &mut lf_render::Scene) -> Masks {
     for (layer, holes) in via_holes(board) {
         out.entry(layer).or_default().extend(holes);
     }
+    for (layer, rects) in thick_circles(board, scene) {
+        out.entry(layer).or_default().extend(rects);
+    }
     Masks { all: out, fonts }
 }
 
@@ -657,6 +774,42 @@ fn via_holes(board: &Board) -> BTreeMap<PcbLayerId, Vec<[f64; 4]>> {
             out.entry(layer)
                 .or_default()
                 .push([x - r, y - r, x + r, y + r]);
+        }
+    }
+    out
+}
+
+/// The boxes round each unfilled circle narrower than its line, by layer, in board units.
+/// `SVG_PLOTTER::Circle` fills such a circle out to its radius and half its line, after it has
+/// written a style that strokes it a line wide too, so the plot draws it half a line wider all
+/// round than KiCad means (and the view and Leadframe draw it). The box is what Leadframe draws
+/// grown by half the line and a pixel.
+fn thick_circles(
+    board: &Board,
+    scene: &mut lf_render::Scene,
+) -> BTreeMap<PcbLayerId, Vec<[f64; 4]>> {
+    let mut out: BTreeMap<PcbLayerId, Vec<[f64; 4]>> = BTreeMap::new();
+    for (id, item) in board.items() {
+        let lf_board::BoardItem::Shape(shape) = item else {
+            continue;
+        };
+        let r =
+            f64::from(shape.end.x - shape.start.x).hypot(f64::from(shape.end.y - shape.start.y));
+        let w = f64::from(shape.stroke.width);
+        if shape.kind != lf_board::ShapeKind::Circle
+            || shape.fill == lf_board::FillMode::FilledShape
+            || 2.0 * r >= w
+        {
+            continue;
+        }
+        let Some([x0, y0, x1, y1]) = scene.items_bounds(&[*id]) else {
+            continue;
+        };
+        let m = w / 2.0 + MM_PER_PX * 1e6;
+        for layer in board.item_layer_set(id).seq() {
+            out.entry(layer)
+                .or_default()
+                .push([x0 - m, y0 - m, x1 + m, y1 + m]);
         }
     }
     out
@@ -875,36 +1028,50 @@ fn check_board(
         let name = layer.standard_name();
         let svg_path = dir.join(format!("{name}.svg"));
         let svg = fs::read(&svg_path).map_err(|e| format!("reading {svg_path:?}: {e}"))?;
-        let (page_w, page_h) = page_mm(&String::from_utf8_lossy(&svg))?;
-        let (width, height) = offscreen::picture_size(page_h / page_w, PX);
-        let mm_per_px = page_w / f64::from(width);
-        // The page's top-left corner on the picture's: the page `width` pixels across.
-        let view = View {
-            center_mm: Some((page_w / 2.0, f64::from(height) * mm_per_px / 2.0)),
-            width_mm: Some(page_w),
-            aspect: Some(page_h / page_w),
-            ..View::default()
-        };
-        let image = offscreen::render_scene(
-            &board,
-            &mut scene,
-            &view,
-            &LayerMask::plotted(layer),
-            PX,
-            &opts,
-        )
-        .map_err(|e| format!("{name}: {e}"))?;
-        let kicad = match kicad_coverage(&svg, image.width, image.height) {
-            Ok(kicad) => kicad,
+        let plot = match KicadPlot::read(&svg, MM_PER_PX) {
+            Ok(plot) => plot,
             Err(e) if e.contains("nodes limit") => {
                 tally.too_big.push(format!("{rel} {name}"));
                 continue;
             }
             Err(e) => return Err(format!("{name}: {e}")),
         };
-        let ours = leadframe_coverage(&image.pixels);
-        let masked = mask_pixels(&image, masks.all.get(&layer).map_or(&[][..], |m| &m[..]));
-        let c = compare(&kicad, &ours, &masked, image.width as usize);
+        let mask = LayerMask::plotted(layer);
+        let ours_extent = scene
+            .draw_order()
+            .iter()
+            .filter(|rl| mask.shows(**rl))
+            .filter_map(|rl| scene.mesh(*rl).and_then(|m| m.bounds()))
+            .map(|b| b.map(|v| v / 1e6))
+            .reduce(union);
+        let Some(region) = [plot.extent(), ours_extent]
+            .into_iter()
+            .flatten()
+            .reduce(union)
+        else {
+            tally.empty += 1;
+            continue;
+        };
+        let m = REGION_MARGIN_MM;
+        let region = [region[0] - m, region[1] - m, region[2] + m, region[3] + m];
+        let mut c = Coverage::default();
+        let mut font_share = None::<(u64, u64)>;
+        let mut pictures = Vec::new();
+        for (n, tile) in tiles(region).into_iter().enumerate() {
+            let t = compare_tile(&board, &mut scene, &opts, &plot, &masks, layer, &tile)
+                .map_err(|e| format!("{name}: {e}"))?;
+            c.kicad += t.coverage.kicad;
+            c.leadframe += t.coverage.leadframe;
+            c.differ += t.coverage.differ;
+            if let Some((hidden, drawn)) = t.fonts {
+                let f = font_share.get_or_insert((0, 0));
+                f.0 += hidden;
+                f.1 += drawn;
+            }
+            if let Some(png) = t.picture {
+                pictures.push((n, png));
+            }
+        }
         if c.empty() {
             tally.empty += 1;
             continue;
@@ -918,9 +1085,7 @@ fn check_board(
             c.leadframe
         );
         let mut passes = c.passes();
-        if let Some(rects) = masks.fonts.get(&layer) {
-            let fonts = mask_pixels(&image, rects);
-            let (hidden, drawn) = masked_share(&kicad, &ours, &fonts);
+        if let Some((hidden, drawn)) = font_share {
             let share = hidden as f64 / drawn.max(1) as f64;
             let line = format!(
                 "{rel} {name}: {:.1}% of what is drawn masked for fonts this machine lacks",
@@ -959,9 +1124,10 @@ fn check_board(
             )),
             (false, None) => {
                 fs::create_dir_all(out_dir).map_err(|e| format!("creating {out_dir:?}: {e}"))?;
-                let file = out_dir.join(format!("{}--{name}.png", file_suffix(rel)));
-                let png = diff_png(&kicad, &ours, &masked, image.width, image.height);
-                fs::write(&file, png).map_err(|e| format!("writing {file:?}: {e}"))?;
+                for (n, png) in pictures {
+                    let file = out_dir.join(format!("{}--{name}--{n}.png", file_suffix(rel)));
+                    fs::write(&file, png).map_err(|e| format!("writing {file:?}: {e}"))?;
+                }
                 tally.failures.push(summary);
             }
         }
@@ -978,6 +1144,94 @@ fn check_board(
     Ok(())
 }
 
+/// The box round two boxes.
+fn union(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+/// What one tile of a layer found: its coverage, the missing-font mask's share of it (pixels
+/// hidden, pixels drawn) when the layer has one, and a picture of it when pixels differ.
+struct TileResult {
+    coverage: Coverage,
+    fonts: Option<(u64, u64)>,
+    picture: Option<Vec<u8>>,
+}
+
+/// Draws one tile of `layer` on both sides, with its pixel of apron, and compares it.
+#[allow(clippy::too_many_arguments)]
+fn compare_tile(
+    board: &Board,
+    scene: &mut lf_render::Scene,
+    opts: &Options,
+    plot: &KicadPlot,
+    masks: &Masks,
+    layer: PcbLayerId,
+    tile: &Tile,
+) -> Result<TileResult, String> {
+    let (w, h) = (tile.width + 2, tile.height + 2);
+    let view = View {
+        center_mm: Some((
+            tile.left - MM_PER_PX + f64::from(w) * MM_PER_PX / 2.0,
+            tile.top - MM_PER_PX + f64::from(h) * MM_PER_PX / 2.0,
+        )),
+        width_mm: Some(f64::from(w) * MM_PER_PX),
+        aspect: Some(f64::from(h) / f64::from(w)),
+        ..View::default()
+    };
+    let image = offscreen::render_scene(
+        board,
+        scene,
+        &view,
+        &LayerMask::plotted(layer),
+        w.max(h),
+        opts,
+    )
+    .map_err(|e| e.to_string())?;
+    // The picture may be taller or wider than asked (`picture_size`); KiCad's is drawn over
+    // the same page box.
+    let mm_per_px = image.width_mm / f64::from(image.width);
+    let left = image.center_mm[0] - image.width_mm / 2.0;
+    let top = image.center_mm[1] - f64::from(image.height) * mm_per_px / 2.0;
+    let kicad = plot.ink(left, top, mm_per_px, image.width, image.height)?;
+    let ours = leadframe_coverage(&image.pixels);
+    // The tile's own pixels: not the apron, nor any the picture adds.
+    let (ix, iy) = image.pixel_of((tile.left * 1e6, tile.top * 1e6));
+    let (ix, iy) = (ix.round() as i64, iy.round() as i64);
+    let iw = image.width as usize;
+    let inside: Vec<bool> = (0..ours.len())
+        .map(|i| {
+            let (x, y) = ((i % iw) as i64, (i / iw) as i64);
+            x >= ix && y >= iy && x < ix + i64::from(tile.width) && y < iy + i64::from(tile.height)
+        })
+        .collect();
+    let mut masked = mask_pixels(&image, masks.all.get(&layer).map_or(&[][..], |m| &m[..]));
+    for (m, inside) in masked.iter_mut().zip(&inside) {
+        *m |= !inside;
+    }
+    let coverage = compare(&kicad, &ours, &masked, iw);
+    let fonts = masks.fonts.get(&layer).map(|rects| {
+        let mut fonts = mask_pixels(&image, rects);
+        for (f, inside) in fonts.iter_mut().zip(&inside) {
+            *f &= inside;
+        }
+        let (hidden, _) = masked_share(&kicad, &ours, &fonts);
+        let (drawn, _) = masked_share(&kicad, &ours, &inside);
+        (hidden, drawn)
+    });
+    let picture =
+        (coverage.differ > 0).then(|| diff_png(&kicad, &ours, &masked, image.width, image.height));
+    Ok(TileResult {
+        coverage,
+        fonts,
+        picture,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -990,7 +1244,10 @@ mod tests {
     fn render_check_detects_missing_layer() {
         let (w, h) = page_mm(SQUARE).unwrap();
         assert_eq!((w, h), (10.0, 10.0));
-        let kicad = kicad_coverage(SQUARE.as_bytes(), 100, 100).unwrap();
+        let kicad = KicadPlot::read(SQUARE.as_bytes(), 0.1)
+            .unwrap()
+            .ink(0.0, 0.0, 0.1, 100, 100)
+            .unwrap();
         // The square is 6 mm across: 60 pixels each way.
         assert_eq!(kicad.iter().filter(|c| **c >= COVERED).count(), 3600);
         let blank = leadframe_coverage(&[0u8, 0, 0, 255].repeat(100 * 100));
@@ -1056,6 +1313,31 @@ mod tests {
         assert_eq!(holes.get(&PcbLayerId::B_CU), None);
     }
 
+    /// A circle narrower than its line is masked half a line beyond what Leadframe draws; a
+    /// wider one isn't.
+    #[test]
+    fn a_circle_narrower_than_its_line_is_masked() {
+        let board = lf_pcb_io::read_board(
+            r#"(kicad_pcb (version 20240108) (generator "pcbnew")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+  (gr_circle (center 10 10) (end 10.1 10) (stroke (width 0.4) (type solid)) (fill none) (layer "F.SilkS"))
+  (gr_circle (center 20 10) (end 21 10) (stroke (width 0.4) (type solid)) (fill none) (layer "F.SilkS"))
+)"#,
+        )
+        .unwrap();
+        let mut scene = lf_render::Scene::build(&board);
+        let masks = thick_circles(&board, &mut scene);
+        let rects = masks
+            .get(&PcbLayerId::F_SILKS)
+            .expect("a mask on the silkscreen");
+        assert_eq!(rects.len(), 1);
+        // Leadframe draws it 0.3 mm round its centre; the plot 0.5 mm. The mask takes 0.55.
+        let [x0, y0, x1, y1] = rects[0];
+        for (got, want) in [(x0, 9.45e6), (y0, 9.45e6), (x1, 10.55e6), (y1, 10.55e6)] {
+            assert!((got - want).abs() < 2e3, "{:?}", rects[0]);
+        }
+    }
+
     /// Text in a substitute font is masked by its height across the lines, and along them by
     /// its height or a share of the run, whichever is more.
     #[test]
@@ -1083,6 +1365,53 @@ mod tests {
         // The share counts only pixels either side covers.
         let (k, l) = ([255u8, 255, 0, 0], [0u8, 255, 255, 0]);
         assert_eq!(masked_share(&k, &l, &[true, false, false, true]), (1, 3));
+    }
+
+    /// A layer's drawing is cut into tiles on one pixel grid, none too big to hold.
+    #[test]
+    fn a_large_drawing_is_drawn_in_tiles() {
+        let plot = KicadPlot::read(SQUARE.as_bytes(), MM_PER_PX).unwrap();
+        assert_eq!(plot.extent(), Some([2.0, 2.0, 8.0, 8.0]));
+        assert_eq!(
+            tiles([0.0, 0.0, 10.0, 5.0]),
+            vec![Tile {
+                left: 0.0,
+                top: 0.0,
+                width: 200,
+                height: 100
+            }]
+        );
+        // 400 mm across is 8000 pixels: two tiles side by side, splitting it evenly.
+        let t = tiles([0.0, 0.0, 400.0, 10.0]);
+        assert_eq!(t.len(), 2);
+        assert_eq!((t[0].width, t[1].width), (4000, 4000));
+        assert!((t[1].left - 200.0).abs() < 1e-9);
+        assert!(
+            t.iter()
+                .all(|t| t.width + 2 <= TILE_PX && t.height + 2 <= TILE_PX)
+        );
+    }
+
+    /// At the check's scale, a dashed line drawn solid fails: KiCad's default dashes of a
+    /// 0.15 mm line (11 widths on, 4 off) leave gaps a dozen pixels long.
+    #[test]
+    fn a_dashed_line_drawn_solid_fails() {
+        let line = |dashes: &str| {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="4mm" viewBox="0 0 20 4"><path d="M1 2 L19 2" style="stroke:#000; stroke-width:0.15; stroke-linecap:round; {dashes}"/></svg>"##
+            )
+        };
+        let ink = |svg: String| {
+            KicadPlot::read(svg.as_bytes(), MM_PER_PX)
+                .unwrap()
+                .ink(0.0, 0.0, MM_PER_PX, 400, 80)
+                .unwrap()
+        };
+        let dashed = ink(line("stroke-dasharray:1.65 0.6;"));
+        let solid = ink(line(""));
+        let c = compare(&dashed, &solid, &vec![false; 400 * 80], 400);
+        assert!(!c.passes(), "{c:?}");
+        assert!(compare(&solid, &solid, &vec![false; 400 * 80], 400).passes());
     }
 
     #[test]
