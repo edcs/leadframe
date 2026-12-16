@@ -17,6 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::camera::Camera;
 use crate::colors::{Color, ColorTheme};
 use crate::layers::{LayerMask, RenderLayer};
+use crate::mesh_split;
 use crate::scene::Scene;
 
 /// How long `read_pixels` waits for the GPU before giving up.
@@ -63,9 +64,15 @@ struct LayerUniform {
     _pad: [f32; 3],
 }
 
-/// A layer mesh on the GPU, and the scene stamp it was uploaded at.
+/// A layer mesh on the GPU, and the scene stamp it was uploaded at. A mesh too big for one
+/// buffer is several chunks, drawn in order.
 struct GpuMesh {
     stamp: u64,
+    chunks: Vec<GpuChunk>,
+}
+
+/// One vertex buffer and index buffer of a layer mesh.
+struct GpuChunk {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
@@ -332,7 +339,9 @@ impl Renderer {
             .draw_order()
             .iter()
             .copied()
-            .filter(|l| visible.shows(*l) && self.meshes.get(l).is_some_and(|m| m.count > 0))
+            .filter(|l| {
+                visible.shows(*l) && self.meshes.get(l).is_some_and(|m| !m.chunks.is_empty())
+            })
             .collect();
         self.write_uniforms(scene, camera, &layers);
 
@@ -404,9 +413,11 @@ impl Renderer {
                 };
                 let offset = (k as u64 * self.layer_stride) as u32;
                 pass.set_bind_group(1, &self.layer_group, &[offset]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.count, 0, 0..1);
+                for chunk in &mesh.chunks {
+                    pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+                    pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..chunk.count, 0, 0..1);
+                }
             }
         }
         self.queue.submit([encoder.finish()]);
@@ -492,29 +503,42 @@ impl Renderer {
                 self.meshes.remove(layer);
                 continue;
             }
-            let vertices = upload_buffer(
-                &self.device,
-                &self.queue,
-                "layer vertices",
-                bytemuck::cast_slice(mesh.vertices()),
-                wgpu::BufferUsages::VERTEX,
-            );
-            let indices = upload_buffer(
-                &self.device,
-                &self.queue,
-                "layer indices",
-                bytemuck::cast_slice(mesh.indices()),
-                wgpu::BufferUsages::INDEX,
-            );
+            let limit = self.device.limits().max_buffer_size;
+            let chunks = if mesh_split::fits(mesh.vertices().len(), mesh.indices().len(), limit) {
+                vec![self.upload_chunk(mesh.vertices(), mesh.indices())]
+            } else {
+                mesh_split::split_mesh(mesh.vertices(), mesh.indices(), limit)
+                    .iter()
+                    .map(|c| self.upload_chunk(&c.vertices, &c.indices))
+                    .collect()
+            };
             self.meshes.insert(
                 *layer,
                 GpuMesh {
                     stamp: mesh.stamp(),
-                    vertices,
-                    indices,
-                    count: mesh.indices().len() as u32,
+                    chunks,
                 },
             );
+        }
+    }
+
+    fn upload_chunk(&self, vertices: &[[f32; 2]], indices: &[u32]) -> GpuChunk {
+        GpuChunk {
+            vertices: upload_buffer(
+                &self.device,
+                &self.queue,
+                "layer vertices",
+                bytemuck::cast_slice(vertices),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            indices: upload_buffer(
+                &self.device,
+                &self.queue,
+                "layer indices",
+                bytemuck::cast_slice(indices),
+                wgpu::BufferUsages::INDEX,
+            ),
+            count: indices.len() as u32,
         }
     }
 

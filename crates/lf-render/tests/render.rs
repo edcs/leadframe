@@ -74,7 +74,9 @@ fn offscreen_frame_draws_a_track() {
 }
 
 /// Times a scene build of the largest board in KiCad's test data: run it in release with
-/// `--ignored`.
+/// `--ignored`. With `LEADFRAME_PERF` set it also fails when a build takes 10 s or more, or
+/// when updating one item takes 50 ms or more. Those are generous ceilings for a release
+/// build; debug builds only print.
 #[test]
 #[ignore = "a timing run on a 46 MB board; run in release with --ignored"]
 fn vcu118_scene_build_time() {
@@ -100,12 +102,35 @@ fn vcu118_scene_build_time() {
         "Scene::build on VCU118: {:.3} s, {vertices} vertices, {triangles} triangles",
         elapsed.as_secs_f64()
     );
+    let enforce = perf_enforced();
+    assert!(
+        !enforce || elapsed.as_secs_f64() < 10.0,
+        "Scene::build took {:.3} s, over the 10 s ceiling",
+        elapsed.as_secs_f64()
+    );
     let start = Instant::now();
     let ids: Vec<_> = board.items().take(1).map(|(id, _)| *id).collect();
     let mut scene = scene;
     scene.update_items(&board, &ids);
+    let update = start.elapsed();
     println!(
         "update_items of one item: {:.3} ms",
-        start.elapsed().as_secs_f64() * 1e3
+        update.as_secs_f64() * 1e3
     );
+    assert!(
+        !enforce || update.as_secs_f64() < 0.05,
+        "update_items took {:.3} ms, over the 50 ms ceiling",
+        update.as_secs_f64() * 1e3
+    );
+}
+
+/// Whether `LEADFRAME_PERF` asks for the time ceilings to be enforced. Debug builds are far
+/// slower than the ceilings assume, so they only print.
+fn perf_enforced() -> bool {
+    let set = std::env::var("LEADFRAME_PERF").is_ok_and(|v| !v.is_empty() && v != "0");
+    if set && cfg!(debug_assertions) {
+        println!("LEADFRAME_PERF is set, but this is a debug build: not enforcing the ceilings");
+        return false;
+    }
+    set
 }

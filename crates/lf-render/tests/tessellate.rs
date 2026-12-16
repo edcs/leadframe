@@ -4,10 +4,10 @@
 
 //! Scene-level tests: what the scene builder draws, its colours, its layer order and picking.
 
-use lf_board::padstack::{PadShape, RECT_CHAMFER_TOP_LEFT};
+use lf_board::padstack::{PadPrimitive, PadShape, PadstackMode, RECT_CHAMFER_TOP_LEFT};
 use lf_board::{
-    Arc, Board, BoardItem, FillMode, Footprint, Header, ItemId, Kiid, Pad, PadAttrib, PcbLayerId,
-    Shape, ShapeKind, Track, Via, Zone,
+    Arc, Board, BoardItem, Field, FieldId, FillMode, Footprint, Header, ItemId, Kiid, Pad,
+    PadAttrib, PcbLayerId, Shape, ShapeKind, Text, Track, Via, ViaType, Zone,
 };
 use lf_geom::{EdaAngle, ShapeLineChain, ShapePolySet, Vector2I, mm_to_iu};
 use lf_render::{Camera, Color, ColorTheme, LayerMask, RenderLayer, Scene, pick_footprint};
@@ -586,4 +586,225 @@ fn repeated_updates_of_one_item_stay_exact_and_bounded() {
         );
     }
     assert!(scene.mesh(layer).unwrap().area() > 0.0 && area > 0.0 && size > 0);
+}
+
+#[test]
+fn a_blind_via_wall_is_clamped_to_the_width_at_its_top_layer() {
+    let mut board = Board::new(header());
+    let mut via = Via::default();
+    via.position = pt(1.0, 1.0);
+    let in2 = PcbLayerId(PcbLayerId::IN1_CU.0 + 2);
+    via.via_type = ViaType::Blind;
+    via.padstack.drill.start = PcbLayerId::IN1_CU;
+    via.padstack.drill.end = in2;
+    via.padstack.set_mode(PadstackMode::Custom);
+    // Each layer has its own width: the top layer's is the narrower, so it limits the wall.
+    via.set_width(PcbLayerId::IN1_CU, mm(0.32));
+    via.set_width(in2, mm(0.8));
+    via.set_width(PcbLayerId::F_CU, mm(0.9));
+    via.set_drill(mm(0.3));
+    board
+        .add_item(id(1), BoardItem::Via(Box::new(via)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    // The wall would reach 0.18 mm from the centre but stops at the top layer's 0.16 mm.
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::ViaHoleWalls),
+        [0.84, 0.84, 1.16, 1.16]
+    );
+}
+
+#[test]
+fn hiding_pads_hides_their_mask_and_paste_shapes() {
+    let mut board = Board::new(header());
+    add_footprint(&mut board, id(1), id(2), pt(0.0, 0.0), 1.0, false);
+    let scene = Scene::build(&board);
+    let mask = scene.mesh(RenderLayer::PadTech(PcbLayerId::F_MASK));
+    assert!(mask.is_some_and(|m| !m.indices().is_empty()));
+    assert!(scene.mesh(RenderLayer::Board(PcbLayerId::F_MASK)).is_none());
+    let mut pads_off = LayerMask::all();
+    pads_off.pads = false;
+    assert!(!pads_off.shows(RenderLayer::PadTech(PcbLayerId::F_MASK)));
+    assert!(!pads_off.shows(RenderLayer::PadTech(PcbLayerId::F_PASTE)));
+    assert!(LayerMask::all().shows(RenderLayer::PadTech(PcbLayerId::F_MASK)));
+    // The layer itself stays visible: tracks on it still draw.
+    assert!(pads_off.shows(RenderLayer::Board(PcbLayerId::F_MASK)));
+    // And a hidden mask layer hides its pad shapes too.
+    let mut no_mask = LayerMask::all();
+    no_mask.layers = lf_board::LayerSet::from_layers(&[PcbLayerId::F_CU]);
+    assert!(!no_mask.shows(RenderLayer::PadTech(PcbLayerId::F_MASK)));
+}
+
+/// A footprint with a reference of `U1` and a value, as fields.
+fn add_u1(board: &mut Board, value: &str) {
+    let field = |id: FieldId, text: &str| {
+        let mut f = Field {
+            text: Text::default(),
+            id,
+            name: String::new(),
+            ordinal: 0,
+        };
+        f.text.text.text = text.into();
+        f.text.layer = PcbLayerId::F_FAB;
+        f
+    };
+    let fp = Footprint {
+        fields: vec![id(11), id(12)],
+        ..Footprint::default()
+    };
+    board
+        .add_item(id(10), BoardItem::Footprint(Box::new(fp)))
+        .unwrap();
+    for (n, f) in [
+        (11, field(FieldId::Reference, "U1")),
+        (12, field(FieldId::Value, value)),
+    ] {
+        board
+            .add_owned_item(id(n), BoardItem::Field(Box::new(f)))
+            .unwrap();
+    }
+}
+
+/// A text on Dwgs.User with `source` as its text.
+fn add_note(board: &mut Board, item: u16, source: &str) {
+    let mut note = Text::default();
+    note.text.text = source.into();
+    note.layer = PcbLayerId::DWGS_USER;
+    board
+        .add_item(id(item), BoardItem::Text(Box::new(note)))
+        .unwrap();
+}
+
+#[test]
+fn text_that_reads_a_footprint_field_follows_it() {
+    let mut board = Board::new(header());
+    add_u1(&mut board, "1");
+    add_note(&mut board, 20, "${U1:VALUE}");
+    add_note(&mut board, 21, "plain");
+    let mut scene = Scene::build(&board);
+    let layer = RenderLayer::Board(PcbLayerId::DWGS_USER);
+    let before = scene.mesh(layer).unwrap().bounds().unwrap();
+
+    if let Some(BoardItem::Field(f)) = board.item_mut(&id(12)) {
+        f.text.text.text = "1000000".into();
+    }
+    scene.update_items(&board, &[id(12)]);
+    let fresh = Scene::build(&board);
+    let after = scene.mesh(layer).unwrap().bounds().unwrap();
+    assert_eq!(Some(after), fresh.mesh(layer).unwrap().bounds());
+    assert!(after[2] > before[2], "the note grew with its value");
+}
+
+#[test]
+fn text_that_reads_the_title_block_follows_it() {
+    let mut board = Board::new(header());
+    add_note(&mut board, 20, "${TITLE}");
+    let mut scene = Scene::build(&board);
+    let layer = RenderLayer::Board(PcbLayerId::DWGS_USER);
+    assert!(scene.mesh(layer).is_none_or(|m| m.indices().is_empty()));
+
+    board.title_block.title = "Power board".into();
+    scene.update_items(&board, &[]);
+    let fresh = Scene::build(&board);
+    assert!(fresh.mesh(layer).is_some_and(|m| !m.indices().is_empty()));
+    assert_eq!(
+        scene.mesh(layer).unwrap().bounds(),
+        fresh.mesh(layer).unwrap().bounds()
+    );
+}
+
+#[test]
+fn a_custom_pad_draws_its_primitives() {
+    let mut board = Board::new(header());
+    let mut pad = smd_pad(Vector2I::default(), 1.0, 1.0, PcbLayerId::F_CU);
+    pad.padstack.set_shape(PadShape::Custom, PcbLayerId::F_CU);
+    let segment = Shape {
+        kind: ShapeKind::Segment,
+        start: pt(0.0, 0.0),
+        end: pt(3.0, 0.0),
+        layer: PcbLayerId::F_CU,
+        stroke: lf_board::Stroke {
+            width: mm(0.4),
+            ..lf_board::Stroke::default()
+        },
+        ..Shape::default()
+    };
+    pad.padstack.add_primitive(
+        PadPrimitive {
+            shape: segment,
+            is_proxy_item: false,
+        },
+        PcbLayerId::F_CU,
+    );
+    board
+        .add_owned_item(id(2), BoardItem::Pad(Box::new(pad)))
+        .unwrap();
+    let fp = Footprint {
+        pads: vec![id(2)],
+        ..Footprint::default()
+    };
+    board
+        .add_item(id(1), BoardItem::Footprint(Box::new(fp)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    // The anchor's 1 mm square, and the segment's 3 mm and its round cap beyond it.
+    let [x0, y0, x1, y1] = bounds_mm(&scene, RenderLayer::PadCopper(PcbLayerId::F_CU));
+    assert!((x1 - 3.2).abs() < 1e-3, "right edge {x1}");
+    assert!(x0 <= -0.2 && y0 <= -0.2 && y1 >= 0.2, "{x0} {y0} {y1}");
+}
+
+#[test]
+fn text_in_a_footprint_on_the_back_stays_on_its_own_layer_and_place() {
+    let mut board = Board::new(header());
+    let mut label = Text::default();
+    label.text.text = "REF".into();
+    label.layer = PcbLayerId::B_SILKS;
+    label.text.attributes.mirrored = true;
+    board
+        .add_owned_item(id(2), BoardItem::Text(Box::new(label)))
+        .unwrap();
+    let mut fp = Footprint {
+        layer: PcbLayerId::B_CU,
+        drawings: vec![id(2)],
+        ..Footprint::default()
+    };
+    fp.transform.translate = pt(10.0, 5.0);
+    board
+        .add_item(id(1), BoardItem::Footprint(Box::new(fp)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    assert!(
+        scene
+            .mesh(RenderLayer::Board(PcbLayerId::F_SILKS))
+            .is_none()
+    );
+    let [x0, y0, x1, y1] = bounds_mm(&scene, RenderLayer::Board(PcbLayerId::B_SILKS));
+    // Centred on the footprint, whichever way the glyphs face.
+    assert!(((x0 + x1) / 2.0 - 10.0).abs() < 0.2, "x {x0}..{x1}");
+    assert!(((y0 + y1) / 2.0 - 5.0).abs() < 0.2, "y {y0}..{y1}");
+}
+
+#[test]
+fn a_self_intersecting_fill_draws_and_drops_nothing() {
+    let mut board = Board::new(header());
+    let bowtie = ShapeLineChain::from_points(
+        vec![pt(0.0, 0.0), pt(4.0, 4.0), pt(4.0, 0.0), pt(0.0, 4.0)],
+        true,
+    );
+    let mut fill = ShapePolySet::default();
+    fill.add_outline(bowtie);
+    let mut zone = Zone::default();
+    zone.set_filled_polys_list(PcbLayerId::F_CU, fill);
+    board
+        .add_item(id(1), BoardItem::Zone(Box::new(zone)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    assert!(
+        scene
+            .mesh(RenderLayer::Zone(PcbLayerId::F_CU))
+            .unwrap()
+            .area()
+            > 0.0
+    );
+    assert_eq!(scene.dropped_polygons(), 0);
 }

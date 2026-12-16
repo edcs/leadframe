@@ -6,6 +6,7 @@ mod colors;
 mod convert_basic_shapes_to_polygon;
 pub mod font;
 mod layers;
+mod mesh_split;
 mod pad_shape;
 mod pick;
 mod pipeline;

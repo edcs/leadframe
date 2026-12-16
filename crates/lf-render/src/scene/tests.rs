@@ -1,0 +1,93 @@
+// Ported from KiCad: none (tests for Leadframe's renderer scene)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Scene tests that need the renderer's own segment-count rule.
+
+use lf_board::{Arc, Board, BoardItem, Header, Kiid, PcbLayerId, Track, Zone};
+use lf_geom::{ShapeArc, ShapeLineChain, ShapePolySet, Vector2I, ki_round, mm_to_iu};
+
+use super::Scene;
+use crate::convert_basic_shapes_to_polygon::get_arc_to_segment_count;
+use crate::layers::RenderLayer;
+
+fn board(max_error: i32) -> Board {
+    let mut board = Board::new(Header {
+        version: 20261031,
+        generator: "pcbnew".into(),
+        generator_version: None,
+    });
+    board.design_settings.legacy.max_error = max_error;
+    board
+}
+
+fn id(n: u8) -> Kiid {
+    Kiid::from_bytes([n; 16])
+}
+
+fn pt(x: f64, y: f64) -> Vector2I {
+    Vector2I::new(mm_to_iu(x), mm_to_iu(y))
+}
+
+/// A D-shaped zone fill: a semicircle of 5 mm radius closed by its diameter.
+fn d_shaped_zone() -> Zone {
+    let mut chain = ShapeLineChain::new();
+    chain.append_arc(ShapeArc {
+        start: pt(5.0, 0.0),
+        mid: pt(0.0, 5.0),
+        end: pt(-5.0, 0.0),
+        width: 0,
+    });
+    chain.set_closed(true);
+    let mut fill = ShapePolySet::default();
+    fill.add_outline(chain);
+    let mut zone = Zone::default();
+    zone.set_filled_polys_list(PcbLayerId::F_CU, fill);
+    zone
+}
+
+#[test]
+fn an_arc_in_a_zone_fill_follows_the_boards_maximum_error() {
+    let mut counts = Vec::new();
+    for max_error in [mm_to_iu(0.005), 100] {
+        let mut board = board(max_error);
+        board
+            .add_item(id(1), BoardItem::Zone(Box::new(d_shaped_zone())))
+            .unwrap();
+        let scene = Scene::build(&board);
+        let mesh = scene.mesh(RenderLayer::Zone(PcbLayerId::F_CU)).unwrap();
+        // The flattened arc runs from its start to its end, and the fill is its outline.
+        let segments = get_arc_to_segment_count(ki_round(5_000_000.0), max_error, 180.0);
+        assert_eq!(mesh.vertices().len(), segments as usize + 1);
+        counts.push(segments);
+    }
+    assert!(counts[1] > 4 * counts[0], "{counts:?}");
+}
+
+#[test]
+fn a_track_arc_is_cut_with_the_kicad_segment_count() {
+    let max_error = mm_to_iu(0.005);
+    let mut board = board(max_error);
+    let width = mm_to_iu(0.4);
+    let arc = Arc {
+        track: Track {
+            start: pt(5.0, 0.0),
+            end: pt(-5.0, 0.0),
+            width,
+            layer: PcbLayerId::F_CU,
+            ..Track::default()
+        },
+        mid: pt(0.0, 5.0),
+    };
+    board.add_item(id(1), BoardItem::Arc(arc)).unwrap();
+    let scene = Scene::build(&board);
+    let mesh = scene.mesh(RenderLayer::Board(PcbLayerId::F_CU)).unwrap();
+    let outer = 5_000_000.0 + f64::from(width) / 2.0;
+    let segments = get_arc_to_segment_count(ki_round(outer), max_error, 180.0).max(2) as usize;
+    // Two rows of points along the arc, and a half disc of round-cap points at each end.
+    let cap = (get_arc_to_segment_count(ki_round(f64::from(width) / 2.0), max_error, 360.0).max(8)
+        as usize)
+        .div_ceil(4)
+        * 2;
+    assert_eq!(mesh.vertices().len(), 2 * (segments + 1) + 2 * (cap + 1));
+}
