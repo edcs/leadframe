@@ -704,6 +704,24 @@ impl Scene {
         self.layers.keys().chain(self.names.layers.keys()).copied()
     }
 
+    /// Every item with triangles in the scene, net-name layers included: the top-level items
+    /// that drew, the footprint children that drew for them, and the owners of the images.
+    pub fn drawn_items(&self) -> std::collections::HashSet<ItemId> {
+        let mut out = std::collections::HashSet::new();
+        for mesh in self.layers.values().chain(self.names.layers.values()) {
+            for span in mesh
+                .spans
+                .iter()
+                .filter(|s| !s.dead && s.indices.1 > s.indices.0)
+            {
+                out.insert(span.owner);
+                out.insert(span.item);
+            }
+        }
+        out.extend(self.images.iter().map(|i| i.owner));
+        out
+    }
+
     /// The footprint a footprint child belongs to.
     pub(crate) fn parent(&self, id: &ItemId) -> Option<ItemId> {
         self.parents.get(id).copied()
@@ -1292,13 +1310,19 @@ fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
             PcbLayerId::F_MASK,
             PcbLayerId::F_CU,
             via.padstack.drill.start == PcbLayerId::F_CU,
-            via.padstack.front_outer.has_solder_mask.unwrap_or(ds.tent_vias_front),
+            via.padstack
+                .front_outer
+                .has_solder_mask
+                .unwrap_or(ds.tent_vias_front),
         ),
         (
             PcbLayerId::B_MASK,
             PcbLayerId::B_CU,
             via.padstack.drill.end == PcbLayerId::B_CU,
-            via.padstack.back_outer.has_solder_mask.unwrap_or(ds.tent_vias_back),
+            via.padstack
+                .back_outer
+                .has_solder_mask
+                .unwrap_or(ds.tent_vias_back),
         ),
     ];
     for (mask, copper, reaches, tented) in sides {
@@ -1306,7 +1330,9 @@ fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
             continue;
         }
         let width = via.width(copper);
-        let margin = ds.solder_mask_expansion.max(-via.width(via.layer_pair().0) / 2);
+        let margin = ds
+            .solder_mask_expansion
+            .max(-via.width(via.layer_pair().0) / 2);
         let radius = f64::from(width) / 2.0 + f64::from(margin);
         sink.draw(RenderLayer::Board(mask), |m| {
             m.add_circle(center, radius, ctx.max_error)

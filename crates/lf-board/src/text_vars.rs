@@ -638,7 +638,11 @@ mod tests {
         let resolver = |_: &mut String| true;
         assert_eq!(expand_text_vars("a${DRC_ERROR oops}b", &resolver, 0), "ab");
         assert_eq!(
-            expand_text_vars("${ERC_WARNING x}${DRC_WARNING y}${ERC_ERROR z}", &resolver, 0),
+            expand_text_vars(
+                "${ERC_WARNING x}${DRC_WARNING y}${ERC_ERROR z}",
+                &resolver,
+                0
+            ),
             ""
         );
     }

@@ -213,12 +213,7 @@ fn draw_placed(ctx: &Context, sink: &mut Sink, p: &Placed) {
 
     if p.knockout {
         // `GetKnockoutCache`: `TransformTextToPolySet` with the text cut out of its hull.
-        let (cuts, keeps) = text_shape(
-            ctx,
-            p.text,
-            p.shown,
-            (p.pos, p.angle, p.size, p.thickness),
-        );
+        let (cuts, keeps) = text_shape(ctx, p.text, p.shown, (p.pos, p.angle, p.size, p.thickness));
         let margin = knockout_margin(p.size, pen);
         if let Some(hull) = bounding_hull(&cuts, p.pos, p.angle, margin) {
             sink.draw(layer, |m| m.add_knockout(&hull, &cuts, &keeps));

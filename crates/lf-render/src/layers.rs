@@ -470,6 +470,11 @@ pub struct LayerMask {
     pub via_netnames: bool,
     /// Track net names (the `NETNAMES_LAYER_INDEX` layers).
     pub track_netnames: bool,
+    /// Draw only what KiCad's plotter puts on the shown board layers, plotting with no drill
+    /// marks: the layers [`RenderLayer::plotted`] accepts that belong to a board layer. Holes,
+    /// points, images, zone outlines and names are left out. The render check compares this
+    /// with `kicad-cli pcb export svg --drill-shape-opt 0`.
+    pub plotted_only: bool,
 }
 
 impl LayerMask {
@@ -483,6 +488,20 @@ impl LayerMask {
             pad_netnames: true,
             via_netnames: true,
             track_netnames: true,
+            plotted_only: false,
+        }
+    }
+
+    /// What a plot of one board layer with no drill marks shows (see
+    /// [`LayerMask::plotted_only`]).
+    pub fn plotted(layer: PcbLayerId) -> LayerMask {
+        LayerMask {
+            layers: LayerSet::from_layers(&[layer]),
+            pad_netnames: false,
+            via_netnames: false,
+            track_netnames: false,
+            plotted_only: true,
+            ..LayerMask::all()
         }
     }
 
@@ -505,6 +524,9 @@ impl LayerMask {
     /// layer, a whole layer is asked here: front and back pad names need F.Cu or B.Cu, and the
     /// others any copper layer.
     pub fn shows(&self, layer: RenderLayer) -> bool {
+        if self.plotted_only && !(layer.plotted() && layer.board_layer().is_some()) {
+            return false;
+        }
         let on = |l: PcbLayerId| l.0 >= 0 && self.layers.contains(l);
         let any_copper = self.layers.0 & LayerSet::all_cu_mask().0 != 0;
         match layer {

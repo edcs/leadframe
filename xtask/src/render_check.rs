@@ -1,0 +1,926 @@
+// Ported from KiCad: none (Leadframe's own build tooling)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `cargo xtask render-check`: each layer of each board, drawn by Leadframe, against
+//! `kicad-cli pcb export svg`'s plot of it.
+//!
+//! - KiCad plots every enabled layer of a board, one SVG per layer, on the full page without
+//!   the drawing sheet and with no drill marks, so a page millimetre is a board millimetre. The
+//!   SVGs are cached under the oracle cache (`target/oracle/svg/`), keyed by the board's bytes
+//!   and its project's, so a run without KiCad reuses them.
+//! - Each SVG is rasterised with `resvg`, the page `PX` pixels across, and Leadframe draws the
+//!   same page and layer offscreen, only what KiCad plots (`LayerMask::plotted`), in a theme of
+//!   white on black.
+//! - A pixel is covered when it is at least half covered: alpha in KiCad's picture, brightness
+//!   in Leadframe's. Colours aren't compared: KiCad's plot colours aren't its editor's.
+//! - Barcodes (drawn as stand-ins) and outline-font text without a matching cache (drawn
+//!   approximately) are masked out by their bounding boxes, on their layers.
+//! - A layer fails when the pixels covered on one side only, over the pixels KiCad covers, are
+//!   more than [`TOLERANCE`]. `corpus/allowlist.toml`'s `[render_exceptions]` lists the layers
+//!   allowed to, each with why; one that passes is reported, so the list stays honest.
+//! - Each failure's picture goes to `target/tmp/render-check/`: grey where both cover, red where
+//!   only KiCad does, cyan where only Leadframe does, dark blue where masked.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use lf_board::{Board, KicadT, PcbLayerId};
+use lf_conformance::oracle;
+use lf_conformance::{Allowlist, Manifest};
+use lf_render::LayerMask;
+use lf_render::offscreen::{self, Options, RgbaImage, View};
+
+/// The most pixels that may differ in coverage, over the pixels KiCad covers (exit criterion 2).
+pub const TOLERANCE: f64 = 0.005;
+/// The picture's longer side, in pixels.
+pub const PX: u32 = 2048;
+/// The margin round a masked item's box, in millimetres, for an approximate outline-font text
+/// whose stand-in is smaller or larger than KiCad's glyphs.
+const MASK_MARGIN_MM: f64 = 0.5;
+/// The share of a masked box's larger side added round it as well.
+const MASK_MARGIN_SHARE: f64 = 0.1;
+/// The share for a barcode, whose stand-in is its symbol's box where KiCad adds the text and
+/// the knockout margins round it, and for text in a font the oracle's machine lacks.
+const BARCODE_MARGIN_SHARE: f64 = 0.25;
+
+/// What `kicad-cli pcb export svg` is asked for; part of the cache key. Black and white plots
+/// every layer opaque, where the theme's colours carry the layer's alpha.
+const EXPORT_ARGS: [&str; 7] = [
+    "--black-and-white",
+    "--mode-multi",
+    "--exclude-drawing-sheet",
+    "--page-size-mode",
+    "0",
+    "--drill-shape-opt",
+    "0",
+];
+
+/// The item types a board holds (`BoardItem::type_`), each of which the CI set must hold.
+pub const ITEM_TYPES: [KicadT; 25] = [
+    KicadT::PcbFootprintT,
+    KicadT::PcbPadT,
+    KicadT::PcbTraceT,
+    KicadT::PcbArcT,
+    KicadT::PcbViaT,
+    KicadT::PcbShapeT,
+    KicadT::PcbTextT,
+    KicadT::PcbFieldT,
+    KicadT::PcbTextboxT,
+    KicadT::PcbZoneT,
+    KicadT::PcbPointT,
+    KicadT::PcbTargetT,
+    KicadT::PcbGroupT,
+    KicadT::PcbGeneratorT,
+    KicadT::PcbConstraintT,
+    KicadT::PcbDrillChartT,
+    KicadT::PcbDrillMapT,
+    KicadT::PcbBarcodeT,
+    KicadT::PcbReferenceImageT,
+    KicadT::PcbTableT,
+    KicadT::PcbDimAlignedT,
+    KicadT::PcbDimOrthogonalT,
+    KicadT::PcbDimLeaderT,
+    KicadT::PcbDimCenterT,
+    KicadT::PcbDimRadialT,
+];
+
+/// The item types in [`ITEM_TYPES`] that `held` lacks.
+pub fn missing_types(held: &BTreeSet<KicadT>) -> Vec<KicadT> {
+    ITEM_TYPES
+        .iter()
+        .filter(|t| !held.contains(t))
+        .copied()
+        .collect()
+}
+
+/// Which boards to check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Set {
+    /// `corpus/render.toml`: the CI set.
+    Ci,
+    Tier1,
+    Tier2,
+    /// Tiers 1 and 2.
+    All,
+    /// One board, by its path.
+    Board(String),
+}
+
+/// The arguments: `[--set ci|tier1|tier2|all] [--board <path>]`.
+pub fn parse_args(args: &[String]) -> Result<Set, String> {
+    let mut set = Set::Ci;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--set" => {
+                set = match it.next().map(String::as_str) {
+                    Some("ci") => Set::Ci,
+                    Some("tier1") => Set::Tier1,
+                    Some("tier2") => Set::Tier2,
+                    Some("all") => Set::All,
+                    other => {
+                        return Err(format!(
+                            "--set takes ci, tier1, tier2 or all, not {other:?}"
+                        ));
+                    }
+                }
+            }
+            "--board" => {
+                let path = it.next().ok_or("--board takes a board's path")?;
+                set = Set::Board(path.clone());
+            }
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    Ok(set)
+}
+
+/// The boards a set holds, as paths from the workspace root.
+fn boards(root: &Path, set: &Set) -> Result<Vec<String>, String> {
+    let tier = |n: u8| -> Result<Vec<String>, String> {
+        let manifest = match n {
+            1 => Manifest::load(root)?,
+            _ => Manifest::load_tier2(root)?,
+        };
+        Ok(manifest
+            .boards
+            .into_iter()
+            .filter(|b| b.tier == n)
+            .map(|b| b.path)
+            .collect())
+    };
+    Ok(match set {
+        Set::Ci => ci_set(root)?,
+        Set::Tier1 => tier(1)?,
+        Set::Tier2 => tier(2)?,
+        Set::All => {
+            let mut all = tier(1)?;
+            all.extend(tier(2)?);
+            all
+        }
+        Set::Board(path) => vec![path.clone()],
+    })
+}
+
+/// `corpus/render.toml`'s boards.
+pub fn ci_set(root: &Path) -> Result<Vec<String>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RenderSet {
+        boards: Vec<String>,
+    }
+    let path = root.join("corpus/render.toml");
+    let text = fs::read_to_string(&path).map_err(|e| format!("reading {path:?}: {e}"))?;
+    let set: RenderSet = toml::from_str(&text).map_err(|e| format!("parsing {path:?}: {e}"))?;
+    Ok(set.boards)
+}
+
+/// How one layer compares: the pixels each side covers, and those covered on one side only,
+/// all over the pixels not masked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Coverage {
+    pub kicad: u64,
+    pub leadframe: u64,
+    pub differ: u64,
+}
+
+impl Coverage {
+    /// The pixels covered on one side only, over those KiCad covers (at least one).
+    pub fn ratio(&self) -> f64 {
+        self.differ as f64 / self.kicad.max(1) as f64
+    }
+
+    pub fn passes(&self) -> bool {
+        self.ratio() <= TOLERANCE
+    }
+
+    /// Neither side covers anything.
+    pub fn empty(&self) -> bool {
+        self.kicad == 0 && self.leadframe == 0
+    }
+}
+
+/// Compares two maps of ink, 0 to 255 a pixel and `width` pixels across, leaving the masked
+/// pixels out. A pixel is covered at [`COVERED`], and differs when one side covers it and the
+/// other has no ink at all ([`TOUCHED`]) within a pixel of it: an edge a pixel out
+/// (antialiasing) or a hairline one side draws fainter than the other (the view's one-pixel
+/// minimum line width) isn't a difference, a missing or extra shape is.
+pub fn compare(kicad: &[u8], leadframe: &[u8], masked: &[bool], width: usize) -> Coverage {
+    let height = kicad.len() / width.max(1);
+    let near = |map: &[u8], i: usize| {
+        let (x, y) = (i % width, i / width);
+        (y.saturating_sub(1)..=(y + 1).min(height - 1)).any(|yy| {
+            (x.saturating_sub(1)..=(x + 1).min(width - 1)).any(|xx| map[yy * width + xx] >= TOUCHED)
+        })
+    };
+    let mut c = Coverage::default();
+    for (i, ((k, l), m)) in kicad.iter().zip(leadframe).zip(masked).enumerate() {
+        if *m {
+            continue;
+        }
+        let (k, l) = (*k >= COVERED, *l >= COVERED);
+        c.kicad += u64::from(k);
+        c.leadframe += u64::from(l);
+        let differs = match (k, l) {
+            (true, false) => !near(leadframe, i),
+            (false, true) => !near(kicad, i),
+            _ => false,
+        };
+        c.differ += u64::from(differs);
+    }
+    c
+}
+
+/// The page an SVG plot covers, in millimetres, from its `viewBox`.
+pub fn page_mm(svg: &str) -> Result<(f64, f64), String> {
+    let start = svg.find("viewBox=\"").ok_or("the SVG has no viewBox")? + "viewBox=\"".len();
+    let end = svg[start..]
+        .find('"')
+        .ok_or("the SVG's viewBox isn't closed")?
+        + start;
+    let v: Vec<f64> = svg[start..end]
+        .split_whitespace()
+        .map(|n| {
+            n.parse::<f64>()
+                .map_err(|e| format!("the SVG's viewBox: {e}"))
+        })
+        .collect::<Result<_, _>>()?;
+    match v[..] {
+        [_, _, w, h] if w > 0.0 && h > 0.0 => Ok((w, h)),
+        _ => Err(format!(
+            "the SVG's viewBox {:?} isn't a page",
+            &svg[start..end]
+        )),
+    }
+}
+
+/// The least share of a pixel a shape must cover to count: enough to leave rounding noise out
+/// and keep a plot's hairline, which a pixel's width antialiases to a faint line.
+const COVERED: u8 = 16;
+
+/// The least ink that answers for the other side's covered pixel nearby: a hairline thinner
+/// than a pixel, which the plot antialiases below [`COVERED`].
+const TOUCHED: u8 = 2;
+
+/// The ink of KiCad's plot, `width` by `height` pixels, the SVG's page `width` across: each
+/// pixel's alpha. A line thinner than a pixel is drawn a pixel wide, as the view draws it
+/// (`GAL`'s minimum line width), rather than as an antialiased trace too faint to see.
+pub fn kicad_coverage(svg: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let text = String::from_utf8_lossy(svg);
+    let (page_width, _) = page_mm(&text)?;
+    let svg = widen_hairlines(&text, page_width / f64::from(width.max(1)));
+    let tree = resvg::usvg::Tree::from_data(
+        svg.as_bytes(),
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .map_err(|e| format!("reading the SVG: {e}"))?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).ok_or("an empty picture")?;
+    let scale = width as f32 / tree.size().width();
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    Ok(pixmap
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| p[3])
+        .collect())
+}
+
+/// The SVG with each `stroke-width:` below `least` raised to it.
+fn widen_hairlines(svg: &str, least: f64) -> String {
+    const KEY: &str = "stroke-width:";
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(at) = rest.find(KEY) {
+        let (head, tail) = rest.split_at(at + KEY.len());
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .unwrap_or(tail.len());
+        match tail[..end].parse::<f64>() {
+            Ok(w) if w < least => out.push_str(&format!("{least:.6}")),
+            _ => out.push_str(&tail[..end]),
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The ink of Leadframe's picture, drawn white on black: each pixel's brightest channel.
+pub fn leadframe_coverage(rgba: &[u8]) -> Vec<u8> {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| p[0].max(p[1]).max(p[2]))
+        .collect()
+}
+
+/// The difference picture, cut to what either side covers or masks with a margin: grey where
+/// both cover, red where only KiCad does, cyan where only Leadframe does, dark blue where
+/// masked, black elsewhere.
+fn diff_png(kicad: &[u8], leadframe: &[u8], masked: &[bool], width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let kicad: Vec<bool> = kicad.iter().map(|v| *v >= COVERED).collect();
+    let leadframe: Vec<bool> = leadframe.iter().map(|v| *v >= COVERED).collect();
+    let mut bbox: Option<[usize; 4]> = None;
+    for i in 0..kicad.len() {
+        if kicad[i] || leadframe[i] || masked[i] {
+            let (x, y) = (i % w, i / w);
+            let b = bbox.get_or_insert([x, y, x, y]);
+            *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        }
+    }
+    let margin = 16;
+    let [x0, y0, x1, y1] = bbox.map_or([0, 0, w - 1, h - 1], |[x0, y0, x1, y1]| {
+        [
+            x0.saturating_sub(margin),
+            y0.saturating_sub(margin),
+            (x1 + margin).min(w - 1),
+            (y1 + margin).min(h - 1),
+        ]
+    });
+    let mut rgb = Vec::with_capacity((x1 - x0 + 1) * (y1 - y0 + 1) * 3);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let i = y * w + x;
+            rgb.extend_from_slice(match (masked[i], kicad[i], leadframe[i]) {
+                (true, _, _) => &[0, 0, 96],
+                (false, true, true) => &[128, 128, 128],
+                (false, true, false) => &[255, 40, 40],
+                (false, false, true) => &[0, 230, 230],
+                (false, false, false) => &[0, 0, 0],
+            });
+        }
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, (x1 - x0 + 1) as u32, (y1 - y0 + 1) as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("a PNG header");
+    writer.write_image_data(&rgb).expect("the PNG's pixels");
+    writer.finish().expect("the PNG's end");
+    out
+}
+
+/// The installed oracle and how it is known: the package when `rpm` knows it, else the CLI's
+/// version. `None` without a kicad-cli.
+struct Oracle {
+    cli: PathBuf,
+    identity: String,
+}
+
+impl Oracle {
+    fn find() -> Option<Oracle> {
+        let cli = oracle::find_cli_from_env()?;
+        let identity = oracle::installed_package()
+            .or_else(|_| oracle::cli_version(&cli))
+            .unwrap_or_else(|_| "unknown".to_string());
+        Some(Oracle { cli, identity })
+    }
+}
+
+/// A layer's display name as KiCad gives it (`BOARD::GetLayerName`): the user's name, or the
+/// standard one.
+fn display_name(board: &Board, layer: PcbLayerId) -> String {
+    board
+        .layers
+        .get(layer)
+        .filter(|d| !d.user_name.is_empty())
+        .map_or_else(|| layer.standard_name(), |d| d.user_name.clone())
+}
+
+/// `PCB_PLOTTER::BuildPlotFileName`'s suffix: the name trimmed, with the characters a DOS path
+/// forbids and `%` and `.` made underscores.
+fn file_suffix(name: &str) -> String {
+    name.trim()
+        .chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '%' | '.' => '_',
+            c => c,
+        })
+        .collect()
+}
+
+/// The directory of a board's cached SVGs, one per layer by standard name, made with kicad-cli
+/// when it isn't there (or was made by another oracle) and kicad-cli is installed. `None` when
+/// it isn't cached and there's no kicad-cli.
+fn plots(
+    root: &Path,
+    path: &Path,
+    board: &Board,
+    key_bytes: &[u8],
+    oracle: Option<&Oracle>,
+) -> Result<Option<PathBuf>, String> {
+    let key = oracle::sha256_hex(key_bytes);
+    let svg_root = oracle::oracle_dir(root).join("svg");
+    let dir = svg_root.join(&key);
+    let done = dir.join("oracle.txt");
+    let cached = fs::read_to_string(&done).ok();
+    match (oracle, &cached) {
+        (None, Some(_)) => return Ok(Some(dir)),
+        (None, None) => return Ok(None),
+        (Some(o), Some(made_by)) if made_by.trim() == o.identity => return Ok(Some(dir)),
+        _ => {}
+    }
+    let oracle = oracle.expect("an oracle");
+    let layers: Vec<PcbLayerId> = board.layers.iter().map(|(id, _)| id).collect();
+    let work = svg_root.join(format!("{key}.work"));
+    for d in [&work, &dir] {
+        fs::remove_dir_all(d).ok();
+    }
+    fs::create_dir_all(&work).map_err(|e| format!("creating {work:?}: {e}"))?;
+    // Layers whose plots would share a file name are plotted one at a time.
+    let mut by_file: BTreeMap<String, Vec<PcbLayerId>> = BTreeMap::new();
+    for l in &layers {
+        by_file
+            .entry(file_suffix(&display_name(board, *l)))
+            .or_default()
+            .push(*l);
+    }
+    let (alone, together): (Vec<_>, Vec<_>) = by_file.values().partition(|ls| ls.len() > 1);
+    let together: Vec<PcbLayerId> = together.into_iter().flatten().copied().collect();
+    let alone: Vec<PcbLayerId> = alone.into_iter().flatten().copied().collect();
+    let stem = path
+        .file_stem()
+        .ok_or_else(|| format!("{path:?} has no file name"))?
+        .to_string_lossy()
+        .to_string();
+    let export = |layers: &[PcbLayerId], out: &Path| -> Result<(), String> {
+        let names: Vec<String> = layers.iter().map(|l| l.standard_name()).collect();
+        let out_arg = format!("{}/", out.display());
+        let output = Command::new(&oracle.cli)
+            .args(["pcb", "export", "svg"])
+            .args(EXPORT_ARGS)
+            .args(["--layers", &names.join(","), "--output", &out_arg])
+            .arg(path)
+            .output()
+            .map_err(|e| format!("running {:?}: {e}", oracle.cli))?;
+        if !output.status.success() {
+            return Err(format!(
+                "kicad-cli pcb export svg failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(())
+    };
+    fs::create_dir_all(&dir).map_err(|e| format!("creating {dir:?}: {e}"))?;
+    let take = |from: &Path, layer: PcbLayerId| -> Result<(), String> {
+        let to = dir.join(format!("{}.svg", layer.standard_name()));
+        fs::rename(from, &to).map_err(|e| format!("moving {from:?} to {to:?}: {e}"))
+    };
+    if !together.is_empty() {
+        export(&together, &work)?;
+        for l in &together {
+            let file = work.join(format!(
+                "{stem}-{}.svg",
+                file_suffix(&display_name(board, *l))
+            ));
+            take(&file, *l)?;
+        }
+    }
+    for l in &alone {
+        let one = work.join(l.standard_name());
+        fs::create_dir_all(&one).map_err(|e| format!("creating {one:?}: {e}"))?;
+        export(&[*l], &one)?;
+        let file = one.join(format!(
+            "{stem}-{}.svg",
+            file_suffix(&display_name(board, *l))
+        ));
+        take(&file, *l)?;
+    }
+    fs::remove_dir_all(&work).ok();
+    fs::write(&done, format!("{}\n", oracle.identity))
+        .map_err(|e| format!("writing {done:?}: {e}"))?;
+    Ok(Some(dir))
+}
+
+/// The boxes to mask, by layer, in board units: the items drawn as stand-ins or approximately,
+/// on their layers, and each drill chart on every layer but its own, as KiCad's plotter draws
+/// a chart's symbols on every layer it plots (`PlotChartSymbols` doesn't check the layer)
+/// where its view draws them on the chart's.
+fn masks(board: &Board, scene: &mut lf_render::Scene) -> BTreeMap<PcbLayerId, Vec<[f64; 4]>> {
+    let ids: Vec<_> = {
+        let inspector = scene.inspector(board);
+        board
+            .items()
+            .map(|(id, _)| *id)
+            .filter(|id| inspector.is_approximate(board, id))
+            .collect()
+    };
+    let mut out: BTreeMap<PcbLayerId, Vec<[f64; 4]>> = BTreeMap::new();
+    for id in ids {
+        let Some([x0, y0, x1, y1]) = scene.items_bounds(&[id]) else {
+            continue;
+        };
+        let share = match board.item(&id) {
+            Some(lf_board::BoardItem::Barcode(_)) => BARCODE_MARGIN_SHARE,
+            _ => MASK_MARGIN_SHARE,
+        };
+        let margin = (MASK_MARGIN_MM * 1e6).max(share * (x1 - x0).max(y1 - y0));
+        let rect = [x0 - margin, y0 - margin, x1 + margin, y1 + margin];
+        for layer in board.item_layer_set(&id).seq() {
+            out.entry(layer).or_default().push(rect);
+        }
+    }
+    // Text in an outline font the oracle's machine lacks: kicad-cli lays it out again in the
+    // font fontconfig substitutes, where Leadframe draws the render cache the file holds.
+    let installed = installed_fonts();
+    let embedded: BTreeSet<String> = board
+        .embedded_files
+        .keys()
+        .map(|name| font_key(name))
+        .collect();
+    let missing = |face: &str| {
+        !lf_board::eda_text::is_stroke_font_name(face)
+            && !installed.contains(&font_key(face))
+            && !embedded
+                .iter()
+                .any(|file| file.starts_with(&font_key(face)))
+    };
+    for (id, item) in board.items() {
+        if !item_faces(item).iter().any(|face| missing(face)) {
+            continue;
+        }
+        let Some(rect) = scene.items_bounds(&[*id]) else {
+            continue;
+        };
+        // Another font sets the text wider or narrower: the margin a barcode takes.
+        let margin = BARCODE_MARGIN_SHARE * (rect[2] - rect[0]).max(rect[3] - rect[1]);
+        let rect = [
+            rect[0] - margin,
+            rect[1] - margin,
+            rect[2] + margin,
+            rect[3] + margin,
+        ];
+        for layer in board.item_layer_set(id).seq() {
+            out.entry(layer).or_default().push(rect);
+        }
+    }
+    for (id, item) in board.items() {
+        let lf_board::BoardItem::DrillChart(chart) = item else {
+            continue;
+        };
+        let Some(rect) = scene.items_bounds(&[*id]) else {
+            continue;
+        };
+        for (layer, _) in board.layers.iter() {
+            if layer != chart.table.layer {
+                out.entry(layer).or_default().push(rect);
+            }
+        }
+    }
+    out
+}
+
+/// The font faces an item's text names.
+fn item_faces(item: &lf_board::BoardItem) -> Vec<&str> {
+    use lf_board::BoardItem;
+    match item {
+        BoardItem::Text(t) => vec![t.text.attributes.font_name.as_str()],
+        BoardItem::Field(f) => vec![f.text.text.attributes.font_name.as_str()],
+        BoardItem::TextBox(tb) => vec![tb.text.attributes.font_name.as_str()],
+        BoardItem::Dimension(d) => vec![d.text.text.attributes.font_name.as_str()],
+        BoardItem::Table(t) => t
+            .cells
+            .iter()
+            .map(|c| c.text_box.text.attributes.font_name.as_str())
+            .collect(),
+        BoardItem::DrillChart(c) => c
+            .table
+            .cells
+            .iter()
+            .map(|c| c.text_box.text.attributes.font_name.as_str())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A font family's name as compared: lower case, with no spaces.
+fn font_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The font families fontconfig knows, by [`font_key`]; none when `fc-list` can't run, so
+/// that all outline-font text is masked.
+fn installed_fonts() -> BTreeSet<String> {
+    let Ok(out) = Command::new("fc-list").args([":", "family"]).output() else {
+        return BTreeSet::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .flat_map(|line| line.split(','))
+        .map(font_key)
+        .filter(|key| !key.is_empty())
+        .collect()
+}
+
+/// The pixels the boxes cover.
+fn mask_pixels(image: &RgbaImage, rects: &[[f64; 4]]) -> Vec<bool> {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let mut masked = vec![false; w * h];
+    for [x0, y0, x1, y1] in rects {
+        let (px0, py0) = image.pixel_of((*x0, *y0));
+        let (px1, py1) = image.pixel_of((*x1, *y1));
+        let cols = px0.floor().max(0.0) as usize..(px1.ceil().max(0.0) as usize).min(w);
+        for y in py0.floor().max(0.0) as usize..(py1.ceil().max(0.0) as usize).min(h) {
+            masked[y * w + cols.start..y * w + cols.end.max(cols.start)].fill(true);
+        }
+    }
+    masked
+}
+
+/// What a run found.
+#[derive(Debug, Default)]
+struct Tally {
+    boards: usize,
+    layers: usize,
+    passed: usize,
+    excepted: usize,
+    empty: usize,
+    /// Boards with no cached plot and no kicad-cli to make one.
+    skipped: usize,
+    /// The item types the boards checked hold.
+    types: BTreeSet<KicadT>,
+    /// Layers whose plot is past what resvg reads (a million elements), by board and layer.
+    too_big: Vec<String>,
+    failures: Vec<String>,
+}
+
+pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
+    let set = parse_args(args)?;
+    let allow = Allowlist::load(root)?;
+    let oracle = Oracle::find();
+    let out_dir = root.join("target/tmp/render-check");
+    fs::remove_dir_all(&out_dir).ok();
+    let mut tally = Tally::default();
+    for rel in &boards(root, &set)? {
+        if let Err(e) = check_board(root, rel, &allow, oracle.as_ref(), &out_dir, &mut tally) {
+            tally.failures.push(format!("{rel}: {e}"));
+        }
+    }
+    // `check_board` reports the exceptions of the boards it checks that are no longer needed;
+    // one for a board the corpus doesn't hold is stale too.
+    let corpus: BTreeSet<String> = boards(root, &Set::All)?.into_iter().collect();
+    for board in allow.render_exceptions.keys() {
+        if !corpus.contains(board) {
+            tally.failures.push(format!(
+                "{board}: [render_exceptions] lists a board the corpus doesn't hold"
+            ));
+        }
+    }
+    // The CI set stands in for the corpus in the Oracle workflow: it must hold every type.
+    let missing = missing_types(&tally.types);
+    if set == Set::Ci && tally.skipped == 0 && !missing.is_empty() {
+        tally.failures.push(format!(
+            "corpus/render.toml holds no board with {missing:?}; add one that does"
+        ));
+    }
+    println!(
+        "render-check: {} board(s), {} layer(s) compared: {} passed, {} excepted, {} failed; \
+         {} empty layer(s), {} too big to read, {} board(s) skipped with no oracle output",
+        tally.boards,
+        tally.layers,
+        tally.passed,
+        tally.excepted,
+        tally.failures.len(),
+        tally.empty,
+        tally.too_big.len(),
+        tally.skipped
+    );
+    for layer in &tally.too_big {
+        println!("render-check: {layer}: the plot has more elements than resvg reads");
+    }
+    oracle::check_skips(tally.skipped, oracle::require_oracle_from_env())?;
+    if tally.failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} failure(s); pictures of the differences are in {}:\n{}",
+            tally.failures.len(),
+            out_dir.display(),
+            tally.failures.join("\n")
+        ))
+    }
+}
+
+/// Checks one board's layers, adding to `tally`.
+fn check_board(
+    root: &Path,
+    rel: &str,
+    allow: &Allowlist,
+    oracle: Option<&Oracle>,
+    out_dir: &Path,
+    tally: &mut Tally,
+) -> Result<(), String> {
+    let path = root.join(rel);
+    let bytes = fs::read(&path).map_err(|e| format!("reading it: {e}"))?;
+    let text = String::from_utf8(bytes.clone()).map_err(|e| format!("not UTF-8: {e}"))?;
+    let board = lf_pcb_io::read_board(&text).map_err(|e| format!("reading it: {e}"))?;
+    tally
+        .types
+        .extend(board.items().map(|(_, item)| item.type_()));
+    let project_path = path.with_extension("kicad_pro");
+    let project = fs::read(&project_path).ok();
+    let text_variables = match &project {
+        Some(_) => {
+            lf_pcb_io::read_project(&project_path)
+                .map_err(|e| format!("reading its project: {e}"))?
+                .text_variables
+        }
+        None => BTreeMap::new(),
+    };
+    // The cache key: the board, its project and what is asked of kicad-cli.
+    let mut key = bytes;
+    key.push(0);
+    key.extend(project.as_deref().unwrap_or_default());
+    key.push(0);
+    key.extend(EXPORT_ARGS.join(" ").bytes());
+    let Some(dir) = plots(root, &path, &board, &key, oracle)? else {
+        tally.skipped += 1;
+        return Ok(());
+    };
+    tally.boards += 1;
+    let exceptions = allow.render_exceptions.get(rel);
+    let mut scene = lf_render::Scene::build_with_variables(&board, &text_variables);
+    let masks = masks(&board, &mut scene);
+    let opts = Options {
+        text_variables,
+        theme: offscreen::coverage_theme(),
+        ..Options::default()
+    };
+    let mut excepted_seen = BTreeSet::new();
+    for (layer, _) in board.layers.iter() {
+        let name = layer.standard_name();
+        let svg_path = dir.join(format!("{name}.svg"));
+        let svg = fs::read(&svg_path).map_err(|e| format!("reading {svg_path:?}: {e}"))?;
+        let (page_w, page_h) = page_mm(&String::from_utf8_lossy(&svg))?;
+        let (width, height) = offscreen::picture_size(page_h / page_w, PX);
+        let mm_per_px = page_w / f64::from(width);
+        // The page's top-left corner on the picture's: the page `width` pixels across.
+        let view = View {
+            center_mm: Some((page_w / 2.0, f64::from(height) * mm_per_px / 2.0)),
+            width_mm: Some(page_w),
+            aspect: Some(page_h / page_w),
+            ..View::default()
+        };
+        let image = offscreen::render_scene(
+            &board,
+            &mut scene,
+            &view,
+            &LayerMask::plotted(layer),
+            PX,
+            &opts,
+        )
+        .map_err(|e| format!("{name}: {e}"))?;
+        let kicad = match kicad_coverage(&svg, image.width, image.height) {
+            Ok(kicad) => kicad,
+            Err(e) if e.contains("nodes limit") => {
+                tally.too_big.push(format!("{rel} {name}"));
+                continue;
+            }
+            Err(e) => return Err(format!("{name}: {e}")),
+        };
+        let ours = leadframe_coverage(&image.pixels);
+        let masked = mask_pixels(&image, masks.get(&layer).map_or(&[][..], |m| &m[..]));
+        let c = compare(&kicad, &ours, &masked, image.width as usize);
+        if c.empty() {
+            tally.empty += 1;
+            continue;
+        }
+        tally.layers += 1;
+        let summary = format!(
+            "{rel} {name}: {:.3}% differ ({} of {} KiCad pixels; Leadframe covers {})",
+            100.0 * c.ratio(),
+            c.differ,
+            c.kicad,
+            c.leadframe
+        );
+        let exception = exceptions.and_then(|e| e.get(&name));
+        if exception.is_some() {
+            excepted_seen.insert(name.clone());
+        }
+        match (c.passes(), exception) {
+            (true, None) => tally.passed += 1,
+            (false, Some(_)) => tally.excepted += 1,
+            (true, Some(_)) => tally.failures.push(format!(
+                "{summary}: passes, so its [render_exceptions] entry should go"
+            )),
+            (false, None) => {
+                fs::create_dir_all(out_dir).map_err(|e| format!("creating {out_dir:?}: {e}"))?;
+                let file = out_dir.join(format!("{}--{name}.png", file_suffix(rel)));
+                let png = diff_png(&kicad, &ours, &masked, image.width, image.height);
+                fs::write(&file, png).map_err(|e| format!("writing {file:?}: {e}"))?;
+                tally.failures.push(summary);
+            }
+        }
+    }
+    for name in exceptions.into_iter().flat_map(|e| e.keys()) {
+        if !excepted_seen.contains(name) {
+            tally.failures.push(format!(
+                "{rel} {name}: [render_exceptions] lists a layer with nothing to compare"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SQUARE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><rect x="2" y="2" width="6" height="6" fill="#C83434"/></svg>"##;
+
+    /// A layer KiCad plots that Leadframe leaves blank fails the check, and the same picture
+    /// passes.
+    #[test]
+    fn render_check_detects_missing_layer() {
+        let (w, h) = page_mm(SQUARE).unwrap();
+        assert_eq!((w, h), (10.0, 10.0));
+        let kicad = kicad_coverage(SQUARE.as_bytes(), 100, 100).unwrap();
+        // The square is 6 mm across: 60 pixels each way.
+        assert_eq!(kicad.iter().filter(|c| **c >= COVERED).count(), 3600);
+        let blank = leadframe_coverage(&[0u8, 0, 0, 255].repeat(100 * 100));
+        let nothing_masked = vec![false; 100 * 100];
+        let missing = compare(&kicad, &blank, &nothing_masked, 100);
+        assert!(!missing.empty());
+        assert!(!missing.passes(), "{missing:?}");
+        assert_eq!(missing.ratio(), 1.0);
+        let same = compare(&kicad, &kicad, &nothing_masked, 100);
+        assert!(same.passes() && same.differ == 0, "{same:?}");
+        // Masked, the missing square no longer counts.
+        let all_masked = vec![true; 100 * 100];
+        assert!(compare(&kicad, &blank, &all_masked, 100).empty());
+        // An edge a pixel out isn't a difference; two pixels out is.
+        let shifted = |dx: usize| -> Vec<u8> {
+            (0..100 * 100)
+                .map(|i| if i % 100 >= dx { kicad[i - dx] } else { 0 })
+                .collect()
+        };
+        assert_eq!(compare(&kicad, &shifted(1), &nothing_masked, 100).differ, 0);
+        assert_eq!(
+            compare(&kicad, &shifted(2), &nothing_masked, 100).differ,
+            120
+        );
+        // A hairline the plot antialiases faint answers for the view's one-pixel line.
+        let faint: Vec<u8> = kicad.iter().map(|v| v / 32).collect();
+        assert_eq!(compare(&faint, &kicad, &nothing_masked, 100).differ, 0);
+        assert_eq!(compare(&blank, &kicad, &nothing_masked, 100).differ, 3600);
+    }
+
+    #[test]
+    fn a_hairline_is_drawn_a_pixel_wide() {
+        let svg = "<g style=\"stroke-width:0.0010; fill:none\"><g style=\"stroke-width:0.5000;\">";
+        assert_eq!(
+            widen_hairlines(svg, 0.1),
+            "<g style=\"stroke-width:0.100000; fill:none\"><g style=\"stroke-width:0.5000;\">"
+        );
+    }
+
+    #[test]
+    fn white_on_black_is_covered_when_lit() {
+        let rgba = [
+            255, 255, 255, 255, 15, 15, 15, 255, 16, 16, 16, 255, 0, 0, 0, 255,
+        ];
+        assert_eq!(leadframe_coverage(&rgba), vec![255, 15, 16, 0]);
+    }
+
+    #[test]
+    fn the_ci_set_must_hold_every_type() {
+        let all: BTreeSet<KicadT> = ITEM_TYPES.into_iter().collect();
+        assert!(missing_types(&all).is_empty());
+        let mut some = all.clone();
+        some.remove(&KicadT::PcbBarcodeT);
+        assert_eq!(missing_types(&some), vec![KicadT::PcbBarcodeT]);
+    }
+
+    #[test]
+    fn plot_file_names_follow_kicad() {
+        assert_eq!(file_suffix(" F.Silkscreen "), "F_Silkscreen");
+        assert_eq!(file_suffix("top/layer: 50%"), "top_layer_ 50_");
+    }
+
+    #[test]
+    fn args_pick_a_set() {
+        let args = |a: &[&str]| parse_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(args(&[]).unwrap(), Set::Ci);
+        assert_eq!(args(&["--set", "all"]).unwrap(), Set::All);
+        assert_eq!(
+            args(&["--board", "a.kicad_pcb"]).unwrap(),
+            Set::Board("a.kicad_pcb".into())
+        );
+        assert!(args(&["--set", "every"]).is_err());
+    }
+}

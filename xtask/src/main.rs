@@ -9,6 +9,7 @@ mod corpus;
 mod font;
 mod keywords;
 mod pending;
+mod render_check;
 mod schema;
 mod ts_types;
 mod yaml;
@@ -37,6 +38,10 @@ fn main() -> ExitCode {
             let record = std::env::args().nth(2).as_deref() == Some("--record");
             report("oracle-check", corpus::check_oracle(root, record))
         }
+        Some("render-check") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            report("render-check", render_check::run(root, &args))
+        }
         Some("schema") => report("schema", schema::run(root)),
         Some("ts-types") => report("ts-types", ts_types::run(root)),
         _ => {
@@ -49,6 +54,9 @@ fn main() -> ExitCode {
                  pending        list the boards on each pending list of corpus/allowlist.toml, by class and reason\n  \
                  oracle         run kicad-cli over current-format boards into target/oracle/\n  \
                  oracle-check   check the installed kicad-nightly is the one corpus/oracle.toml records (--record: record it)\n  \
+                 render-check   compare each layer as Leadframe draws it with kicad-cli's SVG plot
+                \x20               ([--set ci|tier1|tier2|all] [--board <path>]; ci is corpus/render.toml)
+  \
                  schema         write the public interface's JSON Schemas to schemas/v0/\n  \
                  ts-types       write TypeScript types for the public interface to web/src/lib/api.ts, from schemas/v0/"
             );

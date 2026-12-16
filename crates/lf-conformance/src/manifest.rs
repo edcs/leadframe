@@ -101,6 +101,11 @@ pub struct Allowlist {
     /// Boards the open-time lossy check refuses to save, each with why.
     #[serde(default)]
     pub lossy_refused: BTreeMap<String, String>,
+    /// Layers `cargo xtask render-check` lets differ from KiCad's plot, by board and then by
+    /// layer (its standard name), each with why: genuine differences between KiCad's plot and
+    /// its view.
+    #[serde(default)]
+    pub render_exceptions: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// Why a board is on a `*_pending` list.

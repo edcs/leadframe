@@ -175,6 +175,7 @@ fn a_footprint_on_hidden_layers_is_not_picked() {
         pad_netnames: false,
         via_netnames: false,
         track_netnames: false,
+        plotted_only: false,
     };
     assert_eq!(
         pick_footprint(&scene, &board, pt(10.2, 10.0), &nothing),
@@ -924,8 +925,16 @@ fn a_knockout_text_draws_its_box_with_the_text_cut_out() {
     let [x0, y0, x1, y1] = bounds_mm(&plain, layer);
     let [kx0, ky0, kx1, ky1] = bounds_mm(&knockout, layer);
     // `max( thickness / 2, size.y / 9 )`: 0.2 mm round the text's shape.
-    for (got, want) in [(kx0, x0 - 0.2), (ky0, y0 - 0.2), (kx1, x1 + 0.2), (ky1, y1 + 0.2)] {
-        assert!((got - want).abs() < 0.01, "knockout box {got} against {want}");
+    for (got, want) in [
+        (kx0, x0 - 0.2),
+        (ky0, y0 - 0.2),
+        (kx1, x1 + 0.2),
+        (ky1, y1 + 0.2),
+    ] {
+        assert!(
+            (got - want).abs() < 0.01,
+            "knockout box {got} against {want}"
+        );
     }
     // The box with the text cut out: its area less the text's. The plain strokes overlap at
     // their joins, which a mesh's area counts twice, so the cut is a little less.

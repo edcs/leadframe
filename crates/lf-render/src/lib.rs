@@ -7,6 +7,8 @@ mod emphasis;
 pub use lf_board::font;
 mod layers;
 mod mesh_split;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod offscreen;
 mod overlay;
 mod pick;
 mod pipeline;

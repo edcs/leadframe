@@ -148,3 +148,23 @@
 "vendor/kicad/qa/data/pcbnew/line_ending_zone_flood/line_ending_zone_flood.kicad_pcb" = "legacy net classes, which KiCad moves to the project file"
 "vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb" = "legacy design rules in the setup, which KiCad moves to the project file"
 "vendor/kicad/qa/data/pcbnew/stonehenge.kicad_pcb" = "footprint field position drifts by 1 nm through the footprint rotation"
+
+# Layers `cargo xtask render-check` lets differ from KiCad's plot, by board and then by layer (its
+# standard name), each with why. Only genuine differences between KiCad's plot and its view go
+# here; a layer listed that passes fails the check.
+[render_exceptions]
+
+[render_exceptions."vendor/kicad/demos/cm5_minima/CM5_MINIMA_3.kicad_pcb"]
+"F.Mask" = "pads with their own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "pads with their own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pcb"]
+"F.Mask" = "pads with their own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb"]
+"B.Paste" = "circles narrower than their line: SVG_PLOTTER::Circle fills them by radius after it has written a stroked style, so the SVG draws each as a ring a line wider than the circle KiCad means"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb"]
+"F.Mask" = "a pad with its own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "a pad with its own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"User.Drawings" = "the drill chart's cells are stale: KiCad fills them again from the board's holes with units, where Leadframe keeps the cells the file holds (a deliberate difference, as the drill enumeration and layout aren't ported)"
