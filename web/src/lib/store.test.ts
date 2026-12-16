@@ -111,12 +111,17 @@ describe('the revision commands expect', () => {
     // The first command holds the queue; the second waits behind it.
     const first = store.move('a', 1, 2);
     const second = store.move('a', 3, 4);
+    await settle();
+    const refused = expect(second).rejects.toThrow('board changed');
     store.openBoard('b.kicad_pcb');
     store.handleFrame(snap('b.kicad_pcb', 0));
     link.reply = async () => ({ revision: 9, changed: [{}] });
     finish({ revision: 5, changed: [{}] });
     await first;
-    await second;
+    await refused;
+    // Only the first command reached the link; the queued one was never sent to board b.
+    expect(link.commands).toHaveLength(1);
+    expect(link.commands[0].board).toBe('a.kicad_pcb');
     expect(store.expectedRevision()).toBe(0);
   });
 

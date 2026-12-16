@@ -341,6 +341,11 @@ export class BoardStore {
     expected: number | undefined,
     generation = this.generation,
   ): Promise<unknown> {
+    // Queued before a board switch or a new snapshot: sending it now would apply the old
+    // board's command to the one shown.
+    if (generation !== this.generation) {
+      return Promise.reject(new Error('The board changed before the command was sent.'));
+    }
     const envelope: Record<string, unknown> = { board: get(this.board) ?? undefined };
     if (expected !== undefined) envelope.expected_revision = expected;
     const result = await this.link.command({ ...envelope, ...fields } as Envelope);
