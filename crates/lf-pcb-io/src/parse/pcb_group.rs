@@ -4,7 +4,7 @@
 
 //! `group` and `constraint`, and the pass that resolves what they refer to.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lf_board::{
     Board, BoardItem, Constraint, ConstraintAnchor, ConstraintMember, ConstraintType, Group,
@@ -333,17 +333,19 @@ fn groups_sanity_check(
     members: &mut HashMap<ItemId, Vec<ItemId>>,
 ) -> Vec<ItemId> {
     let mut removed = Vec::new();
+    let mut gone: HashSet<ItemId> = HashSet::new();
     loop {
         let alive: Vec<ItemId> = groups
             .iter()
-            .filter(|g| !removed.contains(*g))
+            .filter(|g| !gone.contains(*g))
             .copied()
             .collect();
+        let alive_set: HashSet<ItemId> = alive.iter().copied().collect();
         // Each group has at most one parent group.
         let mut parent: HashMap<ItemId, ItemId> = HashMap::new();
         for g in &alive {
             for m in members.get(g).into_iter().flatten() {
-                if alive.contains(m) {
+                if alive_set.contains(m) {
                     parent.insert(*m, *g);
                 }
             }
@@ -358,6 +360,7 @@ fn groups_sanity_check(
             list.retain(|k| *k != group);
         }
         members.remove(&group);
+        gone.insert(group);
         removed.push(group);
     }
 }
@@ -368,10 +371,14 @@ fn groups_sanity_check_internal(
     groups: &[ItemId],
     parent: &HashMap<ItemId, ItemId>,
 ) -> Option<ItemId> {
-    let mut cycle_free: std::collections::HashSet<ItemId> = Default::default();
-    let mut to_check: Vec<ItemId> = groups.to_vec();
-    while let Some(&start) = to_check.first() {
-        let mut chain: Vec<ItemId> = Vec::new();
+    let mut cycle_free: HashSet<ItemId> = HashSet::new();
+    // Every group that has been on a chain, so each starts at most one.
+    let mut checked: HashSet<ItemId> = HashSet::new();
+    for &start in groups {
+        if checked.contains(&start) {
+            continue;
+        }
+        let mut chain: HashSet<ItemId> = HashSet::new();
         let mut group = start;
         loop {
             if chain.contains(&group) {
@@ -380,8 +387,8 @@ fn groups_sanity_check_internal(
             if cycle_free.contains(&group) {
                 break;
             }
-            chain.push(group);
-            to_check.retain(|k| *k != group);
+            chain.insert(group);
+            checked.insert(group);
             match parent.get(&group) {
                 Some(p) => group = *p,
                 None => break,
@@ -395,12 +402,11 @@ fn groups_sanity_check_internal(
 /// Whether `group` (transitively) holds `item`.
 fn contains(resolved: &HashMap<ItemId, Vec<ItemId>>, group: &ItemId, item: &ItemId) -> bool {
     let mut stack = vec![*group];
-    let mut seen = Vec::new();
+    let mut seen: HashSet<ItemId> = HashSet::new();
     while let Some(g) = stack.pop() {
-        if seen.contains(&g) {
+        if !seen.insert(g) {
             continue;
         }
-        seen.push(g);
         for member in resolved.get(&g).into_iter().flatten() {
             if member == item {
                 return true;
