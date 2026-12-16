@@ -107,3 +107,23 @@ fn only_a_qr_code_writes_an_error_correction_level_and_unknown_kinds_are_refused
     let bad = "(barcode (at 0 0) (type aztec))\n";
     assert!(read_board(&format!("{HEADER}{bad})")).is_err());
 }
+
+/// A group names a barcode by its UUID: the member resolves, and the group's layers include its
+/// layer.
+#[test]
+fn a_group_member_barcode_resolves_and_adds_its_layer() {
+    let group = "(group \"g\" (uuid \"00000000-0000-0000-0000-0000000000c1\") (members \"00000000-0000-0000-0000-000000000001\"))";
+    let body = "(barcode (at 1 2 0) (layer \"F.SilkS\") (size 3 3) (text \"12345\") (text_height 1.5) (type qr) (ecc_level M) (hide no) (knockout no) (uuid \"00000000-0000-0000-0000-000000000001\"))\n";
+    let board = read_board(&format!("{HEADER}{body}{group})")).unwrap();
+    assert_eq!(board.raw_node_count(), 0);
+    let group_id = board
+        .items()
+        .find_map(|(id, item)| matches!(item, BoardItem::Group(_)).then_some(*id))
+        .unwrap();
+    let uuid = lf_board::Kiid::parse("00000000-0000-0000-0000-000000000001").unwrap();
+    assert!(board.resolve_uuid(&uuid).is_some());
+    assert_eq!(
+        board.item_layer_set(&group_id),
+        lf_board::LayerSet::from_layers(&[lf_board::PcbLayerId::F_SILKS])
+    );
+}

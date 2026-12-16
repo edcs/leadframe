@@ -238,8 +238,7 @@ fn transform_footprint_children() {
         return;
     };
     let (text, id) = clean_board();
-    let dir = workspace_root().join("target/tmp/transform_footprint_children");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = lf_conformance::scratch::scratch_dir("transform_footprint_children");
 
     let mut base = read_board(&text).unwrap();
     fill(&mut base, &id);
@@ -316,5 +315,4 @@ fn transform_footprint_children() {
         );
         check(&cli, &dir, &board, label);
     }
-    std::fs::remove_dir_all(&dir).ok();
 }

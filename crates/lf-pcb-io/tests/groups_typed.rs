@@ -152,16 +152,17 @@ fn ghost_generators_are_dropped_and_unknown_types_refused() {
     assert!(bad.is_err());
 }
 
-/// An item the model still keeps as a raw node (an image here) can be a group member, as in
-/// KiCad, where it is an item like any other.
+/// An item the model still keeps as a raw node (a dimension in the format before 6.0 here) can
+/// be a group member, as in KiCad, where it is an item like any other.
 #[test]
 fn a_group_keeps_a_member_that_is_a_raw_node() {
     let board = read_board(&format!(
         "{HEADER}(gr_line (start 0 0) (end 1 1) (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000001\"))\n\
-         (image (at 5 5) (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000002\"))\n\
+         (dimension 5 (width 0.15) (layer \"Dwgs.User\") (tstamp \"00000000-0000-0000-0000-000000000002\") (gr_text \"5.0 mm\" (at 1 2) (layer \"Dwgs.User\") (effects (font (size 1 1) (thickness 0.15)))) (feature1 (pts (xy 0 0) (xy 0 1))) (feature2 (pts (xy 5 0) (xy 5 1))))\n\
          (group \"g\" (uuid \"00000000-0000-0000-0000-0000000000a1\") (members \"00000000-0000-0000-0000-000000000001\" \"00000000-0000-0000-0000-000000000002\" \"00000000-0000-0000-0000-0000000000ff\"))\n)"
     ))
     .unwrap();
+    assert_eq!(board.raw_node_count(), 1, "the legacy dimension stays raw");
     let out = write_board(&board).unwrap();
     assert!(out.contains("(members \"00000000-0000-0000-0000-000000000001\" \"00000000-0000-0000-0000-000000000002\")"));
     let group = board

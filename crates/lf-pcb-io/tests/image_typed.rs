@@ -181,3 +181,24 @@ fn rotation_opacity_and_lock_are_written_when_they_differ_from_the_defaults() {
     }
     assert!(!out.contains("(uuid"));
 }
+
+/// A group names a reference image by its UUID: the member resolves, and the group's layers
+/// include the image's.
+#[test]
+fn a_group_member_image_resolves_and_adds_its_layer() {
+    let image = board_with_image(20260206, 1.0);
+    let group = "\n(group \"g\" (uuid \"00000000-0000-0000-0000-0000000000c1\") (members \"00000000-0000-0000-0000-000000000001\"))";
+    let text = format!("{}{group})", image.strip_suffix(')').unwrap());
+    let board = read_board(&text).unwrap();
+    assert_eq!(board.raw_node_count(), 0);
+    let group_id = board
+        .items()
+        .find_map(|(id, item)| matches!(item, BoardItem::Group(_)).then_some(*id))
+        .unwrap();
+    let uuid = lf_board::Kiid::parse("00000000-0000-0000-0000-000000000001").unwrap();
+    assert!(board.resolve_uuid(&uuid).is_some());
+    assert_eq!(
+        board.item_layer_set(&group_id),
+        lf_board::LayerSet::from_layers(&[lf_board::PcbLayerId::F_CU])
+    );
+}

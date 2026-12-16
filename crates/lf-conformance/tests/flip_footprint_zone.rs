@@ -139,10 +139,8 @@ fn flip_footprint_zone() {
         board.replace_item(&id, BoardItem::Footprint(fp));
 
         // Saved, KiCad takes the zone as it is.
-        let dir = workspace_root()
-            .join("target/tmp")
-            .join(format!("flip_footprint_zone_{direction:?}"));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir =
+            lf_conformance::scratch::scratch_dir(&format!("flip_footprint_zone_{direction:?}"));
         let resaved = dir.join("resaved.kicad_pcb");
         let before_ours = write_board(&board).unwrap();
         std::fs::write(&resaved, &before_ours).unwrap();
@@ -180,6 +178,5 @@ fn flip_footprint_zone() {
             line.and_then(|l| ours.lines().nth(l)),
             line.and_then(|l| theirs.lines().nth(l)),
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

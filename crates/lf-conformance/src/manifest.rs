@@ -85,6 +85,10 @@ pub struct Allowlist {
     /// Boards whose bytes are not KiCad-canonical (hand-edited), so they can't round-trip.
     #[serde(default)]
     pub non_canonical: BTreeMap<String, String>,
+    /// Boards that are KiCad-canonical apart from the order of their items. The checks that
+    /// don't depend on item order still run on them.
+    #[serde(default)]
+    pub non_kicad_order: BTreeMap<String, String>,
     /// Boards with a known conformance failure, mapped to the tracking issue URL.
     #[serde(default)]
     pub known_failures: BTreeMap<String, String>,
@@ -113,6 +117,10 @@ pub struct Pending {
     pub lines: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    /// For a board that differs, a digest of the lines of our output that don't differ, in order
+    /// (see `pending::order_digest`), so a line that only moves is seen too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<String>,
     pub reason: String,
 }
 

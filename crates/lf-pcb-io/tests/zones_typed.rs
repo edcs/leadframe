@@ -140,8 +140,9 @@ fn zones_typed() {
     }
     assert!(on_board > 0, "no board zone in the demos");
     println!("{on_board} board zones, {in_footprints} footprint zones, {teardrops} teardrops");
-    // These boards got no save and load check, so say which they are.
-    println!(
+    // A refused board gets no save and load check, so none may be refused.
+    assert!(
+        refused.is_empty(),
         "{} of {} board(s) refused by the writer, so not saved and loaded:\n{}",
         refused.len(),
         boards.len(),
