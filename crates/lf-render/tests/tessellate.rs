@@ -527,6 +527,34 @@ fn vias_draw_copper_on_each_layer_and_a_hole() {
     );
 }
 
+/// `draw( const PCB_VIA* )` on a mask layer: an untented side opens the mask, a circle out to
+/// the via's edge and the board's mask expansion; a tented side draws nothing there.
+#[test]
+fn an_untented_via_opens_the_mask() {
+    let mut board = Board::new(header());
+    board.design_settings.solder_mask_expansion = mm(0.05);
+    let mut via = Via::default();
+    via.position = pt(1.0, 1.0);
+    via.set_width(PcbLayerId::F_CU, mm(0.6));
+    via.set_drill(mm(0.3));
+    via.padstack.front_outer.has_solder_mask = Some(false);
+    board
+        .add_item(id(1), BoardItem::Via(Box::new(via)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::Board(PcbLayerId::F_MASK)),
+        [0.65, 0.65, 1.35, 1.35]
+    );
+    // The back follows the board's setting, which tents vias.
+    assert!(
+        scene
+            .mesh(RenderLayer::Board(PcbLayerId::B_MASK))
+            .and_then(|m| m.bounds())
+            .is_none()
+    );
+}
+
 #[test]
 fn camera_maps_pixels_to_board_units() {
     let camera = Camera {

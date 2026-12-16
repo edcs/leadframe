@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -1263,8 +1263,8 @@ fn via_flashes(via: &Via, layer: PcbLayerId) -> bool {
     }
 }
 
-/// `draw( const PCB_VIA* )`: the annular ring on each copper layer it flashes, the hole wall
-/// and the hole.
+/// `draw( const PCB_VIA* )`: the annular ring on each copper layer it flashes, the mask
+/// opening on each side it isn't tented, the hole wall and the hole.
 fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
     let center = point(via.position);
     // As `PCB_VIA::GetDrillValue` reads it, the net class is the board's default one: the
@@ -1282,6 +1282,34 @@ fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
         let outer = width / 2.0;
         sink.draw(RenderLayer::ViaCopper(layer), |m| {
             m.add_ring(center, outer - annular, outer, ctx.max_error)
+        });
+    }
+    // On a mask layer it is on, `PCB_VIA::IsOnLayer`: reaching that side's copper and not
+    // tented there. The opening is the via's width and `GetSolderMaskExpansion`, the board's.
+    let ds = &ctx.board.design_settings;
+    let sides = [
+        (
+            PcbLayerId::F_MASK,
+            PcbLayerId::F_CU,
+            via.padstack.drill.start == PcbLayerId::F_CU,
+            via.padstack.front_outer.has_solder_mask.unwrap_or(ds.tent_vias_front),
+        ),
+        (
+            PcbLayerId::B_MASK,
+            PcbLayerId::B_CU,
+            via.padstack.drill.end == PcbLayerId::B_CU,
+            via.padstack.back_outer.has_solder_mask.unwrap_or(ds.tent_vias_back),
+        ),
+    ];
+    for (mask, copper, reaches, tented) in sides {
+        if !reaches || tented {
+            continue;
+        }
+        let width = via.width(copper);
+        let margin = ds.solder_mask_expansion.max(-via.width(via.layer_pair().0) / 2);
+        let radius = f64::from(width) / 2.0 + f64::from(margin);
+        sink.draw(RenderLayer::Board(mask), |m| {
+            m.add_circle(center, radius, ctx.max_error)
         });
     }
     netname::note_via(sink, via);
