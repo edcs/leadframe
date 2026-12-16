@@ -250,9 +250,21 @@ impl Board {
         self.items.iter()
     }
 
-    /// The first ID at or after `id` that no item uses, stepping with `KIID::Increment`.
+    /// The first ID at or after `id`, stepping with `KIID::Increment`, that no item uses as
+    /// its key or as its file UUID, and that no raw node names as its UUID: a key that
+    /// matched a UUID in the file would be written for a second item.
     pub fn free_id(&self, id: ItemId) -> ItemId {
-        self.items.free_id(id)
+        let mut used: std::collections::HashSet<crate::Kiid> = std::collections::HashSet::new();
+        for (_, item) in self.items.iter() {
+            used.extend(item.file_uuid());
+            used.extend(Board::raw_uuids(item));
+        }
+        used.extend(self.raw_item_owners().into_keys());
+        let mut id = self.items.free_id(id);
+        while used.contains(&id) || self.items.get(&id).is_some() {
+            id.increment();
+        }
+        id
     }
 
     /// Raw nodes anywhere on the board: raw top-level children plus the raw sub-nodes kept
@@ -337,6 +349,19 @@ mod tests {
         );
         assert_eq!(board.children.len(), 1);
         assert_eq!(board.free_id(id(1)), id(2));
+    }
+
+    #[test]
+    fn free_ids_keep_clear_of_file_uuids() {
+        let mut board = Board::new(header());
+        // An item keyed 1 whose file UUID is 2: neither is free.
+        let mut pad = crate::Pad::default();
+        pad.uuid = Some(id(2));
+        board
+            .add_item(id(1), BoardItem::Pad(Box::new(pad)))
+            .unwrap();
+        assert_eq!(board.free_id(id(1)), id(3));
+        assert_eq!(board.free_id(id(2)), id(3));
     }
 
     #[test]
