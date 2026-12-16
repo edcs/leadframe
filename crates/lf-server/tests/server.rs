@@ -261,6 +261,33 @@ async fn external_edit_reloads_when_clean() {
 }
 
 #[tokio::test]
+async fn board_reloaded_carries_the_warnings_of_the_new_file() {
+    let dir = scratch("board_reloaded_carries_the_warnings");
+    let server = start(&dir).await;
+    let mut a = connect(server.local_addr()).await;
+    subscribe(&mut a, BOARD).await;
+
+    // A track on a silkscreen layer is left out by the reader.
+    let path = dir.join("project").join(BOARD);
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    let end = text.rfind(')').unwrap();
+    text.insert_str(
+        end,
+        "(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-000000000001\"))\n",
+    );
+    rewrite_by_rename(&path, &text);
+
+    let (reloaded, _) = until(&mut a, "board_reloaded").await;
+    assert_eq!(reloaded["lossless_save"], true, "{reloaded}");
+    assert_eq!(
+        reloaded["warnings"],
+        json!([{"kind": "track_on_non_copper_layer", "count": 1}]),
+        "{reloaded}"
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn own_save_does_not_reload() {
     let dir = scratch("own_save_does_not_reload");
     let server = start(&dir).await;

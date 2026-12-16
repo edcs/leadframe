@@ -109,6 +109,11 @@ impl Workspace {
         {
             return Ok(i);
         }
+        if let Ok((full, _)) = locate_board(&self.root, name)
+            && let Some(i) = self.documents.iter().position(|d| d.path == full)
+        {
+            return Ok(i);
+        }
         let by_file: Vec<usize> = self
             .documents
             .iter()
@@ -307,17 +312,21 @@ impl Document {
                         "there is nothing to redo",
                     ));
                 }
-                let applied = self.history.redo(&mut self.board).ok_or_else(|| {
-                    ApiError::internal("the board no longer matches its history; nothing redone")
-                })?;
+                if !self.history.redo(&mut self.board) {
+                    return Err(ApiError::internal(
+                        "the board no longer matches its history; nothing redone",
+                    ));
+                }
                 self.dirty = true;
-                self.changed(&applied.changes, origin)
+                let applied = self.history.latest().map_or(&[][..], |c| &c.changes);
+                self.changed(applied, origin)
             }
             Command::Save { force } => {
-                self.save(force)?;
+                let warnings = self.save(force)?;
                 let saved = Saved {
                     path: self.path.display().to_string(),
                     revision: self.revision(),
+                    warnings,
                 };
                 Ok((to_json(&saved)?, None))
             }

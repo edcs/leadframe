@@ -50,7 +50,8 @@ pub struct BoardInfo {
     pub warnings: Vec<ReadWarning>,
 }
 
-/// Items of one kind that the reader left out of the file, or changed, when it opened it.
+/// Items of one kind that the reader left out of the file, or changed, when it opened it, or
+/// that a save left out of the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReadWarning {
     /// `track_on_non_copper_layer` and `arc_on_non_copper_layer` (a track or arc track on a
@@ -58,7 +59,8 @@ pub struct ReadWarning {
     /// points are in line, read as a straight track), `zone_without_outline` (a zone with no
     /// corners, left out), `generator_without_members` (a tuning pattern or via stack with no
     /// members, left out), or `unknown_layer_read_as_rescue` (a layer name the board hasn't
-    /// got, read as the Rescue layer).
+    /// got, read as the Rescue layer). A save adds `embedded_font_not_saved` (font files
+    /// embedded in a board whose `embedded_fonts` is off, left out of the file).
     pub kind: String,
     /// How many items, or layer names, of this kind.
     pub count: u64,
@@ -230,6 +232,10 @@ pub struct Saved {
     pub path: String,
     /// The revision that was saved.
     pub revision: u64,
+    /// What the save left out of the file on purpose, by kind, in the form `open_board` uses
+    /// for `warnings`. Left out of the result when there is nothing to report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<ReadWarning>,
 }
 
 /// The result of `render_png`.

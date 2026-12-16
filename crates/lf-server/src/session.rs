@@ -437,6 +437,12 @@ impl Session {
         }
         let mut fields = Map::new();
         fields.insert("revision".into(), json!(self.doc.revision()));
+        let info = board_info(&self.doc);
+        fields.insert("lossless_save".into(), json!(info.lossless_save));
+        if let Some(reason) = info.lossy_reason {
+            fields.insert("lossy_reason".into(), json!(reason));
+        }
+        fields.insert("warnings".into(), json!(info.warnings));
         self.broadcast(self.frame("board_reloaded", fields));
     }
 

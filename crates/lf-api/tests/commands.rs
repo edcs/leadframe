@@ -953,3 +953,69 @@ fn open_board_reports_what_the_reader_left_out() {
     .unwrap();
     assert_eq!(opened["warnings"], serde_json::json!([]));
 }
+
+/// A save leaves out the font files of a board that doesn't embed its fonts, and says so.
+#[test]
+fn save_reports_the_font_files_it_leaves_out() {
+    use lf_board::{EmbeddedFile, EmbeddedFileType};
+    let (mut ws, _dir) = opened("save_reports_dropped_fonts");
+    let clean = run(&mut ws, Command::Save { force: false }).unwrap();
+    assert!(clean.get("warnings").is_none(), "{clean}");
+
+    let mut doc = ws.documents()[0].clone();
+    doc.board.embedded_fonts = false;
+    for name in ["a.ttf", "b.ttf"] {
+        doc.board.embedded_files.insert(
+            name.into(),
+            EmbeddedFile {
+                name: name.into(),
+                file_type: EmbeddedFileType::Font,
+                data: String::new(),
+                checksum: String::new(),
+            },
+        );
+    }
+    let warnings = doc.save(false).unwrap();
+    assert_eq!(
+        serde_json::to_value(&warnings).unwrap(),
+        json!([{"kind": "embedded_font_not_saved", "count": 2}])
+    );
+    // A board that embeds its fonts loses none.
+    doc.board.embedded_fonts = true;
+    assert!(doc.save(false).unwrap().is_empty());
+}
+
+/// A path spelt differently from the handle still finds the open board.
+#[test]
+fn a_command_finds_an_open_board_by_a_differently_spelt_path() {
+    let (mut ws, _dir) = opened("find_by_spelt_path");
+    let mut envelope = Envelope::new(Command::BoardSummary);
+    envelope.board = Some(format!("./{}", board_file()));
+    ws.execute(envelope, agent()).unwrap();
+}
+
+/// The warning comes through the `save` command's JSON result.
+#[test]
+fn save_command_result_carries_the_font_warning() {
+    use lf_board::{EmbeddedFile, EmbeddedFileType};
+    let (ws, _dir) = opened("save_result_font_warning");
+    let mut doc = ws.documents()[0].clone();
+    doc.board.embedded_fonts = false;
+    doc.board.embedded_files.insert(
+        "a.ttf".into(),
+        EmbeddedFile {
+            name: "a.ttf".into(),
+            file_type: EmbeddedFileType::Font,
+            data: String::new(),
+            checksum: String::new(),
+        },
+    );
+    let (result, _) = doc
+        .execute(Envelope::new(Command::Save { force: false }), agent())
+        .unwrap();
+    assert_eq!(
+        result["warnings"],
+        json!([{"kind": "embedded_font_not_saved", "count": 1}]),
+        "{result}"
+    );
+}

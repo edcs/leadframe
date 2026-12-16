@@ -4,7 +4,7 @@
 
 use lf_board::Board;
 
-use crate::commit::{Commit, CommitError, apply, revert};
+use crate::commit::{Commit, CommitError, apply};
 
 /// The commits applied to a board, with undo and redo.
 #[derive(Debug, Clone, Default)]
@@ -33,6 +33,9 @@ impl History {
 
     /// Applies the commit to the board and records it. On an error nothing changes.
     pub fn commit(&mut self, board: &mut Board, commit: Commit) -> Result<(), CommitError> {
+        if commit.changes.is_empty() {
+            return Ok(());
+        }
         apply(board, &commit)?;
         self.push(commit);
         Ok(())
@@ -43,27 +46,36 @@ impl History {
     /// changed it outside the history): then the board and the history are left as they were.
     pub fn undo(&mut self, board: &mut Board) -> Option<Commit> {
         let commit = self.undo.pop()?;
-        if revert(board, &commit).is_err() {
+        let inverse = commit.inverse();
+        if apply(board, &inverse).is_err() {
             self.undo.push(commit);
             return None;
         }
-        let inverse = commit.inverse();
         self.redo.push(commit);
         self.revision += 1;
         Some(inverse)
     }
 
-    /// Applies the latest undone commit again and gives it. `None` when there is nothing to
-    /// redo or the board no longer matches; then nothing changes.
-    pub fn redo(&mut self, board: &mut Board) -> Option<Commit> {
-        let commit = self.redo.pop()?;
+    /// Applies the latest undone commit again; it then becomes [`History::latest`]. Gives
+    /// true when a commit was redone, and false when there is nothing to redo or the board no
+    /// longer matches the commit: then nothing changes.
+    pub fn redo(&mut self, board: &mut Board) -> bool {
+        let Some(commit) = self.redo.pop() else {
+            return false;
+        };
         if apply(board, &commit).is_err() {
             self.redo.push(commit);
-            return None;
+            return false;
         }
-        self.undo.push(commit.clone());
+        self.undo.push(commit);
         self.revision += 1;
-        Some(commit)
+        true
+    }
+
+    /// The commit applied last, which after a redo is the one that was redone, whose changes
+    /// are the ones to report.
+    pub fn latest(&self) -> Option<&Commit> {
+        self.undo.last()
     }
 
     /// Rises by one on every push, undo and redo.
