@@ -151,7 +151,14 @@ pub async fn check_host(
 ) -> Response {
     match request_host(&request) {
         Some(host) if state.guard.allows_host(&host) => next.run(request).await,
-        _ => forbidden("this server only answers to its own address"),
+        host => {
+            tracing::warn!(
+                "refused a request for host {:?}; if a proxy in front of the server sends it, \
+                 pass --allow-host with its name",
+                host.unwrap_or_default()
+            );
+            forbidden("this server only answers to its own address")
+        }
     }
 }
 

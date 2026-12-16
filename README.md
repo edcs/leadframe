@@ -122,7 +122,7 @@ cp vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pro target/demo/
 leadframe serve target/demo
 ```
 
-Open http://127.0.0.1:4310. The server listens there until you press Ctrl-C, and unsaved edits are lost when it stops. If the folder holds one board, the app opens it. If it holds several, you pick one, or add `?board=name.kicad_pcb` to the address. `--bind` picks another address. To serve it through a local HTTPS proxy such as [Nearhost](https://nearhost.dev), name the proxy's host with `--allow-host`, for example `leadframe serve target/demo --allow-host leadframe.test`. The server only opens boards inside the folder you give it, and it never writes the `.kicad_pro`. If the web app hasn't been built, the address shows a page that says how to build it.
+Open http://127.0.0.1:4310. The server listens there until you press Ctrl-C, and unsaved edits are lost when it stops. If the folder holds one board, the app opens it. If it holds several, you pick one, or add `?board=name.kicad_pcb` to the address. `--bind` picks another address. To serve it through a local HTTPS proxy such as [Nearhost](https://nearhost.dev), name the proxy's host with `--allow-host`, for example `leadframe serve target/demo --allow-host leadframe.test`. Repeat it for each name the proxy uses, such as the network name Nearhost gives in network mode. The server logs the host of each request it refuses. The server only opens boards inside the folder you give it, and it never writes the `.kicad_pro`. If the web app hasn't been built, the address shows a page that says how to build it.
 
 In the app:
 
