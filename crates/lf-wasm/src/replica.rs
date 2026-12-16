@@ -170,8 +170,9 @@ impl Replica {
     /// Everything is checked before the board is touched: every text is read, and the keys
     /// the new items use must be free once the replaced ones are gone, also among the new
     /// items themselves. A set that fails the checks changes nothing, but the replica has
-    /// then missed a revision, so it goes stale (see [`Replica::is_stale`]). A stale replica
-    /// refuses change sets until the next snapshot.
+    /// then missed a revision, so it goes stale (see [`Replica::is_stale`]). A set that passes
+    /// the checks and still fails while its items go in leaves the board part-changed, and
+    /// goes stale too. A stale replica refuses change sets until the next snapshot.
     pub fn apply_change_set(&mut self, json: &str) -> Result<bool, String> {
         if self.stale {
             return Err(STALE.into());
@@ -232,7 +233,11 @@ impl Replica {
                     item_from_sexpr_in(&self.board, text)
                         .map_err(|e| format!("item {}: {e}", item.id))?,
                 ),
-                _ => None,
+                // An item that stays but that KiCad writes nothing for (an empty group): the
+                // text has nothing to replace it with, and it draws nothing, so the replica
+                // keeps its copy.
+                (_, false) => continue,
+                (_, true) => None,
             };
             work.push((old, tree));
         }
@@ -326,7 +331,7 @@ impl Replica {
                 let c = self.theme.render_color(RenderLayer::Board(id));
                 let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
                 LayerInfo {
-                    name: self.canonical_name(id),
+                    name: self.display_name(id),
                     color: format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b)),
                     visible: self.mask.layers.contains(id),
                 }
@@ -410,7 +415,7 @@ impl Replica {
             return None;
         }
         let at = self.camera.viewport_to_board((px_x, px_y), self.viewport);
-        pick_footprint(&self.scene, &self.board, at).map(|id| id.to_string())
+        pick_footprint(&self.scene, &self.board, at, &self.mask).map(|id| id.to_string())
     }
 
     /// The canvas pixel a board point (millimetres) is at.
@@ -418,6 +423,14 @@ impl Replica {
         let at = Vector2I::new(to_iu(x_mm)?, to_iu(y_mm)?);
         let (x, y) = self.camera.board_to_screen(at);
         Ok([x + self.viewport.0 / 2.0, y + self.viewport.1 / 2.0])
+    }
+
+    /// The name the user gave a layer, as KiCad's layer list shows it, or its canonical name.
+    fn display_name(&self, id: PcbLayerId) -> String {
+        match self.board.layers.get(id) {
+            Some(def) if !def.user_name.is_empty() => def.user_name.clone(),
+            _ => self.canonical_name(id),
+        }
     }
 
     fn canonical_name(&self, id: PcbLayerId) -> String {
