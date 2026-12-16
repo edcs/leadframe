@@ -9,6 +9,8 @@
 //! refers to by ID.
 
 pub(crate) mod header;
+pub(crate) mod plot_params;
+pub(crate) mod stackup;
 pub(crate) mod value_string;
 
 use lf_board::{Board, BoardItem};

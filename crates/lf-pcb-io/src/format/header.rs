@@ -8,29 +8,31 @@ use lf_board::{Board, DrillMarkMode, DrillSymbolProfile, LayerType, NetInfo, Pcb
 use lf_geom::{format_double, format_iu};
 use lf_sexpr::Node;
 
+use super::plot_params::format_plot_params;
+use super::stackup::format_board_stackup;
 use super::value_string::value_string_compare;
 use crate::writer::Section;
 
-fn sym(s: &str) -> Node {
+pub(super) fn sym(s: &str) -> Node {
     Node::Symbol(s.to_string())
 }
 
-fn text(s: &str) -> Node {
+pub(super) fn text(s: &str) -> Node {
     Node::Str(s.to_string())
 }
 
-fn num(iu: i32) -> Node {
+pub(super) fn num(iu: i32) -> Node {
     Node::Number(format_iu(iu))
 }
 
-fn list(head: &str, mut rest: Vec<Node>) -> Node {
+pub(super) fn list(head: &str, mut rest: Vec<Node>) -> Node {
     let mut items = vec![sym(head)];
     items.append(&mut rest);
     Node::List(items)
 }
 
 /// `KICAD_FORMAT::FormatBool`.
-fn boolean(key: &str, value: bool) -> Node {
+pub(super) fn boolean(key: &str, value: bool) -> Node {
     list(key, vec![sym(if value { "yes" } else { "no" })])
 }
 
@@ -175,9 +177,11 @@ fn format_setup(board: &Board) -> Node {
     let bds = &board.design_settings;
     let mut items = vec![sym("setup")];
 
-    // The stackup comes first, when the file had one.
-    if let Some(stackup) = &bds.stackup {
-        items.push(stackup.clone());
+    // The stackup comes first, when the board has one.
+    if bds.has_stackup
+        && let Some(stackup) = format_board_stackup(&bds.stackup)
+    {
+        items.push(stackup);
     }
 
     items.push(list(
@@ -264,9 +268,7 @@ fn format_setup(board: &Board) -> Node {
         items.push(profile);
     }
 
-    if let Some(plot) = &bds.plot_params {
-        items.push(plot.clone());
-    }
+    items.push(format_plot_params(&bds.plot_params));
     Node::List(items)
 }
 

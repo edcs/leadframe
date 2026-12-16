@@ -7,6 +7,7 @@
 pub mod arena;
 pub mod board;
 pub mod board_item;
+pub mod board_stackup;
 pub mod design_settings;
 pub mod footprint;
 pub mod kiid;
@@ -14,6 +15,7 @@ pub mod layer;
 pub mod netinfo;
 pub mod pad;
 pub mod page_info;
+pub mod pcb_plot_params;
 pub mod pcb_shape;
 pub mod pcb_text;
 pub mod pcb_textbox;
@@ -26,6 +28,10 @@ pub mod zone;
 pub use arena::Arena;
 pub use board::{Board, BoardChild, BoardError, Header, Variant};
 pub use board_item::BoardItem;
+pub use board_stackup::{
+    BoardStackup, BoardStackupItem, BoardStackupItemType, DielectricModel, DielectricPrms,
+    EdgeConnectorConstraints,
+};
 pub use design_settings::{
     BoardDesignSettings, DrillGroupKey, DrillMarkMode, DrillMarkPolicy, DrillSymbolAssignment,
     DrillSymbolProfile, LAYER_CLASS_COUNT, LayerClass, LegacyDesignSettings, NetSettings,
@@ -33,10 +39,13 @@ pub use design_settings::{
 };
 pub use footprint::Footprint;
 pub use kiid::{ItemId, Kiid};
-pub use layer::{LayerDef, LayerTable, LayerType, PcbLayerId};
+pub use layer::{LayerDef, LayerSet, LayerTable, LayerType, PcbLayerId};
 pub use netinfo::NetInfo;
 pub use pad::Pad;
 pub use page_info::{PageInfo, PageSizeType};
+pub use pcb_plot_params::{
+    DrillMarks, DxfOutlineMode, DxfUnits, PcbPlotParams, PlotFormat, PlotTextMode,
+};
 pub use pcb_shape::Shape;
 pub use pcb_text::Text;
 pub use pcb_textbox::TextBox;

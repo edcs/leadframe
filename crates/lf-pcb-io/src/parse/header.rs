@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseGeneralSection, parsePAGE_INFO, parseTITLE_BLOCK, parseLayer, parseLayers, parseBoardProperty, parseVariants, parseSetup, parseDrillSymbolProfile, parseZoneDefaults, parseZoneLayerProperty, parseDefaults, parseDefaultTextDims, parseNETINFO_ITEM, parseNET_CHAINS_SECTION, parseNETCLASS, parseFrontBackOptBool, parseBoardUnits), common/string_utils.cpp (ConvertToNewOverbarNotation), common/page_info.cpp (PAGE_INFO::SetType) @ 2608f6001b
-// Deliberate differences: (1) KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Where the lexer would have accepted a token the tree reader reaches as a different node kind (a bare number where a symbol is needed), it errors the same way. (2) The `(stackup ...)` and `(pcbplotparams ...)` sub-nodes of `setup` aren't parsed here; they are kept as raw nodes on the design settings. The legacy `(viasonmask ...)` token inside the plot parameters is read from the raw node, because parseSetup acts on it. (3) A net named only by a `net_chains` member is added to the board's net list when no net has that name yet, because nets are registered by the items that use them and items aren't typed yet. KiCad would drop such a member. (4) A terminal pad is kept by UUID without looking up the pad. (5) The undefined-layer (Rescue) handling and the legacy visible-layers set at the end of parseLayers are left out; neither is written. (6) `setup` values that only feed the project file are kept in `LegacyDesignSettings` and `NetSettings`, as parsed.
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseGeneralSection, parsePAGE_INFO, parseTITLE_BLOCK, parseLayer, parseLayers, parseBoardProperty, parseVariants, parseSetup (with parseBoardStackup and the plot parameter parser in their own files), parseDrillSymbolProfile, parseZoneDefaults, parseZoneLayerProperty, parseDefaults, parseDefaultTextDims, parseNETINFO_ITEM, parseNET_CHAINS_SECTION, parseNETCLASS, parseFrontBackOptBool, parseBoardUnits), common/string_utils.cpp (ConvertToNewOverbarNotation), common/page_info.cpp (PAGE_INFO::SetType) @ 2608f6001b
+// Deliberate differences: (1) KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Where the lexer would have accepted a token the tree reader reaches as a different node kind (a bare number where a symbol is needed), it errors the same way. (2) The `(stackup ...)` and `(pcbplotparams ...)` sub-nodes of `setup` are parsed in `stackup.rs` and `plot_params.rs`; parseSetup acts on the legacy `viasonmask` value they report. (3) A net named only by a `net_chains` member is added to the board's net list when no net has that name yet, because nets are registered by the items that use them and items aren't typed yet. KiCad would drop such a member. (4) A terminal pad is kept by UUID without looking up the pad. (5) The undefined-layer (Rescue) handling and the legacy visible-layers set at the end of parseLayers are left out; neither is written. (6) `setup` values that only feed the project file are kept in `LegacyDesignSettings` and `NetSettings`, as parsed.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Parsers for the board-level sections: everything `parseBOARD_unchecked` handles that isn't
@@ -19,7 +19,7 @@ use crate::reader::ReadError;
 /// `INT_LIMIT`: the largest length a board value may take.
 const INT_LIMIT: f64 = (i32::MAX - 10) as f64;
 
-fn bad(section: &str, why: impl Into<String>) -> ReadError {
+pub(crate) fn bad(section: &str, why: impl Into<String>) -> ReadError {
     ReadError::BadSection {
         section: section.to_string(),
         message: why.into(),
@@ -28,7 +28,7 @@ fn bad(section: &str, why: impl Into<String>) -> ReadError {
 
 /// The text of a symbol, quoted string or number: what `NeedSYMBOLorNUMBER` and `NextTok` +
 /// `FromUTF8` read.
-fn atom(node: &Node) -> Option<&str> {
+pub(crate) fn atom(node: &Node) -> Option<&str> {
     match node {
         Node::Symbol(s) | Node::Str(s) | Node::Number(s) => Some(s),
         Node::List(_) => None,
@@ -36,7 +36,7 @@ fn atom(node: &Node) -> Option<&str> {
 }
 
 /// `NeedSYMBOL`: a symbol or a quoted string, not a number.
-fn symbol(node: Option<&Node>, section: &str, what: &str) -> Result<String, ReadError> {
+pub(crate) fn symbol(node: Option<&Node>, section: &str, what: &str) -> Result<String, ReadError> {
     match node {
         Some(Node::Symbol(s) | Node::Str(s)) => Ok(s.clone()),
         _ => Err(bad(section, format!("expecting {what} as a symbol"))),
@@ -44,7 +44,11 @@ fn symbol(node: Option<&Node>, section: &str, what: &str) -> Result<String, Read
 }
 
 /// `NeedSYMBOLorNUMBER`.
-fn symbol_or_number(node: Option<&Node>, section: &str, what: &str) -> Result<String, ReadError> {
+pub(crate) fn symbol_or_number(
+    node: Option<&Node>,
+    section: &str,
+    what: &str,
+) -> Result<String, ReadError> {
     match node.and_then(atom) {
         Some(s) => Ok(s.to_string()),
         None => Err(bad(section, format!("expecting {what}"))),
@@ -52,7 +56,7 @@ fn symbol_or_number(node: Option<&Node>, section: &str, what: &str) -> Result<St
 }
 
 /// `parseDouble( aExpected )`: a number.
-fn double(node: Option<&Node>, section: &str, what: &str) -> Result<f64, ReadError> {
+pub(crate) fn double(node: Option<&Node>, section: &str, what: &str) -> Result<f64, ReadError> {
     match node {
         Some(Node::Number(n)) => n
             .parse::<f64>()
@@ -62,13 +66,13 @@ fn double(node: Option<&Node>, section: &str, what: &str) -> Result<f64, ReadErr
 }
 
 /// `parseBoardUnits( aExpected )`: millimetres to internal units, clamped and rounded.
-fn units(node: Option<&Node>, section: &str, what: &str) -> Result<i32, ReadError> {
+pub(crate) fn units(node: Option<&Node>, section: &str, what: &str) -> Result<i32, ReadError> {
     let v = double(node, section, what)? * lf_geom::IU_PER_MM;
     Ok(ki_round(v.clamp(-INT_LIMIT, INT_LIMIT)))
 }
 
 /// `parseInt( aExpected )`: a number read with `strtol`.
-fn int(node: Option<&Node>, section: &str, what: &str) -> Result<i32, ReadError> {
+pub(crate) fn int(node: Option<&Node>, section: &str, what: &str) -> Result<i32, ReadError> {
     match node {
         Some(Node::Number(n)) => Ok(strtol(n, 10) as i32),
         _ => Err(bad(section, format!("expecting a number for {what}"))),
@@ -76,7 +80,7 @@ fn int(node: Option<&Node>, section: &str, what: &str) -> Result<i32, ReadError>
 }
 
 /// `strtol( text, nullptr, base )`: the leading integer, 0 when there is none.
-fn strtol(text: &str, base: u32) -> i64 {
+pub(crate) fn strtol(text: &str, base: u32) -> i64 {
     let t = text.trim_start();
     let (neg, t) = match t.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -104,7 +108,7 @@ fn boolean(node: Option<&Node>, section: &str) -> Result<bool, ReadError> {
 }
 
 /// `NeedRIGHT`: the list has nothing after the values read.
-fn end(args: &[Node], used: usize, section: &str) -> Result<(), ReadError> {
+pub(crate) fn end(args: &[Node], used: usize, section: &str) -> Result<(), ReadError> {
     if args.len() > used {
         Err(bad(section, "expecting )"))
     } else {
@@ -113,7 +117,10 @@ fn end(args: &[Node], used: usize, section: &str) -> Result<(), ReadError> {
 }
 
 /// A child that has to be a list with a head: `if( token != T_LEFT ) Expecting( T_LEFT )`.
-fn child_list<'a>(child: &'a Node, section: &str) -> Result<(&'a str, &'a [Node]), ReadError> {
+pub(crate) fn child_list<'a>(
+    child: &'a Node,
+    section: &str,
+) -> Result<(&'a str, &'a [Node]), ReadError> {
     match child.head() {
         Some(head) => Ok((head, child.children())),
         None => Err(bad(section, "expecting (")),
@@ -569,7 +576,7 @@ pub(crate) fn parse_setup(
         }
         match head {
             "drill_symbol_profile" => parse_drill_symbol_profile(args, board)?,
-            "stackup" => bds_mut(board).stackup = Some(child.clone()),
+            "stackup" => super::stackup::parse_board_stackup(child, board, ctx)?,
             // Not used now.
             "last_trace_width" => {
                 one_unit!("last_trace_width");
@@ -772,23 +779,29 @@ pub(crate) fn parse_setup(
                 end(args, 1, S)?;
             }
             "pcbplotparams" => {
-                // `GetLegacyPlotViaOnMaskLayer`: old files set via tenting here.
-                let mut legacy_via_on_mask = None;
-                for p in args {
-                    if p.head() == Some("viasonmask") {
-                        legacy_via_on_mask = Some(boolean(p.children().first(), S)?);
-                    }
-                }
+                let plot_params = super::plot_params::parse_plot_params(child, ctx.version)?;
                 let bds = bds_mut(board);
-                if let Some(on_mask) = legacy_via_on_mask {
+                // `GetLegacyPlotViaOnMaskLayer`: old files set via tenting here.
+                if let Some(on_mask) = plot_params.plot_via_on_mask_layer {
                     bds.tent_vias_front = !on_mask;
                     bds.tent_vias_back = !on_mask;
                 }
-                bds.plot_params = Some(child.clone());
+                bds.plot_params = plot_params;
             }
             "zone_defaults" => parse_zone_defaults(args, board, ctx)?,
             other => return Err(bad(S, format!("unexpected `{other}`"))),
         }
+    }
+
+    // Set up a default stackup in case the file doesn't define one, and now we know the
+    // enabled layers.
+    if !board.design_settings.has_stackup {
+        let layers = &board.layers;
+        let bds = &mut board.design_settings;
+        let source = bds.stackup.clone();
+        bds.stackup.items.clear();
+        bds.stackup
+            .build_default_stackup_list(layers, bds.board_thickness, &source);
     }
     Ok(())
 }

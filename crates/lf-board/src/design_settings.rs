@@ -1,14 +1,12 @@
 // Ported from KiCad: pcbnew/board_design_settings.cpp (constructor defaults), include/board_design_settings.h, include/board_design_settings_defaults.h, pcbnew/drill/drill_symbol_profile.cpp, pcbnew/drill/drill_symbol_profile.h, common/project/net_settings.cpp @ 2608f6001b
-// Deliberate differences: BOARD_DESIGN_SETTINGS is a settings object tied to the project file; this is plain data with the same constructor defaults, for the fields a board file reads or writes. DRC severities, meander and BOM settings, and the other project-only fields aren't modelled. The stackup and the plot parameters are kept as the raw nodes read from the file until their own parsers are ported. Values the legacy `setup` tokens fed into the default net class or the project file are kept in `LegacyDesignSettings` and `NetSettings`, as read.
+// Deliberate differences: BOARD_DESIGN_SETTINGS is a settings object tied to the project file; this is plain data with the same constructor defaults, for the fields a board file reads or writes. DRC severities, meander and BOM settings, and the other project-only fields aren't modelled. Values the legacy `setup` tokens fed into the default net class or the project file are kept in `LegacyDesignSettings` and `NetSettings`, as read.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use lf_geom::mm_to_iu;
-use lf_sexpr::Node;
-
-use crate::PcbLayerId;
 use crate::project::NetClass;
+use crate::{BoardStackup, PcbLayerId, PcbPlotParams};
+use lf_geom::mm_to_iu;
 
 /// `LAYER_CLASS_*`: how defaults are grouped by layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,11 +345,13 @@ pub struct BoardDesignSettings {
     pub grid_origin: (i32, i32),
     /// `GetDrillSymbolProfile`.
     pub drill_symbol_profile: DrillSymbolProfile,
-    /// The `(stackup ...)` node as read, until the stackup is typed. `m_HasStackup` is true
-    /// exactly when this is `Some`.
-    pub stackup: Option<Node>,
-    /// The `(pcbplotparams ...)` node as read, until the plot parameters are typed.
-    pub plot_params: Option<Node>,
+    /// `GetStackupDescriptor`.
+    pub stackup: BoardStackup,
+    /// `m_HasStackup`: whether the stackup is written to the board file.
+    pub has_stackup: bool,
+    /// `BOARD::GetPlotOptions`. KiCad keeps these on the board; the design settings hold
+    /// them here, next to the other `setup` values.
+    pub plot_params: PcbPlotParams,
     /// The net classes a legacy board file carries.
     pub net_settings: NetSettings,
     /// Values only legacy `setup` tokens set.
@@ -380,17 +380,11 @@ impl Default for BoardDesignSettings {
             aux_origin: (0, 0),
             grid_origin: (0, 0),
             drill_symbol_profile: DrillSymbolProfile::default(),
-            stackup: None,
-            plot_params: None,
+            stackup: BoardStackup::default(),
+            has_stackup: false,
+            plot_params: PcbPlotParams::default(),
             net_settings: NetSettings::default(),
             legacy: LegacyDesignSettings::default(),
         }
-    }
-}
-
-impl BoardDesignSettings {
-    /// Raw sub-nodes still held: the stackup and the plot parameters.
-    pub fn raw_node_count(&self) -> usize {
-        usize::from(self.stackup.is_some()) + usize::from(self.plot_params.is_some())
     }
 }

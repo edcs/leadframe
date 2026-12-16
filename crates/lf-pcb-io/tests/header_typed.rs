@@ -54,9 +54,18 @@ fn raw_heads(board: &Board) -> Vec<String> {
         .collect()
 }
 
+/// The `(stackup ...)` node of a board's `(setup ...)`, if the file has one.
+fn setup_child<'a>(root: &'a lf_sexpr::Node, head: &str) -> Option<&'a lf_sexpr::Node> {
+    root.children()
+        .iter()
+        .find(|n| n.head() == Some("setup"))?
+        .children()
+        .iter()
+        .find(|n| n.head() == Some(head))
+}
+
 /// Header, general, paper, title block, layers, properties, net and net-class sections and
-/// the setup sections the board owns hold no raw nodes. The stackup and plot parameters stay
-/// raw until they are typed, and are the only raw nodes the design settings may hold.
+/// the whole of `setup`, stackup and plot parameters included, hold no raw nodes.
 #[test]
 fn header_typed() {
     let boards = demo_boards();
@@ -72,8 +81,40 @@ fn header_typed() {
             );
         }
         let ds = &board.design_settings;
-        let held = usize::from(ds.stackup.is_some()) + usize::from(ds.plot_params.is_some());
-        assert_eq!(ds.raw_node_count(), held, "{}", path.display());
+        // The setup block is typed through and through: the raw nodes on the board are the
+        // top-level and item ones, and none of them is `setup`.
+        let root = lf_sexpr::parse(&text).unwrap();
+        // The stackup is typed when the file has one, and each of its `layer` nodes is an item.
+        let stackup_node = setup_child(&root, "stackup");
+        assert_eq!(ds.has_stackup, stackup_node.is_some(), "{}", path.display());
+        if let Some(node) = stackup_node {
+            let layers = node
+                .children()
+                .iter()
+                .filter(|n| n.head() == Some("layer"))
+                .count();
+            assert_eq!(ds.stackup.items.len(), layers, "{}", path.display());
+        } else {
+            // The default stackup is built for the board's layers.
+            assert!(!ds.stackup.items.is_empty(), "{}", path.display());
+        }
+        // The stackup and plot parameters survive a write and a read of their own.
+        let mut copy = board.clone();
+        copy.header.version = lf_pcb_io::CURRENT_FORMAT_VERSION;
+        let written = lf_pcb_io::write_board(&copy).unwrap();
+        let again = read_board(&written).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(
+            again.design_settings.plot_params,
+            ds.plot_params,
+            "{}",
+            path.display()
+        );
+        assert_eq!(
+            again.design_settings.stackup,
+            ds.stackup,
+            "{}",
+            path.display()
+        );
         // The layer table always has the layers KiCad forces on.
         for id in [
             PcbLayerId::F_CU,
