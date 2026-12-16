@@ -28,7 +28,7 @@ fn stamped_header() -> String {
 #[test]
 fn lossy_old_format_refused() {
     let board =
-        read_board("(kicad_pcb (version 20221018) (generator pcbnew)\n  (drill_chart)\n)\n")
+        read_board("(kicad_pcb (version 20221018) (generator pcbnew)\n  (stackup_table)\n)\n")
             .unwrap();
     assert_eq!(board.header.version, 20221018);
     assert_eq!(board.raw_node_count(), 1);
@@ -49,7 +49,7 @@ fn old_format_without_raw_children_writes() {
 
 #[test]
 fn board_sections_are_fields_and_untyped_items_are_raw_in_file_order() {
-    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n  (general (thickness 1.6) (legacy_teardrops no))\n  (paper \"A4\")\n  (footprint \"R\" (layer \"F.Cu\"))\n  (drill_chart)\n  (embedded_fonts no)\n)\n";
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n  (general (thickness 1.6) (legacy_teardrops no))\n  (paper \"A4\")\n  (footprint \"R\" (layer \"F.Cu\"))\n  (stackup_table)\n  (embedded_fonts no)\n)\n";
     let board = read_board(text).unwrap();
     let heads: Vec<&str> = board
         .children
@@ -59,7 +59,8 @@ fn board_sections_are_fields_and_untyped_items_are_raw_in_file_order() {
             BoardChild::Item(_) => "(typed)",
         })
         .collect();
-    assert_eq!(heads, ["(typed)", "drill_chart", "embedded_fonts"]);
+    assert_eq!(heads, ["(typed)", "stackup_table"]);
+    assert!(!board.embedded_fonts);
     assert_eq!(board.design_settings.board_thickness, 1_600_000);
     assert_eq!(board.header.generator, "pcbnew");
     assert_eq!(board.header.generator_version.as_deref(), Some("10.99"));
@@ -181,8 +182,8 @@ fn dimensions_sort_by_their_type() {
 #[test]
 fn untyped_item_text_is_refused() {
     assert_eq!(
-        item_from_sexpr("(dimension (type aligned))"),
-        Err(ReadError::Untyped("dimension".into()))
+        item_from_sexpr("(grid_item (layer \"F.Cu\"))"),
+        Err(ReadError::Untyped("grid_item".into()))
     );
 }
 

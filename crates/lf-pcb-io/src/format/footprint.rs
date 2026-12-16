@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), common/string_utils.cpp (StrNumCmp), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (dimension, image, table, barcode) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (a dimension in the format before 6.0) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `footprint`: a footprint and everything it owns.
@@ -22,9 +22,13 @@ use super::eda_text::{
 };
 use super::header::{boolean, list, num, sym, text};
 use super::pad::format_pad;
+use super::pcb_barcode::format_barcode;
+use super::pcb_dimension::format_dimension;
 use super::pcb_group::{format_constraint, format_group};
 use super::pcb_point::format_point;
+use super::pcb_reference_image::format_reference_image;
 use super::pcb_shape::format_pcb_shape;
+use super::pcb_table::format_table;
 use super::pcb_text::format_pcb_textbox;
 use super::zone::{compare_zones, format_zone};
 use crate::parse::pcb_shape::Parent;
@@ -126,6 +130,10 @@ fn format_drawing(item: &BoardItem, fp: &TransformTrs, board: Option<&Board>) ->
             Some(Node::List(items))
         }
         BoardItem::TextBox(tb) => Some(format_pcb_textbox(tb, Parent::Footprint, Some(fp))),
+        BoardItem::Barcode(b) => Some(format_barcode(b, Some(fp))),
+        BoardItem::Table(t) => Some(format_table(t, Some(fp))),
+        BoardItem::Dimension(d) => Some(format_dimension(d, Some(fp))),
+        BoardItem::ReferenceImage(i) => Some(format_reference_image(i)),
         BoardItem::Shape(s) => format_pcb_shape(&library_shape(s, fp), board, Parent::Footprint),
         _ => None,
     }
@@ -228,6 +236,10 @@ fn drawing_layer(item: &BoardItem) -> Option<PcbLayerId> {
         BoardItem::Shape(s) => Some(s.layer),
         BoardItem::Text(t) => Some(t.layer),
         BoardItem::TextBox(t) => Some(t.shape.layer),
+        BoardItem::Barcode(b) => Some(b.layer),
+        BoardItem::Table(t) => Some(t.layer),
+        BoardItem::Dimension(d) => Some(d.text.layer),
+        BoardItem::ReferenceImage(i) => Some(i.layer),
         _ => None,
     }
 }
@@ -237,6 +249,10 @@ fn drawing_uuid(item: &BoardItem, key: ItemId) -> ItemId {
         BoardItem::Shape(s) => s.uuid,
         BoardItem::Text(t) => t.uuid,
         BoardItem::TextBox(t) => t.uuid,
+        BoardItem::Barcode(b) => b.uuid,
+        BoardItem::Table(t) => t.uuid,
+        BoardItem::Dimension(d) => d.text.uuid,
+        BoardItem::ReferenceImage(i) => i.uuid,
         _ => None,
     };
     uuid.unwrap_or(key)
@@ -737,25 +753,12 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
 
     items.push(boolean("embedded_fonts", fp.embedded_fonts));
 
-    // Files without data are skipped, and an empty block would vanish on the next save. A
-    // footprint's file gets its data from the board's file of the same name when the board
-    // is read (`FixupEmbeddedData`), and a board doesn't write the data a second time.
-    let has_data = |f: &&lf_board::EmbeddedFile| {
-        !f.data.is_empty() || board.is_some_and(|b| board_file_has_data(b, &f.name))
-    };
-    if fp.embedded_files.values().any(|f| has_data(&f)) {
-        let mut files = vec![sym("embedded_files")];
-        for file in fp.embedded_files.values().filter(has_data) {
-            files.push(list(
-                "file",
-                vec![
-                    list("name", vec![text(&file.name)]),
-                    list("type", vec![sym(file.file_type.token())]),
-                    list("checksum", vec![text(&file.checksum)]),
-                ],
-            ));
-        }
-        items.push(Node::List(files));
+    // A board holds the data of a file once, so a footprint inside it writes the names, types
+    // and checksums, and only of the files that have data.
+    if let Some(files) =
+        super::embedded_files::format_embedded_files(fp.embedded_files.values(), false)
+    {
+        items.push(files);
     }
 
     // Extruded 3D body.
@@ -809,29 +812,6 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
 
     format_custom_properties(&fp.custom_properties, &mut items);
     Ok(Node::List(items))
-}
-
-/// Whether the board's own `embedded_files` hold data for a file of this name.
-fn board_file_has_data(board: &Board, name: &str) -> bool {
-    board.children.iter().any(|child| {
-        let lf_board::BoardChild::Raw(node) = child else {
-            return false;
-        };
-        node.head() == Some("embedded_files")
-            && node.children().iter().any(|file| {
-                let part = |head: &str| file.children().iter().find(|p| p.head() == Some(head));
-                let named = part("name")
-                    .and_then(|n| n.children().first())
-                    .and_then(crate::parse::header::atom)
-                    == Some(name);
-                let data = part("data").is_some_and(|d| {
-                    d.children()
-                        .iter()
-                        .any(|c| crate::parse::header::atom(c).is_some_and(|a| !a.is_empty()))
-                });
-                named && data
-            })
-    })
 }
 
 /// `LSET::Seq()`: the layers in ID order.

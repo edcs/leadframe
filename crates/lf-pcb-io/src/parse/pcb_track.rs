@@ -569,7 +569,6 @@ pub(crate) fn parse_pcb_via(node: &Node, ctx: &mut ReadContext) -> Result<Via, R
 
 /// `parseDrillSpanBody`: the two layer names of a drill map's `(span ..)`, then the `backdrill`
 /// and `npth` flags in any order. `args` start at the first layer name.
-#[allow(dead_code)] // The drill map isn't typed yet; this is its span reader.
 pub(crate) fn parse_drill_span_body(args: &[Node], section: &str) -> Result<DrillSpan, ReadError> {
     let layer = |n: Option<&Node>| -> Result<PcbLayerId, ReadError> {
         let name = symbol_or_number(n, section, "layer name")?;

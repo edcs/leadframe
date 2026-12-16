@@ -21,6 +21,7 @@
 "vendor/kicad/qa/data/pcbnew/issue23389/issue23389.kicad_pcb" = "hand-edited: trailing spaces and two-space indent"
 "vendor/kicad/qa/data/pcbnew/issue23418_diffnet/testing.kicad_pcb" = "hand-compacted tenting, covering and plugging lines"
 "vendor/kicad/qa/data/pcbnew/issue23578/issue23578.kicad_pcb" = "hand-edited: trailing spaces and two-space indent"
+"vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb" = "hand-written barcode without its hide and knockout lines"
 "vendor/kicad/qa/data/pcbnew/issue24649.kicad_pcb" = "hand-edited: zones before gr_rect, out of KiCad's item order"
 "vendor/kicad/qa/data/pcbnew/issue24924/keepout_self_exclude.kicad_pcb" = "hand-written footprint with uneven indentation"
 "vendor/kicad/qa/data/pcbnew/issue24935/issue24935.kicad_pcb" = "hand-edited: zones before a segment, out of KiCad's item order"
@@ -50,10 +51,8 @@
 # The conversion test also fails when a listed board starts to match and when an unlisted one
 # differs.
 [conversion_pending]
-"vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb" = { class = "raw", head = "kicad_pcb > drill_chart > cells > table_cell", reason = "drill charts are still kept raw" }
-"vendor/kicad/qa/data/pcbnew/connect/connect.kicad_pcb" = { class = "raw", head = "kicad_pcb > embedded_files > file > checksum", reason = "embedded files are still kept raw" }
+"vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb" = { class = "other", head = "kicad_pcb > drill_chart > cells > table_cell", reason = "KiCad builds a drill chart's cells again from the board's holes when it saves, which adds the unit to a diameter (\"0.30\" becomes \"0.30 mm\"); the hole enumeration and the cell layout are not ported" }
 "vendor/kicad/qa/data/pcbnew/drc_via_stack/CoaxialButSeparatedMicroviasAreNotOneStack.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_text > uuid", reason = "KiCad invents the UUID of a text that has none or an invalid one" }
-"vendor/kicad/qa/data/pcbnew/embedded_table_rotated_legacy_v10.kicad_pcb" = { class = "raw", head = "kicad_pcb > footprint > table > uuid", reason = "tables are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/dielectric-sublayer.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/edgecuts-circles-only.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > uuid", reason = "KiCad invents the UUID of a footprint that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/filled-silk-circle.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > uuid", reason = "KiCad invents the UUID of a footprint that has none or an invalid one" }
@@ -62,12 +61,8 @@
 "vendor/kicad/qa/data/pcbnew/ipc2581/thirty-copper-layers.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/whitespace-text.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue23467/issue23467.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
-"vendor/kicad/qa/data/pcbnew/issue24312/issue24312.kicad_pcb" = { class = "raw", head = "kicad_pcb > embedded_files > file > checksum", reason = "embedded files are still kept raw" }
-"vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb" = { class = "raw", head = "kicad_pcb > image > scale", reason = "images are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue24649.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
-"vendor/kicad/qa/data/pcbnew/issue24772/fw16_MCIO8i.kicad_pcb" = { class = "raw", head = "kicad_pcb > dimension > gr_text", reason = "dimensions are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/issue25458/issue25458.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
-"vendor/kicad/qa/data/pcbnew/issue25955/issue25955.kicad_pcb" = { class = "raw", head = "kicad_pcb > image > scale", reason = "images are still kept raw" }
 "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_fail.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_pass.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/teardrop_close_via.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
@@ -77,6 +72,19 @@
 # from our output. Classes and heads are as for [conversion_pending], and the resave test fails
 # in the same cases.
 [resave_pending]
+"vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb" = { class = "other", head = "kicad_pcb > footprint > dimension > gr_text > at", reason = "KiCad writes a footprint dimension's text in the board frame but reads it back as the library frame (it formats the text as a gr_text, and reads one in a footprint with SetLibTextPos), so a dimension whose text position Update does not work out again (an aligned dimension in manual text mode, text_position_mode 2, or a radial dimension) moves when KiCad loads the file Leadframe wrote" }
+"vendor/kicad/demos/royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb" = { class = "other", head = "kicad_pcb > footprint > dimension > gr_text > at", reason = "KiCad writes a footprint dimension's text in the board frame but reads it back as the library frame (it formats the text as a gr_text, and reads one in a footprint with SetLibTextPos), so a dimension whose text position Update does not work out again (an aligned dimension in manual text mode, text_position_mode 2, or a radial dimension) moves when KiCad loads the file Leadframe wrote" }
+"vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported" }
+"vendor/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported" }
+"vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb" = { class = "other", head = "kicad_pcb > segment > start", reason = "KiCad gives some tracks another net on load: BOARD::BuildConnectivity runs CONNECTIVITY_DATA::Build, which calls CN_CONNECTIVITY_ALGO::PropagateNets, and propagateConnections sets every track in a cluster to the net of the cluster's pad (for segment 3cfcce3c the file says GND and KiCad says 17N1576). Leadframe keeps the file's net" }
+"vendor/kicad/qa/data/pcbnew/issue12609.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue12831.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue1358.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue6039.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue6945.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue8909.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/severities.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
+"vendor/kicad/qa/data/pcbnew/issue22475/issue22475.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported" }
 "vendor/kicad/qa/data/pcbnew/c4_motherboard.kicad_pcb" = { class = "other", head = "kicad_pcb > layers > 9", reason = "KiCad's own upgrade of the original writes (9 \"F.Adhes\" user), as the model does, but reading that back gives the layer its standard name F.Adhesive, so a re-save adds it; KiCad is not a fixed point here" }
 "vendor/kicad/qa/data/pcbnew/custom_fields.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/custom_pads.kicad_pcb" = { class = "other", head = "kicad_pcb > layers > 9", reason = "KiCad's own upgrade of the original writes (9 \"F.Adhes\" user), as the model does, but reading that back gives the layer its standard name F.Adhesive, so a re-save adds it; KiCad is not a fixed point here" }
@@ -114,6 +122,8 @@
 "vendor/kicad/qa/data/pcbnew/issue9081.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/issue9870.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/simple.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
+"vendor/kicad/qa/data/pcbnew/prettifier/group_and_image.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > image > uuid", reason = "KiCad invents the UUID of an image that has none" }
+"vendor/kicad/qa/data/pcbnew/prettifier/group_and_image_formatted.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > image > uuid", reason = "KiCad invents the UUID of an image that has none" }
 "vendor/kicad/qa/data/pcbnew/solder_mask_bridge_test.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/soldermask_track_to_pad.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb" = { class = "other", head = "kicad_pcb > layers > 9", reason = "KiCad's own upgrade of the original writes (9 \"F.Adhes\" user), as the model does, but reading that back gives the layer its standard name F.Adhesive, so a re-save adds it; KiCad is not a fixed point here" }

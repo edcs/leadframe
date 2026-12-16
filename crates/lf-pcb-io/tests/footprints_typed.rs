@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use lf_board::{Board, BoardChild, BoardItem, Field, Footprint, PcbLayerId};
 use lf_pcb_io::{read_board, write_board};
 
+mod common;
+use common::without_dimension_text_at;
+
 fn boards_under(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -54,12 +57,8 @@ fn field<'a>(board: &'a Board, fp: &Footprint, name: &str) -> Option<&'a Field> 
     })
 }
 
-/// The children of other families that a footprint keeps raw until they are typed.
-const UNTYPED_CHILDREN: [&str; 4] = ["dimension", "image", "table", "barcode"];
-
 /// Footprints are typed on every demo board: none is a raw node, every field and drawing is a
-/// typed item with nothing raw inside it, and the only raw children a footprint keeps belong
-/// to families not typed yet.
+/// typed item with nothing raw inside it, and a footprint keeps no raw child.
 #[test]
 fn footprints_typed() {
     let boards = demo_boards();
@@ -80,15 +79,12 @@ fn footprints_typed() {
         }
         for fp in footprints(&board) {
             count += 1;
-            for (_, node) in &fp.raw {
-                let head = node.head().unwrap_or("");
-                assert!(
-                    UNTYPED_CHILDREN.contains(&head),
-                    "{}: footprint {} keeps `{head}` raw",
-                    path.display(),
-                    fp.fpid.format()
-                );
-            }
+            assert!(
+                fp.raw.is_empty(),
+                "{}: footprint {} keeps a child raw",
+                path.display(),
+                fp.fpid.format()
+            );
             pads += fp.pads.len();
             for id in fp.fields.iter().chain(&fp.drawings).chain(&fp.pads) {
                 let item = board.item(id).expect("a footprint child is in the arena");
@@ -200,6 +196,15 @@ fn legacy_footprint_property_takes_board_defaults() {
     assert!(!f.text.text.visible);
 }
 
+/// Boards with a footprint dimension whose text position `Update` doesn't work out again (an
+/// aligned dimension in manual text mode, or a radial one). KiCad writes a dimension's text
+/// in the board frame and reads it back as the library frame, so such a text moves on every
+/// save and load, here as in KiCad.
+const MOVING_DIMENSION_TEXT: [&str; 2] = [
+    "jetson-agx-thor-baseboard.kicad_pcb",
+    "RoyalBlue54L-NFC-Antenna.kicad_pcb",
+];
+
 /// What the board writer writes reads back and writes again unchanged: footprints are written
 /// in the library frame they are read in.
 #[test]
@@ -212,7 +217,16 @@ fn written_footprints_write_back_unchanged() {
             continue;
         };
         let twice = write_board(&read_board(&once).unwrap()).unwrap();
-        assert_eq!(once, twice, "{}", path.display());
+        if MOVING_DIMENSION_TEXT.iter().any(|n| path.ends_with(n)) {
+            assert_eq!(
+                without_dimension_text_at(&once),
+                without_dimension_text_at(&twice),
+                "{}",
+                path.display()
+            );
+        } else {
+            assert_eq!(once, twice, "{}", path.display());
+        }
         checked += 1;
     }
     assert!(checked > 0, "no demo board could be written");

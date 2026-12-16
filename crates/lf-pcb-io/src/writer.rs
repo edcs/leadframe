@@ -11,6 +11,7 @@ use std::cmp::Ordering;
 use lf_board::{Board, BoardChild, BoardItem, ItemId, KicadT, PcbLayerId, cmp_points};
 use lf_sexpr::Node;
 
+use crate::format::embedded_files::format_board_embedded;
 use crate::format::format_item;
 use crate::format::header::{format_header, format_net_chains};
 use crate::format::zone::compare_zones;
@@ -89,9 +90,16 @@ fn item_sort_key(item: &BoardItem) -> Result<SortKey, WriteError> {
     let t = item.type_();
     match item {
         BoardItem::Footprint(_) => Ok((Section::Footprints, None)),
-        BoardItem::Shape(_) | BoardItem::Text(_) | BoardItem::TextBox(_) | BoardItem::Target(_) => {
-            Ok((Section::Drawings, Some(t)))
-        }
+        BoardItem::Shape(_)
+        | BoardItem::Text(_)
+        | BoardItem::TextBox(_)
+        | BoardItem::Target(_)
+        | BoardItem::DrillChart(_)
+        | BoardItem::DrillMap(_)
+        | BoardItem::Barcode(_)
+        | BoardItem::Table(_)
+        | BoardItem::Dimension(_)
+        | BoardItem::ReferenceImage(_) => Ok((Section::Drawings, Some(t))),
         BoardItem::Point(_) => Ok((Section::Points, None)),
         BoardItem::Group(_) => Ok((Section::Groups, None)),
         BoardItem::Generator(_) => Ok((Section::Generators, None)),
@@ -160,21 +168,6 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
             layers: Vec::new(),
         });
     }
-    // `format( const BOARD* )` always prints `(embedded_fonts yes|no)`, from the board's flag,
-    // which is off for a board that has none. Until the flag is typed, a board's own node is kept
-    // raw and this adds the default for one without it.
-    let has_fonts_node = board
-        .children
-        .iter()
-        .any(|c| matches!(c, BoardChild::Raw(n) if n.head() == Some("embedded_fonts")));
-    if !has_fonts_node {
-        keyed.push(Keyed {
-            key: (Section::EmbeddedFonts, None),
-            node: pair("embedded_fonts", Node::Symbol("no".into())),
-            item: None,
-            layers: Vec::new(),
-        });
-    }
     // Stable, so children that compare equal keep their order.
     merge_sort_by(&mut keyed, |a, b| {
         a.key.cmp(&b.key).then_with(|| match (&a.item, &b.item) {
@@ -198,6 +191,29 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
             (None, None) => Ordering::Equal,
         })
     });
+
+    // `(embedded_fonts yes|no)` is always written, then the board's files and those of its
+    // footprints, in the order the footprints are written.
+    let footprints: Vec<&BoardItem> = keyed
+        .iter()
+        .filter(|k| k.key.0 == Section::Footprints)
+        .filter_map(|k| k.item.map(|(item, _)| item))
+        .collect();
+    let (fonts, files) = format_board_embedded(board, &footprints);
+    keyed.push(Keyed {
+        key: (Section::EmbeddedFonts, None),
+        node: fonts,
+        item: None,
+        layers: Vec::new(),
+    });
+    if let Some(files) = files {
+        keyed.push(Keyed {
+            key: (Section::EmbeddedFiles, None),
+            node: files,
+            item: None,
+            layers: Vec::new(),
+        });
+    }
 
     let mut list = vec![
         Node::Symbol("kicad_pcb".into()),
@@ -238,6 +254,12 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         BoardItem::Text(t) => Some(t.layer),
         BoardItem::TextBox(t) => Some(t.shape.layer),
         BoardItem::Target(t) => Some(t.layer),
+        BoardItem::DrillChart(c) => Some(c.table.layer),
+        BoardItem::DrillMap(m) => Some(m.layer),
+        BoardItem::Barcode(b) => Some(b.layer),
+        BoardItem::Table(t) => Some(t.layer),
+        BoardItem::Dimension(d) => Some(d.text.layer),
+        BoardItem::ReferenceImage(i) => Some(i.layer),
         _ => None,
     };
     let own = match (a.0, b.0) {
@@ -246,6 +268,12 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         (BoardItem::TextBox(x), BoardItem::TextBox(y)) => x.compare(y),
         // A target has no comparison of its own: the UUID decides.
         (BoardItem::Target(_), BoardItem::Target(_)) => Ordering::Equal,
+        (BoardItem::DrillChart(_), BoardItem::DrillChart(_)) => Ordering::Equal,
+        (BoardItem::DrillMap(_), BoardItem::DrillMap(_)) => Ordering::Equal,
+        (BoardItem::Barcode(x), BoardItem::Barcode(y)) => x.compare(y, None, None),
+        (BoardItem::Table(x), BoardItem::Table(y)) => x.compare(y),
+        (BoardItem::Dimension(x), BoardItem::Dimension(y)) => x.compare(y),
+        (BoardItem::ReferenceImage(_), BoardItem::ReferenceImage(_)) => Ordering::Equal,
         _ => return Ordering::Equal,
     };
     let uuid_of = |item: &BoardItem, id: ItemId| match item {
@@ -253,6 +281,12 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         BoardItem::Text(t) => t.uuid.unwrap_or(id),
         BoardItem::TextBox(t) => t.uuid.unwrap_or(id),
         BoardItem::Target(t) => t.uuid.unwrap_or(id),
+        BoardItem::DrillChart(c) => c.table.uuid.unwrap_or(id),
+        BoardItem::DrillMap(m) => m.uuid.unwrap_or(id),
+        BoardItem::Barcode(b) => b.uuid.unwrap_or(id),
+        BoardItem::Table(t) => t.uuid.unwrap_or(id),
+        BoardItem::Dimension(d) => d.text.uuid.unwrap_or(id),
+        BoardItem::ReferenceImage(i) => i.uuid.unwrap_or(id),
         _ => id,
     };
     layer_of(a.0)

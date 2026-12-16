@@ -8,7 +8,8 @@ use std::fmt;
 use lf_sexpr::Node;
 
 use crate::{
-    Arena, BoardDesignSettings, BoardItem, ItemId, LayerTable, NetInfo, PageInfo, TitleBlock,
+    Arena, BoardDesignSettings, BoardItem, EmbeddedFile, ItemId, LayerTable, NetInfo, PageInfo,
+    TitleBlock,
 };
 
 /// The `kicad_pcb` header: the fields KiCad reads in `parseHeader` and the `generator` pair.
@@ -53,6 +54,9 @@ pub enum BoardError {
     /// that would also have to mirror and change sides (`point`, `table` or `barcode`
     /// besides those) when it flips.
     UntypedFootprintChild { footprint: ItemId, kind: String },
+    /// A flip mirrors a reference image's pixels, and KiCad then writes the image again with
+    /// its own encoder, which this port can't match byte for byte.
+    FlipRewritesImage { footprint: ItemId },
 }
 
 impl fmt::Display for BoardError {
@@ -63,6 +67,10 @@ impl fmt::Display for BoardError {
             }
             BoardError::NoSuchItem(id) => write!(f, "no item with id {id}"),
             BoardError::NotAFootprint(id) => write!(f, "item {id} is not a footprint"),
+            BoardError::FlipRewritesImage { footprint } => write!(
+                f,
+                "footprint {footprint} holds a reference image, which a flip would have to mirror and encode again"
+            ),
             BoardError::UntypedFootprintChild { footprint, kind } => write!(
                 f,
                 "footprint {footprint} holds a `{kind}`, which can't move or flip with it yet"
@@ -96,6 +104,10 @@ pub struct Board {
     pub variants: Vec<Variant>,
     /// The nets, in the order KiCad would number them.
     pub nets: Vec<NetInfo>,
+    /// `(embedded_fonts yes|no)`: `EMBEDDED_FILES::GetAreFontsEmbedded` of the board.
+    pub embedded_fonts: bool,
+    /// `(embedded_files ...)`: the board's own files by name, as `EMBEDDED_FILES` keeps them.
+    pub embedded_files: BTreeMap<String, EmbeddedFile>,
     pub children: Vec<BoardChild>,
     items: Arena,
 }
@@ -112,6 +124,8 @@ impl Board {
             properties: BTreeMap::new(),
             variants: Vec::new(),
             nets: Vec::new(),
+            embedded_fonts: false,
+            embedded_files: BTreeMap::new(),
             children: Vec::new(),
             items: Arena::new(),
         }

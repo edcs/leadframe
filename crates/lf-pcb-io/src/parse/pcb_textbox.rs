@@ -1,16 +1,16 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_TEXTBOX, parseTextBoxContent, bakeTextBoxLib) @ 2608f6001b
-// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A text box holds the values the file gave, which are relative to the footprint inside one; the footprint family adds the baking into the board frame. A table cell's `span` token isn't read: the table family reads its cells.
+// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A text box holds the values the file gave, which are relative to the footprint inside one; the footprint family adds the baking into the board frame. The `span` token of a table cell is read by `parse_pcb_tablecell`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `gr_text_box` and `fp_text_box`.
 
-use lf_board::{LineStyle, ShapeKind, Stroke, TextBox};
+use lf_board::{LineStyle, ShapeKind, Stroke, TableCell, TextBox};
 use lf_geom::{ShapeLineChain, ShapePolySet};
 use lf_sexpr::Node;
 
 use super::ReadContext;
 use super::eda_text::{parse_eda_text, parse_render_cache, text_angle};
-use super::header::{atom, bad, child_list, double, end};
+use super::header::{atom, bad, child_list, double, end, int};
 use super::item_tokens::{
     maybe_absent_bool, parse_board_item_layer, parse_bool, parse_custom_property, parse_margins,
     parse_outline_points, parse_point, parse_uuid,
@@ -20,10 +20,32 @@ use crate::reader::ReadError;
 
 /// `parsePCB_TEXTBOX` and `parseTextBoxContent`.
 pub(crate) fn parse_pcb_textbox(node: &Node, ctx: &mut ReadContext) -> Result<TextBox, ReadError> {
+    parse_textbox_content(node, ctx, TextBox::default(), None)
+}
+
+/// `parsePCB_TABLECELL`: the text box content, with the `span` token a cell also takes. `cell`
+/// is the cell `PCB_TABLECELL( table )` makes; its spans are set from the token.
+pub(crate) fn parse_pcb_tablecell(
+    node: &Node,
+    ctx: &mut ReadContext,
+    mut cell: TableCell,
+) -> Result<TableCell, ReadError> {
+    let mut span = (cell.col_span, cell.row_span);
+    cell.text_box = parse_textbox_content(node, ctx, cell.text_box, Some(&mut span))?;
+    (cell.col_span, cell.row_span) = span;
+    Ok(cell)
+}
+
+/// `parseTextBoxContent` on the text box `tb`; `span` is `Some` for a table cell.
+fn parse_textbox_content(
+    node: &Node,
+    ctx: &mut ReadContext,
+    mut tb: TextBox,
+    mut span: Option<&mut (i32, i32)>,
+) -> Result<TextBox, ReadError> {
     let section = node.head().unwrap_or("gr_text_box");
     let children = node.children();
     let mut at = 0;
-    let mut tb = TextBox::default();
     let mut stroke = Stroke::new(-1, LineStyle::Solid);
     let mut found_margins = false;
 
@@ -65,7 +87,8 @@ pub(crate) fn parse_pcb_textbox(node: &Node, ctx: &mut ReadContext) -> Result<Te
                 for point in a {
                     parse_outline_points(point, &mut outline, section)?;
                 }
-                outline.set_closed(true);
+                // `NewOutline` closes the empty chain, and the points go in after it.
+                outline.closed = true;
                 tb.shape.poly.add_outline(outline);
             }
             // Set the angle of the text only; the coordinates of the box (a polygon) are
@@ -87,11 +110,28 @@ pub(crate) fn parse_pcb_textbox(node: &Node, ctx: &mut ReadContext) -> Result<Te
             "tstamp" | "uuid" => tb.uuid = parse_uuid(a, section)?,
             "effects" => parse_eda_text(a, &mut tb.text, ctx.version, section)?,
             "render_cache" => tb.text.render_cache = Some(parse_render_cache(a, section)?),
+            "span" => match span.as_deref_mut() {
+                Some(span) => {
+                    span.0 = int(a.first(), section, "column span")?;
+                    span.1 = int(a.get(1), section, "row span")?;
+                    end(a, 2, section)?;
+                }
+                None => {
+                    return Err(bad(
+                        section,
+                        "expecting locked, start, pts, angle, width, stroke, border, margins, knockout, layer, effects, render_cache, uuid or tstamp",
+                    ));
+                }
+            },
             "custom_property" => parse_custom_property(a, &mut tb.custom_properties, section)?,
             _ => {
                 return Err(bad(
                     section,
-                    "expecting locked, start, pts, angle, width, stroke, border, margins, knockout, layer, effects, render_cache, uuid, tstamp, or custom_property",
+                    if span.is_some() {
+                        "expecting locked, start, pts, angle, width, margins, knockout, layer, effects, span, render_cache, uuid, tstamp, or custom_property"
+                    } else {
+                        "expecting locked, start, pts, angle, width, stroke, border, margins, knockout, layer, effects, render_cache, uuid, tstamp, or custom_property"
+                    },
                 ));
             }
         }

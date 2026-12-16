@@ -9,13 +9,20 @@
 //! refers to by ID.
 
 pub(crate) mod eda_text;
+pub(crate) mod embedded_files;
 pub(crate) mod footprint;
 pub(crate) mod header;
 pub(crate) mod pad;
+pub(crate) mod pcb_barcode;
+pub(crate) mod pcb_dimension;
+pub(crate) mod pcb_drill_chart;
+pub(crate) mod pcb_drill_map;
 pub(crate) mod pcb_generator;
 pub(crate) mod pcb_group;
 pub(crate) mod pcb_point;
+pub(crate) mod pcb_reference_image;
 pub(crate) mod pcb_shape;
+pub(crate) mod pcb_table;
 pub(crate) mod pcb_text;
 pub(crate) mod pcb_track;
 pub(crate) mod plot_params;
@@ -57,6 +64,14 @@ pub(crate) fn format_item(
             crate::parse::mock::format(item, board).map(Some)
         }
         BoardItem::Zone(zone) => Ok(Some(zone::format_zone(zone, board))),
+        BoardItem::ReferenceImage(image) => {
+            Ok(Some(pcb_reference_image::format_reference_image(image)))
+        }
+        BoardItem::Dimension(dim) => Ok(Some(pcb_dimension::format_dimension(dim, None))),
+        BoardItem::Table(table) => Ok(Some(pcb_table::format_table(table, None))),
+        BoardItem::Barcode(barcode) => Ok(Some(pcb_barcode::format_barcode(barcode, None))),
+        BoardItem::DrillChart(chart) => Ok(Some(pcb_drill_chart::format_drill_chart(chart))),
+        BoardItem::DrillMap(map) => Ok(Some(pcb_drill_map::format_drill_map(map))),
         BoardItem::Point(point) => Ok(Some(pcb_point::format_point(point))),
         BoardItem::Target(target) => Ok(Some(pcb_point::format_target(target))),
         BoardItem::Group(group) => Ok(pcb_group::format_group(group, board)),

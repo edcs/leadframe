@@ -4,7 +4,7 @@
 
 //! `gr_text` and `gr_text_box`, and their `fp_` forms.
 
-use lf_board::{ShapeKind, Text, TextBox};
+use lf_board::{ShapeKind, TableCell, Text, TextBox};
 use lf_geom::{TransformTrs, format_angle};
 use lf_sexpr::Node;
 
@@ -54,12 +54,37 @@ pub(crate) fn format_pcb_text(t: &Text, parent: Parent, fp_kind: Option<&str>) -
 /// `format( const PCB_TEXTBOX* )`. Inside a footprint placed by `fp`, the text box holds its
 /// library angle and the file gets the board angle less the footprint's rotation.
 pub(crate) fn format_pcb_textbox(tb: &TextBox, parent: Parent, fp: Option<&TransformTrs>) -> Node {
+    format_textbox(tb, parent, fp, None)
+}
+
+/// `format( const PCB_TEXTBOX* )` for a table cell: `table_cell`, with its span after the
+/// margins and no border or stroke.
+pub(crate) fn format_table_cell(cell: &TableCell, fp: Option<&TransformTrs>) -> Node {
+    let parent = if fp.is_some() {
+        Parent::Footprint
+    } else {
+        Parent::Board
+    };
+    format_textbox(
+        &cell.text_box,
+        parent,
+        fp,
+        Some((cell.col_span, cell.row_span)),
+    )
+}
+
+fn format_textbox(
+    tb: &TextBox,
+    parent: Parent,
+    fp: Option<&TransformTrs>,
+    span: Option<(i32, i32)>,
+) -> Node {
     let in_footprint = parent == Parent::Footprint;
     let mut items = vec![
-        sym(if in_footprint {
-            "fp_text_box"
-        } else {
-            "gr_text_box"
+        sym(match (span, in_footprint) {
+            (Some(_), _) => "table_cell",
+            (None, true) => "fp_text_box",
+            (None, false) => "gr_text_box",
         }),
         text(&tb.text.text),
     ];
@@ -82,6 +107,16 @@ pub(crate) fn format_pcb_textbox(tb: &TextBox, parent: Parent, fp: Option<&Trans
         tb.margins.iter().map(|m| num(*m)).collect(),
     ));
 
+    if let Some((cols, rows)) = span {
+        items.push(list(
+            "span",
+            vec![
+                Node::Number(cols.to_string()),
+                Node::Number(rows.to_string()),
+            ],
+        ));
+    }
+
     // `PCB_TEXTBOX::GetTextAngle`: the board angle.
     let board_angle = match fp {
         Some(t) => (tb.text.attributes.angle + t.rotate).normalized(),
@@ -101,8 +136,10 @@ pub(crate) fn format_pcb_textbox(tb: &TextBox, parent: Parent, fp: Option<&Trans
         items.push(format_uuid(uuid));
     }
     items.push(format_eda_text(&tb.text));
-    items.push(boolean("border", tb.border));
-    items.push(format_stroke(&tb.shape.stroke));
+    if span.is_none() {
+        items.push(boolean("border", tb.border));
+        items.push(format_stroke(&tb.shape.stroke));
+    }
     items.push(boolean("knockout", tb.knockout));
     if let Some(cache) = &tb.text.render_cache {
         // `GetDrawRotation` of a text box is its text angle.

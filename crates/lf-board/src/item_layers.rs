@@ -67,6 +67,12 @@ impl Board {
             BoardItem::Zone(z) => z.layer_set(),
             BoardItem::Point(p) => single(p.layer),
             BoardItem::Target(t) => single(t.layer),
+            BoardItem::DrillChart(c) => single(c.table.layer),
+            BoardItem::DrillMap(m) => single(m.layer),
+            BoardItem::Barcode(b) => single(b.layer),
+            BoardItem::ReferenceImage(i) => single(i.layer),
+            BoardItem::Table(t) => single(t.layer),
+            BoardItem::Dimension(d) => single(d.text.layer),
             // `LSET( { UNDEFINED_LAYER } )`.
             BoardItem::Constraint(_) => LayerSet::new(),
             BoardItem::Group(g) => self.members_layer_set(&g.members, depth),

@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::Move, Rotate, SetPosition, SetOrientation, Flip), pcbnew/pad.cpp (PAD::OnFootprintTransformed), pcbnew/zone.cpp (ZONE::OnFootprintTransformed, Flip, Mirror), pcbnew/pcb_point.cpp (PCB_POINT::Flip, OnFootprintTransformed), pcbnew/pcb_text.cpp (OnFootprintTransformed, KeepUpright), pcbnew/pcb_textbox.cpp (OnFootprintTransformed), pcbnew/pcb_3d_body.cpp (PCB_3D_BODY::Flip), pcbnew/board_item.cpp (GetFlippedLayer) @ 2608f6001b
-// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A raw dimension or reference image holds board coordinates that only its family can recompute, so a footprint holding one refuses to move until that family is typed; flipping also refuses a footprint holding a raw table or barcode, whose own flips KiCad calls. A footprint's zones lose their fills when it moves, turns or flips, as `ZONE::OnFootprintTransformed` does. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept.
+// Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::Move, Rotate, SetPosition, SetOrientation, Flip), pcbnew/pad.cpp (PAD::OnFootprintTransformed), pcbnew/zone.cpp (ZONE::OnFootprintTransformed, Flip, Mirror), pcbnew/pcb_point.cpp (PCB_POINT::Flip, OnFootprintTransformed), pcbnew/pcb_text.cpp (OnFootprintTransformed, KeepUpright), pcbnew/pcb_textbox.cpp (OnFootprintTransformed), pcbnew/pcb_dimension.cpp (OnFootprintTransformed, Mirror, Flip), pcbnew/pcb_table.cpp (OnFootprintTransformed, Flip), pcbnew/pcb_barcode.cpp, pcbnew/pcb_reference_image.cpp (Move, Rotate, Flip), pcbnew/pcb_3d_body.cpp (PCB_3D_BODY::Flip), pcbnew/board_item.cpp (GetFlippedLayer) @ 2608f6001b
+// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A footprint holding a reference image refuses to flip: KiCad mirrors the pixels and writes the image again with its own encoder, which can't be matched byte for byte (`BITMAP_BASE::Mirror`). A raw dimension (one in the file format before 6.0, which isn't read) holds board coordinates that only its family can recompute, so a footprint holding one refuses to move, turn or flip. A footprint's zones lose their fills when it moves, turns or flips, as `ZONE::OnFootprintTransformed` does. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Moving, turning and flipping a footprint, as `FOOTPRINT::SetPosition`, `SetOrientation`,
@@ -10,11 +10,12 @@ use lf_geom::{EdaAngle, FlipDirection, TransformTrs, Vector2I, mirror_val};
 use crate::footprint::BodyLayer;
 use crate::{Board, BoardError, BoardItem, ItemId, PcbLayerId};
 
-/// The raw children whose board coordinates only their own family can recompute.
-const MOVE_REFUSES: &[&str] = &["dimension", "image"];
+/// The raw children whose board coordinates only their own family can recompute: a dimension
+/// in the file format before 6.0.
+const MOVE_REFUSES: &[&str] = &["dimension"];
 
 /// The raw children a flip would have to flip as well.
-const FLIP_REFUSES: &[&str] = &["dimension", "image", "table", "barcode"];
+const FLIP_REFUSES: &[&str] = &["dimension"];
 
 impl Board {
     /// The footprint's transform and the keys of the children a transform touches.
@@ -54,12 +55,17 @@ impl Board {
 
     /// Sets the footprint's transform, then lets each child refresh what it stores from it:
     /// the `OnFootprintTransformed` loop of `SetPosition` and `SetOrientation`.
+    ///
+    /// A reference image holds board coordinates, so the position change moves it and the
+    /// orientation change (`rotation`) turns it about the footprint's anchor.
     fn apply_footprint_transform(
         &mut self,
         id: &ItemId,
         transform: TransformTrs,
+        rotation: Option<EdaAngle>,
     ) -> Result<(), BoardError> {
-        let (_, fields, drawings) = self.footprint_parts(id)?;
+        let (old, fields, drawings) = self.footprint_parts(id)?;
+        let delta = transform.translate - old.translate;
         let arena = self.arena_mut();
         let mut zones = Vec::new();
         if let Some(BoardItem::Footprint(fp)) = arena.get_mut(id) {
@@ -80,6 +86,13 @@ impl Board {
                 Some(BoardItem::Text(text)) => text.fp_on_footprint_transformed(&transform),
                 // A text box keeps its library values; its glyphs are drawn again.
                 Some(BoardItem::TextBox(text_box)) => text_box.text.render_cache = None,
+                Some(BoardItem::Table(table)) => table.on_footprint_transformed(),
+                Some(BoardItem::Dimension(dim)) => dim.fp_on_footprint_transformed(&transform),
+                // `Move( delta )` and `Rotate( rotationCenter, angleChange )`.
+                Some(BoardItem::ReferenceImage(image)) => match rotation {
+                    Some(change) => image.rotate(transform.translate, change),
+                    None => image.move_by(delta),
+                },
                 // Shapes and pads keep their library values and bake the board values from
                 // the transform.
                 _ => {}
@@ -92,7 +105,7 @@ impl Board {
     pub fn set_footprint_position(&mut self, id: &ItemId, pos: Vector2I) -> Result<(), BoardError> {
         let (mut transform, _, _) = self.footprint_parts(id)?;
         transform.translate = pos;
-        self.apply_footprint_transform(id, transform)
+        self.apply_footprint_transform(id, transform, None)
     }
 
     /// `FOOTPRINT::SetOrientation`: turns the footprint about its anchor. The angle is stored
@@ -103,10 +116,11 @@ impl Board {
         angle: EdaAngle,
     ) -> Result<(), BoardError> {
         let (mut transform, _, _) = self.footprint_parts(id)?;
+        let change = angle - transform.rotate;
         let mut new_angle = angle;
         new_angle.normalize180();
         transform.rotate = new_angle;
-        self.apply_footprint_transform(id, transform)
+        self.apply_footprint_transform(id, transform, Some(change))
     }
 
     /// `FOOTPRINT::Move`.
@@ -161,6 +175,15 @@ impl Board {
         direction: FlipDirection,
     ) -> Result<(), BoardError> {
         let (transform, fields, drawings) = self.footprint_parts_refusing(id, FLIP_REFUSES)?;
+        // `BITMAP_BASE::Mirror` mirrors the pixels and drops the encoded bytes, so KiCad saves
+        // an image that a flip touched as a new PNG, which can't be matched byte for byte.
+        // Moving and turning change the position and the orientation only.
+        if drawings
+            .iter()
+            .any(|d| matches!(self.item(d), Some(BoardItem::ReferenceImage(_))))
+        {
+            return Err(BoardError::FlipRewritesImage { footprint: *id });
+        }
         let (pads, zones, points) = match self.item(id) {
             Some(BoardItem::Footprint(fp)) => {
                 (fp.pads.clone(), fp.zones.clone(), fp.points.clone())
@@ -220,6 +243,14 @@ impl Board {
                 Some(BoardItem::Shape(shape)) => {
                     shape.flip_lib(t.inverse_apply(pos), TB, &flip_layer);
                 }
+                Some(BoardItem::Barcode(barcode)) => barcode.flip(Some(&t), pos, TB, &flip_layer),
+                Some(BoardItem::Table(table)) => {
+                    table.fp_flip(&t, pos, TB, &flip_layer, &layer_type);
+                }
+                Some(BoardItem::Dimension(dim)) => {
+                    dim.fp_flip(&t, pos, TB, &flip_layer, &layer_type);
+                }
+                Some(BoardItem::ReferenceImage(image)) => image.flip(pos, TB, &flip_layer),
                 _ => {}
             }
         }
@@ -256,6 +287,8 @@ impl Board {
                 Some(BoardItem::Field(field)) => field.text.fp_on_footprint_transformed(&t),
                 Some(BoardItem::Text(text)) => text.fp_on_footprint_transformed(&t),
                 Some(BoardItem::TextBox(text_box)) => text_box.text.render_cache = None,
+                Some(BoardItem::Table(table)) => table.on_footprint_transformed(),
+                Some(BoardItem::Dimension(dim)) => dim.fp_on_footprint_transformed(&t),
                 _ => {}
             }
         }

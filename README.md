@@ -37,7 +37,7 @@ Leadframe is a port of KiCad's PCB editor core to Rust, compiled to WebAssembly,
 
 ### What it does today
 
-Nothing you can run. The empty workspace builds and its checks pass.
+Nothing you can run. The libraries read every board in KiCad's demos and test data into typed items and write them back, and the conformance checks compare the result with `kicad-cli`. What still differs is listed in the allowlist and the porting backlog.
 
 ### Not there yet
 
@@ -104,11 +104,11 @@ The oracle output is cached by input hash, along with the `kicad-cli version` th
 
 - Reading each oracle output into a board and writing it back must give the same bytes.
 - Converting each current-format corpus board must give KiCad's output. The boards that don't yet are listed under `[conversion_pending]` in `corpus/allowlist.toml`, with the head of the first difference and a class: `raw` (the difference sits inside a family the model still keeps as raw nodes), `random-uuid` (KiCad invents a UUID for an item that has none, so no writer can match it; the board must match once those UUIDs are left out of KiCad's side) or `other`. The test fails when a listed board starts to match, when an unlisted board differs, and when a listed board differs anywhere but at its stored head. The per-board report goes to `target/conformance/conversion.txt`.
-- Boards older than the current format that have no raw nodes are written, and KiCad's re-save of that output must equal it. Differences are listed under `[resave_pending]` in the same way. KiCad is not always a fixed point of its own output: it writes `F.Adhes` without a user name, then adds `F.Adhesive` when it reads that back, so the boards with that layer are listed.
+- Boards older than the current format are written, and KiCad's re-save of that output must equal it. Differences are listed under `[resave_pending]` in the same way. KiCad is not always a fixed point of its own output: it writes `F.Adhes` without a user name, then adds `F.Adhesive` when it reads that back, so the boards with that layer are listed.
 
 The corpus has tiers. Tier 1 is KiCad's demos and test boards, and tier 3 is any other board in the manifest. Tier 2 is the boards that kicad-yaml builds from its examples. `cargo xtask corpus` builds them into `target/corpus/kicad-yaml/` and lists them in `target/corpus/tier2.toml`, so the checked-in manifest is the same with or without kicad-yaml. It looks for kicad-yaml at `../kicad-yaml`, or at `LEADFRAME_KICAD_YAML`, runs it with `uv`, and takes `KICAD_SHARE` from the `kicad-cli` install unless you set it. With any of those missing, it prints that tier 2 is skipped.
 
-`cargo xtask census` prints, for each board, the heads of the raw nodes left, then totals per head and tier. `demos_fully_typed` fails while any tier 1 or tier 2 board has one, so it is marked `#[ignore]`. Run it with `-- --ignored` to see what remains.
+`cargo xtask census` prints, for each board, the heads of the raw nodes left, then totals per head and tier. Every tier 1 and tier 2 board now reads with none left, and `demos_fully_typed` holds that. A raw node can still appear in a file the corpus doesn't hold: a dimension in the format before 6.0, or a stackup table.
 
 The other checks need no KiCad. Every current-format board that KiCad wrote must survive a parse and write unchanged from its first item on. The writer stamps the header lines and rebuilds the board-level sections the way KiCad 11 does, so those are checked against the oracle. Boards edited by hand go under `[non_canonical]` in `corpus/allowlist.toml`. A few boards that KiCad saved are left out of that check because KiCad 11 rewrites their drawings on load, such as arcs whose points sit on a line and text angles below zero. Bold text widths in older boards are migrated on the expected side, so the rest of those boards is still compared. The oracle check covers those.
 

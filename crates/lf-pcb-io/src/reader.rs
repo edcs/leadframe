@@ -9,6 +9,8 @@ use std::fmt;
 use lf_board::{Board, BoardChild, BoardItem, Header, ItemId};
 use lf_sexpr::Node;
 
+use crate::parse::embedded_files::{fixup_embedded_data, parse_embedded_files};
+use crate::parse::item_tokens::parse_bool;
 use crate::parse::pcb_group::{resolve_constraints, resolve_groups};
 use crate::parse::{Parsed, ParsedItem, ReadContext, header, parse_item};
 use crate::writer::SEXPR_BOARD_FILE_VERSION;
@@ -126,6 +128,12 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
             Some("variants") => header::parse_variants(node, &mut board)?,
             Some("net") => header::parse_netinfo_item(node, &mut board, &mut ctx)?,
             Some("net_chains") => header::parse_net_chains(node, &mut board, &mut ctx)?,
+            Some("embedded_fonts") => {
+                board.embedded_fonts = parse_bool(node.children(), "embedded_fonts")?;
+            }
+            Some("embedded_files") => {
+                parse_embedded_files(node.children(), &mut board.embedded_files);
+            }
             Some("net_class") => header::parse_net_class(node, &mut board, &mut ctx)?,
             _ => {
                 match parse_item(node, &mut ctx)? {
@@ -149,6 +157,7 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
     // `finishItem`: now that every item is read, the groups and constraints find their members.
     resolve_groups(&mut board);
     resolve_constraints(&mut board);
+    fixup_embedded_data(&mut board);
     Ok(board)
 }
 
@@ -262,10 +271,8 @@ mod tests {
         let keys: Vec<ItemId> = board
             .children
             .iter()
-            .filter_map(|c| match c {
-                BoardChild::Item(id) => Some(*id),
-                // The board's own `embedded_fonts` node.
-                BoardChild::Raw(node) if node.head() == Some("embedded_fonts") => None,
+            .map(|c| match c {
+                BoardChild::Item(id) => *id,
                 BoardChild::Raw(_) => panic!("typed in tests"),
             })
             .collect();

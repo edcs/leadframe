@@ -13,7 +13,9 @@
 //! (find the owner's UUID with [`file_uuid`]), then each owned item's key as it parses it, and
 //! stores those keys in the owner's links. The keys are final, so links never need remapping.
 
+pub(crate) mod bitmap;
 pub(crate) mod eda_text;
+pub(crate) mod embedded_files;
 pub(crate) mod footprint;
 pub(crate) mod header;
 pub(crate) mod ids;
@@ -21,10 +23,16 @@ pub(crate) mod item_tokens;
 #[cfg(test)]
 pub(crate) mod mock;
 pub(crate) mod pad;
+pub(crate) mod pcb_barcode;
+pub(crate) mod pcb_dimension;
+pub(crate) mod pcb_drill_chart;
+pub(crate) mod pcb_drill_map;
 pub(crate) mod pcb_generator;
 pub(crate) mod pcb_group;
 pub(crate) mod pcb_point;
+pub(crate) mod pcb_reference_image;
 pub(crate) mod pcb_shape;
+pub(crate) mod pcb_table;
 pub(crate) mod pcb_text;
 pub(crate) mod pcb_textbox;
 pub(crate) mod pcb_track;
@@ -222,6 +230,63 @@ pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, R
             Ok(Parsed::Item(ParsedItem {
                 id,
                 item: BoardItem::Zone(Box::new(zone)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("image") => {
+            let image = pcb_reference_image::parse_pcb_reference_image(node, ctx)?;
+            let id = ctx.alloc_id(image.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::ReferenceImage(Box::new(image)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("dimension") => Ok(match pcb_dimension::parse_pcb_dimension(node, ctx, None)? {
+            Some(dim) => {
+                let id = ctx.alloc_id(dim.text.uuid);
+                Parsed::Item(ParsedItem {
+                    id,
+                    item: BoardItem::Dimension(Box::new(dim)),
+                    owned: Vec::new(),
+                })
+            }
+            // A dimension in the format before 6.0 stays raw.
+            None => Parsed::Raw,
+        }),
+        Some("table") => {
+            let table = pcb_table::parse_pcb_table(node, ctx, None)?;
+            let id = ctx.alloc_id(table.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::Table(Box::new(table)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("barcode") => {
+            let barcode = pcb_barcode::parse_pcb_barcode(node, ctx, None)?;
+            let id = ctx.alloc_id(barcode.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::Barcode(Box::new(barcode)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("drill_chart") => {
+            let chart = pcb_drill_chart::parse_pcb_drill_chart(node, ctx)?;
+            let id = ctx.alloc_id(chart.table.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::DrillChart(Box::new(chart)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("drill_map") => {
+            let map = pcb_drill_map::parse_pcb_drill_map(node, ctx)?;
+            let id = ctx.alloc_id(map.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::DrillMap(Box::new(map)),
                 owned: Vec::new(),
             }))
         }

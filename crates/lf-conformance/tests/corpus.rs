@@ -247,7 +247,19 @@ fn from_first_item(text: &str) -> Vec<&str> {
 
 /// Boards KiCad 11 does not save back as they are, though a current KiCad wrote them: it
 /// changes their drawings on load. The oracle conversion check covers each one.
-const ITEMS_KICAD_REWRITES: [(&str, &str); 12] = [
+const ITEMS_KICAD_REWRITES: [(&str, &str); 16] = [
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24772/fw16_MCIO8i.kicad_pcb",
+        "dimension texts with a comma for the decimal point, which KiCad writes with a point as it works the text out again",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/connect/connect.kicad_pcb",
+        "an embedded file's checksum from before the hash was corrected, which KiCad writes as the current hash of the same data",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24312/issue24312.kicad_pcb",
+        "an embedded file's checksum from before the hash was corrected, which KiCad writes as the current hash of the same data",
+    ),
     (
         "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
         "a footprint's units after its attributes, which KiCad writes before them",
@@ -291,6 +303,10 @@ const ITEMS_KICAD_REWRITES: [(&str, &str); 12] = [
     (
         "vendor/kicad/qa/data/pcbnew/issue25650/issue25650.kicad_pcb",
         "an arc whose three points are in a line, which KiCad writes as a line",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue25955/issue25955.kicad_pcb",
+        "an image scale, which KiCad corrects for the pixel density the PNG declares because the file is older than 20260623",
     ),
     (
         "vendor/kicad/qa/data/pcbnew/teardrop_multi_inside_via.kicad_pcb",

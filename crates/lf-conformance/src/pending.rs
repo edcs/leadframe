@@ -6,7 +6,7 @@
 //! built on one fails when a listed board starts to match, when an unlisted board differs, and
 //! when a listed board differs anywhere but where its entry says.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::compare::head_path;
 use crate::manifest::{Class, Pending};
@@ -34,11 +34,19 @@ pub struct Observation {
     pub raw_heads: Vec<String>,
 }
 
-fn invented_uuid(line: &str, input: &str) -> bool {
+/// Every word of `input`, quoted or not, which is where a UUID can be.
+fn id_words(input: &str) -> HashSet<&str> {
+    input
+        .split(|c: char| c == '"' || c == '(' || c == ')' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+fn invented_uuid(line: &str, ids: &HashSet<&str>) -> bool {
     line.trim()
         .strip_prefix("(uuid \"")
         .and_then(|l| l.strip_suffix("\")"))
-        .is_some_and(|id| !input.contains(id))
+        .is_some_and(|id| !ids.contains(id))
 }
 
 impl Observation {
@@ -53,10 +61,11 @@ impl Observation {
                 raw_heads,
             };
         }
+        let ids = id_words(input);
         let mut first_invented = None;
         let mut masked = String::with_capacity(expected.len());
         for (i, line) in expected.split_inclusive('\n').enumerate() {
-            if invented_uuid(line, input) {
+            if invented_uuid(line, &ids) {
                 first_invented.get_or_insert(i + 1);
             } else {
                 masked.push_str(line);

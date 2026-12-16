@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use lf_board::{BoardChild, BoardItem, PcbLayerId};
 use lf_pcb_io::{read_board, write_board};
 
+mod common;
+use common::without_dimension_text_at;
+
 fn boards_under(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -29,6 +32,15 @@ fn demo_boards() -> Vec<PathBuf> {
     boards.sort();
     boards
 }
+
+/// Boards with a footprint dimension whose text position `Update` doesn't work out again (an
+/// aligned dimension in manual text mode, or a radial one). KiCad writes a dimension's text
+/// in the board frame and reads it back as the library frame, so such a text moves on every
+/// save and load, here as in KiCad.
+const MOVING_DIMENSION_TEXT: [&str; 2] = [
+    "jetson-agx-thor-baseboard.kicad_pcb",
+    "RoyalBlue54L-NFC-Antenna.kicad_pcb",
+];
 
 /// Zones are typed on every demo board, on the board and in footprints: none is a raw node,
 /// nothing is raw inside one, the count matches the file, and a teardrop has no UUID.
@@ -97,7 +109,20 @@ fn zones_typed() {
             }
         };
         let again = read_board(&saved).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(write_board(&again).unwrap(), saved, "{name}: second save");
+        let second = write_board(&again).unwrap();
+        // Except where KiCad moves a dimension's text on every load.
+        if MOVING_DIMENSION_TEXT
+            .iter()
+            .any(|n| name.to_string().ends_with(n))
+        {
+            assert_eq!(
+                without_dimension_text_at(&second),
+                without_dimension_text_at(&saved),
+                "{name}: second save"
+            );
+        } else {
+            assert_eq!(second, saved, "{name}: second save");
+        }
         // A teardrop zone is saved with no UUID, whatever the file it came from had.
         let mut in_teardrop_zone = false;
         for line in saved.lines() {
