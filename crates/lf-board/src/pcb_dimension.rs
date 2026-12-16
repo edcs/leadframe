@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_dimension.h, pcbnew/pcb_dimension.cpp (PCB_DIMENSION_BASE, PCB_DIM_ALIGNED, PCB_DIM_ORTHOGONAL, PCB_DIM_LEADER, PCB_DIM_CENTER, PCB_DIM_RADIAL: the constructors, GetStart, GetEnd, SetStart, SetEnd, GetValueText, updateText, updateGeometry's measured value and text placement, Mirror, Flip, OnFootprintTransformed, UpdateHeight), common/eda_units.cpp (ToUserUnit, GetText), common/eda_text.cpp (GetEffectiveTextPenWidth), libs/kimath/include/math/vector2d.h (Resize), qa/tests/pcbnew/test_dimension_zero_suppression.cpp @ 2608f6001b
-// Deliberate differences: a dimension keeps the values its file holds and the ones `Update` works out that the file stores again: the measured value, the text and the text's place and angle. The shapes `Update` draws (extension lines, the crossbar with its knockout around the text, arrows) aren't kept, since no file stores them. A dimension on the board is placed by the file alone: only a dimension in a footprint is moved, turned and flipped, so `Move`, `Rotate` and the board-level `Flip` aren't ported. The user units a dimension in automatic mode takes are millimetres, which is what a board read from a file has. The text's size and thickness follow the footprint's scale as `PCB_TEXT::GetTextSize` and `GetTextThickness` do, though the footprint's scale isn't baked into other children.
+// Ported from KiCad: pcbnew/pcb_dimension.h, pcbnew/pcb_dimension.cpp (PCB_DIMENSION_BASE, PCB_DIM_ALIGNED, PCB_DIM_ORTHOGONAL, PCB_DIM_LEADER, PCB_DIM_CENTER, PCB_DIM_RADIAL: the constructors, GetStart, GetEnd, SetStart, SetEnd, GetValueText, updateText, updateGeometry's measured value and text placement, Mirror, Flip, OnFootprintTransformed, UpdateHeight), common/eda_units.cpp (ToUserUnit, GetText), common/eda_text.cpp (GetEffectiveTextPenWidth), qa/tests/pcbnew/test_dimension_zero_suppression.cpp @ 2608f6001b
+// Deliberate differences: a dimension keeps the values its file holds and the ones `Update` works out that the file stores again: the measured value, the text and the text's place and angle. The shapes `Update` draws (extension lines, the crossbar with its knockout around the text, arrows) aren't kept, since no file stores them; `pcb_dimension_update` works them out when they are needed. A dimension on the board is placed by the file alone: only a dimension in a footprint is moved, turned and flipped, so `Move`, `Rotate` and the board-level `Flip` aren't ported. The user units a dimension in automatic mode takes are millimetres, which is what a board read from a file has. The text's size and thickness follow the footprint's scale as `PCB_TEXT::GetTextSize` and `GetTextThickness` do, though the footprint's scale isn't baked into other children.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
@@ -17,7 +17,7 @@ const MM_IU: f64 = 1e6;
 const IU_PER_MILS: f64 = 1e6 * 0.0254;
 
 /// `s_arrowAngle`.
-const ARROW_ANGLE: EdaAngle = EdaAngle(27.5);
+pub(crate) const ARROW_ANGLE: EdaAngle = EdaAngle(27.5);
 
 /// The unit a dimension shows its value in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,61 +126,8 @@ fn sign(v: i32) -> i32 {
     i32::from(v > 0) - i32::from(v < 0)
 }
 
-/// `rescale( int64_t, int64_t, int64_t )`.
-fn rescale(numerator: i64, value: i64, denominator: i64) -> i64 {
-    let n = i128::from(numerator) * i128::from(value);
-    let d = i128::from(denominator);
-    let half = d / 2;
-    let r = if (n < 0) ^ (d < 0) {
-        (n - half) / d
-    } else {
-        (n + half) / d
-    };
-    r as i64
-}
-
-/// `VECTOR2I::Resize`.
-fn resize(v: Vector2I, new_length: i32) -> Vector2I {
-    if v.x == 0 && v.y == 0 {
-        return Vector2I::default();
-    }
-    let (new_x, new_y) = if v.x.abs() == v.y.abs() {
-        let n = f64::from(new_length.abs()) * std::f64::consts::FRAC_1_SQRT_2;
-        (n, n)
-    } else {
-        let x_sq = i64::from(v.x) * i64::from(v.x);
-        let y_sq = i64::from(v.y) * i64::from(v.y);
-        let l_sq = x_sq + y_sq;
-        let len_sq = i64::from(new_length) * i64::from(new_length);
-        (
-            (rescale(len_sq, x_sq, l_sq) as f64).sqrt(),
-            (rescale(len_sq, y_sq, l_sq) as f64).sqrt(),
-        )
-    };
-    let s = sign(new_length);
-    Vector2I::new(
-        (if v.x < 0 {
-            -ki_round(new_x)
-        } else {
-            ki_round(new_x)
-        })
-        .wrapping_mul(s),
-        (if v.y < 0 {
-            -ki_round(new_y)
-        } else {
-            ki_round(new_y)
-        })
-        .wrapping_mul(s),
-    )
-}
-
-/// `VECTOR2I::EuclideanNorm`.
-fn norm(v: Vector2I) -> f64 {
-    ((i64::from(v.x) * i64::from(v.x) + i64::from(v.y) * i64::from(v.y)) as f64).sqrt()
-}
-
 /// `EDA_ANGLE( const VECTOR2I& )`.
-fn angle_of(v: Vector2I) -> EdaAngle {
+pub(crate) fn angle_of(v: Vector2I) -> EdaAngle {
     angle_of_vector(f64::from(v.x), f64::from(v.y))
 }
 
@@ -333,7 +280,7 @@ impl Dimension {
     }
 
     /// `PCB_TEXT::GetTextSize`: the library size scaled by the footprint's scale.
-    fn text_size(&self, fp: Option<&TransformTrs>) -> Vector2I {
+    pub(crate) fn text_size(&self, fp: Option<&TransformTrs>) -> Vector2I {
         let lib = self.text.text.attributes.size;
         match fp {
             Some(t) => Vector2I::new(
@@ -357,7 +304,7 @@ impl Dimension {
     }
 
     /// `EDA_TEXT::GetEffectiveTextPenWidth( 0 )`.
-    fn effective_pen_width(&self, fp: Option<&TransformTrs>) -> i32 {
+    pub(crate) fn effective_pen_width(&self, fp: Option<&TransformTrs>) -> i32 {
         self.text
             .text
             .effective_pen_width(self.text_size(fp), self.text_thickness(fp))
@@ -415,8 +362,12 @@ impl Dimension {
     /// `Update`: works out the measured value, the text, and where the text sits.
     pub fn update(&mut self, fp: Option<&TransformTrs>) {
         match self.kind {
-            DimensionKind::Aligned => self.update_aligned(fp, false),
-            DimensionKind::Orthogonal => self.update_aligned(fp, true),
+            DimensionKind::Aligned => {
+                self.update_aligned(fp, false);
+            }
+            DimensionKind::Orthogonal => {
+                self.update_aligned(fp, true);
+            }
             // Only the text: `PCB_DIM_LEADER::updateGeometry`.
             DimensionKind::Leader => self.update_text_value(),
             DimensionKind::Radial => self.update_radial(fp),
@@ -431,7 +382,12 @@ impl Dimension {
 
     /// `PCB_DIM_ALIGNED::updateGeometry` and `PCB_DIM_ORTHOGONAL::updateGeometry`, less the
     /// shapes: the measured value, the crossbar and the text.
-    fn update_aligned(&mut self, fp: Option<&TransformTrs>, orthogonal: bool) {
+    /// Gives back the crossbar's ends, which the shapes start from.
+    pub(crate) fn update_aligned(
+        &mut self,
+        fp: Option<&TransformTrs>,
+        orthogonal: bool,
+    ) -> (Vector2I, Vector2I) {
         let start = self.board_start(fp);
         let end = self.board_end(fp);
         let (cross_start, cross_end);
@@ -448,7 +404,7 @@ impl Dimension {
             } else {
                 Vector2I::new(self.height, 0)
             };
-            let distance = scale(resize(extension, self.height), sign(self.height));
+            let distance = scale(extension.resize(self.height), sign(self.height));
             cross_start = start + distance;
             cross_end = if horizontal {
                 Vector2I::new(end.x, cross_start.y)
@@ -457,13 +413,13 @@ impl Dimension {
             };
         } else {
             let dimension = end - start;
-            self.measured_value = ki_round(norm(dimension));
+            self.measured_value = dimension.euclidean_norm();
             let extension = if self.height > 0 {
                 Vector2I::new(dimension.y.wrapping_neg(), dimension.x)
             } else {
                 Vector2I::new(dimension.y, dimension.x.wrapping_neg())
             };
-            let distance = scale(resize(extension, self.height), sign(self.height));
+            let distance = scale(extension.resize(self.height), sign(self.height));
             cross_start = start + distance;
             cross_end = end + distance;
         }
@@ -509,7 +465,7 @@ impl Dimension {
                 EdaAngle::ANGLE_90
             };
             let mut offset = center.rotate(rotation);
-            offset = center + resize(offset, distance);
+            offset = center + offset.resize(distance);
             self.set_text_pos(fp, cross_start + offset);
         } else if self.text_position == 1 {
             self.set_text_pos(fp, cross_start + center);
@@ -523,6 +479,7 @@ impl Dimension {
             self.set_text_angle(fp, angle);
         }
         self.update_text_value();
+        (cross_start, cross_end)
     }
 
     /// The board-frame values `update` forms in `i32` arithmetic once the footprint is placed
@@ -590,10 +547,10 @@ impl Dimension {
     fn update_radial(&mut self, fp: Option<&TransformTrs>) {
         let start = self.board_start(fp);
         let end = self.board_end(fp);
-        self.measured_value = ki_round(norm(end - start));
+        self.measured_value = (end - start).euclidean_norm();
         if self.keep_text_aligned {
             // `GetKnee`.
-            let knee = end + resize(end - start, self.leader_length);
+            let knee = end + (end - start).resize(self.leader_length);
             let mut angle = EdaAngle(360.0) - angle_of(self.text_pos(fp) - knee);
             angle.normalize();
             if angle.0 > 90.0 && angle.0 <= 270.0 {

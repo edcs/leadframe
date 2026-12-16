@@ -1,9 +1,12 @@
-// Ported from KiCad: libs/kimath/include/geometry/shape_line_chain.h, libs/kimath/include/geometry/shape_poly_set.h, libs/kimath/include/geometry/shape_arc.h @ 2608f6001b
-// Deliberate differences: Data only: no boolean operations, triangulation, hashing or queries. Arcs are stored as start, mid and end.
+// Ported from KiCad: libs/kimath/include/geometry/shape_line_chain.h, libs/kimath/src/geometry/shape_line_chain.cpp (SHAPE_LINE_CHAIN_BASE::PointInside, Rotate), libs/kimath/include/geometry/shape_poly_set.h, libs/kimath/include/geometry/shape_arc.h @ 2608f6001b
+// Deliberate differences: Data, with only the queries a dimension's knockout needs: `PointInside` with an accuracy of a nanometre or less, and the segments of a chain; no boolean operations, triangulation or hashing. `Rotate` turns the points only, for a chain with no arcs. Arcs are stored as start, mid and end.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Line chains and polygon sets as plain data.
 
+use crate::angle::EdaAngle;
+use crate::seg::Seg;
+use crate::units::rescale_int;
 use crate::vector::Vector2I;
 
 /// `SHAPE_ARC` data: three points and a line width.
@@ -119,6 +122,54 @@ impl ShapeLineChain {
 
     pub fn point_count(&self) -> usize {
         self.points.len()
+    }
+
+    /// `SegmentCount`: one per pair of neighbouring points, and one more back to the start
+    /// when the chain is closed.
+    pub fn segment_count(&self) -> usize {
+        match self.points.len() {
+            0 => 0,
+            n if self.closed => n,
+            n => n - 1,
+        }
+    }
+
+    /// `CSegment( i )`.
+    pub fn segment(&self, i: usize) -> Seg {
+        let n = self.points.len();
+        Seg::new(self.points[i], self.points[(i + 1) % n])
+    }
+
+    /// `SHAPE_LINE_CHAIN_BASE::PointInside( aPt, 0 )`: whether a ray from `p` to the right
+    /// crosses the closed chain an odd number of times. An open chain or one of fewer than
+    /// three points holds nothing.
+    pub fn point_inside(&self, p: Vector2I) -> bool {
+        let n = self.points.len();
+        if !self.closed || n < 3 {
+            return false;
+        }
+        let mut inside = false;
+        for i in 0..n {
+            let p1 = self.points[i];
+            let p2 = self.points[(i + 1) % n];
+            let diff = p2 - p1;
+            if diff.y == 0 {
+                continue;
+            }
+            let d = rescale_int(diff.x, p.y.wrapping_sub(p1.y), diff.y);
+            if ((p1.y >= p.y) != (p2.y >= p.y)) && (i64::from(p.x) - i64::from(p1.x) < i64::from(d))
+            {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+
+    /// `Rotate( aAngle, aCenter )` for a chain of plain points.
+    pub fn rotate(&mut self, angle: EdaAngle, center: Vector2I) {
+        for p in &mut self.points {
+            *p = p.rotate_about(center, angle);
+        }
     }
 
     pub fn is_closed(&self) -> bool {
@@ -319,6 +370,16 @@ mod tests {
         assert_eq!(chain.point_count(), 5);
         assert_eq!(chain.arc_index(2), Some(1));
         assert_eq!(chain.arc_index(1), Some(0));
+    }
+
+    #[test]
+    fn a_point_inside_a_square_is_inside() {
+        let square =
+            ShapeLineChain::from_points(vec![v(0, 0), v(0, 10), v(10, 10), v(10, 0)], true);
+        assert!(square.point_inside(v(5, 5)));
+        assert!(!square.point_inside(v(15, 5)));
+        assert_eq!(square.segment_count(), 4);
+        assert_eq!(square.segment(3), Seg::new(v(10, 0), v(0, 0)));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-// Ported from KiCad: common/eda_units.cpp, libs/kimath/include/math/util.h, common/string_utils.cpp (FormatDouble2Str) @ 2608f6001b
-// Deliberate differences: KiROUND is fixed to f64 -> i32 and saturates without logging; the C++ overflow log is dropped. fmt's {:.10g} is reimplemented because Rust has no %g. Only the DISTANCE data type is ported (1 mm = 1e6 IU).
+// Ported from KiCad: common/eda_units.cpp, libs/kimath/include/math/util.h, libs/kimath/src/math/util.cpp (rescale, RoundedHypotWide), common/string_utils.cpp (FormatDouble2Str) @ 2608f6001b
+// Deliberate differences: KiROUND is fixed to f64 -> i32 and saturates without logging; the C++ overflow log is dropped. `rescale` works in 128-bit integers on every platform, as the C++ does where the compiler has them, and a zero denominator gives 0 rather than a division fault. `RoundedHypot` always takes the exact wide path; both of KiCad's paths give the same nearest integer. fmt's {:.10g} is reimplemented because Rust has no %g. Only the DISTANCE data type is ported (1 mm = 1e6 IU).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Internal units, `KiROUND` and KiCad's number formatting for board files.
@@ -97,6 +97,46 @@ pub fn format_double(v: f64) -> String {
     } else {
         format_g(v, 10)
     }
+}
+
+/// `rescale( int64_t, int64_t, int64_t )`: `numerator * value / denominator`, rounded half
+/// away from zero, worked in 128 bits.
+pub fn rescale(numerator: i64, value: i64, denominator: i64) -> i64 {
+    if denominator == 0 {
+        return 0;
+    }
+    let n = i128::from(numerator) * i128::from(value);
+    let d = i128::from(denominator);
+    let r = if (n < 0) ^ (d < 0) {
+        (n - d / 2) / d
+    } else {
+        (n + d / 2) / d
+    };
+    r as i64
+}
+
+/// `rescale( int, int, int )`: as [`rescale`], narrowed back to `int`.
+pub fn rescale_int(numerator: i32, value: i32, denominator: i32) -> i32 {
+    rescale(
+        i64::from(numerator),
+        i64::from(value),
+        i64::from(denominator),
+    ) as i32
+}
+
+/// `RoundedHypot`: the nearest integer to `sqrt( x^2 + y^2 )`, computed exactly.
+pub fn rounded_hypot(x: i64, y: i64) -> u64 {
+    let (ax, ay) = (u128::from(x.unsigned_abs()), u128::from(y.unsigned_abs()));
+    let n = ax * ax + ay * ay;
+    let mut f: u64 = 0;
+    for bit in (0..64).rev() {
+        let candidate = f | (1u64 << bit);
+        if u128::from(candidate) * u128::from(candidate) <= n {
+            f = candidate;
+        }
+    }
+    // n - f^2 > f is the same as n >= (f + 1/2)^2 for an integer n.
+    f + u64::from(n - u128::from(f) * u128::from(f) > u128::from(f))
 }
 
 /// Port of `EDA_UNIT_UTILS::FormatAngle`, which formats degrees with `{:.10g}`.

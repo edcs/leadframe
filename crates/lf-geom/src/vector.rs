@@ -1,11 +1,11 @@
-// Ported from KiCad: libs/kimath/include/math/vector2d.h, libs/kimath/src/trigo.cpp (RotatePoint) @ 2608f6001b
+// Ported from KiCad: libs/kimath/include/math/vector2d.h (with Resize, EuclideanNorm, SquaredEuclideanNorm), libs/kimath/src/trigo.cpp (RotatePoint) @ 2608f6001b
 // Deliberate differences: Only VECTOR2I, with the operators needed by board code; i32 arithmetic wraps explicitly where C++ ints would overflow.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `VECTOR2I` and `RotatePoint`.
 
 use crate::angle::EdaAngle;
-use crate::units::ki_round;
+use crate::units::{ki_round, rescale, rounded_hypot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Vector2I {
@@ -41,6 +41,45 @@ impl Vector2I {
                 ki_round(y * cosinus - x * sinus),
             )
         }
+    }
+
+    /// `VECTOR2I::EuclideanNorm`: the length, rounded to the nearest integer and capped at
+    /// `i32::MAX`.
+    pub fn euclidean_norm(&self) -> i32 {
+        rounded_hypot(i64::from(self.x), i64::from(self.y)).min(i32::MAX as u64) as i32
+    }
+
+    /// `VECTOR2I::SquaredEuclideanNorm`, in the extended type.
+    pub fn squared_euclidean_norm(&self) -> i64 {
+        let (x, y) = (i64::from(self.x), i64::from(self.y));
+        x * x + y * y
+    }
+
+    /// `VECTOR2I::Resize`: the vector in the same direction with length `new_length`; a
+    /// negative length turns it round. The zero vector stays zero.
+    pub fn resize(&self, new_length: i32) -> Vector2I {
+        if self.x == 0 && self.y == 0 {
+            return Vector2I::default();
+        }
+        let (new_x, new_y) = if self.x.abs() == self.y.abs() {
+            let n = f64::from(new_length.abs()) * std::f64::consts::FRAC_1_SQRT_2;
+            (n, n)
+        } else {
+            let x_sq = i64::from(self.x) * i64::from(self.x);
+            let y_sq = i64::from(self.y) * i64::from(self.y);
+            let l_sq = x_sq + y_sq;
+            let len_sq = i64::from(new_length) * i64::from(new_length);
+            (
+                (rescale(len_sq, x_sq, l_sq) as f64).sqrt(),
+                (rescale(len_sq, y_sq, l_sq) as f64).sqrt(),
+            )
+        };
+        let s = i32::from(new_length > 0) - i32::from(new_length < 0);
+        let signed = |neg: bool, v: f64| if neg { -ki_round(v) } else { ki_round(v) };
+        Vector2I::new(
+            signed(self.x < 0, new_x).wrapping_mul(s),
+            signed(self.y < 0, new_y).wrapping_mul(s),
+        )
     }
 
     /// Port of `RotatePoint( int*, int*, int cx, int cy, angle )`.

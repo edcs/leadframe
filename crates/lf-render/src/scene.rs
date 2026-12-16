@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields, text boxes, table cells and dimension text are drawn by the `text` module. Targets, barcodes, reference images, drill charts and maps, points and generators aren't drawn either. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields, text boxes, table cells and dimension text are drawn by the `text` module, and a dimension's shapes by the `dimension` module. Targets, barcodes, reference images, drill charts and maps, points and generators aren't drawn either. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -16,6 +16,7 @@ use lf_board::{
     Board, BoardChild, BoardItem, FillMode, Footprint, ItemId, LayerSet, Pad, PadAttrib,
     PcbLayerId, Shape, ShapeKind, TitleBlock, Track, Via, Zone,
 };
+mod dimension;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -560,11 +561,10 @@ fn draw_item(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Option<&Footp
         BoardItem::Pad(pad) => draw_pad(ctx, sink, pad, fp),
         BoardItem::Shape(shape) => draw_shape(ctx, sink, shape, fp.map(|f| f.transform)),
         BoardItem::Zone(zone) => draw_zone(ctx, sink, zone),
-        BoardItem::Text(_)
-        | BoardItem::Field(_)
-        | BoardItem::TextBox(_)
-        | BoardItem::Table(_)
-        | BoardItem::Dimension(_) => text::draw_text(ctx, sink, item, fp),
+        BoardItem::Text(_) | BoardItem::Field(_) | BoardItem::TextBox(_) | BoardItem::Table(_) => {
+            text::draw_text(ctx, sink, item, fp)
+        }
+        BoardItem::Dimension(dim) => dimension::draw_dimension(ctx, sink, item, dim, fp),
         BoardItem::Footprint(fp) => draw_footprint(ctx, sink, fp),
         BoardItem::Point(_)
         | BoardItem::Target(_)

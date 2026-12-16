@@ -339,3 +339,28 @@ fn hit_restricted_to_kinds() {
     assert_eq!(ids(&["pad"]), vec![pad]);
     assert!(ids(&["track"]).is_empty());
 }
+
+/// `PCB_DIMENSION_BASE::HitTest`: a dimension answers on its lines as well as its text.
+#[test]
+fn hit_dimension_lines() {
+    let mut board = empty_board();
+    let mut dim = lf_board::Dimension::new(lf_board::DimensionKind::Center);
+    dim.start = pt(10.0, 10.0);
+    dim.end = pt(10.0, 12.0);
+    dim.line_thickness = mm_to_iu(0.1);
+    board
+        .add_item(id(1), BoardItem::Dimension(Box::new(dim)))
+        .unwrap();
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let at = |x, y| {
+        inspector.hit_test(
+            &board,
+            pt(x, y),
+            &opts(every_layer(), PcbLayerId::DWGS_USER, 0.0),
+        )
+    };
+    // On an arm of the centre mark, away from its centre where the empty text sits.
+    assert_eq!(at(10.0, 11.5), vec![id(1)]);
+    assert_eq!(at(10.04, 8.5), vec![id(1)]);
+    assert!(at(10.5, 11.5).is_empty());
+}

@@ -1,5 +1,5 @@
 // Ported from KiCad: libs/kimath/include/math/box2.h @ 2608f6001b
-// Deliberate differences: Only BOX2I, and without the m_init flag, so Merge and Inflate are not ported yet. Extents are computed in i64 and saturate where KiCheckedCast would assert.
+// Deliberate differences: Only BOX2I, and without the m_init flag, so Merge is not ported yet. Extents are computed in i64 and saturate where KiCheckedCast would assert.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `BOX2I`: an origin and a size, either of which may be negative until normalised.
@@ -14,6 +14,35 @@ pub struct Box2I {
 
 fn checked(v: i64) -> i32 {
     v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+/// `inflateAxis`.
+fn inflate_axis(pos: &mut i32, size: &mut i32, delta: i32) {
+    let p = i64::from(*pos);
+    let s = i64::from(*size);
+    let d = i64::from(delta);
+    let (lo_limit, hi_limit) = (i64::from(i32::MIN), i64::from(i32::MAX));
+    if s >= 0 {
+        if s < -2 * d {
+            // Don't allow deflate to eat more width than there is.
+            *pos = checked(p + s / 2);
+            *size = 0;
+        } else {
+            let lo = (p - d).clamp(lo_limit, hi_limit);
+            let hi = (p + s + d).clamp(lo_limit, hi_limit);
+            *pos = lo as i32;
+            *size = checked(hi - lo);
+        }
+    } else if s > 2 * d {
+        *pos = checked(p - s / 2);
+        *size = 0;
+    } else {
+        // A negative size: the position is the high edge.
+        let hi = (p + d).clamp(lo_limit, hi_limit);
+        let lo = (p + s - d).clamp(lo_limit, hi_limit);
+        *pos = hi as i32;
+        *size = checked(lo - hi);
+    }
 }
 
 impl Box2I {
@@ -55,6 +84,14 @@ impl Box2I {
 
     pub fn translate(&mut self, by: Vector2I) {
         self.origin = self.origin + by;
+    }
+
+    /// `Inflate( dx, dy )`: grows the box by `dx` on the left and right and `dy` on the top and
+    /// bottom; a negative amount shrinks it, but never past nothing.
+    pub fn inflate(&mut self, dx: i32, dy: i32) -> &mut Self {
+        inflate_axis(&mut self.origin.x, &mut self.size.x, dx);
+        inflate_axis(&mut self.origin.y, &mut self.size.y, dy);
+        self
     }
 
     /// A point on an edge counts as inside.

@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/collectors.cpp (GENERAL_COLLECTOR::Inspect, GENERAL_COLLECTOR::Collect), pcbnew/tools/pcb_selection_tool.cpp (getCollectorsGuide, collectAtPoint: the guide the selection tool builds), pcbnew/collectors.h (GENERAL_COLLECTORS_GUIDE), and each type's HitTest: pcbnew/pcb_track.cpp (PCB_TRACK, PCB_ARC, PCB_VIA), pcbnew/pad.cpp (PAD), common/eda_shape.cpp (EDA_SHAPE::hitTest), pcbnew/zone.cpp (HitTestForCorner, HitTestForEdge, HitTestFilledArea), pcbnew/footprint.cpp (FOOTPRINT::HitTest, HitTestAccurate), common/eda_text.cpp (EDA_TEXT::TextHitTest), pcbnew/pcb_textbox.cpp, pcbnew/pcb_table.cpp, pcbnew/pcb_dimension.cpp, pcbnew/pcb_target.cpp, pcbnew/pcb_point.cpp, pcbnew/pcb_barcode.cpp, pcbnew/pcb_reference_image.cpp, pcbnew/pcb_group.cpp @ 2608f6001b
-// Deliberate differences: the guide is the selection tool's with every element (footprints on both sides, pads, vias, tracks, text, values, references) shown and zone fills shown, so fills are hit. `HitOptions` carries only board layers, so they stand in for KiCad's separate pad, via and footprint switches: a pad, via or zone is hit only when one of its layers is shown, and a footprint only when one of its children's layers is (or it has none). The collector's preferred-layer split stays: items on the active layer come first, then the rest, each in `BOARD::Visit` order. Shapes are tested on `crate::geometry`'s flattened shapes: a rectangle's rounded corners are square, an ellipse is its polygon, a hatched fill counts as filled, and line endings (arrows) aren't tested. A dimension is tested on its text only, until its `Update` is ported. A pad's bounding-radius shortcut is left out. Drill maps have no shape and are never hit, as groups and generators never are in KiCad.
+// Deliberate differences: the guide is the selection tool's with every element (footprints on both sides, pads, vias, tracks, text, values, references) shown and zone fills shown, so fills are hit. `HitOptions` carries only board layers, so they stand in for KiCad's separate pad, via and footprint switches: a pad, via or zone is hit only when one of its layers is shown, and a footprint only when one of its children's layers is (or it has none). The collector's preferred-layer split stays: items on the active layer come first, then the rest, each in `BOARD::Visit` order. Shapes are tested on `crate::geometry`'s flattened shapes: a rectangle's rounded corners are square, an ellipse is its polygon, a hatched fill counts as filled, and line endings (arrows) aren't tested. A dimension is tested on its text and on the shapes `lf_board::pcb_dimension_update` works out. A pad's bounding-radius shortcut is left out. Drill maps have no shape and are never hit, as groups and generators never are in KiCad.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Hit testing: every item under a point, in KiCad's collector order, and the shapes it is
@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lf_board::pad_shape::effective_hole_shape;
+use lf_board::pcb_dimension_update::{DimShape, dimension_drawing};
 use lf_board::{Board, BoardItem, ItemId, PcbLayerId};
 use lf_geom::flatten::arc_points;
 use lf_geom::{IU_PER_MM, Vector2I, ki_round};
@@ -503,9 +504,25 @@ pub(crate) fn item_prims(
             }];
         }
         BoardItem::Dimension(dim) => {
-            // `TextHitTest`; the dimension's own lines wait for `Update`.
+            // `TextHitTest`, then each of the shapes `Update` draws, out to half the line
+            // thickness. `SHAPE_CIRCLE::Collide` takes in the whole disc.
             let (_, _, corners) = text_box(board, variables, &dim.text, fp);
-            return vec![Prim::Box { corners }];
+            let mut prims = vec![Prim::Box { corners }];
+            let half = f64::from(dim.line_thickness / 2);
+            for shape in dimension_drawing(dim, t).shapes {
+                prims.push(match shape {
+                    DimShape::Segment { start, end } => Prim::Stroke {
+                        points: vec![f(start), f(end)],
+                        half,
+                        closed: false,
+                    },
+                    DimShape::Circle { center, radius } => Prim::Disc {
+                        center: f(center),
+                        radius: f64::from(radius) + half,
+                    },
+                });
+            }
+            return prims;
         }
         _ => {}
     }
