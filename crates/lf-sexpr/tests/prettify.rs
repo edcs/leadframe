@@ -108,3 +108,18 @@ fn token_round_trips_through_text() {
     assert_eq!(Token::from_str("not_a_keyword"), None);
     assert_eq!(Token::from_str("xy"), Some(Token::Xy));
 }
+
+#[test]
+fn long_whitespace_runs_are_linear() {
+    // Long runs of blanks, after an opening paren and inside a quoted string.
+    let blanks = " ".repeat(300_000);
+    let compact = format!("(a ({blanks}b) \"{blanks}\" c)");
+    let start = std::time::Instant::now();
+    let out = prettify(&compact, FormatMode::Normal);
+    assert!(out.contains(&format!("\"{blanks}\"")));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "prettify took {:?}",
+        start.elapsed()
+    );
+}
