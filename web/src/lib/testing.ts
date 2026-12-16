@@ -26,6 +26,9 @@ export class FakeViewer {
   previews: [string, number, number][] = [];
   loaded: { text: string; revision: number }[] = [];
   rev = 0;
+  /** Makes `apply_change_set` and `preview_move` throw, as the wasm viewer does on bad input. */
+  throwOnApply = false;
+  throwOnPreview = false;
 
   footprints() {
     return this.footprintList;
@@ -40,6 +43,7 @@ export class FakeViewer {
     return new Float64Array([x * 10, y * 10]);
   }
   preview_move(id: string, x: number, y: number) {
+    if (this.throwOnPreview) throw new Error(`no footprint ${id}`);
     this.previews.push([id, x, y]);
     this.calls.push('preview_move');
   }
@@ -54,6 +58,7 @@ export class FakeViewer {
     this.rev = revision;
   }
   apply_change_set(json: string) {
+    if (this.throwOnApply) throw new Error('bad change set');
     const set = JSON.parse(json) as { revision: number };
     if (set.revision <= this.rev) return false;
     this.rev = set.revision;
@@ -82,13 +87,15 @@ export class FakeLink {
   commands: Record<string, unknown>[] = [];
   subscribed: string[] = [];
   reloaded: string[] = [];
+  /** False makes `subscribe` fail, as when the connection is down. */
+  connected = true;
   reply: (envelope: Record<string, unknown>) => Promise<unknown> = async () => ({
     revision: 1,
     changed: [{ id: 'a', kind: 'footprint', deleted: false }],
   });
   subscribe(board: string) {
     this.subscribed.push(board);
-    return true;
+    return this.connected;
   }
   reload(board: string) {
     this.reloaded.push(board);

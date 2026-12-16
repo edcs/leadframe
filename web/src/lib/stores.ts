@@ -66,6 +66,14 @@ export function normaliseAngle(degrees: number): number {
   return a;
 }
 
+/** Whether the server's name for a board is the one asked for: the same, or the same file
+ * named from the project directory (`./a.kicad_pcb`) or by an absolute path. */
+export function sameBoard(requested: string | null, served: string): boolean {
+  if (requested === null) return true;
+  const asked = requested.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+  return asked === served || asked.endsWith(`/${served}`);
+}
+
 const NOTICE_MS = 4000;
 /** How long a command waits for the change set of the one before it. */
 const SETTLE_MS = 500;
@@ -98,8 +106,13 @@ export class BoardStore {
   private awaiting = true;
   /** True after a stale viewer asked for a snapshot, until one arrives. */
   private resubscribing = false;
-  /** The newest revision a command result has announced. */
+  /** The newest revision a command result has announced, for the board shown now. */
   private announced = 0;
+  /** The board last asked for, as it was asked for. */
+  private requested: string | null = null;
+  /** The board shown before the one asked for, whose frames can still come: the server has
+   * no unsubscribe, so a client stays subscribed to every board it has opened. */
+  private previous: string | null = null;
   /** The end of the queue of conditional commands. */
   private tail: Promise<unknown> = Promise.resolve();
 
@@ -144,7 +157,10 @@ export class BoardStore {
         break;
       case 'error':
         // An error with no command id answers a subscribe or a reload, so no board is coming.
-        if (frame.id === null) this.say(frame.error.message, true);
+        if (frame.id === null) {
+          this.resubscribing = false;
+          this.say(frame.error.message, true);
+        }
         break;
       default:
         // `result` and `error` frames answer commands; the connection settles those.
@@ -161,14 +177,23 @@ export class BoardStore {
   }
 
   private loadSnapshot(frame: Extract<ServerFrame, { type: 'snapshot' }>): void {
-    // The first snapshot names the board the way the server does, which can differ from what
-    // was asked for (`./a.kicad_pcb` or an absolute path), so it is adopted, not compared.
-    if (!this.awaiting && this.isOtherBoard(frame.board)) return;
+    if (this.awaiting) {
+      // The snapshot names the board the way the server does, which can differ from what was
+      // asked for (`./a.kicad_pcb` or an absolute path). While another board's frames can
+      // still come, only one that matches the request is adopted.
+      if (this.previous !== null && !sameBoard(this.requested, frame.board)) return;
+    } else if (this.isOtherBoard(frame.board)) {
+      return;
+    }
     this.awaiting = false;
     this.resubscribing = false;
     this.viewer.load_snapshot(frame.text, frame.revision, JSON.stringify(frame.text_variables ?? {}));
     this.board.set(frame.board);
     this.revision.set(frame.revision);
+    // Revisions count from this snapshot: a board switched to, or a server restarted, starts
+    // again lower, and an older announcement would make every command expect a revision the
+    // board never reaches.
+    this.announced = frame.revision;
     this.conflict.set(false);
     this.refresh();
   }
@@ -178,12 +203,15 @@ export class BoardStore {
     // The viewer ignores what isn't newer; the store has to agree, or the status bar would
     // name an origin for a change the picture doesn't show.
     if (frame.revision <= get(this.revision)) return;
+    let failed = false;
     try {
       this.viewer.apply_change_set(JSON.stringify(frame));
     } catch {
-      // The viewer now holds a half-applied board; the check below fetches a fresh one.
+      // The viewer may hold a half-applied board: nothing below is taken from this change
+      // set, and a fresh snapshot replaces the board.
+      failed = true;
     }
-    if (this.viewer.is_stale()) {
+    if (failed || this.viewer.is_stale()) {
       // One request per episode: every change set until the snapshot arrives finds it stale.
       if (!this.resubscribing) {
         this.resubscribing = true;
@@ -213,7 +241,12 @@ export class BoardStore {
   // Choosing a board.
 
   openBoard(name: string): void {
+    const shown = get(this.board);
+    if (!this.awaiting && shown !== null) this.previous = shown;
     this.awaiting = true;
+    this.requested = name;
+    this.announced = 0;
+    this.revision.set(0);
     this.board.set(name);
     this.selection.set(null);
     this.selectedAt.set(null);
@@ -223,7 +256,9 @@ export class BoardStore {
   /** Subscribes to the current board again, as after a reconnect. */
   resubscribe(): void {
     const board = get(this.board);
-    if (board) this.link.subscribe(board);
+    // Not sent (the connection is down): the next open subscribes again, so no episode is
+    // left waiting for a snapshot that won't come.
+    if (!board || !this.link.subscribe(board)) this.resubscribing = false;
   }
 
   // Selection and the view.

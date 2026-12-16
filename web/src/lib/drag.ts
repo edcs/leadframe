@@ -84,7 +84,16 @@ export class PointerController {
       const x = round(at.x - m.grab.x);
       const y = round(at.y - m.grab.y);
       m.last = { x, y };
-      this.viewer.preview_move(m.id, x, y);
+      try {
+        this.viewer.preview_move(m.id, x, y);
+      } catch {
+        // The footprint went away under the drag (an agent deleted it, or a snapshot replaced
+        // the board): drop the drag.
+        this.mode = { kind: 'idle' };
+        this.rollBack();
+        this.store.say('The footprint being dragged is gone.');
+        return;
+      }
       this.store.setPreview(x, y);
       this.store.invalidate();
     } else if (m.kind === 'background') {
