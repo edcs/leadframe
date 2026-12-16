@@ -1,0 +1,783 @@
+// Ported from KiCad: none (Leadframe's command dispatcher)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Running commands against open boards.
+//!
+//! An edit is staged against the board as it is: the transform runs on the board, the states
+//! of the footprint and everything it owns are taken before and after, and the board is put
+//! back. Those states become a [`Commit`], which the history applies, so every change goes
+//! through `lf_commit::apply` and can be undone.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+
+use lf_board::{Board, BoardChild, BoardError, BoardItem, ItemId, Kiid};
+use lf_commit::{Change, Commit, Origin, apply, revert};
+use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::command::{Command, Envelope};
+use crate::document::{Document, file_error};
+use crate::error::{ApiError, ErrorCode};
+use crate::result::{
+    BoardInfo, BoardSummary, ChangeSet, ChangedItem, FootprintList, ItemDetail, ItemSummary,
+    LayerInfo, Mutation, OpenBoards, Saved,
+};
+use crate::view;
+
+/// The largest coordinate a board holds, in millimetres: `i32::MAX` nanometres.
+const MAX_MM: f64 = i32::MAX as f64 / lf_geom::IU_PER_MM;
+
+/// What a command returns: its result as JSON, and the change set to send every client when
+/// it changed the board.
+pub type Outcome = (Value, Option<ChangeSet>);
+
+/// The open boards of one workspace directory. `open_board` can only open files inside it.
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    root: PathBuf,
+    documents: Vec<Document>,
+}
+
+impl Workspace {
+    pub fn new(root: impl AsRef<Path>) -> Workspace {
+        Workspace {
+            root: root.as_ref().to_path_buf(),
+            documents: Vec::new(),
+        }
+    }
+
+    /// The workspace directory.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The open boards, in the order they were opened.
+    pub fn documents(&self) -> &[Document] {
+        &self.documents
+    }
+
+    /// Runs one command. A refused command changes nothing.
+    pub fn execute(&mut self, envelope: Envelope, origin: Origin) -> Result<Outcome, ApiError> {
+        match &envelope.command {
+            Command::OpenBoard { path } => {
+                let index = self.open(path)?;
+                Ok((to_json(&board_info(&self.documents[index]))?, None))
+            }
+            Command::ListOpen => {
+                let boards = self.documents.iter().map(board_info).collect();
+                Ok((to_json(&OpenBoards { boards })?, None))
+            }
+            _ => {
+                let index = self.find(envelope.board.as_deref())?;
+                self.documents[index].execute(envelope, origin)
+            }
+        }
+    }
+
+    /// Opens the board at `path`, relative to the workspace, or finds it if it is open.
+    fn open(&mut self, path: &str) -> Result<usize, ApiError> {
+        let relative = Path::new(path);
+        if path.is_empty() || relative.extension().is_none_or(|e| e != "kicad_pcb") {
+            return Err(ApiError::invalid(format!(
+                "{path:?} is not a .kicad_pcb file"
+            )));
+        }
+        let root = self
+            .root
+            .canonicalize()
+            .map_err(|e| file_error(&self.root, &e))?;
+        let full = root
+            .join(relative)
+            .canonicalize()
+            .map_err(|e| file_error(relative, &e))?;
+        let Ok(inside) = full.strip_prefix(&root) else {
+            return Err(ApiError::invalid(format!(
+                "{path:?} is outside the workspace directory"
+            )));
+        };
+        if let Some(index) = self.documents.iter().position(|d| d.path == full) {
+            return Ok(index);
+        }
+        let key = inside
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        self.documents.push(Document::open(&full, key)?);
+        Ok(self.documents.len() - 1)
+    }
+
+    /// The board a command goes to: the one with this handle, path or file name, or the only
+    /// one open.
+    fn find(&self, board: Option<&str>) -> Result<usize, ApiError> {
+        let Some(name) = board else {
+            return match self.documents.len() {
+                0 => Err(ApiError::not_found(
+                    "no board is open; use open_board first",
+                )),
+                1 => Ok(0),
+                n => Err(ApiError::new(
+                    ErrorCode::AmbiguousBoard,
+                    format!("{n} boards are open; say which with `board`"),
+                )),
+            };
+        };
+        if let Some(i) = self
+            .documents
+            .iter()
+            .position(|d| d.key == name || d.path == Path::new(name))
+        {
+            return Ok(i);
+        }
+        let by_file: Vec<usize> = self
+            .documents
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.path.file_name().is_some_and(|f| f == name))
+            .map(|(i, _)| i)
+            .collect();
+        match by_file.as_slice() {
+            [i] => Ok(*i),
+            [] => Err(ApiError::not_found(format!("no open board is {name:?}"))),
+            _ => Err(ApiError::new(
+                ErrorCode::AmbiguousBoard,
+                format!("several open boards are called {name:?}; give the path"),
+            )),
+        }
+    }
+}
+
+fn board_info(doc: &Document) -> BoardInfo {
+    BoardInfo {
+        board: doc.key.clone(),
+        path: doc.path.display().to_string(),
+        revision: doc.revision(),
+        dirty: doc.dirty,
+        lossless_save: doc.lossy.is_none(),
+        lossy_reason: doc.lossy.clone(),
+        project_loaded: doc.project.is_some(),
+    }
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<Value, ApiError> {
+    serde_json::to_value(value).map_err(|e| ApiError::internal(format!("result: {e}")))
+}
+
+impl Document {
+    /// Runs one command on this board. `open_board` and `list_open` belong to the
+    /// [`Workspace`]. A refused command changes nothing.
+    pub fn execute(&mut self, envelope: Envelope, origin: Origin) -> Result<Outcome, ApiError> {
+        let Envelope {
+            expected_revision,
+            command,
+            ..
+        } = envelope;
+        let batch_revision = match &command {
+            Command::Batch {
+                expected_revision, ..
+            } => *expected_revision,
+            _ => None,
+        };
+        let current = self.revision();
+        let expected = match (expected_revision, batch_revision) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(ApiError {
+                    message: format!(
+                        "the envelope expects revision {a} and the batch {b}; the board is at revision {current}"
+                    ),
+                    ..ApiError::revision_mismatch(a, current)
+                });
+            }
+            (a, b) => a.or(b),
+        };
+        if let Some(expected) = expected
+            && expected != current
+        {
+            return Err(ApiError::revision_mismatch(expected, current));
+        }
+
+        match command {
+            Command::OpenBoard { .. } | Command::ListOpen => Err(ApiError::unsupported(
+                "open_board and list_open go to the workspace, not to one board",
+            )),
+            Command::BoardSummary => Ok((to_json(&self.summary())?, None)),
+            Command::ListFootprints { filter } => {
+                Ok((to_json(&self.footprints(filter.as_deref()))?, None))
+            }
+            Command::GetItem { id } => Ok((to_json(&self.item_detail(&id)?)?, None)),
+            command @ (Command::MoveFootprint { .. } | Command::RotateFootprint { .. }) => {
+                let changes = self.stage(&command)?;
+                self.commit(command.name(), changes, origin)
+            }
+            Command::Batch { commands, .. } => {
+                let changes = self.stage_batch(&commands)?;
+                self.commit("batch", changes, origin)
+            }
+            Command::Undo => {
+                if !self.history.can_undo() {
+                    return Err(ApiError::new(
+                        ErrorCode::NothingToUndo,
+                        "there is nothing to undo",
+                    ));
+                }
+                let applied = self.history.undo(&mut self.board).ok_or_else(|| {
+                    ApiError::internal("the board no longer matches its history; nothing undone")
+                })?;
+                self.dirty = true;
+                self.changed(&applied.changes, origin)
+            }
+            Command::Redo => {
+                if !self.history.can_redo() {
+                    return Err(ApiError::new(
+                        ErrorCode::NothingToRedo,
+                        "there is nothing to redo",
+                    ));
+                }
+                let applied = self.history.redo(&mut self.board).ok_or_else(|| {
+                    ApiError::internal("the board no longer matches its history; nothing redone")
+                })?;
+                self.dirty = true;
+                self.changed(&applied.changes, origin)
+            }
+            Command::Save { force } => {
+                self.save(force)?;
+                let saved = Saved {
+                    path: self.path.display().to_string(),
+                    revision: self.revision(),
+                };
+                Ok((to_json(&saved)?, None))
+            }
+            Command::RenderPng { .. } => Err(ApiError::unsupported(
+                "render_png is not available in this version",
+            )),
+        }
+    }
+
+    /// Applies the changes as one commit. No changes make no commit: the revision stays.
+    fn commit(
+        &mut self,
+        message: &str,
+        changes: Vec<Change>,
+        origin: Origin,
+    ) -> Result<Outcome, ApiError> {
+        if changes.is_empty() {
+            let mutation = Mutation {
+                revision: self.revision(),
+                changed: Vec::new(),
+            };
+            return Ok((to_json(&mutation)?, None));
+        }
+        let commit = Commit::new(message, origin.clone(), changes);
+        let applied = commit.changes.clone();
+        self.history
+            .commit(&mut self.board, commit)
+            .map_err(|e| ApiError::internal(format!("the change was refused: {e}")))?;
+        self.dirty = true;
+        self.changed(&applied, origin)
+    }
+
+    /// The result and change set of changes now on the board.
+    fn changed(&self, changes: &[Change], origin: Origin) -> Result<Outcome, ApiError> {
+        let roots = top_level_roots(&self.board, changes);
+        let mut items = Vec::with_capacity(roots.len());
+        let mut summaries = Vec::with_capacity(roots.len());
+        for (id, kind) in roots {
+            match self.board.item(&id) {
+                Some(item) => {
+                    let sexpr = written(&self.board, &id).map_err(|e| {
+                        ApiError::internal(format!("item {id} can't be written: {e}"))
+                    })?;
+                    items.push(ChangedItem {
+                        id: id.to_string(),
+                        deleted: false,
+                        sexpr,
+                    });
+                    summaries.push(self.item_summary(&id, item));
+                }
+                None => {
+                    items.push(ChangedItem {
+                        id: id.to_string(),
+                        deleted: true,
+                        sexpr: None,
+                    });
+                    summaries.push(ItemSummary {
+                        id: id.to_string(),
+                        kind: kind.to_string(),
+                        deleted: true,
+                        reference: None,
+                        position_mm: None,
+                        rotation_deg: None,
+                    });
+                }
+            }
+        }
+        let revision = self.revision();
+        let mutation = Mutation {
+            revision,
+            changed: summaries,
+        };
+        let change_set = ChangeSet {
+            revision,
+            origin,
+            items,
+        };
+        Ok((to_json(&mutation)?, Some(change_set)))
+    }
+
+    fn item_summary(&self, id: &ItemId, item: &BoardItem) -> ItemSummary {
+        let mut summary = ItemSummary {
+            id: id.to_string(),
+            kind: view::kind_name(item).to_string(),
+            deleted: false,
+            reference: None,
+            position_mm: None,
+            rotation_deg: None,
+        };
+        if let BoardItem::Footprint(fp) = item {
+            summary.reference = Some(view::field_text(&self.board, fp, "Reference"));
+            summary.position_mm = Some(view::point_mm(fp.position()));
+            summary.rotation_deg = Some(fp.orientation().as_degrees());
+        }
+        summary
+    }
+
+    /// The changes of a batch: each command is staged and applied in turn, so the next sees
+    /// it, then all are taken back off and merged into one set of changes.
+    fn stage_batch(&mut self, commands: &[Command]) -> Result<Vec<Change>, ApiError> {
+        let mut applied: Vec<Commit> = Vec::new();
+        let mut failure = None;
+        for (index, command) in commands.iter().enumerate() {
+            let step = match command {
+                Command::MoveFootprint { .. } | Command::RotateFootprint { .. } => {
+                    self.stage(command)
+                }
+                other => Err(ApiError::unsupported(format!(
+                    "{} can't go in a batch; only move_footprint and rotate_footprint can",
+                    other.name()
+                ))),
+            };
+            let result = step.and_then(|changes| {
+                let commit = Commit::new(command.name(), Origin::Server, changes);
+                apply(&mut self.board, &commit)
+                    .map(|()| commit)
+                    .map_err(|e| ApiError::internal(format!("the change was refused: {e}")))
+            });
+            match result {
+                Ok(commit) => applied.push(commit),
+                Err(e) => {
+                    failure = Some(e.in_batch(index));
+                    break;
+                }
+            }
+        }
+        // Back to the board as it was, whatever happened: every step is tried, so one that
+        // won't come off doesn't leave the others on.
+        let mut stuck = Vec::new();
+        for (index, commit) in applied.iter().enumerate().rev() {
+            if let Err(e) = revert(&mut self.board, commit) {
+                stuck.push(format!("step {index}: {e}"));
+            }
+        }
+        if !stuck.is_empty() {
+            return Err(ApiError::internal(format!(
+                "batch steps couldn't be taken back: {}",
+                stuck.join("; ")
+            )));
+        }
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        Ok(merge(applied.into_iter().flat_map(|c| c.changes)))
+    }
+
+    /// The changes one edit command would make. The board is left as it was.
+    fn stage(&mut self, command: &Command) -> Result<Vec<Change>, ApiError> {
+        match command {
+            Command::MoveFootprint { id, x, y } => {
+                let target = self.resolve_footprint(id)?;
+                let pos = Vector2I::new(coordinate("x", *x)?, coordinate("y", *y)?);
+                self.staged(&target, |board| board.set_footprint_position(&target, pos))
+            }
+            Command::RotateFootprint { id, angle } => {
+                let target = self.resolve_footprint(id)?;
+                if !angle.is_finite() {
+                    return Err(ApiError::invalid(format!("angle {angle} is not finite")));
+                }
+                let mut angle = EdaAngle::from_degrees(*angle);
+                angle.normalize180();
+                self.staged(&target, |board| {
+                    board.set_footprint_orientation(&target, angle)
+                })
+            }
+            other => Err(ApiError::internal(format!(
+                "{} is not an edit",
+                other.name()
+            ))),
+        }
+    }
+
+    /// Runs a transform of the footprint `id` and gives the changes it makes to the footprint
+    /// and everything it owns, putting those items back as they were.
+    fn staged(
+        &mut self,
+        id: &ItemId,
+        transform: impl FnOnce(&mut Board) -> Result<(), BoardError>,
+    ) -> Result<Vec<Change>, ApiError> {
+        let ids = subtree(&self.board, id);
+        let before: Vec<(ItemId, BoardItem)> = ids
+            .iter()
+            .filter_map(|k| self.board.item(k).map(|item| (*k, item.clone())))
+            .collect();
+        let result = transform(&mut self.board);
+        let mut changes = Vec::new();
+        for (key, old) in before {
+            let new = self.board.replace_item(&key, old.clone());
+            if let Some(new) = new
+                && new != old
+                && result.is_ok()
+            {
+                changes.push(Change {
+                    id: key,
+                    before: Some(old),
+                    after: Some(new),
+                });
+            }
+        }
+        result.map_err(|e| board_error(&e))?;
+        Ok(changes)
+    }
+
+    /// A footprint by UUID or by a reference only one footprint has.
+    fn resolve_footprint(&self, id: &str) -> Result<ItemId, ApiError> {
+        let key = resolve(&self.board, id)?;
+        match self.board.item(&key) {
+            Some(BoardItem::Footprint(_)) => Ok(key),
+            Some(item) => Err(ApiError::invalid(format!(
+                "{id} is a {}, not a footprint",
+                view::kind_name(item)
+            ))),
+            None => Err(ApiError::not_found(format!("no item {id}"))),
+        }
+    }
+
+    fn summary(&self) -> BoardSummary {
+        let board = &self.board;
+        let layers = board
+            .layers
+            .iter()
+            .map(|(id, def)| LayerInfo {
+                name: def.name.clone(),
+                user_name: (!def.user_name.is_empty()).then(|| def.user_name.clone()),
+                kind: if id.is_copper() {
+                    def.layer_type.show().to_string()
+                } else {
+                    "user".to_string()
+                },
+            })
+            .collect();
+        let mut counts = std::collections::BTreeMap::new();
+        for (_, item) in board.items() {
+            *counts.entry(view::kind_name(item).to_string()).or_insert(0) += 1;
+        }
+        let aux = board.design_settings.aux_origin;
+        let grid = board.design_settings.grid_origin;
+        BoardSummary {
+            board: self.key.clone(),
+            revision: self.revision(),
+            dirty: self.dirty,
+            layers,
+            copper_layers: board.layers.copper_layer_count(),
+            outline_bbox_mm: view::outline_extent(board).to_mm(),
+            counts,
+            raw_nodes: board.raw_node_count(),
+            // The unconnected net (code 0, no name) isn't a net.
+            nets: board.nets.iter().filter(|n| !n.name.is_empty()).count(),
+            aux_origin_mm: view::point_mm(Vector2I::new(aux.0, aux.1)),
+            grid_origin_mm: view::point_mm(Vector2I::new(grid.0, grid.1)),
+            project_loaded: self.project.is_some(),
+        }
+    }
+
+    fn footprints(&self, filter: Option<&str>) -> FootprintList {
+        let needle = filter.map(str::to_lowercase);
+        let footprints = self
+            .board
+            .children
+            .iter()
+            .filter_map(|child| match child {
+                BoardChild::Item(id) => match self.board.item(id) {
+                    Some(BoardItem::Footprint(fp)) => {
+                        Some(view::footprint_summary(&self.board, id, fp))
+                    }
+                    _ => None,
+                },
+                BoardChild::Raw(_) => None,
+            })
+            .filter(|f| {
+                needle.as_deref().is_none_or(|n| {
+                    [&f.reference, &f.value, &f.lib_id]
+                        .iter()
+                        .any(|s| s.to_lowercase().contains(n))
+                })
+            })
+            .collect();
+        FootprintList {
+            revision: self.revision(),
+            footprints,
+        }
+    }
+
+    fn item_detail(&self, id: &str) -> Result<ItemDetail, ApiError> {
+        let key = resolve(&self.board, id)?;
+        let item = self
+            .board
+            .item(&key)
+            .ok_or_else(|| ApiError::not_found(format!("no item {id}")))?;
+        let owners = owner_map(&self.board, &[]);
+        let owner = owners.get(&key).copied();
+        let sexpr = written(&self.board, &key)
+            .map_err(|e| ApiError::unsupported(format!("item {id} can't be written yet: {e}")))?;
+        let mut detail = ItemDetail {
+            id: key.to_string(),
+            kind: view::kind_name(item).to_string(),
+            owner: owner.map(|o| o.to_string()),
+            sexpr,
+            footprint: None,
+            pad: None,
+        };
+        match item {
+            BoardItem::Footprint(fp) => {
+                detail.footprint = Some(view::footprint_detail(&self.board, &key, fp));
+            }
+            BoardItem::Pad(pad) => {
+                let transform = owner.and_then(|o| match self.board.item(&o) {
+                    Some(BoardItem::Footprint(fp)) => Some(fp.transform),
+                    _ => None,
+                });
+                detail.pad = Some(view::pad_info(&key, pad, transform.as_ref()));
+            }
+            _ => {}
+        }
+        Ok(detail)
+    }
+}
+
+/// The item as the board file writes it, or `None` when KiCad writes nothing for it.
+fn written(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::WriteError> {
+    lf_pcb_io::item_to_sexpr_in(board, id).map(|text| (!text.is_empty()).then_some(text))
+}
+
+/// Finds an item by UUID, or a footprint by a reference designator only one footprint has.
+pub fn resolve(board: &Board, id: &str) -> Result<ItemId, ApiError> {
+    if Kiid::sniff_test(id)
+        && let Some(kiid) = Kiid::parse(id)
+    {
+        return if board.item(&kiid).is_some() {
+            Ok(kiid)
+        } else {
+            Err(ApiError::not_found(format!("no item has the UUID {id}")))
+        };
+    }
+    if id.is_empty() {
+        return Err(ApiError::not_found("an empty id names nothing"));
+    }
+    let matches: Vec<ItemId> = board
+        .items()
+        .filter_map(|(key, item)| match item {
+            BoardItem::Footprint(fp) if view::field_text(board, fp, "Reference") == id => {
+                Some(*key)
+            }
+            _ => None,
+        })
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(ApiError::not_found(format!(
+            "no item has the UUID or reference {id:?}"
+        ))),
+        many => Err(ApiError::new(
+            ErrorCode::AmbiguousRef,
+            format!(
+                "{} footprints have the reference {id:?}; use a UUID: {}",
+                many.len(),
+                many.iter()
+                    .map(|k| k.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
+}
+
+/// [`resolve`], for a footprint.
+pub fn resolve_footprint(board: &Board, id: &str) -> Result<ItemId, ApiError> {
+    let key = resolve(board, id)?;
+    match board.item(&key) {
+        Some(BoardItem::Footprint(_)) => Ok(key),
+        _ => Err(ApiError::invalid(format!("{id} is not a footprint"))),
+    }
+}
+
+/// A coordinate in millimetres as internal units, if it is on the board's range.
+fn coordinate(name: &str, mm: f64) -> Result<i32, ApiError> {
+    if !mm.is_finite() || mm.abs() > MAX_MM {
+        return Err(ApiError::invalid(format!(
+            "{name} = {mm} mm is not a finite number within ±{MAX_MM} mm"
+        )));
+    }
+    Ok(mm_to_iu(mm))
+}
+
+fn board_error(e: &BoardError) -> ApiError {
+    match e {
+        BoardError::NoSuchItem(_) => ApiError::not_found(e.to_string()),
+        BoardError::NotAFootprint(_) => ApiError::invalid(e.to_string()),
+        BoardError::UntypedFootprintChild { .. } | BoardError::FlipRewritesImage { .. } => {
+            ApiError::unsupported(e.to_string())
+        }
+        BoardError::DuplicateId(_) => ApiError::internal(e.to_string()),
+    }
+}
+
+/// The item and everything it owns, at any depth.
+fn subtree(board: &Board, id: &ItemId) -> Vec<ItemId> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack = vec![*id];
+    while let Some(key) = stack.pop() {
+        if !seen.insert(key) {
+            continue;
+        }
+        out.push(key);
+        if let Some(item) = board.item(&key) {
+            stack.extend(Board::referenced_ids(item));
+        }
+    }
+    out
+}
+
+/// Merges successive changes: one change per item, from its first state to its last. An item
+/// that ends as it began drops out.
+fn merge(changes: impl Iterator<Item = Change>) -> Vec<Change> {
+    let mut order: Vec<ItemId> = Vec::new();
+    let mut merged: HashMap<ItemId, Change> = HashMap::new();
+    for change in changes {
+        match merged.get_mut(&change.id) {
+            Some(existing) => existing.after = change.after,
+            None => {
+                order.push(change.id);
+                merged.insert(change.id, change);
+            }
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|id| merged.remove(&id))
+        .filter(|c| c.before != c.after)
+        .collect()
+}
+
+/// Each owned item's owner: from the board, and from the before-states of `changes` for
+/// items that are gone.
+fn owner_map(board: &Board, changes: &[Change]) -> HashMap<ItemId, ItemId> {
+    let mut owners = HashMap::new();
+    for change in changes {
+        if let Some(before) = &change.before {
+            for child in Board::referenced_ids(before) {
+                owners.insert(child, change.id);
+            }
+        }
+    }
+    for (id, item) in board.items() {
+        for child in Board::referenced_ids(item) {
+            owners.insert(child, *id);
+        }
+    }
+    owners
+}
+
+/// The top-level items the changes touch, each once, in the order first touched, with the
+/// kind each had.
+fn top_level_roots(board: &Board, changes: &[Change]) -> Vec<(ItemId, &'static str)> {
+    let owners = owner_map(board, changes);
+    let mut seen = HashSet::new();
+    let mut roots = Vec::new();
+    for change in changes {
+        let mut root = change.id;
+        let mut steps = 0;
+        while let Some(owner) = owners.get(&root) {
+            root = *owner;
+            steps += 1;
+            if steps > owners.len() {
+                break; // An ownership loop; the model forbids it.
+            }
+        }
+        if seen.insert(root) {
+            let kind = board
+                .item(&root)
+                .or_else(|| {
+                    changes
+                        .iter()
+                        .find(|c| c.id == root)
+                        .and_then(|c| c.before.as_ref().or(c.after.as_ref()))
+                })
+                .map_or("item", view::kind_name);
+            roots.push((root, kind));
+        }
+    }
+    roots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinates_beyond_the_range_are_refused() {
+        assert_eq!(coordinate("x", MAX_MM).unwrap(), i32::MAX);
+        assert!(coordinate("x", MAX_MM * 1.000_001).is_err());
+        assert!(coordinate("x", f64::NAN).is_err());
+        assert_eq!(coordinate("x", -0.000_000_5).unwrap(), -1);
+    }
+
+    #[test]
+    fn merging_keeps_the_first_before_and_the_last_after() {
+        let id = Kiid::from_bytes([1; 16]);
+        let a = BoardItem::Group(Box::default());
+        let b = BoardItem::Group(Box::new(lf_board::Group {
+            name: "b".into(),
+            ..Default::default()
+        }));
+        let change = |before: &BoardItem, after: &BoardItem| Change {
+            id,
+            before: Some(before.clone()),
+            after: Some(after.clone()),
+        };
+        let merged = merge([change(&a, &b), change(&b, &a)].into_iter());
+        assert!(merged.is_empty(), "back where it began");
+        let merged = merge([change(&a, &b), change(&b, &b)].into_iter());
+        assert_eq!(merged, vec![change(&a, &b)]);
+    }
+
+    /// An empty group is on the board, but KiCad writes nothing for it: no text, not an empty
+    /// one.
+    #[test]
+    fn an_item_kicad_writes_nothing_for_has_no_text() {
+        let mut board = Board::new(lf_board::Header {
+            version: lf_pcb_io::SEXPR_BOARD_FILE_VERSION,
+            generator: "pcbnew".into(),
+            generator_version: None,
+        });
+        let id = Kiid::from_bytes([7; 16]);
+        board
+            .add_item(id, BoardItem::Group(Box::default()))
+            .unwrap();
+        assert_eq!(written(&board, &id).unwrap(), None);
+    }
+}

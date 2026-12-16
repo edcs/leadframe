@@ -1,0 +1,675 @@
+// Ported from KiCad: none (Leadframe's public command interface)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::path::{Path, PathBuf};
+
+use lf_api::{ApiError, Command, Envelope, ErrorCode, Workspace};
+use lf_board::{Board, BoardItem};
+use lf_commit::Origin;
+use lf_geom::Vector2I;
+use serde_json::{Value, json};
+
+const DEMO: &str = "pic_programmer";
+
+/// A fresh directory under `target/tmp` holding a copy of the demo board and its project.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let demo =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/demos/pic_programmer");
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        std::fs::copy(
+            demo.join(format!("{DEMO}.{ext}")),
+            dir.join(format!("{DEMO}.{ext}")),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+fn board_file() -> String {
+    format!("{DEMO}.kicad_pcb")
+}
+
+/// A workspace over a scratch copy, with the demo board open.
+fn opened(name: &str) -> (Workspace, PathBuf) {
+    let dir = scratch(name);
+    let mut ws = Workspace::new(&dir);
+    run(&mut ws, Command::OpenBoard { path: board_file() }).unwrap();
+    (ws, dir)
+}
+
+fn run(ws: &mut Workspace, command: Command) -> Result<Value, ApiError> {
+    ws.execute(Envelope::new(command), agent()).map(|(v, _)| v)
+}
+
+fn run_at(ws: &mut Workspace, command: Command, revision: u64) -> Result<Value, ApiError> {
+    ws.execute(Envelope::new(command).at_revision(revision), agent())
+        .map(|(v, _)| v)
+}
+
+fn agent() -> Origin {
+    Origin::Agent {
+        client: "test".into(),
+    }
+}
+
+fn mv(id: &str, x: f64, y: f64) -> Command {
+    Command::MoveFootprint {
+        id: id.into(),
+        x,
+        y,
+    }
+}
+
+fn rot(id: &str, angle: f64) -> Command {
+    Command::RotateFootprint {
+        id: id.into(),
+        angle,
+    }
+}
+
+fn board(ws: &Workspace) -> &Board {
+    &ws.documents()[0].board
+}
+
+fn revision(ws: &Workspace) -> u64 {
+    ws.documents()[0].history.revision()
+}
+
+/// The footprint with this reference: its position and orientation.
+fn placement(board: &Board, reference: &str) -> (Vector2I, f64) {
+    let id = lf_api::resolve_footprint(board, reference).unwrap();
+    match board.item(&id) {
+        Some(BoardItem::Footprint(fp)) => (fp.position(), fp.orientation().as_degrees()),
+        _ => panic!("not a footprint"),
+    }
+}
+
+fn code(result: Result<Value, ApiError>) -> ErrorCode {
+    result.expect_err("an error").code
+}
+
+#[test]
+fn batch_moves_and_rotates_atomically() {
+    let (mut ws, _) = opened("batch_moves_and_rotates_atomically");
+    let before = board(&ws).clone();
+    let r0 = revision(&ws);
+    let out = run(
+        &mut ws,
+        Command::Batch {
+            commands: vec![mv("U1", 50.0, 60.0), rot("U2", 45.0)],
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(out["revision"], json!(r0 + 1));
+    assert_eq!(revision(&ws), r0 + 1);
+    assert_eq!(
+        placement(board(&ws), "U1").0,
+        Vector2I::new(50_000_000, 60_000_000)
+    );
+    assert_eq!(placement(board(&ws), "U2").1, 45.0);
+    let changed: Vec<&str> = out["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["reference"].as_str().unwrap())
+        .collect();
+    assert!(changed.contains(&"U1") && changed.contains(&"U2"), "{out}");
+
+    // One undo step takes back both.
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(board(&ws), &before);
+    assert_eq!(code(run(&mut ws, Command::Undo)), ErrorCode::NothingToUndo);
+    run(&mut ws, Command::Redo).unwrap();
+    assert_eq!(
+        placement(board(&ws), "U1").0,
+        Vector2I::new(50_000_000, 60_000_000)
+    );
+}
+
+#[test]
+fn stale_revision_rejected() {
+    let (mut ws, _) = opened("stale_revision_rejected");
+    for i in 0..3 {
+        run(&mut ws, mv("R1", 10.0 + f64::from(i), 10.0)).unwrap();
+    }
+    assert_eq!(revision(&ws), 3);
+    run_at(&mut ws, mv("R2", 20.0, 20.0), 3).unwrap();
+    let after_first = board(&ws).clone();
+    let err = run_at(&mut ws, mv("R3", 30.0, 30.0), 3).unwrap_err();
+    assert_eq!(err.code, ErrorCode::RevisionMismatch);
+    assert_eq!(err.current_revision, Some(4));
+    assert_eq!(board(&ws), &after_first);
+    assert_eq!(revision(&ws), 4);
+}
+
+#[test]
+fn batch_failure_names_index() {
+    let (mut ws, _) = opened("batch_failure_names_index");
+    let before = board(&ws).clone();
+    let err = run(
+        &mut ws,
+        Command::Batch {
+            commands: vec![
+                mv("U1", 50.0, 60.0),
+                rot("U2", 45.0),
+                mv("NOPE99", 1.0, 1.0),
+                mv("U3", 5.0, 5.0),
+            ],
+            expected_revision: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::BatchFailed);
+    assert_eq!(err.failed_index, Some(2));
+    assert!(err.message.contains("not_found"), "{}", err.message);
+    assert_eq!(board(&ws), &before);
+    assert_eq!(revision(&ws), 0);
+    assert_eq!(code(run(&mut ws, Command::Undo)), ErrorCode::NothingToUndo);
+}
+
+#[test]
+fn ref_resolution() {
+    let dir = scratch("ref_resolution");
+    // Give R21 the reference R20, so R20 names two footprints.
+    let path = dir.join(board_file());
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        text.replace(
+            "(property \"Reference\" \"R21\"",
+            "(property \"Reference\" \"R20\"",
+        ),
+    )
+    .unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(&mut ws, Command::OpenBoard { path: board_file() }).unwrap();
+
+    let u3 = run(&mut ws, Command::GetItem { id: "U3".into() }).unwrap();
+    assert_eq!(u3["kind"], "footprint");
+    assert_eq!(u3["footprint"]["reference"], "U3");
+    let uuid = u3["id"].as_str().unwrap().to_string();
+    assert_eq!(uuid, "00000000-0000-0000-0000-00005a2a01d8");
+
+    assert_eq!(
+        code(run(&mut ws, Command::GetItem { id: "R20".into() })),
+        ErrorCode::AmbiguousRef
+    );
+    assert_eq!(
+        code(run(&mut ws, mv("R20", 1.0, 1.0))),
+        ErrorCode::AmbiguousRef
+    );
+    assert_eq!(
+        code(run(&mut ws, Command::GetItem { id: "X99".into() })),
+        ErrorCode::NotFound
+    );
+
+    let by_uuid = run(&mut ws, Command::GetItem { id: uuid.clone() }).unwrap();
+    assert_eq!(by_uuid["footprint"]["reference"], "U3");
+    run(&mut ws, mv(&uuid, 12.5, 7.25)).unwrap();
+    assert_eq!(
+        placement(board(&ws), "U3").0,
+        Vector2I::new(12_500_000, 7_250_000)
+    );
+}
+
+#[test]
+fn units_are_mm_absolute() {
+    let (mut ws, _) = opened("units_are_mm_absolute");
+    run(&mut ws, mv("U3", 10.0, 20.0)).unwrap();
+    assert_eq!(
+        placement(board(&ws), "U3").0,
+        Vector2I::new(10_000_000, 20_000_000)
+    );
+    // Absolute, not a delta: the same move again changes nothing.
+    let out = run(&mut ws, mv("U3", 10.0, 20.0)).unwrap();
+    assert_eq!(out["changed"], json!([]));
+    assert_eq!(
+        placement(board(&ws), "U3").0,
+        Vector2I::new(10_000_000, 20_000_000)
+    );
+    // Rounded as KiCad rounds.
+    run(&mut ws, mv("U3", 0.000_000_5, -0.000_000_5)).unwrap();
+    assert_eq!(placement(board(&ws), "U3").0, Vector2I::new(1, -1));
+    // The orientation is absolute too, kept in (-180, 180].
+    run(&mut ws, rot("U3", 270.0)).unwrap();
+    assert_eq!(placement(board(&ws), "U3").1, -90.0);
+    let item = run(&mut ws, Command::GetItem { id: "U3".into() }).unwrap();
+    assert_eq!(item["footprint"]["rotation_deg"], json!(-90.0));
+    assert_eq!(
+        item["footprint"]["position_mm"],
+        json!({"x": 0.000001, "y": -0.000001})
+    );
+}
+
+#[test]
+fn the_change_set_carries_whole_footprints() {
+    let (mut ws, _) = opened("the_change_set_carries_whole_footprints");
+    let (_, changes) = ws
+        .execute(Envelope::new(mv("U3", 10.0, 20.0)), agent())
+        .unwrap();
+    let changes = changes.expect("a change set");
+    assert_eq!(changes.revision, 1);
+    assert_eq!(changes.origin, agent());
+    assert_eq!(
+        changes.items.len(),
+        1,
+        "fields and pads fold into the footprint"
+    );
+    let item = &changes.items[0];
+    assert_eq!(item.id, "00000000-0000-0000-0000-00005a2a01d8");
+    let text = item.sexpr.as_deref().unwrap();
+    assert!(text.starts_with("(footprint "), "{text}");
+    assert!(text.contains("(pad "), "{text}");
+    assert!(text.contains("(translate 10 20)"), "{text}");
+
+    // Reads give no change set.
+    let (_, none) = ws
+        .execute(Envelope::new(Command::BoardSummary), agent())
+        .unwrap();
+    assert!(none.is_none());
+
+    // Undo sends the footprint back, with the undoer as the origin.
+    let (_, undone) = ws
+        .execute(Envelope::new(Command::Undo), Origin::Server)
+        .unwrap();
+    let undone = undone.unwrap();
+    assert_eq!(undone.revision, 2);
+    assert_eq!(undone.origin, Origin::Server);
+    assert!(
+        undone.items[0]
+            .sexpr
+            .as_deref()
+            .unwrap()
+            .contains("(translate 96.52 71.12)")
+    );
+}
+
+#[test]
+fn expected_revision_on_the_envelope_and_the_batch_must_agree() {
+    let (mut ws, _) = opened("expected_revision_must_agree");
+    let batch = Command::Batch {
+        commands: vec![mv("U1", 1.0, 1.0)],
+        expected_revision: Some(0),
+    };
+    let err = ws
+        .execute(Envelope::new(batch.clone()).at_revision(1), agent())
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::RevisionMismatch);
+    assert_eq!(err.current_revision, Some(0));
+    assert_eq!(revision(&ws), 0);
+    ws.execute(Envelope::new(batch.clone()).at_revision(0), agent())
+        .unwrap();
+    // The batch's own expected revision alone is checked too.
+    let err = run(&mut ws, batch).unwrap_err();
+    assert_eq!(err.code, ErrorCode::RevisionMismatch);
+    assert_eq!(err.current_revision, Some(1));
+}
+
+#[test]
+fn undo_and_redo_check_the_revision_and_say_when_there_is_nothing() {
+    let (mut ws, _) = opened("undo_and_redo");
+    assert_eq!(code(run(&mut ws, Command::Undo)), ErrorCode::NothingToUndo);
+    assert_eq!(code(run(&mut ws, Command::Redo)), ErrorCode::NothingToRedo);
+    run(&mut ws, mv("U1", 1.0, 2.0)).unwrap();
+    let err = run_at(&mut ws, Command::Undo, 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::RevisionMismatch);
+    assert_eq!(revision(&ws), 1);
+    let out = run_at(&mut ws, Command::Undo, 1).unwrap();
+    assert_eq!(out["revision"], json!(2));
+    let out = run_at(&mut ws, Command::Redo, 2).unwrap();
+    assert_eq!(out["revision"], json!(3));
+    assert_eq!(
+        placement(board(&ws), "U1").0,
+        Vector2I::new(1_000_000, 2_000_000)
+    );
+}
+
+#[test]
+fn save_writes_the_board_and_clears_dirty() {
+    let (mut ws, dir) = opened("save_writes_the_board");
+    run(&mut ws, mv("U3", 10.0, 20.0)).unwrap();
+    assert!(ws.documents()[0].dirty);
+    run(&mut ws, Command::Save { force: false }).unwrap();
+    assert!(!ws.documents()[0].dirty);
+    let text = std::fs::read_to_string(dir.join(board_file())).unwrap();
+    let reread = lf_pcb_io::read_board(&text).unwrap();
+    assert_eq!(
+        placement(&reread, "U3").0,
+        Vector2I::new(10_000_000, 20_000_000)
+    );
+    // The project file is never written.
+    let demo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pro");
+    assert_eq!(
+        std::fs::read(dir.join(format!("{DEMO}.kicad_pro"))).unwrap(),
+        std::fs::read(demo).unwrap()
+    );
+    // A second save, with the file as this one left it, needs no force.
+    run(&mut ws, mv("U3", 11.0, 20.0)).unwrap();
+    run(&mut ws, Command::Save { force: false }).unwrap();
+}
+
+#[test]
+fn save_after_the_file_changed_on_disk_needs_force() {
+    let (mut ws, dir) = opened("save_after_the_file_changed_on_disk");
+    run(&mut ws, mv("U3", 10.0, 20.0)).unwrap();
+    let path = dir.join(board_file());
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push('\n');
+    std::fs::write(&path, &text).unwrap();
+
+    let err = run(&mut ws, Command::Save { force: false }).unwrap_err();
+    assert_eq!(err.code, ErrorCode::SaveConflict);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        text,
+        "nothing written"
+    );
+    assert!(ws.documents()[0].dirty);
+
+    run(&mut ws, Command::Save { force: true }).unwrap();
+    assert!(!ws.documents()[0].dirty);
+    let reread = lf_pcb_io::read_board(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        placement(&reread, "U3").0,
+        Vector2I::new(10_000_000, 20_000_000)
+    );
+    // The saved file is now the one the document knows.
+    run(&mut ws, Command::Save { force: false }).unwrap();
+}
+
+#[test]
+fn a_board_that_would_not_survive_a_save_refuses_it_even_with_force() {
+    let dir = scratch("lossy_save");
+    let path = dir.join(board_file());
+    let text = std::fs::read_to_string(&path).unwrap();
+    // An older format holding a node the reader keeps raw: raw text can't be upgraded.
+    let old = text
+        .replacen("(version 20260206)", "(version 20240108)", 1)
+        .replacen(
+            "(generator ",
+            "(leadframe_unknown_node 1)\n\t(generator ",
+            1,
+        );
+    std::fs::write(&path, old).unwrap();
+    let mut ws = Workspace::new(&dir);
+    let opened = run(&mut ws, Command::OpenBoard { path: board_file() }).unwrap();
+    assert_eq!(opened["lossless_save"], json!(false), "{opened}");
+    run(&mut ws, mv("U3", 10.0, 20.0)).unwrap();
+    for force in [false, true] {
+        let err = run(&mut ws, Command::Save { force }).unwrap_err();
+        assert_eq!(err.code, ErrorCode::LossySave);
+    }
+}
+
+#[test]
+fn a_command_without_a_board_needs_exactly_one_open() {
+    let dir = scratch("several_boards");
+    let mut ws = Workspace::new(&dir);
+    assert_eq!(
+        code(run(&mut ws, Command::BoardSummary)),
+        ErrorCode::NotFound
+    );
+    std::fs::create_dir_all(dir.join("copy")).unwrap();
+    std::fs::copy(dir.join(board_file()), dir.join("copy").join(board_file())).unwrap();
+    run(&mut ws, Command::OpenBoard { path: board_file() }).unwrap();
+    let second = run(
+        &mut ws,
+        Command::OpenBoard {
+            path: format!("copy/{}", board_file()),
+        },
+    )
+    .unwrap();
+    assert_eq!(second["board"], json!(format!("copy/{}", board_file())));
+    // Opening it again gives the same document.
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: format!("copy/{}", board_file()),
+        },
+    )
+    .unwrap();
+    let list = run(&mut ws, Command::ListOpen).unwrap();
+    assert_eq!(list["boards"].as_array().unwrap().len(), 2);
+
+    assert_eq!(
+        code(run(&mut ws, Command::BoardSummary)),
+        ErrorCode::AmbiguousBoard
+    );
+    let mut env = Envelope::new(mv("U1", 3.0, 4.0));
+    env.board = Some(format!("copy/{}", board_file()));
+    ws.execute(env, agent()).unwrap();
+    assert_eq!(ws.documents()[1].history.revision(), 1);
+    assert_eq!(ws.documents()[0].history.revision(), 0);
+
+    let mut env = Envelope::new(Command::BoardSummary);
+    env.board = Some("missing.kicad_pcb".into());
+    assert_eq!(
+        ws.execute(env, agent()).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn open_board_stays_inside_the_workspace() {
+    let dir = scratch("open_board_stays_inside");
+    let mut ws = Workspace::new(&dir);
+    assert_eq!(
+        code(run(
+            &mut ws,
+            Command::OpenBoard {
+                path: "../../../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+                    .into()
+            }
+        )),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        code(run(
+            &mut ws,
+            Command::OpenBoard {
+                path: "nothing-here.kicad_pcb".into()
+            }
+        )),
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        code(run(
+            &mut ws,
+            Command::OpenBoard {
+                path: format!("{DEMO}.kicad_pro")
+            }
+        )),
+        ErrorCode::InvalidArgument
+    );
+}
+
+#[test]
+fn reads_describe_the_board() {
+    let (mut ws, _) = opened("reads_describe_the_board");
+    let summary = run(&mut ws, Command::BoardSummary).unwrap();
+    assert_eq!(summary["revision"], json!(0));
+    assert_eq!(summary["counts"]["footprint"], json!(63));
+    assert!(summary["nets"].as_u64().unwrap() > 10);
+    assert!(
+        summary["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["name"] == "F.Cu")
+    );
+    let bbox = &summary["outline_bbox_mm"];
+    assert!(
+        bbox["x_max"].as_f64().unwrap() > bbox["x_min"].as_f64().unwrap(),
+        "{summary}"
+    );
+    assert!(summary["aux_origin_mm"]["x"].is_number());
+    assert!(summary["grid_origin_mm"]["y"].is_number());
+    assert_eq!(summary["project_loaded"], json!(true));
+
+    let all = run(&mut ws, Command::ListFootprints { filter: None }).unwrap();
+    assert_eq!(all["footprints"].as_array().unwrap().len(), 63);
+    let some = run(
+        &mut ws,
+        Command::ListFootprints {
+            filter: Some("to-220".into()),
+        },
+    )
+    .unwrap();
+    let some = some["footprints"].as_array().unwrap();
+    assert!(!some.is_empty() && some.len() < 63);
+    assert!(some.iter().all(|f| {
+        f["lib_id"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("to-220")
+            || f["value"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("to-220")
+            || f["reference"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("to-220")
+    }));
+    let u3 = some.iter().find(|f| f["reference"] == "U3").unwrap();
+    assert_eq!(u3["side"], "front");
+    assert_eq!(u3["position_mm"], json!({"x": 96.52, "y": 71.12}));
+    assert!(u3["bbox_mm"]["x_min"].is_number());
+
+    let item = run(&mut ws, Command::GetItem { id: "U3".into() }).unwrap();
+    let pads = item["footprint"]["pads"].as_array().unwrap();
+    assert_eq!(pads.len(), 3 + 1, "three pins and the tab: {item}");
+    assert!(pads.iter().all(|p| p["position_mm"]["x"].is_number()));
+    assert!(item["sexpr"].as_str().unwrap().contains("(pad "));
+
+    // A pad on its own, by its UUID.
+    let pad_id = pads[0]["id"].as_str().unwrap().to_string();
+    let pad = run(&mut ws, Command::GetItem { id: pad_id }).unwrap();
+    assert_eq!(pad["kind"], "pad");
+    assert_eq!(pad["owner"], item["id"]);
+    assert_eq!(pad["pad"]["position_mm"], pads[0]["position_mm"]);
+}
+
+#[test]
+fn render_png_is_not_there_yet() {
+    let (mut ws, _) = opened("render_png");
+    assert_eq!(
+        code(run(
+            &mut ws,
+            Command::RenderPng {
+                view: None,
+                layers: None
+            }
+        )),
+        ErrorCode::Unsupported
+    );
+}
+
+/// No envelope a client can send makes the dispatcher panic.
+#[test]
+fn odd_envelopes_give_errors_not_panics() {
+    let (mut ws, _) = opened("odd_envelopes");
+    let odd = vec![
+        mv("U1", f64::NAN, 0.0),
+        mv("U1", f64::INFINITY, 0.0),
+        mv("U1", 1e12, 0.0),
+        mv("U1", -2147.5, 0.0),
+        rot("U1", f64::NAN),
+        mv("", 0.0, 0.0),
+        Command::GetItem { id: "".into() },
+        Command::GetItem {
+            id: "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz".into(),
+        },
+        Command::Batch {
+            commands: vec![Command::Batch {
+                commands: vec![],
+                expected_revision: None,
+            }],
+            expected_revision: None,
+        },
+        Command::Batch {
+            commands: vec![Command::Save { force: true }],
+            expected_revision: None,
+        },
+        Command::OpenBoard { path: "".into() },
+        Command::OpenBoard { path: "/".into() },
+        Command::ListFootprints {
+            filter: Some("\u{0}".into()),
+        },
+    ];
+    for command in odd {
+        let result = run(&mut ws, command.clone());
+        assert!(
+            result.is_err() || matches!(command, Command::ListFootprints { .. }),
+            "{command:?}"
+        );
+    }
+    // A move of a pad, not a footprint.
+    let item = run(&mut ws, Command::GetItem { id: "U3".into() }).unwrap();
+    let pad_id = item["footprint"]["pads"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        code(run(&mut ws, mv(&pad_id, 1.0, 1.0))),
+        ErrorCode::InvalidArgument
+    );
+    // A huge angle is folded, as KiCad folds it.
+    run(&mut ws, rot("U1", 1e300)).unwrap();
+    // An empty batch changes nothing.
+    let out = run(
+        &mut ws,
+        Command::Batch {
+            commands: vec![],
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(out["changed"], json!([]));
+    // Odd JSON envelopes are refused by serde, before the dispatcher.
+    for text in [
+        r#"{"command": "move_footprint", "id": "U1"}"#,
+        r#"{"command": "launch_rockets"}"#,
+        r#"{"command": "move_footprint", "id": "U1", "x": "1", "y": 2}"#,
+    ] {
+        assert!(serde_json::from_str::<Envelope>(text).is_err(), "{text}");
+    }
+    let env: Envelope = serde_json::from_str(
+        r#"{"board": "pic_programmer.kicad_pcb", "expected_revision": 1, "command": "move_footprint", "id": "U1", "x": 1, "y": 2}"#,
+    )
+    .unwrap();
+    assert_eq!(env.expected_revision, Some(1));
+    assert_eq!(env.command, mv("U1", 1.0, 2.0));
+}
+
+/// Boards in older formats whose save changes only what KiCad's own save and load change:
+/// negative stroke widths, front-and-back pads written as `*.Cu`, teardrop zone UUIDs and
+/// names, and the layer table.
+#[test]
+fn older_demo_boards_save_losslessly() {
+    let demos = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/demos");
+    let mut ws = Workspace::new(&demos);
+    for path in [
+        "openair-max/One-Air-Max.kicad_pcb",
+        "cm5_minima/CM5_MINIMA_3.kicad_pcb",
+        "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+        "complex_hierarchy/complex_hierarchy.kicad_pcb",
+        "multichannel/multichannel_mixer-unrouted.kicad_pcb",
+    ] {
+        let opened = run(&mut ws, Command::OpenBoard { path: path.into() }).unwrap();
+        assert_eq!(opened["lossless_save"], json!(true), "{opened}");
+    }
+}

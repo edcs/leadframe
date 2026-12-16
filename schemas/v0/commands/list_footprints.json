@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "List the board's footprints: UUID, reference, value, library ID, position (mm), rotation (degrees, counter-clockwise), side and bounding box (mm). `filter` keeps the footprints whose reference, value or library ID contains it, ignoring case.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "list_footprints",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "filter": {
+      "description": "Case-insensitive text to look for in the reference, value or library ID.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "title": "list_footprints",
+  "type": "object"
+}

@@ -1,0 +1,238 @@
+// Ported from KiCad: none (Leadframe's open document: the server's copy of a board)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One open board: the model, its shared history and what is known of its file.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use lf_board::{Board, BoardChild, BoardItem, ItemId, ProjectSettings};
+use lf_commit::History;
+use lf_pcb_io::{WriteError, read_board, write_board};
+use sha2::{Digest, Sha256};
+
+use crate::error::{ApiError, ErrorCode};
+
+/// An open board.
+#[derive(Debug, Clone)]
+pub struct Document {
+    /// The board file, absolute.
+    pub path: PathBuf,
+    /// The handle clients name the board by: the path relative to the workspace directory.
+    pub key: String,
+    pub board: Board,
+    /// The sibling `.kicad_pro`, when there is one. It is read once and never written.
+    pub project: Option<ProjectSettings>,
+    pub history: History,
+    /// True when the board has changes that aren't saved.
+    pub dirty: bool,
+    /// The SHA-256 of the file as it was opened or last saved.
+    pub disk_hash: [u8; 32],
+    /// Why the board can't be saved without loss, if it can't. Set when it is opened.
+    pub lossy: Option<String>,
+}
+
+impl Document {
+    /// Reads the board at `path` (absolute), with its project file if it has one, and checks
+    /// that it survives a write and a read.
+    pub fn open(path: &Path, key: String) -> Result<Document, ApiError> {
+        let bytes = std::fs::read(path).map_err(|e| file_error(path, &e))?;
+        let text = String::from_utf8(bytes.clone())
+            .map_err(|_| ApiError::io(format!("{} is not UTF-8 text", path.display())))?;
+        let board = read_board(&text)
+            .map_err(|e| ApiError::io(format!("can't read {}: {e}", path.display())))?;
+        let project_path = path.with_extension("kicad_pro");
+        let project =
+            if project_path.is_file() {
+                let text = std::fs::read_to_string(&project_path)
+                    .map_err(|e| file_error(&project_path, &e))?;
+                Some(lf_pcb_io::parse_project(&text).map_err(|e| {
+                    ApiError::io(format!("can't read {}: {e}", project_path.display()))
+                })?)
+            } else {
+                None
+            };
+        let lossy = lossy_reason(&board);
+        Ok(Document {
+            path: path.to_path_buf(),
+            key,
+            board,
+            project,
+            history: History::default(),
+            dirty: false,
+            disk_hash: sha256(&bytes),
+            lossy,
+        })
+    }
+
+    /// The board's revision.
+    pub fn revision(&self) -> u64 {
+        self.history.revision()
+    }
+
+    /// Writes the board to its file. See [`crate::Command::Save`].
+    pub fn save(&mut self, force: bool) -> Result<(), ApiError> {
+        if let Some(reason) = &self.lossy {
+            return Err(ApiError::new(
+                ErrorCode::LossySave,
+                format!("saving would lose data: {reason}"),
+            ));
+        }
+        let on_disk = match std::fs::read(&self.path) {
+            Ok(bytes) => Some(sha256(&bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(file_error(&self.path, &e)),
+        };
+        if on_disk != Some(self.disk_hash) && !force {
+            return Err(ApiError::new(
+                ErrorCode::SaveConflict,
+                format!(
+                    "{} changed on disk since it was opened or saved; save with force to write over it",
+                    self.path.display()
+                ),
+            ));
+        }
+        let text = write_board(&self.board).map_err(|e| match e {
+            WriteError::Lossy { .. } => ApiError::new(ErrorCode::LossySave, e.to_string()),
+            _ => ApiError::internal(format!("the board can't be written: {e}")),
+        })?;
+        write_file(&self.path, &text).map_err(|e| file_error(&self.path, &e))?;
+        self.disk_hash = sha256(text.as_bytes());
+        self.dirty = false;
+        Ok(())
+    }
+}
+
+/// Why writing this board and reading it back wouldn't give the same model, if it wouldn't.
+/// Models are compared, not bytes, because a file in an older format changes when it is saved.
+/// Nodes kept raw are written back unchanged, so they don't count. What KiCad's own save and
+/// load change on purpose ([`lf_pcb_io::normalise_as_saved`]) doesn't count, and nor does the
+/// order of the lists the writer sorts.
+pub fn lossy_reason(board: &Board) -> Option<String> {
+    let text = match write_board(board) {
+        Ok(text) => text,
+        Err(e) => return Some(e.to_string()),
+    };
+    let mut again = match read_board(&text) {
+        Ok(board) => board,
+        Err(e) => return Some(format!("the written file can't be read back: {e}")),
+    };
+    // The header records the format, which a save always moves to the current one.
+    again.header = board.header.clone();
+    // A save changes some things on purpose, as KiCad's does; compare with those applied.
+    let (a, b) = (
+        canonical(&lf_pcb_io::normalise_as_saved(board)),
+        canonical(&again),
+    );
+    (a != b).then(|| {
+        format!(
+            "the written file reads back differently: {}",
+            first_difference(&a, &b)
+        )
+    })
+}
+
+/// Where two boards first differ, for the message.
+fn first_difference(a: &Board, b: &Board) -> String {
+    for (id, item) in a.items() {
+        match b.item(id) {
+            None => return format!("{} {id} is missing", crate::view::kind_name(item)),
+            Some(other) if other != item => {
+                return format!("{} {id} changes", crate::view::kind_name(item));
+            }
+            _ => {}
+        }
+    }
+    if a.items().count() != b.items().count() {
+        return "items are added".to_string();
+    }
+    if a.children != b.children {
+        return "the order or raw content of the top-level items changes".to_string();
+    }
+    let fields: [(&str, bool); 9] = [
+        ("the page settings", a.page == b.page),
+        ("the title block", a.title_block == b.title_block),
+        ("the layers", a.layers == b.layers),
+        ("the setup", a.design_settings == b.design_settings),
+        ("the properties", a.properties == b.properties),
+        ("the variants", a.variants == b.variants),
+        ("the nets", a.nets == b.nets),
+        ("the embedded files", a.embedded_files == b.embedded_files),
+        (
+            "the teardrop settings",
+            a.legacy_teardrops == b.legacy_teardrops,
+        ),
+    ];
+    fields
+        .iter()
+        .find(|(_, same)| !same)
+        .map_or("the board settings change".to_string(), |(name, _)| {
+            format!("{name} change")
+        })
+}
+
+/// The board with every list the writer sorts put in one fixed order: the top-level
+/// children, each footprint's children, group and generator members, and the nets.
+fn canonical(board: &Board) -> Board {
+    let mut board = board.clone();
+    let text = |node: &lf_sexpr::Node| lf_sexpr::to_kicad_text(node);
+    board.children.sort_by_cached_key(|child| match child {
+        BoardChild::Item(id) => (0, id.as_bytes().to_vec()),
+        BoardChild::Raw(node) => (1, text(node).into_bytes()),
+    });
+    board.nets.sort_by(|a, b| a.name.cmp(&b.name));
+    let ids: Vec<ItemId> = board.items().map(|(id, _)| *id).collect();
+    for id in ids {
+        match board.item_mut(&id) {
+            Some(BoardItem::Footprint(fp)) => {
+                for list in [
+                    &mut fp.fields,
+                    &mut fp.drawings,
+                    &mut fp.pads,
+                    &mut fp.zones,
+                    &mut fp.points,
+                    &mut fp.groups,
+                    &mut fp.constraints,
+                ] {
+                    list.sort();
+                }
+                // A raw child's index is where the file had it, which the writer decides.
+                for (index, _) in &mut fp.raw {
+                    *index = 0;
+                }
+                fp.raw.sort_by_cached_key(|(_, node)| text(node));
+            }
+            Some(BoardItem::Group(group)) => group.members.sort(),
+            Some(BoardItem::Generator(generator)) => generator.members.sort(),
+            _ => {}
+        }
+    }
+    board
+}
+
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+pub(crate) fn file_error(path: &Path, e: &io::Error) -> ApiError {
+    let message = format!("{}: {e}", path.display());
+    if e.kind() == io::ErrorKind::NotFound {
+        ApiError::not_found(message)
+    } else {
+        ApiError::io(message)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_file(path: &Path, text: &str) -> io::Result<()> {
+    lf_pcb_io::save_atomic(path, text)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_file(_path: &Path, _text: &str) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "this build has no file system",
+    ))
+}

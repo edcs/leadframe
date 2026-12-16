@@ -1,0 +1,82 @@
+{
+  "$defs": {
+    "ViewBox": {
+      "description": "A rectangle of the board, in millimetres.",
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Reserved: render the board to a PNG. Returns `unsupported` in this version.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "render_png",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "layers": {
+      "description": "The layers to draw, by name; every visible layer when left out.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "view": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ViewBox"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The part of the board to show, in millimetres; the whole board when left out."
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "title": "render_png",
+  "type": "object"
+}

@@ -29,7 +29,7 @@ Leadframe is a port of KiCad's PCB editor core to Rust, compiled to WebAssembly,
 
 ## Why Leadframe
 
-- **Agents are first-class users.** Commands are defined once and exposed as MCP tools and over the browser's live connection. They are documented as a public contract. The browser has no private back doors.
+- **Agents are first-class users.** Commands are defined once and exposed as MCP tools and over the browser's live connection. Their JSON Schemas sit in `schemas/v0/`, a versioned public contract. The browser has no private back doors.
 - **KiCad-compatible files.** It reads and writes KiCad 11 board files, and a saved board should match what KiCad itself would write. Saving fails if a value can't be written back, so data is never dropped silently.
 - **Runs in the browser, and you host it.** One native binary, `leadframe serve`, holds the open design, serves the web UI and keeps every connected browser in sync. It binds to localhost by default.
 - **Ported from KiCad.** Each module names the KiCad file and commit it came from, and is checked against `kicad-cli`. Where KiCad decides something, Leadframe copies the decision.
@@ -81,7 +81,13 @@ pnpm install
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -j 8
-cargo build --target wasm32-unknown-unknown -p lf-board -p lf-pcb-io
+cargo build --target wasm32-unknown-unknown -p lf-board -p lf-pcb-io -p lf-api
+```
+
+The JSON Schemas in `schemas/v0/` come from the Rust command types. After you change a command or a result, regenerate them and commit the result. CI fails if they don't match:
+
+```sh
+cargo xtask schema
 ```
 
 Conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force` from KiCad's nightly build. On Fedora, install it with:
@@ -133,6 +139,7 @@ gh run download <run-id> --name kicad-oracle --dir target/oracle
 | `crates/lf-wasm` | WebAssembly bindings for the browser |
 | `crates/lf-conformance` | The harness that checks the port against `kicad-cli` |
 | `xtask` | `cargo xtask`: codegen, the test corpus and oracle runs |
+| `schemas/v0` | JSON Schemas of the public commands and results, generated |
 | `web` | The Svelte app |
 | `vendor/kicad` | KiCad's source, as a submodule |
 

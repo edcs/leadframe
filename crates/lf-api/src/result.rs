@@ -1,0 +1,230 @@
+// Ported from KiCad: none (Leadframe's public interface)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What the commands return, and the change sets sent to every client after a change.
+
+use std::collections::BTreeMap;
+
+use lf_commit::Origin;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// A point in millimetres, in absolute board coordinates (Y points down).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PointMm {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// An axis-aligned box in millimetres, in absolute board coordinates (Y points down, so
+/// `y_min` is the top edge).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BoxMm {
+    pub x_min: f64,
+    pub y_min: f64,
+    pub x_max: f64,
+    pub y_max: f64,
+}
+
+/// An open board. Returned by `open_board`, and listed by `list_open`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardInfo {
+    /// The handle to pass as `board`: the file's path relative to the workspace directory.
+    pub board: String,
+    /// The file's absolute path.
+    pub path: String,
+    pub revision: u64,
+    /// True when the board has changes that aren't saved.
+    pub dirty: bool,
+    /// False when saving would lose data; `save` then returns `lossy_save`.
+    pub lossless_save: bool,
+    /// Why saving would lose data, when it would.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lossy_reason: Option<String>,
+    /// True when the sibling `.kicad_pro` was found and read.
+    pub project_loaded: bool,
+}
+
+/// The result of `list_open`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenBoards {
+    pub boards: Vec<BoardInfo>,
+}
+
+/// One enabled layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LayerInfo {
+    /// The canonical name, such as `F.Cu`.
+    pub name: String,
+    /// The name the user gave the layer, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_name: Option<String>,
+    /// `signal`, `power`, `mixed`, `jumper` or `user` for copper layers; `user` and the like
+    /// for the others, as the board file says.
+    pub kind: String,
+}
+
+/// The result of `board_summary`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardSummary {
+    pub board: String,
+    pub revision: u64,
+    pub dirty: bool,
+    /// The enabled layers, in the order of their KiCad layer IDs.
+    pub layers: Vec<LayerInfo>,
+    pub copper_layers: usize,
+    /// The bounding box of the board outline (shapes on Edge.Cuts), or absent when the board
+    /// has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_bbox_mm: Option<BoxMm>,
+    /// Item counts by type (`footprint`, `pad`, `track`, `via`, `zone`, ...).
+    pub counts: BTreeMap<String, usize>,
+    /// Parts of the file this version keeps as text without understanding them. They are
+    /// written back unchanged.
+    pub raw_nodes: usize,
+    /// The number of nets.
+    pub nets: usize,
+    pub aux_origin_mm: PointMm,
+    pub grid_origin_mm: PointMm,
+    pub project_loaded: bool,
+}
+
+/// A footprint as `list_footprints` lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FootprintSummary {
+    /// The footprint's UUID.
+    pub id: String,
+    pub reference: String,
+    pub value: String,
+    /// The library ID, such as `Package_TO_SOT_THT:TO-220-3_Horizontal_TabDown`.
+    pub lib_id: String,
+    /// The anchor, in millimetres.
+    pub position_mm: PointMm,
+    /// Degrees, counter-clockwise, in (-180, 180].
+    pub rotation_deg: f64,
+    /// `front` or `back`.
+    pub side: String,
+    pub locked: bool,
+    /// An approximate bounding box from the footprint's pads and drawn shapes; absent when it
+    /// has neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox_mm: Option<BoxMm>,
+}
+
+/// The result of `list_footprints`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FootprintList {
+    pub revision: u64,
+    pub footprints: Vec<FootprintSummary>,
+}
+
+/// A pad with its board position.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PadInfo {
+    pub id: String,
+    /// The pad number, such as `1` or `A12`; empty for a pad without one.
+    pub number: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    pub position_mm: PointMm,
+    /// Degrees, counter-clockwise.
+    pub rotation_deg: f64,
+    /// The pad's size on its first copper layer, before rotation.
+    pub size_mm: PointMm,
+    /// `pth`, `smd`, `conn`, `npth` or `none`.
+    pub attribute: String,
+}
+
+/// A footprint field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FieldInfo {
+    pub name: String,
+    pub text: String,
+}
+
+/// A footprint as `get_item` describes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FootprintDetail {
+    #[serde(flatten)]
+    pub summary: FootprintSummary,
+    pub fields: Vec<FieldInfo>,
+    pub pads: Vec<PadInfo>,
+}
+
+/// The result of `get_item`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ItemDetail {
+    pub id: String,
+    /// The item's type: `footprint`, `pad`, `track`, `via`, `zone`, `shape`, ...
+    pub kind: String,
+    /// The item that owns this one (a pad's footprint), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The item as KiCad writes it. An item a footprint owns is given in the footprint's
+    /// frame, as the board file holds it. Null for an item KiCad writes nothing for, such as
+    /// an empty group.
+    pub sexpr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint: Option<FootprintDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<PadInfo>,
+}
+
+/// A changed top-level item, in brief.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ItemSummary {
+    pub id: String,
+    pub kind: String,
+    /// True when the change removed the item.
+    pub deleted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_mm: Option<PointMm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_deg: Option<f64>,
+}
+
+/// The result of every command that changes the board: `move_footprint`, `rotate_footprint`,
+/// `batch`, `undo` and `redo`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Mutation {
+    /// The board's revision afterwards. A command that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The top-level items that changed. A change to a pad or field shows as its footprint.
+    pub changed: Vec<ItemSummary>,
+}
+
+/// The result of `save`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Saved {
+    /// The file written.
+    pub path: String,
+    /// The revision that was saved.
+    pub revision: u64,
+}
+
+/// What changed in one step, sent to every client of the board so it can update its copy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangeSet {
+    /// The board's revision after the change.
+    pub revision: u64,
+    /// Who made the change.
+    pub origin: Origin,
+    /// The changed top-level items. A change to an owned item (a pad) is given as its owner.
+    pub items: Vec<ChangedItem>,
+}
+
+/// One changed top-level item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangedItem {
+    /// The item's UUID.
+    pub id: String,
+    /// True when the change removed the item; `sexpr` is then null.
+    pub deleted: bool,
+    /// The whole item as the board file writes it, children included. Null when the item was
+    /// deleted, and for an item that is on the board but that KiCad writes nothing for, such
+    /// as an empty group.
+    pub sexpr: Option<String>,
+}

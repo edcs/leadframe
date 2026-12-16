@@ -237,6 +237,20 @@ pub fn item_to_sexpr(item: &BoardItem) -> Result<String, WriteError> {
     })
 }
 
+/// `PCB_IO_KICAD_SEXPR::Format` for the item `id` of `board`, written as the board file writes
+/// it: a footprint carries its fields, pads and other children, and layer names and layer sets
+/// follow the board's layers and copper layer count. [`item_to_sexpr`] has no board to look
+/// these up in.
+///
+/// An item KiCad writes nothing for (an empty group) gives an empty string.
+pub fn item_to_sexpr_in(board: &Board, id: &ItemId) -> Result<String, WriteError> {
+    let item = lookup(board, id)?;
+    format_item(item, Some(board)).map(|node| {
+        node.map(|n| lf_sexpr::to_kicad_text(&n))
+            .unwrap_or_default()
+    })
+}
+
 /// A child with the key `format( const BOARD* )` sorts it by, and the typed item behind it.
 struct Keyed<'a> {
     key: SortKey,

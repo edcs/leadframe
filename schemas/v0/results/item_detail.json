@@ -1,0 +1,231 @@
+{
+  "$defs": {
+    "BoxMm": {
+      "description": "An axis-aligned box in millimetres, in absolute board coordinates (Y points down, so `y_min` is the top edge).",
+      "properties": {
+        "x_max": {
+          "format": "double",
+          "type": "number"
+        },
+        "x_min": {
+          "format": "double",
+          "type": "number"
+        },
+        "y_max": {
+          "format": "double",
+          "type": "number"
+        },
+        "y_min": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x_min",
+        "y_min",
+        "x_max",
+        "y_max"
+      ],
+      "type": "object"
+    },
+    "FieldInfo": {
+      "description": "A footprint field.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "text"
+      ],
+      "type": "object"
+    },
+    "FootprintDetail": {
+      "description": "A footprint as `get_item` describes it.",
+      "properties": {
+        "bbox_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoxMm"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An approximate bounding box from the footprint's pads and drawn shapes; absent when it has neither."
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FieldInfo"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "The footprint's UUID.",
+          "type": "string"
+        },
+        "lib_id": {
+          "description": "The library ID, such as `Package_TO_SOT_THT:TO-220-3_Horizontal_TabDown`.",
+          "type": "string"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "pads": {
+          "items": {
+            "$ref": "#/$defs/PadInfo"
+          },
+          "type": "array"
+        },
+        "position_mm": {
+          "$ref": "#/$defs/PointMm",
+          "description": "The anchor, in millimetres."
+        },
+        "reference": {
+          "type": "string"
+        },
+        "rotation_deg": {
+          "description": "Degrees, counter-clockwise, in (-180, 180].",
+          "format": "double",
+          "type": "number"
+        },
+        "side": {
+          "description": "`front` or `back`.",
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "reference",
+        "value",
+        "lib_id",
+        "position_mm",
+        "rotation_deg",
+        "side",
+        "locked",
+        "fields",
+        "pads"
+      ],
+      "type": "object"
+    },
+    "PadInfo": {
+      "description": "A pad with its board position.",
+      "properties": {
+        "attribute": {
+          "description": "`pth`, `smd`, `conn`, `npth` or `none`.",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "net": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "number": {
+          "description": "The pad number, such as `1` or `A12`; empty for a pad without one.",
+          "type": "string"
+        },
+        "position_mm": {
+          "$ref": "#/$defs/PointMm"
+        },
+        "rotation_deg": {
+          "description": "Degrees, counter-clockwise.",
+          "format": "double",
+          "type": "number"
+        },
+        "size_mm": {
+          "$ref": "#/$defs/PointMm",
+          "description": "The pad's size on its first copper layer, before rotation."
+        }
+      },
+      "required": [
+        "id",
+        "number",
+        "position_mm",
+        "rotation_deg",
+        "size_mm",
+        "attribute"
+      ],
+      "type": "object"
+    },
+    "PointMm": {
+      "description": "A point in millimetres, in absolute board coordinates (Y points down).",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `get_item`.",
+  "properties": {
+    "footprint": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FootprintDetail"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "description": "The item's type: `footprint`, `pad`, `track`, `via`, `zone`, `shape`, ...",
+      "type": "string"
+    },
+    "owner": {
+      "description": "The item that owns this one (a pad's footprint), if any.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pad": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PadInfo"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sexpr": {
+      "description": "The item as KiCad writes it. An item a footprint owns is given in the footprint's frame, as the board file holds it. Null for an item KiCad writes nothing for, such as an empty group.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "kind"
+  ],
+  "title": "ItemDetail",
+  "type": "object"
+}

@@ -1,0 +1,100 @@
+{
+  "$defs": {
+    "BatchStep": {
+      "description": "A command that can go in a batch: `move_footprint` or `rotate_footprint`.",
+      "oneOf": [
+        {
+          "description": "As the `move_footprint` command: the anchor to (`x`, `y`) in millimetres.",
+          "properties": {
+            "command": {
+              "const": "move_footprint",
+              "type": "string"
+            },
+            "id": {
+              "description": "A UUID, or a reference designator such as `U3`.",
+              "type": "string"
+            },
+            "x": {
+              "description": "The anchor's X in millimetres.",
+              "format": "double",
+              "type": "number"
+            },
+            "y": {
+              "description": "The anchor's Y in millimetres, pointing down.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "command",
+            "id",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `rotate_footprint` command: the orientation to `angle` degrees.",
+          "properties": {
+            "angle": {
+              "description": "The orientation in degrees, counter-clockwise.",
+              "format": "double",
+              "type": "number"
+            },
+            "command": {
+              "const": "rotate_footprint",
+              "type": "string"
+            },
+            "id": {
+              "description": "A UUID, or a reference designator such as `U3`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "id",
+            "angle"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "batch",
+      "type": "string"
+    },
+    "commands": {
+      "description": "The commands, applied in order: `move_footprint` and `rotate_footprint` only.",
+      "items": {
+        "$ref": "#/$defs/BatchStep"
+      },
+      "type": "array"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command",
+    "commands"
+  ],
+  "title": "batch",
+  "type": "object"
+}

@@ -41,7 +41,7 @@ pub(crate) mod stackup;
 pub(crate) mod stroke_params;
 pub(crate) mod zone;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use lf_board::{BoardItem, ItemId, Kiid, LegacyDesignSettings, PcbLayerId};
 use lf_sexpr::Node;
@@ -72,6 +72,9 @@ pub(crate) struct ReadContext {
     /// `BOARD::SetLegacyTeardrops( true )`, which a teardrop zone from a file older than
     /// 20230517 asks for. The reader sets it on the board.
     pub legacy_teardrops: bool,
+    /// `m_teardropUuids`: the name-based UUIDs given so far to teardrop zones the file wrote
+    /// without one.
+    pub teardrop_uuids: BTreeSet<Kiid>,
 }
 
 impl ReadContext {
@@ -87,6 +90,7 @@ impl ReadContext {
             copper_layer_count: 32,
             text_defaults: LegacyDesignSettings::default(),
             legacy_teardrops: false,
+            teardrop_uuids: BTreeSet::new(),
         }
     }
 

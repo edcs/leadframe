@@ -7,6 +7,7 @@
 mod base64;
 mod embedded;
 mod format;
+pub mod normalise;
 mod parse;
 pub mod project;
 pub mod raw;
@@ -16,6 +17,7 @@ pub mod save;
 pub mod writer;
 
 pub use format::footprint::str_num_cmp;
+pub use normalise::normalise_as_saved;
 pub use project::parse_project;
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::read_project;
@@ -24,5 +26,5 @@ pub use reader::{ReadError, item_from_sexpr, read_board};
 pub use save::save_atomic;
 pub use writer::{
     CURRENT_FORMAT_VERSION, GENERATOR, GENERATOR_VERSION, SEXPR_BOARD_FILE_VERSION, WriteError,
-    item_to_sexpr, write_board,
+    item_to_sexpr, item_to_sexpr_in, write_board,
 };

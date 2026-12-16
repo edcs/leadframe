@@ -1,0 +1,80 @@
+{
+  "change_set": "results/change_set.json",
+  "commands": [
+    {
+      "description": "Open a `.kicad_pcb` board file inside the workspace directory and return its handle (`board`), revision and whether it can be saved without loss. `path` is relative to the workspace directory. The sibling `.kicad_pro` is read if there is one, and never written. Opening a board that is already open returns it as it is. Errors: `not_found` (no such file), `invalid_argument` (not a `.kicad_pcb`, or outside the workspace), `io` (the file can't be read or parsed).",
+      "name": "open_board",
+      "result": "results/board_info.json",
+      "schema": "commands/open_board.json"
+    },
+    {
+      "description": "List the open boards with their handles, revisions and unsaved state.",
+      "name": "list_open",
+      "result": "results/open_boards.json",
+      "schema": "commands/list_open.json"
+    },
+    {
+      "description": "Summarise the board: its layers, the bounding box of its board outline (Edge.Cuts) in millimetres, item counts by type, the number of nets, the revision, and the auxiliary and grid origins in millimetres. Coordinates are absolute, from the page's top-left corner with Y pointing down.",
+      "name": "board_summary",
+      "result": "results/board_summary.json",
+      "schema": "commands/board_summary.json"
+    },
+    {
+      "description": "List the board's footprints: UUID, reference, value, library ID, position (mm), rotation (degrees, counter-clockwise), side and bounding box (mm). `filter` keeps the footprints whose reference, value or library ID contains it, ignoring case.",
+      "name": "list_footprints",
+      "result": "results/footprint_list.json",
+      "schema": "commands/list_footprints.json"
+    },
+    {
+      "description": "Describe one item in full: its kind, its owner if it has one, and its KiCad S-expression. A footprint also gets its fields and its pads with their board positions (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a footprint's reference designator when only one footprint has it. Errors: `not_found`, `ambiguous_ref`.",
+      "name": "get_item",
+      "result": "results/item_detail.json",
+      "schema": "commands/get_item.json"
+    },
+    {
+      "description": "Move a footprint so that its anchor is at (`x`, `y`): absolute board coordinates in millimetres, from the page's top-left corner with Y pointing down. Not a delta. Its pads and other children move with it. Returns the new revision and the changed items. Errors: `not_found`, `ambiguous_ref`, `invalid_argument` (not a footprint, or a coordinate that isn't finite or lies beyond ±2147.483647 mm), `unsupported` (the footprint holds a part that can't move yet), `revision_mismatch`.",
+      "name": "move_footprint",
+      "result": "results/mutation.json",
+      "schema": "commands/move_footprint.json"
+    },
+    {
+      "description": "Turn a footprint about its anchor to the absolute orientation `angle`, in degrees, counter-clockwise as KiCad shows it. Not a delta. The stored angle is folded into (-180, 180]. Returns the new revision and the changed items. Errors: as `move_footprint`.",
+      "name": "rotate_footprint",
+      "result": "results/mutation.json",
+      "schema": "commands/rotate_footprint.json"
+    },
+    {
+      "description": "Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch.",
+      "name": "batch",
+      "result": "results/mutation.json",
+      "schema": "commands/batch.json"
+    },
+    {
+      "description": "Undo the latest change to the board, whoever made it: the history is shared by every agent and browser. Returns the new revision (undo counts as a change) and the changed items. Errors: `nothing_to_undo`, `revision_mismatch`.",
+      "name": "undo",
+      "result": "results/mutation.json",
+      "schema": "commands/undo.json"
+    },
+    {
+      "description": "Redo the latest undone change. Returns the new revision and the changed items. Errors: `nothing_to_redo`, `revision_mismatch`.",
+      "name": "redo",
+      "result": "results/mutation.json",
+      "schema": "commands/redo.json"
+    },
+    {
+      "description": "Write the board to its file. Only the `.kicad_pcb` is written; the project file is not. Errors: `save_conflict` when the file changed on disk since it was opened or saved (`force: true` writes over it), `lossy_save` when this board can't be written without losing data (`force` doesn't override that), `io`.",
+      "name": "save",
+      "result": "results/saved.json",
+      "schema": "commands/save.json"
+    },
+    {
+      "description": "Reserved: render the board to a PNG. Returns `unsupported` in this version.",
+      "name": "render_png",
+      "result": null,
+      "schema": "commands/render_png.json"
+    }
+  ],
+  "envelope": "envelope.json",
+  "error": "results/api_error.json",
+  "version": "v0"
+}

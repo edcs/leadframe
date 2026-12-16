@@ -35,6 +35,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -j 8
 
+  schema:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask schema
+      - name: Committed schemas match the Rust types
+        run: git diff --exit-code -- schemas/ && test -z "$(git status --porcelain -- schemas/)"
+
   wasm:
     runs-on: ubuntu-latest
     steps:

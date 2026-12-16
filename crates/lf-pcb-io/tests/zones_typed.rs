@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use lf_board::{BoardChild, BoardItem, PcbLayerId};
+use lf_board::{BoardChild, BoardItem, Kiid, PcbLayerId};
 use lf_pcb_io::{read_board, write_board};
 
 mod common;
@@ -200,4 +200,54 @@ fn zones_round_trip_through_the_writer() {
     assert!(zone.contains("(xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)"));
     // The save is stable.
     assert_eq!(write_board(&read_board(&saved).unwrap()).unwrap(), saved);
+}
+
+/// `parseZONE`: a teardrop zone the file gives no UUID gets `KIID::FromName` of its first
+/// layer and outline vertices, incremented past any taken by an earlier teardrop; one with a
+/// UUID keeps it. Reading the same file again gives the same IDs.
+#[test]
+fn teardrop_zones_without_a_uuid_get_kicads_name_based_one() {
+    let teardrop = |uuid: &str| {
+        format!(
+            "(zone (net 0) (net_name \"\") (layer \"F.Cu\") {uuid} (hatch edge 0.5)\n\
+             (attr (teardrop (type padvia)))\n\
+             (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))\n"
+        )
+    };
+    let text = format!(
+        "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n{}{}{})",
+        teardrop(""),
+        teardrop(""),
+        teardrop("(uuid \"11111111-1111-1111-1111-111111111111\")"),
+    );
+    let ids = |text: &str| -> Vec<Kiid> {
+        let board = read_board(text).unwrap();
+        board
+            .children
+            .iter()
+            .filter_map(|c| match c {
+                BoardChild::Item(id) => match board.item(id) {
+                    Some(BoardItem::Zone(zone)) => {
+                        assert_eq!(zone.uuid, Some(*id));
+                        Some(*id)
+                    }
+                    _ => None,
+                },
+                BoardChild::Raw(_) => None,
+            })
+            .collect()
+    };
+    let first = Kiid::from_name("teardrop:F.Cu;0,0;1000000,0;1000000,1000000");
+    let mut second = first;
+    second.increment();
+    let read = ids(&text);
+    assert_eq!(
+        read,
+        vec![
+            first,
+            second,
+            Kiid::parse("11111111-1111-1111-1111-111111111111").unwrap()
+        ]
+    );
+    assert_eq!(ids(&text), read);
 }
