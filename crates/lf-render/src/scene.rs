@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; of the generators, only a via-stitching area draws anything of its own (its outline). A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid, and hatch fills aren't drawn; line endings are drawn by the `line_ending` module. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; of the generators, only a via-stitching area draws anything of its own (its outline). A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Dashed and dotted lines are cut by the `dashes` module, hatch fills aren't drawn, and line endings are drawn by the `line_ending` module. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -17,6 +17,7 @@ use lf_board::{
     PcbLayerId, Shape, ShapeKind, TitleBlock, Track, Via, Zone, ZoneBorderDisplayStyle,
 };
 mod barcode;
+mod dashes;
 mod dimension;
 mod image;
 mod line_ending;
@@ -1678,6 +1679,8 @@ fn draw_shape(ctx: &Context, sink: &mut Sink, shape: &Shape, t: Option<Transform
     draw_shape_on(ctx, sink, shape, RenderLayer::Board(shape.layer));
     if let Some(mask) = mask_layer(shape.layer, shape.has_solder_mask) {
         let mut grown = shape.clone();
+        // A mask opening is solid whatever the line's style.
+        grown.stroke.style = lf_board::stroke_params::LineStyle::Solid;
         grown.stroke.width = grown
             .stroke
             .width
@@ -1694,6 +1697,13 @@ fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLa
     let width = f64::from(thickness);
     let filled = shape.fill == FillMode::FilledShape;
     let (s, e) = (point(shape.start), point(shape.end));
+    let plot = &ctx.board.design_settings.plot_params;
+    let pattern = dashes::Pattern::new(
+        shape.stroke.style,
+        width,
+        plot.dashed_line_dash_ratio,
+        plot.dashed_line_gap_ratio,
+    );
     if line_ending::has_endings(shape) {
         use line_ending::{Body, ShapePoints};
         let pts = match shape.kind {
@@ -1729,50 +1739,60 @@ fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLa
                 if filled && shape.kind == ShapeKind::Poly {
                     m.add_polygons(&poly_contours(&shape.poly, err));
                 }
-                match &ended.body {
-                    Some(Body::Line(pts)) => m.add_polyline(pts, closed, width, err),
-                    Some(Body::Arc(arc)) => m.add_arc(arc, width, err),
-                    None => {}
-                }
-                for c in &rest {
-                    m.add_polyline(c, true, width, err);
+                if let Some(p) = &pattern {
+                    // `makeShortenedBodyShapes`: a segment, an arc, a bezier's chain, or a
+                    // polygon's sides.
+                    let mut pieces = Vec::new();
+                    match &ended.body {
+                        Some(Body::Line(pts)) => match shape.kind {
+                            ShapeKind::Bezier => p.chain(pts, false, &mut pieces),
+                            ShapeKind::Poly => {
+                                for w in pts.windows(2) {
+                                    p.segment(w[0], w[1], &mut pieces);
+                                }
+                                if let (true, Some(a), Some(b)) = (closed, pts.last(), pts.first())
+                                {
+                                    p.segment(*a, *b, &mut pieces);
+                                }
+                            }
+                            _ => {
+                                if let (Some(a), Some(b)) = (pts.first(), pts.last()) {
+                                    p.segment(*a, *b, &mut pieces);
+                                }
+                            }
+                        },
+                        Some(Body::Arc(arc)) => p.arc(arc, &mut pieces),
+                        None => {}
+                    }
+                    for c in &rest {
+                        p.sides(c, &mut pieces);
+                    }
+                    for (a, b) in pieces {
+                        m.add_segment(a, b, width, err);
+                    }
+                } else {
+                    match &ended.body {
+                        Some(Body::Line(pts)) => m.add_polyline(pts, closed, width, err),
+                        Some(Body::Arc(arc)) => m.add_arc(arc, width, err),
+                        None => {}
+                    }
+                    for c in &rest {
+                        m.add_polyline(c, true, width, err);
+                    }
                 }
                 line_ending::draw_ends(m, &ended, thickness, err);
             });
             return;
         }
     }
+    if let Some(p) = &pattern {
+        draw_dashed(ctx, sink, shape, target, p, width);
+        return;
+    }
     match shape.kind {
         ShapeKind::Segment => sink.draw(target, |m| m.add_segment(s, e, width, err)),
         ShapeKind::Rectangle => {
-            let corners: Vec<Point> = if shape.corner_radius > 0 {
-                let (x0, x1) = (
-                    shape.start.x.min(shape.end.x),
-                    shape.start.x.max(shape.end.x),
-                );
-                let (y0, y1) = (
-                    shape.start.y.min(shape.end.y),
-                    shape.start.y.max(shape.end.y),
-                );
-                let size = Vector2I::new(x1.wrapping_sub(x0), y1.wrapping_sub(y0));
-                let centre = Vector2I::new(x0 + size.x / 2, y0 + size.y / 2);
-                transform_round_chamfered_rect_to_polygon(
-                    RectPlacement {
-                        position: centre,
-                        size,
-                        rotation: lf_geom::EdaAngle(0.0),
-                    },
-                    shape.corner_radius.min(size.x.min(size.y) / 2),
-                    (0.0, 0),
-                    0,
-                    err,
-                )
-                .into_iter()
-                .map(point)
-                .collect()
-            } else {
-                vec![s, (e.0, s.1), e, (s.0, e.1)]
-            };
+            let corners = rect_corners(shape, err);
             sink.draw(target, |m| {
                 if filled {
                     m.add_polygons(std::slice::from_ref(&corners));
@@ -1822,6 +1842,136 @@ fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLa
             });
         }
     }
+}
+
+/// A rectangle's outline: its corners, or the points round its rounded corners.
+fn rect_corners(shape: &Shape, err: i32) -> Vec<Point> {
+    let (s, e) = (point(shape.start), point(shape.end));
+    if shape.corner_radius > 0 {
+        let (x0, x1) = (
+            shape.start.x.min(shape.end.x),
+            shape.start.x.max(shape.end.x),
+        );
+        let (y0, y1) = (
+            shape.start.y.min(shape.end.y),
+            shape.start.y.max(shape.end.y),
+        );
+        let size = Vector2I::new(x1.wrapping_sub(x0), y1.wrapping_sub(y0));
+        let centre = Vector2I::new(x0 + size.x / 2, y0 + size.y / 2);
+        transform_round_chamfered_rect_to_polygon(
+            RectPlacement {
+                position: centre,
+                size,
+                rotation: lf_geom::EdaAngle(0.0),
+            },
+            shape.corner_radius.min(size.x.min(size.y) / 2),
+            (0.0, 0),
+            0,
+            err,
+        )
+        .into_iter()
+        .map(point)
+        .collect()
+    } else {
+        vec![s, (e.0, s.1), e, (s.0, e.1)]
+    }
+}
+
+/// `draw( const PCB_SHAPE* )` for a dashed or dotted line: the fill if the shape has one, and
+/// the pattern along each of `MakeEffectiveShapesForStroking`'s edges, each piece a segment
+/// the line's width.
+fn draw_dashed(
+    ctx: &Context,
+    sink: &mut Sink,
+    shape: &Shape,
+    target: RenderLayer,
+    p: &dashes::Pattern,
+    width: f64,
+) {
+    let err = ctx.max_error;
+    let filled = shape.fill == FillMode::FilledShape;
+    let (s, e) = (point(shape.start), point(shape.end));
+    let mut pieces = Vec::new();
+    let mut fill: Vec<Vec<Point>> = Vec::new();
+    match shape.kind {
+        ShapeKind::Segment => p.segment(s, e, &mut pieces),
+        ShapeKind::Rectangle => {
+            let corners = rect_corners(shape, err);
+            if filled {
+                fill.push(corners.clone());
+            }
+            if shape.corner_radius > 0 {
+                // `ROUNDRECT`'s outline: its sides and its corners' arcs, each starting afresh.
+                let (x0, x1) = (s.0.min(e.0), s.0.max(e.0));
+                let (y0, y1) = (s.1.min(e.1), s.1.max(e.1));
+                let r = f64::from(shape.corner_radius).min((x1 - x0).min(y1 - y0) / 2.0);
+                use std::f64::consts::FRAC_PI_2;
+                let corner = |cx: f64, cy: f64, start: f64| ArcGeom {
+                    center: (cx, cy),
+                    radius: r,
+                    start,
+                    sweep: FRAC_PI_2,
+                };
+                p.segment((x0 + r, y0), (x1 - r, y0), &mut pieces);
+                p.arc(&corner(x1 - r, y0 + r, -FRAC_PI_2), &mut pieces);
+                p.segment((x1, y0 + r), (x1, y1 - r), &mut pieces);
+                p.arc(&corner(x1 - r, y1 - r, 0.0), &mut pieces);
+                p.segment((x1 - r, y1), (x0 + r, y1), &mut pieces);
+                p.arc(&corner(x0 + r, y1 - r, FRAC_PI_2), &mut pieces);
+                p.segment((x0, y1 - r), (x0, y0 + r), &mut pieces);
+                p.arc(&corner(x0 + r, y0 + r, std::f64::consts::PI), &mut pieces);
+            } else {
+                p.sides(&corners, &mut pieces);
+            }
+        }
+        ShapeKind::Arc => match ArcGeom::through(s, point(shape.arc_mid), e) {
+            Some(arc) => p.arc(&arc, &mut pieces),
+            None => p.segment(s, e, &mut pieces),
+        },
+        ShapeKind::Circle => {
+            let r = (e.0 - s.0).hypot(e.1 - s.1);
+            if filled {
+                sink.draw(target, |m| m.add_circle(s, r, err));
+            }
+            // `SHAPE_ARC( centre, GetEnd(), ANGLE_360 )`: a ring from the end point.
+            let ring = ArcGeom {
+                center: s,
+                radius: r,
+                start: (e.1 - s.1).atan2(e.0 - s.0),
+                sweep: std::f64::consts::TAU,
+            };
+            p.arc(&ring, &mut pieces);
+        }
+        ShapeKind::Poly => {
+            let contours = poly_contours(&shape.poly, err);
+            for c in &contours {
+                p.sides(c, &mut pieces);
+            }
+            if filled {
+                fill = contours;
+            }
+        }
+        ShapeKind::Bezier => {
+            let pts = bezier_points([s, point(shape.bezier_c1), point(shape.bezier_c2), e], err);
+            p.chain(&pts, false, &mut pieces);
+        }
+        ShapeKind::Ellipse | ShapeKind::EllipseArc => {
+            let arc = shape.kind == ShapeKind::EllipseArc;
+            let pts = shape.ellipse.points(arc, err);
+            if filled && !arc {
+                fill.push(pts.clone());
+            }
+            p.chain(&pts, !arc, &mut pieces);
+        }
+    }
+    sink.draw(target, |m| {
+        if !fill.is_empty() {
+            m.add_polygons(&fill);
+        }
+        for (a, b) in pieces {
+            m.add_segment(a, b, width, err);
+        }
+    });
 }
 
 /// `draw( const ZONE* )`: the stored fill of each layer, on that layer's zone layer (a

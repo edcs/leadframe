@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_TEXTBOX* ) and draw( const PCB_TABLE* ) but their text, drawChartSymbols), pcbnew/pcb_table.cpp (DrawBorders, GetCell), pcbnew/pcb_textbox.cpp (TransformTextToPolySet and TransformShapeToPolygon, for a knockout) @ 2608f6001b
-// Deliberate differences: lines in a dashed or dotted style draw solid. A knockout box is its corners filled, with the text cut out; KiCad adds the border's ovals to it, which the border drawn over it covers anyway, and turns a polygonal box by its text angle a second time, which isn't done here. The locked shadow and the selection wash aren't drawn.
+// Deliberate differences: a table's lines in a dashed or dotted style draw solid. A knockout box is its corners filled, with the text cut out; KiCad adds the border's ovals to it, which the border drawn over it covers anyway, and turns a polygonal box by its text angle a second time, which isn't done here. The locked shadow and the selection wash aren't drawn.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Drawing text boxes and tables but their text: a text box's border and its knockout, a
@@ -9,6 +9,7 @@ use lf_board::drill_markers::{MarkerPart, build_marker, curated_shape};
 use lf_board::{BoardItem, DrillChart, Footprint, Table, TableCell, TextBox};
 use lf_geom::Vector2I;
 
+use super::dashes::Pattern;
 use super::text::{self, CellAt};
 use super::{Context, Sink, point};
 use crate::layers::RenderLayer;
@@ -31,10 +32,28 @@ pub(super) fn draw_text_box(
     let thickness = tb.shape.stroke.width;
     if cell.is_none() && tb.border && thickness > 0 && corners.len() > 1 {
         let w = f64::from(thickness);
-        sink.draw(layer, |m| {
-            for i in 0..corners.len() {
-                let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
-                m.add_segment(point(a), point(b), w, ctx.max_error);
+        let plot = &ctx.board.design_settings.plot_params;
+        let pattern = Pattern::new(
+            tb.shape.stroke.style,
+            w,
+            plot.dashed_line_dash_ratio,
+            plot.dashed_line_gap_ratio,
+        );
+        let outline: Vec<_> = corners.iter().map(|p| point(*p)).collect();
+        sink.draw(layer, |m| match &pattern {
+            // `GetPolygonalBoxShape().MakeEffectiveShapes( true )`: each side afresh.
+            Some(p) => {
+                let mut pieces = Vec::new();
+                p.sides(&outline, &mut pieces);
+                for (a, b) in pieces {
+                    m.add_segment(a, b, w, ctx.max_error);
+                }
+            }
+            None => {
+                for i in 0..outline.len() {
+                    let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+                    m.add_segment(a, b, w, ctx.max_error);
+                }
             }
         });
     }

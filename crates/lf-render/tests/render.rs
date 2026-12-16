@@ -320,9 +320,9 @@ fn assert_bounds(got: [f64; 4], want: [f64; 4], tol: f64) {
     );
 }
 
-/// `draw( PCB_TEXTBOX* )` on the kitchen-sink board's knockout box: its border is segments of
-/// 0.15 mm with round ends round the 140,58 to 160,68 box, and knockout fills the box with the
-/// text cut out of it.
+/// `draw( PCB_TEXTBOX* )` on the kitchen-sink board's knockout box: its border is dashed, 0.15
+/// mm with round ends round the 140,58 to 160,68 box, and knockout fills the box with the text
+/// cut out of it.
 #[test]
 fn textbox_border_and_fill() {
     let Some(mut board) = corpus_board("api_kitchen_sink.kicad_pcb") else {
@@ -343,9 +343,11 @@ fn textbox_border_and_fill() {
     };
     tb.text.text.clear();
     let without = layer_area_mm2(&Scene::build(&board), PcbLayerId::F_CU);
-    // The fill, plus the border's outer half and its round corners, plus the inner half that
-    // overlaps the fill.
-    let border = 60.0 * 0.15 + 4.0 * std::f64::consts::PI * 0.075 * 0.075;
+    // The fill, plus the border's dashes, whose inner half overlaps the fill. Dashes of 1.65
+    // mm every 2.25 mm, each side afresh: nine on a 20 mm side (14.85 mm), five on a 10 mm side
+    // (7.6 mm, the last cut to 1 mm), each with round ends.
+    let dashes = 2.0 * (14.85 + 7.6) * 0.15;
+    let border = dashes + 28.0 * std::f64::consts::PI * 0.075 * 0.075;
     assert!((without - (200.0 + border)).abs() < 0.05, "{without}");
     assert!(with_text < without - 1.0, "{with_text} vs {without}");
 }

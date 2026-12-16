@@ -1056,6 +1056,47 @@ fn a_knockout_is_laid_out_by_its_own_thickness() {
     );
 }
 
+/// `draw( const PCB_SHAPE* )` with a dashed line: `STROKE_PARAMS::Stroke` cuts it into dashes
+/// of 11 widths and gaps of 4 (ISO 128-2 with KiCad's correction); on the mask a shape's
+/// opening stays solid.
+#[test]
+fn a_dashed_segment_draws_dashes_and_its_mask_solid() {
+    let scene_of = |style: lf_board::stroke_params::LineStyle| {
+        let mut board = Board::new(header());
+        let segment = Shape {
+            kind: ShapeKind::Segment,
+            start: pt(0.0, 0.0),
+            end: pt(10.0, 0.0),
+            layer: PcbLayerId::F_CU,
+            has_solder_mask: true,
+            stroke: lf_board::Stroke {
+                width: mm(0.2),
+                style,
+                ..lf_board::Stroke::default()
+            },
+            ..Shape::default()
+        };
+        board
+            .add_item(id(1), BoardItem::Shape(Box::new(segment)))
+            .unwrap();
+        Scene::build(&board)
+    };
+    use lf_board::stroke_params::LineStyle;
+    let area = |s: &Scene, l: PcbLayerId| s.mesh(RenderLayer::Board(l)).unwrap().area() / 1e12;
+    let solid = scene_of(LineStyle::Solid);
+    let dashed = scene_of(LineStyle::Dash);
+    // Dashes over 0..2.2, 3..5.2, 6..8.2, 9..10: 7.6 mm of 10, each with round ends.
+    let caps = std::f64::consts::PI * 0.1 * 0.1;
+    let want = 7.6 * 0.2 + 4.0 * caps;
+    let got = area(&dashed, PcbLayerId::F_CU);
+    assert!((got - want).abs() < 0.01, "dashed {got} mm², want {want}");
+    assert!(area(&solid, PcbLayerId::F_CU) > got + 0.3);
+    assert!(
+        (area(&dashed, PcbLayerId::F_MASK) - area(&solid, PcbLayerId::F_MASK)).abs() < 1e-6,
+        "the mask opening is solid"
+    );
+}
+
 /// `PCB_VIA_STITCH::ViewDraw`: a via-stitching area strokes its outline on
 /// `LAYER_VIA_STITCHING`, vias or no vias.
 #[test]

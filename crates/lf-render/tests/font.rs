@@ -755,6 +755,41 @@ fn text_boxes_draw_their_border_and_their_text() {
     assert!(wrapped[3] - wrapped[1] > t[3] - t[1]);
 }
 
+/// A dashed border is cut into dashes along each side (`STROKE_PARAMS::Stroke` over the box's
+/// sides), so it covers less than a solid one.
+#[test]
+fn a_text_box_border_may_be_dashed() {
+    let area = |style: lf_board::stroke_params::LineStyle| {
+        let mut tb = TextBox::default();
+        tb.shape.start = Vector2I::new(0, 0);
+        tb.shape.end = Vector2I::new(20 * MM, 6 * MM);
+        tb.shape.layer = PcbLayerId::F_SILKS;
+        tb.shape.stroke.width = 200_000;
+        tb.shape.stroke.style = style;
+        tb.border = true;
+        let mut board = Board::new(header());
+        board
+            .add_item(id(1), BoardItem::TextBox(Box::new(tb)))
+            .unwrap();
+        let scene = Scene::build(&board);
+        scene
+            .mesh(lf_render::RenderLayer::Board(PcbLayerId::F_SILKS))
+            .unwrap()
+            .area()
+            / 1e12
+    };
+    use lf_board::stroke_params::LineStyle;
+    let (solid, dashed) = (area(LineStyle::Solid), area(LineStyle::Dash));
+    // Dashes of 2.2 mm every 3 mm, each side afresh: 15.2 mm of a 20 mm side in seven, 4.4
+    // mm of a 6 mm side in two; each with round ends.
+    let want = 2.0 * (15.2 + 4.4) * 0.2 + 18.0 * std::f64::consts::PI * 0.01;
+    assert!(
+        (dashed - want).abs() < 0.05,
+        "dashed {dashed} mm², want {want}"
+    );
+    assert!(solid > dashed + 1.5, "solid {solid} mm²");
+}
+
 #[test]
 fn table_cells_draw_their_text_and_the_table_its_borders() {
     let mut table = Table {
