@@ -824,6 +824,47 @@ fn line_endings_on_a_closed_shape_are_not_lossy() {
     assert_eq!(lf_api::document::lossy_reason(&board), None);
 }
 
+/// A footprint's scale changes the stroke widths a save writes, rounding each way: a shape's
+/// goes out scaled and back, a text box's border was divided by the scale when read. Both
+/// are what a save does on purpose, not a loss.
+#[test]
+fn stroke_widths_a_footprint_scale_rounds_are_not_lossy() {
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+        (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (35 \"F.Fab\" user))\n\
+        (footprint \"Lib:Part\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000001\")\n\
+          (transform (translate 20 0) (rotate 0) (scale 1.3 1.3))\n\
+          (fp_text_box \"T\" (start 0 3) (end 2 4) (margins 0.1 0.1 0.1 0.1) (layer \"F.Fab\") (uuid \"00000000-0000-0000-0000-000000000003\") (effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.000002) (type solid)) (knockout no)))\n\
+        (footprint \"Lib:Part\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000004\")\n\
+          (transform (translate 30 0) (rotate 0) (scale 0.5 0.5))\n\
+          (fp_line (start 0 0) (end 1 0) (stroke (width 0.000001) (type solid)) (layer \"F.Fab\") (uuid \"00000000-0000-0000-0000-000000000005\"))))\n";
+    let board = lf_pcb_io::read_board(text).unwrap();
+    // The text box's 2 nm border reads as 2 / 1.3, rounded to 2, and writes as 2 * 1.3,
+    // rounded to 3. The line's 1 nm goes out as 0.5, rounded to 1, and back as 2.
+    let written = lf_pcb_io::write_board(&board).unwrap();
+    assert!(written.contains("(width 0.000003)"), "{written}");
+    assert!(written.contains("(width 0.000002)"), "{written}");
+    assert_eq!(lf_api::document::lossy_reason(&board), None);
+}
+
+/// Shapes and tracks on one copper layer with the mask beside it, a pad on front and back
+/// copper, and a zone on two non-copper layers all go through `formatLayers`. Only the pad
+/// matches the `*.Cu` wildcard, which reads back as every copper layer; a save is expected to
+/// do that, so none of it is a loss.
+#[test]
+fn layer_wildcards_are_not_lossy() {
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+        (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user) (3 \"B.Mask\" user) (5 \"F.SilkS\" user \"F.Silkscreen\") (7 \"B.SilkS\" user \"B.Silkscreen\"))\n\
+        (gr_line (start 0 0) (end 5 0) (stroke (width 0.1) (type solid)) (layers \"F.Cu\" \"F.Mask\") (solder_mask_margin 0.05) (uuid \"00000000-0000-0000-0000-000000000001\"))\n\
+        (segment (start 0 1) (end 5 1) (width 0.2) (layers \"B.Cu\" \"B.Mask\") (solder_mask_margin 0.05) (uuid \"00000000-0000-0000-0000-000000000002\"))\n\
+        (zone (layers \"F.SilkS\" \"B.SilkS\") (uuid \"00000000-0000-0000-0000-000000000003\") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no) (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1))))\n\
+        (footprint \"Lib:Part\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000004\") (at 10 10)\n\
+          (pad \"1\" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers \"F.Cu\" \"B.Cu\") (uuid \"00000000-0000-0000-0000-000000000005\"))))\n";
+    let board = lf_pcb_io::read_board(text).unwrap();
+    let written = lf_pcb_io::write_board(&board).unwrap();
+    assert_eq!(written.matches("\"*.Cu\"").count(), 1, "{written}");
+    assert_eq!(lf_api::document::lossy_reason(&board), None);
+}
+
 /// A real loss is still found: the writer never writes a legacy net class, which KiCad moves
 /// to the project file.
 #[test]

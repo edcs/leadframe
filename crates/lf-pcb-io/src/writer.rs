@@ -350,7 +350,8 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         (BoardItem::TextBox(x), BoardItem::TextBox(y)) => x.compare(y),
         // A target has no comparison of its own: the UUID decides.
         (BoardItem::Target(_), BoardItem::Target(_)) => Ordering::Equal,
-        (BoardItem::DrillChart(_), BoardItem::DrillChart(_)) => Ordering::Equal,
+        // A drill chart is a table: `BaseType` gives `PCB_TABLE_T`.
+        (BoardItem::DrillChart(x), BoardItem::DrillChart(y)) => x.table.compare(&y.table),
         (BoardItem::DrillMap(_), BoardItem::DrillMap(_)) => Ordering::Equal,
         (BoardItem::Barcode(x), BoardItem::Barcode(y)) => x.compare(y, None, None),
         (BoardItem::Table(x), BoardItem::Table(y)) => x.compare(y),

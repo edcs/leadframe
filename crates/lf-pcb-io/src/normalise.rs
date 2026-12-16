@@ -1,10 +1,10 @@
-// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE::GetWidth, GetStroke), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatBoardLayers, formatLayers, the teardrop case of format( const ZONE* ), the layers, island area and clearance of format( const ZONE* ), the zone layer connections and primitives of format( const PAD* ) and format( const PCB_VIA* ), format( const PCB_REFERENCE_IMAGE* ), the 3D models of format( const FOOTPRINT* ), formatSetup, WriteEmbeddedFiles, formatNetChains), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLayer, the `*.Cu` layer mask, the teardrop UUID loop in parseZONE) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE::GetWidth, GetStroke, SetWidth), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (unbakeLinear, formatBoardLayers, formatLayers, the teardrop case of format( const ZONE* ), the layers, island area and clearance of format( const ZONE* ), the zone layer connections and primitives of format( const PAD* ) and format( const PCB_VIA* ), format( const PCB_REFERENCE_IMAGE* ), the 3D models of format( const FOOTPRINT* ), formatSetup, WriteEmbeddedFiles, formatNetChains), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLayer, the `*.Cu` layer mask, the teardrop UUID loop in parseZONE) @ 2608f6001b
 // Deliberate differences: KiCad has no such function; its save and load do these things one item at a time. Here they are gathered so a caller can tell what a save changes on purpose from what it would lose. Teardrop zones get their UUIDs in board-children order, then by footprint; a reader meets them in the written order, which differs only when two teardrops share a layer and every vertex.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The board as saving it and reading it back would give it, item order aside.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lf_board::{
     Board, BoardChild, BoardItem, ItemId, Kiid, LayerDef, LayerSet, LayerTable, LayerType,
@@ -12,20 +12,28 @@ use lf_board::{
 };
 
 use lf_board::{EmbeddedFileType, IslandRemovalMode, LineStyle, PadAttrib, ZoneLayerOverride};
-use lf_geom::{format_double, format_g};
+use lf_geom::{TransformTrs, format_double, format_g};
 
+use crate::format::pcb_shape::{written_shape_width, written_textbox_width};
 use crate::parse::zone::teardrop_uuid_name;
 
 /// What a save and a load do to a board's model, besides putting its items in KiCad's order:
 ///
 /// - **Stroke widths.** `PCB_SHAPE::GetWidth` clamps a negative width to 0, and `GetStroke`
 ///   uses it (pcb_shape.cpp:751-758, 1098-1102), so the writer writes 0 for the -1 a file can
-///   hold. That covers shapes and text boxes, which are `PCB_SHAPE`s. A table cell writes no
-///   stroke, and a table writes its border and separator strokes as stored
-///   (`GetBorderStroke().Format`, pcb_io_kicad_sexpr.cpp:2810, 2819), so -1 survives there.
+///   hold. That covers shapes and text boxes, which are `PCB_SHAPE`s. Inside a scaled
+///   footprint, `GetWidth` also multiplies by the mean scale; the writer divides a shape's
+///   width by it again (`unbakeLinear`, pcb_io_kicad_sexpr.cpp:542-549, 1297-1300), and a text
+///   box's width was divided by it when read (`PCB_SHAPE::SetWidth`), each step rounding. A
+///   table cell writes no stroke, and a table writes its border and separator strokes as
+///   stored (`GetBorderStroke().Format`, pcb_io_kicad_sexpr.cpp:2810, 2819), so -1 survives
+///   there.
 /// - **Front and back copper.** `formatLayers` writes a pad on every board copper layer, or on
 ///   front and back copper alone, as `*.Cu` (pcb_io_kicad_sexpr.cpp:1925-1942), and the parser
-///   reads `*.Cu` as all 32 copper layers (`m_layerMasks[ "*.Cu" ]`, parser.cpp:128).
+///   reads `*.Cu` as all 32 copper layers (`m_layerMasks[ "*.Cu" ]`, parser.cpp:128). Shapes
+///   and tracks go through `formatLayers` too (:1338, :3500), but they sit on one copper layer
+///   and a board has at least two, so they never match. A via names its two layers, and a
+///   zone on copper enumerates its layers, so neither writes a wildcard.
 /// - **Teardrop zones.** The writer leaves out a teardrop zone's UUID and name
 ///   (pcb_io_kicad_sexpr.cpp:3547-3551). The parser names no teardrop, and gives one without a
 ///   UUID `KIID::FromName` of its layer and outline, incremented past those taken
@@ -66,17 +74,29 @@ pub fn normalise_as_saved_keeping_keys(board: &Board) -> Board {
     let cu_stack = board.layers.cu_stack();
     let enabled: Vec<PcbLayerId> = board.layers.iter().map(|(id, _)| id).collect();
     let mut moved_files = Vec::new();
+    // The transform of the footprint each footprint drawing belongs to.
+    let footprint_of: BTreeMap<ItemId, TransformTrs> = board
+        .items()
+        .filter_map(|(_, item)| match item {
+            BoardItem::Footprint(fp) => Some(fp),
+            _ => None,
+        })
+        .flat_map(|fp| fp.drawings.iter().map(|d| (*d, fp.transform)))
+        .collect();
     for id in &ids {
+        let fp = footprint_of.get(id);
         match board.item_mut(id) {
             Some(BoardItem::Shape(shape)) => {
-                clamp(&mut shape.stroke);
+                shape.stroke.width = written_shape_width(shape, fp);
                 // A closed shape has no ends, so the writer leaves its line endings out.
                 if shape.is_closed() {
                     shape.start_ending = Default::default();
                     shape.end_ending = Default::default();
                 }
             }
-            Some(BoardItem::TextBox(text_box)) => clamp(&mut text_box.shape.stroke),
+            Some(BoardItem::TextBox(text_box)) => {
+                text_box.shape.stroke.width = written_textbox_width(&text_box.shape, fp);
+            }
             Some(BoardItem::Pad(pad)) => {
                 let mask = pad.layer_set();
                 let copper = mask.0 & cu_board.0;
@@ -334,10 +354,6 @@ fn normalise_setup(board: &mut Board) {
         bds.stackup
             .build_default_stackup_list(&board.layers, bds.board_thickness, &source);
     }
-}
-
-fn clamp(stroke: &mut Stroke) {
-    stroke.width = stroke.width.max(0);
 }
 
 /// `LSET::AllCuMask( count )`: front, the inner layers, back.

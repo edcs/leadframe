@@ -597,3 +597,43 @@ fn a_footprint_reference_image_follows_the_footprint() {
     let again = read_board(&write_board(&board).unwrap()).unwrap();
     assert_eq!(image_of(&again), turned);
 }
+
+/// A footprint shape's stroke width goes out scaled by the footprint and back, rounding each
+/// time (`PCB_SHAPE::GetWidth`, then `unbakeLinear`); a text box's border is divided by the
+/// scale when read (`PCB_SHAPE::SetWidth`) and multiplied back when written. The expected
+/// widths are what kicad-cli writes for the same board.
+#[test]
+fn a_scaled_footprint_writes_kicads_stroke_widths() {
+    let children = "\t\t(fp_line (start 0 0) (end 1 0) (stroke (width 0.000001) (type solid)) (layer \"F.Fab\") (uuid \"00000000-0000-0000-0000-000000000002\"))\n\t\t(fp_line (start 0 1) (end 1 1) (stroke (width 0.000003) (type solid)) (layer \"F.Fab\") (uuid \"00000000-0000-0000-0000-000000000003\"))\n\t\t(fp_line (start 0 2) (end 1 2) (stroke (width 0.000007) (type solid)) (layer \"F.Fab\") (uuid \"00000000-0000-0000-0000-000000000004\"))\n\t\t(fp_text_box \"T\" (start 0 3) (end 2 4) (margins 0.1 0.1 0.1 0.1) (layer \"F.Fab\") (uuid \"00000000-0000-0000-0000-000000000005\") (effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.000007) (type solid)) (knockout no))\n";
+    for (scale, widths) in [
+        ("1.3 1.3", ["0.000001", "0.000003", "0.000007", "0.000007"]),
+        ("0.5 0.5", ["0.000002", "0.000004", "0.000008", "0.000007"]),
+        ("0.3 1.3", ["0.000001", "0.000003", "0.000008", "0.000007"]),
+    ] {
+        let text =
+            board_with_footprint(children).replace("(scale 1 1)", &format!("(scale {scale})"));
+        let written = write_board(&read_board(&text).unwrap()).unwrap();
+        let got: Vec<&str> = written
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("(width "))
+            .map(|w| w.trim_end_matches(')'))
+            .collect();
+        assert_eq!(got, widths, "scale {scale}");
+    }
+}
+
+/// `FOOTPRINT::cmp_drawings` compares ellipses in the board frame: in a footprint turned a
+/// quarter turn, the ellipse with the smaller library x comes second, as kicad-cli writes it.
+#[test]
+fn ellipses_sort_by_their_board_frame_values() {
+    let ellipse = |x: &str, y: &str, uuid: &str| {
+        format!(
+            "\t\t(fp_ellipse (center {x} {y}) (major_radius 0.5) (minor_radius 0.25) (rotation_angle 0) (stroke (width 0.1) (type solid)) (layer \"F.Fab\") (uuid \"00000000-0000-0000-0000-0000000000{uuid}\"))\n"
+        )
+    };
+    let children = format!("{}{}", ellipse("0", "1", "a2"), ellipse("1", "0", "a1"));
+    let text = board_with_footprint(&children).replace("(rotate 0)", "(rotate 90)");
+    let written = write_board(&read_board(&text).unwrap()).unwrap();
+    let at = |uuid: &str| written.find(&format!("0000000000{uuid}\"")).unwrap();
+    assert!(at("a1") < at("a2"), "{written}");
+}

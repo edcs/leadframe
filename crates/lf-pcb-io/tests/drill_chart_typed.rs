@@ -164,3 +164,20 @@ fn a_group_member_drill_chart_resolves_and_adds_its_layer() {
     assert!(board.resolve_uuid(&uuid).is_some());
     assert!(board.item_layer_set(&group_id).contains(PcbLayerId::USER_1));
 }
+
+/// Two drill charts on one layer are written in `PCB_TABLE::Compare` order, as `cmp_drawings`
+/// sorts a chart as the table it is: the narrower column first, whatever the UUIDs say.
+#[test]
+fn drill_charts_on_one_layer_are_written_in_table_order() {
+    let chart = |uuid: &str, width: &str| {
+        format!(
+            "(drill_chart (uuid \"{uuid}\") (layer \"Dwgs.User\") (column_count 1) (border (external yes) (header yes) (stroke (width 0.15) (type default))) (separators (rows yes) (cols yes) (stroke (width 0.15) (type default))) (column_widths {width}) (row_heights 5) (cells {CELL}))"
+        )
+    };
+    let wide = "00000000-0000-0000-0000-0000000000a1";
+    let narrow = "00000000-0000-0000-0000-0000000000a2";
+    let text = board_text(&format!("{}\n{}", chart(wide, "30"), chart(narrow, "20")));
+    let written = write_board(&read_board(&text).unwrap()).unwrap();
+    let (at_narrow, at_wide) = (written.find(narrow).unwrap(), written.find(wide).unwrap());
+    assert!(at_narrow < at_wide, "{written}");
+}
