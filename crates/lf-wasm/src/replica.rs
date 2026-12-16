@@ -155,6 +155,10 @@ impl Replica {
         self.board = board;
         self.text_variables = variables;
         self.net_settings = net_settings;
+        // Build the pick index now, so the first click doesn't wait for it.
+        self.scene
+            .inspector_mut(&self.board)
+            .set_net_settings(self.net_settings.clone());
         self.revision = revision;
         self.previews.clear();
         self.stale = false;
@@ -170,6 +174,8 @@ impl Replica {
     pub fn set_text_variables(&mut self, text_variables: &str) -> Result<(), String> {
         let variables = parse_variables(text_variables)?;
         self.scene.set_text_variables(&self.board, &variables);
+        // The scene keeps a built index across the change; this builds it if it had none.
+        self.scene.inspector(&self.board);
         self.text_variables = variables;
         Ok(())
     }

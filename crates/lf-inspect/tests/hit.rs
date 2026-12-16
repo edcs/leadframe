@@ -320,3 +320,22 @@ fn hit_follows_a_moved_footprint() {
     );
     assert!(inspector.hit_test(&board, pt(51.0, 30.0), &o).is_empty());
 }
+
+#[test]
+fn hit_restricted_to_kinds() {
+    let board = lf_pcb_io::read_board(FOOTPRINT_BOARD).expect("the test board reads");
+    let (fp, pad) = first_footprint(&board);
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let o = opts(every_layer(), PcbLayerId::F_CU, 0.0);
+    let at = pt(21.0, 30.0);
+    let ids = |kinds: &[&str]| {
+        inspector
+            .hits_of_kinds(&board, at, &o, Some(kinds))
+            .into_iter()
+            .map(|h| h.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&["footprint"]), vec![fp]);
+    assert_eq!(ids(&["pad"]), vec![pad]);
+    assert!(ids(&["track"]).is_empty());
+}

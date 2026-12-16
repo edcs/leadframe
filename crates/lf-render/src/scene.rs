@@ -219,7 +219,13 @@ impl Scene {
     /// scene is rebuilt whole when they changed, so every layer gets a fresh stamp.
     pub fn set_text_variables(&mut self, board: &Board, text_variables: &BTreeMap<String, String>) {
         if *text_variables != self.text_variables {
+            // The index survives, with its net settings; only its text is measured again.
+            let inspector = self.inspector.take();
             *self = Scene::build_with_variables(board, text_variables);
+            if let Some(mut inspector) = inspector {
+                inspector.set_text_variables(board, text_variables.clone());
+                let _ = self.inspector.set(inspector);
+            }
         }
     }
 

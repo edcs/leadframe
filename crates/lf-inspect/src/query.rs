@@ -1,5 +1,5 @@
 // Ported from KiCad: none (Leadframe's `find`, filters over the board model that KiCad's Find dialog and selection filter only partly cover)
-// Deliberate differences: none
+// Deliberate differences: the `nets` filter matches every item that carries a net, copper shapes (`PCB_SHAPE`, a `BOARD_CONNECTED_ITEM`) included, beside the pads, tracks, arcs, vias and zones the interface names. A footprint touches an area by its hull. `text` matches the stored text, before text variables are expanded.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Finding items: by kind, layer, net, footprint, text and area, combined with AND, in the order

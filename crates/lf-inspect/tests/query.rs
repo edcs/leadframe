@@ -328,3 +328,35 @@ fn find_limit_truncates() {
         Err(QueryError::LimitTooLarge(10_001))
     );
 }
+
+/// An old-format board writes unconnected tracks as `(net 0)`, the unnamed net. They carry no
+/// net, so `""` doesn't find them.
+#[test]
+fn find_old_format_net_zero_is_no_net() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vendor/kicad/qa/data/pcbnew/issue16566.kicad_pcb"
+    );
+    let text = std::fs::read_to_string(path).expect("issue16566 is in vendor/kicad");
+    assert!(text.contains("(version 20231231)") && text.contains("(net 0)"));
+    let board = lf_pcb_io::read_board(&text).expect("issue16566 reads");
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let frame = Frame::default().resolve(&board);
+    let tracks = Query {
+        kinds: Some(vec!["track".into()]),
+        ..Query::default()
+    };
+    let tracks = inspector.find(&board, &tracks, &frame).unwrap();
+    assert!(tracks.items.iter().any(|t| t.net.is_none()));
+    let empty = Query {
+        nets: Some(vec![String::new()]),
+        ..Query::default()
+    };
+    assert!(
+        inspector
+            .find(&board, &empty, &frame)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}

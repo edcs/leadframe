@@ -9,14 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lf_board::pad_shape::effective_hole_shape;
 use lf_board::{Board, BoardItem, ItemId, PcbLayerId};
-use lf_geom::flatten::{arc_points, chain_points};
-use lf_geom::{IU_PER_MM, ShapeLineChain, Vector2I, ki_round};
+use lf_geom::flatten::arc_points;
+use lf_geom::{IU_PER_MM, Vector2I, ki_round};
 
 use crate::frame::{PointMm, ResolvedFrame};
 use crate::geometry::{Geometry, GeometryOptions, item_geometry_with_variables, text_box};
-use crate::index::{
-    Bbox, Inspector, bbox_around, bbox_contains, bbox_inflate, bbox_union, max_error,
-};
+use crate::index::{Bbox, Inspector, bbox_around, bbox_contains, bbox_inflate, bbox_union};
 
 /// A point in board units.
 pub(crate) type P = (f64, f64);
@@ -50,6 +48,19 @@ impl Inspector {
 
     /// [`Inspector::hit_test`], saying of each hit whether it is on the active layer.
     pub fn hits(&self, board: &Board, at: Vector2I, opts: &HitOptions) -> Vec<Hit> {
+        self.hits_of_kinds(board, at, opts, None)
+    }
+
+    /// [`Inspector::hits`] restricted to items of `kinds` (as `find` names them), when given.
+    /// Items of other kinds aren't tested at all, so picking footprints does no zone fill or
+    /// text work.
+    pub fn hits_of_kinds(
+        &self,
+        board: &Board,
+        at: Vector2I,
+        opts: &HitOptions,
+        kinds: Option<&[&str]>,
+    ) -> Vec<Hit> {
         let p = (f64::from(at.x), f64::from(at.y));
         let accuracy = f64::from(opts.tolerance_iu.max(0));
         // A zone's corners answer from twice the accuracy and a dimension from one and a half.
@@ -57,6 +68,11 @@ impl Inspector {
         let mut first = Vec::new();
         let mut second = Vec::new();
         for id in self.candidates(&reach) {
+            if let Some(kinds) = kinds
+                && !self.entry(&id).is_some_and(|e| kinds.contains(&e.kind))
+            {
+                continue;
+            }
             if let Some(on_active_layer) = self.inspect(board, &id, p, accuracy, opts) {
                 let hit = Hit {
                     id,
@@ -108,24 +124,21 @@ impl Inspector {
                     }
                     .hit(p, accuracy)
             }
-            BoardItem::Zone(zone) => {
+            BoardItem::Zone(_) => {
                 if !any_shown(&entry.layers) {
                     return None;
                 }
-                let prims = self.prims(board, id);
-                let corner = prims.iter().any(|prim| prim.near_corner(p, 2.0 * accuracy));
-                let edge = prims.iter().any(|prim| prim.near_edge(p, accuracy));
-                // `HitTestFilledArea` on each shown layer.
-                let fill = || {
-                    zone.filled.iter().any(|(layer, set)| {
-                        shown(*layer)
-                            && set
-                                .polys
-                                .iter()
-                                .any(|poly| inside_chains(poly, p, max_error(board)))
+                let cache = self.zone_cache(id)?;
+                let outline = &cache.outline;
+                // `HitTestForCorner`, `HitTestForEdge`, then `HitTestFilledArea` on each
+                // shown layer, each polygon behind its box.
+                outline
+                    .iter()
+                    .any(|prim| prim.near_corner(p, 2.0 * accuracy))
+                    || outline.iter().any(|prim| prim.near_edge(p, accuracy))
+                    || cache.fills.iter().any(|(layer, polys)| {
+                        shown(*layer) && polys.iter().any(|poly| poly.contains(p))
                     })
-                };
-                corner || edge || fill()
             }
             BoardItem::Pad(_) | BoardItem::Via(_) => {
                 if !any_shown(&entry.layers) {
@@ -760,36 +773,6 @@ pub(crate) fn inside_rings(rings: &[Vec<P>], p: P) -> bool {
                 if p.0 < x {
                     odd = !odd;
                 }
-            }
-        }
-    }
-    odd
-}
-
-/// [`inside_rings`] over a polygon's chains. A chain without arcs is read in place; a fill is
-/// rarely anything else, and can have many points.
-fn inside_chains(poly: &[ShapeLineChain], p: P, max_error: i32) -> bool {
-    if poly.iter().any(|chain| !chain.arcs.is_empty()) {
-        let rings: Vec<Vec<P>> = poly.iter().map(|c| chain_points(c, max_error)).collect();
-        return inside_rings(&rings, p);
-    }
-    let mut odd = false;
-    for chain in poly {
-        let pts = &chain.points;
-        let n = pts.len();
-        if n < 3 {
-            continue;
-        }
-        for k in 0..n {
-            let (a, b) = (f(pts[k]), f(pts[(k + 1) % n]));
-            if (a.1 > p.1) != (b.1 > p.1) {
-                let x = a.0 + (p.1 - a.1) * (b.0 - a.0) / (b.1 - a.1);
-                if p.0 < x {
-                    odd = !odd;
-                }
-            }
-            if segment_distance(a, b, p) == 0.0 {
-                return true;
             }
         }
     }

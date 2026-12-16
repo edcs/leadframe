@@ -91,3 +91,26 @@ fn a_track_arc_is_cut_with_the_kicad_segment_count() {
         * 2;
     assert_eq!(mesh.vertices().len(), 2 * (segments + 1) + 2 * (cap + 1));
 }
+
+#[test]
+fn text_variables_keep_the_built_index_and_its_net_settings() {
+    let mut board = board(5_000);
+    let track = Track {
+        start: pt(0.0, 0.0),
+        end: pt(10.0, 0.0),
+        ..Track::default()
+    };
+    board.add_item(id(1), BoardItem::Track(track)).unwrap();
+    let mut scene = Scene::build(&board);
+    let nets = lf_board::net_settings::NetSettings {
+        patterns: vec![("Power".into(), "GND".into())],
+        ..Default::default()
+    };
+    scene.inspector_mut(&board).set_net_settings(nets.clone());
+    let vars = [("A".to_string(), "b".to_string())].into_iter().collect();
+    scene.set_text_variables(&board, &vars);
+    let inspector = scene.inspector(&board);
+    assert_eq!(inspector.net_settings(), &nets);
+    assert_eq!(inspector.text_variables(), &vars);
+    assert_eq!(inspector.net_classes("GND"), ["Power", "Default"]);
+}

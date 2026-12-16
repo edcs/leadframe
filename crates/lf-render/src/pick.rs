@@ -4,7 +4,7 @@
 
 //! Picking the footprint under a point.
 
-use lf_board::{Board, BoardItem, ItemId, PcbLayerId};
+use lf_board::{Board, ItemId, PcbLayerId};
 use lf_geom::Vector2I;
 use lf_inspect::HitOptions;
 
@@ -32,9 +32,8 @@ pub fn pick_footprint(
     };
     scene
         .inspector(board)
-        .hits(board, at, &opts)
+        .hits_of_kinds(board, at, &opts, Some(&["footprint"]))
         .into_iter()
-        .filter(|hit| matches!(board.item(&hit.id), Some(BoardItem::Footprint(_))))
         .reduce(|top, hit| {
             if top.on_active_layer && !hit.on_active_layer {
                 top

@@ -2,17 +2,90 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `find` over the whole of VCU118 must answer in under 100 ms in a release build; hit tests
-//! are timed alongside.
+//! In a release build, `find` over the whole of VCU118 must answer in under 100 ms, and a hit
+//! test of every kind in under 2 ms, on VCU118's dense footprints and over vme-wren's zone
+//! fills.
 
 use std::time::{Duration, Instant};
 
-use lf_board::PcbLayerId;
 use lf_board::net_settings::NetSettings;
+use lf_board::{Board, PcbLayerId};
 use lf_inspect::frame::{BoxMm, Frame};
 use lf_inspect::{Area, HitOptions, Inspector, Query};
 
 const CEILING: Duration = Duration::from_millis(100);
+const HIT_CEILING: Duration = Duration::from_millis(2);
+
+fn read(path: &str) -> Board {
+    let path = format!("{}/../../vendor/kicad/{path}", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).expect("the board is in vendor/kicad");
+    lf_pcb_io::read_board(&text).expect("the board reads")
+}
+
+/// Hit tests every kind at each point with every layer shown, and checks the slowest.
+fn time_hits(name: &str, board: &Board, inspector: &Inspector, points: &[lf_geom::Vector2I]) {
+    let opts = HitOptions {
+        visible: (0..PcbLayerId::COUNT).map(PcbLayerId).collect(),
+        active_layer: PcbLayerId::F_CU,
+        tolerance_iu: 50_000,
+    };
+    let (mut slowest, mut total, mut hits, mut zones) = (Duration::ZERO, Duration::ZERO, 0, 0);
+    for at in points {
+        let start = Instant::now();
+        let found = inspector.hit_test(board, *at, &opts);
+        let elapsed = start.elapsed();
+        hits += found.len();
+        zones += found
+            .iter()
+            .filter(|id| matches!(board.item(id), Some(lf_board::BoardItem::Zone(_))))
+            .count();
+        slowest = slowest.max(elapsed);
+        total += elapsed;
+    }
+    println!(
+        "hit_test, {name}, {} points: {:.3} ms on average, {:.3} ms at most, {hits} hits, {zones} of them zones",
+        points.len(),
+        total.as_secs_f64() * 1000.0 / points.len().max(1) as f64,
+        slowest.as_secs_f64() * 1000.0
+    );
+    assert!(
+        cfg!(debug_assertions) || slowest < HIT_CEILING,
+        "hit_test, {name}, took {slowest:?} at worst"
+    );
+}
+
+/// A grid of `n` by `n` points over the boxes of every item `find` reports.
+fn grid_over(board: &Board, inspector: &Inspector, n: usize) -> Vec<lf_geom::Vector2I> {
+    let frame = Frame::default().resolve(board);
+    let q = Query {
+        limit: Some(10_000),
+        ..Query::default()
+    };
+    let found = inspector
+        .find(board, &q, &frame)
+        .expect("the query is valid");
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for item in found.items.iter().filter_map(|i| i.bbox_mm) {
+        b = [
+            b[0].min(item.x_min),
+            b[1].min(item.y_min),
+            b[2].max(item.x_max),
+            b[3].max(item.y_max),
+        ];
+    }
+    let mut points = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            let x = b[0] + (b[2] - b[0]) * (i as f64 + 0.5) / n as f64;
+            let y = b[1] + (b[3] - b[1]) * (j as f64 + 0.5) / n as f64;
+            points.push(lf_geom::Vector2I::new(
+                lf_geom::mm_to_iu(x),
+                lf_geom::mm_to_iu(y),
+            ));
+        }
+    }
+    points
+}
 
 #[test]
 #[ignore = "a timing run on a 46 MB board; run in release with --ignored"]
@@ -85,36 +158,48 @@ fn find_vcu118_under_100ms() {
             "find, {name}, took {elapsed:?}"
         );
     }
+}
 
-    // Hit tests at the first thousand footprints' positions, every layer shown.
+#[test]
+#[ignore = "a timing run on large boards; run in release with --ignored"]
+fn hit_test_under_2ms() {
+    let board = read(
+        "qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
+    );
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let frame = Frame::default().resolve(&board);
+    // The thousand first footprints' positions: VCU118's densest places.
     let q = Query {
         kinds: Some(vec!["footprint".into()]),
         limit: Some(1000),
         ..Query::default()
     };
-    let footprints = inspector
+    let at_footprints: Vec<_> = inspector
         .find(&board, &q, &frame)
-        .expect("the query is valid");
-    let opts = HitOptions {
-        visible: (0..PcbLayerId::COUNT).map(PcbLayerId).collect(),
-        active_layer: PcbLayerId::F_CU,
-        tolerance_iu: 50_000,
-    };
-    let (mut slowest, mut total, mut hits) = (Duration::ZERO, Duration::ZERO, 0);
-    for fp in &footprints.items {
-        let at = frame
-            .from_frame(fp.position_mm.expect("a footprint has a position"))
-            .expect("the position is on the board");
-        let start = Instant::now();
-        hits += inspector.hit_test(&board, at, &opts).len();
-        let elapsed = start.elapsed();
-        slowest = slowest.max(elapsed);
-        total += elapsed;
-    }
-    println!(
-        "hit_test at {} footprints: {:.3} ms on average, {:.3} ms at most, {hits} hits",
-        footprints.items.len(),
-        total.as_secs_f64() * 1000.0 / footprints.items.len().max(1) as f64,
-        slowest.as_secs_f64() * 1000.0
+        .expect("the query is valid")
+        .items
+        .iter()
+        .map(|fp| {
+            frame
+                .from_frame(fp.position_mm.expect("a footprint has a position"))
+                .expect("the position is on the board")
+        })
+        .collect();
+    time_hits("VCU118 footprints", &board, &inspector, &at_footprints);
+    time_hits(
+        "VCU118 grid",
+        &board,
+        &inspector,
+        &grid_over(&board, &inspector, 40),
+    );
+
+    // vme-wren is mostly copper pours: a grid over it lands in zone fills.
+    let board = read("demos/vme-wren/vme-wren.kicad_pcb");
+    let inspector = Inspector::new(&board, NetSettings::default());
+    time_hits(
+        "vme-wren grid",
+        &board,
+        &inspector,
+        &grid_over(&board, &inspector, 40),
     );
 }

@@ -13,6 +13,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use lf_board::net_settings::{CompiledNetSettings, NetSettings};
 use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, LayerSet, PcbLayerId};
 use lf_geom::IU_PER_MM;
+use lf_geom::flatten::chain_points;
 
 use crate::frame::{Frame, ResolvedFrame};
 use crate::geometry::{
@@ -78,6 +79,75 @@ pub(crate) struct FootprintCache {
     pub hull: Vec<P>,
     /// The layers its pads, zones, fields and drawings are on (`FOOTPRINT::IsOnLayer`).
     pub layers: LayerSet,
+}
+
+/// A zone's shapes, flattened once: hit tests read them on every click.
+#[derive(Debug, Clone)]
+pub(crate) struct ZoneCache {
+    /// Its outline, as `crate::hit` reads it.
+    pub outline: Vec<Prim>,
+    /// Each filled layer's polygons, indexed for point tests.
+    pub fills: Vec<(PcbLayerId, Vec<BandedPolygon>)>,
+}
+
+/// A polygon (closed rings, read even-odd) with its edges sorted into horizontal bands, so a
+/// point test reads only the edges level with the point. Zone fills can have many thousands.
+#[derive(Debug, Clone)]
+pub(crate) struct BandedPolygon {
+    bbox: Bbox,
+    band: f64,
+    bands: Vec<Vec<(P, P)>>,
+}
+
+impl BandedPolygon {
+    pub fn new(rings: &[Vec<P>]) -> BandedPolygon {
+        let mut edges = Vec::new();
+        let mut bbox = None;
+        for ring in rings.iter().filter(|r| r.len() >= 3) {
+            for k in 0..ring.len() {
+                edges.push((ring[k], ring[(k + 1) % ring.len()]));
+                bbox = bbox_union(bbox, Some(bbox_around(ring[k], 0.0)));
+            }
+        }
+        let Some(bbox) = bbox else {
+            return BandedPolygon {
+                bbox: [0.0, 0.0, -1.0, -1.0],
+                band: 1.0,
+                bands: Vec::new(),
+            };
+        };
+        let count = (edges.len() / 8).clamp(1, 8192);
+        let band = ((bbox[3] - bbox[1]) / count as f64).max(1.0);
+        let index = |y: f64| (((y - bbox[1]) / band) as usize).min(count - 1);
+        let mut bands = vec![Vec::new(); count];
+        for (a, b) in edges {
+            for list in &mut bands[index(a.1.min(b.1))..=index(a.1.max(b.1))] {
+                list.push((a, b));
+            }
+        }
+        BandedPolygon { bbox, band, bands }
+    }
+
+    /// Even-odd point in polygon; a point on an edge counts as inside.
+    pub fn contains(&self, p: P) -> bool {
+        if self.bands.is_empty() || !bbox_contains(&self.bbox, p) {
+            return false;
+        }
+        let k = (((p.1 - self.bbox[1]) / self.band) as usize).min(self.bands.len() - 1);
+        let mut odd = false;
+        for &(a, b) in &self.bands[k] {
+            if crate::hit::segment_distance(a, b, p) == 0.0 {
+                return true;
+            }
+            if (a.1 > p.1) != (b.1 > p.1) {
+                let x = a.0 + (p.1 - a.1) * (b.0 - a.0) / (b.1 - a.1);
+                if p.0 < x {
+                    odd = !odd;
+                }
+            }
+        }
+        odd
+    }
 }
 
 /// A uniform grid of item boxes. An item that spans too many cells is kept in one list that
@@ -196,6 +266,7 @@ pub struct Inspector {
     children: FxHashMap<ItemId, Vec<ItemId>>,
     entries: FxHashMap<ItemId, Entry>,
     footprints: FxHashMap<ItemId, FootprintCache>,
+    zones: FxHashMap<ItemId, ZoneCache>,
     grid: Grid,
     /// Every item in the order `BOARD::Visit` reaches it with `AllBoardItems`.
     visit: Vec<ItemId>,
@@ -223,6 +294,7 @@ impl Inspector {
             children: FxHashMap::default(),
             entries: FxHashMap::default(),
             footprints: FxHashMap::default(),
+            zones: FxHashMap::default(),
             grid: Grid::new(IU_PER_MM),
             visit: Vec::new(),
             rank: FxHashMap::default(),
@@ -236,6 +308,7 @@ impl Inspector {
         self.children.clear();
         self.entries.clear();
         self.footprints.clear();
+        self.zones.clear();
         self.rebuild_order(board);
         let page = page_frame(board);
         for child in &board.children {
@@ -363,10 +436,18 @@ impl Inspector {
     }
 
     /// Replaces the project's text variables and measures the board's text again with them.
+    /// Only the items whose shape is measured from text (texts, fields and dimensions) are
+    /// measured again, with their footprints; the rest of the index and the net settings stay.
     pub fn set_text_variables(&mut self, board: &Board, variables: BTreeMap<String, String>) {
         if variables != self.variables {
             self.variables = variables;
-            self.rebuild(board);
+            let ids: Vec<ItemId> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| matches!(e.kind, "text" | "field" | "dimension"))
+                .map(|(id, _)| *id)
+                .collect();
+            self.update(board, &ids);
         }
     }
 
@@ -441,6 +522,7 @@ impl Inspector {
 
     fn remove_entry(&mut self, id: &ItemId) {
         self.entries.remove(id);
+        self.zones.remove(id);
         self.grid.remove(id);
     }
 
@@ -451,7 +533,14 @@ impl Inspector {
     }
 
     /// An item's shape, as hit testing and `find` read it.
+    pub(crate) fn zone_cache(&self, id: &ItemId) -> Option<&ZoneCache> {
+        self.zones.get(id)
+    }
+
     pub(crate) fn prims(&self, board: &Board, id: &ItemId) -> Vec<Prim> {
+        if let Some(cache) = self.zones.get(id) {
+            return cache.outline.clone();
+        }
         if let Some(cache) = self.footprints.get(id) {
             return vec![Prim::Fill {
                 rings: vec![cache.hull.clone()],
@@ -497,6 +586,31 @@ impl Inspector {
                     Some(bbox_around((f64::from(p.x), f64::from(p.y)), 0.0)),
                 );
             }
+        }
+        if let Some(BoardItem::Zone(zone)) = board.item(id) {
+            let fills = zone
+                .filled
+                .iter()
+                .map(|(layer, set)| {
+                    let polys = set
+                        .polys
+                        .iter()
+                        .map(|poly| {
+                            let rings: Vec<Vec<P>> =
+                                poly.iter().map(|c| chain_points(c, max_error)).collect();
+                            BandedPolygon::new(&rings)
+                        })
+                        .collect();
+                    (*layer, polys)
+                })
+                .collect();
+            self.zones.insert(
+                *id,
+                ZoneCache {
+                    outline: prims.clone(),
+                    fills,
+                },
+            );
         }
         let bbox = bbox.map(round_out);
         self.entries.insert(
@@ -812,6 +926,32 @@ mod tests {
         ]);
         assert_eq!(hull.len(), 4);
         assert!(!hull.contains(&(1.0, 1.0)));
+    }
+
+    #[test]
+    fn banded_polygon_agrees_with_even_odd() {
+        // A square with a square hole, and a long thin ring of many points.
+        let square = |x0: f64, s: f64| vec![(x0, x0), (x0 + s, x0), (x0 + s, x0 + s), (x0, x0 + s)];
+        let circle: Vec<P> = (0..400)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 400.0;
+                (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
+            })
+            .collect();
+        for rings in [vec![square(0.0, 10.0), square(4.0, 2.0)], vec![circle]] {
+            let banded = BandedPolygon::new(&rings);
+            for i in 0..80 {
+                for j in 0..80 {
+                    let p = (i as f64 + 0.37, j as f64 + 0.61);
+                    assert_eq!(
+                        banded.contains(p),
+                        crate::hit::inside_rings(&rings, p),
+                        "{p:?}"
+                    );
+                }
+            }
+            assert!(banded.contains(rings[0][0]));
+        }
     }
 
     #[test]

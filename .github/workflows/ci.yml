@@ -40,7 +40,7 @@ jobs:
       - run: cargo test -j 8
         env:
           LEADFRAME_REQUIRE_RENDER: "1"
-      - name: find over VCU118 answers in under 100 ms
+      - name: find answers in under 100 ms and a hit test in under 2 ms
         run: cargo test --release -j 8 -p lf-inspect --test perf -- --ignored
       - name: The committed stroke font matches KiCad's source
         run: cargo xtask gen-font && git diff --exit-code -- crates/lf-board/src/font/
