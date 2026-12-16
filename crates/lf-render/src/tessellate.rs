@@ -399,64 +399,177 @@ impl Mesh {
         }
     }
 
+    /// A line of `width` with square ends at its points, as `DrawLine` draws it. A line of no
+    /// length, or a width of zero or less, draws nothing.
+    pub fn add_line(&mut self, a: Point, b: Point, width: f64) {
+        if !positive(width) || !finite(a) || !finite(b) {
+            return;
+        }
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = dx.hypot(dy);
+        if len == 0.0 {
+            return;
+        }
+        let r = width / 2.0;
+        let n = (-dy / len * r, dx / len * r);
+        self.add_convex(&[
+            (a.0 + n.0, a.1 + n.1),
+            (b.0 + n.0, b.1 + n.1),
+            (b.0 - n.0, b.1 - n.1),
+            (a.0 - n.0, a.1 - n.1),
+        ]);
+    }
+
+    /// `outer`, a convex ring, filled with the union of `cuts` taken out of it, however the
+    /// cuts overlap each other: a knockout. A cut with a hole in it (an outline glyph's `o`)
+    /// lists the hole as a ring of its own in `keeps`, which keeps the fill inside it.
+    ///
+    /// The union of the cuts is tessellated non-zero (cuts wound one way, kept holes the
+    /// other), its triangles are clipped to `outer`, and `outer` is filled even-odd with those
+    /// disjoint pieces as holes. A fill the tessellator refuses draws nothing and counts in
+    /// `dropped_polygons`.
+    pub fn add_knockout(&mut self, outer: &[Point], cuts: &[Vec<Point>], keeps: &[Vec<Point>]) {
+        if outer.len() < 3 || !outer.iter().all(|p| finite(*p)) {
+            return;
+        }
+        let oriented = |ring: &[Point], sign: f64| -> Vec<Point> {
+            let mut ring = ring.to_vec();
+            if signed_area(&ring) * sign < 0.0 {
+                ring.reverse();
+            }
+            ring
+        };
+        let mut union: Vec<Vec<Point>> = cuts.iter().map(|c| oriented(c, 1.0)).collect();
+        union.extend(keeps.iter().map(|c| oriented(c, -1.0)));
+        let mut contours = vec![outer.to_vec()];
+        if !cuts.is_empty() {
+            let Some((points, indices)) = tessellate(&union, FillRule::NonZero) else {
+                self.dropped_polygons += 1;
+                return;
+            };
+            let outer = oriented(outer, 1.0);
+            for t in indices.as_chunks::<3>().0 {
+                let triangle = t.map(|i| points[i as usize]).to_vec();
+                let piece = clip_to_convex(&triangle, &outer);
+                if piece.len() >= 3 && signed_area(&piece).abs() > 0.0 {
+                    contours.push(piece);
+                }
+            }
+        }
+        self.add_polygons(&contours);
+    }
+
     /// Polygons with holes, filled even-odd. Contours of fewer than three points are dropped.
     /// A fill the tessellator refuses draws nothing and counts in `dropped_polygons`.
     pub fn add_polygons(&mut self, contours: &[Vec<Point>]) {
-        let contours: Vec<&Vec<Point>> = contours
+        let contours: Vec<Vec<Point>> = contours
             .iter()
             .filter(|c| c.len() >= 3 && c.iter().all(|p| finite(*p)))
+            .cloned()
             .collect();
         if contours.is_empty() {
             return;
         }
-        // Tessellate in millimetres from the polygons' corner, where `f32` keeps its
-        // precision.
-        let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
-        for p in contours.iter().flat_map(|c| c.iter()) {
-            x0 = x0.min(p.0);
-            y0 = y0.min(p.1);
-        }
-        const SCALE: f64 = 1e-6;
-        let to = |p: &Point| point(((p.0 - x0) * SCALE) as f32, ((p.1 - y0) * SCALE) as f32);
-        // A span too wide for `f32` can't be tessellated (and `lyon` panics on it).
-        if contours
-            .iter()
-            .flat_map(|c| c.iter())
-            .any(|p| !to(p).to_array().iter().all(|v| v.is_finite()))
-        {
+        let Some((points, indices)) = tessellate(&contours, FillRule::EvenOdd) else {
             self.dropped_polygons += 1;
             return;
+        };
+        let base = self.vertices.len() as u32;
+        self.vertices
+            .extend(points.iter().map(|p| [p.0 as f32, p.1 as f32]));
+        self.indices.extend(indices.iter().map(|i| base + *i));
+    }
+}
+
+/// Fills `contours` with `lyon` by `rule`: the vertices in board units and three indices per
+/// triangle, or `None` when the tessellator refuses them. Contours of fewer than three finite
+/// points are dropped.
+fn tessellate(contours: &[Vec<Point>], rule: FillRule) -> Option<(Vec<Point>, Vec<u32>)> {
+    let contours: Vec<&Vec<Point>> = contours
+        .iter()
+        .filter(|c| c.len() >= 3 && c.iter().all(|p| finite(*p)))
+        .collect();
+    if contours.is_empty() {
+        return Some((Vec::new(), Vec::new()));
+    }
+    // Tessellate in millimetres from the polygons' corner, where `f32` keeps its precision.
+    let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
+    for p in contours.iter().flat_map(|c| c.iter()) {
+        x0 = x0.min(p.0);
+        y0 = y0.min(p.1);
+    }
+    const SCALE: f64 = 1e-6;
+    let to = |p: &Point| point(((p.0 - x0) * SCALE) as f32, ((p.1 - y0) * SCALE) as f32);
+    // A span too wide for `f32` can't be tessellated (and `lyon` panics on it).
+    if contours
+        .iter()
+        .flat_map(|c| c.iter())
+        .any(|p| !to(p).to_array().iter().all(|v| v.is_finite()))
+    {
+        return None;
+    }
+    let mut builder = Path::builder();
+    for contour in &contours {
+        builder.begin(to(&contour[0]));
+        for p in &contour[1..] {
+            builder.line_to(to(p));
         }
-        let mut builder = Path::builder();
-        for contour in &contours {
-            builder.begin(to(&contour[0]));
-            for p in &contour[1..] {
-                builder.line_to(to(p));
-            }
-            builder.end(true);
-        }
-        let path = builder.build();
-        let mut buffers: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
-        let options = FillOptions::tolerance(1e-4).with_fill_rule(FillRule::EvenOdd);
-        let result = FillTessellator::new().tessellate_path(
+        builder.end(true);
+    }
+    let path = builder.build();
+    let mut buffers: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
+    let options = FillOptions::tolerance(1e-4).with_fill_rule(rule);
+    FillTessellator::new()
+        .tessellate_path(
             &path,
             &options,
             &mut BuffersBuilder::new(&mut buffers, |v: FillVertex| v.position().to_array()),
-        );
-        if result.is_err() {
-            self.dropped_polygons += 1;
-            return;
+        )
+        .ok()?;
+    let points = buffers
+        .vertices
+        .iter()
+        .map(|v| (f64::from(v[0]) / SCALE + x0, f64::from(v[1]) / SCALE + y0))
+        .collect();
+    Some((points, buffers.indices))
+}
+
+/// Twice the signed area of a ring, by the shoelace formula, in board coordinates (Y down).
+fn signed_area(ring: &[Point]) -> f64 {
+    let n = ring.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum()
+}
+
+/// The part of `subject` inside `clip`, a convex ring of positive `signed_area`: one pass of
+/// Sutherland-Hodgman per edge of `clip`.
+fn clip_to_convex(subject: &[Point], clip: &[Point]) -> Vec<Point> {
+    let mut out = subject.to_vec();
+    for i in 0..clip.len() {
+        if out.is_empty() {
+            break;
         }
-        let base = self.vertices.len() as u32;
-        self.vertices.extend(buffers.vertices.iter().map(|v| {
-            [
-                (f64::from(v[0]) / SCALE + x0) as f32,
-                (f64::from(v[1]) / SCALE + y0) as f32,
-            ]
-        }));
-        self.indices
-            .extend(buffers.indices.iter().map(|i| base + *i));
+        let (a, b) = (clip[i], clip[(i + 1) % clip.len()]);
+        // Positive on the inside of a ring wound the positive way.
+        let side = |p: Point| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+        let input = std::mem::take(&mut out);
+        for j in 0..input.len() {
+            let (p, q) = (input[j], input[(j + 1) % input.len()]);
+            let (sp, sq) = (side(p), side(q));
+            if sp >= 0.0 {
+                out.push(p);
+            }
+            if (sp >= 0.0) != (sq >= 0.0) {
+                let t = sp / (sp - sq);
+                out.push((p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1)));
+            }
+        }
     }
+    out
 }
 
 /// The bounds of the vertices the triangles of `indices` use. A degenerate triangle (all three
@@ -493,6 +606,42 @@ mod tests {
         let mut m = Mesh::default();
         m.add_segment((5.0, 5.0), (5.0, 5.0), 2.0, 1);
         assert_eq!(m.bounds(), Some([4.0, 4.0, 6.0, 6.0]));
+    }
+
+    #[test]
+    fn a_line_ends_square() {
+        let mut m = Mesh::default();
+        m.add_line((0.0, 0.0), (10.0, 0.0), 2.0);
+        assert_eq!(m.bounds(), Some([0.0, -1.0, 10.0, 1.0]));
+        assert!((m.area() - 20.0).abs() < 1e-9);
+        let mut none = Mesh::default();
+        none.add_line((1.0, 1.0), (1.0, 1.0), 2.0);
+        assert!(none.indices.is_empty());
+    }
+
+    /// Overlapping cuts take out their union once, whichever way the rings wind, and a kept
+    /// hole inside a cut fills again.
+    #[test]
+    fn a_knockout_takes_out_overlapping_cuts_once() {
+        let square =
+            |x0: f64, y0: f64, s: f64| vec![(x0, y0), (x0 + s, y0), (x0 + s, y0 + s), (x0, y0 + s)];
+        let mut m = Mesh::default();
+        let mut reversed = square(10.0, 10.0, 20.0);
+        reversed.reverse();
+        m.add_knockout(
+            &square(0.0, 0.0, 100.0),
+            &[square(10.0, 10.0, 20.0), reversed, square(20.0, 20.0, 20.0)],
+            &[],
+        );
+        // 10 000 less the two cuts' union: 400 + 400 - 100.
+        assert!((m.area() - 9_300.0).abs() < 1e-6, "{}", m.area());
+        let mut kept = Mesh::default();
+        kept.add_knockout(
+            &square(0.0, 0.0, 100.0),
+            &[square(10.0, 10.0, 20.0)],
+            &[square(15.0, 15.0, 10.0)],
+        );
+        assert!((kept.area() - 9_700.0).abs() < 1e-6, "{}", kept.area());
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub mod board;
 pub mod board_item;
 pub mod board_stackup;
 pub mod design_settings;
+pub mod drill_markers;
 pub mod eda_text;
 pub mod font;
 pub mod footprint;

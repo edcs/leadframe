@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_track.cpp (PCB_TRACK::GetEffectiveShape, PCB_ARC::GetEffectiveShape, PCB_VIA::GetEffectiveShape), pcbnew/pad.cpp (PAD::GetEffectiveShape, GetEffectiveHoleShape, through lf_board::pad_shape), pcbnew/pcb_shape.cpp and common/eda_shape.cpp (PCB_SHAPE::GetEffectiveShape, EDA_SHAPE::MakeEffectiveShapes), pcbnew/zone.cpp (ZONE::GetEffectiveShape), pcbnew/footprint.cpp (FOOTPRINT::BuildCourtyardCaches), pcbnew/pcb_text.cpp and common/eda_text.cpp (EDA_TEXT::TextHitTest's box, GetTextBox, GetDrawRotation), pcbnew/pcb_textbox.cpp (PCB_TEXTBOX::GetEffectiveShape), pcbnew/pcb_table.cpp (PCB_TABLE::GetEffectiveShape), pcbnew/pcb_point.cpp (PCB_POINT::GetEffectiveShape), pcbnew/pcb_target.cpp (PCB_TARGET::GetEffectiveShape), pcbnew/pcb_reference_image.cpp and common/reference_image.cpp and common/bitmap_base.cpp (GetSize, updatePixelSizeInIU), pcbnew/pcb_barcode.cpp (AssembleBarcode's placement), pcbnew/pcb_dimension.cpp (PCB_DIMENSION_BASE::GetEffectiveShape's shapes) @ 2608f6001b
-// Deliberate differences: geometry comes back as plain shapes in millimetres in the caller's frame, not as SHAPE objects. Arcs, circles in outlines, beziers and ellipses are flattened at the board's maximum error through `lf_geom::flatten`, the renderer's own cutting, beziers and ellipses in even steps. A custom pad isn't merged into one polygon: its anchor and each primitive come back as separate polygons (a segment, arc or bezier primitive as ovals along it, a circle as its outer edge, a rectangle or polygon as its outline without its stroke). A footprint's courtyard chains its shapes with KiCad's 0.02 mm epsilon, but a side whose shapes don't close comes back empty; the chaining and the holes are `crate::chain`'s. A text's box is measured with the stroke font, or from its cached outline glyphs when the cache matches the text shown. A table is the box around all its cells, without its border strokes. A reference image is its turned quad rather than the axis-aligned box around it, and its size and resolution come from `crate::image_header`. A barcode is its width-by-height quad, a stand-in (see `is_approximate`). Groups, generators, constraints and drill maps have no geometry of their own (`none`). A dimension carries its value and units, and the shapes `lf_board::pcb_dimension_update` works out from it (its text is a separate item in KiCad's effective shape and isn't repeated here).
+// Ported from KiCad: pcbnew/pcb_track.cpp (PCB_TRACK::GetEffectiveShape, PCB_ARC::GetEffectiveShape, PCB_VIA::GetEffectiveShape), pcbnew/pad.cpp (PAD::GetEffectiveShape, GetEffectiveHoleShape, through lf_board::pad_shape), pcbnew/pcb_shape.cpp and common/eda_shape.cpp (PCB_SHAPE::GetEffectiveShape, EDA_SHAPE::MakeEffectiveShapes), pcbnew/zone.cpp (ZONE::GetEffectiveShape), pcbnew/footprint.cpp (FOOTPRINT::BuildCourtyardCaches), pcbnew/pcb_text.cpp and common/eda_text.cpp (EDA_TEXT::TextHitTest's box, GetTextBox, GetDrawRotation), pcbnew/pcb_textbox.cpp (PCB_TEXTBOX::GetEffectiveShape), pcbnew/pcb_table.cpp (PCB_TABLE::GetEffectiveShape), pcbnew/pcb_drill_map.cpp (GetBoardOutlines, as PCB_PAINTER draws a map), pcbnew/pcb_point.cpp (PCB_POINT::GetEffectiveShape), pcbnew/pcb_target.cpp (PCB_TARGET::GetEffectiveShape), pcbnew/pcb_reference_image.cpp and common/reference_image.cpp and common/bitmap_base.cpp (GetSize, updatePixelSizeInIU), pcbnew/pcb_barcode.cpp (AssembleBarcode's placement), pcbnew/pcb_dimension.cpp (PCB_DIMENSION_BASE::GetEffectiveShape's shapes) @ 2608f6001b
+// Deliberate differences: geometry comes back as plain shapes in millimetres in the caller's frame, not as SHAPE objects. Arcs, circles in outlines, beziers and ellipses are flattened at the board's maximum error through `lf_geom::flatten`, the renderer's own cutting, beziers and ellipses in even steps. A custom pad isn't merged into one polygon: its anchor and each primitive come back as separate polygons (a segment, arc or bezier primitive as ovals along it, a circle as its outer edge, a rectangle or polygon as its outline without its stroke). A footprint's courtyard chains its shapes with KiCad's 0.02 mm epsilon, but a side whose shapes don't close comes back empty; the chaining and the holes are `crate::chain`'s. A text's box is measured with the stroke font, or from its cached outline glyphs when the cache matches the text shown. A text box is its drawn corners (`GetCorners`, turned by its text angle) at its border's width, where KiCad's effective shape is its unturned box and its text. A table is the box around all its cells' corners at its outside border's width, without its inner separators. A reference image is its turned quad rather than the axis-aligned box around it, and its size and resolution come from `crate::image_header`. A barcode is its width-by-height quad, a stand-in (see `is_approximate`). Groups, generators and constraints have no geometry of their own (`none`). A drill map is the board outline it draws, moved by its offset, at the drill symbol width, as polygons without holes (an outline and its cutouts each a polygon); its marks on the holes aren't part of it. A dimension carries its value and units, and the shapes `lf_board::pcb_dimension_update` works out from it (its text is a separate item in KiCad's effective shape and isn't repeated here).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Item geometry: each item's exact shape, in millimetres in a coordinate frame.
@@ -13,8 +13,9 @@ use lf_board::pcb_dimension_update::{DimShape, dimension_drawing};
 use lf_board::pcb_text::{scaled_size, scaled_thickness};
 use lf_board::text_vars::{TextEnv, shown_text};
 use lf_board::{
-    Barcode, Board, BoardChild, BoardItem, DimUnits, Dimension, EdaText, Footprint, ItemId,
-    LayerSet, Pad, PcbLayerId, ReferenceImage, Shape, ShapeKind, Table, Text, TextBox, Zone,
+    Barcode, Board, BoardChild, BoardItem, DimUnits, Dimension, DrillMap, EdaText, Footprint,
+    ItemId, LayerSet, Pad, PcbLayerId, ReferenceImage, Shape, ShapeKind, Table, Text, TextBox,
+    Zone,
 };
 use lf_geom::arc::calc_arc_center;
 use lf_geom::flatten::{arc_points, bezier_points, chain_points};
@@ -29,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::chain;
 use crate::frame::{PointMm, ResolvedFrame};
 use crate::image_header::image_header;
+use crate::outline::board_polygon_rings;
 
 /// What `item_geometry` includes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -385,10 +387,8 @@ fn geometry_of(
         BoardItem::ReferenceImage(image) => Geometry::Image {
             corners: image_corners(&ctx, image),
         },
-        BoardItem::Group(_)
-        | BoardItem::Generator(_)
-        | BoardItem::Constraint(_)
-        | BoardItem::DrillMap(_) => Geometry::None,
+        BoardItem::DrillMap(map) => drill_map_geometry(&ctx, map),
+        BoardItem::Group(_) | BoardItem::Generator(_) | BoardItem::Constraint(_) => Geometry::None,
     })
 }
 
@@ -918,19 +918,33 @@ fn text_corners(
 
 /// `PCB_TEXTBOX::GetEffectiveShape`: its box or polygon, with its border's width when it has
 /// a border.
+/// A text box as it is drawn: its corners (`GetCorners`, turned by the text angle), with its
+/// border's width when it has a border.
 fn text_box_geometry(ctx: &Ctx, tb: &TextBox, t: Option<&TransformTrs>) -> Geometry {
-    let mut shape = tb.shape.clone();
-    if !tb.border {
-        shape.stroke.width = 0;
+    let corners: Vec<(f64, f64)> = tb.corners(t).into_iter().map(f).collect();
+    let width = if tb.border {
+        tb.shape.stroke.width.max(0)
+    } else {
+        0
+    };
+    Geometry::Rect {
+        corners: ctx.ring(&corners),
+        corner_radius_mm: 0.0,
+        width_mm: ctx.mm(f64::from(width)),
+        filled: false,
     }
-    shape_geometry(ctx, &shape, t)
 }
 
-/// `PCB_TABLE::GetEffectiveShape`: the box around its cells.
+/// `PCB_TABLE::GetEffectiveShape`: the box around its cells' corners, with the outside
+/// border's width when it has one.
 fn table_geometry(ctx: &Ctx, table: &Table, t: Option<&TransformTrs>) -> Geometry {
+    let Some(first) = table.cells.first() else {
+        return Geometry::None;
+    };
+    let angle = first.text_box.text_angle(t);
     let mut b: Option<(i32, i32, i32, i32)> = None;
     for cell in &table.cells {
-        for p in [cell.text_box.shape.start, cell.text_box.shape.end] {
+        for p in cell.text_box.corners_in_sequence(t, angle) {
             b = Some(match b {
                 None => (p.x, p.y, p.x, p.y),
                 Some(b) => (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y)),
@@ -940,15 +954,49 @@ fn table_geometry(ctx: &Ctx, table: &Table, t: Option<&TransformTrs>) -> Geometr
     let Some((x0, y0, x1, y1)) = b else {
         return Geometry::None;
     };
-    let place = placer(t);
     let corners =
-        [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| place((f64::from(x), f64::from(y))));
+        [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| (f64::from(x), f64::from(y)));
+    let width = if table.stroke_external {
+        table.border_stroke.width.max(0)
+    } else {
+        0
+    };
     Geometry::Polygon {
         polygons: vec![PolygonMm {
             outline: ctx.ring(&corners),
             holes: Vec::new(),
         }],
-        width_mm: 0.0,
+        width_mm: ctx.mm(f64::from(width)),
+        filled: false,
+    }
+}
+
+/// A drill map as it is drawn: the board outline (`GetBoardOutlines`) moved by its offset, at
+/// the drill symbol profile's width. With no closed outline it has no shape.
+fn drill_map_geometry(ctx: &Ctx, map: &DrillMap) -> Geometry {
+    let (dx, dy) = (f64::from(map.offset.x), f64::from(map.offset.y));
+    let rings = board_polygon_rings(ctx.board, ctx.max_error);
+    if rings.is_empty() {
+        return Geometry::None;
+    }
+    let width = ctx
+        .board
+        .design_settings
+        .drill_symbol_profile
+        .symbol_width
+        .max(1);
+    Geometry::Polygon {
+        polygons: rings
+            .iter()
+            .map(|ring| {
+                let moved: Vec<(f64, f64)> = ring.iter().map(|p| (p.0 + dx, p.1 + dy)).collect();
+                PolygonMm {
+                    outline: ctx.ring(&moved),
+                    holes: Vec::new(),
+                }
+            })
+            .collect(),
+        width_mm: ctx.mm(f64::from(width)),
         filled: false,
     }
 }

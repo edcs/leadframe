@@ -1,11 +1,11 @@
-// Ported from KiCad: pcbnew/pcb_textbox.h, pcbnew/pcb_textbox.cpp (PCB_TEXTBOX, GetLegacyTextMargin, Flip), common/eda_shape.cpp (Compare) @ 2608f6001b
-// Deliberate differences: as for `Shape`, a text box holds the geometry its file gave. Its text angle is the one the file gave; KiCad keeps a separate library-frame copy that equals it at board level. A table cell is a text box in KiCad; the table family adds its own type.
+// Ported from KiCad: pcbnew/pcb_textbox.h, pcbnew/pcb_textbox.cpp (PCB_TEXTBOX, GetLegacyTextMargin, Flip, GetTextAngle, GetCornersInSequence, GetBoundingBox, OnFootprintTransformed for a rectangle), common/eda_shape.cpp (Compare, GetCornersInSequence) @ 2608f6001b
+// Deliberate differences: as for `Shape`, a text box holds the geometry its file gave. Its text angle is the one the file gave; KiCad keeps a separate library-frame copy that equals it at board level. A table cell is a text box in KiCad; the table family adds its own type. A footprint's text box keeps only its library-frame box, so the board-frame box `OnFootprintTransformed` caches is worked out when asked for.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use lf_geom::{FlipDirection, ShapePolySet, TransformTrs, Vector2I, ki_round};
+use lf_geom::{EdaAngle, FlipDirection, ShapePolySet, TransformTrs, Vector2I, ki_round};
 
 use crate::eda_text::{EdaText, HorizAlign, VertAlign};
 use crate::pcb_shape::{Shape, ShapeKind};
@@ -92,8 +92,224 @@ impl TextBox {
             .then_with(|| self.text.compare(&other.text))
     }
 
+    /// `GetTextAngle`: the library angle, turned with the footprint `t` that holds the box.
+    pub fn text_angle(&self, t: Option<&TransformTrs>) -> EdaAngle {
+        match t {
+            Some(t) => (self.text.attributes.angle + t.rotate).normalized(),
+            None => self.text.attributes.angle,
+        }
+    }
+
+    /// The box's rectangle in the board frame, `start` and `end`: as the file gives it, or for
+    /// a box in footprint `t`, `OnFootprintTransformed`'s, which moves the box's centre and
+    /// scales its sides but keeps it square to the axes (the turn lives in the text angle).
+    pub fn board_rect(&self, t: Option<&TransformTrs>) -> (Vector2I, Vector2I) {
+        let (start, end) = (self.shape.start, self.shape.end);
+        let Some(t) = t else {
+            return (start, end);
+        };
+        let lib_center = Vector2I::new(
+            start.x.wrapping_add(end.x) / 2,
+            start.y.wrapping_add(end.y) / 2,
+        );
+        let lib_half_w = end.x.wrapping_sub(start.x).wrapping_abs() / 2;
+        let lib_half_h = end.y.wrapping_sub(start.y).wrapping_abs() / 2;
+        let c = t.apply(lib_center);
+        let half_w = ki_round(f64::from(lib_half_w) * t.scale_x).wrapping_abs();
+        let half_h = ki_round(f64::from(lib_half_h) * t.scale_y).wrapping_abs();
+        (
+            Vector2I::new(c.x.wrapping_sub(half_w), c.y.wrapping_sub(half_h)),
+            Vector2I::new(c.x.wrapping_add(half_w), c.y.wrapping_add(half_h)),
+        )
+    }
+
+    /// `PCB_TEXTBOX::GetCornersInSequence( angle )` for a box in footprint `t`, if any. A
+    /// rectangle's corners turn about its centre; a polygon takes `EDA_SHAPE`'s sequence.
+    pub fn corners_in_sequence(&self, t: Option<&TransformTrs>, angle: EdaAngle) -> Vec<Vector2I> {
+        let angle = angle.normalized();
+        if self.shape.kind == ShapeKind::Rectangle {
+            let (start, end) = self.board_rect(t);
+            let (left, right) = (start.x.min(end.x), start.x.max(end.x));
+            let (top, bottom) = (start.y.min(end.y), start.y.max(end.y));
+            let center = Vector2I::new(left.wrapping_add(right) / 2, top.wrapping_add(bottom) / 2);
+            let pts = [
+                Vector2I::new(left, top),
+                Vector2I::new(right, top),
+                Vector2I::new(right, bottom),
+                Vector2I::new(left, bottom),
+            ];
+            return if angle == EdaAngle::ANGLE_0 {
+                pts.to_vec()
+            } else {
+                pts.map(|p| p.rotate_about(center, angle)).to_vec()
+            };
+        }
+        let map = |p: Vector2I| t.map_or(p, |t| t.apply(p));
+        let points: Vec<Vector2I> = match self.shape.kind {
+            ShapeKind::Poly => (0..self.shape.poly.outline_count())
+                .flat_map(|i| self.shape.poly.outline(i).points.iter().copied())
+                .map(map)
+                .collect(),
+            _ => vec![map(self.shape.start), map(self.shape.end)],
+        };
+        eda_shape_corners_in_sequence(&points, angle)
+    }
+
+    /// `GetCorners`: the corners in the sequence of the draw angle.
+    pub fn corners(&self, t: Option<&TransformTrs>) -> Vec<Vector2I> {
+        self.corners_in_sequence(t, self.text_angle(t))
+    }
+
+    /// `PCB_TEXTBOX::GetBoundingBox`: the box round the corners, grown by half the border's
+    /// width, as `[x_min, y_min, x_max, y_max]`; `None` with no corners.
+    pub fn bounding_box(&self, t: Option<&TransformTrs>) -> Option<[i32; 4]> {
+        let corners = self.corners(t);
+        let first = corners.first()?;
+        let mut b = [first.x, first.y, first.x, first.y];
+        for p in &corners {
+            b = [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)];
+        }
+        let grow = self.shape.stroke.width.max(0) / 2;
+        Some([
+            b[0].saturating_sub(grow),
+            b[1].saturating_sub(grow),
+            b[2].saturating_add(grow),
+            b[3].saturating_add(grow),
+        ])
+    }
+
     /// Raw sub-nodes this item holds: none, because every token a text box can hold is typed.
     pub fn raw_node_count(&self) -> usize {
         0
+    }
+}
+
+/// `EDA_SHAPE::GetCornersInSequence` for a shape that isn't a text box's rectangle, from its
+/// points in the board frame: at a cardinal angle the corners of the box round them, starting
+/// where the turned text starts; otherwise the extreme points, in an order set by the angle.
+fn eda_shape_corners_in_sequence(points: &[Vector2I], angle: EdaAngle) -> Vec<Vector2I> {
+    let Some(first) = points.first() else {
+        return Vec::new();
+    };
+    let v = Vector2I::new;
+    if angle.0 % 90.0 == 0.0 {
+        let (mut left, mut right, mut top, mut bottom) = (first.x, first.x, first.y, first.y);
+        for p in points {
+            left = left.min(p.x);
+            right = right.max(p.x);
+            top = top.min(p.y);
+            bottom = bottom.max(p.y);
+        }
+        return if angle == EdaAngle::ANGLE_90 {
+            vec![
+                v(left, bottom),
+                v(left, top),
+                v(right, top),
+                v(right, bottom),
+            ]
+        } else if angle == EdaAngle::ANGLE_180 {
+            vec![
+                v(right, bottom),
+                v(left, bottom),
+                v(left, top),
+                v(right, top),
+            ]
+        } else if angle == EdaAngle::ANGLE_270 {
+            vec![
+                v(right, top),
+                v(right, bottom),
+                v(left, bottom),
+                v(left, top),
+            ]
+        } else {
+            vec![
+                v(left, top),
+                v(right, top),
+                v(right, bottom),
+                v(left, bottom),
+            ]
+        };
+    }
+    let mut corners = points.to_vec();
+    while corners.len() < 4 {
+        let last = corners[corners.len() - 1];
+        corners.push(last + v(10, 10));
+    }
+    let (mut min_x, mut max_x, mut min_y, mut max_y) =
+        (corners[0], corners[0], corners[0], corners[0]);
+    for c in &corners {
+        if c.x < min_x.x {
+            min_x = *c;
+        }
+        if c.x > max_x.x {
+            max_x = *c;
+        }
+        if c.y < min_y.y {
+            min_y = *c;
+        }
+        if c.y > max_y.y {
+            max_y = *c;
+        }
+    }
+    if angle.0 < 90.0 {
+        vec![min_x, min_y, max_x, max_y]
+    } else if angle.0 < 180.0 {
+        vec![max_y, min_x, min_y, max_x]
+    } else if angle.0 < 270.0 {
+        vec![max_x, max_y, min_x, min_y]
+    } else {
+        vec![min_y, max_x, max_y, min_x]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MM: i32 = 1_000_000;
+
+    fn rect_box() -> TextBox {
+        let mut tb = TextBox::default();
+        tb.shape.start = Vector2I::new(0, 0);
+        tb.shape.end = Vector2I::new(20 * MM, 10 * MM);
+        tb.shape.stroke.width = 0;
+        tb
+    }
+
+    /// The rectangle stays square to the axes and its turn lives in the text angle: at 90
+    /// degrees its corners turn about its centre.
+    #[test]
+    fn a_turned_rectangle_turns_its_corners_about_its_centre() {
+        let mut tb = rect_box();
+        assert_eq!(
+            tb.corners(None),
+            [(0, 0), (20, 0), (20, 10), (0, 10)].map(|(x, y)| Vector2I::new(x * MM, y * MM))
+        );
+        tb.text.attributes.angle = EdaAngle::ANGLE_90;
+        assert_eq!(
+            tb.corners(None),
+            [(5, 15), (5, -5), (15, -5), (15, 15)].map(|(x, y)| Vector2I::new(x * MM, y * MM))
+        );
+    }
+
+    /// In a footprint turned 90 degrees the box's centre moves and its sides keep their
+    /// lengths; the footprint's turn joins the text angle.
+    #[test]
+    fn a_footprint_moves_the_centre_and_turns_the_text() {
+        let tb = rect_box();
+        let t = TransformTrs {
+            translate: Vector2I::new(100 * MM, 0),
+            rotate: EdaAngle::ANGLE_90,
+            ..TransformTrs::default()
+        };
+        let (start, end) = tb.board_rect(Some(&t));
+        let centre = t.apply(Vector2I::new(10 * MM, 5 * MM));
+        assert_eq!(start, centre - Vector2I::new(10 * MM, 5 * MM));
+        assert_eq!(end, centre + Vector2I::new(10 * MM, 5 * MM));
+        assert_eq!(tb.text_angle(Some(&t)), EdaAngle::ANGLE_90);
+        let b = tb.bounding_box(Some(&t)).unwrap();
+        // Turned about its centre, the 20 by 10 box stands 10 by 20.
+        assert_eq!(b[2] - b[0], 10 * MM);
+        assert_eq!(b[3] - b[1], 20 * MM);
     }
 }

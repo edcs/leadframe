@@ -388,6 +388,10 @@ impl Inspector {
             }
         }
 
+        // A drill map's shape is the board outline, so it is measured again when Edge.Cuts
+        // change: when what changed was or is on Edge.Cuts.
+        let mut edges = self.touches_edge_cuts(&footprints, &top_level);
+
         let page = page_frame(board);
         for fp_id in &footprints {
             for child in self.children.remove(fp_id).unwrap_or_default() {
@@ -414,9 +418,41 @@ impl Inspector {
                 self.place(id);
             }
         }
+        edges = edges || self.touches_edge_cuts(&footprints, &top_level);
+        if edges {
+            let maps: Vec<ItemId> = self
+                .entries
+                .iter()
+                .filter(|(id, e)| e.kind == "drill_map" && !top_level.contains(*id))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in maps {
+                self.remove_entry(&id);
+                self.compute_entry(board, &page, &id, None);
+                self.place(&id);
+            }
+        }
         if reorder {
             self.rebuild_order(board);
         }
+    }
+
+    /// Whether any of `top_level`, or any child of `footprints`, is in the index on Edge.Cuts.
+    fn touches_edge_cuts(
+        &self,
+        footprints: &FxHashSet<ItemId>,
+        top_level: &FxHashSet<ItemId>,
+    ) -> bool {
+        let on_edge = |id: &ItemId| {
+            self.entries
+                .get(id)
+                .is_some_and(|e| e.layers.contains(PcbLayerId::EDGE_CUTS))
+        };
+        top_level.iter().any(on_edge)
+            || footprints
+                .iter()
+                .filter_map(|fp| self.children.get(fp))
+                .any(|children| children.iter().any(on_edge))
     }
 
     /// Replaces the project's net settings.

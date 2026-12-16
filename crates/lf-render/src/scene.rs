@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields, text boxes, table cells and dimension text are drawn by the `text` module, and a dimension's shapes by the `dimension` module. Targets, barcodes, reference images, drill charts and maps, points and generators aren't drawn either. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets and drill maps by the `marker` module. Barcodes, reference images and generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -17,6 +17,8 @@ use lf_board::{
     PcbLayerId, Shape, ShapeKind, TitleBlock, Track, Via, Zone,
 };
 mod dimension;
+mod marker;
+mod table;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -247,6 +249,9 @@ impl Scene {
     ///   board's title block or properties differ from the last call. (Project variables go
     ///   through [`Scene::set_text_variables`], which rebuilds.)
     ///
+    /// Drill maps are drawn again when what changed drew on Edge.Cuts before or after, since a
+    /// map outlines the board. (An Edge.Cuts shape of zero width draws nothing and goes unseen.)
+    ///
     /// A text that reads its own footprint (`${REFERENCE}`, `${VALUE}`) is drawn again with that
     /// footprint only. An id may be a top-level item or a footprint's child (which rebuilds the
     /// whole footprint), and may name an item that is new or has gone.
@@ -309,9 +314,34 @@ impl Scene {
             }));
         }
 
+        let mut touched = self.redraw(board, &owners);
+        // A drill map draws the board outline, so it is drawn again when Edge.Cuts change.
+        if touched.contains(&RenderLayer::Board(PcbLayerId::EDGE_CUTS)) {
+            let maps: BTreeSet<ItemId> = self
+                .owners
+                .keys()
+                .filter(|id| {
+                    !owners.contains(id) && matches!(board.item(id), Some(BoardItem::DrillMap(_)))
+                })
+                .copied()
+                .collect();
+            if !maps.is_empty() {
+                touched.extend(self.redraw(board, &maps));
+            }
+        }
+        for layer in touched {
+            if let Some(mesh) = self.layers.get_mut(&layer) {
+                mesh.stamp = next_stamp();
+            }
+        }
+    }
+
+    /// Drops what `owners` drew and draws again those of them the board lists, returning the
+    /// layers they drew on before and after.
+    fn redraw(&mut self, board: &Board, owners: &BTreeSet<ItemId>) -> BTreeSet<RenderLayer> {
         let mut touched = BTreeSet::new();
         let mut top_level = BTreeSet::new();
-        for owner in &owners {
+        for owner in owners {
             if let Some(info) = self.owners.remove(owner) {
                 touched.extend(info.layers);
                 top_level.insert(*owner);
@@ -320,7 +350,7 @@ impl Scene {
         self.parents.retain(|_, parent| !owners.contains(parent));
         for layer in &touched {
             if let Some(mesh) = self.layers.get_mut(layer) {
-                mesh.remove_owners(&owners);
+                mesh.remove_owners(owners);
             }
         }
 
@@ -338,11 +368,7 @@ impl Scene {
             let drawn = self.add_owner(&ctx, owner);
             touched.extend(drawn);
         }
-        for layer in touched {
-            if let Some(mesh) = self.layers.get_mut(&layer) {
-                mesh.stamp = next_stamp();
-            }
-        }
+        touched
     }
 
     /// The query core's index of the board the scene drew, with the scene's text variables,
@@ -394,7 +420,7 @@ impl Scene {
                 for child in fp.pads.iter().chain(&fp.drawings).chain(&fp.zones) {
                     self.parents.insert(*child, owner);
                 }
-                for child in &fp.fields {
+                for child in fp.fields.iter().chain(&fp.points) {
                     self.parents.insert(*child, owner);
                 }
                 draw_footprint(ctx, &mut sink, fp);
@@ -426,6 +452,7 @@ fn footprint_children(board: &Board) -> HashMap<ItemId, ItemId> {
                 .chain(&fp.drawings)
                 .chain(&fp.zones)
                 .chain(&fp.fields)
+                .chain(&fp.points)
             {
                 parents.insert(*child, *fp_id);
             }
@@ -513,6 +540,7 @@ struct Sink<'a> {
 impl Sink<'_> {
     /// Runs `draw` on `layer`'s mesh and files what it added under the owner.
     fn draw(&mut self, layer: RenderLayer, draw: impl FnOnce(&mut Mesh)) {
+        let created = !self.layers.contains_key(&layer);
         let target = self.layers.entry(layer).or_default();
         let v0 = target.mesh.vertices.len();
         let i0 = target.mesh.indices.len();
@@ -522,6 +550,10 @@ impl Sink<'_> {
         let (v1, i1) = (target.mesh.vertices.len(), target.mesh.indices.len());
         if i1 == i0 {
             target.mesh.vertices.truncate(v0);
+            // A layer nothing has drawn on stays out of the scene.
+            if created {
+                self.layers.remove(&layer);
+            }
             return;
         }
         if let Some(t) = &self.transform {
@@ -561,18 +593,18 @@ fn draw_item(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Option<&Footp
         BoardItem::Pad(pad) => draw_pad(ctx, sink, pad, fp),
         BoardItem::Shape(shape) => draw_shape(ctx, sink, shape, fp.map(|f| f.transform)),
         BoardItem::Zone(zone) => draw_zone(ctx, sink, zone),
-        BoardItem::Text(_) | BoardItem::Field(_) | BoardItem::TextBox(_) | BoardItem::Table(_) => {
-            text::draw_text(ctx, sink, item, fp)
+        BoardItem::Text(_) | BoardItem::Field(_) => text::draw_text(ctx, sink, item, fp),
+        BoardItem::TextBox(_) | BoardItem::Table(_) | BoardItem::DrillChart(_) => {
+            table::draw(ctx, sink, item, fp)
         }
         BoardItem::Dimension(dim) => dimension::draw_dimension(ctx, sink, item, dim, fp),
         BoardItem::Footprint(fp) => draw_footprint(ctx, sink, fp),
-        BoardItem::Point(_)
-        | BoardItem::Target(_)
-        | BoardItem::Group(_)
+        BoardItem::Point(p) => marker::draw_point(ctx, sink, p, fp),
+        BoardItem::Target(target) => marker::draw_target(ctx, sink, target),
+        BoardItem::DrillMap(map) => marker::draw_drill_map(ctx, sink, map),
+        BoardItem::Group(_)
         | BoardItem::Generator(_)
         | BoardItem::Constraint(_)
-        | BoardItem::DrillChart(_)
-        | BoardItem::DrillMap(_)
         | BoardItem::Barcode(_)
         | BoardItem::ReferenceImage(_) => {}
     }
@@ -595,6 +627,11 @@ fn draw_footprint(ctx: &Context, sink: &mut Sink, fp: &Footprint) {
         }
     }
     for id in &fp.fields {
+        if let Some(item) = ctx.board.item(id) {
+            draw_item(ctx, sink, item, Some(fp));
+        }
+    }
+    for id in &fp.points {
         if let Some(item) = ctx.board.item(id) {
             draw_item(ctx, sink, item, Some(fp));
         }
