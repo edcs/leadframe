@@ -63,6 +63,14 @@ struct Placed<'a> {
     thickness: i32,
 }
 
+/// Records on the sink what a text's source reads outside its owner, so the scene redraws it
+/// when that changes.
+fn note_variables(sink: &mut Sink, source: &str) {
+    if source.contains("${") {
+        sink.reads.note(source);
+    }
+}
+
 /// The hook for text: text items, footprint fields, text boxes and dimension text.
 pub(super) fn draw_text(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Option<&Footprint>) {
     let t = fp.map(|f| &f.transform);
@@ -72,6 +80,7 @@ pub(super) fn draw_text(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Op
             if !text.text.visible {
                 return;
             }
+            note_variables(sink, &text.text.text);
             let shown = shown_text(&env(ctx), &text.text.text, text.layer, fp);
             let angle = match t {
                 Some(t) => text.fp_draw_rotation(t),
@@ -93,6 +102,7 @@ pub(super) fn draw_text(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Op
             if !text.text.visible {
                 return;
             }
+            note_variables(sink, &text.text.text);
             let shown = shown_text(&env(ctx), &text.text.text, text.layer, fp);
             let angle = match t {
                 Some(t) => text.fp_draw_rotation(t),
@@ -113,6 +123,7 @@ pub(super) fn draw_text(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Op
             if !dim.text.text.visible {
                 return;
             }
+            note_variables(sink, &dim.text.text.text);
             let shown = shown_text(&env(ctx), &dim.text.text.text, dim.text.layer, fp);
             // `PCB_TEXT::GetDrawRotation` on the dimension's own angle.
             let mut angle = dim.text_angle(t);
@@ -371,6 +382,7 @@ fn draw_text_box(
     }
     let layer = tb.shape.layer;
     let raw = &tb.text.text;
+    note_variables(sink, raw);
     let shown = match &cell {
         Some(c) => {
             let (row, col) = (c.row, c.col);

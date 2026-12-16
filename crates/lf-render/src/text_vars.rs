@@ -321,6 +321,93 @@ fn expand_text_vars(source: &str, resolver: &dyn Fn(&mut String) -> bool, depth:
     out
 }
 
+/// What a text's `${...}` tokens read, by where `ResolveTextVar` finds each: in the text's own
+/// footprint, in another footprint (`BOARD::ResolveTextVar`'s `REF:TOKEN`), or on the board
+/// (title block, project variables and board properties).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TextReads {
+    /// Reference designators of other footprints the text reads, lower-cased; `*` when the
+    /// designator is itself computed.
+    pub cross: std::collections::BTreeSet<String>,
+    /// A token the footprint doesn't resolve, which falls through to the board.
+    pub board: bool,
+}
+
+impl TextReads {
+    /// Adds what the tokens of `source` read. A `${NAME}` that `FOOTPRINT::ResolveTextVar`
+    /// answers (the footprint's own `REFERENCE`, `VALUE`, `LAYER`, library and name, flags,
+    /// net and pin lookups) reads nothing outside the owner, which is redrawn with it. A token
+    /// with a colon is `BOARD::ResolveTextVar`'s `REF:TOKEN`. The rest are the title block's,
+    /// the project's or the board's; a footprint's own field names land here too, which at
+    /// worst redraws them for a title-block change they don't need.
+    pub fn note(&mut self, source: &str) {
+        let chars: Vec<char> = source.chars().collect();
+        let mut i = 0;
+        while i + 1 < chars.len() {
+            if chars[i] == '$' && chars[i + 1] == '{' && (i == 0 || chars[i - 1] != '\\') {
+                let mut depth = 1;
+                let mut j = i + 2;
+                let mut token = String::new();
+                while j < chars.len() {
+                    match chars[j] {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    token.push(chars[j]);
+                    j += 1;
+                }
+                self.note_token(&token);
+            }
+            i += 1;
+        }
+    }
+
+    fn note_token(&mut self, token: &str) {
+        const OWN: [&str; 14] = [
+            "REFERENCE",
+            "VALUE",
+            "LAYER",
+            "FOOTPRINT_LIBRARY",
+            "FOOTPRINT_NAME",
+            "EXCLUDE_FROM_BOM",
+            "EXCLUDE_FROM_POS_FILES",
+            "EXCLUDE_FROM_BOARD",
+            "EXCLUDE_FROM_SIM",
+            "DNP",
+            // A table cell's own position.
+            "ROW",
+            "COL",
+            "ADDR",
+            "",
+        ];
+        if token.contains("${") || token.contains("@{") {
+            // Computed: the inner tokens are noted on their own; the outcome is unknown.
+            self.cross.insert("*".into());
+            self.board = true;
+        } else if OWN.contains(&token)
+            || ["SHORT_NET_NAME(", "NET_NAME(", "PIN_NAME("]
+                .iter()
+                .any(|p| token.starts_with(p))
+        {
+        } else if let Some((reference, _)) = token.split_once(':') {
+            self.cross.insert(reference.to_lowercase());
+        } else {
+            self.board = true;
+        }
+    }
+
+    /// Whether the text reads anything outside its owner.
+    pub fn is_empty(&self) -> bool {
+        self.cross.is_empty() && !self.board
+    }
+}
+
 /// `FOOTPRINT::GetField( name )`.
 fn field_text<'a>(board: &'a Board, fp: &Footprint, name: &str) -> Option<&'a lf_board::Field> {
     fp.fields.iter().find_map(|id| match board.item(id) {

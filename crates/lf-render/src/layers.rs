@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_draw_panel_gal.cpp (GAL_LAYER_ORDER, ApplyPcbGalLayerOrder, PCB_DRAW_PANEL_GAL::SetTopLayer), common/view/view.cpp (VIEW::SetTopLayer, TOP_LAYER_MODIFIER), include/layer_ids.h (ZONE_LAYER_FOR, PAD_COPPER_LAYER_FOR, VIA_COPPER_LAYER_FOR, the hole layers) @ 2608f6001b
-// Deliberate differences: only the view layers this renderer draws are listed, in KiCad's relative order; the net-name, clearance, point, bitmap, overlay and UI layers are left out, which doesn't change the order of the rest. LAYER_MARKER_SHADOWS stays in the list as a marker, because SetTopLayer places an active non-copper layer next to it. Via copper is drawn per copper layer, as KiCad 11 does, so LAYER_VIA_THROUGH and its blind, buried and micro siblings have nothing to draw and are left out.
+// Ported from KiCad: pcbnew/pcb_draw_panel_gal.cpp (GAL_LAYER_ORDER, ApplyPcbGalLayerOrder, PCB_DRAW_PANEL_GAL::SetTopLayer), common/view/view.cpp (VIEW::SetTopLayer, TOP_LAYER_MODIFIER), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::ViewGetLOD), include/layer_ids.h (ZONE_LAYER_FOR, PAD_COPPER_LAYER_FOR, VIA_COPPER_LAYER_FOR, the hole layers) @ 2608f6001b
+// Deliberate differences: a pad's shape on a technical layer is a view layer of its own, listed just under that layer's graphics, where KiCad draws both on the one layer and hides the pad by level of detail. Only the view layers this renderer draws are listed, in KiCad's relative order; the net-name, clearance, point, bitmap, overlay and UI layers are left out, which doesn't change the order of the rest. LAYER_MARKER_SHADOWS stays in the list as a marker, because SetTopLayer places an active non-copper layer next to it. Via copper is drawn per copper layer, as KiCad 11 does, so LAYER_VIA_THROUGH and its blind, buried and micro siblings have nothing to draw and are left out.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The layers the renderer draws, and the order KiCad's GAL draws them in.
@@ -10,8 +10,11 @@ use lf_board::{Board, LayerSet, PcbLayerId};
 /// A view layer: one mesh of the scene, drawn in one colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RenderLayer {
-    /// A board layer: tracks, arcs and graphic shapes, and pads on technical layers.
+    /// A board layer: tracks, arcs, graphic shapes and text.
     Board(PcbLayerId),
+    /// A pad's shape on one of its technical layers (mask, paste, silkscreen and the like).
+    /// `PAD::ViewGetLOD` hides it with every other pad layer when `LAYER_PADS` is off.
+    PadTech(PcbLayerId),
     /// `ZONE_LAYER_FOR( layer )`: the zones' stored fills.
     Zone(PcbLayerId),
     /// `PAD_COPPER_LAYER_FOR( layer )`: pad copper.
@@ -35,6 +38,7 @@ impl RenderLayer {
     pub fn board_layer(self) -> Option<PcbLayerId> {
         match self {
             RenderLayer::Board(l)
+            | RenderLayer::PadTech(l)
             | RenderLayer::Zone(l)
             | RenderLayer::PadCopper(l)
             | RenderLayer::ViaCopper(l) => Some(l),
@@ -61,6 +65,32 @@ fn user(n: i32) -> PcbLayerId {
     PcbLayerId(PcbLayerId::USER_1.0 + 2 * (n - 1))
 }
 
+/// The technical layers pads draw on, as `PAD::ViewGetLayers` lists them.
+pub const PAD_TECH_LAYERS: [PcbLayerId; 11] = [
+    PcbLayerId::F_MASK,
+    PcbLayerId::B_MASK,
+    PcbLayerId::F_PASTE,
+    PcbLayerId::B_PASTE,
+    PcbLayerId::F_ADHES,
+    PcbLayerId::B_ADHES,
+    PcbLayerId::F_SILKS,
+    PcbLayerId::B_SILKS,
+    PcbLayerId::DWGS_USER,
+    PcbLayerId::ECO1_USER,
+    PcbLayerId::ECO2_USER,
+];
+
+/// A board layer's view layers: its pads' technical shapes, when it has any, then the layer
+/// itself.
+fn board_entries(l: PcbLayerId) -> Vec<GalEntry> {
+    let mut entries = Vec::new();
+    if PAD_TECH_LAYERS.contains(&l) {
+        entries.push(GalEntry::Drawn(RenderLayer::PadTech(l)));
+    }
+    entries.push(GalEntry::Drawn(RenderLayer::Board(l)));
+    entries
+}
+
 /// `GAL_LAYER_ORDER`, front first, restricted to the layers drawn here.
 fn gal_layer_order() -> Vec<GalEntry> {
     use GalEntry::{Drawn, MarkerShadows};
@@ -79,7 +109,7 @@ fn gal_layer_order() -> Vec<GalEntry> {
     .into_iter()
     .chain((1..=45).map(user))
     {
-        order.push(Drawn(R::Board(l)));
+        order.extend(board_entries(l));
         order.push(Drawn(R::Zone(l)));
     }
     // LAYER_VIA_HOLES, LAYER_VIA_HOLEWALLS, LAYER_PAD_PLATEDHOLES, LAYER_PAD_HOLEWALLS,
@@ -106,7 +136,7 @@ fn gal_layer_order() -> Vec<GalEntry> {
         PcbLayerId::F_CRTYD,
         PcbLayerId::F_FAB,
     ] {
-        order.push(Drawn(R::Board(l)));
+        order.extend(board_entries(l));
         order.push(Drawn(R::Zone(l)));
     }
     // The inner layers, front to back.
@@ -128,7 +158,7 @@ fn gal_layer_order() -> Vec<GalEntry> {
         PcbLayerId::B_CRTYD,
         PcbLayerId::B_FAB,
     ] {
-        order.push(Drawn(R::Board(l)));
+        order.extend(board_entries(l));
         order.push(Drawn(R::Zone(l)));
     }
     order
@@ -160,6 +190,7 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
     use RenderLayer as R;
 
     set_top(Drawn(R::Board(active)), &mut top);
+    set_top(Drawn(R::PadTech(active)), &mut top);
     // Layers that always have the on-top attribute.
     for l in [
         R::ViaHoles,
@@ -201,6 +232,7 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
     if let Some(extra) = extra {
         for &l in extra {
             set_top(Drawn(R::Board(l)), &mut top);
+            set_top(Drawn(R::PadTech(l)), &mut top);
             set_top(Drawn(R::Zone(l)), &mut top);
             set_top(Drawn(R::PadCopper(l)), &mut top);
             set_top(Drawn(R::ViaCopper(l)), &mut top);
@@ -210,6 +242,7 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
             && let Some(marker) = index_of(GalEntry::MarkerShadows)
         {
             let marker = marker as i64 + TOP_LAYER_MODIFIER;
+            overrides.push((Drawn(R::PadTech(active)), marker + 1));
             overrides.push((Drawn(R::Board(active)), marker + 1));
             overrides.push((Drawn(R::Zone(active)), marker + 2));
         }
@@ -245,7 +278,7 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
 pub struct LayerMask {
     /// The board layers shown.
     pub layers: LayerSet,
-    /// `LAYER_PADS`: pad copper, pad holes and pads on technical layers.
+    /// `LAYER_PADS`: pad copper, pad holes and pads on technical layers (`PAD::ViewGetLOD`).
     pub pads: bool,
     /// `LAYER_VIAS`: via copper and via holes.
     pub vias: bool,
@@ -279,6 +312,7 @@ impl LayerMask {
         let on = |l: PcbLayerId| l.0 >= 0 && self.layers.contains(l);
         match layer {
             RenderLayer::Board(l) => on(l),
+            RenderLayer::PadTech(l) => self.pads && on(l),
             RenderLayer::Zone(l) => self.zones && on(l),
             RenderLayer::PadCopper(l) => self.pads && on(l),
             RenderLayer::ViaCopper(l) => self.vias && on(l),
@@ -312,8 +346,12 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), order.len());
         // 6 user-defined, 45 user, 14 front/back technical and copper, 30 inner layers, each
-        // with a zone layer; pad and via copper on 32 copper layers; five hole layers.
-        assert_eq!(order.len(), (6 + 45 + 14 + 30) * 2 + 32 * 2 + 5);
+        // with a zone layer; pad and via copper on 32 copper layers; five hole layers; and a
+        // pad layer for each of the eleven technical layers pads draw on.
+        assert_eq!(
+            order.len(),
+            (6 + 45 + 14 + 30) * 2 + 32 * 2 + 5 + PAD_TECH_LAYERS.len()
+        );
     }
 
     #[test]
@@ -346,6 +384,8 @@ mod tests {
         let order = draw_order(PcbLayerId::F_SILKS);
         let n = order.len();
         assert_eq!(order[n - 1], RenderLayer::Board(PcbLayerId::F_SILKS));
-        assert_eq!(order[n - 2], RenderLayer::Zone(PcbLayerId::F_SILKS));
+        // Its pads' shapes sit just under it, and its zones under those.
+        assert_eq!(order[n - 2], RenderLayer::PadTech(PcbLayerId::F_SILKS));
+        assert_eq!(order[n - 3], RenderLayer::Zone(PcbLayerId::F_SILKS));
     }
 }

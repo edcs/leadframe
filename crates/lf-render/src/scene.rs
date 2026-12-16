@@ -13,8 +13,10 @@ use lf_board::padstack::{
 };
 use lf_board::{
     Board, BoardChild, BoardItem, FillMode, Footprint, ItemId, LayerSet, Pad, PadAttrib,
-    PcbLayerId, Shape, ShapeKind, Track, Via, Zone,
+    PcbLayerId, Shape, ShapeKind, TitleBlock, Track, Via, Zone,
 };
+#[cfg(test)]
+mod tests;
 mod text;
 
 use lf_geom::{ShapeLineChain, ShapePolySet, TransformTrs, Vector2I};
@@ -22,12 +24,13 @@ use lf_geom::{ShapeLineChain, ShapePolySet, TransformTrs, Vector2I};
 use crate::convert_basic_shapes_to_polygon::{
     RectPlacement, transform_round_chamfered_rect_to_polygon,
 };
-use crate::layers::{RenderLayer, draw_order};
+use crate::layers::{PAD_TECH_LAYERS, RenderLayer, draw_order};
 use crate::pad_shape::{
     PadPolygon, effective_hole_shape, round_rect_radius, solder_paste_margin,
     transform_shape_to_polygon,
 };
 use crate::tessellate::{ArcGeom, Mesh, Point, bounds_of};
+use crate::text_vars::TextReads;
 
 /// `ADVANCED_CFG::m_HoleWallThickness`: 0.020 mm, the plating drawn around a hole.
 const HOLE_WALL_THICKNESS: f64 = 20_000.0;
@@ -161,6 +164,12 @@ pub(crate) struct FootprintPick {
 struct OwnerInfo {
     layers: BTreeSet<RenderLayer>,
     footprint: Option<FootprintPick>,
+    /// How many polygon fills the tessellator refused while drawing it.
+    dropped_polygons: u32,
+    /// What its texts read from other footprints and from the board.
+    reads: TextReads,
+    /// What other footprints' `${REF:TOKEN}` can read of a footprint.
+    readable: Option<Vec<(String, String)>>,
 }
 
 /// The triangles of a board, a mesh per drawing layer, and the order to draw them in.
@@ -173,6 +182,8 @@ pub struct Scene {
     order: Vec<RenderLayer>,
     /// The project's text variables, which `${NAME}` in a text resolves against.
     text_variables: BTreeMap<String, String>,
+    /// The title block and board properties the scene's text last resolved against.
+    board_vars: (TitleBlock, BTreeMap<String, String>),
 }
 
 impl Scene {
@@ -191,6 +202,7 @@ impl Scene {
             parents: HashMap::new(),
             order: draw_order(PcbLayerId::F_CU),
             text_variables: text_variables.clone(),
+            board_vars: (board.title_block.clone(), board.properties.clone()),
         };
         let vars = scene.text_variables.clone();
         let ctx = Context::new(board, &vars);
@@ -218,12 +230,26 @@ impl Scene {
         }
     }
 
+    /// How many polygon fills the tessellator refused, which draw nothing. A zone fill or a
+    /// shape's polygon that comes out empty may be one of them.
+    pub fn dropped_polygons(&self) -> u32 {
+        self.owners.values().map(|o| o.dropped_polygons).sum()
+    }
+
     /// Rebuilds what `ids` drew. An update costs what the changed items cost, not the size of
     /// their layers: the old triangles are blanked and the layer compacts once a quarter of it is
-    /// blank. Text elsewhere that resolves `REF:X` or title-block values from a changed item
-    /// (another field showing `${U1:VALUE}`, say) is not redrawn, and stays stale until the scene
-    /// is rebuilt. An id may be a top-level item or a footprint's child (which
-    /// rebuilds the whole footprint), and may name an item that is new or has gone.
+    /// blank. Text that reads outside its own item is drawn again as well, as KiCad resolves
+    /// text when it draws it:
+    /// - `${REF:TOKEN}` when footprint `REF` (or a footprint that was `REF` before) changed a
+    ///   field's name or text, its layer, library nickname, name or attribute flags. A footprint
+    ///   added or removed counts. `${REF:NET_NAME(n)}` and other pad lookups are not followed.
+    /// - `${TITLE}`, `${REVISION}` and other tokens a footprint doesn't answer itself, when the
+    ///   board's title block or properties differ from the last call. (Project variables go
+    ///   through [`Scene::set_text_variables`], which rebuilds.)
+    ///
+    /// A text that reads its own footprint (`${REFERENCE}`, `${VALUE}`) is drawn again with that
+    /// footprint only. An id may be a top-level item or a footprint's child (which rebuilds the
+    /// whole footprint), and may name an item that is new or has gone.
     pub fn update_items(&mut self, board: &Board, ids: &[ItemId]) {
         let mut owners = BTreeSet::new();
         let mut unknown = Vec::new();
@@ -244,10 +270,40 @@ impl Scene {
             }
         }
         // An id the scene hasn't seen may be a footprint's new child.
-        for id in &unknown {
-            if let Some(owner) = find_parent(board, id) {
-                owners.insert(owner);
+        if !unknown.is_empty() {
+            let parents = footprint_children(board);
+            for id in &unknown {
+                if let Some(owner) = parents.get(id) {
+                    owners.insert(*owner);
+                }
             }
+        }
+        // Text that reads what changed is drawn again: other footprints' `REF:TOKEN` texts for
+        // the references of footprints whose readable values changed, and board-level tokens
+        // for a changed title block or board property.
+        let mut changed_refs = BTreeSet::new();
+        for owner in &owners {
+            let drawn = self.owners.get(owner).and_then(|o| o.readable.as_ref());
+            let now = readable_values(board, owner);
+            if drawn != now.as_ref() {
+                for values in [drawn, now.as_ref()].into_iter().flatten() {
+                    changed_refs.insert(reference_of(values));
+                }
+            }
+        }
+        let board_vars = (board.title_block.clone(), board.properties.clone());
+        let board_changed = board_vars != self.board_vars;
+        self.board_vars = board_vars;
+        if board_changed || !changed_refs.is_empty() {
+            owners.extend(self.owners.iter().filter_map(|(id, info)| {
+                let board_hit = board_changed && !info.reads.is_empty();
+                let ref_hit = info
+                    .reads
+                    .cross
+                    .iter()
+                    .any(|r| r == "*" || changed_refs.contains(r));
+                (board_hit || ref_hit).then_some(*id)
+            }));
         }
 
         let mut touched = BTreeSet::new();
@@ -317,6 +373,8 @@ impl Scene {
             drawn: BTreeSet::new(),
             transform: None,
             bounds: None,
+            dropped: 0,
+            reads: TextReads::default(),
         };
         let mut footprint = None;
         match item {
@@ -337,34 +395,71 @@ impl Scene {
             }
             other => draw_item(ctx, &mut sink, other, None),
         }
-        let drawn = sink.drawn;
+        let (drawn, dropped_polygons, reads) = (sink.drawn, sink.dropped, sink.reads);
         self.owners.insert(
             owner,
             OwnerInfo {
                 layers: drawn.clone(),
                 footprint,
+                dropped_polygons,
+                reads,
+                readable: readable_values(ctx.board, &owner),
             },
         );
         drawn
     }
 }
 
-/// The footprint that lists `id` among its children, by a scan of the board.
-fn find_parent(board: &Board, id: &ItemId) -> Option<ItemId> {
-    board.items().find_map(|(fp_id, item)| match item {
-        BoardItem::Footprint(fp)
-            if fp
+/// Each footprint child's footprint, from one scan of the board.
+fn footprint_children(board: &Board) -> HashMap<ItemId, ItemId> {
+    let mut parents = HashMap::new();
+    for (fp_id, item) in board.items() {
+        if let BoardItem::Footprint(fp) = item {
+            for child in fp
                 .pads
                 .iter()
                 .chain(&fp.drawings)
                 .chain(&fp.zones)
                 .chain(&fp.fields)
-                .any(|c| c == id) =>
-        {
-            Some(*fp_id)
+            {
+                parents.insert(*child, *fp_id);
+            }
         }
-        _ => None,
-    })
+    }
+    parents
+}
+
+/// What another footprint's `${REF:TOKEN}` reads of footprint `id` (`FOOTPRINT::ResolveTextVar`
+/// without pad lookups): each field's name and text, then its layer, library nickname, name and
+/// attribute flags, under names no field can have.
+fn readable_values(board: &Board, id: &ItemId) -> Option<Vec<(String, String)>> {
+    let Some(BoardItem::Footprint(fp)) = board.item(id) else {
+        return None;
+    };
+    let mut values: Vec<(String, String)> = fp
+        .fields
+        .iter()
+        .filter_map(|f| match board.item(f) {
+            Some(BoardItem::Field(field)) => Some((field.name(), field.text.text.text.clone())),
+            _ => None,
+        })
+        .collect();
+    values.extend([
+        ("\0layer".to_string(), fp.layer.0.to_string()),
+        ("\0library".to_string(), fp.fpid.nickname.clone()),
+        ("\0name".to_string(), fp.fpid.item_name.clone()),
+        ("\0attributes".to_string(), fp.attributes.to_string()),
+    ]);
+    Some(values)
+}
+
+/// The lower-cased reference designator in `readable_values`.
+fn reference_of(values: &[(String, String)]) -> String {
+    values
+        .iter()
+        .find(|(name, _)| name == "Reference")
+        .map(|(_, text)| text.to_lowercase())
+        .unwrap_or_default()
 }
 
 /// Board-wide values the painter reads.
@@ -405,6 +500,10 @@ struct Sink<'a> {
     /// The footprint transform the primitives are drawn through, if any.
     transform: Option<TransformTrs>,
     bounds: Option<[f64; 4]>,
+    /// Polygon fills the tessellator refused while this item drew.
+    dropped: u32,
+    /// What the texts this item drew read from outside it.
+    reads: TextReads,
 }
 
 impl Sink<'_> {
@@ -413,7 +512,9 @@ impl Sink<'_> {
         let target = self.layers.entry(layer).or_default();
         let v0 = target.mesh.vertices.len();
         let i0 = target.mesh.indices.len();
+        let d0 = target.mesh.dropped_polygons;
         draw(&mut target.mesh);
+        self.dropped += target.mesh.dropped_polygons - d0;
         let (v1, i1) = (target.mesh.vertices.len(), target.mesh.indices.len());
         if i1 == i0 {
             target.mesh.vertices.truncate(v0);
@@ -471,7 +572,7 @@ fn draw_item(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Option<&Footp
         BoardItem::Via(via) => draw_via(ctx, sink, via),
         BoardItem::Pad(pad) => draw_pad(ctx, sink, pad, fp),
         BoardItem::Shape(shape) => draw_shape(ctx, sink, shape, fp.map(|f| f.transform)),
-        BoardItem::Zone(zone) => draw_zone(sink, zone),
+        BoardItem::Zone(zone) => draw_zone(ctx, sink, zone),
         BoardItem::Text(_)
         | BoardItem::Field(_)
         | BoardItem::TextBox(_)
@@ -559,6 +660,8 @@ fn via_flashes(via: &Via, layer: PcbLayerId) -> bool {
 /// and the hole.
 fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
     let center = point(via.position);
+    // As `PCB_VIA::GetDrillValue` reads it, the net class is the board's default one: the
+    // project file's class assignments aren't part of the board model.
     let netclass = &ctx.board.design_settings.net_settings.default_netclass;
     let drill = f64::from(via.drill_value((netclass.via_drill, netclass.microvia_drill)));
     for layer in via.copper_layers(ctx.copper_count) {
@@ -577,7 +680,9 @@ fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
     if drill <= 0.0 {
         return;
     }
-    let width = f64::from(via.width(PcbLayerId::F_CU));
+    // `draw( const PCB_VIA* )` clamps the wall to `GetWidth( layerTop )`, the top of the via's
+    // layer pair.
+    let width = f64::from(via.width(via.layer_pair().0));
     let radius = drill / 2.0;
     let wall = (radius + HOLE_WALL_THICKNESS * HOLE_WALL_PAINTING_MULTIPLIER).min(width / 2.0);
     if wall > radius {
@@ -618,21 +723,6 @@ fn pad_flashes_copper(pad: &Pad, layer: PcbLayerId, t: Option<&TransformTrs>) ->
         _ => true,
     }
 }
-
-/// The technical layers a pad draws on: `PAD::ViewGetLayers`.
-const PAD_TECH_LAYERS: [PcbLayerId; 11] = [
-    PcbLayerId::F_MASK,
-    PcbLayerId::B_MASK,
-    PcbLayerId::F_PASTE,
-    PcbLayerId::B_PASTE,
-    PcbLayerId::F_ADHES,
-    PcbLayerId::B_ADHES,
-    PcbLayerId::F_SILKS,
-    PcbLayerId::B_SILKS,
-    PcbLayerId::DWGS_USER,
-    PcbLayerId::ECO1_USER,
-    PcbLayerId::ECO2_USER,
-];
 
 /// `draw( const PAD* )`: the hole and its wall, the shape on each copper layer it flashes,
 /// and the shape on its technical layers, grown by the paste margin on paste layers.
@@ -721,7 +811,7 @@ fn draw_pad(ctx: &Context, sink: &mut Sink, pad: &Pad, fp: Option<&Footprint>) {
             t,
             PadTarget {
                 layer,
-                target: RenderLayer::Board(layer),
+                target: RenderLayer::PadTech(layer),
                 margin,
             },
         );
@@ -1012,11 +1102,11 @@ fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLa
 
 /// `draw( const ZONE* )`: the stored fill of each layer, on that layer's zone layer. A
 /// footprint's zone fills are already in the board frame.
-fn draw_zone(sink: &mut Sink, zone: &Zone) {
+fn draw_zone(ctx: &Context, sink: &mut Sink, zone: &Zone) {
     let previous = sink.transform.take();
     for (layer, fill) in &zone.filled {
         // Zone fills are already approximated; flattening is only for stored arcs.
-        let contours = poly_contours(fill, 5_000);
+        let contours = poly_contours(fill, ctx.max_error);
         sink.draw(RenderLayer::Zone(*layer), |m| m.add_polygons(&contours));
     }
     sink.transform = previous;

@@ -31,6 +31,8 @@ pub type Point = (f64, f64);
 pub struct Mesh {
     pub vertices: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    /// How many polygon fills the tessellator refused, which draw nothing.
+    pub dropped_polygons: u32,
 }
 
 /// A finite number above zero.
@@ -228,10 +230,17 @@ impl Mesh {
             let len = dx.hypot(dy);
             (dx / len, dy / len)
         };
+        let length = |a: Point, b: Point| (b.0 - a.0).hypot(b.1 - a.1);
+        let r = width / 2.0;
         let mut start = 0;
         for i in 1..pts.len() - 1 {
             let (u0, u1) = (dir(pts[i - 1], pts[i]), dir(pts[i], pts[i + 1]));
-            if u0.0 * u1.0 + u0.1 * u1.1 < MITER_LIMIT_COS {
+            let cos = u0.0 * u1.0 + u0.1 * u1.1;
+            // The miter reaches `r * tan( turn / 2 )` along each segment; past the shorter
+            // neighbour it would fold back across the stroke.
+            let reach = r * (u0.0 * u1.1 - u0.1 * u1.0).abs() / (1.0 + cos);
+            let short = reach > length(pts[i - 1], pts[i]).min(length(pts[i], pts[i + 1]));
+            if cos < MITER_LIMIT_COS || short {
                 self.add_stroke_piece(&pts[start..=i], width, max_error);
                 start = i;
             }
@@ -356,11 +365,42 @@ impl Mesh {
             );
             self.indices.extend([o0, o1, i0, i0, o1, i1]);
         }
-        self.add_circle(arc.point_at(0.0), hw, max_error);
-        self.add_circle(arc.point_at(1.0), hw, max_error);
+        // Half-disc caps, as `add_segment` draws: the ring already covers the rest of each
+        // end's disc. The tangent runs the way the arc turns, and each cap faces away from it.
+        let turn = if arc.sweep < 0.0 { -1.0 } else { 1.0 };
+        let tangent = |t: f64| (-turn * t.sin(), turn * t.cos());
+        let end = arc.start + arc.sweep;
+        let forward = tangent(end);
+        let backward = tangent(arc.start);
+        self.add_half_cap(arc.point_at(1.0), forward, hw, max_error);
+        self.add_half_cap(arc.point_at(0.0), (-backward.0, -backward.1), hw, max_error);
+    }
+
+    /// The half of a disc on the `facing` (unit) side of the line through `c` across it.
+    fn add_half_cap(&mut self, c: Point, facing: (f64, f64), r: f64, max_error: i32) {
+        if !positive(r) {
+            return;
+        }
+        let n = (-facing.1, facing.0);
+        let half = circle_segments(r, max_error) / 2;
+        let count = 2 * half;
+        let unit = unit_circle(count);
+        let first = self.vertices.len() as u32;
+        // From -90 to +90 degrees about `facing`, tip included.
+        for k in 0..=half {
+            let (ct, st) = unit[(3 * count / 4 + k) % count];
+            self.push_vertex((
+                c.0 + r * (ct * facing.0 + st * n.0),
+                c.1 + r * (ct * facing.1 + st * n.1),
+            ));
+        }
+        for k in 1..half as u32 {
+            self.indices.extend([first, first + k, first + k + 1]);
+        }
     }
 
     /// Polygons with holes, filled even-odd. Contours of fewer than three points are dropped.
+    /// A fill the tessellator refuses draws nothing and counts in `dropped_polygons`.
     pub fn add_polygons(&mut self, contours: &[Vec<Point>]) {
         let contours: Vec<&Vec<Point>> = contours
             .iter()
@@ -377,9 +417,18 @@ impl Mesh {
             y0 = y0.min(p.1);
         }
         const SCALE: f64 = 1e-6;
+        let to = |p: &Point| point(((p.0 - x0) * SCALE) as f32, ((p.1 - y0) * SCALE) as f32);
+        // A span too wide for `f32` can't be tessellated (and `lyon` panics on it).
+        if contours
+            .iter()
+            .flat_map(|c| c.iter())
+            .any(|p| !to(p).to_array().iter().all(|v| v.is_finite()))
+        {
+            self.dropped_polygons += 1;
+            return;
+        }
         let mut builder = Path::builder();
         for contour in &contours {
-            let to = |p: &Point| point(((p.0 - x0) * SCALE) as f32, ((p.1 - y0) * SCALE) as f32);
             builder.begin(to(&contour[0]));
             for p in &contour[1..] {
                 builder.line_to(to(p));
@@ -395,6 +444,7 @@ impl Mesh {
             &mut BuffersBuilder::new(&mut buffers, |v: FillVertex| v.position().to_array()),
         );
         if result.is_err() {
+            self.dropped_polygons += 1;
             return;
         }
         let base = self.vertices.len() as u32;
@@ -556,5 +606,120 @@ mod tests {
         m.add_segment((0.0, 0.0), (1.0, 0.0), 0.0, 1);
         m.add_circle((0.0, 0.0), -1.0, 1);
         assert!(m.indices.is_empty());
+    }
+
+    /// The signed areas of a mesh's triangles.
+    fn signed_areas(m: &Mesh) -> Vec<f64> {
+        m.indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                let p = |i: u32| {
+                    let v = m.vertices[i as usize];
+                    (f64::from(v[0]), f64::from(v[1]))
+                };
+                let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+                ((b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1)) / 2.0
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_stroke_is_as_wide_as_its_pen() {
+        let mut m = Mesh::default();
+        m.add_stroke(&[(0.0, 0.0), (1_000.0, 0.0)], 200.0, 1);
+        assert_eq!(m.bounds(), Some([-100.0, -100.0, 1_100.0, 100.0]));
+        // A gentle bend keeps the pen's width on both sides of the join.
+        let mut m = Mesh::default();
+        m.add_stroke(&[(0.0, 0.0), (1_000.0, 0.0), (2_000.0, 100.0)], 200.0, 1);
+        let [x0, y0, x1, y1] = m.bounds().unwrap();
+        assert!(x0 >= -100.0 && x1 <= 2_100.0, "x {x0}..{x1}");
+        assert!(y0 >= -100.0 && y1 <= 200.0, "y {y0}..{y1}");
+        // A single point is a dot, and a pen of no width draws nothing.
+        let mut dot = Mesh::default();
+        dot.add_stroke(&[(5.0, 5.0), (5.0, 5.0)], 2.0, 1);
+        assert_eq!(dot.bounds(), Some([4.0, 4.0, 6.0, 6.0]));
+        let mut none = Mesh::default();
+        none.add_stroke(&[(0.0, 0.0), (1.0, 0.0)], 0.0, 1);
+        assert!(none.indices.is_empty());
+    }
+
+    #[test]
+    fn a_turn_past_forty_five_degrees_splits_the_stroke_into_capped_pieces() {
+        let (a, b, c) = ((0.0, 0.0), (1_000.0, 0.0), (1_000.0, 1_000.0));
+        let mut sharp = Mesh::default();
+        sharp.add_stroke(&[a, b, c], 200.0, 1);
+        let mut apart = Mesh::default();
+        apart.add_stroke(&[a, b], 200.0, 1);
+        apart.add_stroke(&[b, c], 200.0, 1);
+        assert_eq!(sharp, apart);
+        // A bend of 30 degrees stays one strip with a shared join, which has fewer vertices.
+        let (b, c) = ((1_000.0, 0.0), (1_866.0, 500.0));
+        let mut gentle = Mesh::default();
+        gentle.add_stroke(&[a, b, c], 200.0, 1);
+        let mut apart = Mesh::default();
+        apart.add_stroke(&[a, b], 200.0, 1);
+        apart.add_stroke(&[b, c], 200.0, 1);
+        assert!(gentle.vertices.len() < apart.vertices.len());
+    }
+
+    #[test]
+    fn a_zig_zag_of_tiny_segments_keeps_its_triangles_facing_one_way() {
+        let zig: Vec<Point> = (0..40)
+            .map(|k| (f64::from(k), if k % 2 == 0 { 0.0 } else { 0.3 }))
+            .collect();
+        let mut m = Mesh::default();
+        m.add_stroke(&zig, 1_000.0, 1);
+        let mut reference = Mesh::default();
+        reference.add_stroke(&[(0.0, 0.0), (5_000.0, 0.0)], 1_000.0, 1);
+        let facing = signed_areas(&reference)
+            .into_iter()
+            .find(|a| *a != 0.0)
+            .unwrap()
+            .signum();
+        let flipped = signed_areas(&m)
+            .into_iter()
+            .filter(|a| a.signum() == -facing && *a != 0.0)
+            .count();
+        assert_eq!(flipped, 0, "triangles facing the wrong way");
+        assert!(m.area() > 0.0);
+    }
+
+    #[test]
+    fn an_arc_ends_in_half_discs() {
+        let arc = ArcGeom {
+            center: (0.0, 0.0),
+            radius: 1_000_000.0,
+            start: 0.0,
+            sweep: std::f64::consts::PI,
+        };
+        let hw = 100_000.0;
+        let mut m = Mesh::default();
+        m.add_arc(&arc, 2.0 * hw, 1_000);
+        // The ring's two rows of points and a half disc at each end, where full discs at both
+        // ends would add two whole circles.
+        let segs =
+            get_arc_to_segment_count(ki_round(arc.radius + hw), 1_000, 180.0).max(2) as usize;
+        let half = circle_segments(hw, 1_000) / 2;
+        assert_eq!(m.vertices.len(), 2 * (segs + 1) + 2 * (half + 1));
+        assert!(m.vertices.len() < 2 * (segs + 1) + 2 * circle_segments(hw, 1_000));
+        // The caps reach as far as full discs would: the start's tip is `hw` below the axis.
+        let mut full = m.clone();
+        full.add_circle(arc.point_at(0.0), hw, 1_000);
+        full.add_circle(arc.point_at(1.0), hw, 1_000);
+        assert_eq!(m.bounds(), full.bounds());
+        assert_eq!(m.bounds().unwrap()[1], -hw);
+    }
+
+    #[test]
+    fn a_fill_too_wide_for_the_tessellator_is_counted_not_drawn() {
+        let mut m = Mesh::default();
+        m.add_polygons(&[vec![(0.0, 0.0), (1e300, 0.0), (1e300, 1e300)]]);
+        assert!(m.indices.is_empty());
+        assert_eq!(m.dropped_polygons, 1);
+        m.add_polygons(&[vec![(0.0, 0.0), (1e6, 0.0), (1e6, 1e6), (0.0, 1e6)]]);
+        assert_eq!(m.dropped_polygons, 1);
+        assert!(!m.indices.is_empty());
     }
 }

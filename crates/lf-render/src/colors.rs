@@ -269,6 +269,8 @@ impl ColorTheme {
         let scaled = |c: Color, k: f64| c.with_alpha(c.a * k);
         match layer {
             RenderLayer::Board(l) => self.board_layer(l),
+            // `GetColor` scales a pad's alpha by the pad opacity on every layer it draws on.
+            RenderLayer::PadTech(l) => scaled(self.board_layer(l), o.pads),
             RenderLayer::Zone(l) => scaled(self.board_layer(l), o.zones),
             RenderLayer::PadCopper(l) => scaled(self.board_layer(l), o.pads),
             RenderLayer::ViaCopper(l) => scaled(self.board_layer(l), o.vias),
