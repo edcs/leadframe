@@ -47,6 +47,7 @@ async fn start(dir: &Path) -> Server {
         root: dir.join("project"),
         bind: "127.0.0.1:0".parse().unwrap(),
         web_dist: dir.join("dist"),
+        allow_hosts: Vec::new(),
     })
     .await
     .unwrap()
@@ -504,6 +505,7 @@ async fn the_bridge_starts_a_new_session_after_a_restart() {
         root: dir.join("project"),
         bind: addr,
         web_dist: dir.join("dist"),
+        allow_hosts: Vec::new(),
     })
     .await
     .unwrap();

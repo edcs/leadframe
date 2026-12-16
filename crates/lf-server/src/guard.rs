@@ -16,6 +16,11 @@
 //!   site can open a WebSocket to localhost. So `/ws` refuses an `Origin` that isn't the
 //!   server's own (`http://` and the host). A request with no `Origin` comes from a
 //!   program, not a page, and is let in.
+//!
+//! A reverse proxy in front of the server, such as a local HTTPS proxy, sends its own host
+//! name. `leadframe serve --allow-host <name>` lets that name in, on any port, with an
+//! `http://` or `https://` origin. The names are the user's choice, so rebinding through
+//! them needs a domain the user already trusts.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -35,6 +40,8 @@ pub struct HostGuard {
     names: Vec<String>,
     /// Bound to every interface: any IP address is a name for it.
     any_ip: bool,
+    /// Extra host names, lowercase, allowed on any port: a reverse proxy's names.
+    proxied: Vec<String>,
 }
 
 impl HostGuard {
@@ -56,12 +63,40 @@ impl HostGuard {
             port: addr.port(),
             names,
             any_ip: addr.ip().is_unspecified(),
+            proxied: Vec::new(),
         }
+    }
+
+    /// The guard, also answering to `hosts` on any port.
+    pub fn with_proxied_hosts(mut self, hosts: &[String]) -> HostGuard {
+        self.proxied = hosts
+            .iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+        self
+    }
+
+    /// The host name in `host`, without a port: `[::1]:80` gives `[::1]`.
+    fn name_of(host: &str) -> &str {
+        match host.rsplit_once(':') {
+            Some((name, port)) if !port.contains(']') => name,
+            _ => host,
+        }
+    }
+
+    /// Whether `host` names one of the proxied hosts.
+    fn is_proxied(&self, host: &str) -> bool {
+        let name = Self::name_of(host);
+        self.proxied.iter().any(|p| p == name)
     }
 
     /// Whether a `Host` header names this server.
     pub fn allows_host(&self, host: &str) -> bool {
         let host = host.trim().to_ascii_lowercase();
+        if self.is_proxied(&host) {
+            return true;
+        }
         let (name, port) = match host.rsplit_once(':') {
             // `[::1]` alone has colons inside the brackets, so a port follows `]`.
             Some((name, port)) if !port.contains(']') => (name, port.parse::<u16>().ok()),
@@ -92,6 +127,9 @@ impl HostGuard {
         };
         let origin = origin.trim().to_ascii_lowercase();
         let host = host.trim().to_ascii_lowercase();
+        if self.is_proxied(&host) {
+            return origin == format!("http://{host}") || origin == format!("https://{host}");
+        }
         origin == format!("http://{host}")
             || (host.ends_with(":80") && origin == format!("http://{}", &host[..host.len() - 3]))
     }
@@ -191,5 +229,37 @@ mod tests {
         let g = guard("127.0.0.1:80");
         assert!(g.allows_origin(&with("http://localhost"), "localhost:80"));
         assert!(g.allows_origin(&with("http://localhost"), "localhost"));
+    }
+
+    #[test]
+    fn proxied_hosts_are_allowed_on_any_port_with_either_scheme() {
+        let g = guard("127.0.0.1:4310").with_proxied_hosts(&["Leadframe.test".to_string()]);
+        let with = |origin: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ORIGIN, origin.parse().unwrap());
+            h
+        };
+        for ok in [
+            "leadframe.test",
+            "leadframe.test:443",
+            "LEADFRAME.TEST:8443",
+        ] {
+            assert!(g.allows_host(ok), "{ok}");
+        }
+        assert!(g.allows_host("localhost:4310"));
+        assert!(!g.allows_host("evil.test"));
+        assert!(!g.allows_host("leadframe.test.evil.example"));
+        assert!(g.allows_origin(&with("https://leadframe.test"), "leadframe.test"));
+        assert!(g.allows_origin(&with("http://leadframe.test"), "leadframe.test"));
+        assert!(g.allows_origin(&with("https://leadframe.test:8443"), "leadframe.test:8443"));
+        assert!(!g.allows_origin(&with("https://evil.example"), "leadframe.test"));
+        assert!(!g.allows_origin(&with("https://localhost:4310"), "localhost:4310"));
+    }
+
+    #[test]
+    fn no_proxied_hosts_by_default() {
+        let g = guard("127.0.0.1:4310");
+        assert!(!g.allows_host("leadframe.test"));
+        assert!(!g.allows_host("leadframe.test:4310"));
     }
 }

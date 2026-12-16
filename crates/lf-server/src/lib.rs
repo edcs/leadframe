@@ -47,6 +47,8 @@ pub struct Config {
     pub bind: SocketAddr,
     /// The built web app, served at `/` when it holds an `index.html`.
     pub web_dist: PathBuf,
+    /// Host names a reverse proxy uses for the server, allowed on any port.
+    pub allow_hosts: Vec<String>,
 }
 
 /// What every request handler shares.
@@ -78,7 +80,7 @@ pub async fn start(config: Config) -> io::Result<Server> {
     let (stop, shutdown) = signal::channel(false);
     let state = AppState {
         project,
-        guard: Arc::new(HostGuard::new(addr)),
+        guard: Arc::new(HostGuard::new(addr).with_proxied_hosts(&config.allow_hosts)),
         web_dist: Arc::new(config.web_dist),
         shutdown: shutdown.clone(),
         connections: Arc::new(AtomicU64::new(0)),

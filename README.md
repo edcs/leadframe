@@ -122,7 +122,7 @@ cp vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pro target/demo/
 leadframe serve target/demo
 ```
 
-Open http://127.0.0.1:4310. The server listens there until you press Ctrl-C, and unsaved edits are lost when it stops. If the folder holds one board, the app opens it. If it holds several, you pick one, or add `?board=name.kicad_pcb` to the address. `--bind` picks another address. The server only opens boards inside the folder you give it, and it never writes the `.kicad_pro`. If the web app hasn't been built, the address shows a page that says how to build it.
+Open http://127.0.0.1:4310. The server listens there until you press Ctrl-C, and unsaved edits are lost when it stops. If the folder holds one board, the app opens it. If it holds several, you pick one, or add `?board=name.kicad_pcb` to the address. `--bind` picks another address. To serve it through a local HTTPS proxy such as [Nearhost](https://nearhost.dev), name the proxy's host with `--allow-host`, for example `leadframe serve target/demo --allow-host leadframe.test`. The server only opens boards inside the folder you give it, and it never writes the `.kicad_pro`. If the web app hasn't been built, the address shows a page that says how to build it.
 
 In the app:
 
@@ -312,7 +312,7 @@ Read [PORTING.md](PORTING.md) first. It sets out the provenance header every por
 
 ## Security
 
-Leadframe has no accounts or authentication, so `leadframe serve` listens on `127.0.0.1` by default. Don't expose it to a network you don't trust. The server answers only requests addressed to its own host and port, which stops a web page from reaching it through DNS rebinding, and it refuses WebSocket and MCP connections from pages on other origins.
+Leadframe has no accounts or authentication, so `leadframe serve` listens on `127.0.0.1` by default. Don't expose it to a network you don't trust. The server answers only requests addressed to its own host and port, which stops a web page from reaching it through DNS rebinding, and it refuses WebSocket and MCP connections from pages on other origins. Each `--allow-host` name is also answered, on any port and from its `http://` or `https://` origin, so give it only names that point at your own proxy.
 
 To report a vulnerability, open a [private security advisory](https://github.com/edcs/leadframe/security/advisories/new) on GitHub. Please don't open a public issue.
 
