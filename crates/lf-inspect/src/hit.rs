@@ -540,7 +540,7 @@ fn ring(points: &[PointMm]) -> Vec<P> {
 }
 
 /// `geometry`'s shapes in board units. It must be in the page frame.
-fn geometry_prims(geometry: &Geometry) -> Vec<Prim> {
+pub(crate) fn geometry_prims(geometry: &Geometry) -> Vec<Prim> {
     let half = |w: f64| (w * IU_PER_MM / 2.0).max(0.0);
     match geometry {
         Geometry::Segment {
@@ -684,7 +684,7 @@ fn geometry_prims(geometry: &Geometry) -> Vec<Prim> {
     }
 }
 
-fn dist(a: P, b: P) -> f64 {
+pub(crate) fn dist(a: P, b: P) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
@@ -790,7 +790,7 @@ fn point_box_distance(p: P, r: &Bbox) -> f64 {
 }
 
 /// Whether segments `a`–`b` and `c`–`d` meet, ends included.
-fn segments_meet(a: P, b: P, c: P, d: P) -> bool {
+pub(crate) fn segments_meet(a: P, b: P, c: P, d: P) -> bool {
     let cross = |o: P, p: P, q: P| (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0);
     let (d1, d2) = (cross(c, d, a), cross(c, d, b));
     let (d3, d4) = (cross(a, b, c), cross(a, b, d));

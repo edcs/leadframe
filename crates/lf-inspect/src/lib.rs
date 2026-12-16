@@ -12,6 +12,7 @@ pub mod geometry;
 pub mod hit;
 pub mod image_header;
 pub mod index;
+pub mod measure;
 pub mod properties;
 pub mod query;
 
@@ -22,5 +23,6 @@ pub use geometry::{
 };
 pub use hit::{Hit, HitOptions};
 pub use index::Inspector;
+pub use measure::{Delta, MeasureError, MeasureTarget, Measurement, anchor, measure};
 pub use properties::{Property, item_properties};
 pub use query::{Area, Found, FoundItem, Query, QueryError, kind_name};
