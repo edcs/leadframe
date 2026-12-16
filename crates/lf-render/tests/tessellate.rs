@@ -1025,3 +1025,29 @@ fn text_reads_a_footprint_field_by_its_id() {
     let by_id = format!("${{{}:VALUE}}", id(10));
     assert_eq!(bounds(&by_id), bounds("${U1:VALUE}"));
 }
+
+/// `draw( const PCB_VIA* )` strokes a via's ring as a circle `annular_width` wide, so it gets
+/// the view's least line width: a ring thinner than a pixel still shows.
+#[test]
+fn a_via_ring_is_a_stroke() {
+    let mut board = Board::new(header());
+    let mut via = Via::default();
+    via.position = pt(1.0, 1.0);
+    via.set_width(PcbLayerId::F_CU, mm(0.2));
+    via.set_drill(mm(0.1));
+    board
+        .add_item(id(1), BoardItem::Via(Box::new(via)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let mesh = scene
+        .mesh(RenderLayer::ViaCopper(PcbLayerId::F_CU))
+        .unwrap();
+    assert!(
+        !mesh.offsets().is_empty() && mesh.offsets().iter().all(|o| *o != [0, 0]),
+        "every vertex is a stroke's"
+    );
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::ViaCopper(PcbLayerId::F_CU)),
+        [0.9, 0.9, 1.1, 1.1]
+    );
+}

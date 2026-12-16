@@ -1350,12 +1350,12 @@ fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
             continue;
         }
         let width = f64::from(via.width(layer));
-        // `annular_width = KiROUND( ( width - drill ) / 2.0 )`, drawn as a ring out to the
-        // via's edge.
+        // `annular_width = KiROUND( ( width - drill ) / 2.0 )`, stroked as a circle that
+        // wide out to the via's edge, so a ring thinner than a pixel is drawn a pixel wide.
         let annular = ((width - drill) / 2.0).round();
         let outer = width / 2.0;
         sink.draw(RenderLayer::ViaCopper(layer), |m| {
-            m.add_ring(center, outer - annular, outer, ctx.max_error)
+            m.add_stroke_ring(center, outer - annular / 2.0, annular, ctx.max_error)
         });
     }
     // On a mask layer it is on, `PCB_VIA::IsOnLayer`: reaching that side's copper and not
