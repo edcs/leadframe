@@ -140,6 +140,9 @@ pub fn run_oracle(root: &Path) -> Result<(), String> {
     let manifest = Manifest::load(root)?;
     let entries: Vec<&Entry> = manifest.current_format().collect();
     let summary = oracle::run(root, &entries, &cli)?;
+    if let Some(old) = &summary.cleared {
+        println!("cleared output cached from {old}, which is no longer the installed KiCad");
+    }
     println!(
         "oracle {cli:?}: {} generated, {} already cached",
         summary.generated, summary.cached
