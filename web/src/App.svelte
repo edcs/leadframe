@@ -69,7 +69,7 @@
   async function oncanvas(canvas: HTMLCanvasElement) {
     try {
       await init();
-      // WebGL2 unless the address asks for WebGPU, which is not yet checked on real GPUs.
+      // WebGL2 unless the address asks for WebGPU, which is checked by hand only.
       const webgpu = new URLSearchParams(location.search).get('gpu') === 'webgpu';
       viewer = (await Viewer.create(canvas, webgpu)) as unknown as ViewerLike;
     } catch (e) {
