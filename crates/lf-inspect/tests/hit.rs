@@ -1,0 +1,322 @@
+// Ported from KiCad: none (tests for Leadframe's hit testing)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Hit testing: KiCad's collector order, tolerance and hidden layers.
+
+use std::collections::BTreeSet;
+
+use lf_board::net_settings::NetSettings;
+use lf_board::{Board, BoardChild, BoardItem, Header, ItemId, Kiid, PcbLayerId, Track};
+use lf_geom::{Vector2I, mm_to_iu};
+use lf_inspect::{HitOptions, Inspector};
+
+fn empty_board() -> Board {
+    Board::new(Header {
+        version: 20241229,
+        generator: "pcbnew".into(),
+        generator_version: None,
+    })
+}
+
+fn pt(x: f64, y: f64) -> Vector2I {
+    Vector2I::new(mm_to_iu(x), mm_to_iu(y))
+}
+
+fn id(n: u8) -> ItemId {
+    Kiid::from_bytes([n; 16])
+}
+
+fn track(board: &mut Board, n: u8, from: Vector2I, to: Vector2I, layer: PcbLayerId) -> ItemId {
+    let track = Track {
+        start: from,
+        end: to,
+        width: mm_to_iu(0.25),
+        layer,
+        ..Track::default()
+    };
+    board.add_item(id(n), BoardItem::Track(track)).unwrap();
+    id(n)
+}
+
+fn every_layer() -> BTreeSet<PcbLayerId> {
+    (0..PcbLayerId::COUNT).map(PcbLayerId).collect()
+}
+
+fn opts(visible: BTreeSet<PcbLayerId>, active: PcbLayerId, tolerance_mm: f64) -> HitOptions {
+    HitOptions {
+        visible,
+        active_layer: active,
+        tolerance_iu: mm_to_iu(tolerance_mm),
+    }
+}
+
+const FOOTPRINT_BOARD: &str = r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (13 "F.Paste" user)
+    (5 "F.SilkS" user))
+  (footprint "Test:R" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000001") (at 20 30)
+    (fp_line (start -1 0.8) (end 2 0.8) (stroke (width 0.1) (type solid)) (layer "F.SilkS")
+      (uuid "00000000-0000-0000-0000-000000000003"))
+    (pad "1" smd rect (at 1 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask")
+      (uuid "00000000-0000-0000-0000-000000000002"))))
+"#;
+
+fn first_footprint(board: &Board) -> (ItemId, ItemId) {
+    board
+        .children
+        .iter()
+        .find_map(|c| match c {
+            BoardChild::Item(fid) => match board.item(fid) {
+                Some(BoardItem::Footprint(fp)) => Some((*fid, fp.pads[0])),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the board has a footprint")
+}
+
+#[test]
+fn hit_pad_before_footprint() {
+    let board = lf_pcb_io::read_board(FOOTPRINT_BOARD).expect("the test board reads");
+    let (fp, pad) = first_footprint(&board);
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let hits = inspector.hit_test(
+        &board,
+        pt(21.0, 30.0),
+        &opts(every_layer(), PcbLayerId::F_CU, 0.0),
+    );
+    // `FOOTPRINT::Visit` reaches a footprint's pads before the footprint itself.
+    assert_eq!(hits, vec![pad, fp]);
+    // Off the pad but inside the footprint's hull (the pad and the silkscreen line) only the
+    // footprint answers; outside both, nothing does.
+    let hits = inspector.hit_test(
+        &board,
+        pt(20.0, 30.3),
+        &opts(every_layer(), PcbLayerId::F_CU, 0.0),
+    );
+    assert_eq!(hits, vec![fp]);
+    let hits = inspector.hit_test(
+        &board,
+        pt(25.0, 30.0),
+        &opts(every_layer(), PcbLayerId::F_CU, 0.0),
+    );
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+#[test]
+fn hit_track_with_tolerance() {
+    let mut board = empty_board();
+    let t = track(&mut board, 1, pt(0.0, 0.0), pt(10.0, 0.0), PcbLayerId::F_CU);
+    let inspector = Inspector::new(&board, NetSettings::default());
+    // 0.2 mm from the centre line of a 0.25 mm track: 0.075 mm outside its copper.
+    let at = pt(5.0, 0.2);
+    assert!(
+        inspector
+            .hit_test(&board, at, &opts(every_layer(), PcbLayerId::F_CU, 0.0))
+            .is_empty()
+    );
+    assert!(
+        inspector
+            .hit_test(&board, at, &opts(every_layer(), PcbLayerId::F_CU, 0.05))
+            .is_empty()
+    );
+    assert_eq!(
+        inspector.hit_test(&board, at, &opts(every_layer(), PcbLayerId::F_CU, 0.1)),
+        vec![t]
+    );
+    // Past the end, the track's round cap reaches 0.125 mm.
+    assert_eq!(
+        inspector.hit_test(
+            &board,
+            pt(10.1, 0.0),
+            &opts(every_layer(), PcbLayerId::F_CU, 0.0)
+        ),
+        vec![t]
+    );
+}
+
+#[test]
+fn hit_respects_hidden_layers() {
+    let mut board = empty_board();
+    let front = track(&mut board, 1, pt(0.0, 0.0), pt(10.0, 0.0), PcbLayerId::F_CU);
+    let back = track(&mut board, 2, pt(5.0, -5.0), pt(5.0, 5.0), PcbLayerId::B_CU);
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let at = pt(5.0, 0.0);
+
+    // With F.Cu active, the item on it comes first, then the others in board order.
+    assert_eq!(
+        inspector.hit_test(&board, at, &opts(every_layer(), PcbLayerId::F_CU, 0.0)),
+        vec![front, back]
+    );
+    assert_eq!(
+        inspector.hit_test(&board, at, &opts(every_layer(), PcbLayerId::B_CU, 0.0)),
+        vec![back, front]
+    );
+
+    let mut no_back = every_layer();
+    no_back.remove(&PcbLayerId::B_CU);
+    assert_eq!(
+        inspector.hit_test(&board, at, &opts(no_back, PcbLayerId::F_CU, 0.0)),
+        vec![front]
+    );
+    // A hidden active layer doesn't make its items hittable.
+    let only_back: BTreeSet<_> = [PcbLayerId::B_CU].into_iter().collect();
+    assert_eq!(
+        inspector.hit_test(&board, at, &opts(only_back, PcbLayerId::F_CU, 0.0)),
+        vec![back]
+    );
+    assert!(
+        inspector
+            .hit_test(&board, at, &opts(BTreeSet::new(), PcbLayerId::F_CU, 0.0))
+            .is_empty()
+    );
+}
+
+#[test]
+fn hit_follows_updates() {
+    let mut board = empty_board();
+    let t = track(&mut board, 1, pt(0.0, 0.0), pt(10.0, 0.0), PcbLayerId::F_CU);
+    let mut inspector = Inspector::new(&board, NetSettings::default());
+    let o = opts(every_layer(), PcbLayerId::F_CU, 0.0);
+    if let Some(BoardItem::Track(track)) = board.item_mut(&t) {
+        track.start = pt(0.0, 20.0);
+        track.end = pt(10.0, 20.0);
+    }
+    inspector.update(&board, &[t]);
+    assert!(inspector.hit_test(&board, pt(5.0, 0.0), &o).is_empty());
+    assert_eq!(inspector.hit_test(&board, pt(5.0, 20.0), &o), vec![t]);
+
+    let added = track(
+        &mut board,
+        2,
+        pt(5.0, 15.0),
+        pt(5.0, 25.0),
+        PcbLayerId::F_CU,
+    );
+    inspector.update(&board, &[added]);
+    assert_eq!(
+        inspector.hit_test(&board, pt(5.0, 20.0), &o),
+        vec![t, added]
+    );
+
+    board.remove_item(&t);
+    inspector.update(&board, &[t]);
+    assert_eq!(inspector.hit_test(&board, pt(5.0, 20.0), &o), vec![added]);
+}
+
+const TEXT_BOARD: &str = r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user))
+  (gr_text "${LONG}" (at 10 10) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-000000000009")
+    (effects (font (size 1 1) (thickness 0.15)))))
+"#;
+
+#[test]
+fn hit_uses_project_text_variables() {
+    let board = lf_pcb_io::read_board(TEXT_BOARD).expect("the test board reads");
+    let text = board
+        .children
+        .iter()
+        .find_map(|c| match c {
+            BoardChild::Item(i) => Some(*i),
+            _ => None,
+        })
+        .expect("the board has its text");
+    let mut inspector = Inspector::new(&board, NetSettings::default());
+    let o = opts(every_layer(), PcbLayerId::F_CU, 0.0);
+    // `${LONG}` unresolved is seven characters, a few millimetres either side of (10, 10).
+    let far = pt(28.0, 10.0);
+    assert_eq!(inspector.hit_test(&board, pt(10.0, 10.0), &o), vec![text]);
+    assert!(inspector.hit_test(&board, far, &o).is_empty());
+    let vars = [("LONG".to_string(), "X".repeat(40))].into_iter().collect();
+    inspector.set_text_variables(&board, vars);
+    assert_eq!(inspector.hit_test(&board, far, &o), vec![text]);
+}
+
+const ZONE_BOARD: &str = r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+  (net 0 "")
+  (zone (net 0) (net_name "") (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000007")
+    (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)
+    (filled_areas_thickness no) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))
+    (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)))
+    (filled_polygon (layer "F.Cu") (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9)))))
+"#;
+
+#[test]
+fn hit_zone_edge_and_fill() {
+    let board = lf_pcb_io::read_board(ZONE_BOARD).expect("the test board reads");
+    let zone = board
+        .children
+        .iter()
+        .find_map(|c| match c {
+            BoardChild::Item(i) if matches!(board.item(i), Some(BoardItem::Zone(_))) => Some(*i),
+            _ => None,
+        })
+        .expect("the board has its zone");
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let o = opts(every_layer(), PcbLayerId::F_CU, 0.0);
+    // Inside the fill.
+    assert_eq!(inspector.hit_test(&board, pt(5.0, 5.0), &o), vec![zone]);
+    // Inside the outline but outside the fill, 0.5 mm from the edge.
+    assert!(inspector.hit_test(&board, pt(0.5, 5.0), &o).is_empty());
+    let near = opts(every_layer(), PcbLayerId::F_CU, 0.6);
+    assert_eq!(inspector.hit_test(&board, pt(0.5, 5.0), &near), vec![zone]);
+    // A corner answers from twice the accuracy: 0.6 mm diagonally out, with 0.4 mm.
+    let corner = opts(every_layer(), PcbLayerId::F_CU, 0.4);
+    assert_eq!(
+        inspector.hit_test(
+            &board,
+            pt(10.0 + 0.6 / 2f64.sqrt(), 10.0 + 0.6 / 2f64.sqrt()),
+            &corner
+        ),
+        vec![zone]
+    );
+    // With its layer hidden, neither its fill nor its outline answers.
+    let only_back: BTreeSet<_> = [PcbLayerId::B_CU].into_iter().collect();
+    assert!(
+        inspector
+            .hit_test(
+                &board,
+                pt(5.0, 5.0),
+                &opts(only_back.clone(), PcbLayerId::F_CU, 0.0)
+            )
+            .is_empty()
+    );
+    assert!(
+        inspector
+            .hit_test(
+                &board,
+                pt(0.5, 5.0),
+                &opts(only_back, PcbLayerId::F_CU, 0.6)
+            )
+            .is_empty()
+    );
+}
+
+#[test]
+fn hit_follows_a_moved_footprint() {
+    let mut board = lf_pcb_io::read_board(FOOTPRINT_BOARD).expect("the test board reads");
+    let (fp, pad) = first_footprint(&board);
+    let mut inspector = Inspector::new(&board, NetSettings::default());
+    let o = opts(every_layer(), PcbLayerId::F_CU, 0.0);
+    if let Some(BoardItem::Footprint(footprint)) = board.item_mut(&fp) {
+        footprint.transform.translate = pt(50.0, 30.0);
+    }
+    // The footprint's ID covers its children.
+    inspector.update(&board, &[fp]);
+    assert!(inspector.hit_test(&board, pt(21.0, 30.0), &o).is_empty());
+    assert_eq!(
+        inspector.hit_test(&board, pt(51.0, 30.0), &o),
+        vec![pad, fp]
+    );
+    // So does a child's ID: the pad moves within the footprint and the footprint's hull with it.
+    if let Some(BoardItem::Pad(p)) = board.item_mut(&pad) {
+        p.lib_pos = pt(-3.0, 0.0);
+    }
+    inspector.update(&board, &[pad]);
+    assert_eq!(
+        inspector.hit_test(&board, pt(47.0, 30.0), &o),
+        vec![pad, fp]
+    );
+    assert!(inspector.hit_test(&board, pt(51.0, 30.0), &o).is_empty());
+}
