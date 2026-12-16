@@ -1,13 +1,13 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets and drill maps by the `marker` module. Barcodes, reference images and generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Barcodes, reference images and generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
 //! of which item drew which triangles so an edit rebuilds only those.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use lf_board::padstack::{
     DrillShape, PadShape, UnconnectedLayerMode, is_back_layer, is_front_layer,
@@ -179,6 +179,8 @@ pub struct Scene {
     /// The query core's index of the same board, for picking, built the first time it is
     /// asked for: a scene drawn once for a picture never needs it.
     inspector: OnceLock<Inspector>,
+    /// The marks pads and vias drew for the board's drill maps.
+    drill: Arc<marker::DrillMarks>,
 }
 
 impl Scene {
@@ -199,9 +201,11 @@ impl Scene {
             text_variables: text_variables.clone(),
             board_vars: (board.title_block.clone(), board.properties.clone()),
             inspector: OnceLock::new(),
+            drill: Arc::new(marker::DrillMarks::of(board)),
         };
         let vars = scene.text_variables.clone();
-        let ctx = Context::new(board, &vars);
+        let drill = scene.drill.clone();
+        let ctx = Context::new(board, &vars, &drill);
         for child in &board.children {
             if let BoardChild::Item(id) = child {
                 scene.add_owner(&ctx, *id);
@@ -251,6 +255,8 @@ impl Scene {
     ///
     /// Drill maps are drawn again when what changed drew on Edge.Cuts before or after, since a
     /// map outlines the board. (An Edge.Cuts shape of zero width draws nothing and goes unseen.)
+    /// Pads and vias are drawn again when the marks they draw for the drill maps changed: every
+    /// hole's when a map changed, else those whose resolved marks differ.
     ///
     /// A text that reads its own footprint (`${REFERENCE}`, `${VALUE}`) is drawn again with that
     /// footprint only. An id may be a top-level item or a footprint's child (which rebuilds the
@@ -314,6 +320,24 @@ impl Scene {
             }));
         }
 
+        // Pads and vias draw the drill maps' marks: those whose marks changed are drawn again.
+        let drill = Arc::new(marker::DrillMarks::of(board));
+        let holes = self.drill.changed(&drill);
+        self.drill = drill;
+        if !holes.is_empty() {
+            let mut children = None;
+            for hole in holes {
+                let owner = match self.parents.get(&hole) {
+                    Some(parent) => *parent,
+                    None => *children
+                        .get_or_insert_with(|| footprint_children(board))
+                        .get(&hole)
+                        .unwrap_or(&hole),
+                };
+                owners.insert(owner);
+            }
+        }
+
         let mut touched = self.redraw(board, &owners);
         // A drill map draws the board outline, so it is drawn again when Edge.Cuts change.
         if touched.contains(&RenderLayer::Board(PcbLayerId::EDGE_CUTS)) {
@@ -363,7 +387,8 @@ impl Scene {
             }));
         }
         let vars = self.text_variables.clone();
-        let ctx = Context::new(board, &vars);
+        let drill = self.drill.clone();
+        let ctx = Context::new(board, &vars, &drill);
         for owner in top_level {
             let drawn = self.add_owner(&ctx, owner);
             touched.extend(drawn);
@@ -425,7 +450,13 @@ impl Scene {
                 }
                 draw_footprint(ctx, &mut sink, fp);
             }
-            other => draw_item(ctx, &mut sink, other, None),
+            other => {
+                draw_item(ctx, &mut sink, other, None);
+                // `PCB_VIA::ViewGetLayers` adds a drill symbol layer for each map's layer.
+                if matches!(other, BoardItem::Via(_)) {
+                    marker::draw_drill_symbols(ctx, &mut sink, &owner);
+                }
+            }
         }
         let (drawn, dropped_polygons, reads) = (sink.drawn, sink.dropped, sink.reads);
         self.owners.insert(
@@ -502,10 +533,16 @@ struct Context<'a> {
     max_error: i32,
     enabled: LayerSet,
     copper_count: usize,
+    /// The marks pads and vias draw for the drill maps.
+    drill: &'a marker::DrillMarks,
 }
 
 impl<'a> Context<'a> {
-    fn new(board: &'a Board, variables: &'a BTreeMap<String, String>) -> Context<'a> {
+    fn new(
+        board: &'a Board,
+        variables: &'a BTreeMap<String, String>,
+        drill: &'a marker::DrillMarks,
+    ) -> Context<'a> {
         let mut enabled = LayerSet::new();
         for (layer, _) in board.layers.iter() {
             enabled.set(layer);
@@ -516,6 +553,7 @@ impl<'a> Context<'a> {
             max_error: board.design_settings.legacy.max_error.max(1),
             enabled,
             copper_count: board.layers.copper_layer_count().max(2),
+            drill,
         }
     }
 
@@ -624,6 +662,12 @@ fn draw_footprint(ctx: &Context, sink: &mut Sink, fp: &Footprint) {
     for id in &fp.pads {
         if let Some(item) = ctx.board.item(id) {
             draw_item(ctx, sink, item, Some(fp));
+            // `PAD::ViewGetLayers` adds the drill symbol layers for plated and unplated holes.
+            if let BoardItem::Pad(pad) = item
+                && matches!(pad.attribute(), PadAttrib::Pth | PadAttrib::Npth)
+            {
+                marker::draw_drill_symbols(ctx, sink, id);
+            }
         }
     }
     for id in &fp.fields {

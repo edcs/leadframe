@@ -1,5 +1,5 @@
 // Ported from KiCad: common/settings/builtin_color_themes.h (s_defaultTheme, the board entries), pcbnew/pcb_painter.cpp (PCB_RENDER_SETTINGS::LoadColors, the normal path of PCB_RENDER_SETTINGS::GetColor), include/project/board_opacity_defaults.h (BOARD_OPACITY_DEFAULTS), libs/kimath/include/gal/color4d.h (COLOR4D::FromCSSRGBA) @ 2608f6001b
-// Deliberate differences: only the board-editor colours are kept, as named fields and a table of board-layer colours, so a future skinnable UI can override any of them. GetColor's selection, highlight, high-contrast, net-colour and group-edit paths aren't ported. Opacity overrides apply per render layer rather than per item type: pads, vias and zones have layers of their own, and the board layers that mix tracks and graphics take no override (both default to 1).
+// Deliberate differences: only the board-editor colours are kept, as named fields and a table of board-layer colours, so a future skinnable UI can override any of them. GetColor's selection, highlight, high-contrast, net-colour and group-edit paths aren't ported. Opacity overrides apply per render layer rather than per item type: pads, vias and zones have layers of their own, and the board layers that mix tracks and graphics take no override (both default to 1). Drill symbol layers take their board layer's colour without the pad or via opacity the hole drawing them would scale it by (both default to 1).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! KiCad's default board colours, and the colour each render layer draws in.
@@ -88,6 +88,8 @@ pub struct ColorTheme {
     pub aux_items: Color,
     /// `LAYER_ANCHOR`.
     pub anchor: Color,
+    /// `LAYER_POINTS`: the cross of a point.
+    pub points: Color,
     /// `LAYER_SELECT_OVERLAY`: the selection outline.
     pub select_overlay: Color,
     /// `LAYER_LOCKED_ITEM_SHADOW`.
@@ -221,6 +223,7 @@ impl ColorTheme {
             cursor: css(255, 255, 255, 1.0),
             aux_items: css(255, 255, 255, 1.0),
             anchor: css(255, 38, 226, 1.0),
+            points: css(255, 38, 226, 1.0),
             select_overlay: css(4, 255, 67, 1.0),
             locked_item_shadow: css(255, 38, 226, 0.5),
             ratsnest: css(0, 248, 255, 0.35),
@@ -279,6 +282,12 @@ impl ColorTheme {
             RenderLayer::PadPlatedHoles => scaled(self.background, o.pads),
             RenderLayer::PadHoleWalls => scaled(self.via_holes, o.pads),
             RenderLayer::NonPlatedHoles => scaled(self.non_plated_holes, o.pads),
+            // `GetColor` maps every point layer to `LAYER_POINTS`; the ring takes the point's
+            // board layer colour.
+            RenderLayer::Point(_) => self.points,
+            RenderLayer::PointRing(l) => self.board_layer(l),
+            // `LoadColors` gives each drill symbol layer its board layer's colour.
+            RenderLayer::DrillSymbol(l) => self.board_layer(l),
         }
     }
 }

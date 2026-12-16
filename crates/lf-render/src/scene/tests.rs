@@ -209,3 +209,85 @@ fn a_drill_map_follows_the_board_outline() {
     scene.update_items(&board, &[id(1)]);
     assert_eq!(right(&scene), None);
 }
+
+/// A via drawing the marks of a map, as the map and the via change.
+#[test]
+fn holes_redraw_their_marks_when_the_map_or_the_hole_changes() {
+    let mut board = board(mm_to_iu(0.005));
+    let map = |x: f64| {
+        BoardItem::DrillMap(Box::new(lf_board::DrillMap {
+            layer: PcbLayerId::DWGS_USER,
+            offset: pt(x, 0.0),
+            symbol_size: mm_to_iu(2.0),
+            ..lf_board::DrillMap::default()
+        }))
+    };
+    let via = |x: f64| {
+        let mut v = lf_board::Via::default();
+        v.position = pt(x, 0.0);
+        v.set_drill(mm_to_iu(0.3));
+        BoardItem::Via(Box::new(v))
+    };
+    board.add_item(id(1), via(10.0)).unwrap();
+    let mut scene = Scene::build(&board);
+    let layer = RenderLayer::DrillSymbol(PcbLayerId::DWGS_USER);
+    let centre = |scene: &Scene| {
+        scene
+            .mesh(layer)
+            .and_then(|m| m.bounds())
+            .map(|b| ((b[0] + b[2]) / 2e6, (b[1] + b[3]) / 2e6))
+    };
+    // No map, no marks.
+    assert_eq!(centre(&scene), None);
+    board.add_item(id(2), map(50.0)).unwrap();
+    scene.update_items(&board, &[id(2)]);
+    assert_eq!(centre(&scene), Some((60.0, 0.0)));
+    // Moving the map moves every mark; moving the hole moves its own.
+    board.replace_item(&id(2), map(20.0)).unwrap();
+    scene.update_items(&board, &[id(2)]);
+    assert_eq!(centre(&scene), Some((30.0, 0.0)));
+    board.replace_item(&id(1), via(5.0)).unwrap();
+    scene.update_items(&board, &[id(1)]);
+    assert_eq!(centre(&scene), Some((25.0, 0.0)));
+    board.remove_item(&id(2));
+    scene.update_items(&board, &[id(2)]);
+    assert_eq!(centre(&scene), None);
+}
+
+/// Under the letters policy a hole's mark is its group's letter, stroked at the map's symbol
+/// size about the hole; under size text it is the drill in millimetres, wider than one letter.
+#[test]
+fn letter_and_size_marks_are_text_about_the_hole() {
+    use lf_board::design_settings::DrillMarkPolicy;
+    let mut board = board(mm_to_iu(0.005));
+    board
+        .add_item(
+            id(2),
+            BoardItem::DrillMap(Box::new(lf_board::DrillMap {
+                layer: PcbLayerId::DWGS_USER,
+                symbol_size: mm_to_iu(1.0),
+                ..lf_board::DrillMap::default()
+            })),
+        )
+        .unwrap();
+    let mut v = lf_board::Via::default();
+    v.position = pt(10.0, 10.0);
+    v.set_drill(mm_to_iu(0.3));
+    board.add_item(id(1), BoardItem::Via(Box::new(v))).unwrap();
+    let mut width = |policy| {
+        board.design_settings.drill_symbol_profile.mark_policy = policy;
+        let b = Scene::build(&board)
+            .mesh(RenderLayer::DrillSymbol(PcbLayerId::DWGS_USER))
+            .and_then(|m| m.bounds())
+            .expect("a mark")
+            .map(|v| v / 1e6);
+        // Centred on the hole, within a glyph's height.
+        assert!(((b[1] + b[3]) / 2.0 - 10.0).abs() < 0.2, "{b:?}");
+        assert!(((b[0] + b[2]) / 2.0 - 10.0).abs() < 0.2, "{b:?}");
+        b[2] - b[0]
+    };
+    let letter = width(DrillMarkPolicy::Letters);
+    let size = width(DrillMarkPolicy::SizeText);
+    assert!(letter < 1.2, "{letter}");
+    assert!(size > 2.0 * letter, "{size} vs {letter}");
+}

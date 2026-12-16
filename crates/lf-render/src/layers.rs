@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_draw_panel_gal.cpp (GAL_LAYER_ORDER, ApplyPcbGalLayerOrder, PCB_DRAW_PANEL_GAL::SetTopLayer), common/view/view.cpp (VIEW::SetTopLayer, TOP_LAYER_MODIFIER), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::ViewGetLOD), include/layer_ids.h (ZONE_LAYER_FOR, PAD_COPPER_LAYER_FOR, VIA_COPPER_LAYER_FOR, the hole layers) @ 2608f6001b
-// Deliberate differences: a pad's shape on a technical layer is a view layer of its own, listed just under that layer's graphics, where KiCad draws both on the one layer and hides the pad by level of detail. Only the view layers this renderer draws are listed, in KiCad's relative order; the net-name, clearance, point, bitmap, overlay and UI layers are left out, which doesn't change the order of the rest. LAYER_MARKER_SHADOWS stays in the list as a marker, because SetTopLayer places an active non-copper layer next to it. Via copper is drawn per copper layer, as KiCad 11 does, so LAYER_VIA_THROUGH and its blind, buried and micro siblings have nothing to draw and are left out.
+// Ported from KiCad: pcbnew/pcb_draw_panel_gal.cpp (GAL_LAYER_ORDER, ApplyPcbGalLayerOrder, PCB_DRAW_PANEL_GAL::SetTopLayer), common/view/view.cpp (VIEW::SetTopLayer, TOP_LAYER_MODIFIER), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::ViewGetLOD), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLOD), include/layer_ids.h (ZONE_LAYER_FOR, PAD_COPPER_LAYER_FOR, VIA_COPPER_LAYER_FOR, POINT_LAYER_FOR, DRILL_SYMBOL_LAYER_FOR, the hole layers) @ 2608f6001b
+// Deliberate differences: a pad's shape on a technical layer is a view layer of its own, listed just under that layer's graphics, where KiCad draws both on the one layer and hides the pad by level of detail. Only the view layers this renderer draws are listed, in KiCad's relative order; the net-name, clearance, bitmap, overlay and UI layers are left out, which doesn't change the order of the rest. A point draws on two view layers at its point layer's place, the cross and then the ring, because a mesh has one colour and KiCad draws the two in different ones. A point layer `GAL_LAYER_ORDER` doesn't list (the front and back technical layers) keeps its GAL id as its order, as KiCad's view does; any number past the listed ones gives the same order, and 1000 plus the board layer is used. A drill symbol layer takes its board layer's order before the active layer is brought forward, as `ApplyPcbGalLayerOrder` sets it, and is drawn just in front of that layer where KiCad leaves the tie to `std::sort`. Points have no `LAYER_POINTS` switch: they show while their board layer does. LAYER_MARKER_SHADOWS stays in the list as a marker, because SetTopLayer places an active non-copper layer next to it. Via copper is drawn per copper layer, as KiCad 11 does, so LAYER_VIA_THROUGH and its blind, buried and micro siblings have nothing to draw and are left out.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The layers the renderer draws, and the order KiCad's GAL draws them in.
@@ -31,6 +31,15 @@ pub enum RenderLayer {
     PadHoleWalls,
     /// `LAYER_NON_PLATEDHOLES`.
     NonPlatedHoles,
+    /// `POINT_LAYER_FOR( layer )`: the crosses of the points on a board layer, in the
+    /// `LAYER_POINTS` colour.
+    Point(PcbLayerId),
+    /// `POINT_LAYER_FOR( layer )` as well: the rings of those points, in the board layer's
+    /// colour.
+    PointRing(PcbLayerId),
+    /// `DRILL_SYMBOL_LAYER_FOR( layer )`: the marks pads and vias draw for the drill maps on a
+    /// board layer.
+    DrillSymbol(PcbLayerId),
 }
 
 impl RenderLayer {
@@ -41,9 +50,19 @@ impl RenderLayer {
             | RenderLayer::PadTech(l)
             | RenderLayer::Zone(l)
             | RenderLayer::PadCopper(l)
-            | RenderLayer::ViaCopper(l) => Some(l),
+            | RenderLayer::ViaCopper(l)
+            | RenderLayer::Point(l)
+            | RenderLayer::PointRing(l)
+            | RenderLayer::DrillSymbol(l) => Some(l),
             _ => None,
         }
+    }
+
+    /// Whether KiCad's plotter draws what is on this layer. `kicad-cli` doesn't plot
+    /// `PCB_POINT`, so a render check against its output (Task 14's `render-check`) must leave
+    /// the point layers out; drill symbols are plotted on their map's layer.
+    pub fn plotted(self) -> bool {
+        !matches!(self, RenderLayer::Point(_) | RenderLayer::PointRing(_))
     }
 }
 
@@ -91,6 +110,34 @@ fn board_entries(l: PcbLayerId) -> Vec<GalEntry> {
     entries
 }
 
+/// `POINT_LAYER_FOR( l )`: the ring, then the cross. The list is front first, so the ring
+/// draws over the cross, as `draw( const PCB_POINT* )` strokes the cross first.
+fn point_entries(l: PcbLayerId) -> [GalEntry; 2] {
+    [
+        GalEntry::Drawn(RenderLayer::PointRing(l)),
+        GalEntry::Drawn(RenderLayer::Point(l)),
+    ]
+}
+
+/// The point layers `GAL_LAYER_ORDER` doesn't list.
+const UNLISTED_POINT_LAYERS: [PcbLayerId; 12] = [
+    PcbLayerId::F_MASK,
+    PcbLayerId::F_SILKS,
+    PcbLayerId::F_PASTE,
+    PcbLayerId::F_ADHES,
+    PcbLayerId::F_CRTYD,
+    PcbLayerId::F_FAB,
+    PcbLayerId::B_MASK,
+    PcbLayerId::B_SILKS,
+    PcbLayerId::B_PASTE,
+    PcbLayerId::B_ADHES,
+    PcbLayerId::B_CRTYD,
+    PcbLayerId::B_FAB,
+];
+
+/// The order an unlisted layer keeps: its GAL id, past every listed index.
+const UNLISTED_ORDER: i64 = 1000;
+
 /// `GAL_LAYER_ORDER`, front first, restricted to the layers drawn here.
 fn gal_layer_order() -> Vec<GalEntry> {
     use GalEntry::{Drawn, MarkerShadows};
@@ -111,7 +158,10 @@ fn gal_layer_order() -> Vec<GalEntry> {
     {
         order.extend(board_entries(l));
         order.push(Drawn(R::Zone(l)));
+        order.extend(point_entries(l));
     }
+    // POINT_LAYER_FOR( F_Cu ).
+    order.extend(point_entries(PcbLayerId::F_CU));
     // LAYER_VIA_HOLES, LAYER_VIA_HOLEWALLS, LAYER_PAD_PLATEDHOLES, LAYER_PAD_HOLEWALLS,
     // LAYER_NON_PLATEDHOLES.
     order.extend(
@@ -143,12 +193,14 @@ fn gal_layer_order() -> Vec<GalEntry> {
     for l in (1..=30).map(inner) {
         order.push(Drawn(R::PadCopper(l)));
         order.push(Drawn(R::ViaCopper(l)));
+        order.extend(point_entries(l));
         order.push(Drawn(R::Board(l)));
         order.push(Drawn(R::Zone(l)));
     }
     // The back side.
     order.push(Drawn(R::PadCopper(PcbLayerId::B_CU)));
     order.push(Drawn(R::ViaCopper(PcbLayerId::B_CU)));
+    order.extend(point_entries(PcbLayerId::B_CU));
     for l in [
         PcbLayerId::B_CU,
         PcbLayerId::B_MASK,
@@ -174,11 +226,21 @@ const TOP_LAYER_MODIFIER: i64 = -100_000;
 /// gains `TOP_LAYER_MODIFIER`. The lowest order is drawn last, in front.
 pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
     let entries = gal_layer_order();
-    let mut order: Vec<(i64, GalEntry)> = entries
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (i as i64, *e))
-        .collect();
+    use GalEntry::Drawn;
+    use RenderLayer as R;
+    let mut order: Vec<(i64, GalEntry)> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        order.push((i as i64, *e));
+        // Each drill symbol layer takes its board layer's order.
+        if let Drawn(R::Board(l)) = e {
+            order.push((i as i64, Drawn(R::DrillSymbol(*l))));
+        }
+    }
+    for l in UNLISTED_POINT_LAYERS {
+        let rank = UNLISTED_ORDER + i64::from(l.0);
+        order.push((rank, Drawn(R::Point(l))));
+        order.push((rank, Drawn(R::PointRing(l))));
+    }
     let index_of = |e: GalEntry| entries.iter().position(|x| *x == e);
     let mut top: Vec<GalEntry> = Vec::new();
     let set_top = |e: GalEntry, top: &mut Vec<GalEntry>| {
@@ -186,9 +248,6 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
             top.push(e);
         }
     };
-    use GalEntry::Drawn;
-    use RenderLayer as R;
-
     set_top(Drawn(R::Board(active)), &mut top);
     set_top(Drawn(R::PadTech(active)), &mut top);
     // Layers that always have the on-top attribute.
@@ -236,6 +295,8 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
             set_top(Drawn(R::Zone(l)), &mut top);
             set_top(Drawn(R::PadCopper(l)), &mut top);
             set_top(Drawn(R::ViaCopper(l)), &mut top);
+            set_top(Drawn(R::Point(l)), &mut top);
+            set_top(Drawn(R::PointRing(l)), &mut top);
         }
         // Move the active layer to the top of the stack but below all the overlay layers.
         if !active.is_copper()
@@ -245,6 +306,8 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
             overrides.push((Drawn(R::PadTech(active)), marker + 1));
             overrides.push((Drawn(R::Board(active)), marker + 1));
             overrides.push((Drawn(R::Zone(active)), marker + 2));
+            overrides.push((Drawn(R::Point(active)), marker + 3));
+            overrides.push((Drawn(R::PointRing(active)), marker + 3));
         }
     }
     if active.is_copper() {
@@ -252,6 +315,8 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
         set_top(Drawn(R::PadCopper(active)), &mut top);
         set_top(Drawn(R::ViaCopper(active)), &mut top);
     }
+    set_top(Drawn(R::Point(active)), &mut top);
+    set_top(Drawn(R::PointRing(active)), &mut top);
 
     for (rank, entry) in order.iter_mut() {
         if top.contains(entry) {
@@ -307,7 +372,7 @@ impl LayerMask {
     }
 
     /// Whether a render layer is drawn. Hole layers follow the pad or via switch; pad holes
-    /// stay visible while any layer is.
+    /// stay visible while any layer is. Points and drill symbols follow their board layer.
     pub fn shows(&self, layer: RenderLayer) -> bool {
         let on = |l: PcbLayerId| l.0 >= 0 && self.layers.contains(l);
         match layer {
@@ -320,6 +385,11 @@ impl LayerMask {
             RenderLayer::PadPlatedHoles
             | RenderLayer::PadHoleWalls
             | RenderLayer::NonPlatedHoles => self.pads,
+            // `PAD::ViewGetLOD` and `PCB_VIA::ViewGetLOD` show drill symbols with their map's
+            // layer, whatever the pad and via switches say.
+            RenderLayer::Point(l) | RenderLayer::PointRing(l) | RenderLayer::DrillSymbol(l) => {
+                on(l)
+            }
         }
     }
 }
@@ -347,10 +417,12 @@ mod tests {
         assert_eq!(sorted.len(), order.len());
         // 6 user-defined, 45 user, 14 front/back technical and copper, 30 inner layers, each
         // with a zone layer; pad and via copper on 32 copper layers; five hole layers; and a
-        // pad layer for each of the eleven technical layers pads draw on.
+        // pad layer for each of the eleven technical layers pads draw on; and a drill symbol
+        // layer and two point layers (cross and ring) for every board layer.
+        let board_layers = 6 + 45 + 14 + 30;
         assert_eq!(
             order.len(),
-            (6 + 45 + 14 + 30) * 2 + 32 * 2 + 5 + PAD_TECH_LAYERS.len()
+            (6 + 45 + 14 + 30) * 2 + 32 * 2 + 5 + PAD_TECH_LAYERS.len() + board_layers * 3
         );
     }
 
@@ -362,8 +434,26 @@ mod tests {
         assert!(at(&order, RenderLayer::Board(inner(1))) < edge);
         assert!(at(&order, RenderLayer::Board(PcbLayerId::B_CU)) < edge);
         assert!(edge < at(&order, RenderLayer::Board(PcbLayerId::F_FAB)));
-        // Holes are drawn last of all.
-        assert_eq!(order.last(), Some(&RenderLayer::ViaHoles));
+        // Holes are drawn last of all but the active layer's points.
+        let n = order.len();
+        assert_eq!(order[n - 3], RenderLayer::ViaHoles);
+        assert_eq!(order[n - 1], RenderLayer::PointRing(PcbLayerId::F_CU));
+    }
+
+    #[test]
+    fn drill_symbols_and_points_sit_with_their_layers() {
+        use RenderLayer as R;
+        let order = draw_order(PcbLayerId::F_CU);
+        let dwgs = at(&order, R::Board(PcbLayerId::DWGS_USER));
+        assert_eq!(at(&order, R::DrillSymbol(PcbLayerId::DWGS_USER)), dwgs + 1);
+        // F.Cu's points are in front of every board layer, the ring over the cross.
+        let cross = at(&order, R::Point(PcbLayerId::F_CU));
+        assert_eq!(at(&order, R::PointRing(PcbLayerId::F_CU)), cross + 1);
+        assert!(cross > at(&order, R::Board(PcbLayerId::F_FAB)));
+        // A point layer the GAL order doesn't list keeps its id as its order: behind it all.
+        assert!(
+            at(&order, R::PointRing(PcbLayerId::B_SILKS)) < at(&order, R::Board(PcbLayerId::B_FAB))
+        );
     }
 
     #[test]
