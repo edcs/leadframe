@@ -248,8 +248,10 @@ Conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force
 
 ```sh
 sudo dnf copr enable @kicad/kicad
-sudo dnf install kicad-nightly
+sudo dnf install kicad-nightly liberation-mono-fonts google-noto-sans-vf-fonts google-noto-sans-mono-vf-fonts
 ```
+
+KiCad lays outline-font text out again when it loads a board, so its output depends on the fonts installed. The corpus names Liberation Mono, which those packages install, and Ubuntu Sans, Lato, Calibri and FreeMono, which fontconfig then replaces with Noto Sans or Noto Sans Mono. CI installs the same packages. With other fonts installed, such as `gnu-free-mono-fonts`, fontconfig can pick another face, and the boards with outline-font text stop matching their `corpus/allowlist.toml` entries. Run `fc-match FreeMono` to check: it should print Noto Sans Mono.
 
 Set `LEADFRAME_KICAD_CLI` to the `kicad-cli` path, or leave `kicad-cli-nightly` or `kicad-cli` on your `PATH`. Then:
 
@@ -262,7 +264,7 @@ cargo xtask pending  # list the boards on each pending list of corpus/allowlist.
 LEADFRAME_REQUIRE_ORACLE=1 cargo test -j 8 -p lf-conformance
 ```
 
-The nightly moves every day. `corpus/oracle.toml` records the package the baselines in `corpus/allowlist.toml` were made with, and `cargo xtask oracle-check` fails with the steps to re-baseline when the installed one differs. Once the baselines are updated, `cargo xtask oracle-check --record` writes the new package.
+The nightly moves every day. `corpus/oracle.toml` records the package the baselines in `corpus/allowlist.toml` were made with, and `cargo xtask oracle-check` fails with the steps to re-baseline when the installed one differs. Once the baselines are updated, `cargo xtask oracle-check --record` writes the new package. CI installs the recorded build for as long as COPR keeps it, which is a few days. After that it installs the newest, and the check fails until someone re-baselines.
 
 The oracle output is cached by input hash, with the `kicad-cli version` and the package that made it. `cargo xtask oracle` clears the cache when that package isn't the installed one, so output from an older build can't stand in for the new one's. Without the output, the oracle checks skip the boards they have none for and print a count. `LEADFRAME_REQUIRE_ORACLE=1` turns a skip into a failure, as in CI. Three checks use the output:
 
