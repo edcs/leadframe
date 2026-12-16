@@ -3,6 +3,7 @@
 
 mod camera;
 mod colors;
+mod emphasis;
 pub use lf_board::font;
 mod layers;
 mod mesh_split;
@@ -10,10 +11,12 @@ mod pick;
 mod pipeline;
 mod scene;
 mod tessellate;
+mod view_options;
 pub use lf_board::text_vars;
 
 pub use camera::Camera;
 pub use colors::{Color, ColorTheme, Opacity};
+pub use emphasis::Emphasis;
 pub use layers::{LayerMask, RenderLayer, draw_order};
 pub use pick::pick_footprint;
 #[cfg(any(test, feature = "fault-injection"))]
@@ -21,3 +24,4 @@ pub use pick::pick_footprint;
 pub use pipeline::time_out_next_readback;
 pub use pipeline::{RenderError, Renderer};
 pub use scene::{LayerMesh, LodRuns, Scene, SceneImage};
+pub use view_options::{LayerPreset, ViewOptions, ZoneDisplay, preset_layers};

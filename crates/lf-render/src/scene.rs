@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -14,13 +14,14 @@ use lf_board::padstack::{
 };
 use lf_board::{
     Board, BoardChild, BoardItem, FillMode, Footprint, ItemId, LayerSet, Pad, PadAttrib,
-    PcbLayerId, Shape, ShapeKind, TitleBlock, Track, Via, Zone,
+    PcbLayerId, Shape, ShapeKind, TitleBlock, Track, Via, Zone, ZoneBorderDisplayStyle,
 };
 mod barcode;
 mod dimension;
 mod image;
 mod marker;
 mod netname;
+pub(crate) use netname::printable_char_count;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -58,6 +59,8 @@ fn next_stamp() -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Span {
     owner: ItemId,
+    /// The item that drew it: the owner, or the footprint child being drawn.
+    item: ItemId,
     /// The item that drew it was removed: its triangles are blanked and wait for compaction.
     dead: bool,
     /// `ViewGetLOD` of what drew it: the view scale it shows above. 0 is `LOD_SHOW`.
@@ -192,6 +195,7 @@ impl LayerMesh {
             );
             spans.push(Span {
                 owner: span.owner,
+                item: span.item,
                 dead: false,
                 lod: span.lod,
                 vertices: (base, self.mesh.vertices.len() as u32),
@@ -214,6 +218,23 @@ struct OwnerInfo {
     readable: Option<Vec<(String, String)>>,
     /// The keys of the reference images it drew, in the scene's decode cache.
     image_keys: Vec<u64>,
+    /// It and its children that are on a net on copper, whose nets the scene keeps.
+    net_items: Vec<ItemId>,
+    /// For a group or generator: what selecting it draws.
+    group: Option<GroupInfo>,
+}
+
+/// The triangles a class of emphasised items drew on a layer, and their levels of detail
+/// (see [`Scene::emphasised`]).
+pub(crate) type Emphasised<C> = (C, Mesh, Vec<(f64, u32)>);
+
+/// A group or generator, as a selection draws it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct GroupInfo {
+    /// `PCB_GROUP::GetName`; empty for a generator.
+    pub name: String,
+    /// The members, by arena key.
+    pub members: Vec<ItemId>,
 }
 
 /// A reference image to draw: its pixels and where they go on the board.
@@ -261,6 +282,9 @@ pub struct Scene {
     drill: Arc<marker::DrillMarks>,
     /// Pad numbers and net names, drawn for the view: see [`Scene::set_view`].
     names: netname::Names,
+    /// The net of each item on a net on copper (`IsConnected() && IsOnCopperLayer()`), which a
+    /// net highlight brightens.
+    nets: HashMap<ItemId, Arc<str>>,
 }
 
 impl Scene {
@@ -295,6 +319,7 @@ impl Scene {
             inspector: OnceLock::new(),
             drill: Arc::new(marker::DrillMarks::of(board)),
             names: netname::Names::default(),
+            nets: HashMap::new(),
         };
         let vars = scene.text_variables.clone();
         let drill = scene.drill.clone();
@@ -500,6 +525,9 @@ impl Scene {
         let mut had_images = false;
         for owner in owners {
             if let Some(info) = self.owners.remove(owner) {
+                for item in &info.net_items {
+                    self.nets.remove(item);
+                }
                 had_images |= !info.image_keys.is_empty();
                 touched.extend(info.layers);
                 top_level.insert(*owner);
@@ -577,6 +605,99 @@ impl Scene {
         &self.order
     }
 
+    /// Every layer with a mesh, net-name layers included, in no particular order.
+    pub fn mesh_layers(&self) -> impl Iterator<Item = RenderLayer> + '_ {
+        self.layers.keys().chain(self.names.layers.keys()).copied()
+    }
+
+    /// The footprint a footprint child belongs to.
+    pub(crate) fn parent(&self, id: &ItemId) -> Option<ItemId> {
+        self.parents.get(id).copied()
+    }
+
+    /// The net of an item on a net on copper.
+    pub(crate) fn net(&self, id: &ItemId) -> Option<&str> {
+        self.nets.get(id).map(|n| &**n)
+    }
+
+    /// A group or generator the scene drew.
+    pub(crate) fn group(&self, id: &ItemId) -> Option<&GroupInfo> {
+        self.owners.get(id).and_then(|o| o.group.as_ref())
+    }
+
+    /// The triangles of `layer` drawn by the items `class` picks out, a mesh per class, each
+    /// with its levels of detail as [`LayerMesh::lod_runs`] gives them (empty when every
+    /// triangle always shows). `class` is given each span's owner and the item that drew it.
+    pub(crate) fn emphasised<C: Copy + Ord>(
+        &self,
+        layer: RenderLayer,
+        class: &dyn Fn(&ItemId, &ItemId) -> Option<C>,
+    ) -> Vec<Emphasised<C>> {
+        let Some(mesh) = self.mesh(layer) else {
+            return Vec::new();
+        };
+        let mut picked: BTreeMap<C, Vec<&Span>> = BTreeMap::new();
+        for span in &mesh.spans {
+            if span.dead {
+                continue;
+            }
+            if let Some(c) = class(&span.owner, &span.item) {
+                picked.entry(c).or_default().push(span);
+            }
+        }
+        picked
+            .into_iter()
+            .map(|(c, mut spans)| {
+                spans.sort_by(|a, b| a.lod.total_cmp(&b.lod));
+                let mut out = Mesh::default();
+                let mut runs: Vec<(f64, u32)> = Vec::new();
+                for span in spans {
+                    let (v0, v1) = (span.vertices.0 as usize, span.vertices.1 as usize);
+                    let base = out.vertices.len() as u32;
+                    out.vertices.extend_from_slice(&mesh.mesh.vertices[v0..v1]);
+                    out.offsets.extend_from_slice(&mesh.mesh.offsets[v0..v1]);
+                    out.indices.extend(
+                        mesh.mesh.indices[span.indices.0 as usize..span.indices.1 as usize]
+                            .iter()
+                            .map(|i| i - span.vertices.0 + base),
+                    );
+                    let end = out.indices.len() as u32;
+                    match runs.last_mut() {
+                        Some((lod, n)) if *lod == span.lod => *n = end,
+                        _ => runs.push((span.lod, end)),
+                    }
+                }
+                if runs.iter().all(|(lod, _)| *lod == 0.0) {
+                    runs.clear();
+                }
+                (c, out, runs)
+            })
+            .collect()
+    }
+
+    /// The box around what `ids` drew (as owners or as the footprint children drawing), on
+    /// every layer but the net-name ones: `[x_min, y_min, x_max, y_max]` in board units.
+    pub(crate) fn bounds_of(&self, ids: &std::collections::HashSet<ItemId>) -> Option<[f64; 4]> {
+        let mut out: Option<[f64; 4]> = None;
+        for mesh in self.layers.values() {
+            for span in &mesh.spans {
+                if span.dead || !(ids.contains(&span.owner) || ids.contains(&span.item)) {
+                    continue;
+                }
+                let (i0, i1) = (span.indices.0 as usize, span.indices.1 as usize);
+                if let Some([x0, y0, x1, y1]) =
+                    crate::tessellate::bounds_of(&mesh.mesh.vertices, &mesh.mesh.indices[i0..i1])
+                {
+                    out = Some(match out {
+                        None => [x0, y0, x1, y1],
+                        Some(b) => [b[0].min(x0), b[1].min(y0), b[2].max(x1), b[3].max(y1)],
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// Draws one top-level item and returns the layers it drew on.
     fn add_owner(&mut self, ctx: &Context, owner: ItemId) -> BTreeSet<RenderLayer> {
         let Some(item) = ctx.board.item(&owner) else {
@@ -604,6 +725,38 @@ impl Scene {
         let (drawn, dropped_polygons, reads, image_keys) =
             (sink.drawn, sink.dropped, sink.reads, sink.image_keys);
         self.names.add(sink.names);
+        let mut net_items = Vec::new();
+        let children: Vec<ItemId> = match item {
+            BoardItem::Footprint(fp) => fp
+                .pads
+                .iter()
+                .chain(&fp.drawings)
+                .chain(&fp.zones)
+                .copied()
+                .collect(),
+            _ => vec![owner],
+        };
+        for id in children {
+            if let Some(net) = ctx
+                .board
+                .item(&id)
+                .and_then(|i| copper_net(ctx.board, &id, i))
+            {
+                self.nets.insert(id, net);
+                net_items.push(id);
+            }
+        }
+        let group = match item {
+            BoardItem::Group(g) => Some(GroupInfo {
+                name: g.name.clone(),
+                members: g.members.clone(),
+            }),
+            BoardItem::Generator(g) => Some(GroupInfo {
+                name: String::new(),
+                members: g.members.clone(),
+            }),
+            _ => None,
+        };
         self.owners.insert(
             owner,
             OwnerInfo {
@@ -612,10 +765,28 @@ impl Scene {
                 reads,
                 readable: readable_values(ctx.board, &owner),
                 image_keys,
+                net_items,
+                group,
             },
         );
         drawn
     }
+}
+
+/// The net of an item that `GetColor` treats as connected: `IsConnected() &&
+/// IsOnCopperLayer()`, with a net that has a name.
+fn copper_net(board: &Board, id: &ItemId, item: &BoardItem) -> Option<Arc<str>> {
+    let net = match item {
+        BoardItem::Track(t) => t.net.as_deref(),
+        BoardItem::Arc(a) => a.track.net.as_deref(),
+        BoardItem::Via(v) => v.net.as_deref(),
+        BoardItem::Pad(p) => p.net.as_deref(),
+        BoardItem::Zone(z) => z.net.as_deref(),
+        BoardItem::Shape(s) => s.net.as_deref(),
+        _ => None,
+    }?;
+    let on_copper = board.item_layer_set(id).0 & LayerSet::all_cu_mask().0 != 0;
+    (on_copper && !net.is_empty()).then(|| Arc::from(net))
 }
 
 /// Each footprint child's footprint, from one scan of the board.
@@ -805,6 +976,7 @@ impl<'a> Sink<'a> {
             Some(last)
                 if !last.dead
                     && last.owner == self.owner
+                    && last.item == self.item
                     && last.lod == self.lod
                     && last.vertices.1 as usize == v0 =>
             {
@@ -813,6 +985,7 @@ impl<'a> Sink<'a> {
             }
             _ => target.spans.push(Span {
                 owner: self.owner,
+                item: self.item,
                 dead: false,
                 lod: self.lod,
                 vertices: (v0 as u32, v1 as u32),
@@ -851,15 +1024,22 @@ fn draw_item(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Option<&Footp
     }
 }
 
+/// Draws a footprint's children, each filed under its own id as well as the footprint's, so
+/// one child can be selected.
 fn draw_footprint(ctx: &Context, sink: &mut Sink, fp: &Footprint) {
+    let child = |sink: &mut Sink, id: &ItemId, item: &BoardItem| {
+        let owner_item = std::mem::replace(&mut sink.item, *id);
+        draw_item(ctx, sink, item, Some(fp));
+        sink.item = owner_item;
+    };
     for id in &fp.zones {
         if let Some(item) = ctx.board.item(id) {
-            draw_item(ctx, sink, item, Some(fp));
+            child(sink, id, item);
         }
     }
     for id in &fp.drawings {
         if let Some(item) = ctx.board.item(id) {
-            draw_item(ctx, sink, item, Some(fp));
+            child(sink, id, item);
         }
     }
     for id in &fp.pads {
@@ -877,12 +1057,12 @@ fn draw_footprint(ctx: &Context, sink: &mut Sink, fp: &Footprint) {
     }
     for id in &fp.fields {
         if let Some(item) = ctx.board.item(id) {
-            draw_item(ctx, sink, item, Some(fp));
+            child(sink, id, item);
         }
     }
     for id in &fp.points {
         if let Some(item) = ctx.board.item(id) {
-            draw_item(ctx, sink, item, Some(fp));
+            child(sink, id, item);
         }
     }
 }
@@ -1297,14 +1477,42 @@ fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLa
     }
 }
 
-/// `draw( const ZONE* )`: the stored fill of each layer, on that layer's zone layer. A
-/// footprint's zone fills are already in the board frame.
+/// `draw( const ZONE* )`: the stored fill of each layer, on that layer's zone layer (a
+/// teardrop's on its own, since KiCad fills it whatever the display mode), and the outline,
+/// stroked at `m_outlineWidth` unless the border is invisible, on each of the zone's layers. A
+/// footprint's zone fills are already in the board frame; its outline is in the footprint's
+/// (`GetBoardOutline`).
 fn draw_zone(ctx: &Context, sink: &mut Sink, zone: &Zone) {
     let previous = sink.transform.take();
     for (layer, fill) in &zone.filled {
         // Zone fills are already approximated; flattening is only for stored arcs.
         let contours = poly_contours(fill, ctx.max_error);
-        sink.draw(RenderLayer::Zone(*layer), |m| m.add_polygons(&contours));
+        let target = if zone.is_teardrop_area() {
+            RenderLayer::TeardropFill(*layer)
+        } else {
+            RenderLayer::Zone(*layer)
+        };
+        sink.draw(target, |m| m.add_polygons(&contours));
     }
     sink.transform = previous;
+    if zone.border_style == ZoneBorderDisplayStyle::InvisibleBorder {
+        return;
+    }
+    let outline = poly_contours(&zone.outline, ctx.max_error);
+    if outline.is_empty() {
+        return;
+    }
+    let width = f64::from(OUTLINE_WIDTH);
+    for layer in zone.layer_set().seq() {
+        let target = if zone.is_rule_area {
+            RenderLayer::RuleAreaOutline(layer)
+        } else {
+            RenderLayer::ZoneOutline(layer)
+        };
+        sink.draw(target, |m| {
+            for c in &outline {
+                m.add_polyline(c, true, width, ctx.max_error);
+            }
+        });
+    }
 }

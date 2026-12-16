@@ -46,9 +46,16 @@ fn offscreen_frame_draws_a_track() {
     let camera = Camera {
         center_iu: (0.0, 0.0),
         iu_per_px: mm_to_iu(0.25).into(),
+        mirrored: false,
     };
     renderer
-        .draw(&scene, &camera, &LayerMask::all())
+        .draw(
+            &scene,
+            &camera,
+            &LayerMask::all(),
+            &Default::default(),
+            &Default::default(),
+        )
         .expect("a frame");
     let pixels = renderer.read_pixels().expect("the frame's pixels");
     let at = |x: usize, y: usize| &pixels[4 * (y * 64 + x)..4 * (y * 64 + x) + 3];
@@ -116,9 +123,16 @@ fn a_hairline_and_a_point_are_visible() {
     let camera = Camera {
         center_iu: (0.0, 0.0),
         iu_per_px: mm_to_iu(0.25).into(),
+        mirrored: false,
     };
     renderer
-        .draw(&scene, &camera, &LayerMask::all())
+        .draw(
+            &scene,
+            &camera,
+            &LayerMask::all(),
+            &Default::default(),
+            &Default::default(),
+        )
         .expect("a frame");
     let pixels = renderer.read_pixels().expect("the frame's pixels");
     let bg = renderer.theme.background;
@@ -605,10 +619,17 @@ fn reference_image_pixels_reach_the_frame() {
     let camera = Camera {
         center_iu: (0.0, 0.0),
         iu_per_px: mm_to_iu(0.25).into(),
+        mirrored: false,
     };
     for _ in 0..2 {
         renderer
-            .draw(&scene, &camera, &LayerMask::all())
+            .draw(
+                &scene,
+                &camera,
+                &LayerMask::all(),
+                &Default::default(),
+                &Default::default(),
+            )
             .expect("a frame");
         let pixels = renderer.read_pixels().expect("the frame's pixels");
         let at = |x: usize, y: usize| &pixels[4 * (y * 64 + x)..4 * (y * 64 + x) + 3];
@@ -622,7 +643,15 @@ fn reference_image_pixels_reach_the_frame() {
     // Hiding Dwgs.User hides the image.
     let mut mask = LayerMask::all();
     mask.layers = lf_board::LayerSet::new();
-    renderer.draw(&scene, &camera, &mask).expect("a frame");
+    renderer
+        .draw(
+            &scene,
+            &camera,
+            &mask,
+            &Default::default(),
+            &Default::default(),
+        )
+        .expect("a frame");
     let pixels = renderer.read_pixels().expect("the frame's pixels");
     assert_ne!(
         &pixels[4 * (32 * 64 + 24)..4 * (32 * 64 + 24) + 3],

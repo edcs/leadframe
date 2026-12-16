@@ -857,6 +857,7 @@ fn track_names_follow_the_viewport() {
         let camera = Camera {
             center_iu: (50e6, 30e6),
             iu_per_px: Camera::iu_per_px_at_scale(scale),
+            mirrored: false,
         };
         let viewport = camera.viewport((1920.0, 1080.0));
         let screen_mm = (viewport[2] - viewport[0]) / 1e6;
@@ -884,6 +885,7 @@ fn track_names_follow_the_viewport() {
     let camera = Camera {
         center_iu: (50e6, 30e6),
         iu_per_px: Camera::iu_per_px_at_scale(64.0),
+        mirrored: false,
     };
     let viewport = camera.viewport((1920.0, 1080.0));
     let shift = |dx: f64| [viewport[0] + dx, viewport[1], viewport[2] + dx, viewport[3]];
@@ -920,4 +922,72 @@ fn names_follow_edits_and_zoom() {
     // Below a pad's level (0.5 mm over 1 mm is 0.5) the band leaves its names out.
     scene.set_view(&board, mm_box(0.0, 0.0, 20.0, 20.0), 0.25);
     assert!(scene.mesh(RenderLayer::PadFrNetnames).is_none());
+}
+
+/// A footprint child is drawn under its own id as well as the footprint's: selecting one pad
+/// emphasises that pad alone, selecting the footprint every child, and a net highlight the
+/// pads on that net. Selection reads the scene as it is; nothing is rebuilt.
+#[test]
+fn a_selected_pad_emphasises_itself_and_a_footprint_its_children() {
+    use crate::emphasis::{Class, Emphasis, Resolved};
+    use std::collections::BTreeSet;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return;
+    };
+    let board = lf_pcb_io::read_board(&text).expect("the board reads");
+    // A footprint with two or more pads that flash on F.Cu, one of them on a net.
+    let (fp_id, pads) = board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) => {
+                let pads: Vec<Kiid> = fp
+                    .pads
+                    .iter()
+                    .copied()
+                    .filter(|p| matches!(board.item(p), Some(BoardItem::Pad(pad)) if pad.layer_set().contains(PcbLayerId::F_CU)))
+                    .collect();
+                (pads.len() >= 2).then_some((*id, pads))
+            }
+            _ => None,
+        })
+        .expect("a footprint with pads on F.Cu");
+    let scene = Scene::build(&board);
+    let layer = RenderLayer::PadCopper(PcbLayerId::F_CU);
+    let picked = |emphasis: &Emphasis| -> usize {
+        let resolved = Resolved::new(&scene, emphasis);
+        scene
+            .emphasised(layer, &|o, i| resolved.class(o, i))
+            .iter()
+            .map(|(_, m, _)| m.indices.len())
+            .sum()
+    };
+    let select = |ids: &[Kiid]| Emphasis {
+        selected: ids.iter().copied().collect::<BTreeSet<_>>(),
+        ..Emphasis::default()
+    };
+    let one = picked(&select(&pads[..1]));
+    let two = picked(&select(&pads[..2]));
+    let all = picked(&select(&[fp_id]));
+    assert!(one > 0 && one < two && two <= all, "{one} {two} {all}");
+    assert_eq!(picked(&Emphasis::default()), 0);
+    // The classes: a brightened item wins over a selected one.
+    let both = Emphasis {
+        selected: BTreeSet::from([fp_id]),
+        highlighted: BTreeSet::from([pads[0]]),
+        ..Emphasis::default()
+    };
+    let resolved = Resolved::new(&scene, &both);
+    assert_eq!(resolved.class(&fp_id, &pads[0]), Some(Class::Brightened));
+    assert_eq!(resolved.class(&fp_id, &pads[1]), Some(Class::Selected));
+    // A net highlight picks the pads on the net.
+    if let Some(net) = pads.iter().find_map(|p| scene.net(p).map(str::to_string)) {
+        let on_net = Emphasis {
+            highlight_net: Some(net),
+            ..Emphasis::default()
+        };
+        assert!(picked(&on_net) > 0);
+    }
 }

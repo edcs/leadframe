@@ -181,7 +181,13 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
         Err("a fault was injected".to_string())
     } else {
         renderer
-            .draw(&scene, &camera, &mask)
+            .draw(
+                &scene,
+                &camera,
+                &mask,
+                &Default::default(),
+                &Default::default(),
+            )
             .map_err(|e| e.to_string())
             .and_then(|()| {
                 renderer
@@ -311,6 +317,7 @@ fn view(
         None => Camera {
             center_iu: (0.0, 0.0),
             iu_per_px: f64::from(mm_to_iu(100.0)) / viewport.0,
+            mirrored: false,
         },
     };
     let center_iu = request.center.map_or(fitted.center_iu, |(x, y)| {
@@ -322,6 +329,7 @@ fn view(
     let camera = Camera {
         center_iu,
         iu_per_px,
+        mirrored: false,
     };
     (
         camera,

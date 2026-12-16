@@ -532,6 +532,7 @@ fn camera_maps_pixels_to_board_units() {
     let camera = Camera {
         center_iu: (1_000_000.0, 2_000_000.0),
         iu_per_px: 1_000.0,
+        mirrored: false,
     };
     // Pixels count from the viewport centre, and Y points down on both.
     assert_eq!(camera.screen_to_board((0.0, 0.0)), pt(1.0, 2.0));

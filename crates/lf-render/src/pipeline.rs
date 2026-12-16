@@ -27,11 +27,98 @@ use std::collections::{HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
 
+use lf_board::PcbLayerId;
+
 use crate::camera::Camera;
 use crate::colors::{Color, ColorTheme};
-use crate::layers::{LayerMask, RenderLayer};
+use crate::emphasis::{Class, Emphasis, Resolved, emphasis_color, selected_color};
+use crate::layers::{LayerMask, RenderLayer, draw_order};
 use crate::mesh_split;
 use crate::scene::{LodRuns, Scene, SceneImage};
+use crate::view_options::{ViewOptions, ZoneDisplay, fill_borders, layer_color};
+
+/// The maximum error a selected group's name is cut to.
+const GROUP_TEXT_ERROR: i32 = 5_000;
+
+/// A mesh on the GPU: a scene layer's, the fill outlines drawn in its place, the triangles of
+/// its emphasised items, or the selected groups' boxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum GpuKey {
+    Layer(RenderLayer),
+    /// The outlines of a zone layer's fills, for [`ZoneDisplay::Outline`].
+    Borders(RenderLayer),
+    Emphasis(RenderLayer, Class),
+    GroupBoxes,
+}
+
+/// What a draw draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum What {
+    /// The reference images on a bitmap layer.
+    Images(RenderLayer),
+    Mesh(GpuKey),
+}
+
+/// One draw call (or a layer's images), in a colour, at its layer's depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Draw {
+    /// The layer it belongs to, counting from the back: its depth.
+    group: u32,
+    color: Color,
+    what: What,
+}
+
+/// A frame's draws, back to front, and how many layers (depths) they span.
+struct Draws {
+    list: Vec<Draw>,
+    groups: u32,
+}
+
+/// What the emphasised items' meshes were built for.
+#[derive(Debug, Clone, PartialEq)]
+struct EmphasisState {
+    emphasis: Emphasis,
+    zones: ZoneDisplay,
+    /// Every scene layer's stamp.
+    stamps: Vec<(RenderLayer, u64)>,
+}
+
+/// How a part of a layer draws: its mesh, or the outlines of its fill triangles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Form {
+    Plain,
+    Borders,
+}
+
+/// The scene layers drawn at `layer`'s place in the order, for the zone display mode:
+/// `draw( const ZONE* )` strokes a zone's outline on the board layer, or on the zone layer
+/// when the fills are hidden (`zoneOutlineOnly`), and always for a rule area; teardrops are
+/// always filled.
+fn layer_parts(layer: RenderLayer, zones: ZoneDisplay) -> Vec<(RenderLayer, Form)> {
+    match layer {
+        RenderLayer::Board(l) => {
+            let mut parts = vec![(layer, Form::Plain)];
+            if zones != ZoneDisplay::Hidden {
+                parts.push((RenderLayer::ZoneOutline(l), Form::Plain));
+            }
+            parts
+        }
+        RenderLayer::Zone(l) => {
+            let mut parts = match zones {
+                ZoneDisplay::Filled => vec![(layer, Form::Plain)],
+                ZoneDisplay::Outline => vec![(layer, Form::Borders)],
+                ZoneDisplay::Hidden => Vec::new(),
+            };
+            parts.push((RenderLayer::TeardropFill(l), Form::Plain));
+            parts.push((RenderLayer::RuleAreaOutline(l), Form::Plain));
+            if zones == ZoneDisplay::Hidden {
+                parts.push((RenderLayer::ZoneOutline(l), Form::Plain));
+            }
+            parts
+        }
+        _ => vec![(layer, Form::Plain)],
+    }
+}
 
 /// How long `read_pixels` waits for the GPU before giving up.
 #[cfg(not(target_arch = "wasm32"))]
@@ -175,7 +262,11 @@ pub struct Renderer {
     layer_stride: u64,
     msaa: Option<wgpu::TextureView>,
     depth: wgpu::TextureView,
-    meshes: HashMap<RenderLayer, GpuMesh>,
+    meshes: HashMap<GpuKey, GpuMesh>,
+    /// `draw_order` by active layer.
+    orders: HashMap<PcbLayerId, Vec<RenderLayer>>,
+    /// What the emphasised items' meshes were last built for.
+    emphasis_state: Option<EmphasisState>,
     image_pipeline: wgpu::RenderPipeline,
     image_layout: wgpu::BindGroupLayout,
     image_sampler: wgpu::Sampler,
@@ -415,6 +506,8 @@ impl Renderer {
             msaa,
             depth,
             meshes: HashMap::new(),
+            orders: HashMap::new(),
+            emphasis_state: None,
             image_pipeline,
             image_layout,
             image_sampler,
@@ -449,15 +542,26 @@ impl Renderer {
         self.depth = depth;
     }
 
-    /// Draws the layers of `scene` that `visible` shows, as `camera` sees them.
+    /// Draws the layers of `scene` that `visible` shows, as `camera` sees them with the view
+    /// options `opts`, and `emphasis` over it. The camera is mirrored when `opts` sees the board
+    /// from the back (see [`ViewOptions::camera`]). Changing the emphasis or the options
+    /// leaves the scene be: emphasised items are drawn again from its meshes.
     pub fn draw(
         &mut self,
         scene: &Scene,
         camera: &Camera,
         visible: &LayerMask,
+        opts: &ViewOptions,
+        emphasis: &Emphasis,
     ) -> Result<(), RenderError> {
+        let camera = opts.camera(camera);
         self.upload(scene);
         self.upload_images(scene);
+        let resolved = Resolved::new(scene, emphasis);
+        self.update_emphasis(scene, emphasis, &resolved, opts.zone_display);
+        if opts.zone_display == ZoneDisplay::Outline {
+            self.update_borders(scene);
+        }
         // Each layer's images, in the order the scene drew them.
         let mut images: HashMap<RenderLayer, Vec<u64>> = HashMap::new();
         for image in scene.images() {
@@ -466,20 +570,8 @@ impl Renderer {
             }
         }
         let scale = camera.view_scale();
-        let layers: Vec<RenderLayer> = scene
-            .draw_order()
-            .iter()
-            .copied()
-            .filter(|l| {
-                visible.shows(*l)
-                    && (self
-                        .meshes
-                        .get(l)
-                        .is_some_and(|m| m.chunks.iter().any(|c| c.drawn(scale) > 0))
-                        || images.contains_key(l))
-            })
-            .collect();
-        self.write_uniforms(scene, camera, &layers);
+        let draws = self.draw_list(&images, visible, opts, emphasis, &resolved, &camera, scale);
+        self.write_uniforms(&camera, &draws);
 
         let frame = match &self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
@@ -542,32 +634,40 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.view_group, &[]);
-            for (k, layer) in layers.iter().enumerate() {
+            for (k, draw) in draws.list.iter().enumerate() {
                 let offset = (k as u64 * self.layer_stride) as u32;
                 pass.set_bind_group(1, &self.layer_group, &[offset]);
-                // A bitmap layer's images first, then any outlines standing in for others.
-                for stamp in images.get(layer).into_iter().flatten() {
-                    let Some(image) = self.images.get(stamp) else {
-                        continue;
-                    };
-                    pass.set_pipeline(&self.image_pipeline);
-                    pass.set_bind_group(2, &image.group, &[]);
-                    pass.set_vertex_buffer(0, image.vertices.slice(..));
-                    pass.draw(0..6, 0..1);
-                }
-                let Some(mesh) = self.meshes.get(layer) else {
-                    continue;
-                };
-                pass.set_pipeline(&self.pipeline);
-                for chunk in &mesh.chunks {
-                    let count = chunk.drawn(scale);
-                    if count == 0 {
-                        continue;
+                match draw.what {
+                    What::Images(layer) => {
+                        for stamp in images.get(&layer).into_iter().flatten() {
+                            let Some(image) = self.images.get(stamp) else {
+                                continue;
+                            };
+                            pass.set_pipeline(&self.image_pipeline);
+                            pass.set_bind_group(2, &image.group, &[]);
+                            pass.set_vertex_buffer(0, image.vertices.slice(..));
+                            pass.draw(0..6, 0..1);
+                        }
                     }
-                    pass.set_vertex_buffer(0, chunk.vertices.slice(..));
-                    pass.set_vertex_buffer(1, chunk.offsets.slice(..));
-                    pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..count, 0, 0..1);
+                    What::Mesh(key) => {
+                        let Some(mesh) = self.meshes.get(&key) else {
+                            continue;
+                        };
+                        pass.set_pipeline(&self.pipeline);
+                        for chunk in &mesh.chunks {
+                            let count = chunk.drawn(scale);
+                            if count == 0 {
+                                continue;
+                            }
+                            pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+                            pass.set_vertex_buffer(1, chunk.offsets.slice(..));
+                            pass.set_index_buffer(
+                                chunk.indices.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                            pass.draw_indexed(0..count, 0, 0..1);
+                        }
+                    }
                 }
             }
         }
@@ -576,6 +676,221 @@ impl Renderer {
             self.queue.present(frame);
         }
         Ok(())
+    }
+
+    /// `draw_order` for the active layer, kept per layer.
+    fn order(&mut self, active: PcbLayerId) -> &[RenderLayer] {
+        self.orders
+            .entry(active)
+            .or_insert_with(|| draw_order(active))
+    }
+
+    /// What a frame draws, back to front. Each shown layer is one depth: its emphasised items
+    /// first, in their emphasis colours, then the rest in the layer's colour faded for a net
+    /// highlight or high contrast, which the emphasised items' triangles keep out by the depth
+    /// test. Zone layers draw what the zone display mode asks for, and zone outlines draw with
+    /// the board layer or, with fills hidden, the zone layer. The selected groups' boxes go on
+    /// top, as LAYER_ANCHOR is.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_list(
+        &mut self,
+        images: &HashMap<RenderLayer, Vec<u64>>,
+        visible: &LayerMask,
+        opts: &ViewOptions,
+        emphasis: &Emphasis,
+        resolved: &Resolved,
+        camera: &Camera,
+        scale: f64,
+    ) -> Draws {
+        let theme = self.theme.clone();
+        let net = emphasis.net().is_some();
+        let order = self.order(opts.active()).to_vec();
+        let shows = |key: &GpuKey, meshes: &HashMap<GpuKey, GpuMesh>| {
+            meshes
+                .get(key)
+                .is_some_and(|m| m.chunks.iter().any(|c| c.drawn(scale) > 0))
+        };
+        let mut draws = Vec::new();
+        let mut group = 0u32;
+        for layer in order {
+            if !visible.shows(layer) {
+                continue;
+            }
+            let start = draws.len();
+            if images.contains_key(&layer)
+                && let Some(c) = layer_color(
+                    layer,
+                    theme.render_color(layer),
+                    opts,
+                    net,
+                    theme.background,
+                )
+            {
+                draws.push(Draw {
+                    group,
+                    color: c,
+                    what: What::Images(layer),
+                });
+            }
+            let parts = layer_parts(layer, opts.zone_display);
+            for (part, _) in &parts {
+                for class in [Class::Brightened, Class::Selected, Class::NetHighlight] {
+                    let key = GpuKey::Emphasis(*part, class);
+                    if shows(&key, &self.meshes) {
+                        let c = emphasis_color(class, *part, theme.render_color(*part));
+                        draws.push(Draw {
+                            group,
+                            color: c,
+                            what: What::Mesh(key),
+                        });
+                    }
+                }
+            }
+            for (part, form) in &parts {
+                let key = match form {
+                    Form::Plain => GpuKey::Layer(*part),
+                    Form::Borders => GpuKey::Borders(*part),
+                };
+                if !shows(&key, &self.meshes) {
+                    continue;
+                }
+                let base = theme.render_color(*part);
+                if let Some(c) = layer_color(*part, base, opts, net, theme.background) {
+                    draws.push(Draw {
+                        group,
+                        color: c,
+                        what: What::Mesh(key),
+                    });
+                }
+            }
+            if draws.len() > start {
+                group += 1;
+            }
+        }
+        // The selected groups' boxes, drawn for this zoom.
+        self.meshes.remove(&GpuKey::GroupBoxes);
+        if !resolved.groups.is_empty() {
+            let boxes = resolved.group_boxes(camera.iu_per_px, GROUP_TEXT_ERROR);
+            if !boxes.indices.is_empty() {
+                let limit = self.device.limits().max_buffer_size;
+                let chunks =
+                    self.upload_chunks(&boxes.vertices, &boxes.offsets, &boxes.indices, limit);
+                self.meshes
+                    .insert(GpuKey::GroupBoxes, GpuMesh { stamp: 0, chunks });
+                draws.push(Draw {
+                    group,
+                    color: selected_color(theme.anchor, false),
+                    what: What::Mesh(GpuKey::GroupBoxes),
+                });
+                group += 1;
+            }
+        }
+        Draws {
+            list: draws,
+            groups: group,
+        }
+    }
+
+    /// Rebuilds the emphasised items' meshes when the emphasis, the zone display mode or the
+    /// scene has changed since they were built.
+    fn update_emphasis(
+        &mut self,
+        scene: &Scene,
+        emphasis: &Emphasis,
+        resolved: &Resolved,
+        zones: ZoneDisplay,
+    ) {
+        if !resolved.any() {
+            if self.emphasis_state.take().is_some() {
+                self.meshes
+                    .retain(|k, _| !matches!(k, GpuKey::Emphasis(..)));
+            }
+            return;
+        }
+        let mut stamps: Vec<(RenderLayer, u64)> = scene
+            .mesh_layers()
+            .filter_map(|l| scene.mesh(l).map(|m| (l, m.stamp())))
+            .collect();
+        stamps.sort();
+        let state = EmphasisState {
+            emphasis: emphasis.clone(),
+            zones,
+            stamps,
+        };
+        if self.emphasis_state.as_ref() == Some(&state) {
+            return;
+        }
+        self.meshes
+            .retain(|k, _| !matches!(k, GpuKey::Emphasis(..)));
+        let limit = self.device.limits().max_buffer_size;
+        for (layer, _) in &state.stamps {
+            for (class, mesh, runs) in scene.emphasised(*layer, &|o, i| resolved.class(o, i)) {
+                // A zone layer's emphasis takes the form its fill draws in.
+                let mesh = match (layer, zones) {
+                    (RenderLayer::Zone(_), ZoneDisplay::Hidden) => continue,
+                    (RenderLayer::Zone(_), ZoneDisplay::Outline) => {
+                        fill_borders(&mesh.vertices, &mesh.indices)
+                    }
+                    _ => mesh,
+                };
+                if mesh.indices.is_empty() {
+                    continue;
+                }
+                let chunks = if runs.is_empty() {
+                    self.upload_chunks(&mesh.vertices, &mesh.offsets, &mesh.indices, limit)
+                } else {
+                    self.upload_lod_chunks(
+                        &mesh.vertices,
+                        &mesh.offsets,
+                        &mesh.indices,
+                        runs,
+                        limit,
+                    )
+                };
+                self.meshes.insert(
+                    GpuKey::Emphasis(*layer, class),
+                    GpuMesh { stamp: 0, chunks },
+                );
+            }
+        }
+        self.emphasis_state = Some(state);
+    }
+
+    /// Builds the zone layers' fill outlines for [`ZoneDisplay::Outline`], again whenever a
+    /// zone layer's mesh changes.
+    fn update_borders(&mut self, scene: &Scene) {
+        let limit = self.device.limits().max_buffer_size;
+        let zones: Vec<RenderLayer> = scene
+            .mesh_layers()
+            .filter(|l| matches!(l, RenderLayer::Zone(_)))
+            .collect();
+        self.meshes.retain(|k, _| match k {
+            GpuKey::Borders(l) => zones.contains(l),
+            _ => true,
+        });
+        for layer in zones {
+            let Some(mesh) = scene.mesh(layer) else {
+                continue;
+            };
+            let key = GpuKey::Borders(layer);
+            if self
+                .meshes
+                .get(&key)
+                .is_some_and(|m| m.stamp == mesh.stamp())
+            {
+                continue;
+            }
+            let borders = fill_borders(mesh.vertices(), mesh.indices());
+            let chunks =
+                self.upload_chunks(&borders.vertices, &borders.offsets, &borders.indices, limit);
+            self.meshes.insert(
+                key,
+                GpuMesh {
+                    stamp: mesh.stamp(),
+                    chunks,
+                },
+            );
+        }
     }
 
     /// The offscreen frame as RGBA bytes, row by row. `None` for a surface renderer, or when the
@@ -649,57 +964,71 @@ impl Renderer {
 
     /// Uploads layer meshes whose stamp has changed and drops layers the scene no longer has.
     fn upload(&mut self, scene: &Scene) {
-        self.meshes.retain(|layer, _| scene.mesh(*layer).is_some());
+        self.meshes.retain(|key, _| match key {
+            GpuKey::Layer(layer) => scene.mesh(*layer).is_some(),
+            _ => true,
+        });
         let limit = self.device.limits().max_buffer_size;
-        for layer in scene.draw_order() {
-            let Some(mesh) = scene.mesh(*layer) else {
+        let layers: Vec<RenderLayer> = scene.mesh_layers().collect();
+        for layer in layers {
+            let Some(mesh) = scene.mesh(layer) else {
                 continue;
             };
+            let key = GpuKey::Layer(layer);
             if self
                 .meshes
-                .get(layer)
+                .get(&key)
                 .is_some_and(|m| m.stamp == mesh.stamp())
             {
                 continue;
             }
             if mesh.indices().is_empty() {
-                self.meshes.remove(layer);
+                self.meshes.remove(&key);
                 continue;
             }
             let chunks = match mesh.lod_runs() {
                 None => self.upload_chunks(mesh.vertices(), mesh.offsets(), mesh.indices(), limit),
                 Some(LodRuns { indices, runs }) => {
-                    if mesh_split::fits(mesh.vertices().len(), indices.len(), limit) {
-                        let mut chunk =
-                            self.upload_chunk(mesh.vertices(), mesh.offsets(), &indices);
-                        chunk.lods = runs;
-                        vec![chunk]
-                    } else {
-                        // Too big for one buffer: each level's run on its own.
-                        let mut chunks = Vec::new();
-                        let mut first = 0;
-                        for (lod, end) in runs {
-                            let run = &indices[first as usize..end as usize];
-                            first = end;
-                            for mut chunk in
-                                self.upload_chunks(mesh.vertices(), mesh.offsets(), run, limit)
-                            {
-                                chunk.lods = vec![(lod, chunk.count)];
-                                chunks.push(chunk);
-                            }
-                        }
-                        chunks
-                    }
+                    self.upload_lod_chunks(mesh.vertices(), mesh.offsets(), &indices, runs, limit)
                 }
             };
             self.meshes.insert(
-                *layer,
+                key,
                 GpuMesh {
                     stamp: mesh.stamp(),
                     chunks,
                 },
             );
         }
+    }
+
+    /// A mesh whose indices are in level-of-detail runs (see [`LodRuns`]), as one chunk with
+    /// its levels, or a chunk per run when it is too big for one buffer.
+    fn upload_lod_chunks(
+        &self,
+        vertices: &[[f32; 2]],
+        offsets: &[[f32; 2]],
+        indices: &[u32],
+        runs: Vec<(f64, u32)>,
+        limit: u64,
+    ) -> Vec<GpuChunk> {
+        if mesh_split::fits(vertices.len(), indices.len(), limit) {
+            let mut chunk = self.upload_chunk(vertices, offsets, indices);
+            chunk.lods = runs;
+            return vec![chunk];
+        }
+        // Too big for one buffer: each level's run on its own.
+        let mut chunks = Vec::new();
+        let mut first = 0;
+        for (lod, end) in runs {
+            let run = &indices[first as usize..end as usize];
+            first = end;
+            for mut chunk in self.upload_chunks(vertices, offsets, run, limit) {
+                chunk.lods = vec![(lod, chunk.count)];
+                chunks.push(chunk);
+            }
+        }
+        chunks
     }
 
     /// Uploads the scene's images it hasn't seen at their stamp, and drops those it no longer
@@ -855,21 +1184,26 @@ impl Renderer {
         }
     }
 
-    fn write_uniforms(&mut self, scene: &Scene, camera: &Camera, layers: &[RenderLayer]) {
+    fn write_uniforms(&mut self, camera: &Camera, draws: &Draws) {
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
         let per_px = camera.iu_per_px.max(f64::MIN_POSITIVE);
+        // Seen from the back, board X runs leftwards.
+        let sx = if camera.mirrored { -1.0 } else { 1.0 };
         let view = ViewUniform {
             center: [camera.center_iu.0 as f32, camera.center_iu.1 as f32],
-            scale: [(2.0 / (w * per_px)) as f32, (-2.0 / (h * per_px)) as f32],
+            scale: [
+                (sx * 2.0 / (w * per_px)) as f32,
+                (-2.0 / (h * per_px)) as f32,
+            ],
             half_px: (per_px / 2.0) as f32,
             _pad: [0.0; 3],
         };
         self.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
 
-        let needed = layers.len().max(1);
+        let needed = draws.list.len().max(1);
         if needed > self.layer_capacity {
-            let capacity = needed.max(scene.draw_order().len());
+            let capacity = needed.next_power_of_two();
             let (buffer, group) = layer_uniforms(
                 &self.device,
                 &self.layer_layout,
@@ -882,12 +1216,12 @@ impl Renderer {
         }
         let stride = self.layer_stride as usize;
         let mut bytes = vec![0u8; stride * needed];
-        let n = layers.len() as f32;
-        for (k, layer) in layers.iter().enumerate() {
+        let n = draws.groups as f32;
+        for (k, draw) in draws.list.iter().enumerate() {
             let uniform = LayerUniform {
-                color: self.surface_color(self.theme.render_color(*layer)),
-                // Later layers are nearer.
-                depth: 1.0 - (k as f32 + 1.0) / (n + 2.0),
+                color: self.surface_color(draw.color),
+                // Later layers are nearer; a layer's draws share its depth.
+                depth: 1.0 - (draw.group as f32 + 1.0) / (n + 2.0),
                 _pad: [0.0; 3],
             };
             bytes[k * stride..k * stride + std::mem::size_of::<LayerUniform>()]
@@ -1211,20 +1545,61 @@ mod tests {
         let camera = Camera {
             center_iu: (0.0, 0.0),
             iu_per_px: 1e5,
+            mirrored: false,
         };
         let all = LayerMask::all();
-        renderer.draw(&scene, &camera, &all).unwrap();
-        renderer.draw(&scene, &camera, &all).unwrap();
+        renderer
+            .draw(
+                &scene,
+                &camera,
+                &all,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
+        renderer
+            .draw(
+                &scene,
+                &camera,
+                &all,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
         assert_eq!(renderer.image_uploads, 1);
         scene.update_items(&board, &[track]);
-        renderer.draw(&scene, &camera, &all).unwrap();
+        renderer
+            .draw(
+                &scene,
+                &camera,
+                &all,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
         assert_eq!(renderer.image_uploads, 1);
         scene.update_items(&board, &[img]);
-        renderer.draw(&scene, &camera, &all).unwrap();
+        renderer
+            .draw(
+                &scene,
+                &camera,
+                &all,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
         assert_eq!((renderer.image_uploads, renderer.images.len()), (2, 1));
         board.remove_item(&img);
         scene.update_items(&board, &[img]);
-        renderer.draw(&scene, &camera, &all).unwrap();
+        renderer
+            .draw(
+                &scene,
+                &camera,
+                &all,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
         assert!(renderer.images.is_empty());
     }
 
@@ -1254,6 +1629,7 @@ mod tests {
         let at = |scale: f64| Camera {
             center_iu: (0.0, 0.0),
             iu_per_px: Camera::iu_per_px_at_scale(scale),
+            mirrored: false,
         };
         // Laid out for the view above the threshold; the frame below it draws the same scene.
         scene.set_view(&board, at(2.1).viewport((256.0, 64.0)), 2.1);
@@ -1293,7 +1669,13 @@ mod tests {
             };
             let mut light = |scale: f64| {
                 renderer
-                    .draw(&scene, &at(scale), &LayerMask::all())
+                    .draw(
+                        &scene,
+                        &at(scale),
+                        &LayerMask::all(),
+                        &Default::default(),
+                        &Default::default(),
+                    )
                     .unwrap();
                 let pixels = renderer.read_pixels().unwrap();
                 pixels
