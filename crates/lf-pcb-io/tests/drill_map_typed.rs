@@ -84,3 +84,23 @@ fn a_map_off_a_documentation_layer_is_refused() {
     let err = read_board(&format!("{HEADER}{body})")).unwrap_err();
     assert!(err.to_string().contains("documentation layer"), "{err}");
 }
+
+/// A group names a drill map by its UUID: the member resolves, and the group's layers include its
+/// layer.
+#[test]
+fn a_group_member_drill_map_resolves_and_adds_its_layer() {
+    let group = "(group \"g\" (uuid \"00000000-0000-0000-0000-0000000000c1\") (members \"00000000-0000-0000-0000-000000000001\"))";
+    let body = "(drill_map (uuid \"00000000-0000-0000-0000-000000000001\") (layer \"Dwgs.User\") (offset 1 2) (size 0.5))\n";
+    let board = read_board(&format!("{HEADER}{body}{group})")).unwrap();
+    assert_eq!(board.raw_node_count(), 0);
+    let group_id = board
+        .items()
+        .find_map(|(id, item)| matches!(item, BoardItem::Group(_)).then_some(*id))
+        .unwrap();
+    let uuid = lf_board::Kiid::parse("00000000-0000-0000-0000-000000000001").unwrap();
+    assert!(board.resolve_uuid(&uuid).is_some());
+    assert_eq!(
+        board.item_layer_set(&group_id),
+        lf_board::LayerSet::from_layers(&[lf_board::PcbLayerId::DWGS_USER])
+    );
+}

@@ -92,9 +92,14 @@ impl State {
 
 /// `MMH3_HASH( Seed() ).add( data ); digest().ToString()`: MurmurHash3_x64_128.
 pub(crate) fn mmh3(data: &[u8]) -> String {
+    mmh3_seeded(data, SEED)
+}
+
+/// MurmurHash3_x64_128 of `data` with `seed`, as the reference implementation writes it.
+fn mmh3_seeded(data: &[u8], seed: u32) -> String {
     let mut state = State {
-        h1: u64::from(SEED),
-        h2: u64::from(SEED),
+        h1: u64::from(seed),
+        h2: u64::from(seed),
     };
     let (blocks, rest) = data.as_chunks::<16>();
     for block in blocks {
@@ -167,6 +172,59 @@ pub(crate) fn decompress_and_decode(file: &mut EmbeddedFile) -> Result<(), ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The input of the known-answer vectors: byte `i` is `i * 7 + 3`, truncated to a byte.
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 7 + 3) as u8).collect()
+    }
+
+    /// Hashes from the original `MurmurHash3_x64_128` (the copy in kimath's `test_kimath.cpp`,
+    /// which `TestMMH3Hash` compares `MMH3_HASH` against), compiled and run on `pattern(len)`.
+    /// They cover no data, a tail alone, whole blocks and a tail after blocks.
+    #[test]
+    fn hashes_match_the_reference_implementation_with_seed_zero() {
+        let vectors = [
+            (0, "00000000000000000000000000000000"),
+            (1, "726AC6DD306A3E594E711127C5B5A8E4"),
+            (3, "6E3FEBCAF3B53DCEE5BB83E375FFB688"),
+            (4, "0E29ED82DED0AA06ADB20C1802C28885"),
+            (8, "A5EE2A9A9132D3BD259E7F3A617E003A"),
+            (15, "BA6A4B5E80ADE4F4E00E5A8FF7E8F26D"),
+            (16, "C4B099C52F8F4EA17D670219D92AFE48"),
+            (17, "D4AE4B39FE53B1276602453B6681DBE9"),
+            (31, "9D91FEDFF00436FB7EA851BA737EBFD0"),
+            (32, "65BDB8DD080643FFBEC31B8AA5F3910A"),
+            (33, "B16757D8C4F72F1A9171EE56072D60A6"),
+            (100, "176A52A2B675A4D3A2AC0B70381C282A"),
+        ];
+        for (len, hash) in vectors {
+            assert_eq!(mmh3_seeded(&pattern(len), 0), hash, "{len} bytes");
+        }
+        // The widely published value for the text "hello".
+        assert_eq!(mmh3_seeded(b"hello", 0), "CBD8A7B341BD9B025B1E906A48AE1D19");
+    }
+
+    /// The same, with the seed `EMBEDDED_FILES::Seed` gives.
+    #[test]
+    fn hashes_match_the_reference_implementation_with_the_embedded_files_seed() {
+        let vectors = [
+            (0, "0A8AD5D826E19AE9B0771881583631B3"),
+            (1, "5A8C2DF5D2319E9071E3E024A563F6BA"),
+            (3, "6B42979638C3E05D09B6DE7BB3441594"),
+            (4, "20DBD2942BCD9948D030CA71CFEEFCF3"),
+            (8, "B56AA32375FE65925B29E5AA4FA51B25"),
+            (15, "B22E6136C0B2BC0367986ADEF8538F7C"),
+            (16, "AD4B4231B04A481B60FECAAD2430E23F"),
+            (17, "0B92C2C77EAEB637F0D98EB6616DA928"),
+            (31, "18274223F7218321CE9EF54380EA0EF0"),
+            (32, "B641D12FF9B163DB0D4930D5C9F890D3"),
+            (33, "AA194D22A0F63DD1856FDD0BD39456E5"),
+            (100, "DD163D495B7CE0D9445D71C6D15AB906"),
+        ];
+        for (len, hash) in vectors {
+            assert_eq!(mmh3(&pattern(len)), hash, "{len} bytes");
+        }
+    }
 
     #[test]
     fn the_hash_of_no_data_with_this_seed_is_stable() {
