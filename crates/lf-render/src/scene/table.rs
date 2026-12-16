@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_TEXTBOX* ) and draw( const PCB_TABLE* ) but their text, drawChartSymbols), pcbnew/pcb_table.cpp (DrawBorders, GetCell), pcbnew/pcb_textbox.cpp (TransformTextToPolySet and TransformShapeToPolygon, for a knockout) @ 2608f6001b
-// Deliberate differences: lines in a dashed or dotted style draw solid, and a border or line of zero width draws nothing where KiCad draws a hairline. A knockout box is its corners filled, with the text cut out; KiCad adds the border's ovals to it, which the border drawn over it covers anyway, and turns a polygonal box by its text angle a second time, which isn't done here. The locked shadow and the selection wash aren't drawn.
+// Deliberate differences: lines in a dashed or dotted style draw solid. A knockout box is its corners filled, with the text cut out; KiCad adds the border's ovals to it, which the border drawn over it covers anyway, and turns a polygonal box by its text angle a second time, which isn't done here. The locked shadow and the selection wash aren't drawn.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Drawing text boxes and tables but their text: a text box's border and its knockout, a
@@ -219,12 +219,7 @@ fn draw_chart_symbols(ctx: &Context, sink: &mut Sink, chart: &DrillChart, fp: Op
                 }
                 MarkerPart::Circle(r) => {
                     let r = f64::from(*r);
-                    m.add_ring(
-                        point(*centre),
-                        r - width / 2.0,
-                        r + width / 2.0,
-                        ctx.max_error,
-                    );
+                    m.add_stroke_ring(point(*centre), r, width, ctx.max_error);
                 }
             }
         }

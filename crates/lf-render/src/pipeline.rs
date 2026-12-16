@@ -1,5 +1,5 @@
-// Ported from KiCad: none (Leadframe's wgpu renderer; KiCad's OpenGL GAL plays this part)
-// Deliberate differences: none
+// Ported from KiCad: none (Leadframe's wgpu renderer; KiCad's OpenGL GAL plays this part); the least line width from common/gal/graphics_abstraction_layer.cpp (GAL::SetMinLineWidth) and common/gal/shaders/kicad_vert.glsl (u_minLinePixelWidth) @ 2608f6001b
+// Deliberate differences: strokes are widened to a pixel from each vertex's offset to its centre line, without the GAL's rounding of line widths to whole pixels.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Drawing a scene with wgpu: WebGPU where there is one, WebGL2 in browsers without it, and
@@ -14,6 +14,10 @@
 //! item's `ViewGetLOD` scale, so a frame draws the prefix of items whose scale is below the
 //! view's (`VIEW::IsShownAtScale`), and skips the draw call when none is. The view's scale
 //! is [`Camera::view_scale`], for a window and for a picture alike.
+//!
+//! Strokes are at least a pixel wide, as KiCad's GAL draws them: each vertex comes with its
+//! offset from its stroke's centre line (zero for a fill), in a second vertex buffer, and the
+//! vertex shader pushes a vertex nearer than half a pixel out to half a pixel.
 //!
 //! Reference images draw on their bitmap layers as textured quads, with a pipeline of their
 //! own that WebGL2 can run: an RGBA8 texture per image, sampled nearest as KiCad's OpenGL GAL
@@ -74,6 +78,9 @@ impl std::error::Error for RenderError {}
 struct ViewUniform {
     center: [f32; 2],
     scale: [f32; 2],
+    /// Half a pixel in board units: strokes are widened to at least a pixel.
+    half_px: f32,
+    _pad: [f32; 3],
 }
 
 #[repr(C)]
@@ -94,6 +101,8 @@ struct GpuMesh {
 /// One vertex buffer and index buffer of a layer mesh.
 struct GpuChunk {
     vertices: wgpu::Buffer,
+    /// Each vertex's stroke offset, in a buffer of its own.
+    offsets: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
     /// For a mesh with levels of detail: each level, lowest first, with the number of indices
@@ -297,11 +306,18 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 8,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2],
-                })],
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 8,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 8,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![1 => Float32x2],
+                    }),
+                ],
             },
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -549,6 +565,7 @@ impl Renderer {
                         continue;
                     }
                     pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+                    pass.set_vertex_buffer(1, chunk.offsets.slice(..));
                     pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..count, 0, 0..1);
                 }
@@ -650,10 +667,11 @@ impl Renderer {
                 continue;
             }
             let chunks = match mesh.lod_runs() {
-                None => self.upload_chunks(mesh.vertices(), mesh.indices(), limit),
+                None => self.upload_chunks(mesh.vertices(), mesh.offsets(), mesh.indices(), limit),
                 Some(LodRuns { indices, runs }) => {
                     if mesh_split::fits(mesh.vertices().len(), indices.len(), limit) {
-                        let mut chunk = self.upload_chunk(mesh.vertices(), &indices);
+                        let mut chunk =
+                            self.upload_chunk(mesh.vertices(), mesh.offsets(), &indices);
                         chunk.lods = runs;
                         vec![chunk]
                     } else {
@@ -663,7 +681,9 @@ impl Renderer {
                         for (lod, end) in runs {
                             let run = &indices[first as usize..end as usize];
                             first = end;
-                            for mut chunk in self.upload_chunks(mesh.vertices(), run, limit) {
+                            for mut chunk in
+                                self.upload_chunks(mesh.vertices(), mesh.offsets(), run, limit)
+                            {
                                 chunk.lods = vec![(lod, chunk.count)];
                                 chunks.push(chunk);
                             }
@@ -785,24 +805,42 @@ impl Renderer {
     }
 
     /// A mesh as one chunk, or as several when it is too big for a buffer of `limit` bytes.
-    fn upload_chunks(&self, vertices: &[[f32; 2]], indices: &[u32], limit: u64) -> Vec<GpuChunk> {
+    fn upload_chunks(
+        &self,
+        vertices: &[[f32; 2]],
+        offsets: &[[f32; 2]],
+        indices: &[u32],
+        limit: u64,
+    ) -> Vec<GpuChunk> {
         if mesh_split::fits(vertices.len(), indices.len(), limit) {
-            vec![self.upload_chunk(vertices, indices)]
+            vec![self.upload_chunk(vertices, offsets, indices)]
         } else {
-            mesh_split::split_mesh(vertices, indices, limit)
+            mesh_split::split_mesh(vertices, offsets, indices, limit)
                 .iter()
-                .map(|c| self.upload_chunk(&c.vertices, &c.indices))
+                .map(|c| self.upload_chunk(&c.vertices, &c.offsets, &c.indices))
                 .collect()
         }
     }
 
-    fn upload_chunk(&self, vertices: &[[f32; 2]], indices: &[u32]) -> GpuChunk {
+    fn upload_chunk(
+        &self,
+        vertices: &[[f32; 2]],
+        offsets: &[[f32; 2]],
+        indices: &[u32],
+    ) -> GpuChunk {
         GpuChunk {
             vertices: upload_buffer(
                 &self.device,
                 &self.queue,
                 "layer vertices",
                 bytemuck::cast_slice(vertices),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            offsets: upload_buffer(
+                &self.device,
+                &self.queue,
+                "layer offsets",
+                bytemuck::cast_slice(offsets),
                 wgpu::BufferUsages::VERTEX,
             ),
             indices: upload_buffer(
@@ -823,6 +861,8 @@ impl Renderer {
         let view = ViewUniform {
             center: [camera.center_iu.0 as f32, camera.center_iu.1 as f32],
             scale: [(2.0 / (w * per_px)) as f32, (-2.0 / (h * per_px)) as f32],
+            half_px: (per_px / 2.0) as f32,
+            _pad: [0.0; 3],
         };
         self.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
@@ -1096,6 +1136,22 @@ fn layer_uniforms(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WebGL2 lacks `BUFFER_BINDINGS_NOT_16_BYTE_ALIGNED`: a uniform's size must be a multiple
+    /// of 16 bytes, in Rust and in the shader, or the pipeline won't build in the browser.
+    #[test]
+    fn uniforms_are_whole_16_byte_blocks() {
+        assert_eq!(std::mem::size_of::<ViewUniform>() % 16, 0);
+        assert_eq!(std::mem::size_of::<LayerUniform>() % 16, 0);
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!("shader.wgsl")).unwrap();
+        for (_, ty) in module.types.iter() {
+            if let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner
+                && matches!(ty.name.as_deref(), Some("View" | "Layer"))
+            {
+                assert_eq!(span % 16, 0, "{:?} is {span} bytes", ty.name);
+            }
+        }
+    }
 
     /// A readback the GPU doesn't finish in time gives up and says so with `None`. Without a
     /// GPU adapter it says so and passes, unless `LEADFRAME_REQUIRE_RENDER` is set.

@@ -73,6 +73,72 @@ fn offscreen_frame_draws_a_track() {
     );
 }
 
+/// KiCad's GAL draws every stroke at least a pixel wide (`GAL::SetMinLineWidth( 1.0f )`), so a
+/// line of zero width, which `getLineThickness` draws at `m_outlineWidth` (1 nm), and a point's
+/// 1 nm cross both show at a zoom where a nanometre is far below a pixel.
+#[test]
+fn a_hairline_and_a_point_are_visible() {
+    let mut board = Board::new(Header {
+        version: 20261031,
+        generator: "pcbnew".into(),
+        generator_version: None,
+    });
+    // Rows and columns are 0.25 mm; 0.125 mm off the origin is a pixel centre.
+    let mut line = lf_board::Shape {
+        start: Vector2I::new(mm_to_iu(-5.0), mm_to_iu(0.125)),
+        end: Vector2I::new(mm_to_iu(5.0), mm_to_iu(0.125)),
+        layer: PcbLayerId::F_SILKS,
+        ..lf_board::Shape::default()
+    };
+    line.stroke.width = 0;
+    board
+        .add_item(Kiid::from_bytes([1; 16]), BoardItem::Shape(Box::new(line)))
+        .unwrap();
+    let point = lf_board::Point {
+        lib_pos: Vector2I::new(mm_to_iu(0.125), mm_to_iu(4.125)),
+        layer: PcbLayerId::F_CU,
+        ..lf_board::Point::default()
+    };
+    board
+        .add_item(Kiid::from_bytes([2; 16]), BoardItem::Point(Box::new(point)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let mut renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
+        Ok(r) => r,
+        Err(why) => {
+            let required =
+                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
+            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+            println!("skipping the hairline frame: {why}");
+            return;
+        }
+    };
+    let camera = Camera {
+        center_iu: (0.0, 0.0),
+        iu_per_px: mm_to_iu(0.25).into(),
+    };
+    renderer
+        .draw(&scene, &camera, &LayerMask::all())
+        .expect("a frame");
+    let pixels = renderer.read_pixels().expect("the frame's pixels");
+    let bg = renderer.theme.background;
+    let bg = [bg.r, bg.g, bg.b].map(|v| (v * 255.0).round() as i32);
+    let lit = |x: usize, y: usize| {
+        let p = &pixels[4 * (y * 64 + x)..4 * (y * 64 + x) + 3];
+        p.iter().zip(bg).any(|(g, b)| (i32::from(*g) - b).abs() > 8)
+    };
+    // The line runs from column 12 to 52 on row 32.
+    let row = (14..50).filter(|x| lit(*x, 32)).count();
+    assert_eq!(row, 36, "the hairline's pixels on its row");
+    assert!(!lit(32, 28), "the line is a pixel thin");
+    // The point at column 32, row 48.
+    let around = (44..53)
+        .flat_map(|y| (28..37).map(move |x| (x, y)))
+        .filter(|(x, y)| lit(*x, *y))
+        .count();
+    assert!(around >= 5, "the point's pixels: {around}");
+}
+
 /// Times a scene build of the largest board in KiCad's test data: run it in release with
 /// `--ignored`. With `LEADFRAME_PERF` set it also fails when a build takes 10 s or more, or
 /// when updating one item takes 50 ms or more. Those are generous ceilings for a release

@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_POINT* ), draw( const PCB_TARGET* ), draw( const PCB_DRILL_MAP* ), drawDrillSymbol, drawDrillMarks), pcbnew/pcb_drill_map.cpp (GetBoardOutlines), pcbnew/pad.cpp and pcbnew/pcb_track.cpp (the drill symbol layers in PAD::ViewGetLayers and PCB_VIA::ViewGetLayers), common/render_settings.cpp (m_outlineWidth) @ 2608f6001b
-// Deliberate differences: a point's lines are `m_outlineWidth`, one nanometre, wide, but the GAL's shaders widen a line to at least a pixel and this renderer doesn't, so a point is all but invisible on screen; its colours aren't dimmed with a faded board layer, and the locked shadow isn't drawn. A target with a line of zero width draws nothing, where KiCad draws a hairline. The marks a dragged drill map draws itself, and a map's selection box, aren't drawn. The board outline comes from `lf_inspect::board_polygon_rings`, cut at the board's maximum error. A slot's outline is its oval stroked as a closed polyline with round joins, where the GAL strokes the oval's two sides and two arcs. The drill marks are resolved for the whole board each time the scene draws or updates, rather than kept on the board between edits.
+// Deliberate differences: a point's colours aren't dimmed with a faded board layer, and the locked shadow isn't drawn. The marks a dragged drill map draws itself, and a map's selection box, aren't drawn. The board outline comes from `lf_inspect::board_polygon_rings`, cut at the board's maximum error. A slot's outline is its oval stroked as a closed polyline with round joins, where the GAL strokes the oval's two sides and two arcs. The drill marks are resolved for the whole board each time the scene draws or updates, rather than kept on the board between edits.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Drawing markers: points, targets, drill maps and the marks holes draw for them.
@@ -50,12 +50,7 @@ pub(super) fn draw_point(ctx: &Context, sink: &mut Sink, p: &PcbPoint, fp: Optio
     });
     sink.draw(RenderLayer::PointRing(p.layer), |m| {
         let r = size / 2.0;
-        m.add_ring(
-            c,
-            r - OUTLINE_WIDTH / 2.0,
-            r + OUTLINE_WIDTH / 2.0,
-            ctx.max_error,
-        );
+        m.add_stroke_ring(c, r, OUTLINE_WIDTH, ctx.max_error);
     });
     sink.transform = previous;
 }
@@ -77,9 +72,7 @@ pub(super) fn draw_target(ctx: &Context, sink: &mut Sink, target: &Target) {
     sink.draw(RenderLayer::Board(target.layer), |m| {
         m.add_line(at(-size, 0.0), at(size, 0.0), width);
         m.add_line(at(0.0, -size), at(0.0, size), width);
-        if width > 0.0 {
-            m.add_ring(c, radius - width / 2.0, radius + width / 2.0, ctx.max_error);
-        }
+        m.add_stroke_ring(c, radius, width, ctx.max_error);
     });
     sink.transform = previous;
 }
@@ -190,7 +183,7 @@ fn draw_drill_marks(ctx: &Context, m: &mut Mesh, map: &DrillMap, entries: &[Dril
                     }
                     MarkerPart::Circle(r) => {
                         let r = f64::from(r);
-                        m.add_ring(p, r - width / 2.0, r + width / 2.0, ctx.max_error);
+                        m.add_stroke_ring(p, r, width, ctx.max_error);
                     }
                 }
             }

@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -91,6 +91,12 @@ impl LayerMesh {
         &self.mesh.vertices
     }
 
+    /// Each vertex's offset from its stroke's centre line, in board units; zero for fills.
+    /// The renderer widens strokes thinner than a pixel with them.
+    pub fn offsets(&self) -> &[[f32; 2]] {
+        &self.mesh.offsets
+    }
+
     /// Three indices per triangle. After an update some triangles are blanked (all three
     /// corners the same vertex); they draw nothing and go at the next compaction.
     pub fn indices(&self) -> &[u32] {
@@ -176,6 +182,9 @@ impl LayerMesh {
             self.mesh
                 .vertices
                 .extend_from_slice(&old.vertices[v0 as usize..v1 as usize]);
+            self.mesh
+                .offsets
+                .extend_from_slice(&old.offsets[v0 as usize..v1 as usize]);
             self.mesh.indices.extend(
                 old.indices[i0 as usize..i1 as usize]
                     .iter()
@@ -765,6 +774,7 @@ impl<'a> Sink<'a> {
         let (v1, i1) = (target.mesh.vertices.len(), target.mesh.indices.len());
         if i1 == i0 {
             target.mesh.vertices.truncate(v0);
+            target.mesh.offsets.truncate(v0);
             // A layer nothing has drawn on stays out of the scene.
             if created {
                 self.layers.remove(&layer);
@@ -775,6 +785,14 @@ impl<'a> Sink<'a> {
             for v in &mut target.mesh.vertices[v0..v1] {
                 let (x, y) = t.apply_f64(f64::from(v[0]), f64::from(v[1]));
                 *v = [x as f32, y as f32];
+            }
+            // Offsets are directions: they take the transform without its move.
+            let origin = t.apply_f64(0.0, 0.0);
+            for o in &mut target.mesh.offsets[v0..v1] {
+                if *o != [0.0, 0.0] {
+                    let (x, y) = t.apply_f64(f64::from(o[0]), f64::from(o[1]));
+                    *o = [(x - origin.0) as f32, (y - origin.1) as f32];
+                }
             }
         }
         if let Some(e) = &mut self.extent {
@@ -1165,6 +1183,15 @@ fn draw_pad_shape(
     sink.transform = t;
 }
 
+/// `RENDER_SETTINGS::m_outlineWidth`: the width a zero-width line draws at, one nanometre,
+/// which the renderer widens to a pixel.
+const OUTLINE_WIDTH: i32 = 1;
+
+/// `getLineThickness`: a line of zero width draws at the outline width.
+fn line_thickness(width: i32) -> i32 {
+    if width == 0 { OUTLINE_WIDTH } else { width }
+}
+
 /// `draw( const PCB_SHAPE* )`: the shape on its layer, and on the mask layer as well when it
 /// has a solder-mask opening. A footprint's shapes are in its library frame and drawn through
 /// its transform.
@@ -1185,7 +1212,7 @@ fn draw_shape(ctx: &Context, sink: &mut Sink, shape: &Shape, t: Option<Transform
 /// Draws a shape's outline and fill on `target`, through the sink's transform.
 fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLayer) {
     let err = ctx.max_error;
-    let width = f64::from(shape.stroke.width.max(0));
+    let width = f64::from(line_thickness(shape.stroke.width).max(0));
     let filled = shape.fill == FillMode::FilledShape;
     let (s, e) = (point(shape.start), point(shape.end));
     match shape.kind {
@@ -1239,9 +1266,7 @@ fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLa
                 if filled {
                     m.add_circle(s, r, err);
                 }
-                if width > 0.0 {
-                    m.add_ring(s, (r - width / 2.0).max(0.0), r + width / 2.0, err);
-                }
+                m.add_stroke_ring(s, r, width, err);
             });
         }
         ShapeKind::Poly => {
