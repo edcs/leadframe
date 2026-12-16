@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
@@ -39,6 +40,13 @@ use crate::ws::envelope_from;
 
 /// The protocol versions the server speaks, newest first.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// How long a `tools/call` may run before the server answers with an error. The command goes
+/// on in its board's session and may still finish; the caller just stops waiting.
+const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The JSON-RPC error code for a call that ran out of time.
+const TIMED_OUT: i64 = -32001;
 
 /// The header that carries the session.
 const SESSION: &str = "mcp-session-id";
@@ -359,11 +367,25 @@ async fn call(state: &AppState, client: &str, params: &Value) -> Result<Value, (
             let origin = Origin::Agent {
                 client: client.to_string(),
             };
-            state.project.execute(envelope, origin).await
+            within(CALL_TIMEOUT, state.project.execute(envelope, origin)).await?
         }
         Err(e) => Err(e),
     };
     Ok(tool_result(outcome))
+}
+
+/// Waits for `work` for at most `limit`, then gives a JSON-RPC error. The work isn't
+/// cancelled with the wait: a command already handed to a board's session runs to the end.
+async fn within<T>(limit: Duration, work: impl Future<Output = T>) -> Result<T, (i64, String)> {
+    tokio::time::timeout(limit, work).await.map_err(|_| {
+        (
+            TIMED_OUT,
+            format!(
+                "the call didn't finish within {limit:?}; the board may still finish it, so \
+                 check its revision before trying again"
+            ),
+        )
+    })
 }
 
 /// The envelope a tool call stands for: the arguments with the tool's name as the `command`.
@@ -433,6 +455,21 @@ fn rpc_failure(id: Option<Value>, code: i64, message: &str, status: StatusCode) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A call whose work never finishes (a stalled board) gets a JSON-RPC error when the time
+    /// is up, not silence.
+    #[tokio::test]
+    async fn a_stalled_call_times_out_with_an_error() {
+        let (code, message) = within(Duration::from_millis(50), std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        assert_eq!(code, TIMED_OUT);
+        assert!(message.contains("50ms"), "{message}");
+        assert!(message.contains("may still finish"), "{message}");
+        assert_eq!(CALL_TIMEOUT, Duration::from_secs(120));
+        // Work that finishes in time is passed through.
+        assert_eq!(within(CALL_TIMEOUT, async { 7 }).await.unwrap(), 7);
+    }
 
     #[test]
     fn the_least_recently_used_session_is_dropped_at_the_cap() {

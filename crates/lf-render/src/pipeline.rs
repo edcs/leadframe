@@ -23,6 +23,17 @@ use crate::scene::Scene;
 /// How long `read_pixels` waits for the GPU before giving up.
 #[cfg(not(target_arch = "wasm32"))]
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// For tests: the next readback's wait counts as timed out.
+#[cfg(any(test, feature = "fault-injection"))]
+static TIME_OUT_NEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For tests: the next `read_pixels` finds that the GPU wait timed out and returns `None`.
+#[cfg(any(test, feature = "fault-injection"))]
+#[doc(hidden)]
+pub fn time_out_next_readback() {
+    TIME_OUT_NEXT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -467,12 +478,23 @@ impl Renderer {
             let _ = tx.send(r.is_ok());
         });
         // A hung device mustn't hold the caller for ever.
-        self.device
+        let waited = self
+            .device
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(READBACK_TIMEOUT),
             })
-            .ok()?;
+            .map(|_| ())
+            .map_err(|_| ());
+        // wgpu offers no way to make a real wait time out on demand, so a test replaces the
+        // wait's result with a timeout.
+        #[cfg(any(test, feature = "fault-injection"))]
+        let waited = if TIME_OUT_NEXT.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            Err(())
+        } else {
+            waited
+        };
+        waited.ok()?;
         if !rx.recv().ok()? {
             return None;
         }
@@ -759,4 +781,33 @@ fn layer_uniforms(
         }],
     });
     (buffer, group)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A readback the GPU doesn't finish in time gives up and says so with `None`. Without a
+    /// GPU adapter it says so and passes, unless `LEADFRAME_REQUIRE_RENDER` is set.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_readback_that_times_out_returns_none() {
+        let renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
+            Ok(renderer) => renderer,
+            Err(why) => {
+                let required = std::env::var("LEADFRAME_REQUIRE_RENDER")
+                    .is_ok_and(|v| !v.is_empty() && v != "0");
+                assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+                println!("skipping the readback timeout: {why}");
+                return;
+            }
+        };
+        assert!(
+            renderer.read_pixels().is_some(),
+            "a readback normally works"
+        );
+        time_out_next_readback();
+        let pixels = renderer.read_pixels();
+        assert!(pixels.is_none());
+    }
 }

@@ -14,6 +14,7 @@
 //! a new session the same way, quietly, and sends the request once more.
 
 use std::io;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::http::{Method, Request, StatusCode};
@@ -25,6 +26,25 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 type Http = Client<HttpConnector, Full<Bytes>>;
+
+/// How long the relay waits on the server.
+#[derive(Debug, Clone, Copy)]
+pub struct Timeouts {
+    /// To open a connection.
+    pub connect: Duration,
+    /// For one request, from sending it to reading the whole answer. A little above the
+    /// server's own limit on a tool call, so the server's error arrives first.
+    pub request: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Timeouts {
+        Timeouts {
+            connect: Duration::from_secs(5),
+            request: Duration::from_secs(150),
+        }
+    }
+}
 
 /// The session and protocol version a request carries.
 #[derive(Clone, Copy)]
@@ -57,12 +77,30 @@ struct Reply {
 }
 
 /// Relays `input` to the MCP endpoint at `url` and writes the replies to `output`.
-pub async fn relay<R, W>(url: &str, input: R, mut output: W) -> io::Result<()>
+pub async fn relay<R, W>(url: &str, input: R, output: W) -> io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let client: Http = Client::builder(TokioExecutor::new()).build_http();
+    relay_with(url, input, output, Timeouts::default()).await
+}
+
+/// [`relay`], with the timeouts given. A request that gets no answer in time becomes an error
+/// message for the client, as one to a server that isn't there does.
+pub async fn relay_with<R, W>(
+    url: &str,
+    input: R,
+    mut output: W,
+    timeouts: Timeouts,
+) -> io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut connector = HttpConnector::new();
+    connector.set_connect_timeout(Some(timeouts.connect));
+    let client: Http = Client::builder(TokioExecutor::new()).build(connector);
+    let limit = timeouts.request;
     let mut session: Option<String> = None;
     let mut version: Option<String> = None;
     // The client's `initialize`, to start a new session the same way.
@@ -84,6 +122,7 @@ where
             Method::POST,
             Target::new(&session, &version),
             body.clone(),
+            limit,
         )
         .await;
         if let Ok(reply) = &sent
@@ -91,7 +130,7 @@ where
             && session.is_some()
             && let Some(init) = &initialize
             && *init != body
-            && let Some((new, v)) = reinitialise(&client, url, init.clone()).await
+            && let Some((new, v)) = reinitialise(&client, url, init.clone(), limit).await
         {
             session = Some(new);
             version = v;
@@ -101,6 +140,7 @@ where
                 Method::POST,
                 Target::new(&session, &version),
                 body,
+                limit,
             )
             .await;
         }
@@ -130,6 +170,7 @@ where
             Method::DELETE,
             Target::new(&session, &version),
             Bytes::new(),
+            limit,
         )
         .await;
     }
@@ -142,12 +183,13 @@ async fn reinitialise(
     client: &Http,
     url: &str,
     initialize: Bytes,
+    limit: Duration,
 ) -> Option<(String, Option<String>)> {
     let none = Target {
         session: None,
         version: None,
     };
-    let reply = send(client, url, Method::POST, none, initialize)
+    let reply = send(client, url, Method::POST, none, initialize, limit)
         .await
         .ok()?;
     if !reply.status.is_success() {
@@ -157,7 +199,7 @@ async fn reinitialise(
     let version = negotiated(&reply);
     let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
     let target = Target::new(&session, &version);
-    send(client, url, Method::POST, target, ready.into())
+    send(client, url, Method::POST, target, ready.into(), limit)
         .await
         .ok()?;
     eprintln!("leadframe mcp: the server had forgotten the session; started a new one");
@@ -165,6 +207,20 @@ async fn reinitialise(
 }
 
 async fn send(
+    client: &Http,
+    url: &str,
+    method: Method,
+    target: Target<'_>,
+    body: Bytes,
+    limit: Duration,
+) -> Result<Reply, String> {
+    let secs = limit.as_secs_f64();
+    tokio::time::timeout(limit, exchange(client, url, method, target, body))
+        .await
+        .unwrap_or_else(|_| Err(format!("no answer within {secs} s")))
+}
+
+async fn exchange(
     client: &Http,
     url: &str,
     method: Method,
@@ -224,10 +280,11 @@ fn messages(reply: Reply, id: Option<Value>) -> Vec<String> {
         return Vec::new();
     }
     let found: Vec<String> = if reply.content_type.starts_with("text/event-stream") {
-        text.lines()
-            .filter_map(|l| l.strip_prefix("data:"))
-            .map(|d| d.trim().to_string())
-            .filter(|d| serde_json::from_str::<Value>(d).is_ok())
+        events(&text)
+            .into_iter()
+            // Written back out, so a message that spanned lines is one line again.
+            .filter_map(|d| serde_json::from_str::<Value>(&d).ok())
+            .map(|v| v.to_string())
             .collect()
     } else {
         serde_json::from_str::<Value>(&text)
@@ -247,6 +304,26 @@ fn messages(reply: Reply, id: Option<Value>) -> Vec<String> {
     )
 }
 
+/// The data of each event in a `text/event-stream` body. Events are separated by blank lines;
+/// an event's `data:` lines are joined with a newline, so a message split over several lines
+/// is one message. Other fields (`event:`, `id:`) and comments are skipped.
+fn events(stream: &str) -> Vec<String> {
+    let stream = stream.replace("\r\n", "\n").replace('\r', "\n");
+    let mut found = Vec::new();
+    let mut data: Vec<&str> = Vec::new();
+    for line in stream.split('\n').chain(std::iter::once("")) {
+        if line.is_empty() {
+            if !data.is_empty() {
+                found.push(data.join("\n"));
+                data.clear();
+            }
+        } else if let Some(value) = line.strip_prefix("data:") {
+            data.push(value.strip_prefix(' ').unwrap_or(value));
+        }
+    }
+    found
+}
+
 /// An error message for the request `id`; nothing when it was a notification.
 fn failure(id: Option<Value>, message: &str) -> Vec<String> {
     match id {
@@ -258,5 +335,32 @@ fn failure(id: Option<Value>, message: &str) -> Vec<String> {
             eprintln!("leadframe mcp: {message}");
             Vec::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_event_over_two_data_lines_is_one_message() {
+        let stream =
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\ndata: \"id\":1}\n\ndata: {\"id\":2}\n\n";
+        let reply = Reply {
+            status: StatusCode::OK,
+            session: None,
+            content_type: "text/event-stream".into(),
+            body: Bytes::from(stream),
+        };
+        let lines = messages(reply, Some(json!(1)));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], r#"{"id":1,"jsonrpc":"2.0"}"#);
+        assert_eq!(lines[1], r#"{"id":2}"#);
+    }
+
+    #[test]
+    fn events_end_at_blank_lines_and_the_end_of_the_stream() {
+        assert_eq!(events("data: a\r\n\r\ndata:b\n"), ["a", "b"]);
+        assert!(events(": comment\nevent: ping\n\n").is_empty());
     }
 }

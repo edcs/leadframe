@@ -733,3 +733,83 @@ async fn the_bridge_forwards_the_negotiated_version_and_keeps_notification_error
     }
     assert!(heads[3].starts_with("delete"), "{}", heads[3]);
 }
+
+/// A server that takes the request and never answers gives the client an error for it once
+/// the request timeout is up, and the bridge carries on with the next line.
+#[tokio::test]
+async fn the_bridge_gives_up_on_a_stalled_server() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    // Accepts and reads, but never replies.
+    let stalled = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    let input = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\"}\n\
+                 {\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n";
+    let mut output = Vec::new();
+    let started = std::time::Instant::now();
+    timeout(
+        Duration::from_secs(20),
+        lf_server::bridge::relay_with(
+            &format!("http://{addr}/mcp"),
+            input.as_bytes(),
+            &mut output,
+            lf_server::bridge::Timeouts {
+                connect: Duration::from_secs(5),
+                request: Duration::from_millis(300),
+            },
+        ),
+    )
+    .await
+    .expect("the bridge didn't hang")
+    .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let lines: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (line, id) in lines.iter().zip([4, 5]) {
+        assert_eq!(line["id"], id);
+        let message = line["error"]["message"].as_str().unwrap();
+        assert!(message.contains("no answer within"), "{message}");
+    }
+    stalled.abort();
+}
+
+/// An address that never completes a connection gives up at the connect timeout. On a network
+/// with no route at all the connect fails at once, which the same error covers.
+#[tokio::test]
+async fn the_bridge_gives_up_on_a_connection_that_never_opens() {
+    let mut output = Vec::new();
+    let started = std::time::Instant::now();
+    timeout(
+        Duration::from_secs(20),
+        lf_server::bridge::relay_with(
+            // TEST-NET-1: reserved, so nothing answers.
+            "http://192.0.2.1:4310/mcp",
+            &b"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}\n"[..],
+            &mut output,
+            lf_server::bridge::Timeouts {
+                connect: Duration::from_millis(300),
+                request: Duration::from_secs(60),
+            },
+        ),
+    )
+    .await
+    .expect("the bridge didn't hang")
+    .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let reply: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(reply["id"], 8);
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("can't reach")
+    );
+}

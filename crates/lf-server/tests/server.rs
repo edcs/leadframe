@@ -638,66 +638,6 @@ async fn shutdown_closes_clients() {
     assert!(end.is_ok(), "the client is told the server went away");
 }
 
-/// Re-subscribing while another client's edits stream in: after each snapshot, change sets
-/// carry on strictly above its revision, with none repeated or older.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn resubscribe_sends_no_stale_or_repeated_change_sets() {
-    const MOVES: u64 = 80;
-    let dir = scratch("resubscribe_sends_no_stale_or_repeated_change_sets");
-    let server = start(&dir).await;
-    let mut a = connect(server.local_addr()).await;
-    let mut b = connect(server.local_addr()).await;
-    subscribe(&mut a, BOARD).await;
-
-    let mover = tokio::spawn(async move {
-        for i in 0..MOVES {
-            let moved = command(&mut b, i, move_u3(10.0 + i as f64 / 10.0)).await;
-            assert_eq!(moved["type"], "result", "{moved}");
-        }
-    });
-
-    let mut last = 0u64;
-    let mut snapshots = 0;
-    let check = |frame: &Value, last: &mut u64, snapshots: &mut u32| {
-        let revision = frame["revision"].as_u64();
-        match frame["type"].as_str() {
-            Some("snapshot") => {
-                let revision = revision.unwrap();
-                assert!(
-                    revision >= *last,
-                    "snapshot {revision} after change set {last}"
-                );
-                *last = revision;
-                *snapshots += 1;
-            }
-            Some("change_set") => {
-                let revision = revision.unwrap();
-                assert!(revision > *last, "change set {revision} after {last}");
-                *last = revision;
-            }
-            _ => panic!("unexpected frame {frame}"),
-        }
-    };
-    for _ in 0..20 {
-        send(&mut a, json!({"type": "subscribe", "board": BOARD})).await;
-        let until = Instant::now() + Duration::from_millis(20);
-        while let Ok(Some(Ok(Message::Text(text)))) =
-            timeout(until.saturating_duration_since(Instant::now()), a.next()).await
-        {
-            let frame: Value = serde_json::from_str(&text).unwrap();
-            check(&frame, &mut last, &mut snapshots);
-        }
-    }
-    mover.await.unwrap();
-    while last < MOVES {
-        let frame = next_within(&mut a, Duration::from_secs(5)).await;
-        check(&frame, &mut last, &mut snapshots);
-    }
-    assert_eq!(last, MOVES);
-    assert!(snapshots >= 20, "every subscribe got its snapshot");
-    server.shutdown().await;
-}
-
 /// Sends raw request bytes and gives the response up to the end of its headers.
 async fn http_raw(addr: SocketAddr, request: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

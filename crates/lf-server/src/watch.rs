@@ -72,7 +72,9 @@ impl Watcher {
         })
     }
 
-    /// Starts watching a board's file.
+    /// Starts watching a board's file, then asks its session to check the file once. The
+    /// board is a target before the directory is watched, and the check comes after, so an
+    /// edit made between the board being read and the watch starting isn't lost.
     pub fn add(&self, board: &SessionHandle) -> io::Result<()> {
         let dir = board
             .path()
@@ -80,13 +82,18 @@ impl Watcher {
             .ok_or_else(|| io::Error::other("the board file has no directory"))?
             .to_path_buf();
         let mut directories = lock(&self.directories);
+        lock(&self.targets).push(board.clone());
         if !directories.contains(&dir) {
-            lock(&self.debouncer)
+            let watched = lock(&self.debouncer)
                 .watch(&dir, RecursiveMode::NonRecursive)
-                .map_err(io::Error::other)?;
+                .map_err(io::Error::other);
+            if let Err(e) = watched {
+                lock(&self.targets).pop();
+                return Err(e);
+            }
             directories.insert(dir);
         }
-        lock(&self.targets).push(board.clone());
+        board.disk_changed();
         Ok(())
     }
 }
@@ -107,4 +114,44 @@ fn names_file(event_path: &Path, board: &Path) -> bool {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A board edited after it was read and before it was watched is looked at once the
+    /// watch starts: the session reloads it and says so.
+    #[tokio::test]
+    async fn adding_a_board_queues_a_disk_check() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-watch/add");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb");
+        let file = dir.join("pic_programmer.kicad_pcb");
+        std::fs::copy(demo, &file).unwrap();
+        let doc = lf_api::Document::open(
+            &file.canonicalize().unwrap(),
+            "pic_programmer.kicad_pcb".into(),
+        )
+        .unwrap();
+        let board = SessionHandle::spawn(doc).unwrap();
+        let mut events = board.subscribe().await.unwrap().events;
+
+        let mut text = std::fs::read(&file).unwrap();
+        text.push(b'\n');
+        std::fs::write(&file, text).unwrap();
+
+        Watcher::new().unwrap().add(&board).unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("the session checked the file")
+            .unwrap();
+        assert!(
+            frame.contains("board_reloaded") || frame.contains("snapshot"),
+            "{frame}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

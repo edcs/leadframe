@@ -17,11 +17,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use axum::extract::ws::Utf8Bytes;
 use lf_api::{ApiError, BoardInfo, Command, Document, Envelope, board_info};
 use lf_commit::Origin;
 use serde_json::{Map, Value, json};
+use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 
 use crate::render::{self, RenderInput, RenderRequest};
@@ -60,8 +62,17 @@ enum Request {
     Reload {
         reply: oneshot::Sender<Result<(), ApiError>>,
     },
-    DiskChanged,
+    /// Look at the file on disk. `retry` is true when the session's own timer asked, after a
+    /// check that couldn't read the file, and false for a file event.
+    DiskChanged {
+        retry: bool,
+    },
 }
+
+/// How long to wait before looking again at a file that couldn't be read.
+const RETRY_AFTER: Duration = Duration::from_millis(500);
+/// How many times in a row a file that couldn't be read is looked at again.
+const MAX_RETRIES: u8 = 3;
 
 /// A handle to a board's session. Cloning it is cheap; the session ends when every handle is
 /// dropped.
@@ -69,7 +80,10 @@ enum Request {
 pub struct SessionHandle {
     key: Arc<str>,
     path: Arc<PathBuf>,
-    requests: mpsc::UnboundedSender<Request>,
+    // Unbounded, and bounded in practice: a WebSocket client awaits each command before it
+    // reads the next frame (see `ws`), so it has one request in flight, and `disk_changed`
+    // queues at most one check at a time. MCP calls are one request each.
+    requests: UnboundedSender<Request>,
     /// A disk check is queued and hasn't started, so another event needn't queue one.
     disk_check_queued: Arc<AtomicBool>,
 }
@@ -91,6 +105,9 @@ impl SessionHandle {
             conflict: None,
             disk_check_queued,
             snapshot: None,
+            retry: handle.requests.downgrade(),
+            retries: 0,
+            retry_after: RETRY_AFTER,
         };
         std::thread::Builder::new()
             .name(format!("board {}", handle.key))
@@ -141,11 +158,27 @@ impl SessionHandle {
         request: RenderRequest,
         expected_revision: Option<u64>,
     ) -> Result<Value, ApiError> {
+        self.render_with(request, expected_revision, render::render)
+            .await
+    }
+
+    /// [`SessionHandle::render`], with the drawing given.
+    async fn render_with<D>(
+        &self,
+        request: RenderRequest,
+        expected_revision: Option<u64>,
+        draw: D,
+    ) -> Result<Value, ApiError>
+    where
+        D: FnOnce(RenderInput, &RenderRequest) -> Result<lf_api::RenderedPng, ApiError>
+            + Send
+            + 'static,
+    {
         render::check(&request)?;
         // One render at a time across the server, taken before the board is copied: each
         // render holds a copy of the board and its scene, and the GPU draws one at a time
         // anyway.
-        let _turn = RENDERS
+        let turn = RENDERS
             .acquire()
             .await
             .map_err(|_| ApiError::internal("the renderer has shut down"))?;
@@ -155,9 +188,14 @@ impl SessionHandle {
             reply,
         })?;
         let input = answer.await.map_err(|_| gone())??;
-        let picture = tokio::task::spawn_blocking(move || render::render(input, &request))
-            .await
-            .map_err(|e| ApiError::internal(format!("rendering failed: {e}")))??;
+        // The turn goes with the drawing: a caller that gives up, and drops this future, mustn't
+        // free it while the blocking pool is still drawing.
+        let picture = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            draw(input, &request)
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("rendering failed: {e}")))??;
         serde_json::to_value(picture)
             .map_err(|e| ApiError::internal(format!("the picture can't be sent: {e}")))
     }
@@ -187,7 +225,7 @@ impl SessionHandle {
     /// several calls before the session gets to it make one check.
     pub fn disk_changed(&self) {
         if !self.disk_check_queued.swap(true, Ordering::AcqRel) {
-            let _ = self.requests.send(Request::DiskChanged);
+            let _ = self.requests.send(Request::DiskChanged { retry: false });
         }
     }
 
@@ -213,6 +251,11 @@ struct Session {
     /// The last snapshot made and the revision it shows, for subscribers that come before
     /// the board changes again.
     snapshot: Option<(u64, Frame)>,
+    /// How the session asks itself to look at the file again.
+    retry: WeakUnboundedSender<Request>,
+    /// How many looks in a row have failed to read the file.
+    retries: u8,
+    retry_after: Duration,
 }
 
 impl Session {
@@ -258,10 +301,7 @@ impl Session {
                     let result = self.doc.reload().map(|()| self.reloaded());
                     let _ = reply.send(result);
                 }
-                Request::DiskChanged => {
-                    self.disk_check_queued.store(false, Ordering::Release);
-                    self.check_disk();
-                }
+                Request::DiskChanged { retry } => self.disk_requested(retry),
             }
         }
     }
@@ -301,9 +341,23 @@ impl Session {
         })
     }
 
+    /// A queued check has come up. A file event (`retry` false) starts the count of failed
+    /// looks afresh; the session's own timer does not.
+    fn disk_requested(&mut self, retry: bool) {
+        self.disk_check_queued.store(false, Ordering::Release);
+        if !retry {
+            self.retries = 0;
+        }
+        self.check_disk();
+    }
+
     /// Looks at the board's file after the watcher saw it change.
     fn check_disk(&mut self) {
-        match disk_state(&self.doc) {
+        let state = disk_state(&self.doc);
+        if !matches!(state, DiskState::Unreadable(_) | DiskState::Changed { .. }) {
+            self.retries = 0;
+        }
+        match state {
             DiskState::Unchanged => {
                 // Back to the file the document knows, such as after the session's own save.
                 self.conflict = None;
@@ -313,8 +367,10 @@ impl Session {
             }
             DiskState::Unreadable(e) => {
                 tracing::warn!("{} can't be read now: {e}", self.doc.key);
+                self.retry_later();
             }
             DiskState::Changed { hash, .. } if self.doc.dirty => {
+                self.retries = 0;
                 if self.conflict != Some(hash) {
                     self.conflict = Some(hash);
                     tracing::info!(
@@ -326,12 +382,45 @@ impl Session {
             }
             DiskState::Changed { bytes, .. } => match self.doc.reload_from(bytes) {
                 Ok(()) => {
+                    self.retries = 0;
                     tracing::info!("{} changed on disk; reloaded", self.doc.key);
                     self.reloaded();
                 }
-                // Perhaps half written: the next change event tries again.
-                Err(e) => tracing::info!("{} changed on disk but not reloaded: {e}", self.doc.key),
+                // Perhaps half written: the next change event tries again, and so does a
+                // timer, in case no event comes.
+                Err(e) => {
+                    tracing::info!("{} changed on disk but not reloaded: {e}", self.doc.key);
+                    self.retry_later();
+                }
             },
+        }
+    }
+
+    /// After a check that couldn't read the file: queues one more check after a delay, up to
+    /// [`MAX_RETRIES`] in a row. The editor that wrote the file may send no further event.
+    fn retry_later(&mut self) {
+        if self.retries >= MAX_RETRIES {
+            return;
+        }
+        self.retries += 1;
+        let (retry, queued, after) = (
+            self.retry.clone(),
+            self.disk_check_queued.clone(),
+            self.retry_after,
+        );
+        let spawned = std::thread::Builder::new()
+            .name(format!("retry {}", self.doc.key))
+            .spawn(move || {
+                std::thread::sleep(after);
+                // The session may have ended, or a file event queued a check already.
+                if let Some(requests) = retry.upgrade()
+                    && !queued.swap(true, Ordering::AcqRel)
+                {
+                    let _ = requests.send(Request::DiskChanged { retry: true });
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("{}: can't schedule another look: {e}", self.doc.key);
         }
     }
 
@@ -429,6 +518,9 @@ mod tests {
             conflict: None,
             disk_check_queued: Arc::default(),
             snapshot: None,
+            retry: mpsc::unbounded_channel().0.downgrade(),
+            retries: 0,
+            retry_after: Duration::from_millis(10),
         }
     }
 
@@ -465,5 +557,105 @@ mod tests {
         let _listening = session.events.subscribe();
         session.reloaded();
         assert!(session.snapshot.is_some());
+    }
+
+    /// A file that can't be read back (here, one cut off partway) is looked at again after a
+    /// delay, up to three times, and a file event starts the count afresh.
+    #[test]
+    fn a_failed_check_schedules_a_retry() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-session/retry");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pic_programmer.kicad_pcb");
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb");
+        std::fs::copy(demo, &file).unwrap();
+        let doc = Document::open(&file.canonicalize().unwrap(), "pic.kicad_pcb".into()).unwrap();
+        let (requests, mut queue) = mpsc::unbounded_channel();
+        let mut session = Session {
+            doc,
+            events: broadcast::channel(BROADCAST_CAPACITY).0,
+            conflict: None,
+            disk_check_queued: Arc::default(),
+            snapshot: None,
+            retry: requests.downgrade(),
+            retries: 0,
+            retry_after: Duration::from_millis(10),
+        };
+        std::fs::write(&file, "(kicad_pcb (version 2026").unwrap();
+
+        let mut tries = 0;
+        session.check_disk();
+        loop {
+            let waited = std::time::Instant::now();
+            let got = loop {
+                match queue.try_recv() {
+                    Ok(request) => break Some(request),
+                    Err(_) if waited.elapsed() < Duration::from_millis(300) => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break None,
+                }
+            };
+            let Some(Request::DiskChanged { retry: true }) = got else {
+                assert!(got.is_none(), "only retries are queued");
+                break;
+            };
+            tries += 1;
+            session.disk_requested(true);
+        }
+        assert_eq!(tries, MAX_RETRIES, "the first check and each retry fail");
+
+        // A file event is a fresh start.
+        session.disk_requested(false);
+        let retry = queue.blocking_recv().unwrap();
+        assert!(matches!(retry, Request::DiskChanged { retry: true }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A render whose caller gives up keeps its turn until the drawing ends.
+    #[tokio::test]
+    async fn an_abandoned_render_holds_its_turn_until_it_is_drawn() {
+        let handle = SessionHandle::spawn(demo()).unwrap();
+        let (started_tx, started) = std::sync::mpsc::channel();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let request = RenderRequest {
+            center: None,
+            width_mm: None,
+            layers: None,
+            px: Some(16),
+        };
+        let caller = {
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                handle
+                    .render_with(request, None, move |_, _| {
+                        started_tx.send(()).unwrap();
+                        let _ = finished.recv();
+                        Err(ApiError::internal("test draw"))
+                    })
+                    .await
+            })
+        };
+        tokio::task::spawn_blocking(move || started.recv().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(RENDERS.available_permits(), 0, "drawing holds the turn");
+        caller.abort();
+        let _ = caller.await;
+        assert_eq!(
+            RENDERS.available_permits(),
+            0,
+            "an abandoned render still holds it"
+        );
+
+        finish.send(()).unwrap();
+        for _ in 0..200 {
+            if RENDERS.available_permits() == 1 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the turn was never given back");
     }
 }

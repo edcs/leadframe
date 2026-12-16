@@ -29,6 +29,7 @@
 //! `snapshot` instead, so it never holds up the board or other clients.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::Ordering;
 
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
@@ -43,7 +44,7 @@ use tokio::task::JoinHandle;
 
 use crate::AppState;
 use crate::guard::{forbidden, request_host};
-use crate::session::{Frame, SessionHandle};
+use crate::session::{Frame, SessionHandle, Subscription};
 
 /// How many frames may wait for a client's socket before the board's frames are held back
 /// (and the client resynced if it falls further behind).
@@ -186,30 +187,15 @@ impl Client<'_> {
         }
     }
 
-    /// Subscribes to a board, replacing any subscription this client has to it. The old
-    /// forwarder is stopped and waited for before the new subscription starts, so nothing it
-    /// held can follow the new snapshot, and nothing reaches the client twice. Ok(false) when
-    /// the client has gone.
+    /// Subscribes to a board, replacing any subscription this client has to it. See
+    /// [`hand_over`]. Ok(false) when the client has gone.
     async fn resubscribe(&mut self, name: &str) -> Result<bool, ApiError> {
         let board = self.state.project.board(name).await?;
-        if let Some(old) = self.forwarders.remove(board.key()) {
-            old.abort();
-            // Cancelled or finished, it has stopped sending either way.
-            let _ = old.await;
-        }
-        let subscription = board.subscribe().await?;
-        for frame in subscription.frames {
-            if self.outgoing.send(frame).await.is_err() {
-                return Ok(false);
-            }
-        }
-        let forwarder = tokio::spawn(forward(
-            board.clone(),
-            subscription.events,
-            self.outgoing.clone(),
-        ));
-        self.forwarders.insert(board.key().to_string(), forwarder);
-        Ok(true)
+        let asking = board.clone();
+        hand_over(&mut self.forwarders, &self.outgoing, &board, || {
+            asking.subscribe()
+        })
+        .await
     }
 
     async fn send(&self, frame: Value) -> bool {
@@ -220,13 +206,69 @@ impl Client<'_> {
     }
 }
 
+/// Replaces a client's subscription to `board`. The new subscription is made first, so a
+/// failure leaves the old one running. Then the old forwarder is stopped and waited for, so
+/// nothing it held can follow the new snapshot, and the snapshot's frames are sent and a new
+/// forwarder started.
+///
+/// Changes made while the subscription is being made reach the client twice. If the board is
+/// at N when the snapshot is taken, the old forwarder may pass on N+1 before it is stopped, so
+/// the client sees N+1, then snapshot N, then N+1 from the new forwarder. The snapshot resets
+/// the client's view to N, and the repeat brings it back to N+1. If the old forwarder was in
+/// the middle of a resync of its own, the client sees its snapshot M (M >= N), then snapshot
+/// N, then N+1 up to M again. Nothing is lost, and every snapshot resets the viewer.
+/// Ok(false) when the client has gone.
+async fn hand_over<F, Fut>(
+    forwarders: &mut HashMap<String, JoinHandle<()>>,
+    outgoing: &mpsc::Sender<Frame>,
+    board: &SessionHandle,
+    subscribe: F,
+) -> Result<bool, ApiError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Subscription, ApiError>>,
+{
+    let subscription = subscribe().await?;
+    if let Some(old) = forwarders.remove(board.key()) {
+        old.abort();
+        // Cancelled or finished, it has stopped sending either way.
+        let _ = old.await;
+    }
+    for frame in subscription.frames {
+        if outgoing.send(frame).await.is_err() {
+            return Ok(false);
+        }
+    }
+    let forwarder = tokio::spawn(forward(
+        board.clone(),
+        subscription.events,
+        outgoing.clone(),
+    ));
+    forwarders.insert(board.key().to_string(), forwarder);
+    Ok(true)
+}
+
 /// Passes a board's broadcasts to one client. If the client fell so far behind that frames
 /// were dropped, it is sent a fresh snapshot and carries on from there.
 async fn forward(
     board: SessionHandle,
-    mut events: broadcast::Receiver<Frame>,
+    events: broadcast::Receiver<Frame>,
     outgoing: mpsc::Sender<Frame>,
 ) {
+    let key = board.key().to_string();
+    forward_with(&key, events, outgoing, || board.subscribe()).await;
+}
+
+/// [`forward`], with the way to subscribe again given.
+async fn forward_with<F, Fut>(
+    key: &str,
+    mut events: broadcast::Receiver<Frame>,
+    outgoing: mpsc::Sender<Frame>,
+    mut subscribe: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<Subscription, ApiError>>,
+{
     loop {
         match events.recv().await {
             Ok(frame) => {
@@ -235,20 +277,13 @@ async fn forward(
                 }
             }
             Err(broadcast::error::RecvError::Lagged(missed)) => {
-                tracing::info!(
-                    "a client of {} missed {missed} frames; sending a snapshot",
-                    board.key()
-                );
-                let subscription = match board.subscribe().await {
+                tracing::info!("a client of {key} missed {missed} frames; sending a snapshot");
+                let subscription = match subscribe().await {
                     Ok(subscription) => subscription,
                     Err(e) => {
                         // Tell the client, which would otherwise wait on a board that has
                         // gone quiet; an error with no id answers no command.
-                        let frame = serde_json::json!({
-                            "type": "error",
-                            "id": null,
-                            "error": e,
-                        });
+                        let frame = error_frame(None, &e);
                         let _ = outgoing.send(Frame::from(frame.to_string())).await;
                         return;
                     }
@@ -524,6 +559,178 @@ mod tests {
         for (_, forwarder) in client.forwarders.drain() {
             forwarder.abort();
         }
+    }
+
+    /// A subscription that can't be made leaves the client's old one running.
+    #[tokio::test]
+    async fn a_failed_subscribe_keeps_the_old_subscription() {
+        let board = demo_board();
+        let (outgoing, mut queue) = mpsc::channel(OUTGOING_CAPACITY);
+        let mut forwarders = HashMap::new();
+        assert!(
+            hand_over(&mut forwarders, &outgoing, &board, || board.subscribe())
+                .await
+                .unwrap()
+        );
+        let snapshot: Value = serde_json::from_str(&queue.recv().await.unwrap()).unwrap();
+        assert_eq!(snapshot["type"], "snapshot");
+
+        let failed = hand_over(&mut forwarders, &outgoing, &board, || async {
+            Err(ApiError::internal("no subscription today"))
+        })
+        .await;
+        assert_eq!(failed.unwrap_err().message, "no subscription today");
+        assert!(!forwarders[board.key()].is_finished());
+
+        move_footprint(&board, 1.0).await;
+        let next: Value = serde_json::from_str(&queue.recv().await.unwrap()).unwrap();
+        assert_eq!(next["type"], "change_set");
+        assert_eq!(next["revision"], 1);
+        forwarders.drain().for_each(|(_, f)| f.abort());
+    }
+
+    /// The handover at known revisions: the old forwarder has passed on revisions 1 to 5, the
+    /// new snapshot is revision 5, and the next change arrives once, as revision 6.
+    #[tokio::test]
+    async fn a_handover_sends_the_snapshot_then_each_change_once() {
+        let board = demo_board();
+        let (outgoing, mut queue) = mpsc::channel(OUTGOING_CAPACITY);
+        let mut forwarders = HashMap::new();
+        assert!(
+            hand_over(&mut forwarders, &outgoing, &board, || board.subscribe())
+                .await
+                .unwrap()
+        );
+        queue.recv().await.unwrap();
+        for i in 1..=5 {
+            move_footprint(&board, f64::from(i)).await;
+        }
+        for revision in 1..=5 {
+            let frame: Value = serde_json::from_str(&queue.recv().await.unwrap()).unwrap();
+            assert_eq!(frame["revision"], revision);
+        }
+
+        assert!(
+            hand_over(&mut forwarders, &outgoing, &board, || board.subscribe())
+                .await
+                .unwrap()
+        );
+        let snapshot: Value = serde_json::from_str(&queue.recv().await.unwrap()).unwrap();
+        assert_eq!(
+            (snapshot["type"].as_str(), snapshot["revision"].as_u64()),
+            (Some("snapshot"), Some(5))
+        );
+        assert!(
+            queue.try_recv().is_err(),
+            "nothing follows the snapshot yet"
+        );
+
+        move_footprint(&board, 6.0).await;
+        let next: Value = serde_json::from_str(&queue.recv().await.unwrap()).unwrap();
+        assert_eq!(
+            (next["type"].as_str(), next["revision"].as_u64()),
+            (Some("change_set"), Some(6))
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(queue.try_recv().is_err(), "the change came once");
+        assert_eq!(forwarders.len(), 1);
+        forwarders.drain().for_each(|(_, f)| f.abort());
+    }
+
+    /// A change that lands while the new subscription is being made, and that the old forwarder
+    /// passes on before it is stopped: the client gets it, the snapshot, and it again.
+    #[tokio::test]
+    async fn a_change_during_the_handover_is_not_lost() {
+        let board = demo_board();
+        let (outgoing, mut queue) = mpsc::channel(OUTGOING_CAPACITY);
+        let mut forwarders = HashMap::new();
+        assert!(
+            hand_over(&mut forwarders, &outgoing, &board, || board.subscribe())
+                .await
+                .unwrap()
+        );
+        queue.recv().await.unwrap();
+        for i in 1..=5 {
+            move_footprint(&board, f64::from(i)).await;
+        }
+        for _ in 1..=5 {
+            queue.recv().await.unwrap();
+        }
+
+        let probe = &outgoing;
+        assert!(
+            hand_over(&mut forwarders, &outgoing, &board, || async {
+                let subscription = board.subscribe().await?;
+                move_footprint(&board, 6.0).await;
+                // Wait for the old forwarder to put revision 6 on the client's queue.
+                while probe.capacity() == OUTGOING_CAPACITY {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                Ok(subscription)
+            })
+            .await
+            .unwrap()
+        );
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let frame: Value = serde_json::from_str(&queue.recv().await.unwrap()).unwrap();
+            seen.push((
+                frame["type"].as_str().unwrap().to_string(),
+                frame["revision"].as_u64().unwrap(),
+            ));
+        }
+        assert_eq!(
+            seen,
+            [
+                ("change_set".to_string(), 6),
+                ("snapshot".to_string(), 5),
+                ("change_set".to_string(), 6),
+            ]
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(queue.try_recv().is_err(), "nothing more follows");
+        forwarders.drain().for_each(|(_, f)| f.abort());
+    }
+
+    /// A client that lagged and then can't be resynced is told, with an error that answers
+    /// no command.
+    #[tokio::test]
+    async fn a_lag_then_a_failed_subscribe_sends_an_error_frame() {
+        let (events, receiver) = broadcast::channel::<Frame>(2);
+        for i in 0..5 {
+            events.send(Frame::from(format!("{i}"))).unwrap();
+        }
+        let (outgoing, mut queue) = mpsc::channel(OUTGOING_CAPACITY);
+        forward_with("board", receiver, outgoing, || async {
+            Err(ApiError::internal("the session has ended"))
+        })
+        .await;
+        let frame: Value = serde_json::from_str(&queue.recv().await.unwrap()).unwrap();
+        assert_eq!(frame["type"], "error");
+        assert!(frame["id"].is_null());
+        assert_eq!(frame["error"]["message"], "the session has ended");
+        assert!(queue.recv().await.is_none(), "the forwarder ended");
+    }
+
+    fn demo_board() -> SessionHandle {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb")
+            .canonicalize()
+            .unwrap();
+        let doc = lf_api::Document::open(&path, "pic_programmer.kicad_pcb".into()).unwrap();
+        SessionHandle::spawn(doc).unwrap()
+    }
+
+    async fn move_footprint(board: &SessionHandle, x: f64) {
+        let command = lf_api::Command::MoveFootprint {
+            id: "U3".into(),
+            x,
+            y: 20.0,
+        };
+        board
+            .execute(Envelope::new(command), Origin::Server)
+            .await
+            .unwrap();
     }
 
     #[test]

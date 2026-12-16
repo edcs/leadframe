@@ -165,3 +165,57 @@ impl Project {
 fn to_json<T: Serialize>(value: &T) -> Result<Value, ApiError> {
     serde_json::to_value(value).map_err(|e| ApiError::internal(format!("result: {e}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An open board answers at once while another board's slow open holds the opening
+    /// lock; a board that isn't open yet waits its turn.
+    #[tokio::test]
+    async fn an_open_board_answers_while_another_is_opening() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-project/opening");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let demos = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/demos");
+        std::fs::copy(
+            demos.join("pic_programmer/pic_programmer.kicad_pcb"),
+            dir.join("small.kicad_pcb"),
+        )
+        .unwrap();
+        std::fs::copy(
+            demos.join("pic_programmer/pic_programmer.kicad_pcb"),
+            dir.join("big.kicad_pcb"),
+        )
+        .unwrap();
+        let project = std::sync::Arc::new(Project::new(&dir).unwrap());
+        project.open("small.kicad_pcb").await.unwrap();
+
+        // What a slow open of another board holds for as long as it takes.
+        let slow_open = project.opening.lock().await;
+        let answered = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            project.open("small.kicad_pcb"),
+        )
+        .await;
+        assert!(answered.is_ok(), "an open board waited for another's open");
+
+        let waiting = tokio::spawn({
+            let project = project.clone();
+            async move {
+                project
+                    .open("big.kicad_pcb")
+                    .await
+                    .map(|b| b.key().to_string())
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            !waiting.is_finished(),
+            "a board not yet open waits its turn"
+        );
+        drop(slow_open);
+        assert_eq!(waiting.await.unwrap().unwrap(), "big.kicad_pcb");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
