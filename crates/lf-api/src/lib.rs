@@ -24,5 +24,5 @@ pub use error::{ApiError, ErrorCode};
 pub use result::{
     BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangedItem, FieldInfo, FootprintDetail,
     FootprintList, FootprintSummary, ItemDetail, ItemSummary, LayerInfo, Mutation, OpenBoards,
-    PadInfo, PointMm, RenderedPng, Saved,
+    PadInfo, PointMm, ReadWarning, RenderedPng, Saved,
 };

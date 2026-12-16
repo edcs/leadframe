@@ -215,6 +215,7 @@ pub fn board_info(doc: &Document) -> BoardInfo {
         lossless_save: doc.lossy.is_none(),
         lossy_reason: doc.lossy.clone(),
         project_loaded: doc.project.is_some(),
+        warnings: doc.warnings.clone(),
     }
 }
 

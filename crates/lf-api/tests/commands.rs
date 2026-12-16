@@ -870,3 +870,56 @@ fn get_item_names_every_item_by_its_id() {
         assert!(own.contains(&format!("(uuid \"{id}\")")), "{own}");
     }
 }
+
+/// What the reader leaves out, as KiCad's does, is reported by kind and count when the board
+/// opens, and the board can still be saved.
+#[test]
+fn open_board_reports_what_the_reader_left_out() {
+    let dir = scratch("read_warnings");
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+        (segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-000000000001\"))\n\
+        (segment (start 0 1) (end 1 1) (width 0.2) (layer \"B.Mask\") (uuid \"00000000-0000-0000-0000-000000000002\"))\n\
+        (arc (start 0 0) (mid 1 0) (end 2 0) (width 0.2) (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000003\"))\n\
+        (segment (start 0 2) (end 1 2) (width 0.2) (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000004\"))\n\
+        )\n";
+    std::fs::write(dir.join("drops.kicad_pcb"), text).unwrap();
+    let mut ws = Workspace::new(&dir);
+    let opened = run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "drops.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let info = &opened;
+    assert_eq!(
+        info["warnings"],
+        serde_json::json!([
+            {"kind": "straight_arc_read_as_segment", "count": 1},
+            {"kind": "track_on_non_copper_layer", "count": 2},
+        ]),
+        "{info}"
+    );
+    assert_eq!(info["lossless_save"], true, "{info}");
+    let listed = run(&mut ws, Command::ListOpen).unwrap();
+    assert_eq!(listed["boards"][0]["warnings"], info["warnings"]);
+    // Saving is allowed, and writes the board as it was read.
+    run(&mut ws, Command::Save { force: false }).unwrap();
+    let saved = std::fs::read_to_string(dir.join("drops.kicad_pcb")).unwrap();
+    // The F.Cu segment and the straight arc, now a segment; the other two are gone.
+    assert_eq!(saved.matches("(segment").count(), 2, "{saved}");
+    assert!(!saved.contains("(arc"), "{saved}");
+
+    // A board with nothing left out says so with an empty list.
+    let clean =
+        "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\"))\n";
+    std::fs::write(dir.join("clean.kicad_pcb"), clean).unwrap();
+    let opened = run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "clean.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(opened["warnings"], serde_json::json!([]));
+}

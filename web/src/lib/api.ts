@@ -94,6 +94,10 @@ export type BoardInfo = {
    */
   project_loaded: boolean;
   revision: number;
+  /**
+   * What the reader left out of the file or changed when it opened it, by kind, as KiCad's own reader does. Empty for most boards. Saving is allowed, and writes the board without what was left out.
+   */
+  warnings: ReadWarning[];
 };
 
 /**
@@ -600,6 +604,20 @@ export type PadInfo = {
 export type PointMm = {
   x: number;
   y: number;
+};
+
+/**
+ * Items of one kind that the reader left out of the file, or changed, when it opened it.
+ */
+export type ReadWarning = {
+  /**
+   * How many items, or layer names, of this kind.
+   */
+  count: number;
+  /**
+   * `track_on_non_copper_layer` and `arc_on_non_copper_layer` (a track or arc track on a layer that isn't copper, left out), `straight_arc_read_as_segment` (an arc track whose points are in line, read as a straight track), `zone_without_outline` (a zone with no corners, left out), `generator_without_members` (a tuning pattern or via stack with no members, left out), or `unknown_layer_read_as_rescue` (a layer name the board hasn't got, read as the Rescue layer).
+   */
+  kind: string;
 };
 
 /**

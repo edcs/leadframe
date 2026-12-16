@@ -21,7 +21,11 @@ pub use normalise::{normalise_as_saved, normalise_as_saved_keeping_keys};
 pub use project::parse_project;
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::read_project;
-pub use reader::{ItemTree, ReadError, item_from_sexpr, item_from_sexpr_in, read_board};
+pub use reader::{
+    DROP_ARC_OFF_COPPER, DROP_GENERATOR_WITHOUT_MEMBERS, DROP_STRAIGHT_ARC, DROP_TRACK_OFF_COPPER,
+    DROP_UNKNOWN_LAYER, DROP_ZONE_WITHOUT_OUTLINE, ItemTree, ReadDrop, ReadError, item_from_sexpr,
+    item_from_sexpr_in, read_board, read_board_reporting,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use save::save_atomic;
 pub use writer::{

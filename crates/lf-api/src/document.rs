@@ -10,10 +10,11 @@ use std::path::{Path, PathBuf};
 use lf_board::{Board, BoardChild, BoardItem, ItemId, ProjectSettings};
 use lf_commit::History;
 use lf_geom::EdaAngle;
-use lf_pcb_io::{WriteError, read_board, write_board};
+use lf_pcb_io::{WriteError, read_board, read_board_reporting, write_board};
 use sha2::{Digest, Sha256};
 
 use crate::error::{ApiError, ErrorCode};
+use crate::result::ReadWarning;
 
 /// An open board.
 #[derive(Debug, Clone)]
@@ -32,6 +33,9 @@ pub struct Document {
     pub disk_hash: [u8; 32],
     /// Why the board can't be saved without loss, if it can't. Set when it is opened.
     pub lossy: Option<String>,
+    /// What the reader left out of the file or changed, as KiCad's reader does, by kind. Set
+    /// when it is opened. Saving writes the board as read, without these.
+    pub warnings: Vec<ReadWarning>,
 }
 
 impl Document {
@@ -46,8 +50,9 @@ impl Document {
     pub fn from_bytes(path: &Path, key: String, bytes: Vec<u8>) -> Result<Document, ApiError> {
         let text = String::from_utf8(bytes.clone())
             .map_err(|_| ApiError::io(format!("{} is not UTF-8 text", path.display())))?;
-        let board = read_board(&text)
+        let (board, drops) = read_board_reporting(&text)
             .map_err(|e| ApiError::io(format!("can't read {}: {e}", path.display())))?;
+        let warnings = drops.into_iter().map(ReadWarning::from).collect();
         let project_path = path.with_extension("kicad_pro");
         let project =
             if project_path.is_file() {
@@ -69,6 +74,7 @@ impl Document {
             dirty: false,
             disk_hash: sha256(&bytes),
             lossy,
+            warnings,
         })
     }
 

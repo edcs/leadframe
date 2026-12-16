@@ -114,6 +114,7 @@ pub(crate) fn parse_generator(
     // Previous versions had bugs which could save ghost tuning patterns. Ignore them, and
     // ignore member-less microvia stacks already sitting in files for the same reason.
     if members.is_empty() && (generator_type == "tuning_pattern" || generator_type == "via_stack") {
+        crate::reader::note_drop(crate::reader::DROP_GENERATOR_WITHOUT_MEMBERS);
         return Ok(None);
     }
 

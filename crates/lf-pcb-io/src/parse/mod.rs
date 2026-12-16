@@ -104,7 +104,10 @@ impl ReadContext {
 
     /// `lookUpLayer`: a name no layer has is the Rescue layer.
     pub fn look_up_layer(&self, name: &str) -> PcbLayerId {
-        self.look_up_fixed_layer(name).unwrap_or(PcbLayerId::RESCUE)
+        self.look_up_fixed_layer(name).unwrap_or_else(|| {
+            crate::reader::note_drop(crate::reader::DROP_UNKNOWN_LAYER);
+            PcbLayerId::RESCUE
+        })
     }
 
     /// The arena key for an item whose file UUID is `file_id`.
@@ -228,6 +231,7 @@ pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, R
             // Zones with no outline vertices are degenerate and can cause crashes elsewhere.
             // They are silently discarded.
             if zone.num_corners() == 0 {
+                crate::reader::note_drop(crate::reader::DROP_ZONE_WITHOUT_OUTLINE);
                 return Ok(Parsed::Dropped);
             }
             let id = ctx.alloc_id(zone.uuid);
