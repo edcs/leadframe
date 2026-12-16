@@ -298,7 +298,9 @@ fn expand_text_vars(source: &str, resolver: &dyn Fn(&mut String) -> bool, depth:
                 let user_diag = ["ERC_WARNING", "ERC_ERROR", "DRC_WARNING", "DRC_ERROR"]
                     .iter()
                     .any(|p| token.starts_with(p));
-                if !user_diag && resolver(&mut token) {
+                if user_diag {
+                    // Shown only during ERC and DRC, which aren't ported: nothing here.
+                } else if resolver(&mut token) {
                     out.push_str(&token);
                 } else {
                     // Not resolved: the reference stays as written.
@@ -626,6 +628,18 @@ mod tests {
         assert_eq!(
             expand_text_vars("\\${A}", &resolver, 0),
             format!("{ESC_DOLLAR}A}}")
+        );
+    }
+
+    /// `ExpandTextVars` outside ERC and DRC: a user's `${DRC_ERROR ...}` and its kin show
+    /// nothing, resolved or not.
+    #[test]
+    fn user_diagnostics_show_nothing() {
+        let resolver = |_: &mut String| true;
+        assert_eq!(expand_text_vars("a${DRC_ERROR oops}b", &resolver, 0), "ab");
+        assert_eq!(
+            expand_text_vars("${ERC_WARNING x}${DRC_WARNING y}${ERC_ERROR z}", &resolver, 0),
+            ""
         );
     }
 
