@@ -1,7 +1,7 @@
 {
   "$defs": {
     "BoxMm": {
-      "description": "An axis-aligned box in millimetres, in absolute board coordinates (Y points down, so `y_min` is the top edge).",
+      "description": "An axis-aligned box in millimetres, in the request's frame (page coordinates, Y down, when no frame is given; `y_min` is then the top edge).",
       "properties": {
         "x_max": {
           "format": "double",
@@ -131,7 +131,7 @@
       "type": "string"
     },
     "PointMm": {
-      "description": "A point in millimetres, in absolute board coordinates (Y points down).",
+      "description": "A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).",
       "properties": {
         "x": {
           "format": "double",

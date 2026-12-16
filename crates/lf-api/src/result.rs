@@ -11,7 +11,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use lf_inspect::frame::{BoxMm, PointMm};
-pub use lf_inspect::{Found, FoundItem, Frame, Geometry, NetInfo, NetList, Property};
+pub use lf_inspect::{
+    BoardOutline, Found, FoundItem, Frame, Geometry, Measurement, NetInfo, NetList, Property,
+};
 
 /// An open board. Returned by `open_board`, and listed by `list_open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -287,6 +289,28 @@ pub struct FoundItems {
     pub frame: Frame,
     #[serde(flatten)]
     pub found: Found,
+}
+
+/// The result of `measure`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Measured {
+    /// The board's revision measured.
+    pub revision: u64,
+    /// The frame the deltas are in.
+    pub frame: Frame,
+    #[serde(flatten)]
+    pub measurement: Measurement,
+}
+
+/// The result of `board_outline`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OutlineResult {
+    /// The board's revision the outline was read at.
+    pub revision: u64,
+    /// The frame the coordinates are in.
+    pub frame: Frame,
+    #[serde(flatten)]
+    pub outline: BoardOutline,
 }
 
 /// What changed in one step, sent to every client of the board so it can update its copy.

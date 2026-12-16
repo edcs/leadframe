@@ -1,0 +1,122 @@
+{
+  "$defs": {
+    "Frame": {
+      "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/FrameOrigin",
+          "default": "page",
+          "description": "Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres."
+        },
+        "y_up": {
+          "default": false,
+          "description": "Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "FrameOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedOrigin"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
+    },
+    "MeasureEnd": {
+      "anyOf": [
+        {
+          "description": "A point `[x, y]` in millimetres in the envelope's frame.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "description": "An item's UUID, or a footprint's reference designator.",
+          "type": "string"
+        }
+      ],
+      "description": "One end of a `measure`: a point or an item."
+    },
+    "NamedOrigin": {
+      "description": "A named origin, as the interface spells it.",
+      "enum": [
+        "page",
+        "aux",
+        "grid"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Measure from one point or item to another, in millimetres in the envelope's `frame`. `from` and `to` are each a point `[x, y]` in the frame, or an item: a UUID, or a footprint's reference designator when only one footprint has it.\n\nReturns `anchors` and `bbox_centers`, each the ruler between two places as `dx` and `dy` along the frame's axes (so `dy` changes sign with `y_up`), `distance` (the same in every frame) and `angle_deg`, KiCad's ruler angle: degrees, positive anticlockwise as seen on screen, in every frame, whatever `y_up` says. `anchors` run between the two anchors; a point is its own anchor. An item's anchor is its position: a footprint's origin, a pad's or via's centre, the midpoint of a track, an arc's or circle's centre, the centre of a rectangle's or polygon's box, a zone's first outline corner, a text's position, a text box's first corner, and the centre of its box for a group, generator, drill map or constraint. `bbox_centers` run between the centres of the boxes around the two (a point is its own box).\n\nBetween two items, `gap_mm` is the least distance between their shapes, 0 when they touch or overlap. With `layer`, only their shapes on that layer count. `gap_mm` is absent when either end is a point, and when an item has no shapes (an empty group, for one) and no `layer` was given.\n\nThe result also carries `revision` and `frame`. Errors: `not_found` (no such item), `ambiguous_ref` (a reference more than one footprint has), `invalid_argument` (an unknown `layer`, which the message names; a layer that one of the two items has no shape on; a point that isn't finite or lies beyond ±2147.483647 mm of the page's corner).",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "measure",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "frame": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Frame"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The coordinate frame for the command's coordinates, in and out: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates."
+    },
+    "from": {
+      "$ref": "#/$defs/MeasureEnd",
+      "description": "The start: `[x, y]` in the frame, or an item's UUID or reference designator."
+    },
+    "layer": {
+      "description": "Count only the two items' shapes on this layer for `gap_mm`, by name (such as `F.Cu`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "to": {
+      "$ref": "#/$defs/MeasureEnd",
+      "description": "The end: `[x, y]` in the frame, or an item's UUID or reference designator."
+    }
+  },
+  "required": [
+    "command",
+    "from",
+    "to"
+  ],
+  "title": "measure",
+  "type": "object"
+}

@@ -15,15 +15,16 @@ use lf_geom::{Box2I, EdaAngle, IU_PER_MM, Vector2I, ki_round};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A point in millimetres, in absolute board coordinates (Y points down).
+/// A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is
+/// given).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PointMm {
     pub x: f64,
     pub y: f64,
 }
 
-/// An axis-aligned box in millimetres, in absolute board coordinates (Y points down, so
-/// `y_min` is the top edge).
+/// An axis-aligned box in millimetres, in the request's frame (page coordinates, Y down, when
+/// no frame is given; `y_min` is then the top edge).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BoxMm {
     pub x_min: f64,
@@ -120,6 +121,21 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Whether the frame's origin is a place on a board: a point origin must be finite and
+    /// within ±2147.483647 mm (an `i32` of nanometres) of the page's corner.
+    pub fn check(&self) -> Result<(), FrameError> {
+        if let Origin::Point(x, y) = self.origin {
+            if !x.is_finite() || !y.is_finite() {
+                return Err(FrameError::NotFinite);
+            }
+            let max = f64::from(i32::MAX) / IU_PER_MM;
+            if x.abs() > max || y.abs() > max {
+                return Err(FrameError::OutOfRange);
+            }
+        }
+        Ok(())
+    }
+
     /// The frame on a board: its origin in board units.
     pub fn resolve(&self, board: &Board) -> ResolvedFrame {
         let ds = &board.design_settings;

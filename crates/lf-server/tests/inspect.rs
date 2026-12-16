@@ -444,6 +444,185 @@ async fn move_footprint_in_aux_frame() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn measure_two_footprints_over_mcp() {
+    let dir = scratch("measure_two_footprints_over_mcp");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::open(server.local_addr()).await;
+    let result = mcp.ok("measure", json!({"from": "U3", "to": "U1"})).await;
+    assert_eq!(result["frame"], json!({"origin": "page", "y_up": false}));
+    assert!(result["revision"].is_u64(), "{result}");
+    let a = mcp.ok("get_item", json!({"id": "U3"})).await;
+    let b = mcp.ok("get_item", json!({"id": "U1"})).await;
+    let (pa, pb) = (
+        &a["footprint"]["position_mm"],
+        &b["footprint"]["position_mm"],
+    );
+    let dx = pb["x"].as_f64().unwrap() - pa["x"].as_f64().unwrap();
+    let dy = pb["y"].as_f64().unwrap() - pa["y"].as_f64().unwrap();
+    assert!(close(&result["anchors"]["dx"], dx), "{result}");
+    assert!(close(&result["anchors"]["dy"], dy), "{result}");
+    assert!(close(&result["anchors"]["distance"], dx.hypot(dy)));
+    let gap = result["gap_mm"].as_f64().expect("a gap between footprints");
+    assert!(gap >= 0.0 && gap <= dx.hypot(dy) + 1e-9, "{result}");
+
+    // A UUID names the same item as its reference.
+    let by_id = mcp
+        .ok("measure", json!({"from": a["id"], "to": b["id"]}))
+        .await;
+    assert_eq!(by_id, result);
+
+    let error = mcp
+        .err("measure", json!({"from": "NOPE", "to": "U1"}))
+        .await;
+    assert_eq!(error["code"], "not_found", "{error}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn measure_point_to_pad_in_aux_frame() {
+    let dir = scratch("measure_point_to_pad_in_aux_frame");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::open(server.local_addr()).await;
+    let frame = json!({"origin": "aux", "y_up": true});
+    let pads = mcp
+        .ok(
+            "find_items",
+            json!({"kinds": ["pad"], "footprint": "U3", "limit": 1}),
+        )
+        .await;
+    let pad = pads["items"][0]["id"].as_str().unwrap().to_string();
+    let at = mcp.ok("get_item", json!({"id": pad, "frame": frame})).await;
+    let (px, py) = (
+        at["pad"]["position_mm"]["x"].as_f64().unwrap(),
+        at["pad"]["position_mm"]["y"].as_f64().unwrap(),
+    );
+    let result = mcp
+        .ok(
+            "measure",
+            json!({"from": [px + 3.0, py + 4.0], "to": pad, "frame": frame}),
+        )
+        .await;
+    assert_eq!(result["frame"], frame);
+    assert!(close(&result["anchors"]["dx"], -3.0), "{result}");
+    assert!(close(&result["anchors"]["dy"], -4.0), "{result}");
+    assert!(close(&result["anchors"]["distance"], 5.0), "{result}");
+    assert!(result.get("gap_mm").is_none(), "{result}");
+
+    // The same points in the page frame, Y down: dy flips, the distance doesn't.
+    let page = mcp
+        .ok(
+            "measure",
+            json!({"from": [AUX.0 + px + 3.0, AUX.1 - (py + 4.0)], "to": pad}),
+        )
+        .await;
+    assert!(close(&page["anchors"]["dx"], -3.0), "{page}");
+    assert!(close(&page["anchors"]["dy"], 4.0), "{page}");
+    assert!(close(&page["anchors"]["distance"], 5.0), "{page}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn measure_unknown_layer_is_invalid() {
+    let dir = scratch("measure_unknown_layer_is_invalid");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::open(server.local_addr()).await;
+    let error = mcp
+        .err(
+            "measure",
+            json!({"from": "U3", "to": "U1", "layer": "Q.Cu"}),
+        )
+        .await;
+    assert_eq!(error["code"], "invalid_argument", "{error}");
+    assert!(
+        error["message"].as_str().unwrap().contains("Q.Cu"),
+        "{error}"
+    );
+
+    // A point out of range.
+    let error = mcp
+        .err("measure", json!({"from": [1e9, 0.0], "to": "U1"}))
+        .await;
+    assert_eq!(error["code"], "invalid_argument", "{error}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn board_outline_pic_programmer_over_mcp() {
+    let dir = scratch("board_outline_pic_programmer_over_mcp");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::open(server.local_addr()).await;
+    let result = mcp.ok("board_outline", json!({})).await;
+    assert_eq!(result["frame"], json!({"origin": "page", "y_up": false}));
+    assert!(result["revision"].is_u64());
+    assert_eq!(result["outlines"].as_array().unwrap().len(), 1, "{result}");
+    assert!(close(&result["tolerance_mm"], 0.005));
+    assert!(
+        result["bbox_mm"]["x_max"].as_f64().unwrap() > result["bbox_mm"]["x_min"].as_f64().unwrap()
+    );
+    let default_holes = result["holes"].as_array().unwrap().len();
+
+    let framed = mcp
+        .ok(
+            "board_outline",
+            json!({"include": ["pth", "via"], "limit": 10000, "tolerance_mm": 0.05,
+                   "frame": {"origin": "aux", "y_up": true}}),
+        )
+        .await;
+    assert!(close(&framed["tolerance_mm"], 0.05));
+    assert!(
+        framed["holes"].as_array().unwrap().len() > default_holes,
+        "{framed}"
+    );
+    let (page_min, framed_min) = (
+        result["bbox_mm"]["x_min"].as_f64().unwrap(),
+        framed["bbox_mm"]["x_min"].as_f64().unwrap(),
+    );
+    assert!((page_min - AUX.0 - framed_min).abs() < 1e-6);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn board_outline_limit_over_max_is_invalid() {
+    let dir = scratch("board_outline_limit_over_max_is_invalid");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::open(server.local_addr()).await;
+    let error = mcp.err("board_outline", json!({"limit": 10001})).await;
+    assert_eq!(error["code"], "invalid_argument", "{error}");
+    let error = mcp.err("board_outline", json!({"include": ["npth"]})).await;
+    assert_eq!(error["code"], "invalid_argument", "{error}");
+    assert!(
+        error["message"].as_str().unwrap().contains("npth"),
+        "{error}"
+    );
+    let error = mcp.err("board_outline", json!({"tolerance_mm": 0.0})).await;
+    assert_eq!(error["code"], "invalid_argument", "{error}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_point_origin_off_the_board_is_invalid() {
+    let dir = scratch("a_point_origin_off_the_board_is_invalid");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::open(server.local_addr()).await;
+    for origin in [json!([1e305, 0.0]), json!([0.0, -3000.0])] {
+        let error = mcp
+            .err("list_footprints", json!({"frame": {"origin": origin}}))
+            .await;
+        assert_eq!(error["code"], "invalid_argument", "{origin}: {error}");
+    }
+    let (text, failed) = mcp
+        .call(
+            "render_png",
+            json!({"px": 32, "frame": {"origin": [1e305, 0.0]}}),
+        )
+        .await;
+    assert!(failed, "{text}");
+    let error: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(error["code"], "invalid_argument", "{error}");
+    server.shutdown().await;
+}
+
 /// Every command an older client knows, sent without a frame, answers with the same text it
 /// did before frames and the query commands came. `get_item` gains fields of its own, so its
 /// answer is compared without them. Set `LEADFRAME_BLESS=1` to write the expected answers.

@@ -16,18 +16,18 @@ use lf_board::{Board, BoardChild, BoardError, BoardItem, ItemId, Kiid};
 use lf_commit::{Change, Commit, Origin, apply, revert};
 use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
 use lf_inspect::{
-    Frame, GeometryOptions, KINDS, PointMm, Query, QueryError, ResolvedFrame, item_net,
-    item_properties, net_list_with,
+    Frame, GeometryOptions, HoleClass, KINDS, MeasureError, MeasureTarget, OutlineOptions, PointMm,
+    Query, QueryError, ResolvedFrame, board_outline, item_net, item_properties, net_list_with,
 };
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::command::{Command, Envelope, MAX_BATCH_STEPS};
+use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::document::{Document, file_error};
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
     BoardInfo, BoardSummary, ChangeSet, ChangedItem, FootprintList, FoundItems, ItemDetail,
-    ItemSummary, LayerInfo, Mutation, OpenBoards, Saved,
+    ItemSummary, LayerInfo, Measured, Mutation, OpenBoards, OutlineResult, Saved,
 };
 use crate::view;
 
@@ -54,11 +54,15 @@ impl InFrame {
         }
     }
 
-    fn given(board: &Board, frame: Option<Frame>) -> InFrame {
-        InFrame {
+    /// The frame a command gave, which must place its origin on the board.
+    fn given(board: &Board, frame: Option<Frame>) -> Result<InFrame, ApiError> {
+        if let Some(frame) = &frame {
+            frame_check(frame)?;
+        }
+        Ok(InFrame {
             resolved: frame.unwrap_or_default().resolve(board),
             echo: frame,
-        }
+        })
     }
 }
 
@@ -300,7 +304,7 @@ impl Document {
 
         // Commands without coordinates ignore the frame.
         let frame = frame.filter(|_| command.uses_frame());
-        let at = InFrame::given(&self.board, frame);
+        let at = InFrame::given(&self.board, frame)?;
         match command {
             Command::OpenBoard { .. } | Command::ListOpen => Err(ApiError::unsupported(
                 "open_board and list_open go to the workspace, not to one board",
@@ -402,6 +406,74 @@ impl Document {
                     revision: self.revision(),
                     frame: at.echo.unwrap_or_default(),
                     found,
+                };
+                Ok((to_json(&result)?, None))
+            }
+            Command::Measure { from, to, layer } => {
+                let from = self.measure_target(&from)?;
+                let to = self.measure_target(&to)?;
+                let layer = match layer {
+                    Some(name) => Some(
+                        self.board
+                            .layers
+                            .iter()
+                            .find(|(_, def)| {
+                                def.name == name
+                                    || (!def.user_name.is_empty() && def.user_name == name)
+                            })
+                            .map(|(id, _)| id)
+                            .ok_or_else(|| {
+                                ApiError::invalid(format!("the board has no layer {name:?}"))
+                            })?,
+                    ),
+                    None => None,
+                };
+                let measurement = self
+                    .inspector
+                    .measure(&self.board, &from, &to, layer, &at.resolved)
+                    .map_err(|e| match e {
+                        MeasureError::UnknownItem(_) => ApiError::not_found(e.to_string()),
+                        MeasureError::NoSharedLayer | MeasureError::Point(_) => {
+                            ApiError::invalid(e.to_string())
+                        }
+                    })?;
+                let result = Measured {
+                    revision: self.revision(),
+                    frame: at.echo.unwrap_or_default(),
+                    measurement,
+                };
+                Ok((to_json(&result)?, None))
+            }
+            Command::BoardOutline {
+                include,
+                limit,
+                tolerance_mm,
+            } => {
+                let mut options = OutlineOptions::default();
+                for class in include.iter().flatten() {
+                    match class.as_str() {
+                        "pth" => options.include.insert(HoleClass::Pth),
+                        "via" => options.include.insert(HoleClass::Via),
+                        other => {
+                            return Err(ApiError::invalid(format!(
+                                "can't include {other:?}; include takes \"pth\" and \"via\" \
+                                 (npth and mounting holes are always listed)"
+                            )));
+                        }
+                    };
+                }
+                if let Some(limit) = limit {
+                    options.limit = limit;
+                }
+                if let Some(tolerance) = tolerance_mm {
+                    options.tolerance_mm = tolerance;
+                }
+                let outline = board_outline(&self.board, &options, &at.resolved)
+                    .map_err(|e| ApiError::invalid(e.to_string()))?;
+                let result = OutlineResult {
+                    revision: self.revision(),
+                    frame: at.echo.unwrap_or_default(),
+                    outline,
                 };
                 Ok((to_json(&result)?, None))
             }
@@ -627,6 +699,14 @@ impl Document {
         Ok(changes)
     }
 
+    /// One end of a `measure`: a point in the frame, or the item that `id` names.
+    fn measure_target(&self, end: &MeasureEnd) -> Result<MeasureTarget, ApiError> {
+        Ok(match end {
+            MeasureEnd::Point([x, y]) => MeasureTarget::Point(PointMm { x: *x, y: *y }),
+            MeasureEnd::Item(id) => MeasureTarget::Item(resolve(&self.board, id)?),
+        })
+    }
+
     /// A footprint by UUID or by a reference only one footprint has.
     fn resolve_footprint(&self, id: &str) -> Result<ItemId, ApiError> {
         let key = resolve(&self.board, id)?;
@@ -839,6 +919,15 @@ fn framed_point(frame: &ResolvedFrame, x: f64, y: f64) -> Result<Vector2I, ApiEr
     frame.from_frame(PointMm { x, y }).map_err(|e| {
         ApiError::invalid(format!(
             "({x}, {y}) mm in the frame: {e}; a board point lies within ±{MAX_MM} mm of the page's corner"
+        ))
+    })
+}
+
+/// A frame whose point origin is off the board's range, as the error it gives.
+pub fn frame_check(frame: &Frame) -> Result<(), ApiError> {
+    frame.check().map_err(|e| {
+        ApiError::invalid(format!(
+            "the frame's origin: {e}; a point origin lies within ±{MAX_MM} mm of the page's corner"
         ))
     })
 }
