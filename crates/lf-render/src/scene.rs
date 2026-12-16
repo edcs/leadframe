@@ -30,6 +30,7 @@ use crate::pad_shape::{
     transform_shape_to_polygon,
 };
 use crate::tessellate::{ArcGeom, Mesh, Point, bounds_of};
+use crate::text_vars::TextReads;
 
 /// `ADVANCED_CFG::m_HoleWallThickness`: 0.020 mm, the plating drawn around a hole.
 const HOLE_WALL_THICKNESS: f64 = 20_000.0;
@@ -165,10 +166,10 @@ struct OwnerInfo {
     footprint: Option<FootprintPick>,
     /// How many polygon fills the tessellator refused while drawing it.
     dropped_polygons: u32,
-    /// A text it drew has `${` in its source, so what it shows can depend on other items.
-    uses_variables: bool,
-    /// The name and text of each field of a footprint, which `${REF:FIELD}` reads.
-    field_texts: Option<Vec<(String, String)>>,
+    /// What its texts read from other footprints and from the board.
+    reads: TextReads,
+    /// What other footprints' `${REF:TOKEN}` can read of a footprint.
+    readable: Option<Vec<(String, String)>>,
 }
 
 /// The triangles of a board, a mesh per drawing layer, and the order to draw them in.
@@ -181,8 +182,8 @@ pub struct Scene {
     order: Vec<RenderLayer>,
     /// The project's text variables, which `${NAME}` in a text resolves against.
     text_variables: BTreeMap<String, String>,
-    /// The title block the scene's text last resolved `${TITLE}` and the like against.
-    title_block: TitleBlock,
+    /// The title block and board properties the scene's text last resolved against.
+    board_vars: (TitleBlock, BTreeMap<String, String>),
 }
 
 impl Scene {
@@ -201,7 +202,7 @@ impl Scene {
             parents: HashMap::new(),
             order: draw_order(PcbLayerId::F_CU),
             text_variables: text_variables.clone(),
-            title_block: board.title_block.clone(),
+            board_vars: (board.title_block.clone(), board.properties.clone()),
         };
         let vars = scene.text_variables.clone();
         let ctx = Context::new(board, &vars);
@@ -237,11 +238,18 @@ impl Scene {
 
     /// Rebuilds what `ids` drew. An update costs what the changed items cost, not the size of
     /// their layers: the old triangles are blanked and the layer compacts once a quarter of it is
-    /// blank. Text whose source has `${` is drawn again as well when a footprint's fields or the
-    /// board's title block differ from what the scene last drew (another field showing
-    /// `${U1:VALUE}` follows U1's value), as KiCad resolves text when it draws it. An id may be a
-    /// top-level item or a footprint's child (which rebuilds the whole footprint), and may name
-    /// an item that is new or has gone.
+    /// blank. Text that reads outside its own item is drawn again as well, as KiCad resolves
+    /// text when it draws it:
+    /// - `${REF:TOKEN}` when footprint `REF` (or a footprint that was `REF` before) changed a
+    ///   field's name or text, its layer, library nickname, name or attribute flags. A footprint
+    ///   added or removed counts. `${REF:NET_NAME(n)}` and other pad lookups are not followed.
+    /// - `${TITLE}`, `${REVISION}` and other tokens a footprint doesn't answer itself, when the
+    ///   board's title block or properties differ from the last call. (Project variables go
+    ///   through [`Scene::set_text_variables`], which rebuilds.)
+    ///
+    /// A text that reads its own footprint (`${REFERENCE}`, `${VALUE}`) is drawn again with that
+    /// footprint only. An id may be a top-level item or a footprint's child (which rebuilds the
+    /// whole footprint), and may name an item that is new or has gone.
     pub fn update_items(&mut self, board: &Board, ids: &[ItemId]) {
         let mut owners = BTreeSet::new();
         let mut unknown = Vec::new();
@@ -270,23 +278,32 @@ impl Scene {
                 }
             }
         }
-        // Text that reads what changed is drawn again.
-        let mut variables_changed = board.title_block != self.title_block;
-        if variables_changed {
-            self.title_block = board.title_block.clone();
+        // Text that reads what changed is drawn again: other footprints' `REF:TOKEN` texts for
+        // the references of footprints whose readable values changed, and board-level tokens
+        // for a changed title block or board property.
+        let mut changed_refs = BTreeSet::new();
+        for owner in &owners {
+            let drawn = self.owners.get(owner).and_then(|o| o.readable.as_ref());
+            let now = readable_values(board, owner);
+            if drawn != now.as_ref() {
+                for values in [drawn, now.as_ref()].into_iter().flatten() {
+                    changed_refs.insert(reference_of(values));
+                }
+            }
         }
-        variables_changed = variables_changed
-            || owners.iter().any(|owner| {
-                let drawn = self.owners.get(owner).and_then(|o| o.field_texts.as_ref());
-                drawn != field_texts(board, owner).as_ref()
-            });
-        if variables_changed {
-            owners.extend(
-                self.owners
+        let board_vars = (board.title_block.clone(), board.properties.clone());
+        let board_changed = board_vars != self.board_vars;
+        self.board_vars = board_vars;
+        if board_changed || !changed_refs.is_empty() {
+            owners.extend(self.owners.iter().filter_map(|(id, info)| {
+                let board_hit = board_changed && !info.reads.is_empty();
+                let ref_hit = info
+                    .reads
+                    .cross
                     .iter()
-                    .filter(|(_, info)| info.uses_variables)
-                    .map(|(id, _)| *id),
-            );
+                    .any(|r| r == "*" || changed_refs.contains(r));
+                (board_hit || ref_hit).then_some(*id)
+            }));
         }
 
         let mut touched = BTreeSet::new();
@@ -357,7 +374,7 @@ impl Scene {
             transform: None,
             bounds: None,
             dropped: 0,
-            uses_variables: false,
+            reads: TextReads::default(),
         };
         let mut footprint = None;
         match item {
@@ -378,16 +395,15 @@ impl Scene {
             }
             other => draw_item(ctx, &mut sink, other, None),
         }
-        let (drawn, dropped_polygons, uses_variables) =
-            (sink.drawn, sink.dropped, sink.uses_variables);
+        let (drawn, dropped_polygons, reads) = (sink.drawn, sink.dropped, sink.reads);
         self.owners.insert(
             owner,
             OwnerInfo {
                 layers: drawn.clone(),
                 footprint,
                 dropped_polygons,
-                uses_variables,
-                field_texts: field_texts(ctx.board, &owner),
+                reads,
+                readable: readable_values(ctx.board, &owner),
             },
         );
         drawn
@@ -413,20 +429,37 @@ fn footprint_children(board: &Board) -> HashMap<ItemId, ItemId> {
     parents
 }
 
-/// The name and text of each field of the footprint `id`, which `${REF:FIELD}` reads.
-fn field_texts(board: &Board, id: &ItemId) -> Option<Vec<(String, String)>> {
+/// What another footprint's `${REF:TOKEN}` reads of footprint `id` (`FOOTPRINT::ResolveTextVar`
+/// without pad lookups): each field's name and text, then its layer, library nickname, name and
+/// attribute flags, under names no field can have.
+fn readable_values(board: &Board, id: &ItemId) -> Option<Vec<(String, String)>> {
     let Some(BoardItem::Footprint(fp)) = board.item(id) else {
         return None;
     };
-    Some(
-        fp.fields
-            .iter()
-            .filter_map(|f| match board.item(f) {
-                Some(BoardItem::Field(field)) => Some((field.name(), field.text.text.text.clone())),
-                _ => None,
-            })
-            .collect(),
-    )
+    let mut values: Vec<(String, String)> = fp
+        .fields
+        .iter()
+        .filter_map(|f| match board.item(f) {
+            Some(BoardItem::Field(field)) => Some((field.name(), field.text.text.text.clone())),
+            _ => None,
+        })
+        .collect();
+    values.extend([
+        ("\0layer".to_string(), fp.layer.0.to_string()),
+        ("\0library".to_string(), fp.fpid.nickname.clone()),
+        ("\0name".to_string(), fp.fpid.item_name.clone()),
+        ("\0attributes".to_string(), fp.attributes.to_string()),
+    ]);
+    Some(values)
+}
+
+/// The lower-cased reference designator in `readable_values`.
+fn reference_of(values: &[(String, String)]) -> String {
+    values
+        .iter()
+        .find(|(name, _)| name == "Reference")
+        .map(|(_, text)| text.to_lowercase())
+        .unwrap_or_default()
 }
 
 /// Board-wide values the painter reads.
@@ -469,8 +502,8 @@ struct Sink<'a> {
     bounds: Option<[f64; 4]>,
     /// Polygon fills the tessellator refused while this item drew.
     dropped: u32,
-    /// A text this item drew reads variables.
-    uses_variables: bool,
+    /// What the texts this item drew read from outside it.
+    reads: TextReads,
 }
 
 impl Sink<'_> {

@@ -666,10 +666,10 @@ fn add_u1(board: &mut Board, value: &str) {
 }
 
 /// A text on Dwgs.User with `source` as its text.
-fn add_note(board: &mut Board, item: u16, source: &str) {
+fn add_note(board: &mut Board, item: u16, source: &str, layer: PcbLayerId) {
     let mut note = Text::default();
     note.text.text = source.into();
-    note.layer = PcbLayerId::DWGS_USER;
+    note.layer = layer;
     board
         .add_item(id(item), BoardItem::Text(Box::new(note)))
         .unwrap();
@@ -679,8 +679,8 @@ fn add_note(board: &mut Board, item: u16, source: &str) {
 fn text_that_reads_a_footprint_field_follows_it() {
     let mut board = Board::new(header());
     add_u1(&mut board, "1");
-    add_note(&mut board, 20, "${U1:VALUE}");
-    add_note(&mut board, 21, "plain");
+    add_note(&mut board, 20, "${U1:VALUE}", PcbLayerId::DWGS_USER);
+    add_note(&mut board, 21, "plain", PcbLayerId::DWGS_USER);
     let mut scene = Scene::build(&board);
     let layer = RenderLayer::Board(PcbLayerId::DWGS_USER);
     let before = scene.mesh(layer).unwrap().bounds().unwrap();
@@ -698,7 +698,7 @@ fn text_that_reads_a_footprint_field_follows_it() {
 #[test]
 fn text_that_reads_the_title_block_follows_it() {
     let mut board = Board::new(header());
-    add_note(&mut board, 20, "${TITLE}");
+    add_note(&mut board, 20, "${TITLE}", PcbLayerId::DWGS_USER);
     let mut scene = Scene::build(&board);
     let layer = RenderLayer::Board(PcbLayerId::DWGS_USER);
     assert!(scene.mesh(layer).is_none_or(|m| m.indices().is_empty()));
@@ -807,4 +807,62 @@ fn a_self_intersecting_fill_draws_and_drops_nothing() {
             > 0.0
     );
     assert_eq!(scene.dropped_polygons(), 0);
+}
+
+#[test]
+fn a_value_change_redraws_only_the_text_that_reads_it() {
+    let mut board = Board::new(header());
+    add_u1(&mut board, "1");
+    // Many footprints whose value shows their own reference, on a layer of their own.
+    for n in 0..30u16 {
+        let (fp_id, ref_id, val_id) = (id(100 + 3 * n), id(101 + 3 * n), id(102 + 3 * n));
+        let field = |kind: FieldId, text: &str| {
+            let mut f = Field {
+                text: Text::default(),
+                id: kind,
+                name: String::new(),
+                ordinal: 0,
+            };
+            f.text.text.text = text.into();
+            f.text.layer = PcbLayerId::ECO1_USER;
+            BoardItem::Field(Box::new(f))
+        };
+        let fp = Footprint {
+            fields: vec![ref_id, val_id],
+            ..Footprint::default()
+        };
+        board
+            .add_item(fp_id, BoardItem::Footprint(Box::new(fp)))
+            .unwrap();
+        board
+            .add_owned_item(ref_id, field(FieldId::Reference, &format!("R{n}")))
+            .unwrap();
+        board
+            .add_owned_item(val_id, field(FieldId::Value, "${REFERENCE}"))
+            .unwrap();
+    }
+    add_note(&mut board, 20, "${U1:VALUE}", PcbLayerId::DWGS_USER);
+    add_note(&mut board, 21, "${U2:VALUE}", PcbLayerId::CMTS_USER);
+    add_note(&mut board, 22, "${TITLE}", PcbLayerId::USER_1);
+    board.title_block.title = "Old".into();
+    let mut scene = Scene::build(&board);
+    let stamp = |scene: &Scene, l: PcbLayerId| scene.mesh(RenderLayer::Board(l)).unwrap().stamp();
+    let own = stamp(&scene, PcbLayerId::ECO1_USER);
+    let u2 = stamp(&scene, PcbLayerId::CMTS_USER);
+    let title = stamp(&scene, PcbLayerId::USER_1);
+    let u1 = stamp(&scene, PcbLayerId::DWGS_USER);
+
+    if let Some(BoardItem::Field(f)) = board.item_mut(&id(12)) {
+        f.text.text.text = "2".into();
+    }
+    scene.update_items(&board, &[id(12)]);
+    assert_ne!(stamp(&scene, PcbLayerId::DWGS_USER), u1, "U1's reader");
+    assert_eq!(stamp(&scene, PcbLayerId::ECO1_USER), own, "self readers");
+    assert_eq!(stamp(&scene, PcbLayerId::CMTS_USER), u2, "U2's reader");
+    assert_eq!(stamp(&scene, PcbLayerId::USER_1), title, "title reader");
+
+    board.title_block.title = "Board".into();
+    scene.update_items(&board, &[]);
+    assert_ne!(stamp(&scene, PcbLayerId::USER_1), title);
+    assert_eq!(stamp(&scene, PcbLayerId::ECO1_USER), own, "self readers");
 }

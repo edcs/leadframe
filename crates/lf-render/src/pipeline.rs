@@ -488,6 +488,7 @@ impl Renderer {
     /// Uploads layer meshes whose stamp has changed and drops layers the scene no longer has.
     fn upload(&mut self, scene: &Scene) {
         self.meshes.retain(|layer, _| scene.mesh(*layer).is_some());
+        let limit = self.device.limits().max_buffer_size;
         for layer in scene.draw_order() {
             let Some(mesh) = scene.mesh(*layer) else {
                 continue;
@@ -503,7 +504,6 @@ impl Renderer {
                 self.meshes.remove(layer);
                 continue;
             }
-            let limit = self.device.limits().max_buffer_size;
             let chunks = if mesh_split::fits(mesh.vertices().len(), mesh.indices().len(), limit) {
                 vec![self.upload_chunk(mesh.vertices(), mesh.indices())]
             } else {
