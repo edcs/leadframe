@@ -585,6 +585,18 @@ async fn a_missing_or_blank_client_name_falls_back() {
     }
 }
 
+/// A client name is cut to 64 characters before it goes into change sets.
+#[tokio::test]
+async fn a_long_client_name_is_cut_short() {
+    let long = "x".repeat(10_000);
+    let (moved, _) = origin_after_move_and_undo(
+        "a_long_client_name_is_cut_short",
+        json!({"name": long, "version": "1"}),
+    )
+    .await;
+    assert_eq!(moved["client"], "x".repeat(64));
+}
+
 #[tokio::test]
 async fn an_unsupported_protocol_version_header_is_refused() {
     let dir = scratch("an_unsupported_protocol_version_header_is_refused");

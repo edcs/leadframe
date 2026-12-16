@@ -49,6 +49,9 @@ use crate::session::{Frame, SessionHandle};
 /// (and the client resynced if it falls further behind).
 const OUTGOING_CAPACITY: usize = 64;
 
+/// The largest message a client may send, in bytes.
+pub const MAX_INCOMING: usize = 1 << 20;
+
 /// Upgrades a request to a WebSocket, if its origin is the server's own.
 pub async fn upgrade(
     State(state): State<AppState>,
@@ -59,6 +62,11 @@ pub async fn upgrade(
     if !state.guard.allows_origin(request.headers(), &host) {
         return forbidden("WebSocket connections are only taken from this server's own pages");
     }
+    // A frame from the browser is one command; a megabyte is far more than any needs, and
+    // stops a client from making the server hold the default 64 MiB per message.
+    let ws = ws
+        .max_message_size(MAX_INCOMING)
+        .max_frame_size(MAX_INCOMING);
     let n = state.connections.fetch_add(1, Ordering::Relaxed) + 1;
     ws.on_upgrade(move |socket| connection(socket, state, format!("ws-{n}")))
 }
@@ -231,8 +239,19 @@ async fn forward(
                     "a client of {} missed {missed} frames; sending a snapshot",
                     board.key()
                 );
-                let Ok(subscription) = board.subscribe().await else {
-                    return;
+                let subscription = match board.subscribe().await {
+                    Ok(subscription) => subscription,
+                    Err(e) => {
+                        // Tell the client, which would otherwise wait on a board that has
+                        // gone quiet; an error with no id answers no command.
+                        let frame = serde_json::json!({
+                            "type": "error",
+                            "id": null,
+                            "error": e,
+                        });
+                        let _ = outgoing.send(Frame::from(frame.to_string())).await;
+                        return;
+                    }
                 };
                 for frame in subscription.frames {
                     if outgoing.send(frame).await.is_err() {

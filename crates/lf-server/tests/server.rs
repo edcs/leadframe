@@ -796,3 +796,28 @@ async fn boards_outside_the_project_refused() {
     assert_eq!(open["result"]["boards"], json!([]));
     server.shutdown().await;
 }
+
+/// A message over a megabyte closes the connection instead of being read into memory.
+#[tokio::test]
+async fn an_oversized_message_closes_the_connection() {
+    let dir = scratch("an_oversized_message_closes_the_connection");
+    let server = start(&dir).await;
+    let mut ws = connect(server.local_addr()).await;
+    let huge = format!(
+        "{{\"type\":\"subscribe\",\"board\":\"{}\"}}",
+        "a".repeat(2 << 20)
+    );
+    let _ = ws.ws.send(Message::text(huge)).await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ws.ws.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return true,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(closed, "the connection stayed open");
+    server.shutdown().await;
+}
