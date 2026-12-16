@@ -1,14 +1,15 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_SHAPE* )), common/stroke_params.cpp (STROKE_PARAMS::Format), common/line_ending.cpp (LINE_ENDING::Format) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A shape writes the values it holds, which are the library-frame values inside a footprint, so no inverse transform is applied here; the footprint family converts to and from the board frame. A shape that writes nothing, a polygon with fewer than three points, gives `None`.
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_SHAPE* ), unbakeLinear), pcbnew/pcb_shape.cpp (GetWidth, GetStroke, SetWidth), common/stroke_params.cpp (STROKE_PARAMS::Format), common/line_ending.cpp (LINE_ENDING::Format) @ 2608f6001b
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A shape writes the values it holds, which are the library-frame values inside a footprint, so no inverse transform is applied to the geometry here; the footprint family converts to and from the board frame. The stroke width is the exception: it goes through the footprint's scale and back, as KiCad's writer does. A shape that writes nothing, a polygon with fewer than three points, gives `None`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `gr_line`, `gr_rect`, `gr_arc`, `gr_circle`, `gr_poly`, `gr_curve`, `gr_ellipse` and
 //! `gr_ellipse_arc`, and their `fp_` forms.
 
+use lf_board::pcb_shape::{fp_scale_linear, scaled_width};
 use lf_board::{
     Board, FillMode, LayerSet, LineEnding, LineEndingStyle, PcbLayerId, Shape, ShapeKind, Stroke,
 };
-use lf_geom::{Vector2I, format_angle, ki_round};
+use lf_geom::{TransformTrs, Vector2I, format_angle, ki_round};
 use lf_sexpr::Node;
 
 use super::eda_text::{
@@ -21,17 +22,34 @@ fn point(name: &str, p: Vector2I) -> Node {
     list(name, vec![num(p.x), num(p.y)])
 }
 
-/// `PCB_SHAPE::GetStroke`: the stored stroke with a negative width clamped to zero, which is
-/// what a shape or a text box writes.
-pub(super) fn shape_stroke(stroke: &Stroke) -> Stroke {
-    Stroke {
-        width: stroke.width.max(0),
-        ..*stroke
+/// The stroke width a shape writes: `PCB_SHAPE::GetWidth`, which clamps the stored width to
+/// zero and scales it by the footprint (`fp`) that holds the shape, then `unbakeLinear`, which
+/// divides it by the same scale. Each step rounds, so a footprint scale can change the width.
+pub(crate) fn written_shape_width(shape: &Shape, fp: Option<&TransformTrs>) -> i32 {
+    let width = shape.width(fp);
+    match fp {
+        Some(_) => ki_round(f64::from(width) / fp_scale_linear(fp)),
+        None => width,
     }
 }
 
-/// `STROKE_PARAMS::Format`: the width as given. A shape's stroke comes through
-/// [`shape_stroke`] first; a table's border and separator strokes are written as stored.
+/// The border width a text box writes. The text box holds the width its file gave. KiCad's
+/// reader stores that through `PCB_SHAPE::SetWidth`, which divides it by the mean of the
+/// footprint's scales, and the writer takes `GetStroke`, which clamps it to zero and multiplies
+/// it back, rounding each time; unlike a shape's, it isn't unbaked.
+pub(crate) fn written_textbox_width(shape: &Shape, fp: Option<&TransformTrs>) -> i32 {
+    let s = fp_scale_linear(fp);
+    let stored = if s == 1.0 {
+        shape.stroke.width
+    } else {
+        ki_round(f64::from(shape.stroke.width) / s)
+    };
+    scaled_width(stored, fp)
+}
+
+/// `STROKE_PARAMS::Format`: the width as given. A shape's width comes from
+/// [`written_shape_width`] and a text box's from [`written_textbox_width`]; a table's border
+/// and separator strokes are written as stored.
 pub(super) fn format_stroke(stroke: &Stroke) -> Node {
     let mut items = vec![
         list("width", vec![num(stroke.width)]),
@@ -76,11 +94,13 @@ fn format_line_ending(ending: &LineEnding, token: &str) -> Option<Node> {
     Some(list(token, items))
 }
 
-/// `format( const PCB_SHAPE* )`.
+/// `format( const PCB_SHAPE* )`. `fp` is the transform of the footprint that holds the shape,
+/// when one does.
 pub(crate) fn format_pcb_shape(
     shape: &Shape,
     board: Option<&Board>,
     parent: Parent,
+    fp: Option<&TransformTrs>,
 ) -> Option<Node> {
     let prefix = if parent == Parent::Footprint {
         "fp"
@@ -160,7 +180,10 @@ pub(crate) fn format_pcb_shape(
         }
     };
 
-    items.push(format_stroke(&shape_stroke(&shape.stroke)));
+    items.push(format_stroke(&Stroke {
+        width: written_shape_width(shape, fp),
+        ..shape.stroke
+    }));
 
     // A closed shape has no ends to put a line ending on.
     if !shape.is_closed() {

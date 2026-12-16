@@ -1,11 +1,14 @@
-// Ported from KiCad: pcbnew/pcb_shape.h, pcbnew/pcb_shape.cpp (PCB_SHAPE, Normalize, Flip), common/eda_shape.cpp (EDA_SHAPE: flip, SetArcGeometry, SetArcOrSegment, GetArcMid, CalcArcAngles, IsClosed, IsPolyShapeValid, Compare), include/eda_fill.h (FILL_T) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_shape.h, pcbnew/pcb_shape.cpp (PCB_SHAPE, Normalize, Flip, GetWidth, fpScaleLinear), common/eda_shape.cpp (EDA_SHAPE: flip, SetArcGeometry, SetArcOrSegment, GetArcMid, CalcArcAngles, IsClosed, IsPolyShapeValid, Compare), include/eda_fill.h (FILL_T) @ 2608f6001b
 // Deliberate differences: a shape holds the geometry its file gave, which is also what the formatter writes: at board level KiCad's library-frame and board-frame values are the same, and inside a footprint they are the library-frame values, so the footprint family adds the baking into board frame and keeps these as the library copy. Derived data is not kept: the arc centre, the flattened bezier points, the hatch lines and the line chain's polyline for an arc. An ellipse arc's computed end points are not kept either, so `compare` skips them. Where KiCad's `Compare` sees a polygon's vertices it sees the flattened arcs too; here an arc counts as the points it was written with.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use lf_geom::{Box2I, EdaAngle, FlipDirection, ShapePolySet, Vector2I, arc, mirror_point};
+use lf_geom::{
+    Box2I, EdaAngle, FlipDirection, ShapePolySet, TransformTrs, Vector2I, arc, ki_round,
+    mirror_point,
+};
 
 use crate::stroke_params::{LineEnding, LineStyle, Stroke};
 use crate::{Kiid, PcbLayerId};
@@ -207,15 +210,22 @@ impl Shape {
     }
 
     /// `PCB_SHAPE::Flip` for a shape that isn't in a footprint (`EDA_SHAPE::flip`): as
-    /// [`Shape::flip_lib`], but an arc's line endings travel with its swapped ends.
+    /// [`Shape::flip_lib`], but an arc's line endings travel with its swapped ends, and its
+    /// middle point is worked out again. KiCad mirrors the arc's centre, not the mid point
+    /// it read, and `GetArcMid` recomputes the mid point once the ends no longer match the
+    /// ones it was read with.
     pub fn flip_raw(
         &mut self,
         centre: Vector2I,
         direction: FlipDirection,
         flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
     ) {
+        let arc_centre = (self.kind == ShapeKind::Arc)
+            .then(|| arc::calc_arc_center(self.start, self.arc_mid, self.end));
         self.mirror_geometry(centre, direction);
-        if self.kind == ShapeKind::Arc {
+        if let Some(arc_centre) = arc_centre {
+            let arc_centre = mirror_point(arc_centre, centre, direction);
+            self.arc_mid = computed_arc_mid(self.start, self.end, arc_centre);
             std::mem::swap(&mut self.start_ending, &mut self.end_ending);
         }
         self.layer = flip_layer(self.layer);
@@ -253,6 +263,13 @@ impl Shape {
     /// `EDA_SHAPE::IsPolyShapeValid`.
     pub fn is_poly_shape_valid(&self) -> bool {
         self.poly.outline_count() > 0 && self.poly.outline(0).point_count() > 2
+    }
+
+    /// `PCB_SHAPE::GetWidth`: the stroke width with a negative width clamped to zero, scaled by
+    /// the mean of the footprint's scales (`fpScaleLinear`) when the shape is a footprint's,
+    /// `fp` being that footprint's transform.
+    pub fn width(&self, fp: Option<&TransformTrs>) -> i32 {
+        scaled_width(self.stroke.width, fp)
     }
 
     /// Whether the shape is filled with any fill: `IsAnyFill`.
@@ -319,6 +336,23 @@ impl Shape {
     /// Raw sub-nodes this item holds: none, because every token a shape can hold is typed.
     pub fn raw_node_count(&self) -> usize {
         0
+    }
+}
+
+/// `fpScaleLinear`: the mean of a footprint's scales, or 1 outside a footprint.
+pub fn fp_scale_linear(fp: Option<&TransformTrs>) -> f64 {
+    fp.map_or(1.0, |t| (t.scale_x + t.scale_y) * 0.5)
+}
+
+/// `PCB_SHAPE::GetWidth` for a stored width `lib`: clamped to zero, then scaled by
+/// [`fp_scale_linear`].
+pub fn scaled_width(lib: i32, fp: Option<&TransformTrs>) -> i32 {
+    let lib = lib.max(0);
+    let s = fp_scale_linear(fp);
+    if s == 1.0 {
+        lib
+    } else {
+        ki_round(f64::from(lib) * s)
     }
 }
 
@@ -435,6 +469,22 @@ mod tests {
         let mut ccw = Shape::default();
         ccw.set_arc_geometry(v(-10_000_000, 0), v(0, 10_000_000), v(10_000_000, 0));
         assert_eq!((ccw.start, ccw.end), (v(10_000_000, 0), v(-10_000_000, 0)));
+    }
+
+    /// A flipped arc's mid point is worked out from its mirrored centre, so a mid point a
+    /// nanometre off the arc comes back on it.
+    #[test]
+    fn flip_raw_recomputes_the_arc_mid_point() {
+        let r = 10_000_000.0f64;
+        let m = (r * std::f64::consts::FRAC_1_SQRT_2).round() as i32;
+        let mut s = Shape::default();
+        // The cached mid point is a nanometre off the one `GetArcMid` would work out.
+        s.set_arc_geometry(v(10_000_000, 0), v(m + 1, m), v(0, 10_000_000));
+        let centre = arc::calc_arc_center(s.start, s.arc_mid, s.end);
+        s.flip_raw(v(0, 0), FlipDirection::TopBottom, &|l| l);
+        let mirrored = mirror_point(centre, v(0, 0), FlipDirection::TopBottom);
+        assert_eq!(s.arc_mid, computed_arc_mid(s.start, s.end, mirrored));
+        assert_ne!(s.arc_mid, v(m + 1, -m));
     }
 
     /// `SetArcGeometryKeepsMidWhenEndsSwap`: the mid point as read, swapped or not.

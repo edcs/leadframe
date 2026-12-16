@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), common/string_utils.cpp (StrNumCmp), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (a dimension in the format before 6.0) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), pcbnew/pcb_shape.cpp (rebakeFromTransform for a uniformly scaled ellipse), common/string_utils.cpp (StrNumCmp), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 2608f6001b
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (a dimension in the format before 6.0) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. Under a non-uniform scale, ellipses sort by their library-frame values: KiCad's board-frame ellipse there comes from `decomposeBoardEllipse` or a tessellated polygon, which aren't ported. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `footprint`: a footprint and everything it owns.
@@ -11,8 +11,8 @@ use lf_board::footprint::{
     FP_SMD, FP_THROUGH_HOLE,
 };
 use lf_board::{
-    Board, BoardItem, BodyLayer, Footprint, FootprintStackup, ItemId, KicadT, Pad, PadstackMode,
-    PcbLayerId, Shape, ShapeKind, Text,
+    Board, BoardItem, BodyLayer, Ellipse, Footprint, FootprintStackup, ItemId, KicadT, Pad,
+    PadstackMode, PcbLayerId, Shape, ShapeKind, Text,
 };
 use lf_geom::{EdaAngle, TransformTrs, Vector2I, format_angle, format_double};
 use lf_sexpr::Node;
@@ -134,7 +134,9 @@ fn format_drawing(item: &BoardItem, fp: &TransformTrs, board: Option<&Board>) ->
         BoardItem::Table(t) => Some(format_table(t, Some(fp))),
         BoardItem::Dimension(d) => Some(format_dimension(d, Some(fp))),
         BoardItem::ReferenceImage(i) => Some(format_reference_image(i)),
-        BoardItem::Shape(s) => format_pcb_shape(&library_shape(s, fp), board, Parent::Footprint),
+        BoardItem::Shape(s) => {
+            format_pcb_shape(&library_shape(s, fp), board, Parent::Footprint, Some(fp))
+        }
         _ => None,
     }
 }
@@ -170,6 +172,23 @@ fn vertices(shape: &Shape) -> Vec<Vector2I> {
         .collect()
 }
 
+/// The board-frame ellipse `cmp_drawings` compares, as `PCB_SHAPE::rebakeFromTransform` bakes
+/// it under a uniform scale: the centre placed by the footprint, the radii scaled, the
+/// rotation less the footprint's. Under a non-uniform scale it stays in the library frame.
+fn board_ellipse(lib: &Ellipse, fp: &TransformTrs) -> Ellipse {
+    if !fp.is_uniform_scale() {
+        return *lib;
+    }
+    let scale = fp.scale_x.abs();
+    Ellipse {
+        center: fp.apply(lib.center),
+        major_radius: lf_geom::ki_round(f64::from(lib.major_radius) * scale),
+        minor_radius: lf_geom::ki_round(f64::from(lib.minor_radius) * scale),
+        rotation: lib.rotation - fp.rotate,
+        ..*lib
+    }
+}
+
 /// `FOOTPRINT::cmp_drawings` after the type and layer, for two drawings of the same type.
 fn cmp_same_type(a: &BoardItem, b: &BoardItem, fp: &TransformTrs) -> Ordering {
     match (a, b) {
@@ -198,7 +217,7 @@ fn cmp_same_type(a: &BoardItem, b: &BoardItem, fp: &TransformTrs) -> Ordering {
                     })
                 }
                 ShapeKind::Ellipse | ShapeKind::EllipseArc => {
-                    let (e, f) = (&x.ellipse, &y.ellipse);
+                    let (e, f) = (board_ellipse(&x.ellipse, fp), board_ellipse(&y.ellipse, fp));
                     let mut o = cmp_points(e.center, f.center)
                         .then(e.major_radius.cmp(&f.major_radius))
                         .then(e.minor_radius.cmp(&f.minor_radius))
@@ -212,7 +231,7 @@ fn cmp_same_type(a: &BoardItem, b: &BoardItem, fp: &TransformTrs) -> Ordering {
                 }
                 _ => Ordering::Equal,
             });
-            ord.then(x.stroke.width.cmp(&y.stroke.width))
+            ord.then_with(|| x.width(Some(fp)).cmp(&y.width(Some(fp))))
         }
         (BoardItem::Text(x), BoardItem::Text(y)) => {
             let (ax, ay) = (&x.text.attributes, &y.text.attributes);

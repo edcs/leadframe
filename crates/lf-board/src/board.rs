@@ -57,6 +57,9 @@ pub enum BoardError {
     /// A flip mirrors a reference image's pixels, and KiCad then writes the image again with
     /// its own encoder, which this port can't match byte for byte.
     FlipRewritesImage { footprint: ItemId },
+    /// Moving or turning the footprint would put it, or one of its children, outside the
+    /// coordinate range: a board coordinate is an `i32` of nanometres.
+    OutOfRange { footprint: ItemId },
 }
 
 impl fmt::Display for BoardError {
@@ -70,6 +73,10 @@ impl fmt::Display for BoardError {
             BoardError::FlipRewritesImage { footprint } => write!(
                 f,
                 "footprint {footprint} holds a reference image, which a flip would have to mirror and encode again"
+            ),
+            BoardError::OutOfRange { footprint } => write!(
+                f,
+                "moving footprint {footprint} there would put it or one of its children outside the board's coordinate range"
             ),
             BoardError::UntypedFootprintChild { footprint, kind } => write!(
                 f,
@@ -253,6 +260,10 @@ impl Board {
     /// The first ID at or after `id`, stepping with `KIID::Increment`, that no item uses as
     /// its key or as its file UUID, and that no raw node names as its UUID: a key that
     /// matched a UUID in the file would be written for a second item.
+    ///
+    /// It walks the whole board on every call, so it is built only for tests, here and in
+    /// other crates through the `test-support` feature.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn free_id(&self, id: ItemId) -> ItemId {
         let mut used: std::collections::HashSet<crate::Kiid> = std::collections::HashSet::new();
         for (_, item) in self.items.iter() {

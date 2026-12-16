@@ -525,6 +525,67 @@ impl Dimension {
         self.update_text_value();
     }
 
+    /// The board-frame values `update` forms in `i32` arithmetic once the footprint is placed
+    /// by `fp`, worked out in `f64`: the ends and their difference, the crossbar an aligned
+    /// or orthogonal dimension pushes out by its height and its half length, the corners of
+    /// the box the text can land in, and a radial dimension's knee. A footprint transform
+    /// that puts any of them outside the `i32` range is refused before it is applied.
+    pub fn derived_board_values(&self, fp: &TransformTrs) -> Vec<(f64, f64)> {
+        let place = |p: Vector2I| fp.apply_f64(f64::from(p.x), f64::from(p.y));
+        let (s, e) = (place(self.start), place(self.end));
+        let d = (e.0 - s.0, e.1 - s.1);
+        let mut out = vec![s, e, d];
+        let unit = |v: (f64, f64)| {
+            let len = v.0.hypot(v.1);
+            if len == 0.0 {
+                (0.0, 0.0)
+            } else {
+                (v.0 / len, v.1 / len)
+            }
+        };
+        match self.kind {
+            DimensionKind::Aligned | DimensionKind::Orthogonal => {
+                let h = f64::from(self.height);
+                let (cs, ce) = if self.kind == DimensionKind::Orthogonal {
+                    if self.orientation == DimOrientation::Horizontal {
+                        let cs = (s.0, s.1 + h);
+                        (cs, (e.0, cs.1))
+                    } else {
+                        let cs = (s.0 + h, s.1);
+                        (cs, (cs.0, e.1))
+                    }
+                } else {
+                    let ext = if self.height > 0 {
+                        (-d.1, d.0)
+                    } else {
+                        (d.1, -d.0)
+                    };
+                    let u = unit(ext);
+                    let dist = (u.0 * h.abs(), u.1 * h.abs());
+                    ((s.0 + dist.0, s.1 + dist.1), (e.0 + dist.0, e.1 + dist.1))
+                };
+                let center = ((ce.0 - cs.0) / 2.0, (ce.1 - cs.1) / 2.0);
+                let mid = (cs.0 + center.0, cs.1 + center.1);
+                let reach = f64::from(self.effective_pen_width(Some(fp)))
+                    + f64::from(self.text_size(Some(fp)).y);
+                out.extend([cs, ce, center]);
+                out.extend([
+                    (mid.0 - reach, mid.1 - reach),
+                    (mid.0 + reach, mid.1 + reach),
+                ]);
+            }
+            DimensionKind::Radial => {
+                let u = unit(d);
+                let leader = f64::from(self.leader_length);
+                let knee = (e.0 + u.0 * leader, e.1 + u.1 * leader);
+                let text = place(self.text.text.pos);
+                out.extend([knee, (text.0 - knee.0, text.1 - knee.1)]);
+            }
+            DimensionKind::Leader | DimensionKind::Center => {}
+        }
+        out
+    }
+
     /// `PCB_DIM_RADIAL::updateGeometry`, less the shapes, and `updateText`.
     fn update_radial(&mut self, fp: Option<&TransformTrs>) {
         let start = self.board_start(fp);

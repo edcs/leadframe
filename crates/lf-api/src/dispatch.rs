@@ -722,7 +722,9 @@ fn coordinate(name: &str, mm: f64) -> Result<i32, ApiError> {
 fn board_error(e: &BoardError) -> ApiError {
     match e {
         BoardError::NoSuchItem(_) => ApiError::not_found(e.to_string()),
-        BoardError::NotAFootprint(_) => ApiError::invalid(e.to_string()),
+        BoardError::NotAFootprint(_) | BoardError::OutOfRange { .. } => {
+            ApiError::invalid(e.to_string())
+        }
         BoardError::UntypedFootprintChild { .. } | BoardError::FlipRewritesImage { .. } => {
             ApiError::unsupported(e.to_string())
         }

@@ -553,3 +553,39 @@ fn an_empty_commit_leaves_the_revision() {
     assert_eq!(h.revision(), 0);
     assert!(!h.can_undo());
 }
+
+/// A group names its members by arena key. With a second track under another key but with the
+/// same file UUID, removing the keyed track still drops it from the group, and a hand-built
+/// removal that leaves the group naming it is refused.
+#[test]
+fn a_group_member_is_its_key_even_when_another_item_has_its_uuid() {
+    let mut b = board();
+    let track = BoardItem::Track(Track {
+        uuid: Some(id(1)),
+        ..Track::default()
+    });
+    b.add_item(id(1), track.clone()).unwrap();
+    b.add_item(id(3), track).unwrap();
+    b.add_item(id(2), group(vec![id(1)])).unwrap();
+    let original = b.clone();
+
+    let alone = commit(vec![Change {
+        id: id(1),
+        before: b.item(&id(1)).cloned(),
+        after: None,
+    }]);
+    assert!(matches!(
+        apply(&mut b, &alone),
+        Err(CommitError::StillReferenced { by, .. }) if by == id(2)
+    ));
+    assert_eq!(b, original);
+
+    let removal = Commit::remove(&b, &id(1)).unwrap();
+    apply(&mut b, &removal).unwrap();
+    let Some(BoardItem::Group(g)) = b.item(&id(2)) else {
+        panic!()
+    };
+    assert!(g.members.is_empty());
+    revert(&mut b, &removal).unwrap();
+    assert_eq!(b.item(&id(2)), original.item(&id(2)));
+}

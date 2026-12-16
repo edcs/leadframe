@@ -43,7 +43,12 @@ pub(crate) fn format_item(
 ) -> Result<Option<Node>, WriteError> {
     use crate::parse::pcb_shape::Parent;
     match item {
-        BoardItem::Shape(shape) => Ok(pcb_shape::format_pcb_shape(shape, board, Parent::Board)),
+        BoardItem::Shape(shape) => Ok(pcb_shape::format_pcb_shape(
+            shape,
+            board,
+            Parent::Board,
+            None,
+        )),
         BoardItem::Text(text) => Ok(Some(pcb_text::format_pcb_text(text, Parent::Board, None))),
         BoardItem::TextBox(text_box) => Ok(Some(pcb_text::format_pcb_textbox(
             text_box,

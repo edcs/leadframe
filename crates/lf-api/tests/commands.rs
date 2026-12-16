@@ -824,6 +824,134 @@ fn line_endings_on_a_closed_shape_are_not_lossy() {
     assert_eq!(lf_api::document::lossy_reason(&board), None);
 }
 
+/// A footprint's scale changes the stroke widths a save writes, rounding each way: a shape's
+/// goes out scaled and back, a text box's border was divided by the scale when read. Both
+/// are what a save does on purpose, not a loss.
+#[test]
+fn stroke_widths_a_footprint_scale_rounds_are_not_lossy() {
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+        (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (35 \"F.Fab\" user))\n\
+        (footprint \"Lib:Part\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000001\")\n\
+          (transform (translate 20 0) (rotate 0) (scale 1.3 1.3))\n\
+          (fp_text_box \"T\" (start 0 3) (end 2 4) (margins 0.1 0.1 0.1 0.1) (layer \"F.Fab\") (uuid \"00000000-0000-0000-0000-000000000003\") (effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.000002) (type solid)) (knockout no)))\n\
+        (footprint \"Lib:Part\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000004\")\n\
+          (transform (translate 30 0) (rotate 0) (scale 0.5 0.5))\n\
+          (fp_line (start 0 0) (end 1 0) (stroke (width 0.000001) (type solid)) (layer \"F.Fab\") (uuid \"00000000-0000-0000-0000-000000000005\"))))\n";
+    let board = lf_pcb_io::read_board(text).unwrap();
+    // The text box's 2 nm border reads as 2 / 1.3, rounded to 2, and writes as 2 * 1.3,
+    // rounded to 3. The line's 1 nm goes out as 0.5, rounded to 1, and back as 2.
+    let written = lf_pcb_io::write_board(&board).unwrap();
+    assert!(written.contains("(width 0.000003)"), "{written}");
+    assert!(written.contains("(width 0.000002)"), "{written}");
+    assert_eq!(lf_api::document::lossy_reason(&board), None);
+}
+
+/// Shapes and tracks on one copper layer with the mask beside it, a pad on front and back
+/// copper, and a zone on two non-copper layers all go through `formatLayers`. Only the pad
+/// matches the `*.Cu` wildcard, which reads back as every copper layer; a save is expected to
+/// do that, so none of it is a loss.
+#[test]
+fn layer_wildcards_are_not_lossy() {
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+        (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user) (3 \"B.Mask\" user) (5 \"F.SilkS\" user \"F.Silkscreen\") (7 \"B.SilkS\" user \"B.Silkscreen\"))\n\
+        (gr_line (start 0 0) (end 5 0) (stroke (width 0.1) (type solid)) (layers \"F.Cu\" \"F.Mask\") (solder_mask_margin 0.05) (uuid \"00000000-0000-0000-0000-000000000001\"))\n\
+        (segment (start 0 1) (end 5 1) (width 0.2) (layers \"B.Cu\" \"B.Mask\") (solder_mask_margin 0.05) (uuid \"00000000-0000-0000-0000-000000000002\"))\n\
+        (zone (layers \"F.SilkS\" \"B.SilkS\") (uuid \"00000000-0000-0000-0000-000000000003\") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no) (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1))))\n\
+        (footprint \"Lib:Part\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000004\") (at 10 10)\n\
+          (pad \"1\" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers \"F.Cu\" \"B.Cu\") (uuid \"00000000-0000-0000-0000-000000000005\"))))\n";
+    let board = lf_pcb_io::read_board(text).unwrap();
+    let written = lf_pcb_io::write_board(&board).unwrap();
+    assert_eq!(written.matches("\"*.Cu\"").count(), 1, "{written}");
+    assert_eq!(lf_api::document::lossy_reason(&board), None);
+}
+
+/// A move or a turn that would put one of a footprint's children past the coordinate range is
+/// refused before anything changes, though the footprint's own position is in range.
+#[test]
+fn a_move_or_turn_that_pushes_a_child_out_of_range_is_refused() {
+    let dir = scratch("child_out_of_range");
+    let pad = |n: u8, x: i32, y: i32| {
+        format!(
+            "(pad \"{n}\" smd rect (at {x} {y}) (size 1 1) (layers \"F.Cu\") (uuid \"00000000-0000-0000-0000-00000000000{n}\"))"
+        )
+    };
+    let text = format!(
+        "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+         (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user \"F.Silkscreen\"))\n\
+         (footprint \"Lib:Part\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-0000000000f1\") (at 2140 0)\n\
+         (property \"Reference\" \"U1\" (at 0 0 0) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-0000000000f2\") (effects (font (size 1 1) (thickness 0.15))))\n\
+         {}\n{}\n{}))\n",
+        pad(1, 5, 0),
+        pad(2, 0, 8),
+        pad(3, 0, -8)
+    );
+    std::fs::write(dir.join("edge.kicad_pcb"), text).unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "edge.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let before = board(&ws).clone();
+    // The range ends a little past 2147 mm. The anchor fits each time; the pad 5 mm to its
+    // right doesn't after the move, and one of the pads 8 mm above and below doesn't after
+    // a quarter turn either way.
+    for command in [mv("U1", 2147.0, 0.0), rot("U1", 90.0), rot("U1", -90.0)] {
+        let err = run(&mut ws, command.clone()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{command:?}: {err}");
+        assert!(err.message.contains("range"), "{err}");
+        assert_eq!(revision(&ws), 0);
+        assert_eq!(board(&ws), &before);
+    }
+    // In a batch the step fails as `invalid_argument`, and the steps before it come off.
+    let err = run(
+        &mut ws,
+        Command::Batch {
+            commands: vec![mv("U1", 2141.0, 0.0), mv("U1", 2147.0, 0.0)],
+            expected_revision: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::BatchFailed, "{err}");
+    assert!(err.message.contains("invalid_argument"), "{err}");
+    assert_eq!(board(&ws), &before);
+    // Inside the range it moves.
+    run(&mut ws, mv("U1", 2141.0, 0.0)).unwrap();
+    assert_eq!(revision(&ws), 1);
+}
+
+/// A dimension in a footprint pushes its crossbar out by its height and puts its text beside
+/// it. Its points fit after a move that would push the crossbar past the range, and the server
+/// refuses that move too.
+#[test]
+fn a_move_that_pushes_a_dimension_crossbar_out_of_range_is_refused() {
+    let dir = scratch("dimension_out_of_range");
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+         (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user \"F.Silkscreen\") (17 \"Dwgs.User\" user \"User.Drawings\"))\n\
+         (footprint \"Lib:Part\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-0000000000f1\") (at 2130 0)\n\
+         (property \"Reference\" \"U1\" (at 0 0 0) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-0000000000f2\") (effects (font (size 1 1) (thickness 0.15))))\n\
+         (dimension (type aligned) (layer \"Dwgs.User\") (uuid \"00000000-0000-0000-0000-0000000000f3\") (pts (xy 2130 0) (xy 2130 1)) (height -6) (format (prefix \"\") (suffix \"\") (units 2) (units_format 1) (precision 3)) (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (arrow_direction outward) (extension_height 0.58642) (extension_offset 0) (keep_text_aligned yes)) (gr_text \"1\" (at 2131 0 90) (layer \"Dwgs.User\") (uuid \"00000000-0000-0000-0000-0000000000f4\") (effects (font (size 1 1) (thickness 0.15))))))\n)\n";
+    std::fs::write(dir.join("edge.kicad_pcb"), text).unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "edge.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let before = board(&ws).clone();
+    // The file gives a footprint's dimension in board coordinates. At 2142 mm the
+    // dimension's ends and stored text fit, but its crossbar 6 mm to the right doesn't.
+    let err = run(&mut ws, mv("U1", 2142.0, 0.0)).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument, "{err}");
+    assert_eq!(board(&ws), &before);
+    run(&mut ws, mv("U1", 2135.0, 0.0)).unwrap();
+    assert_eq!(revision(&ws), 1);
+}
+
 /// A real loss is still found: the writer never writes a legacy net class, which KiCad moves
 /// to the project file.
 #[test]

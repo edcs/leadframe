@@ -589,3 +589,70 @@ fn a_member_naming_no_item_is_kept() {
     assert!(items.contains(&A.to_string()));
     assert!(items.contains(&dangling.to_string()));
 }
+
+/// Two lines share a UUID, so the reader keys the second elsewhere. A group naming that UUID
+/// holds the first line by its key alone: once that line is gone, the group neither takes the
+/// second line's layer nor writes it as a member, as a replica keyed the same way sees it.
+#[test]
+fn a_member_resolves_by_its_exact_key_after_a_load() {
+    let uuid = "00000000-0000-0000-0000-0000000000c1";
+    let body = format!(
+        "(layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user \"F.Silkscreen\") (7 \"B.SilkS\" user \"B.Silkscreen\"))\n\
+         (gr_line (start 0 0) (end 1 0) (stroke (width 0.1) (type solid)) (layer \"F.SilkS\") (uuid \"{uuid}\"))\n\
+         (gr_line (start 0 1) (end 1 1) (stroke (width 0.1) (type solid)) (layer \"B.SilkS\") (uuid \"{uuid}\"))\n\
+         (group \"\" (uuid \"00000000-0000-0000-0000-0000000000c2\") (members \"{uuid}\"))\n"
+    );
+    let mut board = read_board(&format!("{HEADER}{body})")).unwrap();
+    let key = lf_board::Kiid::parse(uuid).unwrap();
+    let group = lf_board::Kiid::parse("00000000-0000-0000-0000-0000000000c2").unwrap();
+    let lines: Vec<_> = board
+        .items()
+        .filter(|(_, i)| matches!(i, BoardItem::Shape(_)))
+        .map(|(k, _)| *k)
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.contains(&key));
+    let set = board.item_layer_set(&group);
+    assert!(set.contains(lf_board::PcbLayerId::F_SILKS));
+    assert!(!set.contains(lf_board::PcbLayerId::B_SILKS));
+
+    board.remove_item(&key);
+    assert!(
+        !board
+            .item_layer_set(&group)
+            .contains(lf_board::PcbLayerId::B_SILKS)
+    );
+    // A group with no member left isn't written.
+    assert!(!write_board(&board).unwrap().contains("(group"));
+}
+
+/// A generator's members are arena keys, as a group's are: a save writes the member's file
+/// UUID, and a transport write keeps the key.
+#[test]
+fn a_generator_writes_its_members_file_uuids() {
+    let uuid = "00000000-0000-0000-0000-0000000000e1";
+    let body = format!(
+        "(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (uuid \"{uuid}\"))\n\
+         (generated (uuid \"00000000-0000-0000-0000-0000000000e2\") (type tuning_pattern) (name \"x\") (layer \"F.Cu\") (members \"{uuid}\"))\n"
+    );
+    let mut board = read_board(&format!("{HEADER}{body})")).unwrap();
+    let file_uuid = lf_board::Kiid::parse(uuid).unwrap();
+    let generator = lf_board::Kiid::parse("00000000-0000-0000-0000-0000000000e2").unwrap();
+    // Move the track to a key of its own, keeping its file UUID.
+    let key = lf_board::Kiid::parse("00000000-0000-0000-0000-0000000000e3").unwrap();
+    let track = board.remove_item(&file_uuid).unwrap();
+    board.add_item(key, track).unwrap();
+    let Some(BoardItem::Generator(g)) = board.item_mut(&generator) else {
+        panic!()
+    };
+    g.members = vec![key];
+
+    let saved = write_board(&board).unwrap();
+    let members = |text: &str| {
+        let at = text.find("(members").unwrap();
+        text[at..at + text[at..].find(')').unwrap()].to_string()
+    };
+    assert!(members(&saved).contains(uuid), "{saved}");
+    let sent = lf_pcb_io::write_board_transport(&board).unwrap();
+    assert!(members(&sent).contains(&key.as_string()), "{sent}");
+}

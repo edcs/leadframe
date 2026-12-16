@@ -11,3 +11,7 @@ lf-sexpr = { path = "../lf-sexpr" }
 lf-geom = { path = "../lf-geom" }
 serde_json = "1"
 sha1 = "0.10.6"
+
+[features]
+# Helpers that walk the whole board and are only meant for other crates' tests.
+test-support = []
