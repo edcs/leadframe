@@ -24,7 +24,8 @@
 //!   more than [`TOLERANCE`]. `corpus/allowlist.toml`'s `[render_exceptions]` lists the layers
 //!   allowed to because KiCad's plot and view differ, and `[render_gaps]` those allowed to
 //!   because of a known gap in Leadframe, each with why; one that passes is reported, so the
-//!   lists stay honest.
+//!   lists stay honest. Its `[font_cap]` raises the cap on the missing-font mask
+//!   ([`FONT_MASK_CAP`]) for a layer, with why, and the rest of the layer is still compared.
 //! - Each failing layer's pictures, one a tile with differences, go to
 //!   `target/tmp/render-check/`: grey where both cover, bright red or cyan where a pixel differs
 //!   (only KiCad or only Leadframe covers it), dull red or cyan where one side covers it but the
@@ -64,10 +65,11 @@ const BARCODE_MARGIN_SHARE: f64 = 0.25;
 /// For text in a font the oracle's machine lacks, set in a substitute: the margin across the
 /// lines, in text heights (another font's ascenders and descenders), ...
 const FONT_MARGIN_ACROSS: f64 = 0.5;
-/// ... and along them, in text heights or as a share of the run, whichever is more (another
-/// font's advances make a run longer or shorter by about that much).
+/// ... and along them, in text heights or as a share of the run, whichever is more. Another
+/// font's advances make a run longer or shorter, and a text anchored at one end grows all to
+/// the other: a substitute for a narrow face (Calibri set in a wide sans) runs a sixth longer.
 const FONT_MARGIN_ALONG: f64 = 1.0;
-const FONT_MARGIN_ALONG_SHARE: f64 = 0.15;
+const FONT_MARGIN_ALONG_SHARE: f64 = 0.25;
 /// The most of what a layer draws (either side) that the missing-font mask may hide before the
 /// layer fails: past it the check no longer says much about the layer, or fontconfig failed
 /// and every outline-font text was masked.
@@ -714,6 +716,29 @@ fn masks(board: &Board, scene: &mut lf_render::Scene) -> Masks {
     Masks { all: out, fonts }
 }
 
+/// Whether a layer whose missing-font mask hides `share` of what either side draws may pass,
+/// with `listed` the cap `[font_cap]` raises for it; the error says why not. Past
+/// [`FONT_MASK_CAP`] the layer is barely checked, or `fc-list` failed; an entry that raises it
+/// has to be needed and stay below everything.
+fn font_cap_check(share: f64, listed: Option<f64>) -> Result<(), String> {
+    let pct = |v: f64| format!("{:.0}%", 100.0 * v);
+    match listed {
+        None if share > FONT_MASK_CAP => Err(format!("more than {}", pct(FONT_MASK_CAP))),
+        None => Ok(()),
+        Some(cap) if !(cap > FONT_MASK_CAP && cap < 1.0) => Err(format!(
+            "its [font_cap] of {} must be above {} and below 100%",
+            pct(cap),
+            pct(FONT_MASK_CAP)
+        )),
+        Some(_) if share <= FONT_MASK_CAP => Err(format!(
+            "within {}, so its [font_cap] entry should go",
+            pct(FONT_MASK_CAP)
+        )),
+        Some(cap) if share > cap => Err(format!("more than its [font_cap] of {}", pct(cap))),
+        Some(_) => Ok(()),
+    }
+}
+
 /// The boxes [`masks`] leaves out, by layer, in board units: all of them, and those for text
 /// in a font the machine lacks, whose share of a layer is capped ([`FONT_MASK_CAP`]).
 struct Masks {
@@ -779,7 +804,8 @@ fn via_holes(board: &Board) -> BTreeMap<PcbLayerId, Vec<[f64; 4]>> {
     out
 }
 
-/// The boxes round each unfilled circle narrower than its line, by layer, in board units.
+/// The boxes round each unfilled circle narrower than its line, by layer, in board units: the
+/// whole dot, as all of it lies inside the difference.
 /// `SVG_PLOTTER::Circle` fills such a circle out to its radius and half its line, after it has
 /// written a style that strokes it a line wide too, so the plot draws it half a line wider all
 /// round than KiCad means (and the view and Leadframe draw it). The box is what Leadframe draws
@@ -911,11 +937,17 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     // `check_board` reports the exceptions of the boards it checks that are no longer needed;
     // one for a board the corpus doesn't hold is stale too.
     let corpus: BTreeSet<String> = boards(root, &Set::All)?.into_iter().collect();
+    let capped: BTreeSet<&String> = allow.font_cap.keys().collect();
     for (table, boards) in [
-        ("render_exceptions", &allow.render_exceptions),
-        ("render_gaps", &allow.render_gaps),
+        (
+            "render_exceptions",
+            allow.render_exceptions.keys().collect(),
+        ),
+        ("render_gaps", allow.render_gaps.keys().collect()),
+        ("font_cap", capped),
     ] {
-        for board in boards.keys() {
+        let boards: BTreeSet<&String> = boards;
+        for board in boards {
             if !corpus.contains(board) {
                 tally.failures.push(format!(
                     "{board}: [{table}] lists a board the corpus doesn't hold"
@@ -1014,6 +1046,8 @@ fn check_board(
     tally.boards += 1;
     let exceptions = allow.render_exceptions.get(rel);
     let gaps = allow.render_gaps.get(rel);
+    let caps = allow.font_cap.get(rel);
+    let mut caps_seen = BTreeSet::new();
     // The plot opens the mask over a pad by its margin, where the view doesn't.
     let opts = Options {
         text_variables,
@@ -1091,11 +1125,16 @@ fn check_board(
                 "{rel} {name}: {:.1}% of what is drawn masked for fonts this machine lacks",
                 100.0 * share
             );
-            if share > FONT_MASK_CAP {
-                summary = format!("{line}, more than {:.0}%", 100.0 * FONT_MASK_CAP);
-                passes = false;
-            } else {
-                tally.font_masked.push(line);
+            let listed = caps.and_then(|c| c.get(&name));
+            if listed.is_some() {
+                caps_seen.insert(name.clone());
+            }
+            match font_cap_check(share, listed.map(|c| c.cap)) {
+                Ok(()) => tally.font_masked.push(line),
+                Err(why) => {
+                    summary = format!("{line}, {why}");
+                    passes = false;
+                }
             }
         }
         let listed = match (
@@ -1139,6 +1178,13 @@ fn check_board(
                     "{rel} {name}: [{table}] lists a layer with nothing to compare"
                 ));
             }
+        }
+    }
+    for name in caps.into_iter().flat_map(|c| c.keys()) {
+        if !caps_seen.contains(name) {
+            tally.failures.push(format!(
+                "{rel} {name}: [font_cap] lists a layer with no text in a font this machine lacks"
+            ));
         }
     }
     Ok(())
@@ -1313,6 +1359,20 @@ mod tests {
         assert_eq!(holes.get(&PcbLayerId::B_CU), None);
     }
 
+    /// A layer's font mask is capped at 10%, unless `[font_cap]` raises the cap for it, which
+    /// it must need.
+    #[test]
+    fn a_font_cap_raises_the_mask_share_only_where_needed() {
+        assert!(font_cap_check(0.05, None).is_ok());
+        assert!(font_cap_check(0.2, None).is_err());
+        assert!(font_cap_check(0.2, Some(0.3)).is_ok());
+        assert!(font_cap_check(0.4, Some(0.3)).is_err());
+        // An entry that isn't needed, or that lifts the cap to nothing, fails.
+        assert!(font_cap_check(0.05, Some(0.3)).is_err());
+        assert!(font_cap_check(0.2, Some(0.05)).is_err());
+        assert!(font_cap_check(0.2, Some(1.0)).is_err());
+    }
+
     /// A circle narrower than its line is masked half a line beyond what Leadframe draws; a
     /// wider one isn't.
     #[test]
@@ -1346,10 +1406,10 @@ mod tests {
             size: lf_geom::Vector2I::new(1_000_000, 1_000_000),
             ..Default::default()
         };
-        // A 20 mm run of 1 mm text: 3 mm along (15%), 0.5 mm across.
+        // A 20 mm run of 1 mm text: 5 mm along (25%), 0.5 mm across.
         assert_eq!(
             font_mask(&[&attrs], [0.0, 0.0, 20e6, 1e6]),
-            [-3e6, -0.5e6, 23e6, 1.5e6]
+            [-5e6, -0.5e6, 25e6, 1.5e6]
         );
         // A short run takes a text height along it.
         assert_eq!(
@@ -1360,7 +1420,7 @@ mod tests {
         attrs.angle = lf_geom::EdaAngle::from_degrees(90.0);
         assert_eq!(
             font_mask(&[&attrs], [0.0, 0.0, 1e6, 20e6]),
-            [-0.5e6, -3e6, 1.5e6, 23e6]
+            [-0.5e6, -5e6, 1.5e6, 25e6]
         );
         // The share counts only pixels either side covers.
         let (k, l) = ([255u8, 255, 0, 0], [0u8, 255, 255, 0]);

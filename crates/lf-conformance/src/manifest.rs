@@ -110,6 +110,19 @@ pub struct Allowlist {
     /// the same form: what Leadframe doesn't draw as KiCad does yet, each with why.
     #[serde(default)]
     pub render_gaps: BTreeMap<String, BTreeMap<String, String>>,
+    /// Layers on which `cargo xtask render-check` lets the mask for fonts the oracle's machine
+    /// lacks hide more than its usual cap, by board and then by layer: the cap (a share of
+    /// what is drawn) and why. The rest of the layer is still compared.
+    #[serde(default)]
+    pub font_cap: BTreeMap<String, BTreeMap<String, FontCap>>,
+}
+
+/// A raised cap on the share of a layer the missing-font mask may hide, with why.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FontCap {
+    pub cap: f64,
+    pub reason: String,
 }
 
 /// Why a board is on a `*_pending` list.
