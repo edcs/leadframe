@@ -920,6 +920,7 @@ fn draw_shape(ctx: &Context, sink: &mut Sink, shape: &Shape, t: Option<Transform
 
 /// The points of a chain with its arcs cut into pieces.
 fn chain_points(chain: &ShapeLineChain, max_error: i32) -> Vec<Point> {
+    debug_assert!(chain.check().is_ok(), "{:?}", chain.check());
     let pts = &chain.points;
     let n = pts.len();
     let mut out = Vec::with_capacity(n);

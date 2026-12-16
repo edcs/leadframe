@@ -5,3 +5,5 @@ Boards copied unchanged from KiCad's `qa/data/pcbnew/` at the pin `2608f6001b` (
 - `teardrop_close_via.kicad_pcb`: small board with a via and a teardrop. It was edited by hand after the save: its via and segment come before the board outline, where KiCad writes them after it.
 - `teardrop_spike.kicad_pcb`: footprint with `property` fields, zone polygons and `xy` runs.
 - `issue25521_zone_names.kicad_pcb`: long `xy` runs that hit the column limit, and several zones.
+
+Prettifier cases from `qa/data/pcbnew/prettifier/` (each input with its `_formatted` golden) and library tables from `qa/data/libraries/`, copied unchanged.

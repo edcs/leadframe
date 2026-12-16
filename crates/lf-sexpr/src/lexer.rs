@@ -75,6 +75,8 @@ struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
     depth: usize,
+    /// True while only blanks have been read since the start of the current line.
+    line_blank: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -104,9 +106,12 @@ impl<'a> Lexer<'a> {
     fn skip_blank(&mut self) {
         loop {
             while self.pos < self.src.len() && is_space(self.src[self.pos]) {
+                if self.src[self.pos] == b'\n' {
+                    self.line_blank = true;
+                }
                 self.pos += 1;
             }
-            if self.pos < self.src.len() && self.src[self.pos] == b'#' && self.first_on_line() {
+            if self.pos < self.src.len() && self.src[self.pos] == b'#' && self.line_blank {
                 while self.pos < self.src.len() && self.src[self.pos] != b'\n' {
                     self.pos += 1;
                 }
@@ -116,19 +121,12 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn first_on_line(&self) -> bool {
-        self.src[..self.pos]
-            .iter()
-            .rev()
-            .take_while(|&&b| b != b'\n')
-            .all(|&b| is_space(b))
-    }
-
     fn node(&mut self) -> Result<Node, ParseError> {
         self.skip_blank();
         let Some(&c) = self.src.get(self.pos) else {
             return Err(self.error(self.pos, "Unexpected end of input"));
         };
+        self.line_blank = false;
         match c {
             b'(' => {
                 if self.depth == MAX_DEPTH {
@@ -142,6 +140,7 @@ impl<'a> Lexer<'a> {
                     match self.src.get(self.pos) {
                         None => return Err(self.error(self.pos, "Unexpected end of input")),
                         Some(b')') => {
+                            self.line_blank = false;
                             self.pos += 1;
                             self.depth -= 1;
                             return Ok(Node::List(items));
@@ -168,7 +167,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Quoted string with KiCad's escape sequences.
+    /// Quoted string with KiCad's escape sequences (`DSNLEXER::NextTok`, dsnlexer.cpp:640-740).
     fn string(&mut self) -> Result<Node, ParseError> {
         let open = self.pos;
         let src = self.src;
@@ -230,6 +229,9 @@ impl<'a> Lexer<'a> {
                         Err(_) => Err(self.error(open, "String is not valid UTF-8")),
                     };
                 }
+                // DSNLEXER bounds a string by its line: the newline is consumed as a
+                // character, then the line ends before the closing quote is found.
+                b'\n' => break,
                 b => {
                     out.push(b);
                     i += 1;
@@ -246,6 +248,7 @@ pub fn parse(src: &str) -> Result<Node, ParseError> {
         src: src.as_bytes(),
         pos: 0,
         depth: 0,
+        line_blank: true,
     };
     let node = lx.node()?;
     lx.skip_blank();

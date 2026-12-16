@@ -80,3 +80,64 @@ fn nesting_up_to_the_limit_parses() {
     let over = "(a ".repeat(257) + &")".repeat(257);
     assert!(parse(&over).is_err());
 }
+
+#[test]
+fn a_raw_newline_inside_a_string_is_unterminated() {
+    // dsnlexer.cpp:737: a string cannot span lines.
+    let err = parse("(a \"x\ny\")").unwrap_err();
+    assert!(
+        err.message.contains("Unterminated delimited string"),
+        "{err}"
+    );
+    assert!(parse("(a \"x\\\ny\")").is_err());
+    // A carriage return stays inside the string.
+    let node = parse("(a \"x\ry\")").unwrap();
+    assert_eq!(node.children()[0], Node::Str("x\ry".into()));
+}
+
+#[test]
+fn many_hash_tokens_on_one_line_parse_in_linear_time() {
+    let src = format!("(a{})", " #x".repeat(200_000));
+    let start = std::time::Instant::now();
+    let node = parse(&src).unwrap();
+    assert_eq!(node.children().len(), 200_000);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "parse took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn a_hash_starts_a_comment_only_at_the_start_of_a_line() {
+    let node = parse("(a #x\n  # comment (\n  #y\n b)").unwrap();
+    assert_eq!(write_compact(&node), "(a #x b)");
+}
+
+#[test]
+fn an_escape_that_is_not_utf8_is_an_error() {
+    let err = parse(r#"(a "\xff")"#).unwrap_err();
+    assert!(err.message.contains("String is not valid UTF-8"), "{err}");
+}
+
+#[test]
+fn octal_escapes_truncate_to_a_byte() {
+    // `(char) strtoul( "777", nullptr, 8 )` keeps the low 8 bits: 0xFF.
+    let err = parse(r#"(a "\777")"#).unwrap_err();
+    assert!(err.message.contains("String is not valid UTF-8"), "{err}");
+    let node = parse(r#"(a "\101")"#).unwrap();
+    assert_eq!(node.children()[0], Node::Str("A".into()));
+}
+
+#[test]
+fn a_goofed_hex_escape_reads_as_x() {
+    let node = parse(r#"(a "\xg")"#).unwrap();
+    assert_eq!(node.children()[0], Node::Str("xg".into()));
+}
+
+#[test]
+fn a_nul_byte_separates_tokens() {
+    let node = parse("(a\0b)").unwrap();
+    assert_eq!(node.children(), &[Node::Symbol("b".into())],);
+    assert_eq!(node.head(), Some("a"));
+}
