@@ -18,7 +18,7 @@ use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::command::{Command, Envelope};
+use crate::command::{Command, Envelope, MAX_BATCH_STEPS};
 use crate::document::{Document, file_error};
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
@@ -269,6 +269,12 @@ impl Document {
                 self.commit(command.name(), changes, origin)
             }
             Command::Batch { commands, .. } => {
+                if commands.len() > MAX_BATCH_STEPS {
+                    return Err(ApiError::invalid(format!(
+                        "a batch holds at most {MAX_BATCH_STEPS} commands; this one has {}",
+                        commands.len()
+                    )));
+                }
                 let changes = self.stage_batch(&commands)?;
                 self.commit("batch", changes, origin)
             }
@@ -744,8 +750,34 @@ fn merge(changes: impl Iterator<Item = Change>) -> Vec<Change> {
 
 /// Each owned item's owner: from the board, and from the before-states of `changes` for
 /// items that are gone.
+///
+/// When every changed item is a footprint or is listed by a changed footprint, as for a move,
+/// the changes alone give the answer and the board isn't scanned.
 fn owner_map(board: &Board, changes: &[Change]) -> HashMap<ItemId, ItemId> {
     let mut owners = HashMap::new();
+    for change in changes {
+        for state in [&change.before, &change.after].into_iter().flatten() {
+            for child in Board::referenced_ids(state) {
+                owners.insert(child, change.id);
+            }
+        }
+    }
+    let covered = changes.iter().all(|c| {
+        owners.contains_key(&c.id)
+            || [&c.before, &c.after]
+                .into_iter()
+                .flatten()
+                .all(|item| matches!(item, BoardItem::Footprint(_)))
+    });
+    if covered
+        && !changes.is_empty()
+        && changes
+            .iter()
+            .all(|c| c.before.is_some() && c.after.is_some())
+    {
+        return owners;
+    }
+    owners.clear();
     for change in changes {
         if let Some(before) = &change.before {
             for child in Board::referenced_ids(before) {

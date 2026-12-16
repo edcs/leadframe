@@ -525,3 +525,21 @@ fn a_history_can_start_at_a_revision() {
     history.commit(&mut b, add_fp(1)).unwrap();
     assert_eq!(history.revision(), 8);
 }
+
+#[test]
+fn a_modify_that_changes_what_an_item_owns_is_still_checked() {
+    let mut b = board_with_footprint();
+    let original = b.clone();
+    // Moving it keeps its pads: applied.
+    let moved = fp(true, &[id(2), id(3)]);
+    let c = Commit::modify(&b, &id(1), moved).unwrap();
+    apply(&mut b, &c).unwrap();
+    assert!(matches!(b.item(&id(1)), Some(BoardItem::Footprint(f)) if f.locked));
+    // Dropping a pad from its list would orphan the pad: refused, board unchanged.
+    let mut b = original.clone();
+    let dropped = fp(false, &[id(2)]);
+    let c = Commit::modify(&b, &id(1), dropped).unwrap();
+    let err = apply(&mut b, &c).unwrap_err();
+    assert!(matches!(err, CommitError::Orphaned { id: e, .. } if e == id(3)));
+    assert_eq!(b, original);
+}

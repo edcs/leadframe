@@ -189,6 +189,27 @@ impl Board {
         Some(item)
     }
 
+    /// Removes an item from the arena only, leaving `children` as it is: for an owned item, or
+    /// for a caller that fixes `children` itself.
+    pub fn remove_owned_item(&mut self, id: &ItemId) -> Option<BoardItem> {
+        self.items.remove(id)
+    }
+
+    /// Removes several items as [`Board::remove_item`] does, with one pass over `children`
+    /// rather than one per item. IDs no item has are skipped.
+    pub fn remove_items(&mut self, ids: &[ItemId]) {
+        let mut gone = std::collections::HashSet::with_capacity(ids.len());
+        for id in ids {
+            if self.items.remove(id).is_some() {
+                gone.insert(*id);
+            }
+        }
+        if !gone.is_empty() {
+            self.children
+                .retain(|c| !matches!(c, BoardChild::Item(i) if gone.contains(i)));
+        }
+    }
+
     /// The arena keys an item owns and lists by ID: a footprint's fields, drawings, pads,
     /// zones, points, groups and constraints. Other items own nothing.
     pub fn referenced_ids(item: &BoardItem) -> Vec<ItemId> {
@@ -343,5 +364,24 @@ mod tests {
         assert!(board.remove_item(&id(1)).is_some());
         assert!(board.children.is_empty());
         assert!(board.remove_item(&id(1)).is_none());
+    }
+
+    #[test]
+    fn remove_items_drops_several_children_in_one_pass() {
+        let mut board = Board::new(header());
+        for n in 1..=4 {
+            board
+                .add_item(id(n), BoardItem::Pad(Box::default()))
+                .unwrap();
+        }
+        board.remove_items(&[id(3), id(1), id(9)]);
+        assert_eq!(
+            board.children,
+            vec![BoardChild::Item(id(2)), BoardChild::Item(id(4))]
+        );
+        assert!(board.item(&id(1)).is_none() && board.item(&id(3)).is_none());
+        // Arena only: the child stays listed.
+        assert!(board.remove_owned_item(&id(2)).is_some());
+        assert_eq!(board.children.len(), 2);
     }
 }

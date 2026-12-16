@@ -805,3 +805,28 @@ fn a_legacy_net_class_is_lossy() {
     let reason = lf_api::document::lossy_reason(&board).expect("a loss");
     assert!(reason.contains("net classes"), "{reason}");
 }
+
+#[test]
+fn a_batch_longer_than_the_cap_is_refused() {
+    let (mut ws, _dir) = opened("batch_cap");
+    let commands = vec![mv("U3", 10.0, 20.0); lf_api::MAX_BATCH_STEPS + 1];
+    let err = run(
+        &mut ws,
+        Command::Batch {
+            commands,
+            expected_revision: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument, "{err:?}");
+    assert_eq!(ws.documents()[0].revision(), 0);
+    let commands = vec![mv("U3", 10.0, 20.0); lf_api::MAX_BATCH_STEPS];
+    run(
+        &mut ws,
+        Command::Batch {
+            commands,
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+}

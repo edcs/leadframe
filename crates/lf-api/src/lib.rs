@@ -17,7 +17,7 @@ pub mod result;
 pub mod schema;
 pub mod view;
 
-pub use command::{BatchStep, Command, Envelope};
+pub use command::{BatchStep, Command, Envelope, MAX_BATCH_STEPS};
 pub use dispatch::{Outcome, Workspace, board_info, locate_board, resolve, resolve_footprint};
 pub use document::Document;
 pub use error::{ApiError, ErrorCode};
