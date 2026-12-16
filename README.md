@@ -1,3 +1,117 @@
-# Leadframe
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/leadframe-mark-on-dark.svg">
+    <img src=".github/assets/leadframe-mark-on-light.svg" alt="Leadframe" width="96" height="96">
+  </picture>
+</p>
 
-A KiCad-compatible PCB editor for the browser, built for people and agents to work on the same board.
+<h1 align="center">Leadframe</h1>
+
+<p align="center">
+  A KiCad-compatible PCB editor for the browser, built for people and agents to work on the same board.
+</p>
+
+<p align="center">
+  <a href="#why-leadframe">Why Leadframe</a> ·
+  <a href="#how-it-compares">How it compares</a> ·
+  <a href="#development">Development</a> ·
+  <a href="#security">Security</a> ·
+  <a href="#licence">Licence</a>
+</p>
+
+---
+
+Nothing here is usable yet. Leadframe is at the start: the repository holds the build setup, the porting rules and a pinned copy of KiCad's source, and no editor code.
+
+An agent that edits a PCB today has two poor choices. It can generate a file and hope, because it can't update a design a person has open in KiCad. Or it can use KiCad's IPC API, which in KiCad 10 only covers the PCB editor. Neither lets you watch the agent work and step in yourself.
+
+Leadframe is a port of KiCad's PCB editor core to Rust, compiled to WebAssembly, with a Svelte interface. A person and an agent drive the same open design through one public command interface, and each sees the other's changes as they happen.
+
+## Why Leadframe
+
+- **Agents are first-class users.** Commands are defined once and exposed as MCP tools and over the browser's live connection. They are documented as a public contract. The browser has no private back doors.
+- **KiCad-compatible files.** It reads and writes KiCad 11 board files, and a saved board should match what KiCad itself would write. Saving fails if a value can't be written back, so data is never dropped silently.
+- **Runs in the browser, and you host it.** One native binary, `leadframe serve`, holds the open design, serves the web UI and keeps every connected browser in sync. It binds to localhost by default.
+- **Ported from KiCad.** Each module names the KiCad file and commit it came from, and is checked against `kicad-cli`. Where KiCad decides something, Leadframe copies the decision.
+- **Open source.** GPL-3.0-or-later, in public from the first commit.
+
+### What it does today
+
+Nothing you can run. The empty workspace builds and its checks pass.
+
+### Not there yet
+
+The work comes in six stages, each usable on its own:
+
+1. **Open and move.** Read a KiCad 11 board, draw it in the browser, let a person or an agent move and rotate footprints, and save a file KiCad opens cleanly.
+2. **A full viewer.** Every board item type drawn, with tools to inspect them.
+3. **Board editing.** Connectivity, design rule checks, zone filling, and commands for arrays, per-cell edits and chains.
+4. **Routing.** A port of KiCad's push-and-shove router.
+5. **Schematics.** The schematic editor and electrical rule checks, with the schematic synced to the board.
+6. **Libraries and outputs.** Footprint and symbol editors, fabrication outputs, 3D and a desktop app.
+
+There is no install, no release and no demo yet.
+
+## How it compares
+
+- **[KiCad](https://www.kicad.org)** is the real thing, and Leadframe depends on it as the source it ports from and the oracle it tests against. Use KiCad for real work today. Leadframe aims to open the same files in a browser, with an open agent interface.
+- **[ZiroEDA](https://github.com/ZiroEDA/ziro-designer)** is the closest relative: a GPL-3.0 TypeScript port of KiCad 10's C++, mirrored file by file, running in the browser at [designer.ziroeda.com](https://designer.ziroeda.com). It covers the schematic and PCB editors and is far ahead of Leadframe. Its interface is React around a rebuild of KiCad's wxWidgets layout, and its AI agent server is a separate private repository, which is the gap Leadframe targets.
+- **[PCBJam](https://github.com/PCBJam/pcbjam)** compiles KiCad's own C++ and wxWidgets to WebAssembly with Emscripten, so it follows upstream closely. The interface stays KiCad's, drawn into a canvas, so it can't be restyled much. atopile keeps a [PCB-only fork](https://github.com/atopile/pcbjam).
+- **[PCBCraft](https://github.com/tangency-labs/pcbcraft-gpl)** is a GPL-3.0 Rust EDA application, built MCP-first, with one window and tabbed workspaces. Its own README calls it an early foundation and not yet a KiCad replacement. The interface and engine compile to WebAssembly, though browser file open and save aren't implemented yet. It exports KiCad boards and reads KiCad's installed libraries.
+
+## Development
+
+You need Git, Rust (the repository pins its toolchain in `rust-toolchain.toml`, so `rustup` installs the right one), Node and pnpm.
+
+### Check out and build
+
+```sh
+git clone https://github.com/edcs/leadframe.git
+cd leadframe
+git submodule update --init
+cargo build
+pnpm install
+```
+
+`vendor/kicad` is KiCad's source at the commit Leadframe ports from. It is large, so the first update takes a while.
+
+### Test
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test -j 8
+cargo build --target wasm32-unknown-unknown -p lf-board
+```
+
+Later, conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force`, using the `kicad-nightly` package from the Fedora COPR `@kicad/kicad`. Set `LEADFRAME_KICAD_CLI` to its path, or leave `kicad-cli-nightly` or `kicad-cli` on your `PATH`. Most checks compare against cached oracle output and need no KiCad.
+
+### Layout
+
+| Path | Contents |
+| --- | --- |
+| `crates/lf-sexpr` | S-expression lexer, node tree and writers |
+| `crates/lf-geom` | Units and geometry |
+| `crates/lf-board` | The board model |
+| `crates/lf-pcb-io` | Reading and writing `.kicad_pcb` files |
+| `crates/lf-commit` | Commits and undo history |
+| `crates/lf-api` | The public command interface |
+| `crates/lf-server` | The `leadframe serve` design server |
+| `crates/lf-render` | The `wgpu` renderer |
+| `crates/lf-wasm` | WebAssembly bindings for the browser |
+| `crates/lf-conformance` | The harness that checks the port against `kicad-cli` |
+| `xtask` | `cargo xtask`: codegen, the test corpus and oracle runs |
+| `web` | The Svelte app |
+| `vendor/kicad` | KiCad's source, as a submodule |
+
+### Contributing
+
+Read [PORTING.md](PORTING.md) first. It sets out the provenance header every ported file carries, how modules mirror KiCad's files, and how the KiCad pin moves. Commits and pull request titles are [Conventional Commits](https://www.conventionalcommits.org/).
+
+## Security
+
+Leadframe has no accounts or authentication, so `leadframe serve` binds to `127.0.0.1` by default. Don't expose it to a network you don't trust. To report a vulnerability, email the maintainer or open a private security advisory on GitHub rather than a public issue.
+
+## Licence
+
+Leadframe is under the [GPL-3.0-or-later](LICENSE), because it contains code ported from KiCad. KiCad's libraries, if Leadframe ever bundles them, stay under CC-BY-SA 4.0 with their library exception. KiCad is a registered trademark of its owners, and Leadframe is not affiliated with or endorsed by the KiCad project.
