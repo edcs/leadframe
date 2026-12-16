@@ -11,15 +11,26 @@ use lf_sexpr::Node;
 use super::eda_text::{format_custom_properties, format_uuid};
 use super::header::{boolean, list, sym, text};
 
-/// The member UUIDs as text, sorted as `wxArrayString::Sort` does. Members are arena keys;
-/// with a board, a member no item has as its key is left out, and a save writes each member's
-/// file UUID, where a transport write keeps the key.
-pub(super) fn sorted_member_ids(members: &[lf_board::Kiid], board: Option<&Board>) -> Vec<String> {
-    let raw = board.map(Board::raw_item_owners).unwrap_or_default();
+/// The member UUIDs as text, sorted as `wxArrayString::Sort` does. Members are arena keys; a
+/// save writes each member's file UUID, where a transport write keeps the key. With
+/// `drop_dangling` and a board, a member no item has as its key is left out, as a group does;
+/// a generator writes every member.
+pub(super) fn sorted_member_ids(
+    members: &[lf_board::Kiid],
+    board: Option<&Board>,
+    drop_dangling: bool,
+) -> Vec<String> {
+    let raw = if drop_dangling {
+        board.map(Board::raw_item_owners).unwrap_or_default()
+    } else {
+        Default::default()
+    };
     let transport = crate::writer::transport_ids();
     let mut ids: Vec<String> = members
         .iter()
-        .filter(|m| board.is_none_or(|b| b.member(m).is_some() || raw.contains_key(m)))
+        .filter(|m| {
+            !drop_dangling || board.is_none_or(|b| b.member(m).is_some() || raw.contains_key(m))
+        })
         .map(|m| {
             let file_uuid = board
                 .filter(|_| !transport)
@@ -34,7 +45,7 @@ pub(super) fn sorted_member_ids(members: &[lf_board::Kiid], board: Option<&Board
 
 /// `format( const PCB_GROUP* )`. `None` for a group with no members, which KiCad doesn't write.
 pub(crate) fn format_group(group: &Group, board: Option<&Board>) -> Option<Node> {
-    let ids = sorted_member_ids(&group.members, board);
+    let ids = sorted_member_ids(&group.members, board, true);
     if ids.is_empty() {
         return None;
     }

@@ -70,7 +70,7 @@ pub(crate) fn format_generator(generator: &Generator, board: Option<&Board>) -> 
 
     let mut members = vec![sym("members")];
     members.extend(
-        sorted_member_ids(&generator.members, None)
+        sorted_member_ids(&generator.members, board, false)
             .iter()
             .map(|id| text(id)),
     );

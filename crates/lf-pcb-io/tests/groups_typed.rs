@@ -625,3 +625,34 @@ fn a_member_resolves_by_its_exact_key_after_a_load() {
     // A group with no member left isn't written.
     assert!(!write_board(&board).unwrap().contains("(group"));
 }
+
+/// A generator's members are arena keys, as a group's are: a save writes the member's file
+/// UUID, and a transport write keeps the key.
+#[test]
+fn a_generator_writes_its_members_file_uuids() {
+    let uuid = "00000000-0000-0000-0000-0000000000e1";
+    let body = format!(
+        "(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (uuid \"{uuid}\"))\n\
+         (generated (uuid \"00000000-0000-0000-0000-0000000000e2\") (type tuning_pattern) (name \"x\") (layer \"F.Cu\") (members \"{uuid}\"))\n"
+    );
+    let mut board = read_board(&format!("{HEADER}{body})")).unwrap();
+    let file_uuid = lf_board::Kiid::parse(uuid).unwrap();
+    let generator = lf_board::Kiid::parse("00000000-0000-0000-0000-0000000000e2").unwrap();
+    // Move the track to a key of its own, keeping its file UUID.
+    let key = lf_board::Kiid::parse("00000000-0000-0000-0000-0000000000e3").unwrap();
+    let track = board.remove_item(&file_uuid).unwrap();
+    board.add_item(key, track).unwrap();
+    let Some(BoardItem::Generator(g)) = board.item_mut(&generator) else {
+        panic!()
+    };
+    g.members = vec![key];
+
+    let saved = write_board(&board).unwrap();
+    let members = |text: &str| {
+        let at = text.find("(members").unwrap();
+        text[at..at + text[at..].find(')').unwrap()].to_string()
+    };
+    assert!(members(&saved).contains(uuid), "{saved}");
+    let sent = lf_pcb_io::write_board_transport(&board).unwrap();
+    assert!(members(&sent).contains(&key.as_string()), "{sent}");
+}
