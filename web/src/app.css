@@ -1,0 +1,184 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Every colour, space and font is a custom property. A skin replaces these and nothing else. */
+
+:root {
+  --font-ui: 'IBM Plex Sans', 'Inter', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --leading: 1.4;
+
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 6px;
+  --sp-4: 8px;
+  --sp-5: 12px;
+  --sp-6: 16px;
+
+  --radius-sm: 2px;
+  --radius-md: 4px;
+
+  --toolbar-h: 36px;
+  --status-h: 24px;
+  --side-w: 224px;
+  --side-w-right: 288px;
+  --row-h: 22px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  /* The board canvas is KiCad's default, #001023; the chrome is a step lighter and cooler. */
+  --bg-app: #070c14;
+  --bg-panel: #0c121c;
+  --bg-raised: #131b28;
+  --bg-hover: #182233;
+  --bg-input: #080d15;
+  --canvas-bg: #001023;
+  --line: #1c2636;
+  --line-strong: #2a374c;
+  --text: #cdd6e4;
+  --text-dim: #9aa8be;
+  --text-faint: #7f8da5;
+  --accent: #4cbfd0;
+  --accent-ink: #04141a;
+  --accent-soft: rgba(76, 191, 208, 0.14);
+  --warn: #e0a94b;
+  --warn-soft: rgba(224, 169, 75, 0.14);
+  --danger: #e06c75;
+  --ok: #6dbf8a;
+  --focus: #7fd6e4;
+  --shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg-app: #e6eaf0;
+  --bg-panel: #f3f5f8;
+  --bg-raised: #ffffff;
+  --bg-hover: #e8edf3;
+  --bg-input: #ffffff;
+  /* The viewer always draws KiCad's dark canvas, in either theme. */
+  --canvas-bg: #001023;
+  --line: #d3dae4;
+  --line-strong: #b7c1d0;
+  --text: #1c2533;
+  --text-dim: #475269;
+  --text-faint: #5a667b;
+  --accent: #0a7f92;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(10, 127, 146, 0.12);
+  --warn: #9a6200;
+  --warn-soft: rgba(154, 98, 0, 0.12);
+  --danger: #b4303b;
+  --ok: #2c7a4b;
+  --focus: #0a7f92;
+  --shadow: 0 6px 24px rgba(20, 30, 50, 0.18);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg-app);
+  color: var(--text);
+  font: var(--text-sm) / var(--leading) var(--font-ui);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+  height: 24px;
+  padding: 0 var(--sp-4);
+  background: var(--bg-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+button.primary:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(1.1);
+}
+button.quiet {
+  background: transparent;
+  border-color: transparent;
+}
+button.quiet:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+input[type='text'],
+input[type='search'],
+select {
+  height: 24px;
+  padding: 0 var(--sp-3);
+  background: var(--bg-input);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+kbd {
+  font: var(--text-xs) var(--font-mono);
+  color: var(--text-faint);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border: 2px solid var(--bg-panel);
+  border-radius: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

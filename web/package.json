@@ -6,9 +6,22 @@
   "type": "module",
   "scripts": {
     "build:wasm": "node scripts/build-wasm.mjs",
-    "test": "vitest run"
+    "build": "node scripts/build.mjs",
+    "dev": "vite",
+    "test": "vitest run",
+    "check": "svelte-check --tsconfig ./tsconfig.json --compiler-warnings state_referenced_locally:ignore",
+    "browser:hero": "node scripts/browser/hero.mjs",
+    "browser:drag": "node scripts/browser/check-drag.mjs",
+    "browser:perf": "node scripts/browser/check-perf.mjs"
   },
   "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@types/node": "^24.19.5",
+    "playwright-core": "^1.66.0",
+    "svelte": "^5.61.0",
+    "svelte-check": "^4.8.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.3",
     "vitest": "^5.1.2"
   }
 }

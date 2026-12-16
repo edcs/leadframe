@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Keyboard shortcuts.
+import type { BoardStore } from './stores';
+
+export interface KeyLike {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  /** The element the key went to (an `EventTarget` in the browser). */
+  target: unknown;
+  preventDefault(): void;
+}
+
+/** True when typing should go to the element, not to a shortcut. */
+function typing(raw: unknown): boolean {
+  if (!raw) return false;
+  const target = raw as { tagName?: string; isContentEditable?: boolean };
+  if (target.isContentEditable) return true;
+  return ['INPUT', 'TEXTAREA', 'SELECT'].includes((target.tagName ?? '').toUpperCase());
+}
+
+/** Runs the shortcut for a key press. True when it was one. */
+export function handleKey(e: KeyLike, store: BoardStore): boolean {
+  if (typing(e.target)) return false;
+  const mod = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (mod && key === 'z') {
+    e.preventDefault();
+    void (e.shiftKey ? store.redo() : store.undo());
+    return true;
+  }
+  if (mod && key === 's') {
+    e.preventDefault();
+    void store.save(false);
+    return true;
+  }
+  if (mod) return false;
+  if (key === 'r') {
+    e.preventDefault();
+    void store.rotateSelected();
+    return true;
+  }
+  if (key === 'f') {
+    e.preventDefault();
+    store.fit();
+    return true;
+  }
+  if (key === 'escape') {
+    store.select(null);
+    return true;
+  }
+  return false;
+}

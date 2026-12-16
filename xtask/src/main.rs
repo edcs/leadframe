@@ -10,6 +10,7 @@ mod font;
 mod keywords;
 mod pending;
 mod schema;
+mod ts_types;
 mod yaml;
 
 use std::path::Path;
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
         Some("pending") => report("pending", pending::run(root)),
         Some("oracle") => report("oracle", corpus::run_oracle(root)),
         Some("schema") => report("schema", schema::run(root)),
+        Some("ts-types") => report("ts-types", ts_types::run(root)),
         _ => {
             println!(
                 "usage: cargo xtask <subcommand>\n\n\
@@ -42,7 +44,8 @@ fn main() -> ExitCode {
                  census         list the raw nodes each corpus board still keeps, by tier\n  \
                  pending        list the boards on each pending list of corpus/allowlist.toml, by class and reason\n  \
                  oracle         run kicad-cli over current-format boards into target/oracle/\n  \
-                 schema         write the public interface's JSON Schemas to schemas/v0/"
+                 schema         write the public interface's JSON Schemas to schemas/v0/\n  \
+                 ts-types       write TypeScript types for the public interface to web/src/lib/api.ts, from schemas/v0/"
             );
             ExitCode::SUCCESS
         }
