@@ -66,6 +66,17 @@ pub struct LayerInfo {
     pub visible: bool,
 }
 
+/// The net-name layers the layer list shows after the board's layers, by KiCad's names for
+/// them (`LayerName`), and the layer each takes its swatch colour from.
+const NETNAME_LAYERS: [(&str, RenderLayer); 3] = [
+    ("Pad net names", RenderLayer::PadNetnames),
+    ("Via net names", RenderLayer::ViaNetnames),
+    (
+        "Track net names",
+        RenderLayer::TrackNetnames(PcbLayerId::F_CU),
+    ),
+];
+
 /// The board, its drawing, the camera and the previews.
 pub struct Replica {
     board: Board,
@@ -338,26 +349,45 @@ impl Replica {
         self.scene.update_items(&self.board, &touched);
     }
 
-    /// The layers of the board, copper first, then the technical and user layers.
+    /// The layers of the board, copper first, then the technical and user layers, then the
+    /// pad, via and track net names.
     pub fn layers(&self) -> Vec<LayerInfo> {
         let table = &self.board.layers;
         let mut ids = table.cu_stack();
         ids.extend(table.tech_and_user_order());
-        ids.into_iter()
-            .map(|id| {
-                let c = self.theme.render_color(RenderLayer::Board(id));
-                let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                LayerInfo {
-                    name: self.display_name(id),
-                    color: format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b)),
-                    visible: self.mask.layers.contains(id),
-                }
+        let swatch = |layer: RenderLayer| {
+            let c = self.theme.render_color(layer);
+            let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+        };
+        let mut list: Vec<LayerInfo> = ids
+            .into_iter()
+            .map(|id| LayerInfo {
+                name: self.display_name(id),
+                color: swatch(RenderLayer::Board(id)),
+                visible: self.mask.layers.contains(id),
             })
-            .collect()
+            .collect();
+        list.extend(NETNAME_LAYERS.iter().map(|(name, layer)| LayerInfo {
+            name: (*name).to_string(),
+            color: swatch(*layer),
+            visible: !self.hidden.contains(*name),
+        }));
+        list
     }
 
-    /// Shows or hides a layer, by its name or the user's name for it.
+    /// Shows or hides a layer, by its name or the user's name for it, or one of the net-name
+    /// layers by its name in the list.
     pub fn set_layer_visible(&mut self, name: &str, visible: bool) -> Result<(), String> {
+        if let Some((name, _)) = NETNAME_LAYERS.iter().find(|(n, _)| *n == name) {
+            if visible {
+                self.hidden.remove(*name);
+            } else {
+                self.hidden.insert((*name).to_string());
+            }
+            self.refresh_mask();
+            return Ok(());
+        }
         let id = self
             .board
             .layers
@@ -473,6 +503,10 @@ impl Replica {
                 mask.layers = LayerSet(mask.layers.0 & !(1u128 << id.0));
             }
         }
+        let [pads, vias, tracks] = NETNAME_LAYERS.map(|(name, _)| !self.hidden.contains(name));
+        mask.pad_netnames = pads;
+        mask.via_netnames = vias;
+        mask.track_netnames = tracks;
         self.mask = mask;
     }
 }

@@ -172,6 +172,9 @@ fn a_footprint_on_hidden_layers_is_not_picked() {
         pads: false,
         vias: false,
         zones: false,
+        pad_netnames: false,
+        via_netnames: false,
+        track_netnames: false,
     };
     assert_eq!(
         pick_footprint(&scene, &board, pt(10.2, 10.0), &nothing),

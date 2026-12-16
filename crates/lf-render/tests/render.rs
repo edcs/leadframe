@@ -92,14 +92,20 @@ fn vcu118_scene_build_time() {
     let scene = Scene::build(&board);
     let elapsed = start.elapsed();
     let (mut vertices, mut triangles) = (0, 0);
+    let (mut name_vertices, mut name_triangles) = (0, 0);
     for layer in scene.draw_order() {
         if let Some(mesh) = scene.mesh(*layer) {
             vertices += mesh.vertices().len();
             triangles += mesh.indices().len() / 3;
+            if layer.is_netname() {
+                name_vertices += mesh.vertices().len();
+                name_triangles += mesh.indices().len() / 3;
+            }
         }
     }
     println!(
-        "Scene::build on VCU118: {:.3} s, {vertices} vertices, {triangles} triangles",
+        "Scene::build on VCU118: {:.3} s, {vertices} vertices, {triangles} triangles, of which \
+         net names {name_vertices} vertices, {name_triangles} triangles",
         elapsed.as_secs_f64()
     );
     let enforce = perf_enforced();

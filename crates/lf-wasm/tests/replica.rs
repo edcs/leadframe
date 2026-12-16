@@ -201,6 +201,42 @@ fn layers_go_by_the_user_s_names() {
     assert!(!top.visible);
 }
 
+/// The net-name layers follow the board's layers in the list, and hide like any other.
+#[test]
+fn netnames_layer_toggle() {
+    use lf_render::RenderLayer;
+    let text = r#"(kicad_pcb (version 20261031) (generator "pcbnew") (generator_version "10.99")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+)
+"#;
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
+    let names: Vec<String> = replica.layers().into_iter().map(|l| l.name).collect();
+    let tail: Vec<&str> = names[names.len() - 3..]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(tail, ["Pad net names", "Via net names", "Track net names"]);
+    assert!(replica.mask().shows(RenderLayer::PadNetnames));
+    replica.set_layer_visible("Pad net names", false).unwrap();
+    replica.set_layer_visible("Track net names", false).unwrap();
+    let mask = *replica.mask();
+    assert!(!mask.shows(RenderLayer::PadNetnames) && !mask.shows(RenderLayer::PadFrNetnames));
+    assert!(!mask.shows(RenderLayer::TrackNetnames(lf_board::PcbLayerId::F_CU)));
+    assert!(mask.shows(RenderLayer::ViaNetnames));
+    let pads = replica
+        .layers()
+        .into_iter()
+        .find(|l| l.name == "Pad net names")
+        .unwrap();
+    assert!(!pads.visible);
+    // They stay hidden when a snapshot replaces the board.
+    replica.load_snapshot(text, 2, "{}", "{}").unwrap();
+    assert!(!replica.mask().shows(RenderLayer::PadNetnames));
+    replica.set_layer_visible("Pad net names", true).unwrap();
+    assert!(replica.mask().shows(RenderLayer::PadNetnames));
+}
+
 /// An item that stays on the board with no text (an empty group) is kept, not removed.
 #[test]
 fn an_item_with_no_text_that_stays_is_kept() {
