@@ -13,12 +13,18 @@
 //! (find the owner's UUID with [`file_uuid`]), then each owned item's key as it parses it, and
 //! stores those keys in the owner's links. The keys are final, so links never need remapping.
 
+pub(crate) mod eda_text;
 pub(crate) mod header;
 pub(crate) mod ids;
+pub(crate) mod item_tokens;
 #[cfg(test)]
 pub(crate) mod mock;
+pub(crate) mod pcb_shape;
+pub(crate) mod pcb_text;
+pub(crate) mod pcb_textbox;
 pub(crate) mod plot_params;
 pub(crate) mod stackup;
+pub(crate) mod stroke_params;
 
 use std::collections::HashMap;
 
@@ -39,6 +45,9 @@ pub(crate) struct ReadContext {
     /// The layer names the file's `layers` section adds to `m_layerIndices`: custom copper
     /// names and translated names. The fixed names come from [`PcbLayerId::from_name`].
     pub layer_names: HashMap<String, PcbLayerId>,
+    /// The names of the nets items refer to, in the order they did. The reader adds each to
+    /// the board, as `parseNet` adds a net the board hasn't got.
+    pub net_refs: Vec<String>,
 }
 
 impl ReadContext {
@@ -50,6 +59,7 @@ impl ReadContext {
             ids: IdAllocator::reserving(root),
             net_codes: HashMap::new(),
             layer_names: HashMap::new(),
+            net_refs: Vec::new(),
         }
     }
 
@@ -62,13 +72,11 @@ impl ReadContext {
     }
 
     /// `lookUpLayer`: a name no layer has is the Rescue layer.
-    #[allow(dead_code)]
     pub fn look_up_layer(&self, name: &str) -> PcbLayerId {
         self.look_up_fixed_layer(name).unwrap_or(PcbLayerId::RESCUE)
     }
 
     /// The arena key for an item whose file UUID is `file_id`.
-    #[allow(dead_code)]
     pub fn alloc_id(&mut self, file_id: Option<Kiid>) -> ItemId {
         self.ids.alloc(file_id)
     }
@@ -76,7 +84,7 @@ impl ReadContext {
 
 /// The UUID a node gives itself: its `(uuid ...)` child, or `(tstamp ...)` in older files.
 /// `None` when it has neither or the text isn't a UUID.
-#[allow(dead_code)]
+#[allow(dead_code)] // The footprint family finds its owner's UUID with this.
 pub(crate) fn file_uuid(node: &Node) -> Option<Kiid> {
     node.children().iter().find_map(|c| match c.head() {
         Some("uuid") | Some("tstamp") => match c.children() {
@@ -105,6 +113,36 @@ pub(crate) fn parse_item(
         // Each family adds its heads here, as parseBOARD_unchecked's switch does.
         #[cfg(test)]
         Some(mock::FOOTPRINT) | Some(mock::ITEM) => Ok(Some(mock::parse(node, ctx))),
+        Some(
+            "gr_arc" | "gr_curve" | "gr_line" | "gr_poly" | "gr_circle" | "gr_rect" | "gr_ellipse"
+            | "gr_ellipse_arc",
+        ) => {
+            let shape = pcb_shape::parse_pcb_shape(node, ctx, pcb_shape::Parent::Board)?;
+            let id = ctx.alloc_id(shape.uuid);
+            Ok(Some(ParsedItem {
+                id,
+                item: BoardItem::Shape(Box::new(shape)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("gr_text") => {
+            let parsed = pcb_text::parse_pcb_text(node, ctx, pcb_shape::Parent::Board)?;
+            let id = ctx.alloc_id(parsed.text.uuid);
+            Ok(Some(ParsedItem {
+                id,
+                item: BoardItem::Text(Box::new(parsed.text)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("gr_text_box") => {
+            let text_box = pcb_textbox::parse_pcb_textbox(node, ctx)?;
+            let id = ctx.alloc_id(text_box.uuid);
+            Ok(Some(ParsedItem {
+                id,
+                item: BoardItem::TextBox(Box::new(text_box)),
+                owned: Vec::new(),
+            }))
+        }
         _ => {
             let _ = ctx;
             Ok(None)

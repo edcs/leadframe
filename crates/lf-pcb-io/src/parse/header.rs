@@ -1028,7 +1028,7 @@ fn parse_default_text_dims(
 }
 
 /// `ConvertToNewOverbarNotation`.
-fn convert_to_new_overbar_notation(old: &str) -> String {
+pub(crate) fn convert_to_new_overbar_notation(old: &str) -> String {
     // Don't get tripped up by the legacy empty-string token.
     if old == "~" {
         return old.to_string();

@@ -187,6 +187,88 @@ fn from_first_item(text: &str) -> Vec<&str> {
     lines[first_item.unwrap_or(lines.len())..].to_vec()
 }
 
+/// Boards KiCad 11 does not save back as they are, though a current KiCad wrote them: it
+/// changes their drawings on load. The oracle conversion check covers each one.
+const ITEMS_KICAD_REWRITES: [(&str, &str); 6] = [
+    (
+        "vendor/kicad/qa/data/pcbnew/issue23467/issue23467.kicad_pcb",
+        "a rectangle with no fill token, which KiCad writes as (fill no)",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24241/issue24241.kicad_pcb",
+        "a degenerate arc, and drawings that KiCad sorts into another order",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24442.kicad_pcb",
+        "a text box stroke of negative width, which KiCad writes as 0",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24474/issue24474.kicad_pcb",
+        "text at -90 degrees, which KiCad writes as 270 and sorts as 270",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue24951/issue24951.kicad_pcb",
+        "text at -45 degrees, which KiCad writes as 315",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue25650/issue25650.kicad_pcb",
+        "an arc whose three points are in a line, which KiCad writes as a line",
+    ),
+];
+
+/// Bold text in a board older than this version has its stroke width divided by 1.6 on load.
+const BOLD_WIDTH_MIGRATION_VERSION: u32 = 20260826;
+
+/// What KiCad's `MigrateLegacyBoldStrokeWidth` does to the `(thickness ...)` of a bold,
+/// stroke-font `(font ...)` inside a top-level `gr_text` or `gr_text_box`. Applied to the
+/// expected side so the rest of the board is still compared.
+fn migrate_bold_widths(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let mut in_text_item = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if line.starts_with("\t(") && !line.starts_with("\t\t") {
+            in_text_item = line.starts_with("\t(gr_text");
+        }
+        if in_text_item && line.trim() == "(font" {
+            let depth = line.len() - line.trim_start().len();
+            let end = (i + 1..lines.len())
+                .find(|&j| {
+                    lines[j].trim() == ")" && lines[j].len() - lines[j].trim_start().len() == depth
+                })
+                .unwrap_or(lines.len());
+            let block = &lines[i..end];
+            let bold = block.iter().any(|l| l.trim() == "(bold yes)");
+            let named = block.iter().any(|l| l.trim_start().starts_with("(face"));
+            if bold && !named {
+                for (j, l) in block.iter().enumerate() {
+                    let t = l.trim();
+                    if let Some(v) = t
+                        .strip_prefix("(thickness ")
+                        .and_then(|r| r.strip_suffix(')'))
+                    {
+                        let iu = (v.parse::<f64>().unwrap() * 1e6).round() as i32;
+                        if iu > 1 {
+                            let new = std::cmp::max(2, (f64::from(iu) / 1.6).round() as i32);
+                            let indent = &l[..l.len() - l.trim_start().len()];
+                            out[i + j] = format!("{indent}(thickness {})", lf_geom::format_iu(new));
+                        }
+                    }
+                }
+            }
+            i = end;
+        }
+        i += 1;
+    }
+    let mut joined = out.join("\n");
+    if text.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
 /// The wider local stand-in: from the first item on, every KiCad-saved current-format board
 /// must come back unchanged. The board-level sections before it are typed and rebuilt, so
 /// the oracle conversion check covers them. Raw item children make the writer a parse and
@@ -206,10 +288,21 @@ fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
         if with_stamped_header(&input).is_none() {
             continue;
         }
+        if ITEMS_KICAD_REWRITES
+            .iter()
+            .any(|(path, _)| *path == entry.path)
+        {
+            continue;
+        }
+        let kept = if entry.version < BOLD_WIDTH_MIGRATION_VERSION {
+            migrate_bold_widths(&input)
+        } else {
+            input.clone()
+        };
         checked += 1;
         match board_writer(&input) {
             Ok(out) => {
-                let expected = from_first_item(&input);
+                let expected = from_first_item(&kept);
                 let actual = from_first_item(&out);
                 if expected != actual {
                     let line = expected
@@ -218,9 +311,11 @@ fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
                         .position(|(a, b)| a != b)
                         .unwrap_or(expected.len().min(actual.len()));
                     failures.push(format!(
-                        "{}: first difference {} line(s) after the first item",
+                        "{}: first difference {} line(s) after the first item: expected {:?}, got {:?}",
                         entry.path,
-                        line + 1
+                        line + 1,
+                        expected.get(line),
+                        actual.get(line)
                     ));
                 }
             }

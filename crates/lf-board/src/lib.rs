@@ -9,6 +9,7 @@ pub mod board;
 pub mod board_item;
 pub mod board_stackup;
 pub mod design_settings;
+pub mod eda_text;
 pub mod footprint;
 pub mod kiid;
 pub mod layer;
@@ -21,6 +22,7 @@ pub mod pcb_text;
 pub mod pcb_textbox;
 pub mod pcb_track;
 pub mod project;
+pub mod stroke_params;
 pub mod title_block;
 pub mod typeinfo;
 pub mod zone;
@@ -37,6 +39,7 @@ pub use design_settings::{
     DrillSymbolProfile, LAYER_CLASS_COUNT, LayerClass, LegacyDesignSettings, NetSettings,
     ZoneLayerProperties,
 };
+pub use eda_text::{EdaText, HorizAlign, RenderCache, TextAttributes, VertAlign};
 pub use footprint::Footprint;
 pub use kiid::{ItemId, Kiid};
 pub use layer::{LayerDef, LayerSet, LayerTable, LayerType, PcbLayerId};
@@ -46,11 +49,12 @@ pub use page_info::{PageInfo, PageSizeType};
 pub use pcb_plot_params::{
     DrillMarks, DxfOutlineMode, DxfUnits, PcbPlotParams, PlotFormat, PlotTextMode,
 };
-pub use pcb_shape::Shape;
+pub use pcb_shape::{Ellipse, FillMode, Shape, ShapeKind};
 pub use pcb_text::Text;
 pub use pcb_textbox::TextBox;
 pub use pcb_track::{Arc, Track, Via};
 pub use project::{NetClass, ProjectSettings};
+pub use stroke_params::{Color4, LineEnding, LineEndingStyle, LineStyle, Stroke};
 pub use title_block::TitleBlock;
 pub use typeinfo::KicadT;
 pub use zone::Zone;

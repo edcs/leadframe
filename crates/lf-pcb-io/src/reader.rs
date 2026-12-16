@@ -120,7 +120,13 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
             Some("net_chains") => header::parse_net_chains(node, &mut board, &mut ctx)?,
             Some("net_class") => header::parse_net_class(node, &mut board, &mut ctx)?,
             _ => match parse_item(node, &mut ctx)? {
-                Some(parsed) => add_parsed(&mut board, parsed, true)?,
+                Some(parsed) => {
+                    add_parsed(&mut board, parsed, true)?;
+                    // `parseNet` adds a net the board doesn't have yet.
+                    for name in ctx.net_refs.drain(..) {
+                        board.find_or_add_net(&name);
+                    }
+                }
                 None => board.children.push(BoardChild::Raw(node.clone())),
             },
         }

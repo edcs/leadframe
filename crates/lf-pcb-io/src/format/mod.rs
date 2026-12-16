@@ -8,7 +8,10 @@
 //! [`format_item`]. The formatter gets the board, when there is one, to look up items it
 //! refers to by ID.
 
+pub(crate) mod eda_text;
 pub(crate) mod header;
+pub(crate) mod pcb_shape;
+pub(crate) mod pcb_text;
 pub(crate) mod plot_params;
 pub(crate) mod stackup;
 pub(crate) mod value_string;
@@ -18,17 +21,26 @@ use lf_sexpr::Node;
 
 use crate::writer::WriteError;
 
-/// `PCB_IO_KICAD_SEXPR::Format( const BOARD_ITEM* )` for one item.
-pub(crate) fn format_item(item: &BoardItem, board: Option<&Board>) -> Result<Node, WriteError> {
-    #[cfg(test)]
-    {
-        crate::parse::mock::format(item, board)
-    }
-    #[cfg(not(test))]
-    {
-        let _ = board;
-        // Placeholders have nothing to write until their family is typed; the reader never
-        // makes one, so only code that builds them by hand gets here.
-        Err(WriteError::Untyped(item.type_()))
+/// `PCB_IO_KICAD_SEXPR::Format( const BOARD_ITEM* )` for one item at board level. `None` when
+/// KiCad writes nothing for it: a polygon with fewer than three points.
+pub(crate) fn format_item(
+    item: &BoardItem,
+    board: Option<&Board>,
+) -> Result<Option<Node>, WriteError> {
+    use crate::parse::pcb_shape::Parent;
+    match item {
+        BoardItem::Shape(shape) => Ok(pcb_shape::format_pcb_shape(shape, board, Parent::Board)),
+        BoardItem::Text(text) => Ok(Some(pcb_text::format_pcb_text(text, Parent::Board, None))),
+        BoardItem::TextBox(text_box) => {
+            Ok(Some(pcb_text::format_pcb_textbox(text_box, Parent::Board)))
+        }
+        #[cfg(test)]
+        other => crate::parse::mock::format(other, board).map(Some),
+        #[cfg(not(test))]
+        other => {
+            // Placeholders have nothing to write until their family is typed; the reader
+            // never makes one, so only code that builds them by hand gets here.
+            Err(WriteError::Untyped(other.type_()))
+        }
     }
 }
