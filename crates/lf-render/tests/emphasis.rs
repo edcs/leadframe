@@ -600,6 +600,62 @@ fn selected_group_draws_bbox() {
     assert_close(frame.at(0.0, -1.95), rgb(selected(fcu(&r))), "a member");
 }
 
+/// A group inside a footprint draws its box when it is selected on its own, as
+/// `draw( const PCB_GROUP* )` does for any group whose parent isn't selected too; a selected
+/// footprint doesn't draw its groups' boxes.
+#[test]
+fn a_footprint_group_selected_draws_its_box() {
+    let mut board = board();
+    // Two 1 mm lines, as in `selected_group_draws_bbox`: the box runs from x -4.45 mm.
+    for (n, y) in [(2, -1.95), (4, 3.0)] {
+        let mut line = lf_board::Shape {
+            start: pt(-3.95, y),
+            end: pt(3.95, y),
+            layer: PcbLayerId::F_SILKS,
+            ..lf_board::Shape::default()
+        };
+        line.stroke.width = mm_to_iu(1.0);
+        board
+            .add_owned_item(id(n), BoardItem::Shape(Box::new(line)))
+            .unwrap();
+    }
+    let group = Group {
+        members: vec![id(2), id(4)],
+        ..Group::default()
+    };
+    board
+        .add_owned_item(id(3), BoardItem::Group(Box::new(group)))
+        .unwrap();
+    let fp = lf_board::Footprint {
+        drawings: vec![id(2), id(4)],
+        groups: vec![id(3)],
+        ..lf_board::Footprint::default()
+    };
+    board
+        .add_item(id(1), BoardItem::Footprint(Box::new(fp)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let Some(mut r) = renderer() else { return };
+    let opts = ViewOptions::default();
+    let select = |ids: &[u8]| Emphasis {
+        selected: ids.iter().map(|n| id(*n)).collect(),
+        ..Emphasis::default()
+    };
+    let footprint = Frame::draw(&mut r, &scene, &opts, &select(&[1]));
+    let grouped = Frame::draw(&mut r, &scene, &opts, &select(&[3]));
+    let anchor = rgb(selected(r.theme.anchor));
+    let side = grouped.at(-4.45, 0.55);
+    assert!(
+        side.iter().zip(anchor).all(|(g, w)| (g - w).abs() <= 8),
+        "the box in the selected anchor colour: {side:?} against {anchor:?}"
+    );
+    assert_close(
+        footprint.at(-4.45, 0.55),
+        rgb(r.theme.background),
+        "no box with the footprint selected",
+    );
+}
+
 #[test]
 fn presets_match_kicad() {
     let mut board = board();

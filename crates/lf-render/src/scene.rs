@@ -343,6 +343,8 @@ pub struct Scene {
     owners: HashMap<ItemId, OwnerInfo>,
     /// Each footprint child's footprint.
     parents: HashMap<ItemId, ItemId>,
+    /// The groups and generators inside footprints, which a selection of their own draws.
+    fp_groups: HashMap<ItemId, GroupInfo>,
     order: Vec<RenderLayer>,
     /// The project's text variables, which `${NAME}` in a text resolves against.
     text_variables: BTreeMap<String, String>,
@@ -390,6 +392,7 @@ impl Scene {
             decoded,
             owners: HashMap::new(),
             parents: HashMap::new(),
+            fp_groups: HashMap::new(),
             order: draw_order(PcbLayerId::F_CU),
             text_variables: text_variables.clone(),
             board_vars: (board.title_block.clone(), board.properties.clone()),
@@ -621,6 +624,9 @@ impl Scene {
                 top_level.insert(*owner);
             }
         }
+        let parents = &self.parents;
+        self.fp_groups
+            .retain(|id, _| !parents.get(id).is_some_and(|p| owners.contains(p)));
         self.parents.retain(|_, parent| !owners.contains(parent));
         self.names.forget(owners);
         self.images.retain(|image| !owners.contains(&image.owner));
@@ -710,7 +716,10 @@ impl Scene {
 
     /// A group or generator the scene drew.
     pub(crate) fn group(&self, id: &ItemId) -> Option<&GroupInfo> {
-        self.owners.get(id).and_then(|o| o.group.as_ref())
+        self.owners
+            .get(id)
+            .and_then(|o| o.group.as_ref())
+            .or_else(|| self.fp_groups.get(id))
     }
 
     /// The triangles of `layer` drawn by the items `class` picks out, a mesh per class, each
@@ -821,6 +830,12 @@ impl Scene {
                 for child in fp.fields.iter().chain(&fp.points) {
                     self.parents.insert(*child, owner);
                 }
+                for child in &fp.groups {
+                    if let Some(group) = ctx.board.item(child).and_then(group_info) {
+                        self.parents.insert(*child, owner);
+                        self.fp_groups.insert(*child, group);
+                    }
+                }
                 draw_footprint(ctx, &mut sink, fp);
             }
             other => {
@@ -855,17 +870,7 @@ impl Scene {
                 net_items.push(id);
             }
         }
-        let group = match item {
-            BoardItem::Group(g) => Some(GroupInfo {
-                name: g.name.clone(),
-                members: g.members.clone(),
-            }),
-            BoardItem::Generator(g) => Some(GroupInfo {
-                name: String::new(),
-                members: g.members.clone(),
-            }),
-            _ => None,
-        };
+        let group = group_info(item);
         self.owners.insert(
             owner,
             OwnerInfo {
@@ -879,6 +884,21 @@ impl Scene {
             },
         );
         drawn
+    }
+}
+
+/// What selecting a group or generator draws; `None` for any other item.
+fn group_info(item: &BoardItem) -> Option<GroupInfo> {
+    match item {
+        BoardItem::Group(g) => Some(GroupInfo {
+            name: g.name.clone(),
+            members: g.members.clone(),
+        }),
+        BoardItem::Generator(g) => Some(GroupInfo {
+            name: String::new(),
+            members: g.members.clone(),
+        }),
+        _ => None,
     }
 }
 
