@@ -1,0 +1,90 @@
+// Ported from KiCad: none (Leadframe's command line)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `leadframe`: the command line.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use lf_server::Config;
+
+#[derive(Parser)]
+#[command(
+    name = "leadframe",
+    version,
+    about = "A KiCad-compatible PCB editor for people and agents"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Serve a project directory: the web app at `/` and the live connection at `/ws`.
+    Serve {
+        /// The project directory. Only boards inside it can be opened.
+        project_dir: PathBuf,
+        /// The address to listen on. Anything but a loopback address lets other machines
+        /// connect, and the server has no accounts.
+        #[arg(long, default_value = "127.0.0.1:4310")]
+        bind: SocketAddr,
+        /// The built web app.
+        #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist"))]
+        web_dir: PathBuf,
+    },
+}
+
+fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .init();
+    let cli = Cli::parse();
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("leadframe: can't start: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match cli.command {
+        Commands::Serve {
+            project_dir,
+            bind,
+            web_dir,
+        } => runtime.block_on(serve(Config {
+            root: project_dir,
+            bind,
+            web_dist: web_dir,
+        })),
+    }
+}
+
+async fn serve(config: Config) -> ExitCode {
+    let root = config.root.clone();
+    let server = match lf_server::start(config).await {
+        Ok(server) => server,
+        Err(e) => {
+            eprintln!("leadframe: can't serve {}: {e}", root.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let addr = server.local_addr();
+    if !addr.ip().is_loopback() {
+        tracing::warn!(
+            "listening on {addr}, which other machines can reach; the server has no accounts"
+        );
+    }
+    println!("Serving {} at http://{addr}/", root.display());
+    println!("Press Ctrl-C to stop. Unsaved edits are lost when the server stops.");
+    if let Err(e) = tokio::signal::ctrl_c().await {
+        tracing::warn!("can't listen for Ctrl-C: {e}");
+    }
+    println!("Stopping.");
+    server.shutdown().await;
+    ExitCode::SUCCESS
+}

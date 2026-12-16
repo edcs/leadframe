@@ -14,6 +14,8 @@
 <p align="center">
   <a href="#why-leadframe">Why Leadframe</a> ·
   <a href="#how-it-compares">How it compares</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
   <a href="#development">Development</a> ·
   <a href="#security">Security</a> ·
   <a href="#licence">Licence</a>
@@ -21,7 +23,7 @@
 
 ---
 
-Nothing here is usable yet. Leadframe is at the start: the repository holds the build setup, the porting rules and a pinned copy of KiCad's source, and no editor code.
+Leadframe is at the start. You can run its server on a project and drive a board over a WebSocket, but there is no editor to look at yet.
 
 An agent that edits a PCB today has two poor choices. It can generate a file and hope, because it can't update a design a person has open in KiCad. Or it can use KiCad's IPC API, which in KiCad 10 only covers the PCB editor. Neither lets you watch the agent work and step in yourself.
 
@@ -37,7 +39,9 @@ Leadframe is a port of KiCad's PCB editor core to Rust, compiled to WebAssembly,
 
 ### What it does today
 
-Nothing you can run. The libraries read every board in KiCad's demos and test data into typed items and write them back, and the conformance checks compare the result with `kicad-cli`. What still differs is listed in the allowlist and the porting backlog.
+The libraries read every board in KiCad's demos and test data into typed items and write them back, and the conformance checks compare the result with `kicad-cli`. What still differs is listed in the allowlist and the porting backlog.
+
+`leadframe serve` holds a project's boards open. Clients connected to its WebSocket can move and rotate footprints, undo, redo and save, and each one sees the others' changes. If KiCad or another program writes a board while it is open, the server reloads it, or reports a conflict when you have unsaved edits.
 
 ### Not there yet
 
@@ -50,7 +54,7 @@ The work comes in six stages, each usable on its own:
 5. **Schematics.** The schematic editor and electrical rule checks, with the schematic synced to the board.
 6. **Libraries and outputs.** Footprint and symbol editors, fabrication outputs, 3D and a desktop app.
 
-There is no install, no release and no demo yet.
+There is no release yet, and the browser view isn't built.
 
 ## How it compares
 
@@ -58,6 +62,43 @@ There is no install, no release and no demo yet.
 - **[ZiroEDA](https://github.com/ZiroEDA/ziro-designer)** is the closest relative: a GPL-3.0 TypeScript port of KiCad 10's C++, mirrored file by file, running in the browser at [designer.ziroeda.com](https://designer.ziroeda.com). It covers the schematic and PCB editors and is far ahead of Leadframe. Its interface is React around a rebuild of KiCad's wxWidgets layout, and its AI agent server is a separate private repository, which is the gap Leadframe targets.
 - **[PCBJam](https://github.com/PCBJam/pcbjam)** compiles KiCad's own C++ and wxWidgets to WebAssembly with Emscripten, so it follows upstream closely. The interface stays KiCad's, drawn into a canvas, so it can't be restyled much. atopile keeps a [PCB-only fork](https://github.com/atopile/pcbjam).
 - **[PCBCraft](https://github.com/tangency-labs/pcbcraft-gpl)** is a GPL-3.0 Rust EDA application, built MCP-first, with one window and tabbed workspaces. Its own README calls it an early foundation and not yet a KiCad replacement. The interface and engine compile to WebAssembly, though browser file open and save aren't implemented yet. It exports KiCad boards and reads KiCad's installed libraries.
+
+## Install
+
+Leadframe has no release yet, so you build it from source. You need Git and Rust; `rustup` installs the toolchain the repository pins.
+
+```sh
+git clone https://github.com/edcs/leadframe.git
+cd leadframe
+git submodule update --init
+cargo install --path crates/lf-server
+```
+
+That puts the `leadframe` binary in `~/.cargo/bin`. The submodule holds KiCad's demo boards, which the quick start uses.
+
+## Quick start
+
+Copy one of KiCad's demo projects out of the submodule, so your edits don't touch it, and serve the copy:
+
+```sh
+mkdir -p target/demo
+cp vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb target/demo/
+cp vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pro target/demo/
+leadframe serve target/demo
+```
+
+The server listens on `http://127.0.0.1:4310/` until you press Ctrl-C. `--bind` picks another address. It only opens boards inside the directory you give it, and it never writes the `.kicad_pro`.
+
+Clients talk to it at `ws://127.0.0.1:4310/ws` in JSON text frames. Subscribe to a board, then send a command in an envelope:
+
+```json
+{"type": "subscribe", "board": "pic_programmer.kicad_pcb"}
+{"type": "command", "id": 1, "envelope": {"board": "pic_programmer.kicad_pcb", "command": "move_footprint", "id": "U3", "x": 120, "y": 80}}
+```
+
+You get a `snapshot` of the board, a `result` for command 1, and a `change_set` that every subscriber receives too. The JSON Schemas in `schemas/v0/` describe each command and its result. Send `{"type": "command", "id": 2, "envelope": {"board": "pic_programmer.kicad_pcb", "command": "save"}}` to write the file.
+
+The web app isn't built yet, so `http://127.0.0.1:4310/` shows a page saying so.
 
 ## Development
 
@@ -149,7 +190,7 @@ Read [PORTING.md](PORTING.md) first. It sets out the provenance header every por
 
 ## Security
 
-Leadframe has no accounts or authentication, so `leadframe serve` binds to `127.0.0.1` by default. Don't expose it to a network you don't trust. To report a vulnerability, email the maintainer or open a private security advisory on GitHub rather than a public issue.
+Leadframe has no accounts or authentication, so `leadframe serve` binds to `127.0.0.1` by default. Don't expose it to a network you don't trust. The server answers only requests addressed to its own host and port, which stops a web page from reaching it through DNS rebinding, and it refuses WebSocket connections from pages on other origins. To report a vulnerability, email the maintainer or open a private security advisory on GitHub rather than a public issue.
 
 ## Licence
 

@@ -15,6 +15,15 @@ pub struct History {
 }
 
 impl History {
+    /// An empty history whose revision starts at `revision`, for a board that replaces one
+    /// whose clients already hold revisions up to it.
+    pub fn starting_at(revision: u64) -> History {
+        History {
+            revision,
+            ..History::default()
+        }
+    }
+
     /// Records a commit that was already applied to the board. Clears redo.
     pub fn push(&mut self, commit: Commit) {
         self.undo.push(commit);

@@ -1,0 +1,545 @@
+// Ported from KiCad: none (Leadframe's design server)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The live protocol at `/ws`: JSON text frames.
+//!
+//! From the client:
+//!
+//! - `{"type":"subscribe","board":"<path>"}` opens the board if it isn't open and sends a
+//!   `snapshot`, then every change to it. Subscribing again sends a fresh snapshot.
+//! - `{"type":"command","id":<u64>,"envelope":{...}}` runs a command and answers with
+//!   `result` or `error` carrying the same `id`. The envelope is an [`lf_api::Envelope`], as
+//!   `schemas/v0/envelope.json` describes it. It sits in its own object because commands
+//!   have an `id` of their own (the item's). A key the envelope doesn't know is refused with
+//!   `invalid_argument`, so a misspelt `expected_revision` can't silently drop the guard.
+//! - `{"type":"reload","board":"<path>"}` reads the board's file again, discarding unsaved
+//!   edits: the way out of a `conflict` other than `save` with `force`.
+//!
+//! From the server:
+//!
+//! - `{"type":"snapshot","board","revision","text","text_variables"}`
+//! - `{"type":"result","id","result"}` or `{"type":"error","id","error"}`; `id` is null for a
+//!   frame that couldn't be read or a failed `subscribe` or `reload`
+//! - `{"type":"change_set","board",...change set}` to every subscriber, the sender included
+//! - `{"type":"board_reloaded","board","revision"}`, after the snapshot of the reloaded board
+//! - `{"type":"conflict","board"}`
+//!
+//! A client that reads too slowly to keep up loses the frames it missed and gets a fresh
+//! `snapshot` instead, so it never holds up the board or other clients.
+
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
+use axum::extract::{Request, State};
+use axum::response::Response;
+use futures_util::{SinkExt, StreamExt};
+use lf_api::{ApiError, Envelope};
+use lf_commit::Origin;
+use serde_json::{Map, Value, json};
+use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
+
+use crate::AppState;
+use crate::guard::{forbidden, request_host};
+use crate::session::{Frame, SessionHandle};
+
+/// How many frames may wait for a client's socket before the board's frames are held back
+/// (and the client resynced if it falls further behind).
+const OUTGOING_CAPACITY: usize = 64;
+
+/// Upgrades a request to a WebSocket, if its origin is the server's own.
+pub async fn upgrade(
+    State(state): State<AppState>,
+    ws: WebSocketUpgrade,
+    request: Request,
+) -> Response {
+    let host = request_host(&request).unwrap_or_default();
+    if !state.guard.allows_origin(request.headers(), &host) {
+        return forbidden("WebSocket connections are only taken from this server's own pages");
+    }
+    let n = state.connections.fetch_add(1, Ordering::Relaxed) + 1;
+    ws.on_upgrade(move |socket| connection(socket, state, format!("ws-{n}")))
+}
+
+/// One client, from upgrade to close.
+async fn connection(socket: WebSocket, state: AppState, client: String) {
+    let (mut sink, mut stream) = socket.split();
+    let (outgoing, mut queue) = mpsc::channel::<Frame>(OUTGOING_CAPACITY);
+    let mut shutdown = state.shutdown.clone();
+
+    // The writer: frames to the socket, and a close frame when the server stops.
+    let mut stopping = shutdown.clone();
+    let writer = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                frame = queue.recv() => match frame {
+                    Some(frame) => {
+                        if sink.send(Message::Text(Utf8Bytes::from(&*frame))).await.is_err() {
+                            return;
+                        }
+                    }
+                    None => break,
+                },
+                () = stopped(&mut stopping) => break,
+            }
+        }
+        let close = CloseFrame {
+            code: close_code::AWAY,
+            reason: Utf8Bytes::from_static("the server is stopping"),
+        };
+        let _ = sink.send(Message::Close(Some(close))).await;
+    });
+
+    let mut client = Client {
+        state: &state,
+        origin: Origin::Browser { client },
+        outgoing,
+        forwarders: HashMap::new(),
+    };
+    loop {
+        tokio::select! {
+            message = stream.next() => match message {
+                Some(Ok(Message::Text(text))) => {
+                    if !client.handle(text.as_str()).await {
+                        break;
+                    }
+                }
+                Some(Ok(Message::Binary(_))) => {
+                    let error = ApiError::invalid("frames are JSON text, not binary");
+                    if !client.send(error_frame(None, &error)).await {
+                        break;
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+            () = stopped(&mut shutdown) => break,
+        }
+    }
+    for (_, forwarder) in client.forwarders.drain() {
+        forwarder.abort();
+    }
+    drop(client);
+    let _ = writer.await;
+}
+
+struct Client<'a> {
+    state: &'a AppState,
+    origin: Origin,
+    outgoing: mpsc::Sender<Frame>,
+    /// One task per subscribed board, by handle, forwarding its broadcasts to this client.
+    forwarders: HashMap<String, JoinHandle<()>>,
+}
+
+/// A frame from the client, read.
+enum Incoming {
+    Subscribe { board: String },
+    Reload { board: String },
+    Command { id: u64, envelope: Envelope },
+}
+
+impl Client<'_> {
+    /// Handles one frame. False when the client has gone.
+    async fn handle(&mut self, text: &str) -> bool {
+        let incoming = match decode(text) {
+            Ok(incoming) => incoming,
+            Err((id, error)) => return self.send(error_frame(id, &error)).await,
+        };
+        match incoming {
+            Incoming::Command { id, envelope } => {
+                let frame = match self
+                    .state
+                    .project
+                    .execute(envelope, self.origin.clone())
+                    .await
+                {
+                    Ok(result) => json!({"type": "result", "id": id, "result": result}),
+                    Err(error) => error_frame(Some(id), &error),
+                };
+                self.send(frame).await
+            }
+            Incoming::Subscribe { board } => match self.resubscribe(&board).await {
+                Ok(alive) => alive,
+                Err(error) => self.send(error_frame(None, &error)).await,
+            },
+            Incoming::Reload { board } => {
+                let result = match self.state.project.find(Some(&board)) {
+                    Ok(board) => board.reload().await,
+                    Err(e) => Err(e),
+                };
+                match result {
+                    // Every subscriber, this client included, gets the snapshot.
+                    Ok(()) => true,
+                    Err(error) => self.send(error_frame(None, &error)).await,
+                }
+            }
+        }
+    }
+
+    /// Subscribes to a board, replacing any subscription this client has to it. The old
+    /// forwarder is stopped and waited for before the new subscription starts, so nothing it
+    /// held can follow the new snapshot, and nothing reaches the client twice. Ok(false) when
+    /// the client has gone.
+    async fn resubscribe(&mut self, name: &str) -> Result<bool, ApiError> {
+        let board = self.state.project.board(name).await?;
+        if let Some(old) = self.forwarders.remove(board.key()) {
+            old.abort();
+            // Cancelled or finished, it has stopped sending either way.
+            let _ = old.await;
+        }
+        let subscription = board.subscribe().await?;
+        for frame in subscription.frames {
+            if self.outgoing.send(frame).await.is_err() {
+                return Ok(false);
+            }
+        }
+        let forwarder = tokio::spawn(forward(
+            board.clone(),
+            subscription.events,
+            self.outgoing.clone(),
+        ));
+        self.forwarders.insert(board.key().to_string(), forwarder);
+        Ok(true)
+    }
+
+    async fn send(&self, frame: Value) -> bool {
+        self.outgoing
+            .send(Frame::from(frame.to_string()))
+            .await
+            .is_ok()
+    }
+}
+
+/// Passes a board's broadcasts to one client. If the client fell so far behind that frames
+/// were dropped, it is sent a fresh snapshot and carries on from there.
+async fn forward(
+    board: SessionHandle,
+    mut events: broadcast::Receiver<Frame>,
+    outgoing: mpsc::Sender<Frame>,
+) {
+    loop {
+        match events.recv().await {
+            Ok(frame) => {
+                if outgoing.send(frame).await.is_err() {
+                    return;
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(missed)) => {
+                tracing::info!(
+                    "a client of {} missed {missed} frames; sending a snapshot",
+                    board.key()
+                );
+                let Ok(subscription) = board.subscribe().await else {
+                    return;
+                };
+                for frame in subscription.frames {
+                    if outgoing.send(frame).await.is_err() {
+                        return;
+                    }
+                }
+                events = subscription.events;
+            }
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}
+
+/// Reads a client frame. An error carries the command's `id` when it could be read.
+fn decode(text: &str) -> Result<Incoming, (Option<u64>, ApiError)> {
+    let value: Value = serde_json::from_str(text).map_err(|e| {
+        (
+            None,
+            ApiError::invalid(format!("the frame isn't JSON: {e}")),
+        )
+    })?;
+    let Value::Object(mut frame) = value else {
+        return Err((None, ApiError::invalid("the frame isn't a JSON object")));
+    };
+    let kind = match frame.remove("type") {
+        Some(Value::String(kind)) => kind,
+        _ => {
+            return Err((None, ApiError::invalid("the frame has no `type` string")));
+        }
+    };
+    match kind.as_str() {
+        "subscribe" => Ok(Incoming::Subscribe {
+            board: board_only(frame, "subscribe")?,
+        }),
+        "reload" => Ok(Incoming::Reload {
+            board: board_only(frame, "reload")?,
+        }),
+        "command" => {
+            let id = match frame.remove("id") {
+                Some(Value::Number(n)) => n.as_u64(),
+                _ => None,
+            };
+            let Some(id) = id else {
+                return Err((
+                    None,
+                    ApiError::invalid("a command frame needs an `id`: a whole number, 0 or more"),
+                ));
+            };
+            let given = frame.remove("envelope").ok_or_else(|| {
+                (
+                    Some(id),
+                    ApiError::invalid("a command frame needs an `envelope` object"),
+                )
+            })?;
+            if let Some(key) = frame.keys().next() {
+                return Err((
+                    Some(id),
+                    ApiError::invalid(format!(
+                        "unknown key {key:?} in a command frame; the command goes in `envelope`"
+                    )),
+                ));
+            }
+            let envelope: Envelope = serde_json::from_value(given.clone()).map_err(|e| {
+                (
+                    Some(id),
+                    ApiError::invalid(format!("the command can't be read: {e}")),
+                )
+            })?;
+            let read = serde_json::to_value(&envelope).map_err(|e| {
+                (
+                    Some(id),
+                    ApiError::internal(format!("the command can't be written: {e}")),
+                )
+            })?;
+            let mut unknown = Vec::new();
+            unknown_keys(&given, &read, "", &mut unknown);
+            if !unknown.is_empty() {
+                return Err((
+                    Some(id),
+                    ApiError::invalid(format!(
+                        "unknown keys in the command: {}",
+                        unknown.join(", ")
+                    )),
+                ));
+            }
+            Ok(Incoming::Command { id, envelope })
+        }
+        other => Err((
+            None,
+            ApiError::invalid(format!(
+                "unknown frame type {other:?}; expected subscribe, command or reload"
+            )),
+        )),
+    }
+}
+
+/// The `board` of a frame that has nothing else.
+fn board_only(
+    mut frame: Map<String, Value>,
+    kind: &str,
+) -> Result<String, (Option<u64>, ApiError)> {
+    let board = match frame.remove("board") {
+        Some(Value::String(board)) => board,
+        _ => {
+            return Err((
+                None,
+                ApiError::invalid(format!("a {kind} frame needs a `board` string")),
+            ));
+        }
+    };
+    if let Some(key) = frame.keys().next() {
+        return Err((
+            None,
+            ApiError::invalid(format!("unknown key {key:?} in a {kind} frame")),
+        ));
+    }
+    Ok(board)
+}
+
+/// The keys of `given` that reading it as a command dropped: those not in `read`, the same
+/// value written back. Objects in arrays (a batch's commands) are checked too. A key whose
+/// value is null says nothing, so it isn't counted.
+fn unknown_keys(given: &Value, read: &Value, at: &str, unknown: &mut Vec<String>) {
+    match (given, read) {
+        (Value::Object(given), Value::Object(read)) => {
+            for (key, value) in given {
+                let path = if at.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{at}.{key}")
+                };
+                match read.get(key) {
+                    Some(inner) => unknown_keys(value, inner, &path, unknown),
+                    None if value.is_null() => {}
+                    None => unknown.push(path),
+                }
+            }
+        }
+        (Value::Array(given), Value::Array(read)) => {
+            for (i, (value, inner)) in given.iter().zip(read).enumerate() {
+                unknown_keys(value, inner, &format!("{at}[{i}]"), unknown);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Waits until the server starts to stop.
+async fn stopped(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+    // An error means the server is gone, which is stopping too.
+    let _ = shutdown.wait_for(|stop| *stop).await;
+}
+
+fn error_frame(id: Option<u64>, error: &ApiError) -> Value {
+    json!({"type": "error", "id": id, "error": error})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unknown(text: &str) -> Option<String> {
+        match decode(text) {
+            Ok(_) => None,
+            Err((_, e)) => Some(e.message),
+        }
+    }
+
+    /// A subscriber that misses frames is sent a snapshot of the board as it is now, and
+    /// carries on from there.
+    #[tokio::test]
+    async fn a_client_that_falls_behind_gets_a_snapshot() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb")
+            .canonicalize()
+            .unwrap();
+        let doc = lf_api::Document::open(&path, "pic_programmer.kicad_pcb".into()).unwrap();
+        let board = SessionHandle::spawn(doc).unwrap();
+        let behind = board.subscribe().await.unwrap().events;
+        let moves = crate::session::BROADCAST_CAPACITY as u64 + 10;
+        for i in 0..moves {
+            let command = lf_api::Command::MoveFootprint {
+                id: "U3".into(),
+                x: 10.0 + i as f64 / 100.0,
+                y: 20.0,
+            };
+            board
+                .execute(Envelope::new(command), Origin::Server)
+                .await
+                .unwrap();
+        }
+        let (outgoing, mut queue) = mpsc::channel(OUTGOING_CAPACITY);
+        let forwarder = tokio::spawn(forward(board.clone(), behind, outgoing));
+        let first: Value = serde_json::from_str(&queue.recv().await.unwrap()).unwrap();
+        assert_eq!(first["type"], "snapshot");
+        assert_eq!(first["revision"], moves);
+
+        board
+            .execute(Envelope::new(lf_api::Command::Undo), Origin::Server)
+            .await
+            .unwrap();
+        let next: Value = serde_json::from_str(&queue.recv().await.unwrap()).unwrap();
+        assert_eq!(next["type"], "change_set");
+        assert_eq!(next["revision"], moves + 1);
+        forwarder.abort();
+    }
+
+    /// Re-subscribing while the old forwarder still holds frames the client hasn't taken:
+    /// nothing at or below the new snapshot's revision may follow it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn resubscribing_drops_what_the_old_subscription_held() {
+        const BOARD: &str = "pic_programmer.kicad_pcb";
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/demos/pic_programmer");
+        let (_stop, shutdown) = tokio::sync::watch::channel(false);
+        let state = AppState {
+            project: std::sync::Arc::new(crate::project::Project::new(&root).unwrap()),
+            guard: std::sync::Arc::new(crate::guard::HostGuard::new(
+                "127.0.0.1:1".parse().unwrap(),
+            )),
+            web_dist: std::sync::Arc::new(root.join("no-dist")),
+            shutdown,
+            connections: std::sync::Arc::default(),
+        };
+        let (outgoing, mut queue) = mpsc::channel(OUTGOING_CAPACITY);
+        let mut client = Client {
+            state: &state,
+            origin: Origin::Server,
+            outgoing,
+            forwarders: HashMap::new(),
+        };
+        let subscribe = format!(r#"{{"type":"subscribe","board":"{BOARD}"}}"#);
+        assert!(client.handle(&subscribe).await);
+
+        // More change sets than the queue holds, short of a lag: the forwarder is left
+        // holding the rest, more than the slow reader below takes while the snapshot is made.
+        let moves = crate::session::BROADCAST_CAPACITY as u64 - 6;
+        for i in 0..moves {
+            let command = lf_api::Command::MoveFootprint {
+                id: "U3".into(),
+                x: 10.0 + i as f64 / 100.0,
+                y: 20.0,
+            };
+            state
+                .project
+                .execute(Envelope::new(command).on_board(BOARD), Origin::Server)
+                .await
+                .unwrap();
+        }
+
+        let drain = async {
+            let mut snapshot = None;
+            let mut after = Vec::new();
+            while let Ok(Some(frame)) =
+                tokio::time::timeout(std::time::Duration::from_millis(500), queue.recv()).await
+            {
+                // A slow reader, so the old backlog is still there when the snapshot is ready.
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                let frame: Value = serde_json::from_str(&frame).unwrap();
+                let revision = frame["revision"].as_u64().unwrap();
+                if frame["type"] == "snapshot" && revision == moves {
+                    snapshot = Some(revision);
+                } else if snapshot.is_some() {
+                    after.push(revision);
+                }
+            }
+            (snapshot, after)
+        };
+        let (handled, (snapshot, after)) = tokio::join!(client.handle(&subscribe), drain);
+        assert!(handled);
+        assert_eq!(snapshot, Some(moves), "the new snapshot arrived");
+        assert!(after.is_empty(), "frames after the snapshot: {after:?}");
+        for (_, forwarder) in client.forwarders.drain() {
+            forwarder.abort();
+        }
+    }
+
+    #[test]
+    fn known_keys_pass() {
+        for ok in [
+            r#"{"type":"command","id":1,"envelope":{"command":"list_open"}}"#,
+            r#"{"type":"command","id":1,"envelope":{"board":"a.kicad_pcb","expected_revision":3,"command":"move_footprint","note":null,"x":1,"y":2,"id":"U1"}}"#,
+            r#"{"type":"command","id":1,"envelope":{"command":"list_footprints","filter":null}}"#,
+            r#"{"type":"command","id":1,"envelope":{"command":"save"}}"#,
+            r#"{"type":"command","id":1,"envelope":{"expected_revision":2,"command":"batch","commands":[{"command":"rotate_footprint","id":"U1","angle":90}]}}"#,
+        ] {
+            assert_eq!(unknown(ok), None, "{ok}");
+        }
+    }
+
+    #[test]
+    fn unknown_keys_are_named() {
+        let message = unknown(
+            r#"{"type":"command","id":1,"envelope":{"expected_revison":3,"command":"undo"}}"#,
+        )
+        .unwrap();
+        assert!(message.contains("expected_revison"), "{message}");
+        let message = unknown(
+            r#"{"type":"command","id":1,"envelope":{"command":"batch","commands":[{"command":"rotate_footprint","id":"U1","angle":90,"spin":1}]}}"#,
+        )
+        .unwrap();
+        assert!(message.contains("commands[0].spin"), "{message}");
+        assert!(unknown(r#"{"type":"subscribe","board":"a","extra":1}"#).is_some());
+        assert!(unknown(r#"{"type":"command","id":1,"command":"undo"}"#).is_some());
+        assert!(
+            unknown(r#"{"type":"command","id":1,"envelope":{"command":"undo"},"board":"a"}"#)
+                .is_some()
+        );
+    }
+}

@@ -38,6 +38,11 @@ impl Document {
     /// that it survives a write and a read.
     pub fn open(path: &Path, key: String) -> Result<Document, ApiError> {
         let bytes = std::fs::read(path).map_err(|e| file_error(path, &e))?;
+        Document::from_bytes(path, key, bytes)
+    }
+
+    /// The board in `bytes`, as [`Document::open`] would read it from `path`.
+    pub fn from_bytes(path: &Path, key: String, bytes: Vec<u8>) -> Result<Document, ApiError> {
         let text = String::from_utf8(bytes.clone())
             .map_err(|_| ApiError::io(format!("{} is not UTF-8 text", path.display())))?;
         let board = read_board(&text)
@@ -71,6 +76,22 @@ impl Document {
         self.history.revision()
     }
 
+    /// Replaces the board with the one in `bytes`, read from its file, discarding unsaved
+    /// edits and the undo history. The revision rises by one, so it never repeats one that
+    /// clients have seen. On an error nothing changes.
+    pub fn reload_from(&mut self, bytes: Vec<u8>) -> Result<(), ApiError> {
+        let mut fresh = Document::from_bytes(&self.path, self.key.clone(), bytes)?;
+        fresh.history = History::starting_at(self.revision() + 1);
+        *self = fresh;
+        Ok(())
+    }
+
+    /// Reads the board's file again. See [`Document::reload_from`].
+    pub fn reload(&mut self) -> Result<(), ApiError> {
+        let bytes = std::fs::read(&self.path).map_err(|e| file_error(&self.path, &e))?;
+        self.reload_from(bytes)
+    }
+
     /// Writes the board to its file. See [`crate::Command::Save`].
     pub fn save(&mut self, force: bool) -> Result<(), ApiError> {
         if let Some(reason) = &self.lossy {
@@ -97,8 +118,13 @@ impl Document {
             WriteError::Lossy { .. } => ApiError::new(ErrorCode::LossySave, e.to_string()),
             _ => ApiError::internal(format!("the board can't be written: {e}")),
         })?;
-        write_file(&self.path, &text).map_err(|e| file_error(&self.path, &e))?;
-        self.disk_hash = sha256(text.as_bytes());
+        // The hash is the new file's before the rename puts it in place, so a watcher that
+        // sees the rename finds the file it expects. A failed write puts the old hash back.
+        let before = std::mem::replace(&mut self.disk_hash, sha256(text.as_bytes()));
+        if let Err(e) = write_file(&self.path, &text) {
+            self.disk_hash = before;
+            return Err(file_error(&self.path, &e));
+        }
         self.dirty = false;
         Ok(())
     }
@@ -211,7 +237,8 @@ fn canonical(board: &Board) -> Board {
     board
 }
 
-pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+/// The SHA-256 of a file's bytes, as [`Document::disk_hash`] holds it.
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
