@@ -614,6 +614,13 @@ impl Padstack {
         &mut self.copper_layer_mut(layer).custom_shapes
     }
 
+    /// Every layer's primitives, for changing them all.
+    pub fn all_primitives_mut(&mut self) -> impl Iterator<Item = &mut PadPrimitive> {
+        self.copper_props
+            .values_mut()
+            .flat_map(|props| props.custom_shapes.iter_mut())
+    }
+
     /// `PADSTACK::AddPrimitive`.
     pub fn add_primitive(&mut self, primitive: PadPrimitive, layer: PcbLayerId) {
         self.copper_layer_mut(layer).custom_shapes.push(primitive);

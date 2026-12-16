@@ -17,14 +17,19 @@ pub mod save;
 pub mod writer;
 
 pub use format::footprint::str_num_cmp;
-pub use normalise::normalise_as_saved;
+pub use normalise::{normalise_as_saved, normalise_as_saved_keeping_keys};
 pub use project::parse_project;
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::read_project;
-pub use reader::{ItemTree, ReadError, item_from_sexpr, item_from_sexpr_in, read_board};
+pub use reader::{
+    DROP_ARC_OFF_COPPER, DROP_GENERATOR_WITHOUT_MEMBERS, DROP_STRAIGHT_ARC, DROP_TRACK_OFF_COPPER,
+    DROP_UNKNOWN_LAYER, DROP_ZONE_WITHOUT_OUTLINE, ItemTree, ReadDrop, ReadError, item_from_sexpr,
+    item_from_sexpr_in, read_board, read_board_reporting,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use save::save_atomic;
 pub use writer::{
     CURRENT_FORMAT_VERSION, GENERATOR, GENERATOR_VERSION, SEXPR_BOARD_FILE_VERSION, WriteError,
-    item_to_sexpr, item_to_sexpr_in, item_to_sexpr_transport, write_board, write_board_transport,
+    item_to_sexpr, item_to_sexpr_in, item_to_sexpr_in_transport, item_to_sexpr_transport,
+    write_board, write_board_transport,
 };

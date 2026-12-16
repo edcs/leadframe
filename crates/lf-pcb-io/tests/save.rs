@@ -134,3 +134,27 @@ fn failed_rename_removes_the_temp_file() {
     assert_eq!(entries(&target), ["keep"]);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The saved file keeps the board's permissions, and a read-only board is refused, not
+/// replaced.
+#[cfg(unix)]
+#[test]
+fn save_keeps_permissions_and_refuses_a_read_only_board() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("save_keeps_permissions");
+    let board = dir.join("a.kicad_pcb");
+    fs::write(&board, "old").unwrap();
+    fs::set_permissions(&board, fs::Permissions::from_mode(0o640)).unwrap();
+    save_atomic(&board, "new").unwrap();
+    assert_eq!(
+        fs::metadata(&board).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+
+    fs::set_permissions(&board, fs::Permissions::from_mode(0o444)).unwrap();
+    let err = save_atomic(&board, "newer").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(fs::read_to_string(&board).unwrap(), "new");
+    assert_eq!(entries(&dir), vec!["a.kicad_pcb".to_string()]);
+    fs::set_permissions(&board, fs::Permissions::from_mode(0o644)).unwrap();
+}

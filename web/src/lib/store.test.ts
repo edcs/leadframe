@@ -23,6 +23,13 @@ const set = (revision: number, board = 'x.kicad_pcb') => ({
   items: [],
 });
 const settle = () => new Promise((r) => setTimeout(r, 0));
+const snap = (board: string, revision: number) => ({
+  type: 'snapshot' as const,
+  board,
+  revision,
+  text: '',
+  text_variables: {},
+});
 
 describe('choosing a board', () => {
   it('takes the server’s name for a board opened by an alias', () => {
@@ -46,6 +53,52 @@ describe('choosing a board', () => {
     });
     expect(get(store.notice)).toEqual({ text: 'no board nope.kicad_pcb', sticky: true });
   });
+
+  it('ignores the old board’s snapshot while the new one is coming', () => {
+    store.openBoard('a.kicad_pcb');
+    store.handleFrame(snap('a.kicad_pcb', 5));
+    store.openBoard('./sub/b.kicad_pcb');
+    // A lagging client of the old board is resynced with a snapshot of it.
+    store.handleFrame(snap('a.kicad_pcb', 6));
+    expect(get(store.board)).toBe('./sub/b.kicad_pcb');
+    expect(viewer.loaded).toHaveLength(1);
+    store.handleFrame(snap('sub/b.kicad_pcb', 1));
+    expect(get(store.board)).toBe('sub/b.kicad_pcb');
+    expect(viewer.loaded).toHaveLength(2);
+  });
+
+  it('adopts a board opened again after switching away from it', () => {
+    store.openBoard('a.kicad_pcb');
+    store.handleFrame(snap('a.kicad_pcb', 5));
+    store.openBoard('b.kicad_pcb');
+    store.handleFrame(snap('b.kicad_pcb', 1));
+    store.openBoard('a.kicad_pcb');
+    store.handleFrame(snap('a.kicad_pcb', 5));
+    expect(get(store.board)).toBe('a.kicad_pcb');
+    expect(viewer.loaded).toHaveLength(3);
+  });
+});
+
+describe('the revision commands expect', () => {
+  it('follows a snapshot lower than an announced revision (a server restart)', async () => {
+    store.handleFrame(snap('x.kicad_pcb', 7));
+    link.reply = async () => ({ revision: 8, changed: [{}] });
+    await store.move('a', 1, 2, 7);
+    expect(store.expectedRevision()).toBe(8);
+    // The server restarted: its snapshot starts again at revision 0.
+    store.handleFrame(snap('x.kicad_pcb', 0));
+    expect(store.expectedRevision()).toBe(0);
+  });
+
+  it('starts again for another board', async () => {
+    store.handleFrame(snap('x.kicad_pcb', 7));
+    link.reply = async () => ({ revision: 8, changed: [{}] });
+    await store.move('a', 1, 2, 7);
+    store.openBoard('y.kicad_pcb');
+    expect(store.expectedRevision()).toBe(0);
+    store.handleFrame(snap('y.kicad_pcb', 2));
+    expect(store.expectedRevision()).toBe(2);
+  });
 });
 
 describe('a stale viewer', () => {
@@ -61,6 +114,34 @@ describe('a stale viewer', () => {
     viewer.stale = true;
     store.handleFrame(set(4));
     expect(link.subscribed).toEqual(['x.kicad_pcb', 'x.kicad_pcb']);
+  });
+
+  it('asks again after the request failed with an error frame', () => {
+    store.handleFrame(snap('x.kicad_pcb', 1));
+    viewer.stale = true;
+    store.handleFrame(set(2));
+    store.handleFrame({ type: 'error', id: null, error: { code: 'not_found', message: 'gone' } });
+    store.handleFrame(set(3));
+    expect(link.subscribed).toEqual(['x.kicad_pcb', 'x.kicad_pcb']);
+  });
+
+  it('asks again after the request couldn’t be sent', () => {
+    store.handleFrame(snap('x.kicad_pcb', 1));
+    viewer.stale = true;
+    link.connected = false;
+    store.handleFrame(set(2));
+    link.connected = true;
+    store.handleFrame(set(3));
+    expect(link.subscribed).toEqual(['x.kicad_pcb', 'x.kicad_pcb']);
+  });
+
+  it('takes nothing from a change set the viewer threw on, and asks for a snapshot', () => {
+    store.handleFrame(snap('x.kicad_pcb', 1));
+    viewer.throwOnApply = true;
+    store.handleFrame(set(2));
+    expect(get(store.revision)).toBe(1);
+    expect(get(store.origin)).toBeNull();
+    expect(link.subscribed).toEqual(['x.kicad_pcb']);
   });
 });
 

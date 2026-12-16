@@ -153,7 +153,10 @@ fn look_up_layer_set(name: &str) -> LayerSet {
             }
             match PcbLayerId::from_name(name) {
                 Some(id) => LayerSet::from_layers(&[id]),
-                None => LayerSet::from_layers(&[PcbLayerId::RESCUE]),
+                None => {
+                    crate::reader::note_drop(crate::reader::DROP_UNKNOWN_LAYER);
+                    LayerSet::from_layers(&[PcbLayerId::RESCUE])
+                }
             }
         }
     }

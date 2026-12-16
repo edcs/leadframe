@@ -113,27 +113,23 @@ impl Board {
             .map(|(key, _)| *key)
     }
 
+    /// The UUIDs of the raw nodes a footprint keeps, in order. Other items keep none that a
+    /// member can name.
+    pub fn raw_uuids(item: &BoardItem) -> Vec<Kiid> {
+        match item {
+            BoardItem::Footprint(fp) => fp.raw.iter().filter_map(|(_, n)| raw_uuid(n)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The UUIDs of the items the model keeps as raw nodes (dimensions, images, tables and the
     /// like), each with the footprint that holds it, or `None` for one on the board. A group or
     /// constraint can name such an item as a member.
     pub fn raw_item_owners(&self) -> std::collections::HashMap<Kiid, Option<ItemId>> {
-        fn uuid_of(node: &lf_sexpr::Node) -> Option<Kiid> {
-            node.children().iter().find_map(|c| match c.head() {
-                Some("uuid") | Some("tstamp") => match c.children() {
-                    [
-                        lf_sexpr::Node::Str(s)
-                        | lf_sexpr::Node::Symbol(s)
-                        | lf_sexpr::Node::Number(s),
-                    ] => Kiid::parse(s),
-                    _ => None,
-                },
-                _ => None,
-            })
-        }
         let mut out = std::collections::HashMap::new();
         for child in &self.children {
             if let crate::BoardChild::Raw(node) = child
-                && let Some(uuid) = uuid_of(node)
+                && let Some(uuid) = raw_uuid(node)
             {
                 out.insert(uuid, None);
             }
@@ -141,7 +137,7 @@ impl Board {
         for (key, item) in self.items() {
             if let BoardItem::Footprint(fp) = item {
                 for (_, node) in &fp.raw {
-                    if let Some(uuid) = uuid_of(node) {
+                    if let Some(uuid) = raw_uuid(node) {
                         out.insert(uuid, Some(*key));
                     }
                 }
@@ -184,4 +180,17 @@ impl Board {
             .filter(|l| set.contains(*l))
             .collect()
     }
+}
+
+/// The `(uuid ...)` or `(tstamp ...)` of a raw node.
+fn raw_uuid(node: &lf_sexpr::Node) -> Option<Kiid> {
+    node.children().iter().find_map(|c| match c.head() {
+        Some("uuid") | Some("tstamp") => match c.children() {
+            [lf_sexpr::Node::Str(s) | lf_sexpr::Node::Symbol(s) | lf_sexpr::Node::Number(s)] => {
+                Kiid::parse(s)
+            }
+            _ => None,
+        },
+        _ => None,
+    })
 }

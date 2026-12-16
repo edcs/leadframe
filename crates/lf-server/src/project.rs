@@ -86,7 +86,12 @@ impl Project {
     /// opened if it isn't open yet.
     pub async fn open(&self, path: &str) -> Result<SessionHandle, ApiError> {
         let (full, key) = locate_board(&self.root, path)?;
+        // An open board needs no turn at the lock, which another board's slow open may hold.
+        if let Some(board) = self.sessions().into_iter().find(|b| b.path() == full) {
+            return Ok(board);
+        }
         let _opening = self.opening.lock().await;
+        // Someone may have opened it while this waited for the lock.
         if let Some(board) = self.sessions().into_iter().find(|b| b.path() == full) {
             return Ok(board);
         }

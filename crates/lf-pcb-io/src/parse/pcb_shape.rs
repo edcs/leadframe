@@ -24,6 +24,11 @@ const LEGACY_ARC_FORMATTING: u32 = 20210925;
 /// `DEFAULT_LINE_WIDTH` in millimetres.
 const DEFAULT_LINE_WIDTH: f64 = 0.10;
 
+/// The width the parser gives an unfilled shape that has none.
+pub(crate) fn default_line_width() -> i32 {
+    ki_round(DEFAULT_LINE_WIDTH * lf_geom::IU_PER_MM)
+}
+
 /// What an item is parsed under: the `aParent` of KiCad's item parsers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Parent {

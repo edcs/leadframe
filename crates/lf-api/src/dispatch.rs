@@ -18,7 +18,7 @@ use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::command::{Command, Envelope};
+use crate::command::{Command, Envelope, MAX_BATCH_STEPS};
 use crate::document::{Document, file_error};
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
@@ -154,6 +154,14 @@ pub fn locate_board(root: &Path, path: &str) -> Result<(PathBuf, String), ApiErr
     if !exists {
         return Err(ApiError::not_found(format!("{path:?} doesn't exist")));
     }
+    // A link named `.kicad_pcb` can lead to any file in the workspace: the file it leads to
+    // must be a board too, or saving would write a board over it.
+    if inside.extension().is_none_or(|e| e != "kicad_pcb") {
+        return Err(ApiError::invalid(format!(
+            "{path:?} leads to {}, which is not a .kicad_pcb file",
+            inside.display()
+        )));
+    }
     let full = root.join(inside);
     let key = inside
         .components()
@@ -215,6 +223,7 @@ pub fn board_info(doc: &Document) -> BoardInfo {
         lossless_save: doc.lossy.is_none(),
         lossy_reason: doc.lossy.clone(),
         project_loaded: doc.project.is_some(),
+        warnings: doc.warnings.clone(),
     }
 }
 
@@ -269,6 +278,12 @@ impl Document {
                 self.commit(command.name(), changes, origin)
             }
             Command::Batch { commands, .. } => {
+                if commands.len() > MAX_BATCH_STEPS {
+                    return Err(ApiError::invalid(format!(
+                        "a batch holds at most {MAX_BATCH_STEPS} commands; this one has {}",
+                        commands.len()
+                    )));
+                }
                 let changes = self.stage_batch(&commands)?;
                 self.commit("batch", changes, origin)
             }
@@ -621,9 +636,11 @@ impl Document {
     }
 }
 
-/// The item as the board file writes it, or `None` when KiCad writes nothing for it.
+/// The item as the board file writes it, but with every item's key written as its UUID, as a
+/// change set has it, or `None` when KiCad writes nothing for it. A pad or a field is written
+/// on its own, as on the clipboard.
 fn written(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::WriteError> {
-    lf_pcb_io::item_to_sexpr_in(board, id).map(|text| (!text.is_empty()).then_some(text))
+    lf_pcb_io::item_to_sexpr_in_transport(board, id).map(|text| (!text.is_empty()).then_some(text))
 }
 
 /// [`written`] for a change set: the item's keys are written as its UUIDs, so a replica reads
@@ -744,8 +761,34 @@ fn merge(changes: impl Iterator<Item = Change>) -> Vec<Change> {
 
 /// Each owned item's owner: from the board, and from the before-states of `changes` for
 /// items that are gone.
+///
+/// When every changed item is a footprint or is listed by a changed footprint, as for a move,
+/// the changes alone give the answer and the board isn't scanned.
 fn owner_map(board: &Board, changes: &[Change]) -> HashMap<ItemId, ItemId> {
     let mut owners = HashMap::new();
+    for change in changes {
+        for state in [&change.before, &change.after].into_iter().flatten() {
+            for child in Board::referenced_ids(state) {
+                owners.insert(child, change.id);
+            }
+        }
+    }
+    let covered = changes.iter().all(|c| {
+        owners.contains_key(&c.id)
+            || [&c.before, &c.after]
+                .into_iter()
+                .flatten()
+                .all(|item| matches!(item, BoardItem::Footprint(_)))
+    });
+    if covered
+        && !changes.is_empty()
+        && changes
+            .iter()
+            .all(|c| c.before.is_some() && c.after.is_some())
+    {
+        return owners;
+    }
+    owners.clear();
     for change in changes {
         if let Some(before) = &change.before {
             for child in Board::referenced_ids(before) {

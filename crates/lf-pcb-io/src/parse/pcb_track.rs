@@ -148,6 +148,7 @@ pub(crate) fn parse_pcb_track(
     }
     if !is_copper_layer(track.layer) {
         // No point in asserting; these usually come from hand-edited boards.
+        crate::reader::note_drop(crate::reader::DROP_TRACK_OFF_COPPER);
         return Ok(ParsedTrack::Dropped);
     }
     Ok(ParsedTrack::Track(track))
@@ -174,10 +175,12 @@ pub(crate) fn parse_arc(node: &Node, ctx: &mut ReadContext) -> Result<ParsedTrac
         }
     }
     if !is_copper_layer(arc.track.layer) {
+        crate::reader::note_drop(crate::reader::DROP_ARC_OFF_COPPER);
         return Ok(ParsedTrack::Dropped);
     }
     // Collinear points have no arc centre, so load them as the straight track they describe.
     if lf_geom::arc::is_straight_arc(arc.track.start, arc.mid, arc.track.end) {
+        crate::reader::note_drop(crate::reader::DROP_STRAIGHT_ARC);
         return Ok(ParsedTrack::Track(arc.track));
     }
     Ok(ParsedTrack::Arc(arc))
@@ -333,7 +336,10 @@ fn look_up_layer_allow_undefined(ctx: &ReadContext, name: &str) -> PcbLayerId {
     match ctx.look_up_fixed_layer(name) {
         Some(layer) => layer,
         None if name == "UNDEFINED" => PcbLayerId::UNDEFINED,
-        None => PcbLayerId::RESCUE,
+        None => {
+            crate::reader::note_drop(crate::reader::DROP_UNKNOWN_LAYER);
+            PcbLayerId::RESCUE
+        }
     }
 }
 

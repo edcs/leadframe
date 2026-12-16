@@ -11,6 +11,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// One command of the public interface, tagged by `command`.
+/// The most commands a `batch` may hold.
+pub const MAX_BATCH_STEPS: usize = 1000;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
@@ -40,7 +43,8 @@ pub enum Command {
         filter: Option<String>,
     },
     /// Describe one item in full: its kind, its owner if it has one, and its KiCad
-    /// S-expression. A footprint also gets its fields and its pads with their board positions
+    /// S-expression, in which every item carries its id as `(uuid ...)`, as in change sets,
+    /// even where the file gave it none. A footprint also gets its fields and its pads with their board positions
     /// (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a
     /// footprint's reference designator when only one footprint has it. Errors: `not_found`,
     /// `ambiguous_ref`.
@@ -75,9 +79,11 @@ pub enum Command {
     /// Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision
     /// and one undo step. Each command sees the effect of the ones before it. If any command
     /// fails, none is applied and the error is `batch_failed`, with `failed_index` naming the
-    /// command and the message giving its own error. Other commands can't go in a batch.
+    /// command and the message giving its own error. Other commands can't go in a batch. A
+    /// batch holds at most 1000 commands; a longer one is `invalid_argument`.
     Batch {
-        /// The commands, applied in order: `move_footprint` and `rotate_footprint` only.
+        /// The commands, applied in order: `move_footprint` and `rotate_footprint` only, at
+        /// most 1000 of them.
         #[schemars(with = "Vec<BatchStep>")]
         commands: Vec<Command>,
         /// The revision the batch expects the board to be at; on the wire it is the

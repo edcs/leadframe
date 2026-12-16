@@ -301,24 +301,51 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
         }
     }
 
-    let children = board.children.clone();
+    // A commit that only modifies items, each keeping what it owns, the members it names and
+    // its UUIDs, can't break what the checks look for, so it needs none of the board-wide
+    // work: a move or a rotation costs what the footprint costs.
+    if commit.changes.iter().all(keeps_links) {
+        for change in &commit.changes {
+            if let Some(after) = &change.after {
+                board.replace_item(&change.id, after.clone());
+            }
+        }
+        return Ok(());
+    }
+
+    // The top-level places of the items this removes, so a refusal can put them back.
+    let removed: HashSet<ItemId> = commit
+        .changes
+        .iter()
+        .filter(|c| c.after.is_none())
+        .map(|c| c.id)
+        .collect();
+    let slots: Vec<(usize, BoardChild)> = board
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, BoardChild::Item(i) if removed.contains(i)))
+        .map(|(index, c)| (index, c.clone()))
+        .collect();
     let known_before = known_uuids(board);
     for change in &commit.changes {
-        match (&change.before, &change.after) {
-            (_, Some(after)) => {
-                if change.before.is_some() {
-                    board.replace_item(&change.id, after.clone());
-                } else if board.add_owned_item(change.id, after.clone()).is_err() {
-                    rollback(board, commit, children);
-                    return Err(CommitError::StaleBefore { id: change.id });
-                }
+        if let (_, Some(after)) = (&change.before, &change.after) {
+            if change.before.is_some() {
+                board.replace_item(&change.id, after.clone());
+            } else if board.add_owned_item(change.id, after.clone()).is_err() {
+                // Nothing is removed yet, so `children` is as it was.
+                rollback(board, commit, Vec::new());
+                return Err(CommitError::StaleBefore { id: change.id });
             }
-            (Some(_), None) => {
-                board.remove_item(&change.id);
-            }
-            (None, None) => {}
         }
     }
+    let gone: Vec<ItemId> = commit
+        .changes
+        .iter()
+        .filter(|c| c.after.is_none())
+        .map(|c| c.id)
+        .collect();
+    board.remove_items(&gone);
 
     match check(board, commit, &changed, &known_before) {
         Ok(top_level) => {
@@ -326,10 +353,22 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
             Ok(())
         }
         Err(e) => {
-            rollback(board, commit, children);
+            rollback(board, commit, slots);
             Err(e)
         }
     }
+}
+
+/// Whether a change modifies an item and keeps every link the checks follow: the IDs it owns,
+/// the member UUIDs it names, its file UUID and the UUIDs of the raw nodes inside it.
+fn keeps_links(change: &Change) -> bool {
+    let (Some(before), Some(after)) = (&change.before, &change.after) else {
+        return false;
+    };
+    Board::referenced_ids(before) == Board::referenced_ids(after)
+        && Board::member_uuids(before) == Board::member_uuids(after)
+        && before.file_uuid() == after.file_uuid()
+        && Board::raw_uuids(before) == Board::raw_uuids(after)
 }
 
 /// Applies the inverse of `commit` with the same checks as [`apply`].
@@ -337,9 +376,11 @@ pub fn revert(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
     apply(board, &commit.inverse())
 }
 
-fn rollback(board: &mut Board, commit: &Commit, children: Vec<BoardChild>) {
+/// Puts the board back as it was before a refused commit: every changed item to its before
+/// state, and the removed top-level items to their places.
+fn rollback(board: &mut Board, commit: &Commit, slots: Vec<(usize, BoardChild)>) {
     for change in &commit.changes {
-        board.remove_item(&change.id);
+        board.remove_owned_item(&change.id);
     }
     for change in &commit.changes {
         if let Some(before) = &change.before {
@@ -347,7 +388,11 @@ fn rollback(board: &mut Board, commit: &Commit, children: Vec<BoardChild>) {
             let _ = board.add_owned_item(change.id, before.clone());
         }
     }
-    board.children = children;
+    // Ascending, so each lands where it was.
+    for (index, child) in slots {
+        let at = index.min(board.children.len());
+        board.children.insert(at, child);
+    }
 }
 
 /// Checks the board as the commit left it. Gives the added items that become top-level.

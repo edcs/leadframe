@@ -9,9 +9,11 @@ export default defineConfig({
   timeout: 60_000,
   fullyParallel: false,
   retries: 0,
-  reporter: [['list']],
+  // A failed test leaves its trace, and the HTML report, for CI to upload.
+  reporter: [['list'], ['html', { outputFolder: '../target/tmp/playwright-report', open: 'never' }]],
   outputDir: '../target/tmp/playwright-results',
   use: {
+    trace: 'retain-on-failure',
     // WebGL2 is the app's default backend; no `?gpu=` here.
     launchOptions: {
       executablePath: process.env.LEADFRAME_CHROMIUM || undefined,

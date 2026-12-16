@@ -1,5 +1,5 @@
 // Ported from KiCad: common/io/kicad/kicad_io_utils.cpp @ 2608f6001b
-// Deliberate differences: works on `&str` and returns a new `String` instead of editing in place; scans bytes, which is safe because every character it acts on is ASCII and `column` counts bytes as the C++ counts `char`s.
+// Deliberate differences: the next non-blank byte is cached per whitespace run instead of rescanned per byte; works on `&str` and returns a new `String` instead of editing in place; scans bytes, which is safe because every character it acts on is ASCII and `column` counts bytes as the C++ counts `char`s.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{Node, write_compact};
@@ -45,13 +45,9 @@ pub fn prettify(compact: &str, mode: FormatMode) -> String {
 
     let is_whitespace = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r');
 
-    let next_non_whitespace = |from: usize| -> u8 {
-        let mut seek = from;
-        while seek < n && is_whitespace(src[seek]) {
-            seek += 1;
-        }
-        if seek == n { 0 } else { src[seek] }
-    };
+    // End of the current whitespace run: every byte before it, from where the scan started, is
+    // whitespace, so a later cursor inside the run shares the answer.
+    let mut run_end = 0usize;
 
     let is_xy = |at: usize| -> bool {
         src.get(at + 1) == Some(&b'x')
@@ -100,10 +96,16 @@ pub fn prettify(compact: &str, mode: FormatMode) -> String {
             continue;
         }
 
-        let next = next_non_whitespace(cursor);
         let c = src[cursor];
 
         if is_whitespace(c) && !in_quote {
+            if cursor >= run_end {
+                run_end = cursor;
+                while run_end < n && is_whitespace(src[run_end]) {
+                    run_end += 1;
+                }
+            }
+            let next = if run_end == n { 0 } else { src[run_end] };
             if !has_inserted_space
                 && list_depth > 0
                 && last_non_whitespace != b'('

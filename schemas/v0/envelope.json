@@ -128,7 +128,7 @@
       "type": "object"
     },
     {
-      "description": "Describe one item in full: its kind, its owner if it has one, and its KiCad S-expression. A footprint also gets its fields and its pads with their board positions (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a footprint's reference designator when only one footprint has it. Errors: `not_found`, `ambiguous_ref`.",
+      "description": "Describe one item in full: its kind, its owner if it has one, and its KiCad S-expression, in which every item carries its id as `(uuid ...)`, as in change sets, even where the file gave it none. A footprint also gets its fields and its pads with their board positions (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a footprint's reference designator when only one footprint has it. Errors: `not_found`, `ambiguous_ref`.",
       "properties": {
         "command": {
           "const": "get_item",
@@ -200,14 +200,14 @@
       "type": "object"
     },
     {
-      "description": "Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch.",
+      "description": "Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`.",
       "properties": {
         "command": {
           "const": "batch",
           "type": "string"
         },
         "commands": {
-          "description": "The commands, applied in order: `move_footprint` and `rotate_footprint` only.",
+          "description": "The commands, applied in order: `move_footprint` and `rotate_footprint` only, at most 1000 of them.",
           "items": {
             "$ref": "#/$defs/BatchStep"
           },

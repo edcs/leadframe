@@ -88,4 +88,16 @@ describe('dragging a footprint', () => {
     expect(viewer.calls).toContain('pan');
     expect(viewer.previews).toEqual([]);
   });
+
+  it('drops the drag with a notice when the footprint goes away mid-drag', async () => {
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    viewer.throwOnPreview = true;
+    expect(() => pointer.move({ x: 200, y: 260 })).not.toThrow();
+    expect(viewer.calls.at(-1)).toBe('end_preview');
+    expect(get(store.notice)?.text).toMatch(/gone/i);
+    pointer.up({ x: 200, y: 260 });
+    await settle();
+    expect(link.commands).toEqual([]);
+  });
 });

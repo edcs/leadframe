@@ -4,6 +4,7 @@
 
 //! Writing a [`Board`] as a `.kicad_pcb` file.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use std::cmp::Ordering;
@@ -138,7 +139,7 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
                 let item = lookup(board, id)?;
                 (
                     item_sort_key(item)?,
-                    format_item(item, Some(board))?,
+                    format_item(&as_written(item, id), Some(board))?,
                     Some((item, *id)),
                 )
             }
@@ -252,21 +253,28 @@ impl Drop for TransportGuard {
     }
 }
 
+/// The item as it is written: itself, or for transport a copy that carries its arena key as
+/// its UUID (see [`write_board_transport`]). Only items whose UUID isn't their key are copied,
+/// one at a time, so a transport write never copies the board.
+pub(crate) fn as_written<'a>(item: &'a BoardItem, key: &ItemId) -> Cow<'a, BoardItem> {
+    if transport_ids() && item.file_uuid() != Some(*key) {
+        let mut copy = item.clone();
+        copy.set_file_uuid(Some(*key));
+        Cow::Owned(copy)
+    } else {
+        Cow::Borrowed(item)
+    }
+}
+
 /// [`write_board`] for sending the board to a replica, not for saving it: every item's arena
 /// key is written as its `(uuid ...)`, including items the file gave none (their key was made
 /// up when the file was read), pads and fields, and teardrop zones, which a saved file leaves
 /// the UUID out of. A reader of this text gets the same keys as `board` has. Never use it to
-/// save: a saved file must not carry UUIDs KiCad wouldn't write.
+/// save: a saved file must not carry UUIDs KiCad wouldn't write. The items are written in the
+/// writer's order, sorted as their file UUIDs sort.
 pub fn write_board_transport(board: &Board) -> Result<String, WriteError> {
-    let mut stamped = board.clone();
-    let ids: Vec<ItemId> = stamped.items().map(|(id, _)| *id).collect();
-    for id in ids {
-        if let Some(item) = stamped.item_mut(&id) {
-            item.set_file_uuid(Some(id));
-        }
-    }
     let _guard = TransportGuard::on();
-    write_board(&stamped)
+    write_board(board)
 }
 
 /// [`item_to_sexpr_in`] with the keys written as UUIDs, as [`write_board_transport`] does for
@@ -277,32 +285,15 @@ pub fn item_to_sexpr_transport(board: &Board, id: &ItemId) -> Result<String, Wri
     if matches!(item, BoardItem::Pad(_) | BoardItem::Field(_)) {
         return Err(WriteError::NotTopLevel(item.type_()));
     }
-    // A board with the same settings and only this item, so no other item is copied.
-    let mut one = Board::new(board.header.clone());
-    one.legacy_teardrops = board.legacy_teardrops;
-    one.page = board.page;
-    one.title_block = board.title_block.clone();
-    one.layers = board.layers.clone();
-    one.design_settings = board.design_settings.clone();
-    one.properties = board.properties.clone();
-    one.variants = board.variants.clone();
-    one.nets = board.nets.clone();
-    one.embedded_fonts = board.embedded_fonts;
-    one.embedded_files = board.embedded_files.clone();
-    let mut keys = vec![*id];
-    keys.extend(Board::referenced_ids(item));
-    for (n, key) in keys.iter().enumerate() {
-        let mut copy = lookup(board, key)?.clone();
-        copy.set_file_uuid(Some(*key));
-        let added = if n == 0 {
-            one.add_item(*key, copy)
-        } else {
-            one.add_owned_item(*key, copy)
-        };
-        added.map_err(|_| WriteError::MissingItem(*key))?;
-    }
+    item_to_sexpr_in_transport(board, id)
+}
+
+/// [`item_to_sexpr_in`] with the keys written as UUIDs, for any item, top-level or owned: a
+/// footprint as [`item_to_sexpr_transport`] gives it, a pad or a field on its own, as the
+/// clipboard has it, carrying its key. An item KiCad writes nothing for gives an empty string.
+pub fn item_to_sexpr_in_transport(board: &Board, id: &ItemId) -> Result<String, WriteError> {
     let _guard = TransportGuard::on();
-    item_to_sexpr_in(&one, id)
+    item_to_sexpr_in(board, id)
 }
 
 /// `PCB_IO_KICAD_SEXPR::Format` for one item, as KiCad puts it on the clipboard: the item's
@@ -322,7 +313,7 @@ pub fn item_to_sexpr(item: &BoardItem) -> Result<String, WriteError> {
 /// An item KiCad writes nothing for (an empty group) gives an empty string.
 pub fn item_to_sexpr_in(board: &Board, id: &ItemId) -> Result<String, WriteError> {
     let item = lookup(board, id)?;
-    format_item(item, Some(board)).map(|node| {
+    format_item(&as_written(item, id), Some(board)).map(|node| {
         node.map(|n| lf_sexpr::to_kicad_text(&n))
             .unwrap_or_default()
     })

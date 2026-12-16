@@ -1,5 +1,5 @@
 // Ported from KiCad: common/dsnlexer.cpp @ 2608f6001b
-// Deliberate differences: the lexer builds a node tree directly instead of feeding a per-format parser; parse errors carry 1-based line and column; bytes produced by escapes must form valid UTF-8; the DSN dash, bar and specctra modes are not ported.
+// Deliberate differences: lists nested deeper than `MAX_DEPTH` are a parse error; the lexer builds a node tree directly instead of feeding a per-format parser; parse errors carry 1-based line and column; bytes produced by escapes must form valid UTF-8; the DSN dash, bar and specctra modes are not ported.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::node::Node;
@@ -67,9 +67,14 @@ fn is_number(s: &[u8]) -> bool {
     saw && i == s.len()
 }
 
+/// How deeply lists may nest. KiCad's own files stay under 20 levels; the limit keeps a
+/// hostile file from overflowing the stack.
+pub const MAX_DEPTH: usize = 256;
+
 struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -126,6 +131,10 @@ impl<'a> Lexer<'a> {
         };
         match c {
             b'(' => {
+                if self.depth == MAX_DEPTH {
+                    return Err(self.error(self.pos, "Lists are nested too deeply"));
+                }
+                self.depth += 1;
                 self.pos += 1;
                 let mut items = Vec::new();
                 loop {
@@ -134,6 +143,7 @@ impl<'a> Lexer<'a> {
                         None => return Err(self.error(self.pos, "Unexpected end of input")),
                         Some(b')') => {
                             self.pos += 1;
+                            self.depth -= 1;
                             return Ok(Node::List(items));
                         }
                         Some(_) => items.push(self.node()?),
@@ -235,6 +245,7 @@ pub fn parse(src: &str) -> Result<Node, ParseError> {
     let mut lx = Lexer {
         src: src.as_bytes(),
         pos: 0,
+        depth: 0,
     };
     let node = lx.node()?;
     lx.skip_blank();

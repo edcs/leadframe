@@ -33,6 +33,10 @@ fn main() -> ExitCode {
         Some("census") => report("census", census::run(root)),
         Some("pending") => report("pending", pending::run(root)),
         Some("oracle") => report("oracle", corpus::run_oracle(root)),
+        Some("oracle-check") => {
+            let record = std::env::args().nth(2).as_deref() == Some("--record");
+            report("oracle-check", corpus::check_oracle(root, record))
+        }
         Some("schema") => report("schema", schema::run(root)),
         Some("ts-types") => report("ts-types", ts_types::run(root)),
         _ => {
@@ -44,6 +48,7 @@ fn main() -> ExitCode {
                  census         list the raw nodes each corpus board still keeps, by tier\n  \
                  pending        list the boards on each pending list of corpus/allowlist.toml, by class and reason\n  \
                  oracle         run kicad-cli over current-format boards into target/oracle/\n  \
+                 oracle-check   check the installed kicad-nightly is the one corpus/oracle.toml records (--record: record it)\n  \
                  schema         write the public interface's JSON Schemas to schemas/v0/\n  \
                  ts-types       write TypeScript types for the public interface to web/src/lib/api.ts, from schemas/v0/"
             );

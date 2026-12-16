@@ -175,3 +175,46 @@ fn text_that_does_not_read_changes_nothing_and_goes_stale() {
     assert_eq!(replica.footprints(), before);
     assert!(replica.is_stale());
 }
+
+/// The layer list shows the names the user gave the layers, and either name works to hide one.
+#[test]
+fn layers_go_by_the_user_s_names() {
+    let text = r#"(kicad_pcb (version 20261031) (generator "pcbnew") (generator_version "10.99")
+  (layers (0 "F.Cu" signal "Top") (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+)
+"#;
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(text, 1, "{}").unwrap();
+    let names: Vec<String> = replica.layers().into_iter().map(|l| l.name).collect();
+    assert!(names.contains(&"Top".to_string()), "{names:?}");
+    assert!(names.contains(&"B.Cu".to_string()), "{names:?}");
+    replica.set_layer_visible("Top", false).unwrap();
+    let top = replica
+        .layers()
+        .into_iter()
+        .find(|l| l.name == "Top")
+        .unwrap();
+    assert!(!top.visible);
+}
+
+/// An item that stays on the board with no text (an empty group) is kept, not removed.
+#[test]
+fn an_item_with_no_text_that_stays_is_kept() {
+    let text = r#"(kicad_pcb (version 20261031) (generator "pcbnew") (generator_version "10.99")
+  (footprint "R" (layer "F.Cu") (uuid "00000000-0000-0000-0000-0000000000a1") (at 10 10)
+    (property "Reference" "R1" (at 0 0) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-0000000000a2")))
+)
+"#;
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(text, 1, "{}").unwrap();
+    let set = json!({"revision": 2, "items": [
+        {"id": "00000000-0000-0000-0000-0000000000a1", "deleted": false, "sexpr": null}
+    ]});
+    assert!(replica.apply_change_set(&set.to_string()).unwrap());
+    assert_eq!(replica.footprints().len(), 1);
+    let gone = json!({"revision": 3, "items": [
+        {"id": "00000000-0000-0000-0000-0000000000a1", "deleted": true, "sexpr": null}
+    ]});
+    assert!(replica.apply_change_set(&gone.to_string()).unwrap());
+    assert_eq!(replica.footprints().len(), 0);
+}

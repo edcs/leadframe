@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/collectors.cpp (GENERAL_COLLECTOR::Inspect, the preferred-layer list and the second list appended after it), pcbnew/footprint.cpp (FOOTPRINT::HitTest, FOOTPRINT::GetCourtyard) @ 2608f6001b
-// Deliberate differences: a footprint is hit inside its courtyard when it has a closed one, and inside the bounds of what it drew otherwise; KiCad tests the bounding box and then the convex hull. Among the hits, KiCad's selection tool may offer a disambiguation menu; this returns one answer: front footprints (on the active F.Cu) before back ones, and among those the one drawn last.
+// Deliberate differences: a footprint is picked only when something it drew is on a shown layer, where KiCad asks whether its layer and its side's footprint layer are visible. A footprint is hit inside its courtyard when it has a closed one, and inside the bounds of what it drew otherwise; KiCad tests the bounding box and then the convex hull. Among the hits, KiCad's selection tool may offer a disambiguation menu; this returns one answer: front footprints (on the active F.Cu) before back ones, and among those the one drawn last.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Picking the footprint under a point.
@@ -7,6 +7,7 @@
 use lf_board::{Board, BoardChild, BoardItem, ItemId};
 use lf_geom::Vector2I;
 
+use crate::layers::LayerMask;
 use crate::scene::{FootprintPick, Scene};
 use crate::tessellate::Point;
 
@@ -16,8 +17,15 @@ use crate::tessellate::Point;
 /// the other side when its own has none), or, when it has no closed courtyard, inside the
 /// bounds of everything the scene drew for it. With `F.Cu` the active layer, front footprints
 /// come before back ones, as `GENERAL_COLLECTOR` lists items on the preferred layer first; on
-/// the same side the footprint drawn last, the later one in the board, is on top.
-pub fn pick_footprint(scene: &Scene, board: &Board, at: Vector2I) -> Option<ItemId> {
+/// the same side the footprint drawn last, the later one in the board, is on top. A footprint
+/// that drew something, but nothing on a layer `mask` shows, can't be picked; one that drew
+/// nothing at all has nothing to hide and still can.
+pub fn pick_footprint(
+    scene: &Scene,
+    board: &Board,
+    at: Vector2I,
+    mask: &LayerMask,
+) -> Option<ItemId> {
     let p = (f64::from(at.x), f64::from(at.y));
     let mut best: Option<(bool, ItemId)> = None;
     for child in &board.children {
@@ -31,6 +39,12 @@ pub fn pick_footprint(scene: &Scene, board: &Board, at: Vector2I) -> Option<Item
             continue;
         };
         if !hits(info, p) {
+            continue;
+        }
+        let shown = scene
+            .drawn_layers(id)
+            .is_none_or(|layers| layers.is_empty() || layers.iter().any(|l| mask.shows(*l)));
+        if !shown {
             continue;
         }
         // Later hits on the same side, or any front hit over a back one, take the lead.

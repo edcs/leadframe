@@ -56,8 +56,9 @@ fn demos_fully_typed() {
 
 /// A board saved before KiCad 10.0's final format, with every item family typed, is written in
 /// the current format, and KiCad's own re-save of that output changes nothing. That shows the
-/// writer's upgrade of an old file is already what KiCad 11 would save. Boards that still hold
-/// raw nodes are left out: the raw text of an old file is not in the current format. The
+/// writer's upgrade of an old file is already what KiCad 11 would save. Every old-format board
+/// must read with no raw nodes (the raw text of an old file is not in the current format), so
+/// one that stops doing so fails the test. The
 /// oracle's re-save is cached under the hash of our output, as the oracle runner does.
 ///
 /// Every covered board differs today, so each is listed under `[resave_pending]` in
@@ -74,12 +75,23 @@ fn old_format_boards_resave_cleanly() {
     let pending = Allowlist::load(&root).unwrap().resave_pending;
     for entry in manifest.boards.iter().filter(|e| !e.current_format) {
         let text = std::fs::read_to_string(root.join(&entry.path)).unwrap();
-        let Ok(board) = lf_pcb_io::read_board(&text) else {
-            with_raw += 1;
-            continue;
+        // Every old-format board reads, fully typed: one that stops doing so fails here
+        // rather than dropping out of the gate.
+        let board = match lf_pcb_io::read_board(&text) {
+            Ok(board) => board,
+            Err(e) => {
+                with_raw += 1;
+                failures.push(format!("{}: cannot read: {e}", entry.path));
+                continue;
+            }
         };
         if board.raw_node_count() > 0 {
             with_raw += 1;
+            failures.push(format!(
+                "{}: keeps raw nodes: {:?}",
+                entry.path,
+                board.raw_node_heads()
+            ));
             continue;
         }
         let ours = match lf_pcb_io::write_board(&board) {
@@ -111,7 +123,7 @@ fn old_format_boards_resave_cleanly() {
     }
     let count = |kind| observed.values().filter(|o| o.kind == kind).count();
     println!(
-        "old-format boards: {checked} checked, {} re-saved identically, {} identical but for UUIDs KiCad made up, {} differ, {with_raw} left out as unreadable or with raw nodes, {skipped} skipped",
+        "old-format boards: {checked} checked, {} re-saved identically, {} identical but for UUIDs KiCad made up, {} differ, {with_raw} unreadable or with raw nodes, {skipped} skipped",
         count(Kind::Match),
         count(Kind::InventedUuidsOnly),
         count(Kind::Differs)

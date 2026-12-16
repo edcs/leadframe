@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 
 use lf_board::{Board, BoardChild, BoardItem, ItemId, ProjectSettings};
 use lf_commit::History;
-use lf_pcb_io::{WriteError, read_board, write_board};
+use lf_geom::EdaAngle;
+use lf_pcb_io::{WriteError, read_board, read_board_reporting, write_board};
 use sha2::{Digest, Sha256};
 
 use crate::error::{ApiError, ErrorCode};
+use crate::result::ReadWarning;
 
 /// An open board.
 #[derive(Debug, Clone)]
@@ -29,8 +31,14 @@ pub struct Document {
     pub dirty: bool,
     /// The SHA-256 of the file as it was opened or last saved.
     pub disk_hash: [u8; 32],
-    /// Why the board can't be saved without loss, if it can't. Set when it is opened.
+    /// Why the board can't be saved without loss, if it can't. Set when it is opened, and not
+    /// checked again: every edit the API offers changes only what the writer writes and the
+    /// reader reads back. A new kind of edit that could make the board lossy (one that
+    /// touches raw nodes, say) must set this again after it runs.
     pub lossy: Option<String>,
+    /// What the reader left out of the file or changed, as KiCad's reader does, by kind. Set
+    /// when it is opened. Saving writes the board as read, without these.
+    pub warnings: Vec<ReadWarning>,
 }
 
 impl Document {
@@ -45,8 +53,9 @@ impl Document {
     pub fn from_bytes(path: &Path, key: String, bytes: Vec<u8>) -> Result<Document, ApiError> {
         let text = String::from_utf8(bytes.clone())
             .map_err(|_| ApiError::io(format!("{} is not UTF-8 text", path.display())))?;
-        let board = read_board(&text)
+        let (board, drops) = read_board_reporting(&text)
             .map_err(|e| ApiError::io(format!("can't read {}: {e}", path.display())))?;
+        let warnings = drops.into_iter().map(ReadWarning::from).collect();
         let project_path = path.with_extension("kicad_pro");
         let project =
             if project_path.is_file() {
@@ -68,6 +77,7 @@ impl Document {
             dirty: false,
             disk_hash: sha256(&bytes),
             lossy,
+            warnings,
         })
     }
 
@@ -100,6 +110,13 @@ impl Document {
                 format!("saving would lose data: {reason}"),
             ));
         }
+        let text = write_board(&self.board).map_err(|e| match e {
+            WriteError::Lossy { .. } => ApiError::new(ErrorCode::LossySave, e.to_string()),
+            _ => ApiError::internal(format!("the board can't be written: {e}")),
+        })?;
+        // The file is checked after the board is written out, which takes seconds for a large
+        // board, so an edit made meanwhile is still caught. What is left is the moment between
+        // this check and the rename: an edit landing there is replaced without a conflict.
         let on_disk = match std::fs::read(&self.path) {
             Ok(bytes) => Some(sha256(&bytes)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -114,10 +131,6 @@ impl Document {
                 ),
             ));
         }
-        let text = write_board(&self.board).map_err(|e| match e {
-            WriteError::Lossy { .. } => ApiError::new(ErrorCode::LossySave, e.to_string()),
-            _ => ApiError::internal(format!("the board can't be written: {e}")),
-        })?;
         // The hash is the new file's before the rename puts it in place, so a watcher that
         // sees the rename finds the file it expects. A failed write puts the old hash back.
         let before = std::mem::replace(&mut self.disk_hash, sha256(text.as_bytes()));
@@ -135,8 +148,14 @@ impl Document {
 /// Nodes kept raw are written back unchanged, so they don't count. What KiCad's own save and
 /// load change on purpose ([`lf_pcb_io::normalise_as_saved`]) doesn't count, and nor does the
 /// order of the lists the writer sorts.
+///
+/// The round trip goes through [`lf_pcb_io::write_board_transport`], which writes every arena
+/// key as the item's UUID, so items the file gave no UUID come back under the keys they have
+/// now rather than keys made up in a different read order. Each item's file UUID is then put
+/// back, so the comparison sees what a saved file holds. The transport text differs from the
+/// saved file only in those UUIDs, and writing it fails exactly when saving would.
 pub fn lossy_reason(board: &Board) -> Option<String> {
-    let text = match write_board(board) {
+    let text = match lf_pcb_io::write_board_transport(board) {
         Ok(text) => text,
         Err(e) => return Some(e.to_string()),
     };
@@ -144,11 +163,18 @@ pub fn lossy_reason(board: &Board) -> Option<String> {
         Ok(board) => board,
         Err(e) => return Some(format!("the written file can't be read back: {e}")),
     };
+    drop(text);
     // The header records the format, which a save always moves to the current one.
     again.header = board.header.clone();
+    let ids: Vec<ItemId> = again.items().map(|(id, _)| *id).collect();
+    for id in ids {
+        if let (Some(original), Some(item)) = (board.item(&id), again.item_mut(&id)) {
+            item.set_file_uuid(original.file_uuid());
+        }
+    }
     // A save changes some things on purpose, as KiCad's does; compare with those applied.
     let (a, b) = (
-        canonical(&lf_pcb_io::normalise_as_saved(board)),
+        canonical(&lf_pcb_io::normalise_as_saved_keeping_keys(board)),
         canonical(&again),
     );
     (a != b).then(|| {
@@ -176,11 +202,23 @@ fn first_difference(a: &Board, b: &Board) -> String {
     if a.children != b.children {
         return "the order or raw content of the top-level items changes".to_string();
     }
-    let fields: [(&str, bool); 9] = [
+    let setup_less_net_classes = |board: &Board| {
+        let mut settings = board.design_settings.clone();
+        settings.net_settings = Default::default();
+        settings
+    };
+    let fields: [(&str, bool); 10] = [
         ("the page settings", a.page == b.page),
         ("the title block", a.title_block == b.title_block),
         ("the layers", a.layers == b.layers),
-        ("the setup", a.design_settings == b.design_settings),
+        (
+            "the setup",
+            setup_less_net_classes(a) == setup_less_net_classes(b),
+        ),
+        (
+            "the net classes, which KiCad moves to the project file,",
+            a.design_settings.net_settings == b.design_settings.net_settings,
+        ),
         ("the properties", a.properties == b.properties),
         ("the variants", a.variants == b.variants),
         ("the nets", a.nets == b.nets),
@@ -231,10 +269,33 @@ fn canonical(board: &Board) -> Board {
             }
             Some(BoardItem::Group(group)) => group.members.sort(),
             Some(BoardItem::Generator(generator)) => generator.members.sort(),
+            Some(BoardItem::Pad(pad)) => pad.lib_orientation = settle(pad.lib_orientation),
+            Some(BoardItem::Text(text)) => settle_text(&mut text.text),
+            Some(BoardItem::Field(field)) => settle_text(&mut field.text.text),
+            Some(BoardItem::TextBox(text_box)) => settle_text(&mut text_box.text),
+            Some(BoardItem::Dimension(dimension)) => settle_text(&mut dimension.text.text),
             _ => {}
         }
     }
     board
+}
+
+/// An angle as an orientation in `[0, 360)`, to a billionth of a degree. A footprint child's
+/// angle is written relative to the footprint and read back added to it, so the round trip
+/// can move it by a rounding error, or by a turn, without changing what the board means.
+fn settle(angle: EdaAngle) -> EdaAngle {
+    let mut degrees = (angle.0.rem_euclid(360.0) * 1e9).round() / 1e9;
+    if degrees >= 360.0 {
+        degrees -= 360.0;
+    }
+    EdaAngle(degrees + 0.0)
+}
+
+fn settle_text(text: &mut lf_board::EdaText) {
+    text.attributes.angle = settle(text.attributes.angle);
+    if let Some(cache) = &mut text.render_cache {
+        cache.angle = settle(cache.angle);
+    }
 }
 
 /// The SHA-256 of a file's bytes, as [`Document::disk_hash`] holds it.

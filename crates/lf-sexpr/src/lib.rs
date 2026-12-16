@@ -7,7 +7,7 @@ mod prettify;
 mod writer;
 
 pub use keywords::Token;
-pub use lexer::{ParseError, parse};
+pub use lexer::{MAX_DEPTH, ParseError, parse};
 pub use node::Node;
 pub use prettify::{FormatMode, prettify, to_kicad_text};
 pub use writer::write_compact;

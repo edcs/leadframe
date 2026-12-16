@@ -9,6 +9,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+
+// glibc's allocator keeps freed memory in per-thread arenas, so a large board's parse and
+// snapshot leave the process holding gigabytes; mimalloc returns it. The binary only: the
+// library crates, and so the browser build, keep the default allocator.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use lf_server::Config;
 
 #[derive(Parser)]

@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseHeader, parseBOARD_unchecked, CurStrToKIID) @ 2608f6001b
-// Deliberate differences: (1) KiCad fails on a token it doesn't know; here a top-level node of a family that isn't typed yet, or of no family, is kept raw so it can be written back. (2) Each typed item keeps two IDs. Its `uuid` field holds the UUID exactly as the file wrote it, or None when there was none, and the writer writes that back, so the file keeps its canonical form. Its arena key is unique: the file UUID the first time it appears, otherwise a non-nil key made by KIID::Increment that no UUID in the file uses (parse/ids.rs). KiCad keeps duplicate UUIDs in memory as read and gives a missing one a random or name-based UUID. (3) A file newer than SEXPR_BOARD_FILE_VERSION is refused outright with FutureFormat; KiCad lets the parse run and reports FUTURE_FORMAT_ERROR only once a token fails or the generator version is read. (4) The board-level sections are parsed into board fields; legacy `net` and `net_class` sections are read and then dropped on write, as KiCad 11's `format` writes neither. A project file read error is a ReadError variant, not a KiCad IO_ERROR.
+// Deliberate differences: (1) KiCad fails on a token it doesn't know; here a top-level node of a family that isn't typed yet, or of no family, is kept raw so it can be written back. (2) Each typed item keeps two IDs. Its `uuid` field holds the UUID exactly as the file wrote it, or None when there was none, and the writer writes that back, so the file keeps its canonical form. Its arena key is unique: the file UUID the first time it appears, otherwise a non-nil key made by KIID::Increment that no UUID in the file uses (parse/ids.rs). KiCad keeps duplicate UUIDs in memory as read and gives a missing one a random or name-based UUID. (3) A file newer than SEXPR_BOARD_FILE_VERSION is refused outright with FutureFormat; KiCad lets the parse run and reports FUTURE_FORMAT_ERROR only once a token fails or the generator version is read. (4) The board-level sections are parsed into board fields; legacy `net` and `net_class` sections are read and then dropped on write, as KiCad 11's `format` writes neither. A project file read error is a ReadError variant, not a KiCad IO_ERROR. (3) KiCad leaves some items out, or changes them, without a word (a track on a layer that isn't copper, a zone with no corners, a member-less tuning pattern, an unknown layer name, a straight arc); `read_board_reporting` counts each by kind so the API can report them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Reading a `.kicad_pcb` file into a [`Board`].
@@ -72,6 +72,65 @@ impl From<lf_sexpr::ParseError> for ReadError {
 
 /// `PCB_IO_KICAD_SEXPR::LoadBoard` from text: the header, then every top-level child in file
 /// order, typed where its family is typed and raw otherwise.
+/// What the reader left out or changed of a file, as KiCad's reader does, by kind. KiCad says
+/// nothing about these; Leadframe reports them so a user knows the board isn't all the file
+/// held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadDrop {
+    /// One of the `DROP_*` kinds.
+    pub kind: &'static str,
+    pub count: usize,
+}
+
+/// A segment on a layer that isn't copper, left out.
+pub const DROP_TRACK_OFF_COPPER: &str = "track_on_non_copper_layer";
+/// An arc track on a layer that isn't copper, left out.
+pub const DROP_ARC_OFF_COPPER: &str = "arc_on_non_copper_layer";
+/// An arc track whose three points are in line, read as a straight segment.
+pub const DROP_STRAIGHT_ARC: &str = "straight_arc_read_as_segment";
+/// A zone with no outline corners, left out.
+pub const DROP_ZONE_WITHOUT_OUTLINE: &str = "zone_without_outline";
+/// A tuning pattern or via stack generator with no members, left out.
+pub const DROP_GENERATOR_WITHOUT_MEMBERS: &str = "generator_without_members";
+/// A layer name the board doesn't have, read as the Rescue layer.
+pub const DROP_UNKNOWN_LAYER: &str = "unknown_layer_read_as_rescue";
+
+thread_local! {
+    static DROPS: std::cell::RefCell<Option<std::collections::BTreeMap<&'static str, usize>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Counts one drop of `kind` for the board being read; nothing when no board is being read
+/// with [`read_board_reporting`].
+pub(crate) fn note_drop(kind: &'static str) {
+    DROPS.with(|d| {
+        if let Some(map) = d.borrow_mut().as_mut() {
+            *map.entry(kind).or_default() += 1;
+        }
+    });
+}
+
+/// [`read_board`], and what the reader left out or changed, by kind, in the order of
+/// [`ReadDrop::kind`].
+pub fn read_board_reporting(text: &str) -> Result<(Board, Vec<ReadDrop>), ReadError> {
+    struct Counting;
+    impl Drop for Counting {
+        fn drop(&mut self) {
+            DROPS.with(|d| *d.borrow_mut() = None);
+        }
+    }
+    DROPS.with(|d| *d.borrow_mut() = Some(Default::default()));
+    let counting = Counting;
+    let board = read_board(text)?;
+    let drops = DROPS.with(|d| d.borrow_mut().take().unwrap_or_default());
+    drop(counting);
+    let drops = drops
+        .into_iter()
+        .map(|(kind, count)| ReadDrop { kind, count })
+        .collect();
+    Ok((board, drops))
+}
+
 pub fn read_board(text: &str) -> Result<Board, ReadError> {
     let root = lf_sexpr::parse(text)?;
     if root.head() != Some("kicad_pcb") {
@@ -99,7 +158,8 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
     let mut ctx = ReadContext::new(version, &root);
     ctx.copper_layer_count = board.layers.copper_layer_count();
     let mut properties = std::collections::BTreeMap::new();
-    for node in rest {
+    let skipped = root.children().len() - rest.len();
+    for (ordinal, node) in rest.iter().enumerate() {
         match node.head() {
             // The legacy `host` token carries the generator too; older files add a build string.
             Some("generator") | Some("host") => board.header.generator = first_atom(node)?,
@@ -138,7 +198,7 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
             }
             Some("net_class") => header::parse_net_class(node, &mut board, &mut ctx)?,
             _ => {
-                match parse_item(node, &mut ctx)? {
+                match parse_item(node, &mut ctx).map_err(|e| locate(e, skipped + ordinal, node))? {
                     Parsed::Item(parsed) => add_parsed(&mut board, parsed, true)?,
                     Parsed::Raw => board.children.push(BoardChild::Raw(node.clone())),
                     // KiCad's parser reads the node and the board never gets it.
@@ -165,6 +225,27 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
 
 /// `PCB_IO_KICAD_SEXPR::Parse` for one item's text, as copied or sent in a change set. The
 /// text is read at the current file version.
+/// Says where in the file a top-level item that failed to read is: its place among the
+/// board's children, counting from 1, and its UUID when it has one.
+fn locate(error: ReadError, ordinal: usize, node: &Node) -> ReadError {
+    match error {
+        ReadError::BadSection { section, message } => {
+            let uuid = crate::parse::file_uuid(node)
+                .map(|id| format!(", uuid {id}"))
+                .unwrap_or_default();
+            ReadError::BadSection {
+                section,
+                message: format!(
+                    "{message} (in child {} of the board, `{}`{uuid})",
+                    ordinal + 1,
+                    node.head().unwrap_or("")
+                ),
+            }
+        }
+        other => other,
+    }
+}
+
 pub fn item_from_sexpr(text: &str) -> Result<BoardItem, ReadError> {
     let node = lf_sexpr::parse(text)?;
     let mut ctx = ReadContext::new(SEXPR_BOARD_FILE_VERSION, &node);

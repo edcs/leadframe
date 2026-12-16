@@ -22,17 +22,19 @@ function typing(raw: unknown): boolean {
 
 /** Runs the shortcut for a key press. True when it was one. */
 export function handleKey(e: KeyLike, store: BoardStore): boolean {
-  if (typing(e.target)) return false;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
-  if (mod && key === 'z') {
-    e.preventDefault();
-    void (e.shiftKey ? store.redo() : store.undo());
-    return true;
-  }
+  // Saving works from a text field too; the browser's own Save page dialog never helps.
   if (mod && key === 's') {
     e.preventDefault();
     void store.save(false);
+    return true;
+  }
+  // In a text field, undo and every plain key belong to the field.
+  if (typing(e.target)) return false;
+  if (mod && key === 'z') {
+    e.preventDefault();
+    void (e.shiftKey ? store.redo() : store.undo());
     return true;
   }
   if (mod) return false;

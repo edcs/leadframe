@@ -189,6 +189,27 @@ impl Board {
         Some(item)
     }
 
+    /// Removes an item from the arena only, leaving `children` as it is: for an owned item, or
+    /// for a caller that fixes `children` itself.
+    pub fn remove_owned_item(&mut self, id: &ItemId) -> Option<BoardItem> {
+        self.items.remove(id)
+    }
+
+    /// Removes several items as [`Board::remove_item`] does, with one pass over `children`
+    /// rather than one per item. IDs no item has are skipped.
+    pub fn remove_items(&mut self, ids: &[ItemId]) {
+        let mut gone = std::collections::HashSet::with_capacity(ids.len());
+        for id in ids {
+            if self.items.remove(id).is_some() {
+                gone.insert(*id);
+            }
+        }
+        if !gone.is_empty() {
+            self.children
+                .retain(|c| !matches!(c, BoardChild::Item(i) if gone.contains(i)));
+        }
+    }
+
     /// The arena keys an item owns and lists by ID: a footprint's fields, drawings, pads,
     /// zones, points, groups and constraints. Other items own nothing.
     pub fn referenced_ids(item: &BoardItem) -> Vec<ItemId> {
@@ -229,9 +250,21 @@ impl Board {
         self.items.iter()
     }
 
-    /// The first ID at or after `id` that no item uses, stepping with `KIID::Increment`.
+    /// The first ID at or after `id`, stepping with `KIID::Increment`, that no item uses as
+    /// its key or as its file UUID, and that no raw node names as its UUID: a key that
+    /// matched a UUID in the file would be written for a second item.
     pub fn free_id(&self, id: ItemId) -> ItemId {
-        self.items.free_id(id)
+        let mut used: std::collections::HashSet<crate::Kiid> = std::collections::HashSet::new();
+        for (_, item) in self.items.iter() {
+            used.extend(item.file_uuid());
+            used.extend(Board::raw_uuids(item));
+        }
+        used.extend(self.raw_item_owners().into_keys());
+        let mut id = self.items.free_id(id);
+        while used.contains(&id) || self.items.get(&id).is_some() {
+            id.increment();
+        }
+        id
     }
 
     /// Raw nodes anywhere on the board: raw top-level children plus the raw sub-nodes kept
@@ -319,6 +352,19 @@ mod tests {
     }
 
     #[test]
+    fn free_ids_keep_clear_of_file_uuids() {
+        let mut board = Board::new(header());
+        // An item keyed 1 whose file UUID is 2: neither is free.
+        let mut pad = crate::Pad::default();
+        pad.uuid = Some(id(2));
+        board
+            .add_item(id(1), BoardItem::Pad(Box::new(pad)))
+            .unwrap();
+        assert_eq!(board.free_id(id(1)), id(3));
+        assert_eq!(board.free_id(id(2)), id(3));
+    }
+
+    #[test]
     fn replace_only_touches_existing_items() {
         let mut board = Board::new(header());
         assert_eq!(
@@ -343,5 +389,24 @@ mod tests {
         assert!(board.remove_item(&id(1)).is_some());
         assert!(board.children.is_empty());
         assert!(board.remove_item(&id(1)).is_none());
+    }
+
+    #[test]
+    fn remove_items_drops_several_children_in_one_pass() {
+        let mut board = Board::new(header());
+        for n in 1..=4 {
+            board
+                .add_item(id(n), BoardItem::Pad(Box::default()))
+                .unwrap();
+        }
+        board.remove_items(&[id(3), id(1), id(9)]);
+        assert_eq!(
+            board.children,
+            vec![BoardChild::Item(id(2)), BoardChild::Item(id(4))]
+        );
+        assert!(board.item(&id(1)).is_none() && board.item(&id(3)).is_none());
+        // Arena only: the child stays listed.
+        assert!(board.remove_owned_item(&id(2)).is_some());
+        assert_eq!(board.children.len(), 2);
     }
 }

@@ -61,6 +61,7 @@ pub fn generate(root: &Path) -> Result<(), String> {
     let mut manifest = Manifest::default();
     let mut scanned = 0usize;
     let mut excluded: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut unparsed = Vec::new();
     for (dir, source) in SCAN_ROOTS {
         let mut files = Vec::new();
         collect(&root.join(dir), &mut files)?;
@@ -87,9 +88,14 @@ pub fn generate(root: &Path) -> Result<(), String> {
                 *excluded.entry("not UTF-8").or_default() += 1;
                 continue;
             };
-            let Ok(tree) = lf_sexpr::parse(&text) else {
-                *excluded.entry("does not parse").or_default() += 1;
-                continue;
+            // A board our parser can't read is a parser bug unless it is listed as malformed:
+            // leaving it out quietly would hide the bug from every gate.
+            let tree = match lf_sexpr::parse(&text) {
+                Ok(tree) => tree,
+                Err(e) => {
+                    unparsed.push(format!("{rel}: {e}"));
+                    continue;
+                }
             };
             if tree.head() != Some("kicad_pcb") {
                 *excluded.entry("head is not kicad_pcb").or_default() += 1;
@@ -104,6 +110,13 @@ pub fn generate(root: &Path) -> Result<(), String> {
                 source: source.to_string(),
             });
         }
+    }
+    if !unparsed.is_empty() {
+        return Err(format!(
+            "{} board(s) don't parse and aren't listed under [malformed] in corpus/allowlist.toml:\n{}",
+            unparsed.len(),
+            unparsed.join("\n")
+        ));
     }
     let out = root.join("corpus/manifest.toml");
     fs::write(&out, manifest.to_toml()?).map_err(|e| format!("writing {out:?}: {e}"))?;
@@ -132,4 +145,25 @@ pub fn run_oracle(root: &Path) -> Result<(), String> {
         summary.generated, summary.cached
     );
     Ok(())
+}
+
+/// Checks the installed oracle package is the one the corpus baselines were made with, or with
+/// `--record`, records the installed one.
+pub fn check_oracle(root: &Path, record: bool) -> Result<(), String> {
+    let installed = oracle::installed_package()?;
+    if record {
+        let path = oracle::recorded_path(root);
+        std::fs::write(&path, oracle::record_text(&installed))
+            .map_err(|e| format!("writing {path:?}: {e}"))?;
+        println!("recorded {installed} in {path:?}");
+        return Ok(());
+    }
+    let recorded = oracle::recorded_package(root)?;
+    match oracle::package_mismatch(&recorded, &installed) {
+        Some(why) => Err(why),
+        None => {
+            println!("oracle {installed} matches the baselines");
+            Ok(())
+        }
+    }
 }

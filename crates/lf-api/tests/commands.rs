@@ -778,3 +778,178 @@ fn paths_outside_the_workspace_are_refused_alike() {
         ErrorCode::NotFound
     );
 }
+
+/// A link named like a board that leads to some other file in the workspace is refused, so a
+/// save can't write a board over that file.
+#[cfg(unix)]
+#[test]
+fn a_board_link_to_another_kind_of_file_is_refused() {
+    let dir = scratch("board_link_to_another_file");
+    std::fs::write(dir.join("notes.txt"), "keep me").unwrap();
+    std::os::unix::fs::symlink(dir.join("notes.txt"), dir.join("notes.kicad_pcb")).unwrap();
+    let mut ws = Workspace::new(&dir);
+    let err = run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "notes.kicad_pcb".into(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument, "{err}");
+    assert!(err.message.contains("notes.txt"), "{err}");
+}
+
+/// Items with no UUID get keys in read order, and the writer sorts them, so a written board
+/// reads back with its UUID-less items under other keys. That isn't a loss.
+#[test]
+fn uuidless_items_in_another_order_are_not_lossy() {
+    for version in ["20261031", "20240108"] {
+        let text = format!(
+            "(kicad_pcb (version {version}) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+             (gr_line (start 10 0) (end 20 0) (layer \"F.SilkS\") (stroke (width 0.1) (type solid)))\n\
+             (gr_line (start 0 0) (end 5 0) (layer \"F.SilkS\") (stroke (width 0.1) (type solid)))\n)\n"
+        );
+        let board = lf_pcb_io::read_board(&text).unwrap();
+        assert_eq!(lf_api::document::lossy_reason(&board), None, "{version}");
+    }
+}
+
+/// KiCad writes no line endings for a closed shape, so endings a file gives one are not a loss.
+#[test]
+fn line_endings_on_a_closed_shape_are_not_lossy() {
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+        (gr_rect (start 0 0) (end 5 5) (stroke (width 0.1) (type solid)) (fill no) (layer \"F.SilkS\")\n\
+          (start_shape arrow (length 1) (width 1)) (uuid \"00000000-0000-0000-0000-000000000001\"))\n)\n";
+    let board = lf_pcb_io::read_board(text).unwrap();
+    assert_eq!(lf_api::document::lossy_reason(&board), None);
+}
+
+/// A real loss is still found: the writer never writes a legacy net class, which KiCad moves
+/// to the project file.
+#[test]
+fn a_legacy_net_class_is_lossy() {
+    let text = "(kicad_pcb (version 20171130) (host pcbnew 5.1.0)\n\
+                (net 0 \"\")\n\
+                (net_class Default \"kept in the board file\" (clearance 0.3))\n)\n";
+    let board = lf_pcb_io::read_board(text).unwrap();
+    let reason = lf_api::document::lossy_reason(&board).expect("a loss");
+    assert!(reason.contains("net classes"), "{reason}");
+}
+
+#[test]
+fn a_batch_longer_than_the_cap_is_refused() {
+    let (mut ws, _dir) = opened("batch_cap");
+    let commands = vec![mv("U3", 10.0, 20.0); lf_api::MAX_BATCH_STEPS + 1];
+    let err = run(
+        &mut ws,
+        Command::Batch {
+            commands,
+            expected_revision: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument, "{err:?}");
+    assert_eq!(ws.documents()[0].revision(), 0);
+    let commands = vec![mv("U3", 10.0, 20.0); lf_api::MAX_BATCH_STEPS];
+    run(
+        &mut ws,
+        Command::Batch {
+            commands,
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+}
+
+/// `get_item` writes items as change sets do: every item carries its arena key as its UUID,
+/// so a footprint whose pads the file gave no UUID still names each pad by its id.
+#[test]
+fn get_item_names_every_item_by_its_id() {
+    let dir = scratch("get_item_transport");
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+        (footprint \"R\" (layer \"F.Cu\") (at 10 10)\n\
+          (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\"))\n\
+          (pad \"1\" smd rect (at -1 0) (size 1 1) (layers \"F.Cu\"))\n\
+          (pad \"2\" smd rect (at 1 0) (size 1 1) (layers \"F.Cu\"))\n\
+        )\n)\n";
+    std::fs::write(dir.join("bare.kicad_pcb"), text).unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "bare.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let item = run(&mut ws, Command::GetItem { id: "R1".into() }).unwrap();
+    let sexpr = item["sexpr"].as_str().unwrap();
+    assert!(
+        sexpr.contains(&format!("(uuid \"{}\")", item["id"].as_str().unwrap())),
+        "{sexpr}"
+    );
+    let pads = item["footprint"]["pads"].as_array().unwrap();
+    assert_eq!(pads.len(), 2);
+    for pad in pads {
+        let id = pad["id"].as_str().unwrap();
+        assert!(
+            sexpr.contains(&format!("(uuid \"{id}\")")),
+            "{id} in {sexpr}"
+        );
+        let detail = run(&mut ws, Command::GetItem { id: id.into() }).unwrap();
+        let own = detail["sexpr"].as_str().unwrap();
+        assert!(own.contains(&format!("(uuid \"{id}\")")), "{own}");
+    }
+}
+
+/// What the reader leaves out, as KiCad's does, is reported by kind and count when the board
+/// opens, and the board can still be saved.
+#[test]
+fn open_board_reports_what_the_reader_left_out() {
+    let dir = scratch("read_warnings");
+    let text = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+        (segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-000000000001\"))\n\
+        (segment (start 0 1) (end 1 1) (width 0.2) (layer \"B.Mask\") (uuid \"00000000-0000-0000-0000-000000000002\"))\n\
+        (arc (start 0 0) (mid 1 0) (end 2 0) (width 0.2) (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000003\"))\n\
+        (segment (start 0 2) (end 1 2) (width 0.2) (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-000000000004\"))\n\
+        )\n";
+    std::fs::write(dir.join("drops.kicad_pcb"), text).unwrap();
+    let mut ws = Workspace::new(&dir);
+    let opened = run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "drops.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let info = &opened;
+    assert_eq!(
+        info["warnings"],
+        serde_json::json!([
+            {"kind": "straight_arc_read_as_segment", "count": 1},
+            {"kind": "track_on_non_copper_layer", "count": 2},
+        ]),
+        "{info}"
+    );
+    assert_eq!(info["lossless_save"], true, "{info}");
+    let listed = run(&mut ws, Command::ListOpen).unwrap();
+    assert_eq!(listed["boards"][0]["warnings"], info["warnings"]);
+    // Saving is allowed, and writes the board as it was read.
+    run(&mut ws, Command::Save { force: false }).unwrap();
+    let saved = std::fs::read_to_string(dir.join("drops.kicad_pcb")).unwrap();
+    // The F.Cu segment and the straight arc, now a segment; the other two are gone.
+    assert_eq!(saved.matches("(segment").count(), 2, "{saved}");
+    assert!(!saved.contains("(arc"), "{saved}");
+
+    // A board with nothing left out says so with an empty list.
+    let clean =
+        "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\"))\n";
+    std::fs::write(dir.join("clean.kicad_pcb"), clean).unwrap();
+    let opened = run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "clean.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(opened["warnings"], serde_json::json!([]));
+}

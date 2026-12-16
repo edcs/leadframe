@@ -18,7 +18,7 @@ export type ApiError = {
 };
 
 /**
- * Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch.
+ * Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`.
  */
 export type BatchCommand = {
   /**
@@ -27,7 +27,7 @@ export type BatchCommand = {
   board?: string | null;
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint` and `rotate_footprint` only.
+   * The commands, applied in order: `move_footprint` and `rotate_footprint` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -94,6 +94,10 @@ export type BoardInfo = {
    */
   project_loaded: boolean;
   revision: number;
+  /**
+   * What the reader left out of the file or changed when it opened it, by kind, as KiCad's own reader does. Empty for most boards. Saving is allowed, and writes the board without what was left out.
+   */
+  warnings: ReadWarning[];
 };
 
 /**
@@ -247,7 +251,7 @@ export type Envelope = ({
 } | {
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint` and `rotate_footprint` only.
+   * The commands, applied in order: `move_footprint` and `rotate_footprint` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -383,7 +387,7 @@ export type FootprintSummary = {
 };
 
 /**
- * Describe one item in full: its kind, its owner if it has one, and its KiCad S-expression. A footprint also gets its fields and its pads with their board positions (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a footprint's reference designator when only one footprint has it. Errors: `not_found`, `ambiguous_ref`.
+ * Describe one item in full: its kind, its owner if it has one, and its KiCad S-expression, in which every item carries its id as `(uuid ...)`, as in change sets, even where the file gave it none. A footprint also gets its fields and its pads with their board positions (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a footprint's reference designator when only one footprint has it. Errors: `not_found`, `ambiguous_ref`.
  */
 export type GetItemCommand = {
   /**
@@ -417,7 +421,7 @@ export type ItemDetail = {
   owner?: string | null;
   pad?: PadInfo | null;
   /**
-   * The item as KiCad writes it. An item a footprint owns is given in the footprint's frame, as the board file holds it. Null for an item KiCad writes nothing for, such as an empty group.
+   * The item as KiCad writes it, except that every item carries its id as `(uuid ...)`, as change sets do. An item a footprint owns is given in the footprint's frame, as the board file holds it. Null for an item KiCad writes nothing for, such as an empty group.
    */
   sexpr?: string | null;
 };
@@ -600,6 +604,20 @@ export type PadInfo = {
 export type PointMm = {
   x: number;
   y: number;
+};
+
+/**
+ * Items of one kind that the reader left out of the file, or changed, when it opened it.
+ */
+export type ReadWarning = {
+  /**
+   * How many items, or layer names, of this kind.
+   */
+  count: number;
+  /**
+   * `track_on_non_copper_layer` and `arc_on_non_copper_layer` (a track or arc track on a layer that isn't copper, left out), `straight_arc_read_as_segment` (an arc track whose points are in line, read as a straight track), `zone_without_outline` (a zone with no corners, left out), `generator_without_members` (a tuning pattern or via stack with no members, left out), or `unknown_layer_read_as_rescue` (a layer name the board hasn't got, read as the Rescue layer).
+   */
+  kind: string;
 };
 
 /**

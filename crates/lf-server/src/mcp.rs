@@ -67,6 +67,9 @@ fn bad_version() -> Response {
 /// The most sessions held at once. Starting one more drops the least recently used.
 const MAX_SESSIONS: usize = 256;
 
+/// The longest client name kept from `clientInfo.name`, in characters.
+pub const MAX_CLIENT_NAME: usize = 64;
+
 /// One open session.
 struct Session {
     client: String,
@@ -315,7 +318,9 @@ fn initialize(state: &AppState, id: Value, params: &Value) -> Response {
         .as_str()
         .filter(|n| !n.trim().is_empty())
         .unwrap_or("mcp-client");
-    let session = state.mcp.start(name.to_string());
+    // The name goes into every change set this client makes; a long one is cut short.
+    let name: String = name.chars().take(MAX_CLIENT_NAME).collect();
+    let session = state.mcp.start(name);
     let mut response = json_response(json!({
         "jsonrpc": "2.0",
         "id": id,

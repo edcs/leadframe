@@ -12,8 +12,8 @@ use lf_geom::{Vector2I, mm_to_iu};
 use lf_render::{Camera, LayerMask, RenderLayer, Renderer, Scene};
 
 /// Draws a wide F.Cu track across a small board and checks the frame's middle pixel is the
-/// F.Cu colour and its corner the background. Without a GPU adapter (as on CI), it says so
-/// and passes.
+/// F.Cu colour and its corner the background. Without a GPU adapter it says so and passes,
+/// unless `LEADFRAME_REQUIRE_RENDER` is set (as on CI), when it fails.
 #[test]
 fn offscreen_frame_draws_a_track() {
     let mut board = Board::new(Header {
@@ -36,6 +36,9 @@ fn offscreen_frame_draws_a_track() {
     let mut renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
         Ok(r) => r,
         Err(why) => {
+            let required =
+                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
+            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
             println!("skipping the offscreen frame: {why}");
             return;
         }

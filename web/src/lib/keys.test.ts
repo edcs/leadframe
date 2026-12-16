@@ -77,4 +77,16 @@ describe('keys', () => {
     await settle();
     expect(link.commands).toEqual([{ board: 'b', command: 'save', force: false }]);
   });
+
+  it('Ctrl+S saves from a text field too, and keeps the browser’s save dialog away', async () => {
+    let prevented = false;
+    const handled = handleKey(
+      key('s', { metaKey: true, target: { tagName: 'INPUT' }, preventDefault: () => (prevented = true) }),
+      store,
+    );
+    await settle();
+    expect(handled).toBe(true);
+    expect(prevented).toBe(true);
+    expect(link.commands.map((c) => c.command)).toEqual(['save']);
+  });
 });

@@ -18,16 +18,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use axum::extract::ws::Utf8Bytes;
 use lf_api::{ApiError, BoardInfo, Command, Document, Envelope, board_info};
 use lf_commit::Origin;
 use serde_json::{Map, Value, json};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 
 use crate::render::{self, RenderInput, RenderRequest};
 use crate::save::{DiskState, disk_state};
 
-/// A JSON text frame, shared by every subscriber it goes to.
-pub type Frame = Arc<str>;
+/// A JSON text frame, shared by every subscriber it goes to: cloning it shares the bytes, so
+/// a snapshot is held once however many clients it goes to.
+pub type Frame = Utf8Bytes;
 
 /// How many frames a subscriber may fall behind before it is resynced.
 pub(crate) const BROADCAST_CAPACITY: usize = 256;
@@ -88,6 +90,7 @@ impl SessionHandle {
             events: broadcast::channel(BROADCAST_CAPACITY).0,
             conflict: None,
             disk_check_queued,
+            snapshot: None,
         };
         std::thread::Builder::new()
             .name(format!("board {}", handle.key))
@@ -139,6 +142,13 @@ impl SessionHandle {
         expected_revision: Option<u64>,
     ) -> Result<Value, ApiError> {
         render::check(&request)?;
+        // One render at a time across the server, taken before the board is copied: each
+        // render holds a copy of the board and its scene, and the GPU draws one at a time
+        // anyway.
+        let _turn = RENDERS
+            .acquire()
+            .await
+            .map_err(|_| ApiError::internal("the renderer has shut down"))?;
         let (reply, answer) = oneshot::channel();
         self.ask(Request::RenderInput {
             expected_revision,
@@ -186,6 +196,9 @@ impl SessionHandle {
     }
 }
 
+/// The render turn: see [`SessionHandle::render`].
+static RENDERS: Semaphore = Semaphore::const_new(1);
+
 fn gone() -> ApiError {
     ApiError::internal("the board's session has ended")
 }
@@ -197,6 +210,9 @@ struct Session {
     /// edits. Clients were told; `save` is refused until a forced save or a reload.
     conflict: Option<[u8; 32]>,
     disk_check_queued: Arc<AtomicBool>,
+    /// The last snapshot made and the revision it shows, for subscribers that come before
+    /// the board changes again.
+    snapshot: Option<(u64, Frame)>,
 }
 
 impl Session {
@@ -253,6 +269,14 @@ impl Session {
     fn execute(&mut self, envelope: Envelope, origin: Origin) -> Result<Value, ApiError> {
         let is_save = matches!(envelope.command, Command::Save { .. });
         let (result, change_set) = self.doc.execute(envelope, origin)?;
+        // A snapshot of an older revision will never be sent again.
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|(at, _)| *at != self.doc.revision())
+        {
+            self.snapshot = None;
+        }
         if is_save {
             // The file is now ours; a conflict about the one it replaced is over.
             self.conflict = None;
@@ -266,7 +290,7 @@ impl Session {
         Ok(result)
     }
 
-    fn subscribe(&self) -> Result<Subscription, ApiError> {
+    fn subscribe(&mut self) -> Result<Subscription, ApiError> {
         let mut frames = vec![self.snapshot()?];
         if self.conflict.is_some() {
             frames.push(self.frame("conflict", Map::new()));
@@ -312,32 +336,51 @@ impl Session {
     }
 
     /// Tells every subscriber the board was read again: a snapshot, then `board_reloaded`.
+    /// With no subscribers there is no one to send the snapshot to, so none is made.
     fn reloaded(&mut self) {
         self.conflict = None;
-        match self.snapshot() {
-            Ok(snapshot) => self.broadcast(snapshot),
-            Err(e) => tracing::error!("{}: no snapshot after the reload: {e}", self.doc.key),
+        self.snapshot = None;
+        if self.events.receiver_count() > 0 {
+            match self.snapshot() {
+                Ok(snapshot) => self.broadcast(snapshot),
+                Err(e) => tracing::error!("{}: no snapshot after the reload: {e}", self.doc.key),
+            }
         }
         let mut fields = Map::new();
         fields.insert("revision".into(), json!(self.doc.revision()));
         self.broadcast(self.frame("board_reloaded", fields));
     }
 
-    /// The whole board as the file would hold it, with the project's text variables.
-    fn snapshot(&self) -> Result<Frame, ApiError> {
+    /// The whole board as the file would hold it, with the project's text variables. It is
+    /// written into the frame once, and kept until the revision moves on.
+    fn snapshot(&mut self) -> Result<Frame, ApiError> {
+        let revision = self.doc.revision();
+        if let Some((at, frame)) = &self.snapshot
+            && *at == revision
+        {
+            return Ok(frame.clone());
+        }
+        self.snapshot = None;
         let text = lf_pcb_io::write_board_transport(&self.doc.board)
             .map_err(|e| ApiError::unsupported(format!("the board can't be sent as text: {e}")))?;
-        let text_variables = self
-            .doc
-            .project
-            .as_ref()
-            .map(|p| json!(p.text_variables))
-            .unwrap_or_else(|| json!({}));
-        let mut fields = Map::new();
-        fields.insert("revision".into(), json!(self.doc.revision()));
-        fields.insert("text".into(), Value::String(text));
-        fields.insert("text_variables".into(), text_variables);
-        Ok(self.frame("snapshot", fields))
+        let empty = std::collections::BTreeMap::new();
+        let frame = SnapshotFrame {
+            kind: "snapshot",
+            board: &self.doc.key,
+            revision,
+            text: &text,
+            text_variables: self
+                .doc
+                .project
+                .as_ref()
+                .map_or(&empty, |p| &p.text_variables),
+        };
+        let json = serde_json::to_string(&frame)
+            .map_err(|e| ApiError::internal(format!("the snapshot can't be written: {e}")))?;
+        drop(text);
+        let frame = Frame::from(json);
+        self.snapshot = Some((revision, frame.clone()));
+        Ok(frame)
     }
 
     /// A frame of this type about this board, with these fields after `type` and `board`.
@@ -346,11 +389,81 @@ impl Session {
         frame.insert("type".into(), Value::String(kind.into()));
         frame.insert("board".into(), Value::String(self.doc.key.clone()));
         frame.extend(fields);
-        Arc::from(Value::Object(frame).to_string())
+        Frame::from(Value::Object(frame).to_string())
     }
 
     fn broadcast(&self, frame: Frame) {
         // No subscribers is fine: the frame has nowhere to go.
         let _ = self.events.send(frame);
+    }
+}
+
+/// The `snapshot` frame, written straight from the board's text without copying it into a
+/// JSON value first.
+#[derive(serde::Serialize)]
+struct SnapshotFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    board: &'a str,
+    revision: u64,
+    text: &'a str,
+    text_variables: &'a std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo() -> Document {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb")
+            .canonicalize()
+            .unwrap();
+        Document::open(&path, "pic_programmer.kicad_pcb".into()).unwrap()
+    }
+
+    fn session() -> Session {
+        Session {
+            doc: demo(),
+            events: broadcast::channel(BROADCAST_CAPACITY).0,
+            conflict: None,
+            disk_check_queued: Arc::default(),
+            snapshot: None,
+        }
+    }
+
+    #[test]
+    fn subscribers_at_one_revision_share_one_snapshot() {
+        let mut session = session();
+        let a = session.subscribe().unwrap().frames.remove(0);
+        let b = session.subscribe().unwrap().frames.remove(0);
+        assert_eq!(a.as_str().as_ptr(), b.as_str().as_ptr());
+        let frame: Value = serde_json::from_str(&a).unwrap();
+        assert_eq!(frame["type"], "snapshot");
+        assert_eq!(frame["board"], "pic_programmer.kicad_pcb");
+        assert!(frame["text"].as_str().unwrap().starts_with("(kicad_pcb"));
+
+        // A change moves the revision on and lets the old snapshot go.
+        let command = Command::MoveFootprint {
+            id: "U3".into(),
+            x: 10.0,
+            y: 20.0,
+        };
+        session
+            .execute(Envelope::new(command), Origin::Server)
+            .unwrap();
+        assert!(session.snapshot.is_none());
+        let c = session.subscribe().unwrap().frames.remove(0);
+        assert_ne!(a.as_str().as_ptr(), c.as_str().as_ptr());
+    }
+
+    #[test]
+    fn a_reload_with_no_subscribers_makes_no_snapshot() {
+        let mut session = session();
+        session.reloaded();
+        assert!(session.snapshot.is_none());
+        let _listening = session.events.subscribe();
+        session.reloaded();
+        assert!(session.snapshot.is_some());
     }
 }
