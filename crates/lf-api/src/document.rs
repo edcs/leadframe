@@ -107,6 +107,13 @@ impl Document {
                 format!("saving would lose data: {reason}"),
             ));
         }
+        let text = write_board(&self.board).map_err(|e| match e {
+            WriteError::Lossy { .. } => ApiError::new(ErrorCode::LossySave, e.to_string()),
+            _ => ApiError::internal(format!("the board can't be written: {e}")),
+        })?;
+        // The file is checked after the board is written out, which takes seconds for a large
+        // board, so an edit made meanwhile is still caught. What is left is the moment between
+        // this check and the rename: an edit landing there is replaced without a conflict.
         let on_disk = match std::fs::read(&self.path) {
             Ok(bytes) => Some(sha256(&bytes)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -121,10 +128,6 @@ impl Document {
                 ),
             ));
         }
-        let text = write_board(&self.board).map_err(|e| match e {
-            WriteError::Lossy { .. } => ApiError::new(ErrorCode::LossySave, e.to_string()),
-            _ => ApiError::internal(format!("the board can't be written: {e}")),
-        })?;
         // The hash is the new file's before the rename puts it in place, so a watcher that
         // sees the rename finds the file it expects. A failed write puts the old hash back.
         let before = std::mem::replace(&mut self.disk_hash, sha256(text.as_bytes()));
