@@ -1300,7 +1300,7 @@ fn draw_track(ctx: &Context, sink: &mut Sink, track: &Track, mid: Option<Vector2
     let width = f64::from(track.width);
     let shape = |m: &mut Mesh, w: f64| {
         let (s, e) = (point(track.start), point(track.end));
-        match mid.and_then(|mid| ArcGeom::through(s, point(mid), e)) {
+        match mid.and_then(|mid| ArcGeom::track(s, point(mid), e)) {
             Some(arc) => m.add_arc(&arc, w, ctx.max_error),
             None => m.add_segment(s, e, w, ctx.max_error),
         }

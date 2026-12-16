@@ -1051,3 +1051,30 @@ fn a_via_ring_is_a_stroke() {
         [0.9, 0.9, 1.1, 1.1]
     );
 }
+
+/// `PCB_ARC::GetAngle` adds the two halves of the arc each normalised to half a turn, so a
+/// middle point past the end (as some files hold) still draws the short arc from start to
+/// end, not the circle round through the middle point.
+#[test]
+fn a_track_arc_whose_middle_is_past_its_end_draws_the_short_arc() {
+    let mut board = Board::new(header());
+    // On a circle of radius 10 about the origin: start at 90°, middle at 80°, end at 84°.
+    let on = |deg: f64| {
+        let r = deg.to_radians();
+        pt(10.0 * r.cos(), 10.0 * r.sin())
+    };
+    let arc = Arc {
+        track: Track {
+            start: on(90.0),
+            end: on(84.0),
+            width: mm(0.2),
+            layer: PcbLayerId::F_CU,
+            ..Track::default()
+        },
+        mid: on(80.0),
+    };
+    board.add_item(id(1), BoardItem::Arc(arc)).unwrap();
+    let scene = Scene::build(&board);
+    let [x0, y0, x1, y1] = bounds_mm(&scene, RenderLayer::Board(PcbLayerId::F_CU));
+    assert!(x1 - x0 < 2.0 && y1 - y0 < 1.0, "{:?}", [x0, y0, x1, y1]);
+}
