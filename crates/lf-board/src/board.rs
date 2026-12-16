@@ -50,7 +50,7 @@ pub enum BoardError {
     NotAFootprint(ItemId),
     /// The footprint holds a child of a family not typed yet that it can't carry along: one a
     /// file gives in board coordinates (`dimension` or `image`) when it moves or turns, or one
-    /// that would also have to mirror and change sides (`zone`, `point`, `table` or `barcode`
+    /// that would also have to mirror and change sides (`point`, `table` or `barcode`
     /// besides those) when it flips.
     UntypedFootprintChild { footprint: ItemId, kind: String },
 }

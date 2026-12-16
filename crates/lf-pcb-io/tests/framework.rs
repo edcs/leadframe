@@ -107,7 +107,7 @@ fn sections_are_written_in_kicad_order() {
     // relative order, and a head the writer doesn't know stays behind the child before it.
     let text = "(kicad_pcb (version 20261031)\n\
         (embedded_fonts no)\n\
-        (zone (net_name \"\"))\n\
+        (zone (layer \"F.Cu\") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))\n\
         (segment (start 0 0))\n\
         (gr_text \"T\" (at 0 0 0) (layer \"F.Cu\"))\n\
         (gr_line (start 0 0) (end 1 0) (layer \"F.Cu\"))\n\
@@ -172,8 +172,8 @@ fn dimensions_sort_by_their_type() {
 #[test]
 fn untyped_item_text_is_refused() {
     assert_eq!(
-        item_from_sexpr("(zone (net_name \"\"))"),
-        Err(ReadError::Untyped("zone".into()))
+        item_from_sexpr("(group \"g\" (members))"),
+        Err(ReadError::Untyped("group".into()))
     );
 }
 
@@ -223,6 +223,40 @@ fn without_footprints(text: &str) -> String {
     out
 }
 
+/// The text with its zone blocks in text order, where the first zone block was. A KiCad that
+/// saved a fixture sorted zones by net code, where KiCad 11 sorts them by net name; the
+/// zones' own text is what this checks.
+fn with_zones_in_text_order(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut zones: Vec<String> = Vec::new();
+    let mut at = None;
+    let mut block: Option<String> = None;
+    for line in text.lines() {
+        if let Some(b) = &mut block {
+            b.push_str(line);
+            b.push('\n');
+            if line == "\t)" {
+                zones.extend(block.take());
+            }
+        } else if line == "\t(zone" {
+            at.get_or_insert(out.len());
+            block = Some(format!("{line}\n"));
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    zones.sort();
+    let Some(at) = at else {
+        return out.join("\n");
+    };
+    format!(
+        "{}\n{}{}",
+        out[..at].join("\n"),
+        zones.concat(),
+        out[at..].join("\n")
+    )
+}
+
 /// The local stand-in for the oracle: KiCad-saved boards come back byte for byte, apart from
 /// the stamped header, the defaults KiCad 11 adds to an older save and the footprints.
 #[test]
@@ -233,8 +267,10 @@ fn kicad_saved_fixtures_roundtrip() {
     ] {
         let text = fixture(name);
         assert_eq!(
-            without_footprints(&roundtrip(&text)),
-            without_footprints(&with_kicad_11_defaults(&with_stamped_header(&text))),
+            with_zones_in_text_order(&without_footprints(&roundtrip(&text))),
+            with_zones_in_text_order(&without_footprints(&with_kicad_11_defaults(
+                &with_stamped_header(&text)
+            ))),
             "{name}"
         );
     }

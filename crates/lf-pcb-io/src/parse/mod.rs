@@ -28,6 +28,7 @@ pub(crate) mod pcb_track;
 pub(crate) mod plot_params;
 pub(crate) mod stackup;
 pub(crate) mod stroke_params;
+pub(crate) mod zone;
 
 use std::collections::HashMap;
 
@@ -57,6 +58,9 @@ pub(crate) struct ReadContext {
     /// The board's text defaults by layer class, which `StyleFromSettings` reads. The reader
     /// sets them when it has read the `setup` section.
     pub text_defaults: LegacyDesignSettings,
+    /// `BOARD::SetLegacyTeardrops( true )`, which a teardrop zone from a file older than
+    /// 20230517 asks for. The reader sets it on the board.
+    pub legacy_teardrops: bool,
 }
 
 impl ReadContext {
@@ -71,6 +75,7 @@ impl ReadContext {
             net_refs: Vec::new(),
             copper_layer_count: 32,
             text_defaults: LegacyDesignSettings::default(),
+            legacy_teardrops: false,
         }
     }
 
@@ -200,6 +205,20 @@ pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, R
             Ok(Parsed::Item(ParsedItem {
                 id,
                 item: BoardItem::Via(Box::new(via)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("zone") => {
+            let zone = zone::parse_zone(node, ctx)?;
+            // Zones with no outline vertices are degenerate and can cause crashes elsewhere.
+            // They are silently discarded.
+            if zone.num_corners() == 0 {
+                return Ok(Parsed::Dropped);
+            }
+            let id = ctx.alloc_id(zone.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::Zone(Box::new(zone)),
                 owned: Vec::new(),
             }))
         }

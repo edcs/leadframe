@@ -18,6 +18,7 @@ pub(crate) mod pcb_track;
 pub(crate) mod plot_params;
 pub(crate) mod stackup;
 pub(crate) mod value_string;
+pub(crate) mod zone;
 
 use lf_board::{Board, BoardItem};
 use lf_sexpr::Node;
@@ -48,16 +49,13 @@ pub(crate) fn format_item(
         BoardItem::Footprint(fp) if crate::parse::mock::is_mock(fp) => {
             crate::parse::mock::format(item, board).map(Some)
         }
+        #[cfg(test)]
+        BoardItem::Zone(zone) if crate::parse::mock::is_mock_item(zone) => {
+            crate::parse::mock::format(item, board).map(Some)
+        }
+        BoardItem::Zone(zone) => Ok(Some(zone::format_zone(zone, board))),
         BoardItem::Footprint(fp) => Ok(Some(footprint::format_footprint(fp, board)?)),
         // A field is written inside its footprint.
         BoardItem::Field(_) => Err(WriteError::NotTopLevel(item.type_())),
-        #[cfg(test)]
-        other => crate::parse::mock::format(other, board).map(Some),
-        #[cfg(not(test))]
-        other => {
-            // Placeholders have nothing to write until their family is typed; the reader
-            // never makes one, so only code that builds them by hand gets here.
-            Err(WriteError::Untyped(other.type_()))
-        }
     }
 }

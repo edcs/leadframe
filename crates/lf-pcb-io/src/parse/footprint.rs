@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseFOOTPRINT, parseFOOTPRINT_unchecked, parseFootprintStackup, parseFootprintVariant, parse3DModel, parsePCB_TEXT's footprint branch, parsePCB_TEXT_effects' footprint placement), common/embedded_files.cpp (EMBEDDED_FILES_PARSER::ParseEmbedded), pcbnew/footprint.cpp (FOOTPRINT constructor, GetNextFieldOrdinal), pcbnew/pcb_text.cpp (StyleFromSettings), pcbnew/component_classes/component_class_manager.cpp (GetEffectiveStaticComponentClass, sortClassNames) @ 2608f6001b
-// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Children of families that aren't typed yet (zone, group, dimension, point, image, table, barcode, constraint) stay raw inside the footprint, so the legacy conversions KiCad applies to them (zone outlines and points moved into the library frame) are theirs to port. Pads get their arena keys as they are read, after the footprint's. A footprint scale other than 1 is read and written, but the children's sizes and widths aren't baked by it (`SetLibTextSize`, `SetLibStrokeWidth`, `OnFootprintRescaled`): they keep the values the file gave. An embedded file's data can't be read, as the lexer doesn't read `|` bars; its name, type and checksum are kept, and its hash isn't checked. The footprint `version`, `generator` and `generator_version` tokens aren't checked against the newest version, since the reader already refuses a board newer than that. Component class names are kept as names, sorted and deduplicated as the effective class orders them, where KiCad shares class objects across the board.
+// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Children of families that aren't typed yet (group, dimension, point, image, table, barcode, constraint) stay raw inside the footprint, so the legacy conversions KiCad applies to them (points moved into the library frame) are theirs to port. A zone is typed; the legacy conversion of its outline into the library frame moves the outline's points and its arcs' points, where KiCad moves the vertices. Pads get their arena keys as they are read, after the footprint's. A footprint scale other than 1 is read and written, but the children's sizes and widths aren't baked by it (`SetLibTextSize`, `SetLibStrokeWidth`, `OnFootprintRescaled`): they keep the values the file gave. An embedded file's data can't be read, as the lexer doesn't read `|` bars; its name, type and checksum are kept, and its hash isn't checked. The footprint `version`, `generator` and `generator_version` tokens aren't checked against the newest version, since the reader already refuses a board newer than that. Component class names are kept as names, sorted and deduplicated as the effective class orders them, where KiCad shares class objects across the board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `footprint` (and the legacy `module`): a footprint and everything it owns.
@@ -28,6 +28,7 @@ use super::pad::parse_pad;
 use super::pcb_shape::{Parent, parse_pcb_shape};
 use super::pcb_text::{FpTextKind, TextEffects, parse_pcb_text, parse_pcb_text_effects};
 use super::pcb_textbox::parse_pcb_textbox;
+use super::zone::parse_zone;
 use super::{ParsedItem, ReadContext, file_uuid};
 use crate::reader::ReadError;
 
@@ -54,6 +55,8 @@ struct Building {
     drawings: Vec<(ItemId, BoardItem)>,
     /// `m_pads`, in file order.
     pads: Vec<(ItemId, BoardItem)>,
+    /// `m_zones`, in file order.
+    zones: Vec<(ItemId, BoardItem)>,
 }
 
 impl Building {
@@ -83,6 +86,7 @@ impl Building {
             ],
             drawings: Vec::new(),
             pads: Vec::new(),
+            zones: Vec::new(),
         }
     }
 
@@ -464,9 +468,30 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
                 let key = ctx.alloc_id(pad.uuid);
                 b.pads.push((key, BoardItem::Pad(Box::new(pad))));
             }
+            "zone" => {
+                let mut zone = parse_zone(child, ctx)?;
+                if zone.num_corners() != 0 {
+                    // Legacy footprint zone outlines were in the board frame. Convert to the
+                    // library frame.
+                    if ctx.version < FIRST_FP_AFFINE_TRANSFORM {
+                        let t = b.fp.transform;
+                        for chain in zone.outline.polys.iter_mut().flatten() {
+                            for p in &mut chain.points {
+                                *p = t.inverse_apply(*p);
+                            }
+                            for arc in &mut chain.arcs {
+                                arc.start = t.inverse_apply(arc.start);
+                                arc.mid = t.inverse_apply(arc.mid);
+                                arc.end = t.inverse_apply(arc.end);
+                            }
+                        }
+                    }
+                    let key = ctx.alloc_id(zone.uuid);
+                    b.zones.push((key, BoardItem::Zone(Box::new(zone))));
+                }
+            }
             // Families typed elsewhere: kept as written, in their place.
-            "table" | "image" | "barcode" | "dimension" | "zone" | "group" | "constraint"
-            | "point" => {
+            "table" | "image" | "barcode" | "dimension" | "group" | "constraint" | "point" => {
                 b.fp.raw.push((index, child.clone()));
             }
             "model" => parse_model(a, section, &mut b.fp)?,
@@ -554,6 +579,14 @@ pub(crate) fn parse_footprint(node: &Node, ctx: &mut ReadContext) -> Result<Pars
     }
     for (key, item) in b.pads {
         b.fp.pads.push(key);
+        owned.push(ParsedItem {
+            id: key,
+            item,
+            owned: Vec::new(),
+        });
+    }
+    for (key, item) in b.zones {
+        b.fp.zones.push(key);
         owned.push(ParsedItem {
             id: key,
             item,

@@ -255,6 +255,9 @@ pub struct Footprint {
     pub drawings: Vec<ItemId>,
     /// The footprint's pads, by arena key.
     pub pads: Vec<ItemId>,
+    /// The footprint's zones (`m_zones`), by arena key, in file order. They are stored in the
+    /// library frame.
+    pub zones: Vec<ItemId>,
     pub filters: String,
     /// The names of the component classes the footprint is in, as `(component_classes ...)`
     /// lists them.
@@ -309,6 +312,7 @@ impl Default for Footprint {
             fields: Vec::new(),
             drawings: Vec::new(),
             pads: Vec::new(),
+            zones: Vec::new(),
             filters: String::new(),
             component_classes: Vec::new(),
             path: Vec::new(),

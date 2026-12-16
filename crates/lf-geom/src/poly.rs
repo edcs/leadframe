@@ -45,10 +45,12 @@ impl ShapeLineChain {
         }
     }
 
-    /// `Append( VECTOR2I )`.
+    /// `Append( VECTOR2I )`: a point equal to the last one is skipped.
     pub fn append(&mut self, p: Vector2I) {
-        self.points.push(p);
-        self.shapes.push((-1, -1));
+        if self.points.last() != Some(&p) {
+            self.points.push(p);
+            self.shapes.push((-1, -1));
+        }
     }
 
     /// `Append( const SHAPE_ARC& )`, without the polyline conversion: the arc contributes its
@@ -202,6 +204,17 @@ mod tests {
         assert_eq!(chain.point_count(), 5);
         assert_eq!(chain.arc_index(2), Some(1));
         assert_eq!(chain.arc_index(1), Some(0));
+    }
+
+    #[test]
+    fn a_point_equal_to_the_last_is_skipped() {
+        let mut chain = ShapeLineChain::new();
+        chain.append(v(1, 2));
+        chain.append(v(1, 2));
+        chain.append(v(3, 4));
+        chain.append(v(3, 4));
+        assert_eq!(chain.points, vec![v(1, 2), v(3, 4)]);
+        assert_eq!(chain.shapes.len(), 2);
     }
 
     #[test]
