@@ -1,4 +1,4 @@
-// Ported from KiCad: none (Leadframe's view: a centre and a zoom, where KiCad's VIEW keeps a centre, a scale and a world-to-screen matrix); the scale conversion from include/gal/graphics_abstraction_layer.h (GAL::computeWorldScale), include/base_units.h (PCB_WORLD_UNIT) and common/advanced_config.cpp (m_ScreenDPI) @ 2608f6001b
+// Ported from KiCad: none (Leadframe's view: a centre and a zoom, where KiCad's VIEW keeps a centre, a scale and a world-to-screen matrix); the scale conversion from include/gal/graphics_abstraction_layer.h (GAL::computeWorldScale), include/base_units.h (PCB_WORLD_UNIT), common/advanced_config.cpp (m_ScreenDPI) and common/view/view.cpp (VIEW::GetViewport) @ 2608f6001b
 // Deliberate differences: one Leadframe pixel counts as one of KiCad's screen pixels, whatever the display's pixel ratio, and the zoom correction factor is its default of 1.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -32,6 +32,14 @@ impl Camera {
     /// round.
     pub fn iu_per_px_at_scale(scale: f64) -> f64 {
         1.0 / (scale * SCREEN_DPI * PCB_WORLD_UNIT)
+    }
+
+    /// `VIEW::GetViewport` for a viewport of `size` pixels: the board box it shows,
+    /// `[x_min, y_min, x_max, y_max]` in board units.
+    pub fn viewport(&self, size: (f64, f64)) -> [f64; 4] {
+        let (hw, hh) = (size.0 * self.iu_per_px / 2.0, size.1 * self.iu_per_px / 2.0);
+        let (cx, cy) = self.center_iu;
+        [cx - hw, cy - hh, cx + hw, cy + hh]
     }
 
     /// The board point at `px` pixels from the viewport centre (X right, Y down).

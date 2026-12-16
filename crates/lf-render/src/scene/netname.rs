@@ -1,24 +1,23 @@
-// Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PAD, PCB_VIA, PCB_TRACK and PCB_ARC on the net-name layers, renderNetNameForSegment, MAX_FONT_SIZE), pcbnew/pad.cpp (PAD::ViewGetLayers for the net-name layers, PAD::ViewGetLOD, PAD::IsNoConnectPad, PAD::IsFreePad), pcbnew/pcb_track.cpp (PCB_TRACK::ViewGetLOD, PCB_VIA::ViewGetLOD, PCB_ARC::GetRadius, GetAngle and IsDegenerated), pcbnew/pcb_track.h (PCB_ARC::GetLength), common/view/view_item.cpp (VIEW_ITEM::lodScaleForThreshold), common/gal/graphics_abstraction_layer.cpp (GAL::BitmapText), pcbnew/netinfo_item.cpp and pcbnew/netinfo_list.cpp (the short and display net names, RebuildDisplayNetnames), common/string_utils.cpp (PrintableCharCount) @ 2608f6001b
-// Deliberate differences: names are triangles in the scene, tagged with their item's `ViewGetLOD` scale so the renderer leaves them out below it, rather than drawn each frame. Text is KiCad's stroke font as `GAL::BitmapText` lays it out for Cairo, not the OpenGL canvas's bitmap font, and its strokes end square rather than round. A track's names repeat at the spacing `renderNetNameForSegment` picks for a 1920 by 1080 pixel view at the scale where the names appear, and all of them are drawn, where KiCad spaces them by the view on screen and draws only those inside it; `ViewGetLOD`'s test that the track crosses the view is left out with it. A pad's box is the box of the copper and hole triangles drawn for it on the board's enabled layers, not `PAD::GetBoundingBox`. The net-name layer is passed to the padstack as KiCad does, which comes to its F.Cu (`ALL_LAYERS`) shape and size. High contrast, the footprint side switches and a pad being edited (`IsEntered`) aren't modelled; display options are KiCad's defaults (names on pads and tracks, pad numbers shown). `wxSplit`'s backslash escape isn't honoured when display names are told apart. A net renamed later doesn't redraw the names of other nets that shared its short name.
+// Ported from KiCad: pcbnew/pcb_edit_frame.cpp (PCB_EDIT_FRAME::redrawNetnames), common/view/view.cpp (VIEW::redrawRect's viewport query, VIEW::IsShownAtScale), pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PAD, PCB_VIA, PCB_TRACK and PCB_ARC on the net-name layers, renderNetNameForSegment, MAX_FONT_SIZE), pcbnew/pad.cpp (PAD::ViewGetLayers for the net-name layers, PAD::ViewGetLOD, PAD::IsNoConnectPad, PAD::IsFreePad), pcbnew/pcb_track.cpp (PCB_TRACK::ViewGetLOD, PCB_VIA::ViewGetLOD, PCB_ARC::GetRadius, GetAngle and IsDegenerated), pcbnew/pcb_track.h (PCB_ARC::GetLength), common/view/view_item.cpp (VIEW_ITEM::lodScaleForThreshold), common/gal/graphics_abstraction_layer.cpp (GAL::BitmapText), pcbnew/netinfo_item.cpp and pcbnew/netinfo_list.cpp (the short and display net names, RebuildDisplayNetnames), common/string_utils.cpp (PrintableCharCount) @ 2608f6001b
+// Deliberate differences: names are triangles, tagged with their item's `ViewGetLOD` scale so the renderer leaves them out below it, laid out for a view rather than drawn each frame. A layout takes the items whose box meets the viewport grown by half its size on each side and whose level is below the top of the view scale's band, a factor of √2 wide, where KiCad's `VIEW` queries the viewport itself and tests each item at the exact scale; the items are scanned in level order rather than through an R-tree. A layout stands until the view leaves its region or band or changes size by more than √2, where KiCad lays track names out again on idle after any viewport change (`redrawNetnames`); a track's names are spaced by the viewport at layout time and kept inside the region rather than the viewport, and `ViewGetLOD`'s test that a track crosses the view is the box test against the region. Text is KiCad's stroke font as `GAL::BitmapText` lays it out for Cairo, not the OpenGL canvas's bitmap font, and its strokes end square rather than round. A pad's box is the box of the copper and hole triangles drawn for it on the board's enabled layers, not `PAD::GetBoundingBox`. The net-name layer is passed to the padstack as KiCad does, which comes to its F.Cu (`ALL_LAYERS`) shape and size. High contrast, the footprint side switches and a pad being edited (`IsEntered`) aren't modelled; display options are KiCad's defaults (names on pads and tracks, pad numbers shown). `wxSplit`'s backslash escape isn't honoured when display names are told apart. A net renamed later doesn't redraw the names of other nets that shared its short name.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Pad numbers and net names on pads, vias and tracks, which show only when zoomed in.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use lf_board::font;
 use lf_board::padstack::PadShape;
 use lf_board::text_vars::unescape_string;
 use lf_board::{
-    Board, HorizAlign, LayerSet, Pad, PadAttrib, PcbLayerId, ShapeKind, TextAttributes, Track,
-    VertAlign, Via, ViaType,
+    Board, BoardItem, HorizAlign, ItemId, LayerSet, Pad, PadAttrib, PcbLayerId, ShapeKind,
+    TextAttributes, Track, VertAlign, Via, ViaType,
 };
 use lf_geom::arc::{angle_of_vector, calc_arc_center};
 use lf_geom::transform_trs::rotate_point_f64;
 use lf_geom::{EdaAngle, TransformTrs, Vector2I, ki_round};
 
-use super::{Context, Sink};
-use crate::camera::Camera;
+use super::{Context, LayerMesh, Sink, next_stamp};
 use crate::layers::RenderLayer;
 
 /// `VIEW_ITEM::LOD_HIDE`.
@@ -33,9 +32,6 @@ const PAD_NAME_THRESHOLD: i64 = 500_000;
 const VIA_NAME_THRESHOLD: i64 = 10_000_000;
 /// `pcbIUScale.mmToIU( 4.0 )`, for track names.
 const TRACK_NAME_THRESHOLD: i64 = 4_000_000;
-
-/// The view, in pixels, that a track's name spacing is worked out for.
-const REFERENCE_SCREEN_PX: (f64, f64) = (1920.0, 1080.0);
 
 /// `Xscale_for_stroked_font` in `draw( const PAD* )`.
 const XSCALE_FOR_STROKED_FONT: f64 = 0.9;
@@ -253,10 +249,29 @@ fn pad_netname_layer(pad: &Pad) -> Option<RenderLayer> {
     }
 }
 
+/// `PAD::GetBoundingBox`, as whole board units: `(x, y, width, height)` of `extent`, the box
+/// of what the pad drew on its copper and hole layers.
+fn pad_box(extent: Option<[f64; 4]>) -> Option<(i64, i64, i64, i64)> {
+    let [x0, y0, x1, y1] = extent.filter(|e| e[0] <= e[2] && e[1] <= e[3])?;
+    let (bx, by) = (x0.floor() as i64, y0.floor() as i64);
+    Some((bx, by, x1.ceil() as i64 - bx, y1.ceil() as i64 - by))
+}
+
+/// `PAD::ViewGetLOD`: names show once the pad's smaller side is half a millimetre on the
+/// view's scale.
+fn pad_lod((_, _, bw, bh): (i64, i64, i64, i64)) -> f64 {
+    lod_scale_for_threshold(bw.min(bh), PAD_NAME_THRESHOLD)
+}
+
+/// `PAD::IsNoConnectPad`.
+fn is_no_connect(pad: &Pad) -> bool {
+    pad.pin_type.contains("no_connect")
+}
+
 /// `draw( const PAD* )` on its net-name layer: the pad number over the net name, fitted to
 /// the pad's box and turned upright to its longer side. `extent` is the box of what the pad
 /// drew on its copper and hole layers.
-pub(super) fn draw_pad_netname(
+fn draw_pad_netname(
     ctx: &Context,
     sink: &mut Sink,
     pad: &Pad,
@@ -266,13 +281,13 @@ pub(super) fn draw_pad_netname(
     let Some(layer) = pad_netname_layer(pad) else {
         return;
     };
-    let Some([x0, y0, x1, y1]) = extent.filter(|e| e[0] <= e[2] && e[1] <= e[3]) else {
+    let Some((bx, by, bw, bh)) = pad_box(extent) else {
         return;
     };
     let pad_number = unescape_string(&pad.number);
     let mut netname = display_netname(ctx, pad.net.as_deref());
     // `PAD::IsNoConnectPad` and `PAD::IsFreePad`.
-    if pad.pin_type.contains("no_connect") {
+    if is_no_connect(pad) {
         netname = "x".to_string();
     } else if pad
         .net
@@ -287,12 +302,7 @@ pub(super) fn draw_pad_netname(
         return;
     }
 
-    // `PAD::GetBoundingBox`, as whole board units.
-    let (bx, by) = (x0.floor() as i64, y0.floor() as i64);
-    let (bw, bh) = (x1.ceil() as i64 - bx, y1.ceil() as i64 - by);
-    // `PAD::ViewGetLOD`: names show once the pad's smaller side is half a millimetre on the
-    // view's scale.
-    let lod = lod_scale_for_threshold(bw.min(bh), PAD_NAME_THRESHOLD);
+    let lod = pad_lod((bx, by, bw, bh));
     if lod == LOD_HIDE {
         return;
     }
@@ -401,18 +411,23 @@ pub(super) fn draw_pad_netname(
     });
 }
 
+/// `PCB_VIA::ViewGetLOD` on `LAYER_VIA_NETNAMES`: names show once the via is 10 mm wide on
+/// the view's scale. The width is `GetWidth( ToLAYER_ID( LAYER_VIA_NETNAMES ) )`, which the
+/// padstack answers with its F.Cu size.
+fn via_lod(via: &Via) -> f64 {
+    lod_scale_for_threshold(i64::from(via.width(PcbLayerId::F_CU)), VIA_NAME_THRESHOLD)
+}
+
 /// `draw( const PCB_VIA* )` on `LAYER_VIA_NETNAMES`: the net name in the via, and for a
 /// blind, buried or micro via the copper layers it spans (`1-4`) above it.
-pub(super) fn draw_via_netname(ctx: &Context, sink: &mut Sink, via: &Via) {
+fn draw_via_netname(ctx: &Context, sink: &mut Sink, via: &Via) {
     let show_nets = via.net.as_deref().is_some_and(|n| !n.is_empty());
     let show_layers = via.via_type != ViaType::Through;
     if !show_nets && !show_layers {
         return;
     }
-    // `GetWidth( ToLAYER_ID( LAYER_VIA_NETNAMES ) )`, which the padstack answers with its
-    // F.Cu size.
     let width = via.width(PcbLayerId::F_CU);
-    let lod = lod_scale_for_threshold(i64::from(width), VIA_NAME_THRESHOLD);
+    let lod = via_lod(via);
     if lod == LOD_HIDE {
         return;
     }
@@ -463,16 +478,25 @@ fn name_size(name: &str, width: i32) -> i64 {
     name.chars().count() as i64 * i64::from(width)
 }
 
+/// The view a track's names are laid out for: `renderNetNameForSegment` spaces them by the
+/// viewport's size and draws those inside it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TrackView {
+    /// The viewport's width and height in board units.
+    pub(super) size: (f64, f64),
+    /// The box a name's position must be inside to be drawn, in board units.
+    pub(super) clip: [f64; 4],
+}
+
 /// `renderNetNameForSegment`'s placements for a track from `start` to `end`: one name per
-/// view length, evenly spaced, along the track and turned to read left to right or upwards.
-/// None when the track is shorter than its name. `lod` is the track's level of detail: the
-/// view is [`REFERENCE_SCREEN_PX`] at that scale.
+/// viewport length, evenly spaced, along the track and turned to read left to right or
+/// upwards, keeping those inside `view.clip`. None when the track is shorter than its name.
 pub(super) fn segment_name_positions(
     start: Vector2I,
     end: Vector2I,
     width: i32,
     name: &str,
-    lod: f64,
+    view: &TrackView,
 ) -> Vec<(Vector2I, EdaAngle)> {
     let (dx, dy) = (
         f64::from(end.x) - f64::from(start.x),
@@ -483,11 +507,7 @@ pub(super) fn segment_name_positions(
     if dx * dx + dy * dy < size * size {
         return Vec::new();
     }
-    let iu_per_px = Camera::iu_per_px_at_scale(lod);
-    let (view_w, view_h) = (
-        REFERENCE_SCREEN_PX.0 * iu_per_px,
-        REFERENCE_SCREEN_PX.1 * iu_per_px,
-    );
+    let (view_w, view_h) = view.size;
     // `SEG::Length`.
     let length = f64::from(ki_round(dx.hypot(dy)));
     let (orientation, num_names) = if end.y == start.y {
@@ -504,40 +524,53 @@ pub(super) fn segment_name_positions(
         )
     };
     let divisions = num_names + 1;
+    let [x0, y0, x1, y1] = view.clip;
     (1..divisions)
         .map(|ii| {
             let k = f64::from(ii) / f64::from(divisions);
-            let at = Vector2I::new(
+            Vector2I::new(
                 (f64::from(start.x) + dx * k) as i32,
                 (f64::from(start.y) + dy * k) as i32,
-            );
-            (at, orientation)
+            )
         })
+        // "if( viewport.Contains( textPosition ) )".
+        .filter(|at| {
+            let (x, y) = (f64::from(at.x), f64::from(at.y));
+            x >= x0 && x <= x1 && y >= y0 && y <= y1
+        })
+        .map(|at| (at, orientation))
         .collect()
 }
 
+/// `PCB_TRACK::ViewGetLOD` on its net-name layer: names show once the track is 4 mm wide on
+/// the view's scale. `None` for a track that draws no name: one on no net or off copper.
+fn track_lod(track: &Track) -> Option<f64> {
+    // `GetNetCode() <= NETINFO_LIST::UNCONNECTED`.
+    if track.net.as_deref().is_none_or(str::is_empty) || !track.layer.is_copper() {
+        return None;
+    }
+    let lod = lod_scale_for_threshold(i64::from(track.width), TRACK_NAME_THRESHOLD);
+    (lod != LOD_HIDE).then_some(lod)
+}
+
 /// `draw( const PCB_TRACK* )` and `draw( const PCB_ARC* )` on the track's net-name layer:
-/// the net name along a track, or once at an arc's middle along its tangent.
-pub(super) fn draw_track_netname(
+/// the net name along a track, laid out for `view`, or once at an arc's middle along its
+/// tangent.
+fn draw_track_netname(
     ctx: &Context,
     sink: &mut Sink,
     track: &Track,
     mid: Option<Vector2I>,
+    view: &TrackView,
 ) {
-    // `GetNetCode() <= NETINFO_LIST::UNCONNECTED`.
-    if track.net.as_deref().is_none_or(str::is_empty) || !track.layer.is_copper() {
+    let Some(lod) = track_lod(track) else {
         return;
-    }
+    };
     let netname = display_netname(ctx, track.net.as_deref());
     if netname.is_empty() {
         return;
     }
     let width = track.width;
-    // `PCB_TRACK::ViewGetLOD`: names show once the track is 4 mm wide on the view's scale.
-    let lod = lod_scale_for_threshold(i64::from(width), TRACK_NAME_THRESHOLD);
-    if lod == LOD_HIDE {
-        return;
-    }
     let text_size = f64::from(width);
     let gal = Gal {
         glyph: (text_size * 0.55, text_size * 0.55),
@@ -548,11 +581,11 @@ pub(super) fn draw_track_netname(
     let layer = RenderLayer::TrackNetnames(track.layer);
     let placements = match mid {
         Some(mid) => match arc_name_placement(track.start, mid, track.end, width, &netname) {
-            ArcName::Chord => segment_name_positions(track.start, track.end, width, &netname, lod),
+            ArcName::Chord => segment_name_positions(track.start, track.end, width, &netname, view),
             ArcName::At(at, angle) => vec![(at, angle)],
             ArcName::None => Vec::new(),
         },
-        None => segment_name_positions(track.start, track.end, width, &netname, lod),
+        None => segment_name_positions(track.start, track.end, width, &netname, view),
     };
     if placements.is_empty() {
         return;
@@ -618,6 +651,339 @@ fn arc_name_placement(
     ArcName::At(mid, orientation)
 }
 
+/// An item that draws a pad number or a net name, as the scene build found it: the names
+/// themselves are drawn only when a view needs them (see [`Names`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NameItem {
+    /// The top-level item that drew it: the footprint of a pad.
+    owner: ItemId,
+    /// The pad, via or track.
+    item: ItemId,
+    /// A track or arc, whose names depend on the view.
+    track: bool,
+    /// Where its names can be, `[x_min, y_min, x_max, y_max]` in board units.
+    bbox: [f64; 4],
+    /// Its `ViewGetLOD` scale.
+    lod: f64,
+}
+
+/// Notes the pad the sink is drawing, whose holes and copper took up `extent`.
+pub(super) fn note_pad(sink: &mut Sink, pad: &Pad, extent: Option<[f64; 4]>) {
+    if pad_netname_layer(pad).is_none() {
+        return;
+    }
+    if pad.number.is_empty() && pad.net.as_deref().is_none_or(str::is_empty) && !is_no_connect(pad)
+    {
+        return;
+    }
+    let Some(b) = pad_box(extent) else {
+        return;
+    };
+    let lod = pad_lod(b);
+    if lod == LOD_HIDE {
+        return;
+    }
+    let (x, y, w, h) = (b.0 as f64, b.1 as f64, b.2 as f64, b.3 as f64);
+    let (owner, item) = (sink.owner, sink.item);
+    sink.names.push(NameItem {
+        owner,
+        item,
+        track: false,
+        bbox: [x, y, x + w, y + h],
+        lod,
+    });
+}
+
+/// Notes the via the sink is drawing.
+pub(super) fn note_via(sink: &mut Sink, via: &Via) {
+    let show_nets = via.net.as_deref().is_some_and(|n| !n.is_empty());
+    if !show_nets && via.via_type == ViaType::Through {
+        return;
+    }
+    let lod = via_lod(via);
+    if lod == LOD_HIDE {
+        return;
+    }
+    let r = f64::from(via.width(PcbLayerId::F_CU)) / 2.0;
+    let (x, y) = (f64::from(via.position.x), f64::from(via.position.y));
+    let (owner, item) = (sink.owner, sink.item);
+    sink.names.push(NameItem {
+        owner,
+        item,
+        track: false,
+        bbox: [x - r, y - r, x + r, y + r],
+        lod,
+    });
+}
+
+/// Notes the track or arc the sink is drawing. An arc's name sits at its middle, so the box
+/// of its ends and middle holds it.
+pub(super) fn note_track(sink: &mut Sink, track: &Track, mid: Option<Vector2I>) {
+    let Some(lod) = track_lod(track) else {
+        return;
+    };
+    let r = f64::from(track.width) / 2.0;
+    let mut bbox = [f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+    for p in [Some(track.start), Some(track.end), mid]
+        .into_iter()
+        .flatten()
+    {
+        let (x, y) = (f64::from(p.x), f64::from(p.y));
+        bbox = [
+            bbox[0].min(x - r),
+            bbox[1].min(y - r),
+            bbox[2].max(x + r),
+            bbox[3].max(y + r),
+        ];
+    }
+    let (owner, item) = (sink.owner, sink.item);
+    sink.names.push(NameItem {
+        owner,
+        item,
+        track: true,
+        bbox,
+        lod,
+    });
+}
+
+/// The view the names were last laid out for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Laid {
+    /// The viewport asked for, in board units.
+    viewport: [f64; 4],
+    /// The view scale asked for.
+    scale: f64,
+    /// The band `scale` is in: see [`band_of`].
+    band: i32,
+    /// The viewport grown by half its size on each side: the names of what is in here are
+    /// drawn.
+    region: [f64; 4],
+    /// The viewport's width and height, which a track's names are spaced by.
+    size: (f64, f64),
+}
+
+/// Scales in one band, a factor of √2 wide, share a layout: `floor( 2 log2( scale ) )`.
+fn band_of(scale: f64) -> i32 {
+    (2.0 * scale.max(1e-12).log2()).floor() as i32
+}
+
+/// The top of band `band`: items whose level is below it are drawn for a view in it.
+fn band_top(band: i32) -> f64 {
+    (f64::from(band + 1) / 2.0).exp2()
+}
+
+fn intersects(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
+fn contains(outer: [f64; 4], inner: [f64; 4]) -> bool {
+    outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
+}
+
+/// How an item's drawn names depend on the view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Built {
+    owner: ItemId,
+    /// A track or arc whose box went past the region its names were laid out for, so some of
+    /// them were left out.
+    clipped: bool,
+    track: bool,
+}
+
+/// Pad numbers and net names, drawn for the items a view needs, as KiCad's `VIEW` draws an
+/// item's net-name layer only when a viewport query finds it and `IsShownAtScale` passes, and
+/// `PCB_EDIT_FRAME::redrawNetnames` lays out a track's names again as the view moves.
+///
+/// A layout covers a region, the viewport grown by half its size on each side, and a band of
+/// scales a factor of √2 wide: it draws the names of every item whose box meets the region
+/// and whose level is below the band's top, and the renderer leaves out those whose level is
+/// above the frame's scale. A view is laid out again only when its viewport leaves the
+/// region, its scale leaves the band, or its size changes by more than √2; a pan or zoom
+/// inside them costs nothing.
+///
+/// The drawn names are the cache: an item's triangles stay in the name meshes while it stays
+/// in the region and below the band's top, and an edit to it (through
+/// [`super::Scene::update_items`]) drops them. A new layout drops the names of the items that
+/// left, so what is kept is bounded by what the region holds. Track names are spaced by the
+/// viewport and kept only inside the region, so they are laid out again when the band or the
+/// view's size changes, and those that were cut off at the region's edge when the region
+/// moves.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Names {
+    /// Every item that draws a name, in level order once `sorted`.
+    items: Vec<NameItem>,
+    sorted: bool,
+    /// The name meshes, a span per item.
+    pub(super) layers: BTreeMap<RenderLayer, LayerMesh>,
+    /// The items whose names the meshes hold.
+    built: HashMap<ItemId, Built>,
+    laid: Option<Laid>,
+    /// An edit dropped names or added an item the layout would draw.
+    dirty: bool,
+}
+
+impl Names {
+    /// Takes in the items one top-level item noted while it was drawn.
+    pub(super) fn add(&mut self, items: Vec<NameItem>) {
+        if items.is_empty() {
+            return;
+        }
+        if let Some(laid) = &self.laid {
+            let top = band_top(laid.band);
+            self.dirty |= items
+                .iter()
+                .any(|i| i.lod < top && intersects(i.bbox, laid.region));
+        }
+        self.items.extend(items);
+        self.sorted = false;
+    }
+
+    /// Forgets what `owners` noted and drew.
+    pub(super) fn forget(&mut self, owners: &BTreeSet<ItemId>) {
+        self.items.retain(|i| !owners.contains(&i.owner));
+        let gone: BTreeSet<ItemId> = self
+            .built
+            .iter()
+            .filter(|(_, b)| owners.contains(&b.owner))
+            .map(|(id, _)| *id)
+            .collect();
+        if !gone.is_empty() {
+            self.drop_names(&gone);
+            self.dirty = true;
+        }
+    }
+
+    fn drop_names(&mut self, ids: &BTreeSet<ItemId>) {
+        for id in ids {
+            self.built.remove(id);
+        }
+        for mesh in self.layers.values_mut() {
+            mesh.remove_owners(ids);
+        }
+        self.layers
+            .retain(|_, mesh| mesh.spans.iter().any(|span| !span.dead));
+    }
+
+    /// The viewport and scale last laid out for.
+    pub(super) fn view(&self) -> Option<([f64; 4], f64)> {
+        self.laid.map(|l| (l.viewport, l.scale))
+    }
+
+    /// Lays the names out again for the last view if an edit changed what it draws.
+    pub(super) fn refresh(&mut self, ctx: &Context) -> bool {
+        match self.laid {
+            Some(laid) if self.dirty => self.lay_out(ctx, laid.viewport, laid.scale, true),
+            _ => false,
+        }
+    }
+
+    /// Lays the names out for a view of `viewport` (board units) at `scale`, unless the last
+    /// layout covers it; `force` lays out whatever. Gives whether the meshes changed.
+    pub(super) fn lay_out(
+        &mut self,
+        ctx: &Context,
+        viewport: [f64; 4],
+        scale: f64,
+        force: bool,
+    ) -> bool {
+        let size = (viewport[2] - viewport[0], viewport[3] - viewport[1]);
+        let band = band_of(scale);
+        let similar = |a: f64, b: f64| (a / b).max(b / a) <= std::f64::consts::SQRT_2;
+        if !force
+            && let Some(laid) = &self.laid
+            && laid.band == band
+            && contains(laid.region, viewport)
+            && similar(laid.size.0, size.0)
+            && similar(laid.size.1, size.1)
+        {
+            return false;
+        }
+        let region = [
+            viewport[0] - size.0 / 2.0,
+            viewport[1] - size.1 / 2.0,
+            viewport[2] + size.0 / 2.0,
+            viewport[3] + size.1 / 2.0,
+        ];
+        let old = self.laid.replace(Laid {
+            viewport,
+            scale,
+            band,
+            region,
+            size,
+        });
+        self.dirty = false;
+        // Tracks are spaced by the view's size, which goes with the band.
+        let respace = old.is_none_or(|o| o.band != band || o.size != size);
+        let moved = old.is_none_or(|o| o.region != region);
+
+        if !self.sorted {
+            self.items.sort_by(|a, b| a.lod.total_cmp(&b.lod));
+            self.sorted = true;
+        }
+        let top = band_top(band);
+        let shown = self.items.partition_point(|i| i.lod < top);
+        let wanted: Vec<usize> = (0..shown)
+            .filter(|&k| intersects(self.items[k].bbox, region))
+            .collect();
+        let wanted_ids: HashSet<ItemId> = wanted.iter().map(|&k| self.items[k].item).collect();
+        let stale: BTreeSet<ItemId> = self
+            .built
+            .iter()
+            .filter(|(id, b)| {
+                !wanted_ids.contains(id) || (b.track && (respace || (b.clipped && moved)))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let mut changed = !stale.is_empty();
+        if changed {
+            self.drop_names(&stale);
+        }
+
+        let view = TrackView { size, clip: region };
+        let (mut images, mut decoded) = (Vec::new(), HashMap::new());
+        for k in wanted {
+            let item = &self.items[k];
+            if self.built.contains_key(&item.item) {
+                continue;
+            }
+            let mut sink = Sink::new(&mut self.layers, &mut images, &mut decoded, item.item);
+            draw_names(ctx, &mut sink, item, &view);
+            changed |= !sink.drawn.is_empty();
+            self.built.insert(
+                item.item,
+                Built {
+                    owner: item.owner,
+                    clipped: item.track && !contains(region, item.bbox),
+                    track: item.track,
+                },
+            );
+        }
+        if changed {
+            for mesh in self.layers.values_mut() {
+                mesh.stamp = next_stamp();
+            }
+        }
+        changed
+    }
+}
+
+/// Draws one item's names.
+fn draw_names(ctx: &Context, sink: &mut Sink, item: &NameItem, view: &TrackView) {
+    match ctx.board.item(&item.item) {
+        Some(BoardItem::Pad(pad)) => {
+            let t = match ctx.board.item(&item.owner) {
+                Some(BoardItem::Footprint(fp)) => Some(fp.transform),
+                _ => None,
+            };
+            draw_pad_netname(ctx, sink, pad, t.as_ref(), Some(item.bbox));
+        }
+        Some(BoardItem::Via(via)) => draw_via_netname(ctx, sink, via),
+        Some(BoardItem::Track(track)) => draw_track_netname(ctx, sink, track, None, view),
+        Some(BoardItem::Arc(arc)) => draw_track_netname(ctx, sink, &arc.track, Some(arc.mid), view),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,6 +994,18 @@ mod tests {
         assert_eq!(printable_char_count("~{RESET}"), 5);
         assert_eq!(printable_char_count("V_{CC}\t"), 3);
         assert_eq!(printable_char_count("a{b}"), 4);
+    }
+
+    #[test]
+    fn bands_are_a_root_two_wide() {
+        assert_eq!(band_of(1.0), 0);
+        assert_eq!(band_of(1.4), 0);
+        assert_eq!(band_of(1.5), 1);
+        assert!((band_top(0) - std::f64::consts::SQRT_2).abs() < 1e-12);
+        assert_eq!(band_top(1), 2.0);
+        for scale in [0.3, 1.0, 7.7, 16.2, 300.0] {
+            assert!(scale < band_top(band_of(scale)));
+        }
     }
 
     #[test]

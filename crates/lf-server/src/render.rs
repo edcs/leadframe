@@ -124,7 +124,7 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
     check(request)?;
     let board = &input.board;
     let (mask, names) = layer_mask(board, request.layers.as_deref())?;
-    let scene = Scene::build_with_variables(board, &input.text_variables);
+    let mut scene = Scene::build_with_variables(board, &input.text_variables);
     let bounds = fit_bounds(&scene);
     let aspect = bounds
         .map(|[x0, y0, x1, y1]| (y1 - y0).max(1.0) / (x1 - x0).max(1.0))
@@ -132,6 +132,9 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
     let (width, height) = picture_size(aspect, request.px.unwrap_or(DEFAULT_PX));
     let (camera, center, width_mm) = view(request, bounds, (width, height));
     let height_mm = f64::from(height) * camera.iu_per_px / 1e6;
+    // Pad numbers and net names for this one view, as the picture's scale shows them.
+    let size = (f64::from(width), f64::from(height));
+    scene.set_view(board, camera.viewport(size), camera.view_scale());
 
     let mut slot = RENDERER.lock().unwrap_or_else(|poisoned| {
         // A draw panicked with the lock held, so the renderer may be half way through a frame

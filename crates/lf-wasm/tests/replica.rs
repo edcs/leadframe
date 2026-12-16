@@ -237,6 +237,49 @@ fn netnames_layer_toggle() {
     assert!(replica.mask().shows(RenderLayer::PadNetnames));
 }
 
+/// The replica gives the scene its view: a track's name shows once zoomed in past its level,
+/// and a pan or zoom moves its names along.
+#[test]
+fn names_follow_the_view() {
+    use lf_render::RenderLayer;
+    let text = r#"(kicad_pcb (version 20261031) (generator "pcbnew") (generator_version "10.99")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+  (gr_rect (start 0 0) (end 100 50) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-0000000000e1"))
+  (segment (start 0 25) (end 100 25) (width 0.25) (layer "F.Cu") (net "GND") (uuid "00000000-0000-0000-0000-0000000000b1"))
+)
+"#;
+    let layer = RenderLayer::TrackNetnames(lf_board::PcbLayerId::F_CU);
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
+    // Fitted, the board is far below the name's level of 16.
+    assert!(replica.camera().view_scale() < 16.0);
+    assert!(replica.scene().mesh(layer).is_none());
+    // Zoomed in on the track's middle until its name shows.
+    while replica.camera().view_scale() < 20.0 {
+        replica.zoom_at(400.0, 300.0, 1.25).unwrap();
+    }
+    let at = |replica: &Replica| {
+        let b = replica
+            .scene()
+            .mesh(layer)
+            .and_then(|m| m.bounds())
+            .unwrap();
+        (b[0] + b[2]) / 2.0 / 1e6
+    };
+    let before = at(&replica);
+    assert!((before - 50.0).abs() < 30.0, "{before}");
+    let stamp = replica.scene().mesh(layer).unwrap().stamp();
+    // A small pan keeps the layout; three views to the left lays it out again.
+    replica.pan(-10.0, 0.0).unwrap();
+    assert_eq!(replica.scene().mesh(layer).unwrap().stamp(), stamp);
+    replica.pan(-2400.0, 0.0).unwrap();
+    let viewport = replica.camera().viewport((800.0, 600.0));
+    let centre = (viewport[0] + viewport[2]) / 2.0 / 1e6;
+    let after = at(&replica);
+    assert!(after > before, "{before} {after}");
+    assert!((after - centre).abs() < (viewport[2] - viewport[0]) / 1e6 * 1.5);
+}
+
 /// An item that stays on the board with no text (an empty group) is kept, not removed.
 #[test]
 fn an_item_with_no_text_that_stays_is_kept() {

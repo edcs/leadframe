@@ -148,6 +148,17 @@ impl Replica {
 
     pub fn resize(&mut self, size: (f64, f64)) {
         self.viewport = (size.0.max(1.0), size.1.max(1.0));
+        self.sync_view();
+    }
+
+    /// Gives the scene the view, so it lays out the pad numbers and net names it shows. The
+    /// scene lays out again only when the view leaves what it laid out last.
+    fn sync_view(&mut self) {
+        self.scene.set_view(
+            &self.board,
+            self.camera.viewport(self.viewport),
+            self.camera.view_scale(),
+        );
     }
 
     /// Replaces the whole board with the server's snapshot. The first snapshot also fits the
@@ -178,6 +189,7 @@ impl Replica {
             self.loaded = true;
             self.fit();
         }
+        self.sync_view();
         Ok(())
     }
 
@@ -412,6 +424,7 @@ impl Replica {
         finite(&[dx_px, dy_px])?;
         self.camera.center_iu.0 -= dx_px * self.camera.iu_per_px;
         self.camera.center_iu.1 -= dy_px * self.camera.iu_per_px;
+        self.sync_view();
         Ok(())
     }
 
@@ -429,6 +442,7 @@ impl Replica {
         self.camera.center_iu.0 += cx * (old - new);
         self.camera.center_iu.1 += cy * (old - new);
         self.camera.iu_per_px = new;
+        self.sync_view();
         Ok(())
     }
 
@@ -461,6 +475,7 @@ impl Replica {
             let mut camera = Camera::fit(bounds, self.viewport);
             camera.iu_per_px = camera.iu_per_px.clamp(MIN_IU_PER_PX, MAX_IU_PER_PX);
             self.camera = camera;
+            self.sync_view();
         }
     }
 

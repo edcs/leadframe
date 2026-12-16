@@ -65,7 +65,7 @@ These figures come from a release build of `leadframe` on a Fedora machine with 
 | A batch of 20 moves | 6 ms |
 | Undo that batch | 5 ms |
 
-The server used about 860 MiB once the board was open, and peaked at about 1,060 MiB while three `render_png` calls ran at once.
+The server used about 870 MiB once the board was open, and peaked at about 1,310 MiB while three `render_png` calls ran at once.
 
 In the browser, the CPU side of a frame stays small: `render()` took under 1 ms a call on VCU118 and on vme-wren, the largest of KiCad's demo boards. That run used headless Chromium drawing through a software rasteriser, so its frame rates say nothing about a real GPU.
 

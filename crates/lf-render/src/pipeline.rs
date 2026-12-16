@@ -1194,7 +1194,13 @@ mod tests {
         board
             .add_item(Kiid::from_bytes([1; 16]), BoardItem::Track(track))
             .unwrap();
-        let scene = Scene::build(&board);
+        let mut scene = Scene::build(&board);
+        let at = |scale: f64| Camera {
+            center_iu: (0.0, 0.0),
+            iu_per_px: Camera::iu_per_px_at_scale(scale),
+        };
+        // Laid out for the view above the threshold; the frame below it draws the same scene.
+        scene.set_view(&board, at(2.1).viewport((256.0, 64.0)), 2.1);
         let names = RenderLayer::TrackNetnames(PcbLayerId::F_CU);
         let mesh = scene.mesh(names).expect("the track's name");
         let LodRuns {
@@ -1203,10 +1209,6 @@ mod tests {
         } = mesh.lod_runs().expect("names have a level of detail");
         assert_eq!(lods, vec![(2.0, indices.len() as u32)]);
         let count = indices.len() as u32;
-        let at = |scale: f64| Camera {
-            center_iu: (0.0, 0.0),
-            iu_per_px: Camera::iu_per_px_at_scale(scale),
-        };
         // `VIEW::IsShownAtScale`: shown when the level is below the scale.
         assert_eq!(drawn_count(&lods, count, at(1.99).view_scale()), 0);
         assert_eq!(drawn_count(&lods, count, at(2.0).view_scale()), 0);
