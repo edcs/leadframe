@@ -24,7 +24,7 @@ use lf_geom::ki_round;
 use lf_geom::shape_polygon::get_arc_to_segment_count;
 
 /// A point in board units, as `f64`.
-pub type Point = (f64, f64);
+pub use lf_geom::flatten::{ArcGeom, Point};
 
 /// Triangles in board units: vertex positions and the indices of each triangle's corners.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -482,91 +482,6 @@ pub(crate) fn bounds_of(vertices: &[[f32; 2]], indices: &[u32]) -> Option<[f64; 
     }
     rest.iter().for_each(|&i| take(i));
     b
-}
-
-/// An arc as a centre, a radius, a start angle and a signed sweep, in radians.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ArcGeom {
-    pub center: Point,
-    pub radius: f64,
-    pub start: f64,
-    pub sweep: f64,
-}
-
-impl ArcGeom {
-    /// The point a fraction `t` of the way along the arc.
-    pub fn point_at(&self, t: f64) -> Point {
-        let a = self.start + self.sweep * t;
-        (
-            self.center.0 + self.radius * a.cos(),
-            self.center.1 + self.radius * a.sin(),
-        )
-    }
-
-    /// The arc through `start`, `mid` and `end`, or `None` when the points are in a line (or
-    /// the same), which draws as straight segments instead.
-    pub fn through(start: Point, mid: Point, end: Point) -> Option<ArcGeom> {
-        if !(finite(start) && finite(mid) && finite(end)) {
-            return None;
-        }
-        let d = 2.0
-            * (start.0 * (mid.1 - end.1) + mid.0 * (end.1 - start.1) + end.0 * (start.1 - mid.1));
-        let span = [start, mid, end]
-            .iter()
-            .flat_map(|p| [p.0.abs(), p.1.abs()])
-            .fold(1.0f64, f64::max);
-        // Nearly collinear points put the centre far away: treat them as straight.
-        if d.abs() < 1e-9 * span * span.max(1.0) {
-            return None;
-        }
-        let sq = |p: Point| p.0 * p.0 + p.1 * p.1;
-        let cx = (sq(start) * (mid.1 - end.1)
-            + sq(mid) * (end.1 - start.1)
-            + sq(end) * (start.1 - mid.1))
-            / d;
-        let cy = (sq(start) * (end.0 - mid.0)
-            + sq(mid) * (start.0 - end.0)
-            + sq(end) * (mid.0 - start.0))
-            / d;
-        ArcGeom::around((cx, cy), start, mid, end)
-    }
-
-    /// The arc about a known `center` from `start` through `mid` to `end`. Equal ends make a
-    /// full circle.
-    pub fn around(center: Point, start: Point, mid: Point, end: Point) -> Option<ArcGeom> {
-        let radius = (start.0 - center.0).hypot(start.1 - center.1);
-        if !positive(radius) || !radius.is_finite() {
-            return None;
-        }
-        let tau = std::f64::consts::TAU;
-        let angle = |p: Point| (p.1 - center.1).atan2(p.0 - center.0);
-        let a0 = angle(start);
-        let span = (angle(end) - a0).rem_euclid(tau);
-        let to_mid = (angle(mid) - a0).rem_euclid(tau);
-        let sweep = if start == end {
-            tau
-        } else if to_mid <= span {
-            span
-        } else {
-            span - tau
-        };
-        Some(ArcGeom {
-            center,
-            radius,
-            start: a0,
-            sweep,
-        })
-    }
-
-    /// The arc as points `max_error` from the true curve at most, ends included.
-    pub fn flatten(&self, max_error: i32) -> Vec<Point> {
-        let segs =
-            get_arc_to_segment_count(ki_round(self.radius), max_error, self.sweep.to_degrees())
-                .max(2) as usize;
-        (0..=segs)
-            .map(|k| self.point_at(k as f64 / segs as f64))
-            .collect()
-    }
 }
 
 #[cfg(test)]

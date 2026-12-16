@@ -1,11 +1,13 @@
-// Ported from KiCad: pcbnew/pcb_text.h, pcbnew/pcb_text.cpp (PCB_TEXT, GetDrawRotation, Compare, GetTextAngle, SetTextAngle, GetTextPos, SetLibTextPos, Offset, Rotate, KeepUpright, OnFootprintTransformed, Flip), pcbnew/board_item.cpp (IsSideSpecific), common/eda_text.cpp @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_text.h, pcbnew/pcb_text.cpp (PCB_TEXT, GetTextSize, GetTextThickness, GetDrawRotation, Compare, GetTextAngle, SetTextAngle, GetTextPos, SetLibTextPos, Offset, Rotate, KeepUpright, OnFootprintTransformed, Flip), pcbnew/board_item.cpp (IsSideSpecific), common/eda_text.cpp @ 2608f6001b
 // Deliberate differences: the text's position and angle live in the `EdaText`. Inside a footprint they are the library-frame values (`EDA_TEXT::GetTextPos` and `m_libTextAngle`), and the board-frame ones are worked out from the footprint's transform, which the caller passes because a text doesn't point at its footprint. A hidden board text isn't kept, as in KiCad, which makes it visible on load. Moving or turning a text keeps its cached glyphs, where KiCad clears them and lays the text out again.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use lf_geom::{EdaAngle, FlipDirection, TransformTrs, Vector2I, mirror_axis, mirror_point};
+use lf_geom::{
+    EdaAngle, FlipDirection, TransformTrs, Vector2I, ki_round, mirror_axis, mirror_point,
+};
 
 use crate::eda_text::{EdaText, HorizAlign, VertAlign, orientation};
 use crate::{Kiid, LayerSet, LayerType, PcbLayerId};
@@ -216,4 +218,24 @@ pub(crate) fn is_side_specific(
 ) -> bool {
     LayerSet::side_specific_mask().contains(layer)
         || matches!(layer_type(layer), LayerType::Front | LayerType::Back)
+}
+
+/// `PCB_TEXT::GetTextSize`: the library size scaled by the footprint's scale, `t` being the
+/// footprint's transform when the text is in one.
+pub fn scaled_size(lib: Vector2I, t: Option<&TransformTrs>) -> Vector2I {
+    match t {
+        Some(t) => Vector2I::new(
+            ki_round(f64::from(lib.x) * t.scale_x.abs()),
+            ki_round(f64::from(lib.y) * t.scale_y.abs()),
+        ),
+        None => lib,
+    }
+}
+
+/// `PCB_TEXT::GetTextThickness`.
+pub fn scaled_thickness(lib: i32, t: Option<&TransformTrs>) -> i32 {
+    match t {
+        Some(t) => ki_round(f64::from(lib) * (t.scale_x.abs() + t.scale_y.abs()) * 0.5),
+        None => lib,
+    }
 }
