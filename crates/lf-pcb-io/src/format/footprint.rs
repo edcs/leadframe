@@ -33,7 +33,7 @@ use super::pcb_text::format_pcb_textbox;
 use super::zone::{compare_zones, format_zone};
 use crate::parse::pcb_shape::Parent;
 use crate::raw::raw_sort_key;
-use crate::writer::{Section, WriteError};
+use crate::writer::{Section, WriteError, as_written};
 
 /// Where a child goes among the footprint's sets, in the order `format( const FOOTPRINT* )`
 /// writes them.
@@ -476,7 +476,8 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
     let mut field_values: Vec<(String, String)> = Vec::new();
     if let Some(board) = board {
         for key in &fp.fields {
-            let BoardItem::Field(field) = lookup(board, key)? else {
+            let shown = as_written(lookup(board, key)?, key);
+            let BoardItem::Field(field) = &*shown else {
                 return Err(WriteError::MissingItem(*key));
             };
             let mut property = vec![
@@ -611,7 +612,7 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
     if let Some(board) = board {
         for key in &fp.drawings {
             let item = lookup(board, key)?;
-            if let Some(node) = format_drawing(item, t, Some(board)) {
+            if let Some(node) = format_drawing(&as_written(item, key), t, Some(board)) {
                 children.push(Child {
                     set: ChildSet::Drawings,
                     kind: Some(item.type_()),
@@ -630,7 +631,8 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
         }
         for key in &fp.zones {
             let item = lookup(board, key)?;
-            if let BoardItem::Zone(zone) = item {
+            let shown = as_written(item, key);
+            if let BoardItem::Zone(zone) = &*shown {
                 children.push(Child {
                     set: ChildSet::Zones,
                     kind: None,
@@ -642,7 +644,7 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
         }
         for key in &fp.points {
             let item = lookup(board, key)?;
-            if let BoardItem::Point(point) = item {
+            if let BoardItem::Point(point) = &*as_written(item, key) {
                 children.push(Child {
                     set: ChildSet::Points,
                     kind: None,
@@ -654,7 +656,7 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
         }
         for key in &fp.groups {
             let item = lookup(board, key)?;
-            if let BoardItem::Group(group) = item
+            if let BoardItem::Group(group) = &*as_written(item, key)
                 && let Some(node) = format_group(group, Some(board))
             {
                 children.push(Child {
@@ -668,7 +670,7 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
         }
         for key in &fp.constraints {
             let item = lookup(board, key)?;
-            if let BoardItem::Constraint(constraint) = item
+            if let BoardItem::Constraint(constraint) = &*as_written(item, key)
                 && let Some(node) = format_constraint(constraint)
             {
                 children.push(Child {
@@ -684,13 +686,21 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
         let pads = stable_sort(pads, &|a: &(&Pad, ItemId), b: &(&Pad, ItemId)| {
             cmp_pads(a, b, t)
         });
-        for (pad, _) in pads {
+        for (pad, key) in pads {
+            // For transport, a pad carries its arena key as its UUID.
+            let node = if crate::writer::transport_ids() && pad.uuid != Some(key) {
+                let mut copy = pad.clone();
+                copy.uuid = Some(key);
+                format_pad(&copy, Some(t), Some(board))
+            } else {
+                format_pad(pad, Some(t), Some(board))
+            };
             children.push(Child {
                 set: ChildSet::Pads,
                 kind: None,
                 typed: None,
                 layers: Vec::new(),
-                node: format_pad(pad, Some(t), Some(board)),
+                node,
             });
         }
     }
