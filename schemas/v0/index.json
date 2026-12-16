@@ -44,7 +44,7 @@
       "schema": "commands/rotate_footprint.json"
     },
     {
-      "description": "Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch.",
+      "description": "Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`.",
       "name": "batch",
       "result": "results/mutation.json",
       "schema": "commands/batch.json"

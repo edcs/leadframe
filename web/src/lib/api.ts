@@ -18,7 +18,7 @@ export type ApiError = {
 };
 
 /**
- * Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch.
+ * Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`.
  */
 export type BatchCommand = {
   /**
@@ -27,7 +27,7 @@ export type BatchCommand = {
   board?: string | null;
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint` and `rotate_footprint` only.
+   * The commands, applied in order: `move_footprint` and `rotate_footprint` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -247,7 +247,7 @@ export type Envelope = ({
 } | {
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint` and `rotate_footprint` only.
+   * The commands, applied in order: `move_footprint` and `rotate_footprint` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
