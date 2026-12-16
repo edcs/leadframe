@@ -76,7 +76,7 @@ async fn connection(socket: WebSocket, state: AppState, client: String) {
             tokio::select! {
                 frame = queue.recv() => match frame {
                     Some(frame) => {
-                        if sink.send(Message::Text(Utf8Bytes::from(&*frame))).await.is_err() {
+                        if sink.send(Message::Text(frame)).await.is_err() {
                             return;
                         }
                     }
