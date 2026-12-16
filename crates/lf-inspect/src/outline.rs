@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/convert_shape_list_to_polygon.cpp (BuildBoardPolygonOutlines, doConvertOutlineToPolygon, processClosedShape, processShapeSegment, buildContourHierarchy, addOutlinesToPolygon, addHolesToPolygon, isCopperOutside, through crate::chain), pcbnew/board.h (DEFAULT_CHAINING_EPSILON_MM), pcbnew/board_stackup_manager/board_stackup.cpp (BuildBoardThicknessFromStackup), pcbnew/pad.cpp (PAD::GetEffectiveHoleShape: the hole is centred on the pad's position), pcbnew/exporters/export_idf.cpp and pcbnew/exporters/fab_model/fab_pin.cpp (how KiCad classes holes) @ 2608f6001b
-// Deliberate differences: the outline comes back as flattened rings in millimetres in the caller's frame, not a SHAPE_POLY_SET, cut at `tolerance_mm` rather than the board's maximum error; an arc or circle takes KiCad's segment count rounded up rather than to the nearest, so no chord strays past the tolerance (beziers and ellipses keep the shared cutting, which aims at it). When any Edge.Cuts contour stays open, KiCad's conversion fails and it infers a rectangle from the bounding box; here `outlines` is empty and the open contours come back in `open_segments`, so an agent sees the outline is broken rather than a made-up one. A closed contour of fewer than three points counts as open. Contours that cross each other are not detected and nothing is merged with boolean operations: a cutout is a ring nested inside an outline, by `crate::chain::nest`, and a footprint's hole joins the first outline around its first point, as KiCad does when it keeps arcs. `isCopperOutside` tests a pad's anchor shape on each unique layer (not a custom pad's primitives) for any overlap with the footprint's outlines, by edge crossings and containment rather than a boolean intersection. KiCad has no mounting-hole test of its own: IDF export calls every NPTH, oblong or unnumbered hole `MTG` and the fab model calls every NPTH hole `HOLE`, which would leave no `npth` class. Here a hole is `mounting` when its footprint comes from KiCad's `MountingHole` library or is named `MountingHole...`, whatever its plating; any other NPTH pad's hole is `npth`. A plated pad written without a drill, which reads with KiCad's 1 nm stand-in drill, has no hole here. A hole carries its pad's turn as `rotation_deg`. The bounding box is that of the Edge.Cuts shapes' centre lines, arcs and circles to their true extent, without stroke widths (`GetBoardEdgesBoundingBox` includes them).
+// Deliberate differences: the outline comes back as flattened rings in millimetres in the caller's frame, not a SHAPE_POLY_SET, cut at `tolerance_mm` rather than the board's maximum error; an arc or circle takes KiCad's segment count rounded up rather than to the nearest, so no chord strays past the tolerance (beziers and ellipses keep the shared cutting, which aims at it). When any Edge.Cuts contour stays open, KiCad's conversion fails and it infers a rectangle from the bounding box; here `outlines` is empty and the open contours come back in `open_segments`, so an agent sees the outline is broken rather than a made-up one. A closed contour of fewer than three points counts as open. Contours that cross each other are not detected and nothing is merged with boolean operations: a cutout is a ring nested inside an outline, by `crate::chain::nest`, and a footprint's hole joins the first outline around its first point, as KiCad does when it keeps arcs. `isCopperOutside` tests a pad's anchor shape on each unique layer (not a custom pad's primitives) for any overlap with the footprint's outlines, by edge crossings and containment rather than a boolean intersection. KiCad has no mounting-hole test of its own: IDF export calls every NPTH, oblong or unnumbered hole `MTG` and the fab model calls every NPTH hole `HOLE`, which would leave no `npth` class. Here a hole is `mounting` when its footprint comes from KiCad's `MountingHole` library or is named `MountingHole...` and it is that footprint's largest hole (ties all count), whatever its plating; the footprint's smaller holes, such as the ring of vias in a `_Pad_Via` footprint, and every other pad hole keep `pth` or `npth`. A plated pad written without a drill, which reads with KiCad's 1 nm stand-in drill, has no hole here. A hole carries its pad's turn as `rotation_deg`. The bounding box is that of the Edge.Cuts shapes' centre lines, arcs and circles to their true extent, without stroke widths (`GetBoardEdgesBoundingBox` includes them).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The board outline and its holes: the Edge.Cuts shapes chained into outlines and cutouts as
@@ -13,7 +13,7 @@ use std::fmt;
 use lf_board::pad_shape::{PadPolygon, round_rect_radius, transform_shape_to_polygon};
 use lf_board::padstack::DrillShape;
 use lf_board::{
-    Board, BoardChild, BoardItem, FieldId, Footprint, ItemId, PadAttrib, PcbLayerId, Shape,
+    Board, BoardChild, BoardItem, FieldId, Footprint, ItemId, Pad, PadAttrib, PcbLayerId, Shape,
     ShapeKind,
 };
 use lf_geom::flatten::{ArcGeom, Point, bezier_points, chain_points};
@@ -40,11 +40,11 @@ const CHAINING_EPSILON_MM: f64 = 0.01;
 )]
 #[serde(rename_all = "lowercase")]
 pub enum HoleClass {
-    /// An unplated pad hole outside a mounting-hole footprint.
+    /// An unplated pad hole that isn't a mounting hole.
     Npth,
-    /// A pad hole, plated or not, in a footprint from KiCad's `MountingHole` library.
+    /// The largest pad hole, plated or not, in a footprint from KiCad's `MountingHole` library.
     Mounting,
-    /// A plated pad hole.
+    /// A plated pad hole that isn't a mounting hole.
     Pth,
     /// A via's hole.
     Via,
@@ -664,23 +664,40 @@ fn holes(
     let mm = |iu: i32| frame.length_to_frame(f64::from(iu));
     for (_, fp) in footprints {
         let t = Some(&fp.transform);
-        let mounting = is_mounting_hole(fp);
         let reference = reference(board, fp);
-        for id in &fp.pads {
-            let Some(BoardItem::Pad(pad)) = board.item(id) else {
-                continue;
-            };
-            let drill = pad.drill_size(t);
-            // A plated pad written without a drill reads with a 1 nm one (the reader's stand-in,
-            // as KiCad's): it has no hole.
-            if drill.x <= 1 || drill.y <= 1 || pad.padstack.drill.shape == DrillShape::Undefined {
-                continue;
-            }
-            let class = match pad.attribute() {
-                _ if mounting => HoleClass::Mounting,
-                PadAttrib::Pth => HoleClass::Pth,
-                PadAttrib::Npth => HoleClass::Npth,
-                PadAttrib::Smd | PadAttrib::Conn | PadAttrib::NonComponent => continue,
+        let drilled: Vec<(&Pad, Vector2I, HoleClass)> = fp
+            .pads
+            .iter()
+            .filter_map(|id| match board.item(id) {
+                Some(BoardItem::Pad(pad)) => Some(&**pad),
+                _ => None,
+            })
+            .filter_map(|pad| {
+                let drill = pad.drill_size(t);
+                // A plated pad written without a drill reads with a 1 nm one (the reader's
+                // stand-in, as KiCad's): it has no hole.
+                if drill.x <= 1 || drill.y <= 1 || pad.padstack.drill.shape == DrillShape::Undefined
+                {
+                    return None;
+                }
+                let class = match pad.attribute() {
+                    PadAttrib::Pth => HoleClass::Pth,
+                    PadAttrib::Npth => HoleClass::Npth,
+                    PadAttrib::Smd | PadAttrib::Conn | PadAttrib::NonComponent => return None,
+                };
+                Some((pad, drill, class))
+            })
+            .collect();
+        // In a mounting-hole footprint only the largest hole is the mounting hole: a
+        // `MountingHole_*_Pad_Via` footprint rings it with small plated vias, which stay `pth`.
+        let largest = is_mounting_hole(fp)
+            .then(|| drilled.iter().map(|(_, d, _)| d.x.max(d.y)).max())
+            .flatten();
+        for (pad, drill, class) in drilled {
+            let class = if largest == Some(drill.x.max(drill.y)) {
+                HoleClass::Mounting
+            } else {
+                class
             };
             let oblong = pad.padstack.drill.shape == DrillShape::Oblong && drill.x != drill.y;
             add(Hole {

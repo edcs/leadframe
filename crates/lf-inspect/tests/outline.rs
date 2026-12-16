@@ -193,10 +193,13 @@ fn vcu118_npth_holes_match_file() {
     );
     let board = read(&text);
 
-    // The default classes: the file's NPTH pads and mounting-hole footprints.
+    // The default classes: VCU118 (an Allegro import) has no NPTH pads and no mounting-hole
+    // footprints at all, so it lists no holes; `cm5_minima_npth_holes_match_file` checks NPTH
+    // holes on a board that has them.
     let got = outline(&board, &OutlineOptions::default());
-    let npth = lists(&text, "pad", "np_thru_hole").len();
-    assert_eq!(got.holes.len(), npth);
+    assert!(lists(&text, "pad", "np_thru_hole").is_empty());
+    assert!(lists(&text, "footprint", "\"MountingHole:").is_empty());
+    assert!(got.holes.is_empty());
     assert!(!got.truncated);
     assert!(got.open_segments.is_empty(), "{:?}", got.open_segments);
     assert!(!got.outlines.is_empty());
@@ -625,6 +628,201 @@ fn include_pth_and_vias() {
     let up = board_outline(&board, &opts, &frame).unwrap();
     close_point(up.holes[1].position_mm, 5.0, 5.0);
     close(up.holes[0].drill.rotation_deg, 90.0);
+}
+
+/// The drill in a pad's text: its shape and its first size (`None` without a drill token).
+fn pad_drill(pad: &str) -> Option<(&'static str, f64)> {
+    let at = pad.find("(drill ")?;
+    let rest = &pad[at + "(drill ".len()..];
+    let rest = &rest[..rest.find(['(', ')']).unwrap()];
+    let mut words = rest.split_whitespace().peekable();
+    let oval = words.peek() == Some(&"oval");
+    if oval {
+        words.next();
+    }
+    let sizes: Vec<f64> = words.map(|w| w.parse().unwrap()).collect();
+    let shape = if oval && sizes.len() == 2 && sizes[0] != sizes[1] {
+        "oblong"
+    } else {
+        "circle"
+    };
+    Some((shape, sizes[0]))
+}
+
+/// A drilled pad as the file gives it: its board position from the footprint's `(at x y
+/// angle)` and the pad's own `(at x y)` (KiCad's `RotatePoint`, anticlockwise on a Y-down
+/// screen), its drill, its footprint's reference, and its class: in a footprint named
+/// `MountingHole...` the largest hole is `mounting`, every other hole is `npth` or `pth` by its
+/// pad type. In file order.
+struct FileHole {
+    class: HoleClass,
+    at: PointMm,
+    shape: &'static str,
+    size: f64,
+    reference: String,
+}
+
+fn file_holes(text: &str) -> Vec<FileHole> {
+    let mut out = Vec::new();
+    for fp in lists(text, "footprint", "") {
+        let name = fp.split('"').nth(1).unwrap();
+        let mounting = name.starts_with("MountingHole:")
+            || name
+                .split(':')
+                .nth(1)
+                .is_some_and(|n| n.starts_with("MountingHole"));
+        let at = numbers(fp, "at");
+        let angle = at.get(2).copied().unwrap_or(0.0).to_radians();
+        let reference = fp
+            .split("(property \"Reference\" \"")
+            .nth(1)
+            .map(|r| r[..r.find('"').unwrap()].to_string())
+            .unwrap_or_default();
+        let mut holes = Vec::new();
+        for pad in lists(fp, "pad", "") {
+            let class = match pad.split_whitespace().nth(2) {
+                Some("thru_hole") => HoleClass::Pth,
+                Some("np_thru_hole") => HoleClass::Npth,
+                _ => continue,
+            };
+            let Some((shape, size)) = pad_drill(pad) else {
+                continue;
+            };
+            if size <= 0.0 {
+                continue;
+            }
+            let local = numbers(pad, "at");
+            let (c, s) = (angle.cos(), angle.sin());
+            let at = PointMm {
+                x: at[0] + local[0] * c + local[1] * s,
+                y: at[1] - local[0] * s + local[1] * c,
+            };
+            holes.push(FileHole {
+                class,
+                at,
+                shape,
+                size,
+                reference: reference.clone(),
+            });
+        }
+        if mounting {
+            let largest = holes.iter().map(|h| h.size).fold(0.0, f64::max);
+            for h in holes.iter_mut().filter(|h| h.size == largest) {
+                h.class = HoleClass::Mounting;
+            }
+        }
+        out.extend(holes);
+    }
+    out
+}
+
+fn same_hole(hole: &lf_inspect::Hole, want: &FileHole) {
+    assert_eq!(hole.class, want.class);
+    near(hole.position_mm, want.at);
+    assert_eq!(hole.drill.shape, want.shape);
+    close(hole.drill.size_mm.x, want.size);
+    assert_eq!(hole.owner_ref.as_deref(), Some(want.reference.as_str()));
+}
+
+/// Within 2 nm: the board holds positions to the nanometre.
+fn near(actual: PointMm, expected: PointMm) {
+    assert!(
+        (actual.x - expected.x).abs() <= 2.0 * NM && (actual.y - expected.y).abs() <= 2.0 * NM,
+        "{actual:?} isn't {expected:?}"
+    );
+}
+
+const CM5_MINIMA: &str = "demos/cm5_minima/CM5_MINIMA_3.kicad_pcb";
+
+#[test]
+fn cm5_minima_npth_holes_match_file() {
+    let text = vendor(CM5_MINIMA);
+    let board = read(&text);
+    let all = file_holes(&text);
+    let want: Vec<&FileHole> = all
+        .iter()
+        .filter(|h| matches!(h.class, HoleClass::Npth | HoleClass::Mounting))
+        .collect();
+    assert!(
+        want.iter().filter(|h| h.class == HoleClass::Npth).count() >= 10,
+        "cm5_minima has its NPTH pads"
+    );
+    assert!(want.iter().any(|h| h.class == HoleClass::Mounting));
+    let got = outline(&board, &OutlineOptions::default());
+    assert_eq!(got.holes.len(), want.len());
+    for (hole, want) in got.holes.iter().zip(want) {
+        same_hole(hole, want);
+    }
+}
+
+#[test]
+fn cm5_minima_pth_positions_match_file() {
+    let text = vendor(CM5_MINIMA);
+    let board = read(&text);
+    let all = file_holes(&text);
+    let want: Vec<&FileHole> = all.iter().filter(|h| h.class == HoleClass::Pth).collect();
+    // Among them, the shield pads of the USB-C sockets, turned 180 degrees.
+    assert!(
+        lists(&text, "footprint", "thru_hole oval")
+            .iter()
+            .any(|fp| numbers(fp, "at").get(2) == Some(&180.0))
+    );
+    let opts = OutlineOptions {
+        include: classes(&[HoleClass::Pth]),
+        limit: 10_000,
+        ..OutlineOptions::default()
+    };
+    let got = outline(&board, &opts);
+    assert!(!got.truncated);
+    assert_eq!(got.holes.len(), want.len());
+    for (hole, want) in got.holes.iter().zip(want) {
+        same_hole(hole, want);
+    }
+}
+
+/// KiCad's `MountingHole_3.2mm_M3_Pad_Via`: a 3.2 mm plated hole ringed by eight 0.7 mm vias,
+/// all pad 1.
+const PAD_VIA: &str = r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (footprint "MountingHole:MountingHole_3.2mm_M3_Pad_Via" (layer "F.Cu") (uuid "00000000-0000-0000-0000-0000000000a0") (at 50 50)
+    (property "Reference" "H2" (at 0 -4.2 0) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-0000000000a1")
+      (effects (font (size 1 1) (thickness 0.15))))
+    (attr exclude_from_pos_files exclude_from_bom)
+    (pad "1" thru_hole circle (at -2.4 0) (size 1.2 1.2) (drill 0.7) (layers "*.Cu" "*.Mask") (uuid "00000000-0000-0000-0000-0000000000b1"))
+    (pad "1" thru_hole circle (at -1.697056 -1.697056) (size 1.2 1.2) (drill 0.7) (layers "*.Cu" "*.Mask") (uuid "00000000-0000-0000-0000-0000000000b2"))
+    (pad "1" thru_hole circle (at -1.697056 1.697056) (size 1.2 1.2) (drill 0.7) (layers "*.Cu" "*.Mask") (uuid "00000000-0000-0000-0000-0000000000b3"))
+    (pad "1" thru_hole circle (at 0 -2.4) (size 1.2 1.2) (drill 0.7) (layers "*.Cu" "*.Mask") (uuid "00000000-0000-0000-0000-0000000000b4"))
+    (pad "1" thru_hole circle (at 0 0) (size 6.4 6.4) (drill 3.2) (layers "*.Cu" "*.Mask") (uuid "00000000-0000-0000-0000-0000000000b0"))
+    (pad "1" thru_hole circle (at 0 2.4) (size 1.2 1.2) (drill 0.7) (layers "*.Cu" "*.Mask") (uuid "00000000-0000-0000-0000-0000000000b5"))
+    (pad "1" thru_hole circle (at 1.697056 -1.697056) (size 1.2 1.2) (drill 0.7) (layers "*.Cu" "*.Mask") (uuid "00000000-0000-0000-0000-0000000000b6"))
+    (pad "1" thru_hole circle (at 1.697056 1.697056) (size 1.2 1.2) (drill 0.7) (layers "*.Cu" "*.Mask") (uuid "00000000-0000-0000-0000-0000000000b7"))
+    (pad "1" thru_hole circle (at 2.4 0) (size 1.2 1.2) (drill 0.7) (layers "*.Cu" "*.Mask") (uuid "00000000-0000-0000-0000-0000000000b8"))))
+"#;
+
+#[test]
+fn mounting_hole_with_vias_lists_one_mounting_hole() {
+    let board = read(PAD_VIA);
+    let got = outline(&board, &OutlineOptions::default());
+    assert_eq!(got.holes.len(), 1);
+    let h = &got.holes[0];
+    assert_eq!(h.class, HoleClass::Mounting);
+    close_point(h.position_mm, 50.0, 50.0);
+    close(h.drill.size_mm.x, 3.2);
+    assert_eq!(h.owner_ref.as_deref(), Some("H2"));
+
+    // The ring of vias is plated holes of the footprint, listed when asked for.
+    let opts = OutlineOptions {
+        include: classes(&[HoleClass::Pth]),
+        ..OutlineOptions::default()
+    };
+    let vias = outline(&board, &opts).holes;
+    assert_eq!(vias.len(), 8);
+    for v in &vias {
+        assert_eq!(v.class, HoleClass::Pth);
+        close(v.drill.size_mm.x, 0.7);
+        let r = (v.position_mm.x - 50.0).hypot(v.position_mm.y - 50.0);
+        assert!((r - 2.4).abs() < 1e-5, "{v:?}");
+    }
 }
 
 #[test]
