@@ -167,4 +167,127 @@
 [render_exceptions."vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb"]
 "F.Mask" = "a pad with its own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
 "B.Mask" = "a pad with its own mask margin: the plot opens the mask by it, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
-"User.Drawings" = "the drill chart's cells are stale: KiCad fills them again from the board's holes with units, where Leadframe keeps the cells the file holds (a deliberate difference, as the drill enumeration and layout aren't ported)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/c4_motherboard.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/complex_hierarchy.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/ipc2581/round_unequal_drill.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue14650/KiCAD_Fiducial.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue22751/issue22751.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue24643/issue24643.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue24951/issue24951.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue25101.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue2904.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue4257.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue5102.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue5567.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue6039.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue7086.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/odbpp/custom_pad_mask_split.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/odbpp/pad_margin_shapes.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/padstacks.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/solder_mask_bridge_test.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+"B.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/soldermask_bridge_all_tracks.kicad_pcb"]
+"F.Cu" = "an NPTH pad as big as its hole: the plot leaves out copper of a round or oval NPTH pad whose size is its drill's (PlotLayer's SkipPlotNPTH_Pads), whatever the drill's shape; the view draws it, as PAD::FlashLayer only drops one with a matching drill shape"
+"B.Cu" = "an NPTH pad as big as its hole: the plot leaves out copper of a round or oval NPTH pad whose size is its drill's (PlotLayer's SkipPlotNPTH_Pads), whatever the drill's shape; the view draws it, as PAD::FlashLayer only drops one with a matching drill shape"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb"]
+"F.Mask" = "pads' mask margins (their own or the board's): the plot opens the mask by them, the view draws a pad's mask opening at the pad's size (PCB_PAINTER::draw( const PAD* ) zeroes the margin on mask layers)"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/zone_filler.kicad_pcb"]
+"F.Mask" = "the board's solder mask minimum web width (1 mm): the plot joins mask openings closer than it (PlotSolderMaskLayer), the view draws each opening alone"
+"B.Mask" = "the board's solder mask minimum web width (1 mm): the plot joins mask openings closer than it (PlotSolderMaskLayer), the view draws each opening alone"
+
+# Layers `cargo xtask render-check` lets differ because of a known gap in Leadframe, by board and
+# then by layer, each with why. Each entry goes when the gap is closed: one for a layer that
+# passes fails the check.
+[render_gaps."vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb"]
+"User.Drawings" = "the drill chart's cells are stale: KiCad rebuilds a generated table when it loads a board (RefreshGeneratedTables), which isn't ported, so Leadframe draws the cells the file holds"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/courtyard_via_layers/courtyard_via_layers.kicad_pcb"]
+"In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In2.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In3.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In4.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/ipc2581/round_unequal_drill.kicad_pcb"]
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/issue12964/issue12964.kicad_pcb"]
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/issue22010/issue22010.kicad_pcb"]
+"In2.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/issue24835/issue24835-min.kicad_pcb"]
+"In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/issue24865/issue24865.kicad_pcb"]
+"In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/odbpp/custom_pad_mask_split.kicad_pcb"]
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/odbpp/pad_margin_shapes.kicad_pcb"]
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/padstacks.kicad_pcb"]
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/vme-wren.kicad_pcb"]
+"In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In3.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In5.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In6.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In8.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In9.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In10.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."target/corpus/kicad-yaml/neopixel_grid/neopixel_grid.kicad_pcb"]
+"F.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"

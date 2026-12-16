@@ -106,6 +106,10 @@ pub struct Allowlist {
     /// its view.
     #[serde(default)]
     pub render_exceptions: BTreeMap<String, BTreeMap<String, String>>,
+    /// Layers `cargo xtask render-check` lets differ because of a known gap in Leadframe, in
+    /// the same form: what Leadframe doesn't draw as KiCad does yet, each with why.
+    #[serde(default)]
+    pub render_gaps: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// Why a board is on a `*_pending` list.

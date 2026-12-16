@@ -12,13 +12,18 @@
 //! - Each SVG is rasterised with `resvg`, the page `PX` pixels across, and Leadframe draws the
 //!   same page and layer offscreen, only what KiCad plots (`LayerMask::plotted`), in a theme of
 //!   white on black.
-//! - A pixel is covered when it is at least half covered: alpha in KiCad's picture, brightness
-//!   in Leadframe's. Colours aren't compared: KiCad's plot colours aren't its editor's.
-//! - Barcodes (drawn as stand-ins) and outline-font text without a matching cache (drawn
-//!   approximately) are masked out by their bounding boxes, on their layers.
+//! - A pixel is covered at [`COVERED`] ink: alpha in KiCad's picture, brightness in
+//!   Leadframe's. Colours aren't compared: KiCad's plot colours aren't its editor's. A pixel
+//!   differs when one side covers it and the other has no ink within a pixel of it (see
+//!   [`compare`]), and a plot's lines thinner than a pixel are drawn a pixel wide.
+//! - Barcodes (drawn as stand-ins), outline-font text without a matching cache (drawn
+//!   approximately), text in a font the machine lacks, drill charts off their own layer and via
+//!   holes are masked out by their bounding boxes (see [`masks`]).
 //! - A layer fails when the pixels covered on one side only, over the pixels KiCad covers, are
 //!   more than [`TOLERANCE`]. `corpus/allowlist.toml`'s `[render_exceptions]` lists the layers
-//!   allowed to, each with why; one that passes is reported, so the list stays honest.
+//!   allowed to because KiCad's plot and view differ, and `[render_gaps]` those allowed to
+//!   because of a known gap in Leadframe, each with why; one that passes is reported, so the
+//!   lists stay honest.
 //! - Each failure's picture goes to `target/tmp/render-check/`: grey where both cover, red where
 //!   only KiCad does, cyan where only Leadframe does, dark blue where masked.
 
@@ -505,9 +510,9 @@ fn plots(
 }
 
 /// The boxes to mask, by layer, in board units: the items drawn as stand-ins or approximately,
-/// on their layers, and each drill chart on every layer but its own, as KiCad's plotter draws
+/// on their layers, each drill chart on every layer but its own, as KiCad's plotter draws
 /// a chart's symbols on every layer it plots (`PlotChartSymbols` doesn't check the layer)
-/// where its view draws them on the chart's.
+/// where its view draws them on the chart's, and each via's hole (see [`via_holes`]).
 fn masks(board: &Board, scene: &mut lf_render::Scene) -> BTreeMap<PcbLayerId, Vec<[f64; 4]>> {
     let ids: Vec<_> = {
         let inspector = scene.inspector(board);
@@ -577,6 +582,31 @@ fn masks(board: &Board, scene: &mut lf_render::Scene) -> BTreeMap<PcbLayerId, Ve
             if layer != chart.table.layer {
                 out.entry(layer).or_default().push(rect);
             }
+        }
+    }
+    for (layer, holes) in via_holes(board) {
+        out.entry(layer).or_default().extend(holes);
+    }
+    out
+}
+
+/// The box of each via's hole, on each copper layer the via spans. The view draws a via's
+/// copper as its ring and the hole on a layer of its own; the plot, with no drill marks asked
+/// for, fills the whole disc.
+fn via_holes(board: &Board) -> BTreeMap<PcbLayerId, Vec<[f64; 4]>> {
+    let netclass = &board.design_settings.net_settings.default_netclass;
+    let copper_count = board.layers.copper_layer_count().max(2);
+    let mut out: BTreeMap<PcbLayerId, Vec<[f64; 4]>> = BTreeMap::new();
+    for (_, item) in board.items() {
+        let lf_board::BoardItem::Via(via) = item else {
+            continue;
+        };
+        let r = f64::from(via.drill_value((netclass.via_drill, netclass.microvia_drill))) / 2.0;
+        let (x, y) = (f64::from(via.position.x), f64::from(via.position.y));
+        for layer in via.copper_layers(copper_count) {
+            out.entry(layer)
+                .or_default()
+                .push([x - r, y - r, x + r, y + r]);
         }
     }
     out
@@ -649,6 +679,8 @@ struct Tally {
     layers: usize,
     passed: usize,
     excepted: usize,
+    /// Layers that differ by a known gap `[render_gaps]` lists.
+    gaps: usize,
     empty: usize,
     /// Boards with no cached plot and no kicad-cli to make one.
     skipped: usize,
@@ -674,11 +706,16 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     // `check_board` reports the exceptions of the boards it checks that are no longer needed;
     // one for a board the corpus doesn't hold is stale too.
     let corpus: BTreeSet<String> = boards(root, &Set::All)?.into_iter().collect();
-    for board in allow.render_exceptions.keys() {
-        if !corpus.contains(board) {
-            tally.failures.push(format!(
-                "{board}: [render_exceptions] lists a board the corpus doesn't hold"
-            ));
+    for (table, boards) in [
+        ("render_exceptions", &allow.render_exceptions),
+        ("render_gaps", &allow.render_gaps),
+    ] {
+        for board in boards.keys() {
+            if !corpus.contains(board) {
+                tally.failures.push(format!(
+                    "{board}: [{table}] lists a board the corpus doesn't hold"
+                ));
+            }
         }
     }
     // The CI set stands in for the corpus in the Oracle workflow: it must hold every type.
@@ -689,12 +726,14 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         ));
     }
     println!(
-        "render-check: {} board(s), {} layer(s) compared: {} passed, {} excepted, {} failed; \
-         {} empty layer(s), {} too big to read, {} board(s) skipped with no oracle output",
+        "render-check: {} board(s), {} layer(s) compared: {} passed, {} excepted, {} known \
+         gap(s), {} failed; {} empty layer(s), {} too big to read, {} board(s) skipped with no \
+         oracle output",
         tally.boards,
         tally.layers,
         tally.passed,
         tally.excepted,
+        tally.gaps,
         tally.failures.len(),
         tally.empty,
         tally.too_big.len(),
@@ -752,6 +791,7 @@ fn check_board(
     };
     tally.boards += 1;
     let exceptions = allow.render_exceptions.get(rel);
+    let gaps = allow.render_gaps.get(rel);
     let mut scene = lf_render::Scene::build_with_variables(&board, &text_variables);
     let masks = masks(&board, &mut scene);
     let opts = Options {
@@ -806,15 +846,29 @@ fn check_board(
             c.kicad,
             c.leadframe
         );
-        let exception = exceptions.and_then(|e| e.get(&name));
-        if exception.is_some() {
+        let listed = match (
+            exceptions.and_then(|e| e.get(&name)),
+            gaps.and_then(|g| g.get(&name)),
+        ) {
+            (Some(_), Some(_)) => {
+                tally.failures.push(format!(
+                    "{summary}: listed in both [render_exceptions] and [render_gaps]"
+                ));
+                continue;
+            }
+            (Some(_), None) => Some("render_exceptions"),
+            (None, Some(_)) => Some("render_gaps"),
+            (None, None) => None,
+        };
+        if listed.is_some() {
             excepted_seen.insert(name.clone());
         }
-        match (c.passes(), exception) {
+        match (c.passes(), listed) {
             (true, None) => tally.passed += 1,
+            (false, Some("render_gaps")) => tally.gaps += 1,
             (false, Some(_)) => tally.excepted += 1,
-            (true, Some(_)) => tally.failures.push(format!(
-                "{summary}: passes, so its [render_exceptions] entry should go"
+            (true, Some(table)) => tally.failures.push(format!(
+                "{summary}: passes, so its [{table}] entry should go"
             )),
             (false, None) => {
                 fs::create_dir_all(out_dir).map_err(|e| format!("creating {out_dir:?}: {e}"))?;
@@ -825,11 +879,13 @@ fn check_board(
             }
         }
     }
-    for name in exceptions.into_iter().flat_map(|e| e.keys()) {
-        if !excepted_seen.contains(name) {
-            tally.failures.push(format!(
-                "{rel} {name}: [render_exceptions] lists a layer with nothing to compare"
-            ));
+    for (table, listed) in [("render_exceptions", exceptions), ("render_gaps", gaps)] {
+        for name in listed.into_iter().flat_map(|e| e.keys()) {
+            if !excepted_seen.contains(name) {
+                tally.failures.push(format!(
+                    "{rel} {name}: [{table}] lists a layer with nothing to compare"
+                ));
+            }
         }
     }
     Ok(())
@@ -893,6 +949,24 @@ mod tests {
             255, 255, 255, 255, 15, 15, 15, 255, 16, 16, 16, 255, 0, 0, 0, 255,
         ];
         assert_eq!(leadframe_coverage(&rgba), vec![255, 15, 16, 0]);
+    }
+
+    /// A via's hole is masked on each copper layer its copper is drawn on, and nowhere else.
+    #[test]
+    fn a_via_hole_is_masked_on_its_copper_layers() {
+        let board = lf_pcb_io::read_board(
+            r#"(kicad_pcb (version 20240108) (generator "pcbnew")
+  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal))
+  (via blind (at 10 10) (size 4) (drill 2) (layers "F.Cu" "In1.Cu") (net 0))
+)"#,
+        )
+        .unwrap();
+        let holes = via_holes(&board);
+        let hole = [9e6, 9e6, 11e6, 11e6];
+        assert_eq!(holes.get(&PcbLayerId::F_CU), Some(&vec![hole]));
+        assert_eq!(holes.get(&PcbLayerId::IN1_CU), Some(&vec![hole]));
+        assert_eq!(holes.get(&PcbLayerId(6)), None);
+        assert_eq!(holes.get(&PcbLayerId::B_CU), None);
     }
 
     #[test]
