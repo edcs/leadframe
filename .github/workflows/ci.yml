@@ -123,3 +123,12 @@ jobs:
       # Each test starts the server it just built on a free port, over a scratch board copy.
       - name: Run the browser acceptance tests
         run: pnpm -C web exec playwright test --workers=2
+      - name: Keep the traces and report of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright
+          path: |
+            target/tmp/playwright-results
+            target/tmp/playwright-report
+          retention-days: 14
