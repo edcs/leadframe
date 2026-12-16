@@ -1,1 +1,15 @@
+// Ported from KiCad: none (Leadframe's own test harness)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Conformance harness that checks the port against kicad-cli.
+
+pub mod compare;
+pub mod manifest;
+pub mod oracle;
+
+pub use compare::{
+    Outcome, check_board, check_board_in, check_oracle_idempotent, check_oracle_idempotent_in,
+    check_self_roundtrip, format_failure, raw_writer,
+};
+pub use manifest::{Allowlist, Entry, Manifest, workspace_root};

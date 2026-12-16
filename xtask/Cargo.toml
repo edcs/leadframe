@@ -5,3 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+
+[dependencies]
+lf-conformance = { path = "../crates/lf-conformance" }
+lf-sexpr = { path = "../crates/lf-sexpr" }

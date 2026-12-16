@@ -1,0 +1,34 @@
+# Each table maps a board path (relative to the repository root) to a one-line reason.
+
+# Files the corpus scanner leaves out because they are malformed on purpose.
+[malformed]
+"vendor/kicad/qa/data/pcbnew/plugins/fakeboard.kicad_pcb" = "plain text, not an S-expression"
+"vendor/kicad/qa/data/pcbnew/teardrop_offcenter_two_segment.kicad_pcb" = "stray closing tags after the board"
+
+# Boards whose bytes are not KiCad-canonical (hand-edited), so they can't round-trip.
+[non_canonical]
+"vendor/kicad/qa/data/pcbnew/embedded_table_rotated_legacy_v10.kicad_pcb" = "CRLF line endings"
+"vendor/kicad/qa/data/pcbnew/ipc2581/dielectric-sublayer.kicad_pcb" = "hand-written compact layout with one-line items"
+"vendor/kicad/qa/data/pcbnew/ipc2581/edgecuts-circles-only.kicad_pcb" = "hand-written compact layout with one-line items"
+"vendor/kicad/qa/data/pcbnew/ipc2581/filled-silk-circle.kicad_pcb" = "hand-written compact layout with one-line items"
+"vendor/kicad/qa/data/pcbnew/ipc2581/filled-tented-via.kicad_pcb" = "hand-written compact layout with one-line items"
+"vendor/kicad/qa/data/pcbnew/ipc2581/textbox-border.kicad_pcb" = "hand-written compact layout with one-line items"
+"vendor/kicad/qa/data/pcbnew/ipc2581/thirty-copper-layers.kicad_pcb" = "hand-written compact layout with one-line items"
+"vendor/kicad/qa/data/pcbnew/ipc2581/whitespace-text.kicad_pcb" = "hand-written compact layout with one-line items"
+"vendor/kicad/qa/data/pcbnew/issue22983/issue22983.kicad_pcb" = "hand-added groups with a long single-line members list"
+"vendor/kicad/qa/data/pcbnew/issue23332_min_width/issue23332_min_width.kicad_pcb" = "hand-compacted tenting, covering and plugging lines"
+"vendor/kicad/qa/data/pcbnew/issue23389/issue23389.kicad_pcb" = "hand-edited: trailing spaces and two-space indent"
+"vendor/kicad/qa/data/pcbnew/issue23418_diffnet/testing.kicad_pcb" = "hand-compacted tenting, covering and plugging lines"
+"vendor/kicad/qa/data/pcbnew/issue23578/issue23578.kicad_pcb" = "hand-edited: trailing spaces and two-space indent"
+"vendor/kicad/qa/data/pcbnew/issue24924/keepout_self_exclude.kicad_pcb" = "hand-written footprint with uneven indentation"
+"vendor/kicad/qa/data/pcbnew/issue25458/issue25458.kicad_pcb" = "hand-compacted effects lines"
+"vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_fail.kicad_pcb" = "blank line between items"
+"vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_pass.kicad_pcb" = "blank line between items"
+"vendor/kicad/qa/data/pcbnew/line_ending_zone_flood/line_ending_zone_flood.kicad_pcb" = "blank line between items"
+"vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/Issue23625_CorruptedStackup/corrupted_stackup.kicad_pcb" = "hand-written compact layout with two-space indent"
+"vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/Issue24133_DuplicatedStackup/duplicated_stackup.kicad_pcb" = "hand-written compact layout with two-space indent"
+"vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/ScientificNotation.kicad_pcb" = "mixed spaces and tabs in hand-edited arc"
+"vendor/kicad/qa/data/pcbnew/teardrop_qfn_thermal_pad_zone.kicad_pcb" = "footprint not indented under the board"
+
+# Boards with a known conformance failure, mapped to the tracking issue URL.
+[known_failures]

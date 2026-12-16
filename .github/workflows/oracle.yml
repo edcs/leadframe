@@ -1,0 +1,58 @@
+name: Oracle
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install build tools and KiCad nightly
+        run: |
+          dnf install -y dnf-plugins-core git gcc tar gzip rustup
+          dnf copr enable -y @kicad/kicad
+          dnf install -y kicad-nightly
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Read the oracle version
+        id: kicad
+        run: echo "rpm=$(rpm -q --qf '%{VERSION}-%{RELEASE}' kicad-nightly)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        run: |
+          rustup-init -y --default-toolchain none
+          "$HOME/.cargo/bin/rustup" toolchain install
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Restore oracle output
+        id: oracle-cache
+        uses: actions/cache@v4
+        with:
+          path: target/oracle
+          key: oracle-${{ hashFiles('corpus/manifest.toml') }}-${{ steps.kicad.outputs.rpm }}
+
+      - name: Generate oracle output
+        if: steps.oracle-cache.outputs.cache-hit != 'true'
+        run: cargo xtask oracle
+        env:
+          LEADFRAME_KICAD_CLI: kicad-cli-nightly
+
+      - name: Run conformance tests
+        run: cargo test -j 8 -p lf-conformance
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"
