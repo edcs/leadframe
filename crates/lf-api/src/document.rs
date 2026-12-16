@@ -7,7 +7,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use lf_board::{Board, BoardChild, BoardItem, ItemId, ProjectSettings};
+use lf_board::{Board, BoardChild, BoardItem, EmbeddedFileType, ItemId, ProjectSettings};
 use lf_commit::History;
 use lf_geom::EdaAngle;
 use lf_pcb_io::{WriteError, read_board, read_board_reporting, write_board};
@@ -103,7 +103,7 @@ impl Document {
     }
 
     /// Writes the board to its file. See [`crate::Command::Save`].
-    pub fn save(&mut self, force: bool) -> Result<(), ApiError> {
+    pub fn save(&mut self, force: bool) -> Result<Vec<ReadWarning>, ApiError> {
         if let Some(reason) = &self.lossy {
             return Err(ApiError::new(
                 ErrorCode::LossySave,
@@ -139,9 +139,33 @@ impl Document {
             return Err(file_error(&self.path, &e));
         }
         self.dirty = false;
-        Ok(())
+        Ok(self.save_warnings())
+    }
+
+    /// What the writer leaves out of the file on purpose, as KiCad's does: the embedded font
+    /// files of a board that doesn't embed its fonts.
+    fn save_warnings(&self) -> Vec<ReadWarning> {
+        let fonts = if self.board.embedded_fonts {
+            0
+        } else {
+            self.board
+                .embedded_files
+                .values()
+                .filter(|f| f.file_type == EmbeddedFileType::Font)
+                .count()
+        };
+        if fonts == 0 {
+            return Vec::new();
+        }
+        vec![ReadWarning {
+            kind: WARN_EMBEDDED_FONT_NOT_SAVED.to_string(),
+            count: fonts as u64,
+        }]
     }
 }
+
+/// A font file embedded in a board whose `embedded_fonts` is off, left out of the saved file.
+pub const WARN_EMBEDDED_FONT_NOT_SAVED: &str = "embedded_font_not_saved";
 
 /// Why writing this board and reading it back wouldn't give the same model, if it wouldn't.
 /// Models are compared, not bytes, because a file in an older format changes when it is saved.

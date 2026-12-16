@@ -543,3 +543,13 @@ fn a_modify_that_changes_what_an_item_owns_is_still_checked() {
     assert!(matches!(err, CommitError::Orphaned { id: e, .. } if e == id(3)));
     assert_eq!(b, original);
 }
+
+#[test]
+fn an_empty_commit_leaves_the_revision() {
+    let mut b = board();
+    let mut h = History::default();
+    h.commit(&mut b, Commit::new("nothing", Origin::Server, Vec::new()))
+        .unwrap();
+    assert_eq!(h.revision(), 0);
+    assert!(!h.can_undo());
+}
