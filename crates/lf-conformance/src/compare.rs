@@ -4,8 +4,10 @@
 
 //! Byte-for-byte comparison of a writer's output against the oracle's.
 
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::manifest::{Allowlist, Entry};
 use crate::oracle;
@@ -57,18 +59,25 @@ fn diff(expected: &str, actual: &str) -> Outcome {
     }
 }
 
+/// The allowlist under `root`, read once per process for each root. A file that can't be read or
+/// parsed is an error carrying the message, never an empty list that excuses nothing.
+fn allowlist(root: &Path) -> Result<Arc<Allowlist>, String> {
+    type Loaded = Result<Arc<Allowlist>, String>;
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Loaded>>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
+    cache
+        .entry(root.to_path_buf())
+        .or_insert_with(|| Allowlist::load(root).map(Arc::new))
+        .clone()
+}
+
 /// Failures excused for the oracle comparison: known failures only.
-fn known_failure(root: &Path, entry: &Entry) -> Option<String> {
-    Allowlist::load(root)
-        .ok()?
-        .known_failures
-        .get(&entry.path)
-        .cloned()
+fn known_failure(list: &Allowlist, entry: &Entry) -> Option<String> {
+    list.known_failures.get(&entry.path).cloned()
 }
 
 /// Failures excused for the self round-trip: known failures and hand-formatted boards.
-fn excused_self_roundtrip(root: &Path, entry: &Entry) -> Option<String> {
-    let list = Allowlist::load(root).ok()?;
+fn excused_self_roundtrip(list: &Allowlist, entry: &Entry) -> Option<String> {
     list.known_failures
         .get(&entry.path)
         .or_else(|| list.non_canonical.get(&entry.path))
@@ -105,6 +114,10 @@ pub fn check_board_in(
     entry: &Entry,
     writer: &dyn Fn(&str) -> Result<String, String>,
 ) -> Outcome {
+    let list = match allowlist(root) {
+        Ok(list) => list,
+        Err(e) => return missing(e),
+    };
     let input = match fs::read_to_string(root.join(&entry.path)) {
         Ok(t) => t,
         Err(e) => return missing(format!("reading {}: {e}", entry.path)),
@@ -122,7 +135,7 @@ pub fn check_board_in(
         })
         .find(|o| *o != Outcome::Pass)
         .unwrap_or(Outcome::Pass);
-    resolve(outcome, known_failure(root, entry))
+    resolve(outcome, known_failure(&list, entry))
 }
 
 /// The oracle's output for this board must survive a raw parse and write byte for byte.
@@ -150,6 +163,10 @@ pub fn check_oracle_idempotent_with_in(
     entry: &Entry,
     writer: &dyn Fn(&str) -> Result<String, String>,
 ) -> Outcome {
+    let list = match allowlist(root) {
+        Ok(list) => list,
+        Err(e) => return missing(e),
+    };
     let input = match fs::read(root.join(&entry.path)) {
         Ok(t) => t,
         Err(e) => return missing(format!("reading {}: {e}", entry.path)),
@@ -163,7 +180,7 @@ pub fn check_oracle_idempotent_with_in(
         Ok(actual) => diff(&expected, &actual),
         Err(e) => missing(format!("writer failed: {e}")),
     };
-    resolve(outcome, known_failure(root, entry))
+    resolve(outcome, known_failure(&list, entry))
 }
 
 /// The oracle-free gate: the writer must reproduce the board's own bytes.
@@ -172,6 +189,10 @@ pub fn check_self_roundtrip(
     writer: &dyn Fn(&str) -> Result<String, String>,
 ) -> Outcome {
     let root = crate::manifest::workspace_root();
+    let list = match allowlist(&root) {
+        Ok(list) => list,
+        Err(e) => return missing(e),
+    };
     let input = match fs::read_to_string(root.join(&entry.path)) {
         Ok(t) => t,
         Err(e) => return missing(format!("reading {}: {e}", entry.path)),
@@ -180,7 +201,7 @@ pub fn check_self_roundtrip(
         Ok(actual) => diff(&input, &actual),
         Err(e) => missing(format!("writer failed: {e}")),
     };
-    resolve(outcome, excused_self_roundtrip(&root, entry))
+    resolve(outcome, excused_self_roundtrip(&list, entry))
 }
 
 /// The heads from the board down to the line at `line` (1-based) of KiCad-formatted text, such as
@@ -238,11 +259,48 @@ pub fn format_failure(entry: &Entry, outcome: &Outcome) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::scratch_dir;
+
+    #[test]
+    fn a_malformed_allowlist_fails_the_check() {
+        let root = scratch_dir("malformed-allowlist");
+        let root = root.path();
+        fs::create_dir_all(root.join("corpus")).unwrap();
+        let input = "(kicad_pcb (version 20261031))\n";
+        fs::write(root.join("b.kicad_pcb"), input).unwrap();
+        fs::write(
+            root.join("corpus/allowlist.toml"),
+            "[known_failures\nb = \n",
+        )
+        .unwrap();
+        let stored = oracle::expected_path(root, input.as_bytes());
+        fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        fs::write(&stored, "(kicad_pcb\n\t(version 20261031)\n)\n").unwrap();
+        let entry = Entry {
+            path: "b.kicad_pcb".into(),
+            tier: 1,
+            version: 20261031,
+            current_format: true,
+            source: "test".into(),
+        };
+        // The writer matches the oracle, so only the allowlist can make this fail.
+        match check_board_in(root, &entry, &raw_writer) {
+            Outcome::Fail { expected, .. } => {
+                assert!(expected.contains("parsing"), "{expected}");
+                assert!(expected.contains("allowlist.toml"), "{expected}");
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        assert!(matches!(
+            check_oracle_idempotent_in(root, &entry),
+            Outcome::Fail { .. }
+        ));
+    }
 
     #[test]
     fn non_canonical_does_not_excuse_an_oracle_mismatch() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/compare-test");
-        fs::remove_dir_all(&root).ok();
+        let root = scratch_dir("compare-test");
+        let root = root.path();
         fs::create_dir_all(root.join("corpus")).unwrap();
         let input = "(kicad_pcb (version 20261031))\n";
         fs::write(root.join("b.kicad_pcb"), input).unwrap();
@@ -251,7 +309,7 @@ mod tests {
             "[non_canonical]\n\"b.kicad_pcb\" = \"hand-formatted\"\n",
         )
         .unwrap();
-        let stored = oracle::expected_path(&root, input.as_bytes());
+        let stored = oracle::expected_path(root, input.as_bytes());
         fs::create_dir_all(stored.parent().unwrap()).unwrap();
         fs::write(&stored, "(kicad_pcb\n\t(version 20261031)\n)\n").unwrap();
         let entry = Entry {
@@ -262,25 +320,25 @@ mod tests {
             source: "test".into(),
         };
         // The writer reformats the input, so it matches the oracle's output.
-        let ok = check_board_in(&root, &entry, &raw_writer);
+        let ok = check_board_in(root, &entry, &raw_writer);
         assert_eq!(ok, Outcome::Pass);
         // A writer that leaves the input alone differs from the oracle and stays a failure.
         let identity = |t: &str| Ok(t.to_string());
-        let out = check_board_in(&root, &entry, &identity);
+        let out = check_board_in(root, &entry, &identity);
         assert!(matches!(out, Outcome::Fail { .. }), "{out:?}");
         // The self round-trip does honour non_canonical.
+        let list = allowlist(root).unwrap();
         let out = resolve(
             diff(input, "other\n"),
-            excused_self_roundtrip(&root, &entry),
+            excused_self_roundtrip(&list, &entry),
         );
         assert_eq!(out, Outcome::Allowlisted("hand-formatted".into()));
-        fs::remove_dir_all(&root).ok();
     }
 
     #[test]
     fn oracle_idempotence_checks_only_the_oracle_output() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/idempotent-test");
-        fs::remove_dir_all(&root).ok();
+        let root = scratch_dir("idempotent-test");
+        let root = root.path();
         fs::create_dir_all(root.join("corpus")).unwrap();
         fs::write(root.join("corpus/allowlist.toml"), "").unwrap();
         // The input has an older header than the oracle's output; that must not matter.
@@ -293,23 +351,22 @@ mod tests {
             current_format: true,
             source: "test".into(),
         };
-        let stored = oracle::expected_path(&root, input.as_bytes());
+        let stored = oracle::expected_path(root, input.as_bytes());
         fs::create_dir_all(stored.parent().unwrap()).unwrap();
         fs::write(&stored, "(kicad_pcb\n\t(version 20261031)\n)\n").unwrap();
-        assert_eq!(check_oracle_idempotent_in(&root, &entry), Outcome::Pass);
+        assert_eq!(check_oracle_idempotent_in(root, &entry), Outcome::Pass);
         // Oracle output the raw writer would change fails.
         fs::write(&stored, "(kicad_pcb (version 20261031))\n").unwrap();
         assert!(matches!(
-            check_oracle_idempotent_in(&root, &entry),
+            check_oracle_idempotent_in(root, &entry),
             Outcome::Fail { .. }
         ));
         // The writer is the caller's: one that leaves text alone passes the same output.
         let identity = |t: &str| Ok(t.to_string());
         assert_eq!(
-            check_oracle_idempotent_with_in(&root, &entry, &identity),
+            check_oracle_idempotent_with_in(root, &entry, &identity),
             Outcome::Pass
         );
-        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

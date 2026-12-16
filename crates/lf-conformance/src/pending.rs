@@ -38,6 +38,8 @@ pub struct Observation {
     pub lines: usize,
     /// For [`Kind::Differs`], [`diff_digest`] of the comparison. Empty otherwise.
     pub digest: String,
+    /// For [`Kind::Differs`], [`order_digest`] of the comparison. Empty otherwise.
+    pub order: String,
     /// The heads of the raw nodes the board still keeps.
     pub raw_heads: Vec<String>,
 }
@@ -45,16 +47,13 @@ pub struct Observation {
 /// The lines that differ between `want` and `got`, as a count and a short digest. Each line is
 /// counted by how many more times one side has it than the other, so the digest pins the whole
 /// difference, not only where it starts: a later line that starts to differ, or a differing
-/// line that changes, changes the digest. Lines that only move are not seen.
+/// line that changes, changes the digest. Lines that only move are not seen here: see
+/// [`order_digest`].
 pub fn diff_digest(want: &str, got: &str) -> (usize, String) {
-    let mut counts: HashMap<&str, i64> = HashMap::new();
-    for line in want.split('\n') {
-        *counts.entry(line).or_default() += 1;
-    }
-    for line in got.split('\n') {
-        *counts.entry(line).or_default() -= 1;
-    }
-    let mut differing: Vec<(&str, i64)> = counts.into_iter().filter(|(_, n)| *n != 0).collect();
+    let mut differing: Vec<(&str, i64)> = line_counts(want, got)
+        .into_iter()
+        .filter(|(_, n)| *n != 0)
+        .collect();
     differing.sort_unstable();
     let mut hash = Sha256::new();
     let mut lines = 0;
@@ -62,11 +61,41 @@ pub fn diff_digest(want: &str, got: &str) -> (usize, String) {
         lines += n.unsigned_abs() as usize;
         hash.update(format!("{n} {line}\n"));
     }
-    let digest = hash.finalize()[..8]
+    (lines, short_hex(hash))
+}
+
+/// How many more times each line is in `want` than in `got`.
+fn line_counts<'a>(want: &'a str, got: &'a str) -> HashMap<&'a str, i64> {
+    let mut counts: HashMap<&str, i64> = HashMap::new();
+    for line in want.split('\n') {
+        *counts.entry(line).or_default() += 1;
+    }
+    for line in got.split('\n') {
+        *counts.entry(line).or_default() -= 1;
+    }
+    counts
+}
+
+fn short_hex(hash: Sha256) -> String {
+    hash.finalize()[..8]
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect();
-    (lines, digest)
+        .collect()
+}
+
+/// A digest of the lines of `got` that [`diff_digest`] does not count as differing, in the order
+/// they appear in `got`. A line of `got` that moves relative to the others is a change here that
+/// the counts in [`diff_digest`] cannot see.
+pub fn order_digest(want: &str, got: &str) -> String {
+    let counts = line_counts(want, got);
+    let mut hash = Sha256::new();
+    for line in got.split('\n') {
+        if counts.get(line) == Some(&0) {
+            hash.update(line);
+            hash.update("\n");
+        }
+    }
+    short_hex(hash)
 }
 
 /// Every word of `input`, quoted or not, which is where a UUID can be.
@@ -95,6 +124,7 @@ impl Observation {
                 head: String::new(),
                 lines: 0,
                 digest: String::new(),
+                order: String::new(),
                 raw_heads,
             };
         }
@@ -116,6 +146,7 @@ impl Observation {
                     .unwrap_or_default(),
                 lines: 0,
                 digest: String::new(),
+                order: String::new(),
                 raw_heads,
             };
         }
@@ -130,6 +161,7 @@ impl Observation {
             head: head_path(&masked, at + 1),
             lines,
             digest,
+            order: order_digest(&masked, ours),
             raw_heads,
         }
     }
@@ -141,6 +173,7 @@ impl Observation {
             head: "writer failed".into(),
             lines: 0,
             digest: String::new(),
+            order: String::new(),
             raw_heads,
         }
     }
@@ -163,7 +196,10 @@ impl Observation {
     /// A line to paste into the allowlist for this board.
     pub fn suggestion(&self, path: &str) -> String {
         let diff = if self.kind == Kind::Differs {
-            format!(", lines = {}, digest = \"{}\"", self.lines, self.digest)
+            format!(
+                ", lines = {}, digest = \"{}\", order = \"{}\"",
+                self.lines, self.digest, self.order
+            )
         } else {
             String::new()
         };
@@ -220,12 +256,15 @@ pub fn check_pending(
                 entry.head, seen.head
             ));
         } else if seen.kind == Kind::Differs
-            && (entry.lines != Some(seen.lines) || entry.digest.as_ref() != Some(&seen.digest))
+            && (entry.lines != Some(seen.lines)
+                || entry.digest.as_ref() != Some(&seen.digest)
+                || entry.order.as_ref() != Some(&seen.order))
         {
             problems.push(format!(
-                "{path} differs in other lines than its entry pins (lines {:?}, digest {:?}; now \
-                 lines = {}, digest = \"{}\"); if that is expected, update the entry",
-                entry.lines, entry.digest, seen.lines, seen.digest
+                "{path} differs in other lines, or has lines in another order, than its entry \
+                 pins (lines {:?}, digest {:?}, order {:?}; now lines = {}, digest = \"{}\", \
+                 order = \"{}\"); if that is expected, update the entry",
+                entry.lines, entry.digest, entry.order, seen.lines, seen.digest, seen.order
             ));
         }
     }
@@ -256,6 +295,7 @@ mod tests {
             reason: "r".into(),
             lines: Some(1),
             digest: Some("d".into()),
+            order: Some("o".into()),
         }
     }
 
@@ -265,6 +305,7 @@ mod tests {
             head: head.into(),
             lines: 1,
             digest: "d".into(),
+            order: "o".into(),
             raw_heads: raw.iter().map(|s| s.to_string()).collect(),
         }
     }
@@ -380,6 +421,7 @@ mod tests {
             reason: "r".into(),
             lines: Some(before.lines),
             digest: Some(before.digest.clone()),
+            order: Some(before.order.clone()),
         });
         assert!(check_pending("t", &listed, &one(before.clone())).is_ok());
         // The first difference stays where it was; a later line regresses.
@@ -392,10 +434,37 @@ mod tests {
         let bare = table(Pending {
             lines: None,
             digest: None,
+            order: None,
             ..entry(Class::Other, &before.head)
         });
         let err = check_pending("t", &bare, &one(before)).unwrap_err();
         assert!(err.contains("digest"), "{err}");
+    }
+
+    #[test]
+    fn a_line_that_only_moves_fails() {
+        let input = "";
+        let expected = "(a\n\t(b 1)\n\t(c 2)\n\t(d 3)\n\t(e 4)\n)\n";
+        let ours = "(a\n\t(b 9)\n\t(c 2)\n\t(d 3)\n\t(e 4)\n)\n";
+        let before = Observation::observe(expected, ours, input, vec![]);
+        let listed = table(Pending {
+            class: Class::Other,
+            head: before.head.clone(),
+            reason: "r".into(),
+            lines: Some(before.lines),
+            digest: Some(before.digest.clone()),
+            order: Some(before.order.clone()),
+        });
+        assert!(check_pending("t", &listed, &one(before.clone())).is_ok());
+        // Two lines swap places: every line is still there as often as before, and the first
+        // difference is where it was.
+        let swapped = "(a\n\t(b 9)\n\t(d 3)\n\t(c 2)\n\t(e 4)\n)\n";
+        let after = Observation::observe(expected, swapped, input, vec![]);
+        assert_eq!(after.head, before.head);
+        assert_eq!((after.lines, &after.digest), (before.lines, &before.digest));
+        assert_ne!(after.order, before.order);
+        let err = check_pending("t", &listed, &one(after)).unwrap_err();
+        assert!(err.contains("order"), "{err}");
     }
 
     #[test]

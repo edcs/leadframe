@@ -110,8 +110,9 @@ fn input_conversion_matches_kicad() {
         };
         observed.insert(entry.path.clone(), seen);
     }
-    oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
+    // The report comes first, so a failure still leaves it behind.
     report_conversion(&root, &observed, &pending);
+    oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
     if skipped == 0
         && let Err(e) = check_pending("conversion_pending", &pending, &observed)
     {
@@ -187,7 +188,7 @@ fn board_writer_keeps_current_version_boards() {
         }
         // A board an earlier KiCad saved can have its zones in another order, which KiCad 11
         // changes on its next save: the writer is expected to give the zones in KiCad 11's.
-        let sorted_like_kicad_11 = |text: &str| {
+        let sorted_like_kicad_11 = |text: &str| -> Result<String, String> {
             let out = board_writer(text)?;
             Ok(if out == sort_zones(text) {
                 text.to_string()
@@ -195,10 +196,18 @@ fn board_writer_keeps_current_version_boards() {
                 out
             })
         };
-        results.push((
-            entry.clone(),
-            check_self_roundtrip(entry, &sorted_like_kicad_11),
-        ));
+        // A board whose items a hand edit put out of KiCad's order comes back in KiCad's: the
+        // writer must give the same lines, moved.
+        let out_of_order = excused.non_kicad_order.contains_key(&entry.path);
+        let writer = |text: &str| -> Result<String, String> {
+            let out = sorted_like_kicad_11(text)?;
+            Ok(if out_of_order && same_lines_in_any_order(&out, text) {
+                text.to_string()
+            } else {
+                out
+            })
+        };
+        results.push((entry.clone(), check_self_roundtrip(entry, &writer)));
     }
     assert!(
         !results.is_empty(),
@@ -209,6 +218,16 @@ fn board_writer_keeps_current_version_boards() {
         results.len()
     );
     assert_all(results);
+}
+
+/// True when `a` and `b` hold the same lines, whatever their order.
+fn same_lines_in_any_order(a: &str, b: &str) -> bool {
+    let sorted = |text: &str| {
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        lines.sort();
+        lines
+    };
+    sorted(a) == sorted(b)
 }
 
 /// The top-level sections the board reader turns into board fields. The writer rebuilds
@@ -481,6 +500,21 @@ fn sort_zones(text: &str) -> String {
     joined
 }
 
+/// The string atoms of one S-expression form, such as `(net "a")`, with their escapes undone.
+/// A form that doesn't parse has none.
+fn string_atoms(form: &str) -> Vec<String> {
+    match lf_sexpr::parse(form) {
+        Ok(lf_sexpr::Node::List(items)) => items
+            .into_iter()
+            .filter_map(|n| match n {
+                lf_sexpr::Node::Str(s) => Some(s),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The sort `PCB_TRACK::cmp_tracks` gives a run of tracks, arcs and vias in a KiCad-formatted
 /// board: by net name, layer, type, then UUID. A board saved by an older KiCad has them in
 /// another order, which KiCad 11 changes on its next save, so the expected side is sorted the
@@ -503,19 +537,11 @@ fn sort_tracks(text: &str) -> String {
                 // Only the block's own children, not what a padstack nests.
                 block.iter().find_map(|l| {
                     l.strip_prefix("\t\t")
-                        .filter(|rest| !rest.starts_with('\t'))
-                        .and_then(|rest| rest.strip_prefix(prefix))
+                        .filter(|rest| !rest.starts_with('\t') && rest.starts_with(prefix))
                         .map(str::to_string)
                 })
             };
-            let quoted = |s: String| -> Vec<String> {
-                s.trim_end_matches(')')
-                    .split('"')
-                    .skip(1)
-                    .step_by(2)
-                    .map(str::to_string)
-                    .collect()
-            };
+            let quoted = |form: String| string_atoms(&form);
             let net = find("(net ").map(quoted).unwrap_or_default();
             let layer_name = find("(layer ")
                 .or_else(|| find("(layers "))
@@ -598,6 +624,12 @@ fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
                     expected = without_footprints(&expected);
                     actual = without_footprints(&actual);
                 }
+                if excused.non_kicad_order.contains_key(&entry.path) {
+                    // Out of KiCad's item order by hand: the writer sorts them, so the lines
+                    // must match whatever their order.
+                    expected.sort_unstable();
+                    actual.sort_unstable();
+                }
                 if expected != actual {
                     let line = expected
                         .iter()
@@ -626,5 +658,33 @@ fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
         "{} board(s) differ:\n{}",
         failures.len(),
         failures.join("\n")
+    );
+}
+
+#[test]
+fn string_atoms_undo_escapes_in_a_net_name() {
+    assert_eq!(string_atoms(r#"(net "a\"b")"#), ["a\"b"]);
+    assert_eq!(string_atoms(r#"(net "a\\")"#), ["a\\"]);
+    assert_eq!(string_atoms(r#"(layers "F.Cu" "B.Cu")"#), ["F.Cu", "B.Cu"]);
+    assert!(string_atoms("(net 3)").is_empty());
+}
+
+#[test]
+fn tracks_sort_by_net_names_that_contain_a_quote() {
+    let track = |net: &str, uuid: &str| {
+        format!(
+            "\t(segment\n\t\t(net \"{net}\")\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"{uuid}\")\n\t)\n"
+        )
+    };
+    // `a"` sorts before `a"b`, though a split on the quote sees the same first atom for both.
+    let text = format!(
+        "(kicad_pcb\n{}{})\n",
+        track("a\\\"b", "2"),
+        track("a\\\"", "1")
+    );
+    let sorted = sort_tracks(&text);
+    assert!(
+        sorted.find("\"1\"").unwrap() < sorted.find("\"2\"").unwrap(),
+        "{sorted}"
     );
 }

@@ -9,13 +9,14 @@ use std::path::Path;
 
 use lf_conformance::Entry;
 use lf_conformance::oracle;
+use lf_conformance::scratch::scratch_dir;
 
 #[test]
 fn runner_copies_upgrades_stores_by_hash_and_records_version() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let cli = fixtures.join("fake-kicad-cli.sh");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/oracle-runner-test");
-    fs::remove_dir_all(&root).ok();
+    let root = scratch_dir("oracle-runner-test");
+    let root = root.path();
     fs::create_dir_all(root.join("boards")).unwrap();
     let board = "(kicad_pcb (version 20261031) (generator \"x\"))\n";
     fs::write(root.join("boards/a.kicad_pcb"), board).unwrap();
@@ -27,24 +28,21 @@ fn runner_copies_upgrades_stores_by_hash_and_records_version() {
         source: "test".into(),
     };
 
-    let summary = oracle::run(&root, &[&entry], &cli).unwrap();
+    let summary = oracle::run(root, &[&entry], &cli).unwrap();
     assert_eq!(summary.generated, 1);
 
-    let stored = oracle::expected_path(&root, board.as_bytes());
+    let stored = oracle::expected_path(root, board.as_bytes());
     assert_eq!(fs::read_to_string(&stored).unwrap(), board);
     let record = fs::read_to_string(root.join("target/oracle/oracle.toml")).unwrap();
     assert!(record.contains("fake-kicad-cli 0.0.0"), "{record}");
 
-    let again = oracle::run(&root, &[&entry], &cli).unwrap();
+    let again = oracle::run(root, &[&entry], &cli).unwrap();
     assert_eq!((again.generated, again.cached), (0, 1));
-    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
 fn runner_reports_a_failing_cli() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/oracle-runner-missing");
-    fs::create_dir_all(&root).unwrap();
+    let root = scratch_dir("oracle-runner-missing");
     let err = oracle::run(&root, &[], Path::new("/nonexistent/kicad-cli")).unwrap_err();
     assert!(err.contains("version"), "{err}");
-    fs::remove_dir_all(&root).ok();
 }

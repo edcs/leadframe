@@ -9,7 +9,6 @@ use std::path::Path;
 use std::process::Command;
 
 use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, PadShape, PcbLayerId};
-use lf_conformance::manifest::workspace_root;
 use lf_geom::{Vector2I, ki_round};
 use lf_pcb_io::write_board;
 
@@ -229,8 +228,7 @@ pub fn check_footprint_with_kicad(
     let side = if fp.is_flipped() { "bottom" } else { "top" };
     let ours = write_board(board).unwrap();
 
-    let dir = workspace_root().join("target/tmp").join(name);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = lf_conformance::scratch::scratch_dir(name);
     let saved = dir.join("board.kicad_pcb");
     std::fs::write(&saved, &ours).unwrap();
 
@@ -268,6 +266,5 @@ pub fn check_footprint_with_kicad(
     std::fs::write(&resaved, &ours).unwrap();
     run(cli, &["pcb", "upgrade", "--force"], &resaved);
     assert_eq!(std::fs::read_to_string(&resaved).unwrap(), ours);
-    std::fs::remove_dir_all(&dir).ok();
     theirs
 }

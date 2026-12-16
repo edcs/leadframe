@@ -370,15 +370,15 @@ mod tests {
 
     #[test]
     fn output_cached_from_another_package_is_cleared() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/oracle-stale");
-        fs::remove_dir_all(&root).ok();
-        let expected = oracle_dir(&root).join("expected");
+        let root = crate::scratch::scratch_dir("oracle-stale");
+        let root = root.path();
+        let expected = oracle_dir(root).join("expected");
         let cache = |package: Option<&str>| {
             fs::create_dir_all(&expected).unwrap();
             fs::write(expected.join("a.kicad_pcb"), "(kicad_pcb)").unwrap();
             let record = package.map_or(String::new(), |p| format!("package = \"{p}\"\n"));
             fs::write(
-                oracle_dir(&root).join("oracle.toml"),
+                oracle_dir(root).join("oracle.toml"),
                 format!("kicad_cli_version = \"10.99.0\"\n{record}"),
             )
             .unwrap();
@@ -387,29 +387,28 @@ mod tests {
         let new = "kicad-nightly-10.99.0-1.20261215gitabcdef0.fc45.x86_64";
 
         cache(Some(old));
-        assert_eq!(clear_stale(&root, Some(old)).unwrap(), None);
+        assert_eq!(clear_stale(root, Some(old)).unwrap(), None);
         assert!(expected.join("a.kicad_pcb").exists());
-        assert_eq!(clear_stale(&root, None).unwrap(), None);
+        assert_eq!(clear_stale(root, None).unwrap(), None);
         assert!(expected.join("a.kicad_pcb").exists());
-        assert_eq!(clear_stale(&root, Some(new)).unwrap().as_deref(), Some(old));
+        assert_eq!(clear_stale(root, Some(new)).unwrap().as_deref(), Some(old));
         assert!(!expected.exists());
 
         cache(None);
         assert_eq!(
-            clear_stale(&root, Some(new)).unwrap().as_deref(),
+            clear_stale(root, Some(new)).unwrap().as_deref(),
             Some("unknown")
         );
         assert!(!expected.exists());
-        fs::remove_dir_all(&root).ok();
     }
 
     #[test]
     fn the_recorded_package_reads_back() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/oracle-record");
+        let dir = crate::scratch::scratch_dir("oracle-record");
+        let dir = dir.path();
         fs::create_dir_all(dir.join("corpus")).unwrap();
         let package = "kicad-nightly-10.99.0-1.fc45.x86_64";
-        fs::write(recorded_path(&dir), record_text(package)).unwrap();
-        assert_eq!(recorded_package(&dir).unwrap(), package);
-        fs::remove_dir_all(&dir).ok();
+        fs::write(recorded_path(dir), record_text(package)).unwrap();
+        assert_eq!(recorded_package(dir).unwrap(), package);
     }
 }
