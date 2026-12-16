@@ -94,6 +94,9 @@ pub struct Allowlist {
     /// Older boards with every family typed whose re-save by KiCad differs from our output.
     #[serde(default)]
     pub resave_pending: BTreeMap<String, Pending>,
+    /// Boards the open-time lossy check refuses to save, each with why.
+    #[serde(default)]
+    pub lossy_refused: BTreeMap<String, String>,
 }
 
 /// Why a board is on a `*_pending` list.

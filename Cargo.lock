@@ -900,6 +900,7 @@ dependencies = [
 name = "lf-conformance"
 version = "0.0.0"
 dependencies = [
+ "lf-api",
  "lf-board",
  "lf-geom",
  "lf-pcb-io",

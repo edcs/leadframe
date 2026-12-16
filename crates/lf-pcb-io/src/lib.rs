@@ -17,7 +17,7 @@ pub mod save;
 pub mod writer;
 
 pub use format::footprint::str_num_cmp;
-pub use normalise::normalise_as_saved;
+pub use normalise::{normalise_as_saved, normalise_as_saved_keeping_keys};
 pub use project::parse_project;
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::read_project;

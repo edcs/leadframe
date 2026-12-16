@@ -778,3 +778,30 @@ fn paths_outside_the_workspace_are_refused_alike() {
         ErrorCode::NotFound
     );
 }
+
+/// Items with no UUID get keys in read order, and the writer sorts them, so a written board
+/// reads back with its UUID-less items under other keys. That isn't a loss.
+#[test]
+fn uuidless_items_in_another_order_are_not_lossy() {
+    for version in ["20261031", "20240108"] {
+        let text = format!(
+            "(kicad_pcb (version {version}) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+             (gr_line (start 10 0) (end 20 0) (layer \"F.SilkS\") (stroke (width 0.1) (type solid)))\n\
+             (gr_line (start 0 0) (end 5 0) (layer \"F.SilkS\") (stroke (width 0.1) (type solid)))\n)\n"
+        );
+        let board = lf_pcb_io::read_board(&text).unwrap();
+        assert_eq!(lf_api::document::lossy_reason(&board), None, "{version}");
+    }
+}
+
+/// A real loss is still found: the writer never writes a legacy net class, which KiCad moves
+/// to the project file.
+#[test]
+fn a_legacy_net_class_is_lossy() {
+    let text = "(kicad_pcb (version 20171130) (host pcbnew 5.1.0)\n\
+                (net 0 \"\")\n\
+                (net_class Default \"kept in the board file\" (clearance 0.3))\n)\n";
+    let board = lf_pcb_io::read_board(text).unwrap();
+    let reason = lf_api::document::lossy_reason(&board).expect("a loss");
+    assert!(reason.contains("net classes"), "{reason}");
+}

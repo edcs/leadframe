@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE::GetWidth, GetStroke), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatBoardLayers, formatLayers, the teardrop case of format( const ZONE* )), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLayer, the `*.Cu` layer mask, the teardrop UUID loop in parseZONE) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE::GetWidth, GetStroke), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatBoardLayers, formatLayers, the teardrop case of format( const ZONE* ), the layers, island area and clearance of format( const ZONE* ), the zone layer connections and primitives of format( const PAD* ) and format( const PCB_VIA* ), format( const PCB_REFERENCE_IMAGE* ), the 3D models of format( const FOOTPRINT* ), formatSetup, WriteEmbeddedFiles, formatNetChains), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLayer, the `*.Cu` layer mask, the teardrop UUID loop in parseZONE) @ 2608f6001b
 // Deliberate differences: KiCad has no such function; its save and load do these things one item at a time. Here they are gathered so a caller can tell what a save changes on purpose from what it would lose. Teardrop zones get their UUIDs in board-children order, then by footprint; a reader meets them in the written order, which differs only when two teardrops share a layer and every vertex.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -7,8 +7,12 @@
 use std::collections::BTreeSet;
 
 use lf_board::{
-    Board, BoardChild, BoardItem, ItemId, Kiid, LayerDef, LayerSet, LayerType, PcbLayerId, Stroke,
+    Board, BoardChild, BoardItem, ItemId, Kiid, LayerDef, LayerSet, LayerTable, LayerType,
+    PcbLayerId, Stroke,
 };
+
+use lf_board::{EmbeddedFileType, IslandRemovalMode, LineStyle, PadAttrib, ZoneLayerOverride};
+use lf_geom::{format_double, format_g};
 
 use crate::parse::zone::teardrop_uuid_name;
 
@@ -31,13 +35,37 @@ use crate::parse::zone::teardrop_uuid_name;
 ///   back user layer, and writes its name from `GetLayerName`, which falls back to the
 ///   standard name; it writes no `hide` (pcb_io_kicad_sexpr.cpp:788-835). `parseLayer` reads
 ///   that back, so a nameless layer gets its standard name, `user` reads as undefined and every
-///   layer is visible.
+///   layer is visible. Layers enabled but not written are gone.
+/// - **The setup.** See `normalise_setup`: legacy via tenting and the default stackup.
+/// - **Zones, pads and vias.** See `normalise_zone`, `normalise_pad` and `normalise_via`:
+///   layers the board hasn't enabled, the island area outside its mode, a rule area's
+///   clearance, zone layer connections and proxy primitive widths.
+/// - **Rounded values.** A reference image's scale and opacity (`%g`) and a 3D model's
+///   offset, scale, rotation and opacity come back as the text the writer gave them.
+/// - **Embedded files.** A file with no data isn't written; a footprint's files are written
+///   with the board's.
+/// - **Nets.** The current format has no net list, so a net nothing names is gone, and a net
+///   chain's terminal pads read from the file aren't written (`GetTerminalPad`).
 pub fn normalise_as_saved(board: &Board) -> Board {
+    let mut board = normalise_as_saved_keeping_keys(board);
+    rekey_teardrops(&mut board);
+    board
+}
+
+/// [`normalise_as_saved`] without moving teardrop zones to the keys a load of the saved file
+/// would give them: what a round trip through [`crate::write_board_transport`], which keeps
+/// every key, changes on purpose.
+pub fn normalise_as_saved_keeping_keys(board: &Board) -> Board {
     let mut board = board.clone();
     normalise_layers(&mut board);
+    normalise_setup(&mut board);
     let cu_board = all_cu(board.layers.copper_layer_count());
     let fr_bk = LayerSet::from_layers(&[PcbLayerId::F_CU, PcbLayerId::B_CU]);
     let ids: Vec<ItemId> = board.items().map(|(id, _)| *id).collect();
+    let copper_count = board.layers.copper_layer_count();
+    let cu_stack = board.layers.cu_stack();
+    let enabled: Vec<PcbLayerId> = board.layers.iter().map(|(id, _)| id).collect();
+    let mut moved_files = Vec::new();
     for id in &ids {
         match board.item_mut(id) {
             Some(BoardItem::Shape(shape)) => clamp(&mut shape.stroke),
@@ -48,13 +76,194 @@ pub fn normalise_as_saved(board: &Board) -> Board {
                 if copper == cu_board.0 || copper == fr_bk.0 {
                     pad.set_layer_set(LayerSet(mask.0 | LayerSet::all_cu_mask().0));
                 }
+                normalise_pad(pad, &cu_stack);
             }
-            Some(BoardItem::Zone(zone)) if zone.is_teardrop_area() => zone.name.clear(),
+            Some(BoardItem::Via(via)) => normalise_via(via, copper_count, &cu_stack),
+            Some(BoardItem::Zone(zone)) => normalise_zone(zone, &enabled),
+            Some(BoardItem::ReferenceImage(image)) => {
+                // Written with `%g` (six significant digits) when they aren't the default.
+                if image.scale != 1.0 {
+                    image.scale = through(&format_g(image.scale, 6));
+                }
+                if image.opacity < 1.0 {
+                    image.opacity = through(&format_g(image.opacity, 6));
+                }
+            }
+            Some(BoardItem::Footprint(fp)) => {
+                for model in &mut fp.models {
+                    for v in [&mut model.offset, &mut model.scale, &mut model.rotation] {
+                        round_xyz(v);
+                    }
+                    if model.opacity != 1.0 {
+                        model.opacity = through(&format!("{:.4}", model.opacity));
+                    }
+                }
+                if let Some(body) = &mut fp.body {
+                    for v in [&mut body.offset, &mut body.scale, &mut body.rotation] {
+                        round_xyz(v);
+                    }
+                }
+                // A footprint on a board writes only the files that have data, without it;
+                // the data goes in the board's own list, and the reader finds it there.
+                fp.embedded_files.retain(|_, f| !f.data.is_empty());
+                moved_files.extend(fp.embedded_files.values().cloned());
+            }
             _ => {}
         }
     }
-    rekey_teardrops(&mut board);
+    // `format_board_embedded`: the board's files, less fonts unless fonts are embedded, then
+    // the footprints' files the board doesn't have yet. Only files with data are written.
+    let embedded_fonts = board.embedded_fonts;
+    board.embedded_files.retain(|_, f| {
+        !f.data.is_empty() && (embedded_fonts || f.file_type != EmbeddedFileType::Font)
+    });
+    for file in moved_files {
+        board
+            .embedded_files
+            .entry(file.name.clone())
+            .or_insert(file);
+    }
+    // The current format has no net list: a net comes back only if an item or a net chain
+    // names it, as in KiCad, which writes no `net` section either.
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    for (_, item) in board.items() {
+        let net = match item {
+            BoardItem::Track(t) => t.net.as_ref(),
+            BoardItem::Arc(a) => a.track.net.as_ref(),
+            BoardItem::Via(v) => v.net.as_ref(),
+            BoardItem::Shape(s) => s.net.as_ref(),
+            BoardItem::TextBox(t) => t.shape.net.as_ref(),
+            BoardItem::Pad(p) => p.net.as_ref(),
+            BoardItem::Zone(z) => z.net.as_ref(),
+            _ => None,
+        };
+        if let Some(net) = net {
+            used.insert(net.clone());
+        }
+    }
     board
+        .nets
+        .retain(|n| !n.net_chain.is_empty() || used.contains(&n.name));
+    // `GetTerminalPad` is null unless the pads were set in this session, so a net chain's
+    // terminal pads read from the file aren't written (the net-chain ruling follows KiCad).
+    for net in &mut board.nets {
+        if !net.terminal_pads_set {
+            net.terminal_pads = [None, None];
+        }
+    }
+    board
+}
+
+/// A value as the reader gets it back from the text the writer gave it.
+fn through(text: &str) -> f64 {
+    text.parse().unwrap_or_default()
+}
+
+/// A 3D model's `(xyz ...)`, written with `FormatDouble2Str`.
+fn round_xyz(v: &mut [f64; 3]) {
+    for c in v {
+        *c = through(&format_double(*c));
+    }
+}
+
+/// What a pad's save and load change: `zone_layer_connections` and proxy primitives.
+fn normalise_pad(pad: &mut lf_board::Pad, cu_stack: &[PcbLayerId]) {
+    // A plated pad that removes unconnected layers writes the layers forced flashed, and the
+    // parser forces every other copper layer of the pad to no zone connection.
+    if pad.attribute() == PadAttrib::Pth && pad.remove_unconnected() {
+        let flashed: Vec<PcbLayerId> = cu_stack
+            .iter()
+            .copied()
+            .filter(|l| pad.zone_layer_override(*l) == ZoneLayerOverride::ForceFlashed)
+            .collect();
+        for id in 0..PcbLayerId::COUNT {
+            pad.set_zone_layer_override(PcbLayerId(id), ZoneLayerOverride::None);
+        }
+        let cu = LayerSet(pad.layer_set().0 & LayerSet::all_cu_mask().0);
+        for layer in cu.seq() {
+            pad.set_zone_layer_override(layer, ZoneLayerOverride::ForceNoZoneConnection);
+        }
+        for layer in flashed {
+            pad.set_zone_layer_override(layer, ZoneLayerOverride::ForceFlashed);
+        }
+    }
+    // A proxy primitive (`gr_bbox`, `gr_vector`) is written without a width, so it reads back
+    // with the parser's default: none when filled, `DEFAULT_LINE_WIDTH` otherwise.
+    for primitive in pad.padstack.all_primitives_mut() {
+        if primitive.is_proxy_item {
+            let width = if primitive.shape.is_any_fill() {
+                0
+            } else {
+                crate::parse::pcb_shape::default_line_width()
+            };
+            primitive.shape.stroke = Stroke::new(width, LineStyle::Solid);
+        }
+    }
+}
+
+/// A via that removes unconnected layers: as for a pad, the layers forced flashed are
+/// written and every other copper layer of the via reads back as no zone connection.
+fn normalise_via(via: &mut lf_board::Via, copper_count: usize, cu_stack: &[PcbLayerId]) {
+    if !via.remove_unconnected() {
+        return;
+    }
+    let flashed: Vec<PcbLayerId> = cu_stack
+        .iter()
+        .copied()
+        .filter(|l| via.zone_layer_override(*l) == ZoneLayerOverride::ForceFlashed)
+        .collect();
+    for id in 0..PcbLayerId::COUNT {
+        via.set_zone_layer_override(PcbLayerId(id), ZoneLayerOverride::None);
+    }
+    for layer in via.copper_layers(copper_count) {
+        via.set_zone_layer_override(layer, ZoneLayerOverride::ForceNoZoneConnection);
+    }
+    for layer in flashed {
+        via.set_zone_layer_override(layer, ZoneLayerOverride::ForceFlashed);
+    }
+}
+
+/// What a zone's save and load change:
+///
+/// - **Teardrops.** The writer leaves out a teardrop zone's name.
+/// - **Layers.** `format( const ZONE* )` writes only the zone's layers the board has enabled.
+/// - **Island area.** `island_area_min` is written only in the area removal mode, so in the
+///   others it reads back as the default.
+/// - **Rule areas.** A rule area writes its clearance as 0 (`GetLocalClearance`).
+fn normalise_zone(zone: &mut lf_board::Zone, enabled: &[PcbLayerId]) {
+    if zone.is_teardrop_area() {
+        zone.name.clear();
+    }
+    let layers = zone.layer_set();
+    let kept = LayerSet::from_layers(
+        &layers
+            .seq()
+            .into_iter()
+            .filter(|l| enabled.contains(l))
+            .collect::<Vec<_>>(),
+    );
+    if kept.count() > 0 && kept != layers {
+        // The reader sets the layers first and then reads each layer's fill and properties.
+        let (filled, islands, is_filled) =
+            (zone.filled.clone(), zone.islands.clone(), zone.is_filled);
+        zone.set_layer_set(kept);
+        for (layer, fill) in filled {
+            if kept.contains(layer) {
+                zone.filled.insert(layer, fill);
+            }
+        }
+        zone.islands = islands
+            .into_iter()
+            .filter(|(l, _)| kept.contains(*l))
+            .collect();
+        zone.is_filled = is_filled;
+    }
+    if zone.island_removal_mode != IslandRemovalMode::Area {
+        zone.min_island_area = lf_board::Zone::default().min_island_area;
+    }
+    if zone.is_rule_area {
+        zone.zone_clearance = 0;
+    }
 }
 
 /// The layer table as `formatBoardLayers` writes it and `parseLayer` reads it back.
@@ -92,8 +301,31 @@ fn normalise_layers(board: &mut Board) {
             (id, def)
         })
         .collect();
+    // Only the written layers come back: a layer enabled but never written (Rescue, in the
+    // table of a board whose file had no `layers`) is gone after a load.
+    let mut table = LayerTable::empty();
     for (id, def) in defs {
-        board.layers.set_layer(id, def);
+        table.set_layer(id, def);
+    }
+    board.layers = table;
+}
+
+/// What the setup section changes on a save and a load:
+///
+/// - **Legacy via tenting.** `parseSetup` turns an old file's `viasonmask` plot parameter into
+///   via tenting (`GetLegacyPlotViaOnMaskLayer`, parser.cpp), and `PCB_PLOT_PARAMS::Format`
+///   never writes it, so it reads back unset.
+/// - **The default stackup.** `parseSetup` builds the default stackup for a board whose file
+///   has no `stackup`. A file without a `setup` section never reaches that, but the saved file
+///   has one, so the board reads back with the default stackup.
+fn normalise_setup(board: &mut Board) {
+    board.design_settings.plot_params.plot_via_on_mask_layer = None;
+    if !board.design_settings.has_stackup {
+        let bds = &mut board.design_settings;
+        let source = bds.stackup.clone();
+        bds.stackup.items.clear();
+        bds.stackup
+            .build_default_stackup_list(&board.layers, bds.board_thickness, &source);
     }
 }
 

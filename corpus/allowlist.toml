@@ -128,3 +128,18 @@
 "vendor/kicad/qa/data/pcbnew/soldermask_track_to_pad.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
 "vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb" = { class = "other", head = "kicad_pcb > layers > 9", reason = "KiCad's own upgrade of the original writes (9 \"F.Adhes\" user), as the model does, but reading that back gives the layer its standard name F.Adhesive, so a re-save adds it; KiCad is not a fixed point here" }
 "vendor/kicad/qa/data/pcbnew/tracks_arcs_vias.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none (an older footprint text)" }
+
+# Boards the lossy check refuses to save, with why. Saving would lose what is named.
+[lossy_refused]
+"vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb" = "dimension text position moves on a save and load"
+"vendor/kicad/demos/royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb" = "dimension text position moves on a save and load"
+"vendor/kicad/qa/data/pcbnew/c4_motherboard.kicad_pcb" = "legacy design rules in the setup, which KiCad moves to the project file"
+"vendor/kicad/qa/data/pcbnew/issue18839.kicad_pcb" = "legacy net classes, which KiCad moves to the project file"
+"vendor/kicad/qa/data/pcbnew/issue24175/issue24175.kicad_pcb" = "footprint field position drifts by 1 nm through the footprint rotation"
+"vendor/kicad/qa/data/pcbnew/issue4139.kicad_pcb" = "legacy design rules in the setup, which KiCad moves to the project file"
+"vendor/kicad/qa/data/pcbnew/issue4257.kicad_pcb" = "legacy design rules in the setup, which KiCad moves to the project file"
+"vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_fail.kicad_pcb" = "legacy net classes, which KiCad moves to the project file"
+"vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_pass.kicad_pcb" = "legacy net classes, which KiCad moves to the project file"
+"vendor/kicad/qa/data/pcbnew/line_ending_zone_flood/line_ending_zone_flood.kicad_pcb" = "legacy net classes, which KiCad moves to the project file"
+"vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb" = "legacy design rules in the setup, which KiCad moves to the project file"
+"vendor/kicad/qa/data/pcbnew/stonehenge.kicad_pcb" = "footprint field position drifts by 1 nm through the footprint rotation"
