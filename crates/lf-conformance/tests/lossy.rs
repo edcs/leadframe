@@ -15,8 +15,7 @@ use lf_conformance::{Allowlist, Manifest};
 const FIRST_KICAD_6_FORMAT: u32 = 20211014;
 
 /// Every corpus board the writer can save (it reads, and one from KiCad 6.0 on holds no raw
-/// node) is
-/// one the lossy check lets save, unless it is listed under `[lossy_refused]` in
+/// node) is one the lossy check lets save, unless it is listed under `[lossy_refused]` in
 /// `corpus/allowlist.toml` with the reason. A listed board that the check starts to accept
 /// fails too, so the list stays exact.
 #[test]

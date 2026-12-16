@@ -13,7 +13,7 @@ use crate::manifest::workspace_root;
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// A fresh, empty directory under `target/tmp` (never `/tmp`), named from `name`, the process id
-/// and a counter, so concurrent runs and tests never share one. It is removed when dropped.
+/// and a counter, so concurrent runs and tests never share one. It is removed when dropped, unless the thread is panicking.
 #[derive(Debug)]
 pub struct Scratch(PathBuf);
 
@@ -49,6 +49,14 @@ impl AsRef<Path> for Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        // A failing test keeps its files, so the saved board and KiCad's re-save can be read.
+        if std::thread::panicking() {
+            eprintln!(
+                "scratch directory kept for inspection: {}",
+                self.0.display()
+            );
+            return;
+        }
         std::fs::remove_dir_all(&self.0).ok();
     }
 }
