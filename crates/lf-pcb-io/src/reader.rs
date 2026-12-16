@@ -234,10 +234,11 @@ mod tests {
         assert!(!pad_key.is_nil());
         assert_eq!(
             board.item(&pad_key),
-            Some(&BoardItem::Pad(Pad {
-                uuid: Some(kiid(A)),
-                ..Pad::default()
-            }))
+            Some(&BoardItem::Pad(Box::new({
+                let mut pad = Pad::default();
+                pad.uuid = Some(kiid(A));
+                pad
+            })))
         );
         assert!(matches!(
             board.item(&kiid(A)),

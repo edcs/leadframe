@@ -44,6 +44,37 @@ impl PcbLayerId {
         self.0 >= Self::F_CU.0 && self.0 <= Self::IN30_CU.0 && self.0 & 1 == 0
     }
 
+    /// `::FlipLayer`: the layer on the other side. Inner copper layers swap only on a board
+    /// with at least four copper layers; layers with no partner stay as they are.
+    pub fn flipped(self, copper_layer_count: usize) -> PcbLayerId {
+        let pairs = [
+            (Self::B_CU, Self::F_CU),
+            (Self::B_SILKS, Self::F_SILKS),
+            (Self::B_ADHES, Self::F_ADHES),
+            (Self::B_MASK, Self::F_MASK),
+            (Self::B_PASTE, Self::F_PASTE),
+            (Self::B_CRTYD, Self::F_CRTYD),
+            (Self::B_FAB, Self::F_FAB),
+        ];
+        for (back, front) in pairs {
+            if self == back {
+                return front;
+            }
+            if self == front {
+                return back;
+            }
+        }
+        let is_copper = self.0 & 1 == 0 && self.0 < Self::COUNT && self.0 >= 0;
+        let count = copper_layer_count as i32;
+        if is_copper && count >= 4 {
+            let inner_index = (self.0 - Self::IN1_CU.0) / 2;
+            let max_index = count - 3;
+            let flipped_index = (count - 3 - inner_index).clamp(0, max_index);
+            return PcbLayerId(Self::IN1_CU.0 + flipped_index * 2);
+        }
+        self
+    }
+
     /// `LSET::Name`: the fixed name a board file uses for the layer.
     pub fn name(self) -> String {
         let fixed = match self {
@@ -361,6 +392,88 @@ impl LayerTable {
         }
     }
 
+    /// `BOARD::recalcOpposites`: each layer's opposite, by layer number. Copper and the
+    /// technical layers pair as `::FlipLayer` pairs them; then front and back user layers pair
+    /// up, first by the part of their user names after the first `.`, then as consecutive
+    /// front/back pairs whose names were both changed.
+    pub fn opposites(&self) -> Vec<PcbLayerId> {
+        let count = self.copper_layer_count();
+        let mut opposite: Vec<PcbLayerId> = (0..PcbLayerId::COUNT)
+            .map(|n| PcbLayerId(n).flipped(count))
+            .collect();
+        let unpaired = |opp: &[PcbLayerId], n: i32| opp[n as usize] == PcbLayerId(n);
+        let side_type = |n: i32| {
+            let t = self.layer_type(PcbLayerId(n));
+            (t == LayerType::Front || t == LayerType::Back).then_some(t)
+        };
+        let user_name = |n: i32| {
+            self.layers
+                .get(&PcbLayerId(n))
+                .map_or(String::new(), |d| d.user_name.clone())
+        };
+        let after_first_dot = |s: &str| {
+            s.split_once('.')
+                .map_or(String::new(), |(_, b)| b.to_string())
+        };
+
+        // Match up similarly named front/back user layers.
+        let mut layer = PcbLayerId::USER_1.0;
+        while layer < PcbLayerId::COUNT {
+            if unpaired(&opposite, layer)
+                && let Some(t) = side_type(layer)
+            {
+                let principal = after_first_dot(&user_name(layer));
+                let mut ii = layer + 2;
+                while ii < PcbLayerId::COUNT {
+                    if unpaired(&opposite, ii)
+                        && let Some(t2) = side_type(ii)
+                        && t2 != t
+                    {
+                        let candidate = after_first_dot(&user_name(ii));
+                        if !candidate.is_empty() && candidate == principal {
+                            opposite[layer as usize] = PcbLayerId(ii);
+                            opposite[ii as usize] = PcbLayerId(layer);
+                            break;
+                        }
+                    }
+                    ii += 2;
+                }
+            }
+            layer += 2;
+        }
+
+        // Match up non-custom-named consecutive front/back user layer pairs.
+        let renamed = |n: i32| {
+            self.layers
+                .get(&PcbLayerId(n))
+                .is_some_and(|d| d.user_name != d.name)
+        };
+        let mut layer = PcbLayerId::USER_1.0;
+        while layer < PcbLayerId::COUNT - 2 {
+            let next = layer + 2;
+            if unpaired(&opposite, layer)
+                && unpaired(&opposite, next)
+                && self.layer_type(PcbLayerId(layer)) == LayerType::Front
+                && self.layer_type(PcbLayerId(next)) == LayerType::Back
+                && renamed(layer)
+                && renamed(next)
+            {
+                opposite[layer as usize] = PcbLayerId(next);
+                opposite[next as usize] = PcbLayerId(layer);
+            }
+            layer += 2;
+        }
+        opposite
+    }
+
+    /// `BOARD::FlipLayer`: the layer's opposite on this board.
+    pub fn flip_layer(&self, layer: PcbLayerId) -> PcbLayerId {
+        if !(0..PcbLayerId::COUNT).contains(&layer.0) {
+            return layer;
+        }
+        self.opposites()[layer.0 as usize]
+    }
+
     /// `LSET::CuStack`: enabled copper layers from front to back: F.Cu, the inner layers
     /// top-down, B.Cu last.
     pub fn cu_stack(&self) -> Vec<PcbLayerId> {
@@ -496,6 +609,38 @@ impl LayerSet {
             nibble_ndx += 1;
         }
         LayerSet(tmp)
+    }
+
+    /// `LSET::Seq`: the set layers in layer-number order.
+    pub fn seq(&self) -> Vec<PcbLayerId> {
+        (0..PcbLayerId::COUNT)
+            .map(PcbLayerId)
+            .filter(|l| self.contains(*l))
+            .collect()
+    }
+
+    /// `LSET::count`.
+    pub fn count(&self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    /// `LSET::SideSpecificMask`: the front and back technical layers and every copper layer.
+    pub fn side_specific_mask() -> LayerSet {
+        let tech = LayerSet::from_layers(&[
+            PcbLayerId::B_SILKS,
+            PcbLayerId::B_MASK,
+            PcbLayerId::B_ADHES,
+            PcbLayerId::B_PASTE,
+            PcbLayerId::B_CRTYD,
+            PcbLayerId::B_FAB,
+            PcbLayerId::F_SILKS,
+            PcbLayerId::F_MASK,
+            PcbLayerId::F_ADHES,
+            PcbLayerId::F_PASTE,
+            PcbLayerId::F_CRTYD,
+            PcbLayerId::F_FAB,
+        ]);
+        tech | LayerSet::all_cu_mask()
     }
 
     /// `LSET::SeqStackupForPlotting`: the set layers in plotting order, bottom to top.

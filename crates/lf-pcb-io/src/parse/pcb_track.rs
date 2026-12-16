@@ -184,7 +184,7 @@ pub(crate) fn parse_arc(node: &Node, ctx: &mut ReadContext) -> Result<ParsedTrac
 }
 
 /// `parseOptBool`: `yes`, `no` or `none`.
-fn parse_opt_bool(args: &[Node], section: &str) -> Result<Option<bool>, ReadError> {
+pub(crate) fn parse_opt_bool(args: &[Node], section: &str) -> Result<Option<bool>, ReadError> {
     match args.first() {
         Some(Node::Symbol(s)) if s == "yes" => Ok(Some(true)),
         Some(Node::Symbol(s)) if s == "no" => Ok(Some(false)),
@@ -195,7 +195,7 @@ fn parse_opt_bool(args: &[Node], section: &str) -> Result<Option<bool>, ReadErro
 
 /// `parseFrontBackOptBool`: the front and back values of `(tenting ...)`, `(covering ...)` and
 /// `(plugging ...)`. `allow_legacy` also takes the old `(tenting front back)` form.
-fn parse_front_back_opt_bool(
+pub(crate) fn parse_front_back_opt_bool(
     args: &[Node],
     allow_legacy: bool,
     section: &str,
@@ -297,7 +297,7 @@ pub(crate) fn parse_teardrop_parameters(
 
 /// `parsePostMachining`: `counterbore` or `countersink`, then `(size ..)`, `(depth ..)` and
 /// `(angle ..)`.
-fn parse_post_machining(
+pub(crate) fn parse_post_machining(
     args: &[Node],
     props: &mut PostMachiningProps,
     section: &str,
@@ -338,7 +338,7 @@ fn look_up_layer_allow_undefined(ctx: &ReadContext, name: &str) -> PcbLayerId {
 }
 
 /// The body of `(backdrill ...)` and `(tertiary_drill ...)`: `(size ..)` and `(layers ..)`.
-fn parse_secondary_drill(
+pub(crate) fn parse_secondary_drill(
     args: &[Node],
     drill: &mut lf_board::DrillProps,
     ctx: &ReadContext,

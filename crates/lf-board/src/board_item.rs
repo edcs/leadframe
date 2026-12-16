@@ -5,12 +5,12 @@
 use crate::{Arc, Field, Footprint, KicadT, Pad, Shape, Text, TextBox, Track, Via, Zone};
 
 /// One typed item in a board's arena.
-// Footprints, fields, shapes, texts and vias are boxed: they are much bigger than the other variants, and every arena
+// Footprints, pads, fields, shapes, texts and vias are boxed: they are much bigger than the other variants, and every arena
 // slot is as wide as the widest variant.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoardItem {
     Footprint(Box<Footprint>),
-    Pad(Pad),
+    Pad(Box<Pad>),
     Track(Track),
     Arc(Arc),
     Via(Box<Via>),

@@ -48,9 +48,10 @@ pub enum BoardError {
     NoSuchItem(ItemId),
     /// The item with this ID isn't a footprint.
     NotAFootprint(ItemId),
-    /// The footprint holds a child of a family not typed yet that a file gives in board
-    /// coordinates (`dimension` or `image`), so it can't be moved or turned without leaving
-    /// that child behind.
+    /// The footprint holds a child of a family not typed yet that it can't carry along: one a
+    /// file gives in board coordinates (`dimension` or `image`) when it moves or turns, or one
+    /// that would also have to mirror and change sides (`zone`, `point`, `table` or `barcode`
+    /// besides those) when it flips.
     UntypedFootprintChild { footprint: ItemId, kind: String },
 }
 
@@ -64,7 +65,7 @@ impl fmt::Display for BoardError {
             BoardError::NotAFootprint(id) => write!(f, "item {id} is not a footprint"),
             BoardError::UntypedFootprintChild { footprint, kind } => write!(
                 f,
-                "footprint {footprint} holds a `{kind}`, which can't move with it yet"
+                "footprint {footprint} holds a `{kind}`, which can't move or flip with it yet"
             ),
         }
     }
@@ -200,7 +201,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Kiid, Pad};
+    use crate::Kiid;
 
     fn header() -> Header {
         Header {
@@ -228,7 +229,7 @@ mod tests {
             .add_item(id(1), BoardItem::Footprint(Box::default()))
             .unwrap();
         board
-            .add_owned_item(id(2), BoardItem::Pad(Pad::default()))
+            .add_owned_item(id(2), BoardItem::Pad(Box::default()))
             .unwrap();
         assert_eq!(board.children.len(), 2);
         assert_eq!(board.children[1], BoardChild::Item(id(1)));
@@ -240,10 +241,10 @@ mod tests {
     fn duplicate_ids_are_refused() {
         let mut board = Board::new(header());
         board
-            .add_item(id(1), BoardItem::Pad(Pad::default()))
+            .add_item(id(1), BoardItem::Pad(Box::default()))
             .unwrap();
         assert_eq!(
-            board.add_item(id(1), BoardItem::Pad(Pad::default())),
+            board.add_item(id(1), BoardItem::Pad(Box::default())),
             Err(BoardError::DuplicateId(id(1)))
         );
         assert_eq!(board.children.len(), 1);
@@ -254,23 +255,23 @@ mod tests {
     fn replace_only_touches_existing_items() {
         let mut board = Board::new(header());
         assert_eq!(
-            board.replace_item(&id(1), BoardItem::Pad(Pad::default())),
+            board.replace_item(&id(1), BoardItem::Pad(Box::default())),
             None
         );
         assert!(board.item(&id(1)).is_none());
         board
             .add_item(id(1), BoardItem::Footprint(Box::default()))
             .unwrap();
-        let old = board.replace_item(&id(1), BoardItem::Pad(Pad::default()));
+        let old = board.replace_item(&id(1), BoardItem::Pad(Box::default()));
         assert_eq!(old, Some(BoardItem::Footprint(Box::default())));
-        assert_eq!(board.item(&id(1)), Some(&BoardItem::Pad(Pad::default())));
+        assert_eq!(board.item(&id(1)), Some(&BoardItem::Pad(Box::default())));
     }
 
     #[test]
     fn remove_drops_the_child_too() {
         let mut board = Board::new(header());
         board
-            .add_item(id(1), BoardItem::Pad(Pad::default()))
+            .add_item(id(1), BoardItem::Pad(Box::default()))
             .unwrap();
         assert!(board.remove_item(&id(1)).is_some());
         assert!(board.children.is_empty());
