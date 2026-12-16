@@ -779,6 +779,26 @@ fn paths_outside_the_workspace_are_refused_alike() {
     );
 }
 
+/// A link named like a board that leads to some other file in the workspace is refused, so a
+/// save can't write a board over that file.
+#[cfg(unix)]
+#[test]
+fn a_board_link_to_another_kind_of_file_is_refused() {
+    let dir = scratch("board_link_to_another_file");
+    std::fs::write(dir.join("notes.txt"), "keep me").unwrap();
+    std::os::unix::fs::symlink(dir.join("notes.txt"), dir.join("notes.kicad_pcb")).unwrap();
+    let mut ws = Workspace::new(&dir);
+    let err = run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "notes.kicad_pcb".into(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument, "{err}");
+    assert!(err.message.contains("notes.txt"), "{err}");
+}
+
 /// Items with no UUID get keys in read order, and the writer sorts them, so a written board
 /// reads back with its UUID-less items under other keys. That isn't a loss.
 #[test]

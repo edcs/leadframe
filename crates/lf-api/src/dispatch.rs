@@ -154,6 +154,14 @@ pub fn locate_board(root: &Path, path: &str) -> Result<(PathBuf, String), ApiErr
     if !exists {
         return Err(ApiError::not_found(format!("{path:?} doesn't exist")));
     }
+    // A link named `.kicad_pcb` can lead to any file in the workspace: the file it leads to
+    // must be a board too, or saving would write a board over it.
+    if inside.extension().is_none_or(|e| e != "kicad_pcb") {
+        return Err(ApiError::invalid(format!(
+            "{path:?} leads to {}, which is not a .kicad_pcb file",
+            inside.display()
+        )));
+    }
     let full = root.join(inside);
     let key = inside
         .components()
