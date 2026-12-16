@@ -94,6 +94,27 @@ pub fn check_skips(skipped: usize, require: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// [`check_skips`] for a test that counts what it compared against the oracle (`what`, such as
+/// "zone"). Nothing compared is a skip when boards had no oracle output and none is required,
+/// and a failure when every board had output, since the gate then checked nothing.
+pub fn check_compared(
+    what: &str,
+    compared: usize,
+    skipped: usize,
+    require: bool,
+) -> Result<(), String> {
+    if compared == 0 && skipped == 0 {
+        return Err(format!(
+            "no {what} was compared, though every board has oracle output"
+        ));
+    }
+    check_skips(skipped, require)?;
+    if compared == 0 {
+        println!("no {what} compared: no board with one has oracle output");
+    }
+    Ok(())
+}
+
 /// True when [`REQUIRE_ORACLE_VAR`] is set to anything but empty or `0`.
 pub fn require_oracle_from_env() -> bool {
     std::env::var(REQUIRE_ORACLE_VAR).is_ok_and(|v| !v.is_empty() && v != "0")
@@ -307,6 +328,28 @@ mod tests {
         assert!(check_skips(0, true).is_ok());
         assert!(check_skips(5, false).is_ok());
         assert!(check_skips(5, true).unwrap_err().contains("5 board(s)"));
+    }
+
+    #[test]
+    fn nothing_compared_skips_only_when_boards_were_skipped_and_not_required() {
+        assert!(check_compared("zone", 3, 0, true).is_ok());
+        assert!(check_compared("zone", 3, 2, false).is_ok());
+        // No oracle output at all and none required: a skip, not a failure.
+        assert!(check_compared("zone", 0, 5, false).is_ok());
+        // Required, a skipped board fails whatever was compared.
+        assert!(
+            check_compared("zone", 0, 5, true)
+                .unwrap_err()
+                .contains("5 board(s)")
+        );
+        assert!(check_compared("zone", 3, 5, true).is_err());
+        // Every board had output and still nothing was compared: the gate is vacuous.
+        assert!(
+            check_compared("zone", 0, 0, false)
+                .unwrap_err()
+                .contains("no zone")
+        );
+        assert!(check_compared("zone", 0, 0, true).is_err());
     }
 
     #[test]
