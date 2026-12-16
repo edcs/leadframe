@@ -947,3 +947,33 @@ fn a_knockout_text_draws_its_box_with_the_text_cut_out() {
         area(&plain)
     );
 }
+
+/// `draw( const PCB_SHAPE* )` with line endings: the body stops short of an arrow by its
+/// length, five line widths, and the arrow's tip sits on the end, five line widths across.
+#[test]
+fn a_segment_draws_its_arrow_ending() {
+    let mut board = Board::new(header());
+    let segment = Shape {
+        kind: ShapeKind::Segment,
+        start: pt(0.0, 0.0),
+        end: pt(10.0, 0.0),
+        layer: PcbLayerId::F_SILKS,
+        stroke: lf_board::Stroke {
+            width: mm(0.2),
+            ..lf_board::Stroke::default()
+        },
+        end_ending: lf_board::stroke_params::LineEnding {
+            style: lf_board::stroke_params::LineEndingStyle::Arrow,
+            ..Default::default()
+        },
+        ..Shape::default()
+    };
+    board
+        .add_item(id(1), BoardItem::Shape(Box::new(segment)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::Board(PcbLayerId::F_SILKS)),
+        [-0.1, -0.5, 10.0, 0.5]
+    );
+}

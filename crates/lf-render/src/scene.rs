@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid, and hatch fills aren't drawn; line endings are drawn by the `line_ending` module. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -19,6 +19,7 @@ use lf_board::{
 mod barcode;
 mod dimension;
 mod image;
+mod line_ending;
 mod marker;
 mod netname;
 pub(crate) use netname::printable_char_count;
@@ -1599,9 +1600,58 @@ fn draw_shape(ctx: &Context, sink: &mut Sink, shape: &Shape, t: Option<Transform
 /// Draws a shape's outline and fill on `target`, through the sink's transform.
 fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLayer) {
     let err = ctx.max_error;
-    let width = f64::from(line_thickness(shape.stroke.width).max(0));
+    let thickness = line_thickness(shape.stroke.width).max(0);
+    let width = f64::from(thickness);
     let filled = shape.fill == FillMode::FilledShape;
     let (s, e) = (point(shape.start), point(shape.end));
+    if line_ending::has_endings(shape) {
+        use line_ending::{Body, ShapePoints};
+        let pts = match shape.kind {
+            ShapeKind::Segment => Some(ShapePoints::Two(s, e)),
+            ShapeKind::Arc => Some(ShapePoints::Three(s, point(shape.arc_mid), e)),
+            ShapeKind::Bezier => Some(ShapePoints::Four([
+                s,
+                point(shape.bezier_c1),
+                point(shape.bezier_c2),
+                e,
+            ])),
+            ShapeKind::Poly if shape.poly.outline_count() > 0 => {
+                let chain = shape.poly.outline(0);
+                let closed = chain.is_closed();
+                poly_contours(&shape.poly, err)
+                    .into_iter()
+                    .next()
+                    .map(|c| ShapePoints::Chain(c, closed))
+            }
+            _ => None,
+        };
+        if let Some(ended) = pts.and_then(|p| line_ending::ended(shape, p, thickness, err)) {
+            let rest = if shape.kind == ShapeKind::Poly {
+                poly_contours(&shape.poly, err)
+                    .into_iter()
+                    .skip(1)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let closed = shape.kind == ShapeKind::Poly && shape.is_closed();
+            sink.draw(target, |m| {
+                if filled && shape.kind == ShapeKind::Poly {
+                    m.add_polygons(&poly_contours(&shape.poly, err));
+                }
+                match &ended.body {
+                    Some(Body::Line(pts)) => m.add_polyline(pts, closed, width, err),
+                    Some(Body::Arc(arc)) => m.add_arc(arc, width, err),
+                    None => {}
+                }
+                for c in &rest {
+                    m.add_polyline(c, true, width, err);
+                }
+                line_ending::draw_ends(m, &ended, thickness, err);
+            });
+            return;
+        }
+    }
     match shape.kind {
         ShapeKind::Segment => sink.draw(target, |m| m.add_segment(s, e, width, err)),
         ShapeKind::Rectangle => {
