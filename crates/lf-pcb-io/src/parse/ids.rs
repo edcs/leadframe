@@ -4,7 +4,7 @@
 
 //! Arena keys for the items of one file.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use lf_board::{ItemId, Kiid};
 use lf_sexpr::Node;
@@ -21,6 +21,10 @@ pub(crate) struct IdAllocator {
     taken: BTreeSet<Kiid>,
     /// The last key handed out.
     last: Option<Kiid>,
+    /// For each base a key was made up from, the last key made up from it. Every key between
+    /// the two is taken, so the next search from that base starts there: a file with many
+    /// copies of one UUID costs linear time, not quadratic.
+    cursors: HashMap<Kiid, Kiid>,
 }
 
 impl IdAllocator {
@@ -43,11 +47,13 @@ impl IdAllocator {
         id
     }
 
-    fn made_up(&mut self, mut id: Kiid) -> Kiid {
+    fn made_up(&mut self, base: Kiid) -> Kiid {
+        let mut id = self.cursors.get(&base).copied().unwrap_or(base);
         while id.is_nil() || self.taken.contains(&id) || self.in_file.contains(&id) {
             id.increment();
         }
         self.taken.insert(id);
+        self.cursors.insert(base, id);
         id
     }
 }
@@ -90,6 +96,26 @@ mod tests {
         );
         let six = kiid("00000000-0000-0000-0000-000000000006");
         assert_eq!(ids.alloc(Some(six)), six);
+    }
+
+    #[test]
+    fn many_copies_of_one_uuid_take_linear_time() {
+        let mut ids = IdAllocator::default();
+        let base = kiid("00000000-0000-0000-0000-000000000005");
+        let start = std::time::Instant::now();
+        let keys: BTreeSet<Kiid> = (0..20_000).map(|_| ids.alloc(Some(base))).collect();
+        assert_eq!(keys.len(), 20_000);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        // The keys are the ones the step-by-step search gives: the base, then the next ones.
+        let mut want = base;
+        for key in &keys {
+            assert_eq!(*key, want);
+            want.increment();
+        }
     }
 
     #[test]
