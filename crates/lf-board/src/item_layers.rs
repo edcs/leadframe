@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::GetLayerSet), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetLayerSet), pcbnew/pcb_track.cpp (PCB_TRACK::GetLayerSet, PCB_VIA::GetLayerSet), pcbnew/pcb_group.cpp (PCB_GROUP::GetLayerSet), pcbnew/pcb_generator.cpp (PCB_GENERATOR::GetLayerSet) @ 2608f6001b
-// Deliberate differences: a via's layer set leaves out the mask layers an untented side adds, since the via model doesn't carry tenting in the form `IsTented` reads. A group's members are found by the UUID the file gave, through the board.
+// Deliberate differences: a via's layer set leaves out the mask layers an untented side adds, since the via model doesn't carry tenting in the form `IsTented` reads. A group's or generator's members are the arena keys the reader resolved them to, and are found by those keys alone; KiCad holds the items themselves.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The layers an item is on, which orders groups and generators in a written file.
@@ -89,12 +89,20 @@ impl Board {
         if depth >= MAX_DEPTH {
             return set;
         }
-        for uuid in members {
-            if let Some(key) = self.resolve_uuid(uuid) {
-                set.0 |= self.layer_set_at(&key, depth + 1).0;
+        for key in members {
+            if self.member(key).is_some() {
+                set.0 |= self.layer_set_at(key, depth + 1).0;
             }
         }
         set
+    }
+
+    /// The item a group or generator member names. The reader resolves each member to its
+    /// item's arena key, so after a load a member is looked up by that key alone, as a replica
+    /// that knows the items by key does. [`Board::resolve_uuid`]'s fallback to another item with
+    /// the same file UUID would find a duplicate once the item under the key is gone.
+    pub fn member(&self, key: &ItemId) -> Option<&BoardItem> {
+        self.item(key)
     }
 
     /// `BOARD::ResolveItem`: the arena key of the item with this file UUID. The item keyed by
@@ -161,7 +169,8 @@ impl Board {
             .members
             .clone()
             .iter()
-            .filter_map(|m| self.resolve_uuid(m))
+            .filter(|m| self.member(m).is_some())
+            .copied()
             .collect();
         for key in members {
             match self.item_mut(&key) {

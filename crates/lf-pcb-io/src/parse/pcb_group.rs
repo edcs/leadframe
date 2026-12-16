@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseGROUP, parseGROUP_members, parseCONSTRAINT, resolveGroups, resolveConstraints), pcbnew/board.cpp (GroupsSanityCheck, GroupsSanityCheckInternal), common/eda_group.cpp (EDA_GROUP::AddItem) @ 2608f6001b
-// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". `parseGROUP` and `parseCONSTRAINT` return the item, where KiCad queues it as a `GROUP_INFO` or `CONSTRAINT_INFO` and resolves the queue after the whole file is read; `resolve_groups` and `resolve_constraints` do that against the finished board. A member UUID that isn't a UUID reads as the nil UUID, where KiCad makes up a random one; neither names an item. A length constraint's value is converted to internal units when the constraint is read, and back when it is written, as KiCad does. The group sanity check starts each chain at the first group in file order, where KiCad takes the first of an `unordered_set` of pointers.
+// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". `parseGROUP` and `parseCONSTRAINT` return the item, where KiCad queues it as a `GROUP_INFO` or `CONSTRAINT_INFO` and resolves the queue after the whole file is read; `resolve_groups` and `resolve_constraints` do that against the finished board. A resolved group or generator keeps its members as arena keys, where KiCad keeps the items, so later lookups name one item each even when two items share a UUID. A member UUID that isn't a UUID reads as the nil UUID, where KiCad makes up a random one; neither names an item. A length constraint's value is converted to internal units when the constraint is read, and back when it is written, as KiCad does. The group sanity check starts each chain at the first group in file order, where KiCad takes the first of an `unordered_set` of pointers.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `group` and `constraint`, and the pass that resolves what they refer to.
@@ -288,15 +288,13 @@ pub(crate) fn resolve_groups(board: &mut Board) {
         board.remove_item(&gone);
     }
 
-    // Write the resolved lists back as file UUIDs.
+    // Write the resolved lists back as arena keys, which every later lookup uses as they are.
+    // The first item with a file UUID is keyed by it, so these are the UUIDs the file gave.
     for key in &order {
         let Some(list) = resolved.get(key) else {
             continue;
         };
-        let uuids: Vec<Kiid> = list
-            .iter()
-            .map(|k| board.item(k).and_then(|i| i.file_uuid()).unwrap_or(*k))
-            .collect();
+        let uuids: Vec<Kiid> = list.clone();
         match board.item_mut(key) {
             Some(BoardItem::Group(g)) => g.members = uuids,
             Some(BoardItem::Generator(g)) => g.members = uuids,

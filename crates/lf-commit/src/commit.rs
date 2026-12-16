@@ -209,24 +209,29 @@ impl Commit {
                 })
             })
             .collect();
-        // The UUIDs that disappear: those of the removed items and of the raw nodes inside
-        // removed footprints, unless a remaining item still has the same one.
-        let mut gone: HashSet<Kiid> = order
-            .iter()
-            .filter_map(|i| board.item(i).and_then(BoardItem::file_uuid))
+        // What disappears. A constraint names items by file UUID: those of the removed items,
+        // unless a remaining item still has the same one. A group or generator names items by
+        // arena key: the removed keys. Both name the raw nodes inside removed footprints.
+        let mut gone = Names {
+            keys: order.iter().copied().collect(),
+            files: order
+                .iter()
+                .filter_map(|i| board.item(i).and_then(BoardItem::file_uuid))
+                .collect(),
+        };
+        let raw_gone: Vec<Kiid> = board
+            .raw_item_owners()
+            .into_iter()
+            .filter(|(_, owner)| owner.is_some_and(|o| seen.contains(&o)))
+            .map(|(uuid, _)| uuid)
             .collect();
-        gone.extend(
-            board
-                .raw_item_owners()
-                .into_iter()
-                .filter(|(_, owner)| owner.is_some_and(|o| seen.contains(&o)))
-                .map(|(uuid, _)| uuid),
-        );
+        gone.files.extend(raw_gone.iter().copied());
+        gone.keys.extend(raw_gone);
         for (i, item) in board.items() {
             if !seen.contains(i)
                 && let Some(u) = item.file_uuid()
             {
-                gone.remove(&u);
+                gone.files.remove(&u);
             }
         }
         for (i, item) in board.items() {
@@ -327,7 +332,7 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
         .filter(|(_, c)| matches!(c, BoardChild::Item(i) if removed.contains(i)))
         .map(|(index, c)| (index, c.clone()))
         .collect();
-    let known_before = known_uuids(board);
+    let known_before = known_names(board);
     for change in &commit.changes {
         if let (_, Some(after)) = (&change.before, &change.after) {
             if change.before.is_some() {
@@ -400,7 +405,7 @@ fn check(
     board: &Board,
     commit: &Commit,
     changed: &HashSet<ItemId>,
-    known_before: &HashSet<Kiid>,
+    known_before: &Names,
 ) -> Result<Vec<ItemId>, CommitError> {
     let mut owners: HashMap<ItemId, ItemId> = HashMap::new();
     for (owner, item) in board.items() {
@@ -464,50 +469,96 @@ fn check(
     Ok(top_level)
 }
 
-/// The file UUIDs members can name: those of the arena items and of the raw nodes.
-fn known_uuids(board: &Board) -> HashSet<Kiid> {
-    let mut known: HashSet<Kiid> = board.items().filter_map(|(_, i)| i.file_uuid()).collect();
-    known.extend(board.raw_item_owners().into_keys());
+/// What members can name. A group or generator member is an arena key, as the reader
+/// resolves it, and a constraint member a file UUID; either can be a raw node's UUID.
+struct Names {
+    keys: HashSet<Kiid>,
+    files: HashSet<Kiid>,
+}
+
+impl Names {
+    fn contains(&self, member: &Member) -> bool {
+        match member {
+            Member::Key(k) => self.keys.contains(k),
+            Member::File(u) => self.files.contains(u),
+        }
+    }
+}
+
+/// A member as its item names it.
+#[derive(Clone, Copy, PartialEq)]
+enum Member {
+    /// A group's or a generator's: the arena key of the item.
+    Key(Kiid),
+    /// A constraint's: the file UUID of the item.
+    File(Kiid),
+}
+
+impl Member {
+    fn id(self) -> Kiid {
+        match self {
+            Member::Key(k) | Member::File(k) => k,
+        }
+    }
+}
+
+fn members(item: &BoardItem) -> Vec<Member> {
+    let ids = Board::member_uuids(item);
+    if matches!(item, BoardItem::Constraint(_)) {
+        ids.into_iter().map(Member::File).collect()
+    } else {
+        ids.into_iter().map(Member::Key).collect()
+    }
+}
+
+/// What members can name on `board`: the arena keys and file UUIDs of its items, and the UUIDs
+/// of the raw nodes.
+fn known_names(board: &Board) -> Names {
+    let raw: Vec<Kiid> = board.raw_item_owners().into_keys().collect();
+    let mut known = Names {
+        keys: board.items().map(|(k, _)| *k).collect(),
+        files: board.items().filter_map(|(_, i)| i.file_uuid()).collect(),
+    };
+    known.keys.extend(raw.iter().copied());
+    known.files.extend(raw);
     known
 }
 
-/// Group, generator and constraint members name items by file UUID. Each must resolve to an
-/// item or to a raw node, as the reader accepts them. A member the commit adds, or makes
-/// unresolvable, is refused; one that was dangling already is left alone. A UUID that the
-/// commit removes (an item, or a raw node inside a removed footprint) may not stay named by an
-/// item outside it.
-fn check_members(
-    board: &Board,
-    commit: &Commit,
-    known_before: &HashSet<Kiid>,
-) -> Result<(), CommitError> {
-    let known = known_uuids(board);
+/// Group and generator members name items by arena key, constraint members by file UUID. Each
+/// must resolve to an item or to a raw node, as the reader accepts them. A member the commit
+/// adds, or makes unresolvable, is refused; one that was dangling already is left alone. An
+/// item or raw node the commit removes may not stay named by an item outside it.
+fn check_members(board: &Board, commit: &Commit, known_before: &Names) -> Result<(), CommitError> {
+    let known = known_names(board);
     for change in &commit.changes {
         let Some(after) = &change.after else {
             continue;
         };
-        let was: Vec<Kiid> = change
-            .before
-            .as_ref()
-            .map(Board::member_uuids)
-            .unwrap_or_default();
-        for uuid in Board::member_uuids(after) {
-            let already_dangling = was.contains(&uuid) && !known_before.contains(&uuid);
-            if !uuid.is_nil() && !known.contains(&uuid) && !already_dangling {
+        let was: Vec<Member> = change.before.as_ref().map(members).unwrap_or_default();
+        for member in members(after) {
+            let already_dangling = was.contains(&member) && !known_before.contains(&member);
+            if !member.id().is_nil() && !known.contains(&member) && !already_dangling {
                 return Err(CommitError::DanglingMember {
                     item: change.id,
-                    uuid,
+                    uuid: member.id(),
                 });
             }
         }
     }
-    let gone: HashSet<Kiid> = known_before.difference(&known).copied().collect();
-    if gone.is_empty() {
+    let gone = Names {
+        keys: known_before.keys.difference(&known.keys).copied().collect(),
+        files: known_before
+            .files
+            .difference(&known.files)
+            .copied()
+            .collect(),
+    };
+    if gone.keys.is_empty() && gone.files.is_empty() {
         return Ok(());
     }
     let changed: HashSet<ItemId> = commit.changes.iter().map(|c| c.id).collect();
     for (id, item) in board.items() {
-        if !changed.contains(id) && Board::member_uuids(item).iter().any(|u| gone.contains(u)) {
+        if !changed.contains(id) && members(item).iter().any(|m| gone.contains(m)) {
             let removed = commit
                 .changes
                 .iter()
@@ -524,15 +575,15 @@ fn check_members(
 }
 
 /// `item` with the members named in `gone` dropped, or `None` when it names none of them.
-fn without_members(item: &BoardItem, gone: &HashSet<Kiid>) -> Option<BoardItem> {
-    if !Board::member_uuids(item).iter().any(|u| gone.contains(u)) {
+fn without_members(item: &BoardItem, gone: &Names) -> Option<BoardItem> {
+    if !members(item).iter().any(|m| gone.contains(m)) {
         return None;
     }
     let mut item = item.clone();
     match &mut item {
-        BoardItem::Group(g) => g.members.retain(|u| !gone.contains(u)),
-        BoardItem::Generator(g) => g.members.retain(|u| !gone.contains(u)),
-        BoardItem::Constraint(c) => c.members.retain(|m| !gone.contains(&m.item)),
+        BoardItem::Group(g) => g.members.retain(|k| !gone.keys.contains(k)),
+        BoardItem::Generator(g) => g.members.retain(|k| !gone.keys.contains(k)),
+        BoardItem::Constraint(c) => c.members.retain(|m| !gone.files.contains(&m.item)),
         _ => return None,
     }
     Some(item)

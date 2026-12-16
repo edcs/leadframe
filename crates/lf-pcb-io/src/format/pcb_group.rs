@@ -4,21 +4,29 @@
 
 //! `group` and `constraint`.
 
-use lf_board::{Board, Constraint, ConstraintAnchor, Group};
+use lf_board::{Board, BoardItem, Constraint, ConstraintAnchor, Group};
 use lf_geom::{IU_PER_MM, format_double};
 use lf_sexpr::Node;
 
 use super::eda_text::{format_custom_properties, format_uuid};
 use super::header::{boolean, list, sym, text};
 
-/// The member UUIDs as text, sorted as `wxArrayString::Sort` does. With a board, a member no
-/// item answers to is left out.
+/// The member UUIDs as text, sorted as `wxArrayString::Sort` does. Members are arena keys;
+/// with a board, a member no item has as its key is left out, and a save writes each member's
+/// file UUID, where a transport write keeps the key.
 pub(super) fn sorted_member_ids(members: &[lf_board::Kiid], board: Option<&Board>) -> Vec<String> {
     let raw = board.map(Board::raw_item_owners).unwrap_or_default();
+    let transport = crate::writer::transport_ids();
     let mut ids: Vec<String> = members
         .iter()
-        .filter(|m| board.is_none_or(|b| b.resolve_uuid(m).is_some() || raw.contains_key(m)))
-        .map(|m| m.as_string())
+        .filter(|m| board.is_none_or(|b| b.member(m).is_some() || raw.contains_key(m)))
+        .map(|m| {
+            let file_uuid = board
+                .filter(|_| !transport)
+                .and_then(|b| b.member(m))
+                .and_then(BoardItem::file_uuid);
+            file_uuid.unwrap_or(*m).as_string()
+        })
         .collect();
     ids.sort();
     ids
