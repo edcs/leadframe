@@ -11,7 +11,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(feature = "fault-injection")]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -65,8 +67,10 @@ static RENDERER: Mutex<Slot> = Mutex::new(Slot {
 /// For tests: how many renderers have been built.
 static BUILDS: AtomicUsize = AtomicUsize::new(0);
 /// For tests: make the next draw fail.
+#[cfg(feature = "fault-injection")]
 static FAIL_NEXT: AtomicBool = AtomicBool::new(false);
 /// For tests: make the next draw panic, with the renderer's lock held.
+#[cfg(feature = "fault-injection")]
 static PANIC_NEXT: AtomicBool = AtomicBool::new(false);
 
 /// For tests: the number of renderers built so far.
@@ -77,12 +81,14 @@ pub fn renderer_builds() -> usize {
 
 /// For tests: the next render's draw fails, as a lost device would make it.
 #[doc(hidden)]
+#[cfg(feature = "fault-injection")]
 pub fn fail_next_render() {
     FAIL_NEXT.store(true, Ordering::SeqCst);
 }
 
 /// For tests: the next render panics mid-draw, as a bug in the drawing code would.
 #[doc(hidden)]
+#[cfg(feature = "fault-injection")]
 pub fn panic_next_render() {
     PANIC_NEXT.store(true, Ordering::SeqCst);
 }
@@ -160,10 +166,15 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
     }
     let renderer = slot.renderer.as_mut().expect("a renderer was just made");
     renderer.resize((width, height));
+    #[cfg(feature = "fault-injection")]
     if PANIC_NEXT.swap(false, Ordering::SeqCst) {
         panic!("a panic was injected");
     }
-    let drawn = if FAIL_NEXT.swap(false, Ordering::SeqCst) {
+    #[cfg(feature = "fault-injection")]
+    let injected = FAIL_NEXT.swap(false, Ordering::SeqCst);
+    #[cfg(not(feature = "fault-injection"))]
+    let injected = false;
+    let drawn = if injected {
         Err("a fault was injected".to_string())
     } else {
         renderer

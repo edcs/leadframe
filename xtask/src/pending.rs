@@ -21,8 +21,13 @@ fn print_table(name: &str, table: &BTreeMap<String, Pending>) {
     for (path, pending) in table {
         let line = match (pending.lines, &pending.digest) {
             (Some(lines), Some(digest)) => {
+                let order = pending
+                    .order
+                    .as_ref()
+                    .map(|order| format!(", order `{order}`"))
+                    .unwrap_or_default();
                 format!(
-                    "`{}` ({lines} lines differ, digest `{digest}`)",
+                    "`{}` ({lines} lines differ, digest `{digest}`{order})",
                     short(path)
                 )
             }
