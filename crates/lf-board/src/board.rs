@@ -236,8 +236,9 @@ impl Board {
         }
     }
 
-    /// The file UUIDs a group, generator or constraint names as members. They refer to items
-    /// that something else owns, and may name a raw node (see [`Board::raw_item_owners`]).
+    /// The IDs a group, generator or constraint names as members: arena keys for a group or
+    /// generator, file UUIDs for a constraint. They refer to items that something else owns, and
+    /// may name a raw node (see [`Board::raw_item_owners`]).
     pub fn member_uuids(item: &BoardItem) -> Vec<crate::Kiid> {
         match item {
             BoardItem::Group(g) => g.members.clone(),

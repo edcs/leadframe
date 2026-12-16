@@ -13,7 +13,8 @@ use crate::manifest::workspace_root;
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// A fresh, empty directory under `target/tmp` (never `/tmp`), named from `name`, the process id
-/// and a counter, so concurrent runs and tests never share one. It is removed when dropped, unless the thread is panicking.
+/// and a counter, so concurrent runs and tests never share one. It is removed when dropped,
+/// unless the thread is panicking.
 #[derive(Debug)]
 pub struct Scratch(PathBuf);
 
