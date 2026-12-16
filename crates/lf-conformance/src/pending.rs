@@ -4,9 +4,12 @@
 
 //! The `*_pending` allowlist tables: boards expected to differ from KiCad's output today. A gate
 //! built on one fails when a listed board starts to match, when an unlisted board differs, and
-//! when a listed board differs anywhere but where its entry says.
+//! when a listed board differs anywhere but where its entry says: its first difference, and a
+//! digest of every line that differs.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use sha2::{Digest, Sha256};
 
 use crate::compare::head_path;
 use crate::manifest::{Class, Pending};
@@ -30,8 +33,40 @@ pub struct Observation {
     /// its invented UUIDs left out. For [`Kind::InventedUuidsOnly`], the heads down to the first
     /// of those UUIDs. Empty for a match.
     pub head: String,
+    /// For [`Kind::Differs`], how many lines differ, counted as in [`diff_digest`]. Zero
+    /// otherwise.
+    pub lines: usize,
+    /// For [`Kind::Differs`], [`diff_digest`] of the comparison. Empty otherwise.
+    pub digest: String,
     /// The heads of the raw nodes the board still keeps.
     pub raw_heads: Vec<String>,
+}
+
+/// The lines that differ between `want` and `got`, as a count and a short digest. Each line is
+/// counted by how many more times one side has it than the other, so the digest pins the whole
+/// difference, not only where it starts: a later line that starts to differ, or a differing
+/// line that changes, changes the digest. Lines that only move are not seen.
+pub fn diff_digest(want: &str, got: &str) -> (usize, String) {
+    let mut counts: HashMap<&str, i64> = HashMap::new();
+    for line in want.split('\n') {
+        *counts.entry(line).or_default() += 1;
+    }
+    for line in got.split('\n') {
+        *counts.entry(line).or_default() -= 1;
+    }
+    let mut differing: Vec<(&str, i64)> = counts.into_iter().filter(|(_, n)| *n != 0).collect();
+    differing.sort_unstable();
+    let mut hash = Sha256::new();
+    let mut lines = 0;
+    for (line, n) in differing {
+        lines += n.unsigned_abs() as usize;
+        hash.update(format!("{n} {line}\n"));
+    }
+    let digest = hash.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    (lines, digest)
 }
 
 /// Every word of `input`, quoted or not, which is where a UUID can be.
@@ -58,6 +93,8 @@ impl Observation {
             return Observation {
                 kind: Kind::Match,
                 head: String::new(),
+                lines: 0,
+                digest: String::new(),
                 raw_heads,
             };
         }
@@ -77,6 +114,8 @@ impl Observation {
                 head: first_invented
                     .map(|n| head_path(expected, n))
                     .unwrap_or_default(),
+                lines: 0,
+                digest: String::new(),
                 raw_heads,
             };
         }
@@ -85,9 +124,12 @@ impl Observation {
         let at = (0..want.len().max(got.len()))
             .find(|&i| want.get(i) != got.get(i))
             .unwrap_or(0);
+        let (lines, digest) = diff_digest(&masked, ours);
         Observation {
             kind: Kind::Differs,
             head: head_path(&masked, at + 1),
+            lines,
+            digest,
             raw_heads,
         }
     }
@@ -97,6 +139,8 @@ impl Observation {
         Observation {
             kind: Kind::Differs,
             head: "writer failed".into(),
+            lines: 0,
+            digest: String::new(),
             raw_heads,
         }
     }
@@ -118,8 +162,13 @@ impl Observation {
 
     /// A line to paste into the allowlist for this board.
     pub fn suggestion(&self, path: &str) -> String {
+        let diff = if self.kind == Kind::Differs {
+            format!(", lines = {}, digest = \"{}\"", self.lines, self.digest)
+        } else {
+            String::new()
+        };
         format!(
-            "\"{path}\" = {{ class = \"{}\", head = \"{}\", reason = \"TODO\" }}",
+            "\"{path}\" = {{ class = \"{}\", head = \"{}\"{diff}, reason = \"TODO\" }}",
             self.guessed_class().name(),
             self.head
         )
@@ -170,6 +219,14 @@ pub fn check_pending(
                 "{path} is listed at `{}` but now differs at `{}`",
                 entry.head, seen.head
             ));
+        } else if seen.kind == Kind::Differs
+            && (entry.lines != Some(seen.lines) || entry.digest.as_ref() != Some(&seen.digest))
+        {
+            problems.push(format!(
+                "{path} differs in other lines than its entry pins (lines {:?}, digest {:?}; now \
+                 lines = {}, digest = \"{}\"); if that is expected, update the entry",
+                entry.lines, entry.digest, seen.lines, seen.digest
+            ));
         }
     }
     for path in pending.keys() {
@@ -197,6 +254,8 @@ mod tests {
             class,
             head: head.into(),
             reason: "r".into(),
+            lines: Some(1),
+            digest: Some("d".into()),
         }
     }
 
@@ -204,6 +263,8 @@ mod tests {
         Observation {
             kind,
             head: head.into(),
+            lines: 1,
+            digest: "d".into(),
             raw_heads: raw.iter().map(|s| s.to_string()).collect(),
         }
     }
@@ -304,6 +365,37 @@ mod tests {
         assert_eq!(o.head, "a");
         let o = Observation::observe(expected, expected, input, vec![]);
         assert_eq!(o.kind, Kind::Match);
+    }
+
+    #[test]
+    fn a_change_after_the_first_difference_fails() {
+        let input = "";
+        let expected = "(a\n\t(b 1)\n\t(c 2)\n\t(d 3)\n)\n";
+        let ours = "(a\n\t(b 9)\n\t(c 2)\n\t(d 3)\n)\n";
+        let before = Observation::observe(expected, ours, input, vec![]);
+        assert_eq!(before.kind, Kind::Differs);
+        let listed = table(Pending {
+            class: Class::Other,
+            head: before.head.clone(),
+            reason: "r".into(),
+            lines: Some(before.lines),
+            digest: Some(before.digest.clone()),
+        });
+        assert!(check_pending("t", &listed, &one(before.clone())).is_ok());
+        // The first difference stays where it was; a later line regresses.
+        let worse = "(a\n\t(b 9)\n\t(c 2)\n\t(d 4)\n)\n";
+        let after = Observation::observe(expected, worse, input, vec![]);
+        assert_eq!(after.head, before.head);
+        let err = check_pending("t", &listed, &one(after)).unwrap_err();
+        assert!(err.contains("digest"), "{err}");
+        // An entry that pins no digest is refused for a board that differs.
+        let bare = table(Pending {
+            lines: None,
+            digest: None,
+            ..entry(Class::Other, &before.head)
+        });
+        let err = check_pending("t", &bare, &one(before)).unwrap_err();
+        assert!(err.contains("digest"), "{err}");
     }
 
     #[test]

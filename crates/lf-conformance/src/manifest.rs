@@ -107,6 +107,12 @@ pub struct Pending {
     /// The heads from the board down to where it first differs from KiCad's output (for a
     /// `random-uuid` board, down to its first UUID that KiCad made up).
     pub head: String,
+    /// For a board that differs (not `random-uuid`), how many lines differ, and a digest of
+    /// them: see `pending::diff_digest`. The gate fails when either changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
     pub reason: String,
 }
 

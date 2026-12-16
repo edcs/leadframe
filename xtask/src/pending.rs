@@ -17,19 +17,28 @@ fn short(path: &str) -> &str {
 }
 
 fn print_table(name: &str, table: &BTreeMap<String, Pending>) {
-    let mut groups: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
     for (path, pending) in table {
+        let line = match (pending.lines, &pending.digest) {
+            (Some(lines), Some(digest)) => {
+                format!(
+                    "`{}` ({lines} lines differ, digest `{digest}`)",
+                    short(path)
+                )
+            }
+            _ => format!("`{}`", short(path)),
+        };
         groups
             .entry((pending.class.name(), pending.reason.as_str()))
             .or_default()
-            .push(short(path));
+            .push(line);
     }
     println!("## {name}: {} boards\n", table.len());
     for ((class, reason), boards) in groups {
         println!("### class `{class}`, {} boards\n", boards.len());
         println!("Reason: {reason}\n");
         for board in boards {
-            println!("- `{board}`");
+            println!("- {board}");
         }
         println!();
     }
