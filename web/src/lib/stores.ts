@@ -324,24 +324,32 @@ export class BoardStore {
   /** Sends a command to the open board. A conditional one expects the revision the user
    * has seen, or `expected` when the caller fixed it earlier (a drag fixes it at the press). */
   private send(fields: Fields, conditional: boolean, expected?: number): Promise<unknown> {
+    // The generation at issue time: a command that waits in the queue across a board switch
+    // is still the old board's.
+    const generation = this.generation;
     if (conditional && expected === undefined) {
       return this.serial(async () => {
         await this.settle();
-        return this.transmit(fields, this.expectedRevision());
+        return this.transmit(fields, this.expectedRevision(), generation);
       });
     }
     return this.transmit(fields, conditional ? expected : undefined);
   }
 
-  private async transmit(fields: Fields, expected: number | undefined): Promise<unknown> {
+  private async transmit(
+    fields: Fields,
+    expected: number | undefined,
+    generation = this.generation,
+  ): Promise<unknown> {
     const envelope: Record<string, unknown> = { board: get(this.board) ?? undefined };
     if (expected !== undefined) envelope.expected_revision = expected;
-    const generation = this.generation;
     const result = await this.link.command({ ...envelope, ...fields } as Envelope);
     const revision = (result as { revision?: unknown } | null)?.revision;
     // A result for a board the store has since left, or replaced by a snapshot, counts
     // revisions the current board doesn't share.
-    if (typeof revision === 'number' && generation === this.generation) this.announced = Math.max(this.announced, revision);
+    if (typeof revision === 'number' && generation === this.generation) {
+      this.announced = Math.max(this.announced, revision);
+    }
     return result;
   }
 
@@ -372,6 +380,7 @@ export class BoardStore {
   async rotateSelected(): Promise<boolean> {
     const id = get(this.selection);
     if (id === null) return false;
+    const generation = this.generation;
     return this.attempt(() =>
       this.serial(async () => {
         // The angle is read once the previous change has landed, so two quick presses add up.
@@ -382,6 +391,7 @@ export class BoardStore {
         await this.transmit(
           { command: 'rotate_footprint', id: fp.id, angle },
           this.expectedRevision(),
+          generation,
         );
       }),
     );
