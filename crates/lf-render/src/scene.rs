@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Barcodes, reference images and generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Reference images are drawn by the `image` module and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -16,7 +16,9 @@ use lf_board::{
     Board, BoardChild, BoardItem, FillMode, Footprint, ItemId, LayerSet, Pad, PadAttrib,
     PcbLayerId, Shape, ShapeKind, TitleBlock, Track, Via, Zone,
 };
+mod barcode;
 mod dimension;
+mod image;
 mod marker;
 mod table;
 #[cfg(test)]
@@ -164,10 +166,33 @@ struct OwnerInfo {
     readable: Option<Vec<(String, String)>>,
 }
 
+/// A reference image to draw: its pixels and where they go on the board.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneImage {
+    /// The top-level item that drew it: the image, or the footprint that holds it.
+    pub owner: ItemId,
+    /// The board layer it is on; it draws on [`RenderLayer::Bitmap`] of that layer.
+    pub layer: PcbLayerId,
+    /// The board positions of the image's top-left, top-right, bottom-right and bottom-left
+    /// corners, in board units.
+    pub quad: [(f64, f64); 4],
+    /// The pixels, row by row from the top, four bytes each (RGBA, not premultiplied).
+    pub rgba: Arc<[u8]>,
+    /// Its width and height in pixels.
+    pub size: (u32, u32),
+    /// `REFERENCE_IMAGE::GetOpacity`, in `[0, 1]`.
+    pub opacity: f64,
+    /// Changes whenever the image is drawn again; unique across scenes, so a renderer uploads
+    /// each image once per stamp.
+    pub stamp: u64,
+}
+
 /// The triangles of a board, a mesh per drawing layer, and the order to draw them in.
 #[derive(Debug, Clone)]
 pub struct Scene {
     layers: BTreeMap<RenderLayer, LayerMesh>,
+    /// The reference images drawn, in the order they were drawn.
+    images: Vec<SceneImage>,
     owners: HashMap<ItemId, OwnerInfo>,
     /// Each footprint child's footprint.
     parents: HashMap<ItemId, ItemId>,
@@ -195,6 +220,7 @@ impl Scene {
     pub fn build_with_variables(board: &Board, text_variables: &BTreeMap<String, String>) -> Scene {
         let mut scene = Scene {
             layers: BTreeMap::new(),
+            images: Vec::new(),
             owners: HashMap::new(),
             parents: HashMap::new(),
             order: draw_order(PcbLayerId::F_CU),
@@ -372,6 +398,7 @@ impl Scene {
             }
         }
         self.parents.retain(|_, parent| !owners.contains(parent));
+        self.images.retain(|image| !owners.contains(&image.owner));
         for layer in &touched {
             if let Some(mesh) = self.layers.get_mut(layer) {
                 mesh.remove_owners(owners);
@@ -422,6 +449,12 @@ impl Scene {
         self.layers.get(&layer)
     }
 
+    /// The reference images to draw, each on [`RenderLayer::Bitmap`] of its layer. An image
+    /// that can't be decoded isn't here: it draws as a labelled outline on that layer's mesh.
+    pub fn images(&self) -> &[SceneImage] {
+        &self.images
+    }
+
     /// Every drawing layer, back to front: KiCad's order with `F.Cu` the active layer.
     pub fn draw_order(&self) -> &[RenderLayer] {
         &self.order
@@ -434,6 +467,7 @@ impl Scene {
         };
         let mut sink = Sink {
             layers: &mut self.layers,
+            images: &mut self.images,
             owner,
             drawn: BTreeSet::new(),
             transform: None,
@@ -565,6 +599,8 @@ impl<'a> Context<'a> {
 /// Where an item's triangles go while it is drawn.
 struct Sink<'a> {
     layers: &'a mut BTreeMap<RenderLayer, LayerMesh>,
+    /// The scene's images, which a reference image adds to.
+    images: &'a mut Vec<SceneImage>,
     owner: ItemId,
     drawn: BTreeSet<RenderLayer>,
     /// The footprint transform the primitives are drawn through, if any.
@@ -640,11 +676,9 @@ fn draw_item(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Option<&Footp
         BoardItem::Point(p) => marker::draw_point(ctx, sink, p, fp),
         BoardItem::Target(target) => marker::draw_target(ctx, sink, target),
         BoardItem::DrillMap(map) => marker::draw_drill_map(ctx, sink, map),
-        BoardItem::Group(_)
-        | BoardItem::Generator(_)
-        | BoardItem::Constraint(_)
-        | BoardItem::Barcode(_)
-        | BoardItem::ReferenceImage(_) => {}
+        BoardItem::Barcode(b) => barcode::draw_barcode(ctx, sink, b, fp),
+        BoardItem::ReferenceImage(i) => image::draw_image(ctx, sink, i),
+        BoardItem::Group(_) | BoardItem::Generator(_) | BoardItem::Constraint(_) => {}
     }
 }
 

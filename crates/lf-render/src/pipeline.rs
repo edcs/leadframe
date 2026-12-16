@@ -9,8 +9,13 @@
 //! colour. Like KiCad's GAL, each layer has its own depth, and the depth test lets a layer's
 //! first triangle at a pixel win, so overlapping items on one layer don't darken where they
 //! overlap; later layers sit nearer and blend over earlier ones.
+//!
+//! Reference images draw on their bitmap layers as textured quads, with a pipeline of their
+//! own that WebGL2 can run: an RGBA8 texture per image, sampled with linear filtering and no
+//! mipmaps, uploaded once per image stamp and shrunk first when it is bigger than the device
+//! allows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
 
@@ -18,7 +23,7 @@ use crate::camera::Camera;
 use crate::colors::{Color, ColorTheme};
 use crate::layers::{LayerMask, RenderLayer};
 use crate::mesh_split;
-use crate::scene::Scene;
+use crate::scene::{Scene, SceneImage};
 
 /// How long `read_pixels` waits for the GPU before giving up.
 #[cfg(not(target_arch = "wasm32"))]
@@ -89,6 +94,22 @@ struct GpuChunk {
     count: u32,
 }
 
+/// A reference image on the GPU: its texture's bind group and its quad.
+struct GpuImage {
+    layer: RenderLayer,
+    group: wgpu::BindGroup,
+    vertices: wgpu::Buffer,
+}
+
+/// An image quad's vertex: a board position, a texture coordinate and the image's opacity.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ImageVertex {
+    position: [f32; 2],
+    uv: [f32; 2],
+    opacity: f32,
+}
+
 /// Where frames go: a window or canvas, or a texture.
 enum Target {
     Surface {
@@ -119,6 +140,13 @@ pub struct Renderer {
     msaa: Option<wgpu::TextureView>,
     depth: wgpu::TextureView,
     meshes: HashMap<RenderLayer, GpuMesh>,
+    image_pipeline: wgpu::RenderPipeline,
+    image_layout: wgpu::BindGroupLayout,
+    image_sampler: wgpu::Sampler,
+    /// The images uploaded, by their scene stamp.
+    images: HashMap<u64, GpuImage>,
+    /// How many images have been uploaded, for tests.
+    image_uploads: u64,
     /// The colours layers draw in. Change it to restyle the board.
     pub theme: ColorTheme,
 }
@@ -291,6 +319,39 @@ impl Renderer {
         let layer_stride = (std::mem::size_of::<LayerUniform>() as u64).div_ceil(align) * align;
         let (layer_buffer, layer_group) = layer_uniforms(&device, &layer_layout, 1, layer_stride);
         let (msaa, depth) = frame_textures(&device, format, size, samples);
+        let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("image"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let image_pipeline = image_pipeline(
+            &device,
+            &[&view_layout, &layer_layout, &image_layout],
+            format,
+            samples,
+        );
+        let image_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("image"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         Renderer {
             device,
             queue,
@@ -309,6 +370,11 @@ impl Renderer {
             msaa,
             depth,
             meshes: HashMap::new(),
+            image_pipeline,
+            image_layout,
+            image_sampler,
+            images: HashMap::new(),
+            image_uploads: 0,
             theme: ColorTheme::kicad_default(),
         }
     }
@@ -346,12 +412,22 @@ impl Renderer {
         visible: &LayerMask,
     ) -> Result<(), RenderError> {
         self.upload(scene);
+        self.upload_images(scene);
+        // Each layer's images, in the order the scene drew them.
+        let mut images: HashMap<RenderLayer, Vec<u64>> = HashMap::new();
+        for image in scene.images() {
+            if let Some(gpu) = self.images.get(&image.stamp) {
+                images.entry(gpu.layer).or_default().push(image.stamp);
+            }
+        }
         let layers: Vec<RenderLayer> = scene
             .draw_order()
             .iter()
             .copied()
             .filter(|l| {
-                visible.shows(*l) && self.meshes.get(l).is_some_and(|m| !m.chunks.is_empty())
+                visible.shows(*l)
+                    && (self.meshes.get(l).is_some_and(|m| !m.chunks.is_empty())
+                        || images.contains_key(l))
             })
             .collect();
         self.write_uniforms(scene, camera, &layers);
@@ -416,14 +492,24 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.view_group, &[]);
             for (k, layer) in layers.iter().enumerate() {
+                let offset = (k as u64 * self.layer_stride) as u32;
+                pass.set_bind_group(1, &self.layer_group, &[offset]);
+                // A bitmap layer's images first, then any outlines standing in for others.
+                for stamp in images.get(layer).into_iter().flatten() {
+                    let Some(image) = self.images.get(stamp) else {
+                        continue;
+                    };
+                    pass.set_pipeline(&self.image_pipeline);
+                    pass.set_bind_group(2, &image.group, &[]);
+                    pass.set_vertex_buffer(0, image.vertices.slice(..));
+                    pass.draw(0..6, 0..1);
+                }
                 let Some(mesh) = self.meshes.get(layer) else {
                     continue;
                 };
-                let offset = (k as u64 * self.layer_stride) as u32;
-                pass.set_bind_group(1, &self.layer_group, &[offset]);
+                pass.set_pipeline(&self.pipeline);
                 for chunk in &mesh.chunks {
                     pass.set_vertex_buffer(0, chunk.vertices.slice(..));
                     pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -544,6 +630,118 @@ impl Renderer {
         }
     }
 
+    /// Uploads the scene's images it hasn't seen at their stamp, and drops those it no longer
+    /// has.
+    fn upload_images(&mut self, scene: &Scene) {
+        let live: HashSet<u64> = scene.images().iter().map(|i| i.stamp).collect();
+        self.images.retain(|stamp, _| live.contains(stamp));
+        for image in scene.images() {
+            if self.images.contains_key(&image.stamp) {
+                continue;
+            }
+            if let Some(gpu) = self.upload_image(image) {
+                self.images.insert(image.stamp, gpu);
+                self.image_uploads += 1;
+            }
+        }
+    }
+
+    /// An image's texture and quad, or `None` when its pixels don't match its size. An image
+    /// larger than the device's largest texture is shrunk to fit.
+    fn upload_image(&self, image: &SceneImage) -> Option<GpuImage> {
+        let (w, h) = image.size;
+        if w == 0 || h == 0 || image.rgba.len() as u64 != 4 * u64::from(w) * u64::from(h) {
+            return None;
+        }
+        let max = self.device.limits().max_texture_dimension_2d.max(1);
+        let shrunk;
+        let (pixels, (w, h)) = if w > max || h > max {
+            let k = f64::from(max) / f64::from(w.max(h));
+            let (nw, nh) = (
+                ((f64::from(w) * k) as u32).clamp(1, max),
+                ((f64::from(h) * k) as u32).clamp(1, max),
+            );
+            let full = image::RgbaImage::from_raw(w, h, image.rgba.to_vec())?;
+            shrunk = image::imageops::resize(&full, nw, nh, image::imageops::FilterType::Triangle)
+                .into_raw();
+            (&shrunk[..], (nw, nh))
+        } else {
+            (&image.rgba[..], (w, h))
+        };
+        // An sRGB target encodes what the shader returns, so the texture decodes first.
+        let format = if is_srgb(self.format) {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        let extent = wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("image"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * w),
+                rows_per_image: Some(h),
+            },
+            extent,
+        );
+        let view = texture.create_view(&Default::default());
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("image"),
+            layout: &self.image_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.image_sampler),
+                },
+            ],
+        });
+        let opacity = image.opacity as f32;
+        let corner = |i: usize, uv: [f32; 2]| ImageVertex {
+            position: [image.quad[i].0 as f32, image.quad[i].1 as f32],
+            uv,
+            opacity,
+        };
+        let (tl, tr, br, bl) = (
+            corner(0, [0.0, 0.0]),
+            corner(1, [1.0, 0.0]),
+            corner(2, [1.0, 1.0]),
+            corner(3, [0.0, 1.0]),
+        );
+        let quad = [tl, tr, br, tl, br, bl];
+        let vertices = upload_buffer(
+            &self.device,
+            &self.queue,
+            "image vertices",
+            bytemuck::cast_slice(&quad),
+            wgpu::BufferUsages::VERTEX,
+        );
+        Some(GpuImage {
+            layer: RenderLayer::Bitmap(image.layer),
+            group,
+            vertices,
+        })
+    }
+
     fn upload_chunk(&self, vertices: &[[f32; 2]], indices: &[u32]) -> GpuChunk {
         GpuChunk {
             vertices: upload_buffer(
@@ -619,6 +817,63 @@ impl Renderer {
         };
         [lin(c[0]), lin(c[1]), lin(c[2]), c[3]]
     }
+}
+
+/// The pipeline that draws reference images: a textured quad at its layer's depth, blended
+/// over what is drawn without writing the depth, so later images on a layer cover earlier ones.
+fn image_pipeline(
+    device: &wgpu::Device,
+    layouts: &[&wgpu::BindGroupLayout; 3],
+    format: wgpu::TextureFormat,
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("image"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("image.wgsl").into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("image"),
+        bind_group_layouts: &layouts.map(Some),
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("image"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<ImageVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32],
+            })],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// Whether a format encodes colours as sRGB.
@@ -809,5 +1064,56 @@ mod tests {
         time_out_next_readback();
         let pixels = renderer.read_pixels();
         assert!(pixels.is_none());
+    }
+
+    /// An image is uploaded once per stamp: drawing again, or updating another item, reuses
+    /// its texture; drawing the image again uploads it again, and removing it drops it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_image_uploads_once_per_stamp() {
+        use lf_board::{Board, BoardItem, Header, Kiid, ReferenceImage, Track};
+        let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen((16, 16))) else {
+            println!("skipping the image uploads: no adapter");
+            return;
+        };
+        let mut board = Board::new(Header {
+            version: 20261031,
+            generator: "pcbnew".into(),
+            generator_version: None,
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([9, 9, 9, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let (img, track) = (Kiid::from_bytes([1; 16]), Kiid::from_bytes([2; 16]));
+        let image = ReferenceImage {
+            data: png.into_inner(),
+            ..ReferenceImage::default()
+        };
+        board
+            .add_item(img, BoardItem::ReferenceImage(Box::new(image)))
+            .unwrap();
+        board
+            .add_item(track, BoardItem::Track(Track::default()))
+            .unwrap();
+        let mut scene = Scene::build(&board);
+        let camera = Camera {
+            center_iu: (0.0, 0.0),
+            iu_per_px: 1e5,
+        };
+        let all = LayerMask::all();
+        renderer.draw(&scene, &camera, &all).unwrap();
+        renderer.draw(&scene, &camera, &all).unwrap();
+        assert_eq!(renderer.image_uploads, 1);
+        scene.update_items(&board, &[track]);
+        renderer.draw(&scene, &camera, &all).unwrap();
+        assert_eq!(renderer.image_uploads, 1);
+        scene.update_items(&board, &[img]);
+        renderer.draw(&scene, &camera, &all).unwrap();
+        assert_eq!((renderer.image_uploads, renderer.images.len()), (2, 1));
+        board.remove_item(&img);
+        scene.update_items(&board, &[img]);
+        renderer.draw(&scene, &camera, &all).unwrap();
+        assert!(renderer.images.is_empty());
     }
 }

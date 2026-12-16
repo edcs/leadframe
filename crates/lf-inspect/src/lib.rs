@@ -22,8 +22,9 @@ pub mod query;
 
 pub use frame::{BoxMm, Frame, FrameError, Origin, PointMm, ResolvedFrame};
 pub use geometry::{
-    Geometry, GeometryOptions, footprint_owners, is_approximate, is_approximate_with_variables,
-    item_geometry, item_geometry_with_owner, item_geometry_with_variables,
+    Geometry, GeometryOptions, UNREADABLE_IMAGE_SIZE, barcode_quad, footprint_owners,
+    is_approximate, is_approximate_with_variables, item_geometry, item_geometry_with_owner,
+    item_geometry_with_variables, reference_image_quad,
 };
 pub use hit::{Hit, HitOptions};
 pub use index::Inspector;

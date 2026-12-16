@@ -795,7 +795,7 @@
   "description": "The result of `get_item`.",
   "properties": {
     "approximate": {
-      "description": "True when the shape is a stand-in: a barcode, or text in an outline font the file doesn't carry, measured with the stroke font.",
+      "description": "True when the shape is a stand-in: a barcode, a reference image that isn't a readable PNG or JPEG (drawn as a labelled 10 mm square times its scale), or text in an outline font the file doesn't carry, measured with the stroke font.",
       "type": [
         "boolean",
         "null"

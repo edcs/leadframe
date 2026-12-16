@@ -20,4 +20,4 @@ pub use pick::pick_footprint;
 #[doc(hidden)]
 pub use pipeline::time_out_next_readback;
 pub use pipeline::{RenderError, Renderer};
-pub use scene::{LayerMesh, Scene};
+pub use scene::{LayerMesh, Scene, SceneImage};

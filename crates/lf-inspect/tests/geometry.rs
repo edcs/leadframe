@@ -265,3 +265,61 @@ fn geometry_dimension_shapes() {
         ]
     );
 }
+
+/// A reference image the renderer can't draw (another format, or a file whose header can't
+/// be read) is the 10 mm square, times its scale, that the renderer outlines, and is
+/// approximate; a PNG is neither.
+#[test]
+fn unreadable_reference_image_is_an_approximate_square() {
+    use lf_board::ReferenceImage;
+    use lf_geom::EdaAngle;
+    use lf_inspect::geometry::is_approximate;
+    let mut board = empty_board();
+    let gif = Kiid::from_bytes([7; 16]);
+    board
+        .add_item(
+            gif,
+            BoardItem::ReferenceImage(Box::new(ReferenceImage {
+                pos: Vector2I::new(mm_to_iu(20.0), mm_to_iu(30.0)),
+                orientation: EdaAngle(90.0),
+                scale: 2.0,
+                data: b"GIF89a\x01\x00\x01\x00".to_vec(),
+                ..ReferenceImage::default()
+            })),
+        )
+        .unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(13u32.to_be_bytes());
+    png.extend(b"IHDR");
+    png.extend(300u32.to_be_bytes());
+    png.extend(600u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let good = Kiid::from_bytes([8; 16]);
+    board
+        .add_item(
+            good,
+            BoardItem::ReferenceImage(Box::new(ReferenceImage {
+                data: png,
+                ..ReferenceImage::default()
+            })),
+        )
+        .unwrap();
+    assert!(is_approximate(&board, &gif));
+    assert!(!is_approximate(&board, &good));
+    let page = Frame::default().resolve(&board);
+    let Some(Geometry::Image { corners }) = item_geometry(&board, &gif, &page, &opts()) else {
+        panic!("an image's geometry");
+    };
+    let xs: Vec<f64> = corners.iter().map(|p| p.x).collect();
+    let ys: Vec<f64> = corners.iter().map(|p| p.y).collect();
+    let span = |v: &[f64]| {
+        v.iter().copied().fold(f64::MIN, f64::max) - v.iter().copied().fold(f64::MAX, f64::min)
+    };
+    assert!((span(&xs) - 20.0).abs() < 1e-6 && (span(&ys) - 20.0).abs() < 1e-6);
+    // A 300 by 600 pixel PNG at 300 PPI is one inch by two.
+    let Some(Geometry::Image { corners }) = item_geometry(&board, &good, &page, &opts()) else {
+        panic!("an image's geometry");
+    };
+    assert!((corners[1].x - corners[0].x - 25.4).abs() < 1e-6);
+    assert!((corners[3].y - corners[0].y - 50.8).abs() < 1e-6);
+}

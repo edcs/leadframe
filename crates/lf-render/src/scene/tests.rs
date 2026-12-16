@@ -2,7 +2,8 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Scene tests that need the renderer's own segment-count rule.
+//! Scene tests: the renderer's own segment-count rule, drill marks, reference images, barcode
+//! stand-ins and outline-font text.
 
 use lf_board::{Arc, Board, BoardItem, Header, Kiid, PcbLayerId, Track, Zone};
 use lf_geom::{ShapeArc, ShapeLineChain, ShapePolySet, Vector2I, ki_round, mm_to_iu};
@@ -290,4 +291,315 @@ fn letter_and_size_marks_are_text_about_the_hole() {
     let size = width(DrillMarkPolicy::SizeText);
     assert!(letter < 1.2, "{letter}");
     assert!(size > 2.0 * letter, "{size} vs {letter}");
+}
+
+/// A board from KiCad's test data, or `None` when the submodule isn't checked out.
+fn qa_board(path: &str) -> Option<Board> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data")
+        .join(path);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return None;
+    };
+    Some(lf_pcb_io::read_board(&text).expect("the board reads"))
+}
+
+/// The item ids of a board's reference images, in board order.
+fn image_ids(board: &Board) -> Vec<Kiid> {
+    board
+        .items()
+        .filter(|(_, item)| matches!(item, BoardItem::ReferenceImage(_)))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// An image encoded in `format`, `w` by `h` pixels of one colour.
+fn encoded(format: image::ImageFormat, w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, format)
+        .expect("the test image encodes");
+    out.into_inner()
+}
+
+fn close_to(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0
+}
+
+/// `PCB_PAINTER::draw( const PCB_REFERENCE_IMAGE* )`: the image is centred on its position,
+/// its pixels `MilsToIU( 1000 ) / ppi` across times its scale, turned anticlockwise on screen
+/// by its orientation. The corpus image at (100, 90) on B.Cu has a scale of 2.
+#[test]
+fn png_reference_image_quad() {
+    let Some(mut board) = qa_board("pcbnew/reference_images_load_save.kicad_pcb") else {
+        return;
+    };
+    let ids = image_ids(&board);
+    let id = *ids
+        .iter()
+        .find(|id| matches!(board.item(id), Some(BoardItem::ReferenceImage(i)) if i.scale == 2.0))
+        .expect("the scaled image");
+    let Some(BoardItem::ReferenceImage(image)) = board.item(&id) else {
+        unreachable!()
+    };
+    let mut image = (**image).clone();
+    image.set_orientation(lf_geom::EdaAngle(30.0));
+    board
+        .replace_item(&id, BoardItem::ReferenceImage(Box::new(image.clone())))
+        .unwrap();
+    let header = lf_inspect::image_header::image_header(&image.data).expect("a PNG header");
+    let scene = Scene::build(&board);
+    let drawn = scene
+        .images()
+        .iter()
+        .find(|i| i.owner == id)
+        .expect("the image is drawn");
+    assert_eq!(drawn.layer, PcbLayerId::B_CU);
+    assert_eq!(drawn.size, (header.width, header.height));
+    assert_eq!(
+        drawn.rgba.len(),
+        (4 * header.width * header.height) as usize
+    );
+    let pixel = 25.4e6 / f64::from(header.ppi) * 2.0;
+    let (hx, hy) = (
+        f64::from(header.width) * pixel / 2.0,
+        f64::from(header.height) * pixel / 2.0,
+    );
+    let (s, c) = 30f64.to_radians().sin_cos();
+    let want = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+        .map(|(x, y)| (100e6 + x * c + y * s, 90e6 - x * s + y * c));
+    for (got, want) in drawn.quad.iter().zip(want) {
+        assert!(close_to(*got, want), "{:?} vs {want:?}", drawn.quad);
+    }
+    assert_eq!(drawn.opacity, 1.0);
+    // The query core's geometry is the same quad.
+    let page = lf_inspect::Frame::default().resolve(&board);
+    let Some(lf_inspect::Geometry::Image { corners }) =
+        lf_inspect::item_geometry(&board, &id, &page, &Default::default())
+    else {
+        panic!("an image's geometry");
+    };
+    for (got, want) in corners.iter().zip(want) {
+        assert!((got.x - want.0 / 1e6).abs() < 1e-5 && (got.y - want.1 / 1e6).abs() < 1e-5);
+    }
+    assert!(!lf_inspect::is_approximate(&board, &id));
+}
+
+/// An image keeps its stamp until it is drawn again, and goes when its item does.
+#[test]
+fn an_image_is_redrawn_only_when_it_changes() {
+    let mut board = board(mm_to_iu(0.005));
+    let image = lf_board::ReferenceImage {
+        data: encoded(image::ImageFormat::Png, 4, 2, [0, 128, 255]),
+        layer: PcbLayerId::DWGS_USER,
+        opacity: 0.5,
+        ..lf_board::ReferenceImage::default()
+    };
+    board
+        .add_item(id(1), BoardItem::ReferenceImage(Box::new(image.clone())))
+        .unwrap();
+    board
+        .add_item(id(2), BoardItem::Track(Track::default()))
+        .unwrap();
+    let mut scene = Scene::build(&board);
+    let stamp = scene.images()[0].stamp;
+    assert_eq!(scene.images()[0].opacity, 0.5);
+    assert_eq!(&scene.images()[0].rgba[..4], &[0, 128, 255, 255]);
+    scene.update_items(&board, &[id(2)]);
+    assert_eq!(scene.images()[0].stamp, stamp);
+    scene.update_items(&board, &[id(1)]);
+    assert_ne!(scene.images()[0].stamp, stamp);
+    board.remove_item(&id(1));
+    scene.update_items(&board, &[id(1)]);
+    assert!(scene.images().is_empty());
+}
+
+#[test]
+fn jpeg_decodes() {
+    let mut board = board(mm_to_iu(0.005));
+    let image = lf_board::ReferenceImage {
+        data: encoded(image::ImageFormat::Jpeg, 16, 8, [200, 30, 30]),
+        ..lf_board::ReferenceImage::default()
+    };
+    board
+        .add_item(id(1), BoardItem::ReferenceImage(Box::new(image)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let [drawn] = scene.images() else {
+        panic!("one image, got {}", scene.images().len());
+    };
+    assert_eq!(drawn.size, (16, 8));
+    let px = &drawn.rgba[4 * 20..4 * 21];
+    assert!(
+        (i32::from(px[0]) - 200).abs() < 12 && px[1] < 50 && px[3] == 255,
+        "{px:?}"
+    );
+    // No stand-in outline.
+    assert!(scene.mesh(RenderLayer::Bitmap(PcbLayerId::F_CU)).is_none());
+    assert!(!lf_inspect::is_approximate(&board, &id(1)));
+}
+
+/// A file that won't decode, or a format other than PNG and JPEG, draws as a labelled outline
+/// of the box the query core gives it, on the image's bitmap layer, and is approximate.
+#[test]
+fn corrupt_image_draws_outline() {
+    for data in [
+        b"not an image at all".to_vec(),
+        b"GIF89a\x10\x00\x10\x00\x00\x00\x00".to_vec(),
+        // A PNG header with no pixel data after it.
+        encoded(image::ImageFormat::Png, 8, 8, [1, 2, 3])[..40].to_vec(),
+    ] {
+        let mut board = board(mm_to_iu(0.005));
+        let image = lf_board::ReferenceImage {
+            pos: pt(50.0, 20.0),
+            layer: PcbLayerId::USER_1,
+            scale: 0.5,
+            data,
+            ..lf_board::ReferenceImage::default()
+        };
+        board
+            .add_item(id(1), BoardItem::ReferenceImage(Box::new(image.clone())))
+            .unwrap();
+        let scene = Scene::build(&board);
+        assert!(scene.images().is_empty());
+        let mesh = scene
+            .mesh(RenderLayer::Bitmap(PcbLayerId::USER_1))
+            .expect("an outline");
+        let b = mesh.bounds().unwrap();
+        let quad = lf_inspect::reference_image_quad(&image);
+        let (x0, x1) = (quad[0].0, quad[2].0);
+        let (y0, y1) = (quad[0].1, quad[2].1);
+        // The outline's stroke straddles the box.
+        let pen = (b[2] - b[0]) - (x1 - x0);
+        assert!(pen > 10.0 && pen < 0.1 * (x1 - x0), "{b:?} vs {quad:?}");
+        // Vertices are `f32`: a few nanometres out at 50 mm.
+        let near = |a: f64, b: f64| (a - b).abs() < 10.0;
+        assert!(near((b[0] + b[2]) / 2.0, 50e6) && near((b[1] + b[3]) / 2.0, 20e6));
+        assert!(near(b[3] - b[1], y1 - y0 + pen), "{b:?} vs {quad:?}");
+        // The label is stroked inside the box: some triangles sit well clear of its edges.
+        let inner = mesh.vertices().iter().any(|v| {
+            let (x, y) = (f64::from(v[0]), f64::from(v[1]));
+            x > x0 + 2.0 * pen && x < x1 - 2.0 * pen && y > y0 + 2.0 * pen && y < y1 - 2.0 * pen
+        });
+        assert!(inner, "no label");
+        let header_ok = lf_inspect::image_header::image_header(&image.data).is_some();
+        assert_eq!(lf_inspect::is_approximate(&board, &id(1)), !header_ok);
+    }
+}
+
+/// A barcode is a stand-in: the outline of its box on its layer and a `<kind>: <text>` label
+/// inside it, and the query core calls it approximate.
+#[test]
+fn barcode_outline_and_label() {
+    let Some(mut board) =
+        qa_board("downgrade/regressions/project_barcode/project_barcode.kicad_pcb")
+    else {
+        return;
+    };
+    let id = *board
+        .items()
+        .find(|(_, item)| matches!(item, BoardItem::Barcode(_)))
+        .expect("a barcode")
+        .0;
+    let Some(BoardItem::Barcode(barcode)) = board.item(&id) else {
+        unreachable!()
+    };
+    let mut barcode = (**barcode).clone();
+    assert_eq!(barcode.layer, PcbLayerId::F_SILKS);
+    // 20 by 10 mm, turned a quarter turn: 10 across and 20 high on the board.
+    barcode.width = mm_to_iu(20.0);
+    barcode.height = mm_to_iu(10.0);
+    barcode.set_orientation(None, 90.0);
+    board
+        .replace_item(&id, BoardItem::Barcode(Box::new(barcode)))
+        .unwrap();
+    let mut only = board.clone();
+    let others: Vec<Kiid> = only.items().map(|(i, _)| *i).filter(|i| *i != id).collect();
+    only.remove_items(&others);
+    let scene = Scene::build(&only);
+    let mesh = scene
+        .mesh(RenderLayer::Board(PcbLayerId::F_SILKS))
+        .expect("the stand-in");
+    let b = mesh.bounds().unwrap().map(|v| v / 1e6);
+    let (w, h) = (b[2] - b[0], b[3] - b[1]);
+    assert!(w > 10.0 && w < 10.5 && h > 20.0 && h < 20.5, "{b:?}");
+    assert!(((b[0] + b[2]) / 2.0 - 35.0).abs() < 1e-3 && ((b[1] + b[3]) / 2.0 - 38.0).abs() < 1e-3);
+    // The label runs along the barcode, so up the board, inside the box.
+    let inside: Vec<(f64, f64)> = mesh
+        .vertices()
+        .iter()
+        .map(|v| (f64::from(v[0]) / 1e6, f64::from(v[1]) / 1e6))
+        .filter(|(x, y)| (x - 35.0).abs() < 4.0 && (y - 38.0).abs() < 9.0)
+        .collect();
+    assert!(!inside.is_empty(), "no label");
+    let ys = inside.iter().map(|p| p.1);
+    let xs = inside.iter().map(|p| p.0);
+    let span = |v: &mut dyn Iterator<Item = f64>| {
+        let (lo, hi) = v.fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        hi - lo
+    };
+    let (sx, sy) = (span(&mut xs.clone()), span(&mut ys.clone()));
+    assert!(
+        sy > sx,
+        "the label isn't turned with the barcode: {sx} by {sy}"
+    );
+    assert!(lf_inspect::is_approximate(&only, &id));
+    // The label reads the barcode's kind and text.
+    assert_eq!(
+        super::barcode::label(&lf_board::Barcode {
+            text: "ABC".into(),
+            ..lf_board::Barcode::default()
+        }),
+        "QR_CODE: ABC"
+    );
+}
+
+/// Text in an outline font the file doesn't cache draws in the stroke font, exactly as the
+/// same text in the default font, and is approximate; with a cache that matches, the cached
+/// glyphs draw and it isn't.
+#[test]
+fn uncached_outline_font_is_approximate() {
+    let text = |font: &str, cache: Option<lf_board::RenderCache>| {
+        let mut t = lf_board::Text {
+            layer: PcbLayerId::F_SILKS,
+            ..lf_board::Text::default()
+        };
+        t.text.text = "Hello".into();
+        t.text.pos = pt(10.0, 10.0);
+        t.text.attributes.font_name = font.into();
+        t.text.render_cache = cache;
+        BoardItem::Text(Box::new(t))
+    };
+    let drawn = |item: BoardItem| {
+        let mut board = board(mm_to_iu(0.005));
+        board.add_item(id(1), item).unwrap();
+        let scene = Scene::build(&board);
+        let mesh = scene.mesh(RenderLayer::Board(PcbLayerId::F_SILKS)).cloned();
+        (mesh, lf_inspect::is_approximate(&board, &id(1)))
+    };
+    let (stroke, approx) = drawn(text("", None));
+    assert!(!approx);
+    let (outline, approx) = drawn(text("Arial", None));
+    assert!(approx);
+    let (stroke, outline) = (stroke.unwrap(), outline.unwrap());
+    assert_eq!(stroke.vertices(), outline.vertices());
+    assert_eq!(stroke.indices(), outline.indices());
+
+    let mut square = ShapeLineChain::new();
+    for (x, y) in [(10.0, 10.0), (11.0, 10.0), (11.0, 9.0), (10.0, 9.0)] {
+        square.append(pt(x, y));
+    }
+    square.set_closed(true);
+    let mut glyph = ShapePolySet::default();
+    glyph.add_outline(square);
+    let cache = lf_board::RenderCache {
+        text: "Hello".into(),
+        angle: lf_geom::EdaAngle(0.0),
+        glyphs: vec![glyph],
+    };
+    let (cached, approx) = drawn(text("Arial", Some(cache)));
+    assert!(!approx);
+    let b = cached.unwrap().bounds().unwrap().map(|v| v / 1e6);
+    assert!((b[2] - b[0] - 1.0).abs() < 1e-6, "{b:?}");
 }
