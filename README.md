@@ -76,7 +76,7 @@ Within the first slice:
 - **Some boards can't be saved yet.** In a scan of the 471 boards in KiCad's demos and test data that Leadframe reads, 14 were refused as lossy (measured December 2026). The causes are dimension text inside footprints, which KiCad itself moves on a reload, legacy design rules and net classes, which KiCad moves into the project file, and a 1 nm drift in some footprint fields. The corpus boards with this refusal are listed under `[lossy_refused]` in `corpus/allowlist.toml`.
 - **WebGPU is unverified on real GPUs.** Add `?gpu=webgpu` to the address to try it. The one place it has run is headless Chromium's software adapter, where it draws a blank canvas.
 - **No 60 fps check on a real GPU.** Pan and zoom on the largest demo board still need timing in Chrome on a machine with a GPU, for both WebGL2 and WebGPU.
-- **CI doesn't pass on GitHub yet.** The commands its jobs run pass locally on Fedora, but on GitHub's runners two conformance tests still fail.
+- **CI hasn't passed on GitHub yet.** Every job should pass now. Its commands pass locally on Fedora, and the oracle job's conformance tests pass in a `fedora:latest` container set up the way CI sets it up.
 - **No outline fonts.** Text in an outline font draws in KiCad's stroke font unless the board file caches the glyph outlines.
 - **There is no release.** You build it from source.
 
@@ -248,8 +248,10 @@ Conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force
 
 ```sh
 sudo dnf copr enable @kicad/kicad
-sudo dnf install kicad-nightly
+sudo dnf install kicad-nightly liberation-mono-fonts google-noto-sans-vf-fonts google-noto-sans-mono-vf-fonts
 ```
+
+KiCad lays outline-font text out again when it loads a board, so its output depends on the fonts installed. The corpus names Liberation Mono, which those packages install, and Ubuntu Sans, Lato, Calibri and FreeMono, which fontconfig then replaces with Noto Sans or Noto Sans Mono. CI installs the same packages. With other fonts installed, such as `gnu-free-mono-fonts`, fontconfig can pick another face, and the boards with outline-font text stop matching their `corpus/allowlist.toml` entries. Run `fc-match FreeMono` to check: it should print Noto Sans Mono.
 
 Set `LEADFRAME_KICAD_CLI` to the `kicad-cli` path, or leave `kicad-cli-nightly` or `kicad-cli` on your `PATH`. Then:
 
@@ -262,7 +264,7 @@ cargo xtask pending  # list the boards on each pending list of corpus/allowlist.
 LEADFRAME_REQUIRE_ORACLE=1 cargo test -j 8 -p lf-conformance
 ```
 
-The nightly moves every day. `corpus/oracle.toml` records the package the baselines in `corpus/allowlist.toml` were made with, and `cargo xtask oracle-check` fails with the steps to re-baseline when the installed one differs. Once the baselines are updated, `cargo xtask oracle-check --record` writes the new package.
+The nightly moves every day. `corpus/oracle.toml` records the package the baselines in `corpus/allowlist.toml` were made with, and `cargo xtask oracle-check` fails with the steps to re-baseline when the installed one differs. Once the baselines are updated, `cargo xtask oracle-check --record` writes the new package. CI installs the recorded build for as long as COPR keeps it, which is a few days. After that it installs the newest, and the check fails until someone re-baselines.
 
 The oracle output is cached by input hash, with the `kicad-cli version` and the package that made it. `cargo xtask oracle` clears the cache when that package isn't the installed one, so output from an older build can't stand in for the new one's. Without the output, the oracle checks skip the boards they have none for and print a count. `LEADFRAME_REQUIRE_ORACLE=1` turns a skip into a failure, as in CI. Three checks use the output:
 

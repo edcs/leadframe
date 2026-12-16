@@ -17,15 +17,31 @@ jobs:
     runs-on: ubuntu-latest
     container: fedora:latest
     steps:
-      - name: Install build tools and KiCad nightly
-        run: |
-          dnf install -y dnf-plugins-core git gcc tar gzip rustup
-          dnf copr enable -y @kicad/kicad
-          dnf install -y kicad-nightly
+      - name: Install build tools
+        run: dnf install -y dnf-plugins-core git gcc tar gzip rustup
 
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      # The nightly moves daily. Install the build corpus/oracle.toml records while COPR still
+      # has it; once it's gone, install the newest, and the oracle check below fails with how
+      # to re-baseline.
+      #
+      # KiCad lays out outline-font text again on load, so its output depends on the fonts
+      # installed. These are the ones a Fedora workstation has for the faces the corpus names
+      # (Liberation Mono, and Noto Sans and Noto Sans Mono, which fontconfig picks in place of
+      # Ubuntu Sans, Lato, Calibri and FreeMono), so CI and a local run lay text out the same.
+      - name: Install KiCad nightly and the corpus fonts
+        run: |
+          dnf copr enable -y @kicad/kicad
+          package=$(sed -n 's/^package = "\(.*\)"$/\1/p' corpus/oracle.toml)
+          if ! dnf install -y "$package"; then
+            echo "::warning::$package is no longer in COPR; installing the newest kicad-nightly"
+            dnf install -y kicad-nightly
+          fi
+          dnf install -y liberation-mono-fonts google-noto-sans-vf-fonts google-noto-sans-mono-vf-fonts
+          fc-match "Liberation Mono"; fc-match FreeMono; fc-match "Ubuntu Sans"
 
       - name: Read the oracle version
         id: kicad

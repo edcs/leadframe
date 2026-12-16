@@ -121,9 +121,8 @@ fn zones_match_the_oracle() {
             }
         }
     }
-    oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
     println!("zones: {zones} zone(s) in {checked} board(s) compared");
-    assert!(zones > 0, "no zone was compared");
+    oracle::check_compared("zone", zones, skipped, oracle::require_oracle_from_env()).unwrap();
     assert!(
         failures.is_empty(),
         "{} board(s) differ:\n{}",
