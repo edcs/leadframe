@@ -208,12 +208,18 @@ describe('the view', () => {
 
   it('lists layers and hides one', () => {
     const layers = viewer.layers() as { name: string; color: string; visible: boolean }[];
-    const fcu = layers.find((l) => l.name === 'F.Cu');
+    // The list goes by the board's own names: this board calls F.Cu `top_layer`.
+    expect(layers.find((l) => l.name === 'F.Cu')).toBeUndefined();
+    const fcu = layers.find((l) => l.name === 'top_layer');
     expect(fcu?.visible).toBe(true);
     expect(fcu?.color).toMatch(/^#[0-9a-f]{6}$/);
+    // Either name hides it.
     viewer.set_layer_visible('F.Cu', false);
     const after = viewer.layers() as typeof layers;
-    expect(after.find((l) => l.name === 'F.Cu')?.visible).toBe(false);
+    expect(after.find((l) => l.name === 'top_layer')?.visible).toBe(false);
+    viewer.set_layer_visible('top_layer', true);
+    const again = viewer.layers() as typeof layers;
+    expect(again.find((l) => l.name === 'top_layer')?.visible).toBe(true);
     expect(() => viewer.set_layer_visible('No.Such', false)).toThrow();
   });
 });
