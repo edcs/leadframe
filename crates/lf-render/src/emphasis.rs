@@ -148,6 +148,17 @@ impl<'a> Resolved<'a> {
         }
     }
 
+    /// The items selected and brightened, groups expanded, in order: what the emphasis
+    /// meshes were built from, which a group's membership can change.
+    pub(crate) fn members(&self) -> (Vec<ItemId>, Vec<ItemId>) {
+        let sorted = |set: &HashSet<ItemId>| {
+            let mut v: Vec<ItemId> = set.iter().copied().collect();
+            v.sort_unstable();
+            v
+        };
+        (sorted(&self.selected), sorted(&self.brightened))
+    }
+
     /// How the triangles a span's `owner` drew for `item` are emphasised, if they are.
     pub(crate) fn class(&self, owner: &ItemId, item: &ItemId) -> Option<Class> {
         // A footprint child's, or a pad's name (whose owner is the pad), footprint.

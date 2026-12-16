@@ -61,7 +61,7 @@ fn an_arc_in_a_zone_fill_follows_the_boards_maximum_error() {
         // The flattened arc runs from its start to its end, and the fill is its outline.
         let segments = get_arc_to_segment_count(ki_round(5_000_000.0), max_error, 180.0);
         assert_eq!(mesh.vertices().len(), segments as usize + 1);
-        // A zone fill layer keeps no stroke offsets: it draws with the fill pipeline.
+        // A zone fill layer keeps no stroke offsets: it binds the shared zero offsets.
         assert!(mesh.offsets().is_empty());
         counts.push(segments);
     }

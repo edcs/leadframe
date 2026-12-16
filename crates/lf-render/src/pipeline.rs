@@ -17,9 +17,10 @@
 //!
 //! Strokes are at least a pixel wide, as KiCad's GAL draws them: each vertex of a mesh with
 //! strokes carries its offset from its stroke's centre line (zero for a fill) as two half
-//! floats after its position, and the vertex shader pushes a vertex nearer than half a pixel
-//! out to half a pixel. A mesh of fills alone has positions only and draws with a second
-//! pipeline.
+//! floats, in a buffer beside its positions, and the vertex shader pushes a vertex nearer than
+//! half a pixel out to half a pixel. A mesh of fills alone keeps no offsets: it binds one
+//! buffer of zeros, shared by every such mesh, in their place, so every layer draws with the
+//! one pipeline.
 //!
 //! Selection, highlighting and the view options don't touch the scene: emphasised items are
 //! copied from its meshes into meshes of their own per layer, rebuilt for a layer when its
@@ -46,8 +47,8 @@ use crate::scene::{LodRuns, Scene, SceneImage};
 use crate::tessellate::{NO_OFFSET, Offset};
 use crate::view_options::{ViewOptions, ZoneDisplay, fill_borders, layer_color};
 
-/// Bytes a stroke vertex takes: its position, two `f32`s, and its offset, two half floats.
-const STROKE_VERTEX_BYTES: u64 = 12;
+/// Bytes a vertex's offset takes: two half floats.
+const OFFSET_BYTES: u64 = std::mem::size_of::<Offset>() as u64;
 
 /// The maximum error a selected group's name is cut to.
 const GROUP_TEXT_ERROR: i32 = 5_000;
@@ -81,7 +82,17 @@ struct Draw {
     what: What,
 }
 
-/// The selected groups' boxes on the GPU, and the emphasis generation, upload generation and
+/// A buffer of `count` zero offsets (wgpu clears a new buffer), for the chunks of fills alone.
+fn zero_offsets(device: &wgpu::Device, count: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("zero offsets"),
+        size: count.max(1) * OFFSET_BYTES,
+        usage: wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: false,
+    })
+}
+
+/// The selected groups' boxes on the GPU, and the emphasis generation, scene generation and
 /// name size they were built for.
 struct GroupBoxes {
     key: (u64, u64, i32),
@@ -180,27 +191,31 @@ fn layer_parts(layer: RenderLayer, zones: ZoneDisplay, from_back: bool) -> Parts
     parts
 }
 
-/// Draws a mesh's chunks with as many of their indices as show at view scale `scale`,
-/// switching between the stroke pipeline (chunks with offsets) and the fill pipeline as
-/// needed. `strokes` is which of them is set, if either.
+/// Draws a mesh's chunks with as many of their indices as show at view scale `scale`, with
+/// the board pipeline, which `bound` says whether is set. A chunk of fills alone binds
+/// `zeros` for its offsets.
 fn draw_chunks(
     pass: &mut wgpu::RenderPass,
     chunks: &[GpuChunk],
     scale: f64,
-    strokes: &mut Option<bool>,
-    (stroke, fill): (&wgpu::RenderPipeline, &wgpu::RenderPipeline),
+    bound: &mut bool,
+    (pipeline, zeros): (&wgpu::RenderPipeline, &wgpu::Buffer),
 ) {
     for chunk in chunks {
         let count = chunk.drawn(scale);
         if count == 0 {
             continue;
         }
-        let want = chunk.strokes;
-        if *strokes != Some(want) {
-            pass.set_pipeline(if want { stroke } else { fill });
-            *strokes = Some(want);
+        if !*bound {
+            pass.set_pipeline(pipeline);
+            *bound = true;
         }
         pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+        let offsets = chunk.offsets.as_ref().unwrap_or(zeros);
+        pass.set_vertex_buffer(
+            1,
+            offsets.slice(..u64::from(chunk.vertex_count) * OFFSET_BYTES),
+        );
         pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..count, 0, 0..1);
     }
@@ -274,9 +289,10 @@ struct GpuMesh {
 /// One vertex buffer and index buffer of a layer mesh.
 struct GpuChunk {
     vertices: wgpu::Buffer,
-    /// Whether each vertex carries its stroke offset after its position, for the stroke
-    /// pipeline; a mesh of fills alone has positions only and draws with the fill pipeline.
-    strokes: bool,
+    /// Each vertex's offset from its stroke's centre line, for a chunk with strokes; a chunk
+    /// of fills alone has none and binds the renderer's shared zeros.
+    offsets: Option<wgpu::Buffer>,
+    vertex_count: u32,
     indices: wgpu::Buffer,
     count: u32,
     /// For a mesh with levels of detail: each level, lowest first, with the number of indices
@@ -341,7 +357,11 @@ pub struct Renderer {
     samples: u32,
     pipeline: wgpu::RenderPipeline,
     /// For meshes without offsets: fills alone.
-    fill_pipeline: wgpu::RenderPipeline,
+    /// Zero offsets for the chunks of fills alone, at least as many as the largest has
+    /// vertices.
+    zeros: wgpu::Buffer,
+    /// How many zero offsets the chunks uploaded so far need.
+    zeros_needed: std::cell::Cell<u64>,
     view_buffer: wgpu::Buffer,
     view_group: wgpu::BindGroup,
     layer_layout: wgpu::BindGroupLayout,
@@ -373,8 +393,8 @@ pub struct Renderer {
     scene_seen: Option<(u64, ZoneDisplay, bool)>,
     /// The scene generation the emphasis meshes were last brought up to date for.
     emphasis_scene: Option<u64>,
-    /// Counts uploads of scene layer meshes, which can move a group's box.
-    upload_generation: u64,
+    /// The items, groups expanded, the emphasis meshes were built for.
+    emphasis_members: Option<(Vec<lf_board::ItemId>, Vec<lf_board::ItemId>)>,
     /// How many zone border and reflected text meshes are kept.
     view_meshes: usize,
     /// The selected groups' boxes, and what they were built for.
@@ -508,17 +528,20 @@ impl Renderer {
             bind_group_layouts: &[Some(&view_layout), Some(&layer_layout)],
             immediate_size: 0,
         });
-        let position = [Some(wgpu::VertexBufferLayout {
-            array_stride: 8,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x2],
-        })];
-        // A stroke vertex: its position and its offset, in one buffer so a draw binds one.
-        let with_offsets = [Some(wgpu::VertexBufferLayout {
-            array_stride: STROKE_VERTEX_BYTES,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float16x2],
-        })];
+        // A vertex's position, and in a buffer of their own its offset, which a chunk of fills
+        // alone takes from the shared zeros.
+        let buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: OFFSET_BYTES,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![1 => Float16x2],
+            }),
+        ];
         let board_pipeline = |entry: &str, buffers: &[Option<wgpu::VertexBufferLayout>]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("board"),
@@ -555,8 +578,8 @@ impl Renderer {
                 cache: None,
             })
         };
-        let pipeline = board_pipeline("vs_main", &with_offsets);
-        let fill_pipeline = board_pipeline("vs_fill", &position);
+        let pipeline = board_pipeline("vs_main", &buffers);
+        let zeros = zero_offsets(&device, 1);
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
             size: std::mem::size_of::<ViewUniform>() as u64,
@@ -618,7 +641,8 @@ impl Renderer {
             size,
             samples,
             pipeline,
-            fill_pipeline,
+            zeros,
+            zeros_needed: std::cell::Cell::new(1),
             view_buffer,
             view_group,
             layer_layout,
@@ -639,7 +663,7 @@ impl Renderer {
             emphasis_rebuilt: Vec::new(),
             scene_seen: None,
             emphasis_scene: None,
-            upload_generation: 0,
+            emphasis_members: None,
             view_meshes: 0,
             group_boxes: None,
             group_box_builds: 0,
@@ -753,6 +777,9 @@ impl Renderer {
         }
         self.write_view_uniform(&camera);
         let scale = camera.view_scale();
+        if self.zeros.size() < self.zeros_needed.get() * OFFSET_BYTES {
+            self.zeros = zero_offsets(&self.device, self.zeros_needed.get());
+        }
 
         let frame = match &self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
@@ -816,8 +843,8 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.view_group, &[]);
             // Which board pipeline is set: the stroke one (true) or the fill one.
-            let mut strokes: Option<bool> = None;
-            let pipelines = (&self.pipeline, &self.fill_pipeline);
+            let mut bound = false;
+            let pipelines = (&self.pipeline, &self.zeros);
             let list = self.draws.as_ref().map_or(&[][..], |d| &d.list[..]);
             for (k, draw) in list.iter().enumerate() {
                 // A mesh with nothing to show at this zoom (net names zoomed out) is skipped
@@ -838,7 +865,7 @@ impl Renderer {
                                 continue;
                             };
                             pass.set_pipeline(&self.image_pipeline);
-                            strokes = None;
+                            bound = false;
                             pass.set_bind_group(2, &image.group, &[]);
                             pass.set_vertex_buffer(0, image.vertices.slice(..));
                             pass.draw(0..6, 0..1);
@@ -846,7 +873,7 @@ impl Renderer {
                     }
                     What::Mesh(_) => {
                         if let Some(mesh) = mesh {
-                            draw_chunks(&mut pass, &mesh.chunks, scale, &mut strokes, pipelines);
+                            draw_chunks(&mut pass, &mesh.chunks, scale, &mut bound, pipelines);
                         }
                     }
                 }
@@ -859,7 +886,7 @@ impl Renderer {
             {
                 let offset = (list.len() as u64 * self.layer_stride) as u32;
                 pass.set_bind_group(1, &self.layer_group, &[offset]);
-                draw_chunks(&mut pass, chunks, scale, &mut strokes, pipelines);
+                draw_chunks(&mut pass, chunks, scale, &mut bound, pipelines);
             }
         }
         self.queue.submit([encoder.finish()]);
@@ -975,6 +1002,18 @@ impl Renderer {
             return;
         }
         self.emphasis_scene = Some(scene.generation());
+        // A group's members changed: what is emphasised changed with no mesh of theirs.
+        let resolved = Resolved::new(scene, emphasis);
+        let members = resolved.members();
+        if self.emphasis_members.as_ref() != Some(&members) {
+            if !self.emphasis_built.is_empty() {
+                self.meshes
+                    .retain(|k, _| !matches!(k, GpuKey::Emphasis(..)));
+                self.emphasis_built.clear();
+                self.mesh_generation += 1;
+            }
+            self.emphasis_members = Some(members);
+        }
         // Layers the scene no longer has.
         let gone: Vec<RenderLayer> = self
             .emphasis_built
@@ -992,11 +1031,6 @@ impl Renderer {
             .filter_map(|l| scene.mesh(l).map(|m| (l, m.stamp())))
             .filter(|(l, stamp)| self.emphasis_built.get(l) != Some(stamp))
             .collect();
-        if layers.is_empty() {
-            return;
-        }
-        // Resolved (groups expanded) only when a layer is to be built.
-        let resolved = Resolved::new(scene, emphasis);
         for (layer, stamp) in layers {
             self.drop_emphasis(layer);
             self.emphasis_built.insert(layer, stamp);
@@ -1160,9 +1194,11 @@ impl Renderer {
             self.group_boxes = None;
             return;
         }
+        // The scene's generation covers a renamed group and a changed membership, which
+        // change no mesh.
         let key = (
             self.emphasis_generation,
-            self.upload_generation,
+            scene.generation(),
             group_text_size(camera.iu_per_px),
         );
         if self.group_boxes.as_ref().is_some_and(|b| b.key == key) {
@@ -1284,7 +1320,6 @@ impl Renderer {
                     self.upload_lod_chunks(mesh.vertices(), mesh.offsets(), &indices, runs, limit)
                 }
             };
-            self.upload_generation += 1;
             if self
                 .meshes
                 .insert(
@@ -1470,34 +1505,31 @@ impl Renderer {
     }
 
     fn upload_chunk(&self, vertices: &[[f32; 2]], offsets: &[Offset], indices: &[u32]) -> GpuChunk {
-        // A mesh of fills alone draws without offsets; a stroke mesh's offsets go after each
-        // position.
+        // A chunk of fills alone keeps no offsets: it draws with the shared zeros.
         let strokes = offsets.len() == vertices.len() && offsets.iter().any(|o| *o != NO_OFFSET);
-        let interleaved: Vec<u8>;
-        let bytes: &[u8] = if strokes {
-            interleaved = vertices
-                .iter()
-                .zip(offsets)
-                .flat_map(|(v, o)| {
-                    let mut b = [0u8; STROKE_VERTEX_BYTES as usize];
-                    b[..8].copy_from_slice(bytemuck::bytes_of(v));
-                    b[8..].copy_from_slice(bytemuck::bytes_of(o));
-                    b
-                })
-                .collect();
-            &interleaved
+        let offsets = if strokes {
+            Some(upload_buffer(
+                &self.device,
+                &self.queue,
+                "layer offsets",
+                bytemuck::cast_slice(offsets),
+                wgpu::BufferUsages::VERTEX,
+            ))
         } else {
-            bytemuck::cast_slice(vertices)
+            let needed = self.zeros_needed.get().max(vertices.len() as u64);
+            self.zeros_needed.set(needed);
+            None
         };
         GpuChunk {
             vertices: upload_buffer(
                 &self.device,
                 &self.queue,
                 "layer vertices",
-                bytes,
+                bytemuck::cast_slice(vertices),
                 wgpu::BufferUsages::VERTEX,
             ),
-            strokes,
+            offsets,
+            vertex_count: vertices.len() as u32,
             indices: upload_buffer(
                 &self.device,
                 &self.queue,
@@ -2185,6 +2217,118 @@ mod tests {
         )
         .unwrap();
         assert!(r.group_boxes.is_none());
+    }
+
+    /// A board of tracks across the view at `ys` (mm), all in one group, and the group's id.
+    fn grouped_tracks(ys: &[f64]) -> (lf_board::Board, lf_board::Kiid) {
+        use lf_board::{BoardItem, Group, Kiid, PcbLayerId, Track};
+        use lf_geom::Vector2I;
+        let mut board = test_board();
+        let mut members = Vec::new();
+        for (k, y) in ys.iter().enumerate() {
+            let y = (y * 1e6) as i32;
+            let track = Track {
+                start: Vector2I::new(-2_000_000, y),
+                end: Vector2I::new(2_000_000, y),
+                width: 200_000,
+                layer: PcbLayerId::F_CU,
+                ..Track::default()
+            };
+            let id = Kiid::from_bytes([k as u8 + 1; 16]);
+            board.add_item(id, BoardItem::Track(track)).unwrap();
+            members.push(id);
+        }
+        let group = Group {
+            name: "G".into(),
+            members,
+            ..Group::default()
+        };
+        let gid = Kiid::from_bytes([0xee; 16]);
+        board
+            .add_item(gid, BoardItem::Group(Box::new(group)))
+            .unwrap();
+        (board, gid)
+    }
+
+    fn edit_group(
+        board: &mut lf_board::Board,
+        gid: lf_board::Kiid,
+        edit: impl Fn(&mut lf_board::Group),
+    ) {
+        let Some(lf_board::BoardItem::Group(g)) = board.item(&gid) else {
+            panic!("no group");
+        };
+        let mut g = g.clone();
+        edit(&mut g);
+        board
+            .replace_item(&gid, lf_board::BoardItem::Group(g))
+            .unwrap();
+    }
+
+    const TEST_CAMERA: Camera = Camera {
+        center_iu: (0.0, 0.0),
+        iu_per_px: 50_000.0,
+        mirrored: false,
+    };
+
+    /// Renaming a selected group changes no mesh, but its name tab is drawn again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_renamed_group_builds_its_box_again() {
+        let (mut board, gid) = grouped_tracks(&[0.0]);
+        let mut scene = Scene::build(&board);
+        let Some(mut r) = test_renderer() else { return };
+        let selected = Emphasis {
+            selected: [gid].into_iter().collect(),
+            ..Emphasis::default()
+        };
+        let all = LayerMask::all();
+        let opts = ViewOptions::default();
+        r.draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
+            .unwrap();
+        assert_eq!(r.group_box_builds, 1);
+        edit_group(&mut board, gid, |g| g.name = "A much longer name".into());
+        scene.update_items(&board, &[gid]);
+        r.draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
+            .unwrap();
+        assert_eq!(r.group_box_builds, 2, "the renamed group's box is stale");
+    }
+
+    /// A track taken out of a selected group is no longer drawn selected, though no mesh
+    /// changed: the frame matches a fresh renderer's.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_track_leaving_a_selected_group_loses_its_emphasis() {
+        let (mut board, gid) = grouped_tracks(&[-1.0, 1.0]);
+        let mut scene = Scene::build(&board);
+        let Some(mut r) = test_renderer() else { return };
+        let Some(mut fresh) = test_renderer() else {
+            return;
+        };
+        let selected = Emphasis {
+            selected: [gid].into_iter().collect(),
+            ..Emphasis::default()
+        };
+        let all = LayerMask::all();
+        let opts = ViewOptions::default();
+        r.draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
+            .unwrap();
+        let before = r.read_pixels().unwrap();
+        let second = lf_board::Kiid::from_bytes([2; 16]);
+        edit_group(&mut board, gid, |g| g.members.retain(|m| *m != second));
+        scene.update_items(&board, &[gid]);
+        r.draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
+            .unwrap();
+        let after = r.read_pixels().unwrap();
+        fresh
+            .draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
+            .unwrap();
+        let expected = fresh.read_pixels().unwrap();
+        assert_ne!(before, expected, "the edit changes the frame");
+        assert!(
+            after == expected,
+            "the track left the group but still draws selected"
+        );
     }
 
     /// Net names carry their `ViewGetLOD` scale: a frame below it leaves them out, a frame

@@ -6,8 +6,8 @@
 
 use crate::tessellate::{NO_OFFSET, Offset};
 
-/// Bytes a vertex takes in a vertex buffer, at most: its position, and its offset when it has
-/// one, interleaved.
+/// Bytes a vertex takes in vertex buffers, at most: its position, and its offset when it has
+/// one (a buffer of each, so this bounds both).
 const VERTEX_BYTES: u64 = (std::mem::size_of::<[f32; 2]>() + std::mem::size_of::<Offset>()) as u64;
 /// Bytes an index takes in an index buffer.
 const INDEX_BYTES: u64 = std::mem::size_of::<u32>() as u64;

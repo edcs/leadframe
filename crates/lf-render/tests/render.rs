@@ -191,23 +191,27 @@ fn vcu118_scene_build_time() {
     );
     // What the vertices take: positions, and the stroke offsets the layers of fills alone
     // don't keep.
-    let (mut all, mut offsets, mut uploaded) = (0usize, 0usize, 0usize);
+    let (mut all, mut offsets, mut uploaded, mut zeros) = (0usize, 0usize, 0usize, 0usize);
     for layer in scene.mesh_layers() {
         if let Some(mesh) = scene.mesh(layer) {
             all += mesh.vertices().len();
             offsets += mesh.offsets().len();
             // The renderer uploads no offsets for a mesh of fills alone.
+            // It binds one shared buffer of zeros, as long as the largest such mesh, instead.
             if mesh.offsets().iter().any(|o| *o != [0, 0]) {
                 uploaded += mesh.offsets().len();
+            } else {
+                zeros = zeros.max(mesh.vertices().len());
             }
         }
     }
     println!(
         "vertex memory: {all} vertices, {} MB of positions, {} MB of offsets for {offsets} \
-         of them on the CPU, {} MB on the GPU",
+         of them on the CPU, {} MB on the GPU, and {:.1} MB of shared zero offsets",
         all * 8 / 1_000_000,
         offsets * 4 / 1_000_000,
-        uploaded * 4 / 1_000_000
+        uploaded * 4 / 1_000_000,
+        zeros as f64 * 4.0 / 1e6
     );
     let enforce = perf_enforced();
     assert!(
