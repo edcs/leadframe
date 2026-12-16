@@ -31,11 +31,14 @@ const sources = Math.max(
 if (!existsSync(wasm) || statSync(wasm).mtimeMs < sources) {
   run(process.execPath, [join(web, 'scripts', 'build-wasm.mjs')]);
 }
-// Types first, so a type error stops the build.
-run(join(web, 'node_modules', '.bin', 'svelte-check'), [
-  '--tsconfig',
-  './tsconfig.json',
-  '--compiler-warnings',
-  'state_referenced_locally:ignore',
-]);
+// Types first, so a type error stops the build. CI checks them in their own step, so its
+// build steps set LEADFRAME_SKIP_TYPECHECK=1 instead of checking again.
+if (process.env.LEADFRAME_SKIP_TYPECHECK !== '1') {
+  run(join(web, 'node_modules', '.bin', 'svelte-check'), [
+    '--tsconfig',
+    './tsconfig.json',
+    '--compiler-warnings',
+    'state_referenced_locally:ignore',
+  ]);
+}
 run(join(web, 'node_modules', '.bin', 'vite'), ['build']);

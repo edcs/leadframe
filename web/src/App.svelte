@@ -90,7 +90,10 @@
       const s = new BoardStore({ viewer, link });
       store = s;
       start(s);
-      (window as unknown as Record<string, unknown>).__leadframe = { store: s, viewer };
+      // The test hook: dev builds, or a page opened with `?debug`.
+      if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
+        (window as unknown as Record<string, unknown>).__leadframe = { store: s, viewer };
+      }
     }
   });
 

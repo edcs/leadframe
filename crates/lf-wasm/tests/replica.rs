@@ -218,3 +218,27 @@ fn an_item_with_no_text_that_stays_is_kept() {
     assert!(replica.apply_change_set(&gone.to_string()).unwrap());
     assert_eq!(replica.footprints().len(), 0);
 }
+
+/// A stray track far from the outline does not pull the fit away from the board edges.
+#[test]
+fn fit_frames_the_board_outline_not_a_stray_track() {
+    let text = r#"(kicad_pcb (version 20261031) (generator "pcbnew") (generator_version "10.99")
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type default)) (fill no) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-0000000000b1"))
+  (segment (start 500 500) (end 510 500) (width 0.25) (layer "F.Cu") (net 0) (uuid "00000000-0000-0000-0000-0000000000b2"))
+)
+"#;
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(text, 1, "{}").unwrap();
+    replica.fit();
+    let camera = replica.camera();
+    let mm = 1_000_000.0;
+    assert!(
+        (camera.center_iu.0 - 10.0 * mm).abs() < 0.2 * mm,
+        "{camera:?}"
+    );
+    assert!(
+        (camera.center_iu.1 - 10.0 * mm).abs() < 0.2 * mm,
+        "{camera:?}"
+    );
+    assert!(camera.iu_per_px < 0.1 * mm, "{camera:?}");
+}

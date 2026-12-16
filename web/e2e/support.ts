@@ -2,8 +2,7 @@
 // Test support: a `leadframe serve` per test on a free port over a scratch copy of a demo
 // project, an MCP client for it, and small page helpers.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -18,29 +17,27 @@ export const BOARD = 'pic_programmer.kicad_pcb';
 /** A footprint that exists on the demo board. */
 export const REF = 'U1';
 
-function freePort(): Promise<number> {
+/** Where each running server's PID is recorded, one file per PID, for the global teardown. */
+export const PID_DIR = join(repo, 'target/tmp/e2e/pids');
+
+/** Resolves with the address the server printed once it is listening: `Serving … at http://addr/`. */
+function waitForServer(child: ChildProcess): Promise<string> {
   return new Promise((ok, fail) => {
-    const s = createServer();
-    s.once('error', fail);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address() as { port: number };
-      s.close(() => ok(port));
+    let out = '';
+    const timer = setTimeout(() => fail(new Error(`leadframe did not start:\n${out}`)), 30_000);
+    child.stdout!.on('data', (chunk) => {
+      out += chunk;
+      const m = /Serving .* at (http:\/\/[^\s/]+)\//.exec(out);
+      if (m) {
+        clearTimeout(timer);
+        ok(m[1]);
+      }
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      fail(new Error(`leadframe exited with ${code}:\n${out}`));
     });
   });
-}
-
-async function waitForServer(url: string, child: ChildProcess) {
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`leadframe exited with ${child.exitCode}`);
-    try {
-      if ((await fetch(`${url}/boards.json`)).ok) return;
-    } catch {
-      // not listening yet
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error('leadframe did not start');
 }
 
 export interface Served {
@@ -84,6 +81,14 @@ export class Agent {
 }
 
 export const test = base.extend<{ served: Served; agent: Agent }>({
+  // An uncaught error in the page fails the test when it ends. Throwing from the listener
+  // would only surface as an unhandled error in the runner.
+  page: async ({ page }, use) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.stack ?? e.message));
+    await use(page);
+    expect(errors).toEqual([]);
+  },
   served: async ({}, use, info) => {
     const bin = join(repo, 'target/debug/leadframe');
     const dist = join(repo, 'web/dist');
@@ -96,17 +101,20 @@ export const test = base.extend<{ served: Served; agent: Agent }>({
     for (const ext of ['kicad_pcb', 'kicad_pro']) {
       cpSync(join(demo, `${DEMO}.${ext}`), join(project, `${DEMO}.${ext}`));
     }
-    const port = await freePort();
-    const url = `http://127.0.0.1:${port}`;
-    const child = spawn(bin, ['serve', project, '--bind', `127.0.0.1:${port}`, '--web-dir', dist], {
-      stdio: ['ignore', 'ignore', 'inherit'],
+    // Port 0 lets the server pick, so no port is free one moment and taken the next.
+    const child = spawn(bin, ['serve', project, '--bind', '127.0.0.1:0', '--web-dir', dist], {
+      stdio: ['ignore', 'pipe', 'inherit'],
     });
+    mkdirSync(PID_DIR, { recursive: true });
+    const pidFile = join(PID_DIR, String(child.pid));
+    writeFileSync(pidFile, `${child.pid}\n`);
     try {
-      await waitForServer(url, child);
+      const url = await waitForServer(child);
       await use({ url, project });
     } finally {
       child.kill('SIGTERM');
       await new Promise((r) => (child.exitCode !== null ? r(null) : child.once('exit', r)));
+      rmSync(pidFile, { force: true });
       rmSync(project, { recursive: true, force: true });
     }
   },
@@ -124,10 +132,8 @@ export { expect };
 
 /** Opens the app on the demo board and waits until its footprints are drawn. */
 export async function openApp(page: Page, served: Served) {
-  page.on('pageerror', (e) => {
-    throw e;
-  });
-  await page.goto(`${served.url}/?board=${encodeURIComponent(BOARD)}`);
+  // `?debug` exposes `window.__leadframe`, which the helpers below read.
+  await page.goto(`${served.url}/?debug&board=${encodeURIComponent(BOARD)}`);
   await page.waitForFunction(() => (window as any).__leadframe?.viewer.footprints().length > 0);
   await expect(page.locator('footer .rev')).toHaveText('rev 0');
 }

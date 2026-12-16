@@ -11,13 +11,15 @@ export default defineConfig({
   retries: 0,
   // A failed test leaves its trace, and the HTML report, for CI to upload.
   reporter: [['list'], ['html', { outputFolder: '../target/tmp/playwright-report', open: 'never' }]],
+  globalTeardown: './e2e/teardown.ts',
   outputDir: '../target/tmp/playwright-results',
   use: {
     trace: 'retain-on-failure',
     // WebGL2 is the app's default backend; no `?gpu=` here.
     launchOptions: {
       executablePath: process.env.LEADFRAME_CHROMIUM || undefined,
-      args: ['--no-sandbox'],
+      // Only where the sandbox can't start (a container as root, as in CI).
+      args: process.env.CI || process.env.LEADFRAME_CHROMIUM_NO_SANDBOX ? ['--no-sandbox'] : [],
     },
     viewport: { width: 1280, height: 800 },
   },

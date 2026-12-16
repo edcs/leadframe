@@ -90,6 +90,19 @@ describe('the revision commands expect', () => {
     expect(store.expectedRevision()).toBe(0);
   });
 
+  it('ignores a result that arrives after the board changed', async () => {
+    store.openBoard('a.kicad_pcb');
+    store.handleFrame(snap('a.kicad_pcb', 0));
+    let finish: (v: unknown) => void = () => {};
+    link.reply = () => new Promise((r) => (finish = r));
+    const sent = store.move('a', 1, 2, 0);
+    store.openBoard('b.kicad_pcb');
+    store.handleFrame(snap('b.kicad_pcb', 0));
+    finish({ revision: 9, changed: [{}] });
+    await sent;
+    expect(store.expectedRevision()).toBe(0);
+  });
+
   it('starts again for another board', async () => {
     store.handleFrame(snap('x.kicad_pcb', 7));
     link.reply = async () => ({ revision: 8, changed: [{}] });

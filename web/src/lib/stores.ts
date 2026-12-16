@@ -108,6 +108,8 @@ export class BoardStore {
   private resubscribing = false;
   /** The newest revision a command result has announced, for the board shown now. */
   private announced = 0;
+  /** Bumped when a snapshot or a board switch resets `announced`; results sent before it are stale. */
+  private generation = 0;
   /** The board last asked for, as it was asked for. */
   private requested: string | null = null;
   /** The board shown before the one asked for, whose frames can still come: the server has
@@ -194,6 +196,7 @@ export class BoardStore {
     // again lower, and an older announcement would make every command expect a revision the
     // board never reaches.
     this.announced = frame.revision;
+    this.generation++;
     this.conflict.set(false);
     this.refresh();
   }
@@ -246,6 +249,7 @@ export class BoardStore {
     this.awaiting = true;
     this.requested = name;
     this.announced = 0;
+    this.generation++;
     this.revision.set(0);
     this.board.set(name);
     this.selection.set(null);
@@ -332,9 +336,12 @@ export class BoardStore {
   private async transmit(fields: Fields, expected: number | undefined): Promise<unknown> {
     const envelope: Record<string, unknown> = { board: get(this.board) ?? undefined };
     if (expected !== undefined) envelope.expected_revision = expected;
+    const generation = this.generation;
     const result = await this.link.command({ ...envelope, ...fields } as Envelope);
     const revision = (result as { revision?: unknown } | null)?.revision;
-    if (typeof revision === 'number') this.announced = Math.max(this.announced, revision);
+    // A result for a board the store has since left, or replaced by a snapshot, counts
+    // revisions the current board doesn't share.
+    if (typeof revision === 'number' && generation === this.generation) this.announced = Math.max(this.announced, revision);
     return result;
   }
 

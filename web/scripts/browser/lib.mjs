@@ -3,6 +3,7 @@
 // `leadframe serve` (default http://127.0.0.1:4310) and the built app (`pnpm -C web build`).
 //
 //   LEADFRAME_URL        where the server is
+//   LEADFRAME_CHROMIUM_NO_SANDBOX  pass --no-sandbox (set automatically when CI is)
 //   LEADFRAME_CHROMIUM   path to a Chromium or Chrome binary; without it playwright-core's own
 //                        browser is used (`npx playwright-core install chromium`)
 //
@@ -31,7 +32,10 @@ export function flags(argv = process.argv.slice(2)) {
 export async function launch({ webgpu = false } = {}) {
   return chromium.launch({
     executablePath: process.env.LEADFRAME_CHROMIUM || undefined,
-    args: ['--no-sandbox', ...(webgpu ? ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist'] : [])],
+    args: [
+      ...(process.env.CI || process.env.LEADFRAME_CHROMIUM_NO_SANDBOX ? ['--no-sandbox'] : []),
+      ...(webgpu ? ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist'] : []),
+    ],
   });
 }
 
@@ -45,7 +49,7 @@ export async function openBoard(browser, board, { webgpu = false, width = 1600, 
     if (m.type() === 'error' || text.includes('panicked')) console.log('console:', text.slice(0, 300));
   });
   const gpu = webgpu ? '&gpu=webgpu' : '';
-  await page.goto(`${URL_BASE}/?board=${encodeURIComponent(board)}${gpu}`);
+  await page.goto(`${URL_BASE}/?debug&board=${encodeURIComponent(board)}${gpu}`);
   await page.waitForFunction(() => window.__leadframe?.viewer.footprints().length > 0, null, {
     timeout: 180000,
   });

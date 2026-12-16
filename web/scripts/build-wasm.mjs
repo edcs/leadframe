@@ -55,6 +55,23 @@ mkdirSync(out, { recursive: true });
 run(bindgen, ['--target', 'web', '--out-dir', out, '--out-name', 'lf_wasm', wasm]);
 
 const bg = join(out, 'lf_wasm_bg.wasm');
+const unoptimized = statSync(bg).size;
+// `binaryen` from npm, so no system install is needed. The feature flags are the ones the
+// Rust toolchain's wasm32-unknown-unknown output uses.
+const wasmOpt = join(root, 'web', 'node_modules', 'binaryen', 'bin', 'wasm-opt');
+run(process.execPath, [
+  wasmOpt,
+  '-Oz',
+  '--enable-bulk-memory',
+  '--enable-nontrapping-float-to-int',
+  '--enable-sign-ext',
+  '--enable-mutable-globals',
+  '--enable-simd',
+  '-o',
+  bg,
+  bg,
+]);
 const raw = statSync(bg).size;
+console.log(`wasm-opt -Oz: ${unoptimized} -> ${raw} bytes`);
 const gzipped = gzipSync(readFileSync(bg), { level: 9 }).length;
 console.log(`lf_wasm_bg.wasm: ${raw} bytes, ${gzipped} bytes gzipped`);
