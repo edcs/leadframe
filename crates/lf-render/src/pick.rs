@@ -18,7 +18,8 @@ use crate::tessellate::Point;
 /// bounds of everything the scene drew for it. With `F.Cu` the active layer, front footprints
 /// come before back ones, as `GENERAL_COLLECTOR` lists items on the preferred layer first; on
 /// the same side the footprint drawn last, the later one in the board, is on top. A footprint
-/// none of whose drawing is on a layer `mask` shows can't be picked.
+/// that drew something, but nothing on a layer `mask` shows, can't be picked; one that drew
+/// nothing at all has nothing to hide and still can.
 pub fn pick_footprint(
     scene: &Scene,
     board: &Board,
@@ -42,7 +43,7 @@ pub fn pick_footprint(
         }
         let shown = scene
             .drawn_layers(id)
-            .is_some_and(|layers| layers.iter().any(|l| mask.shows(*l)));
+            .is_none_or(|layers| layers.is_empty() || layers.iter().any(|l| mask.shows(*l)));
         if !shown {
             continue;
         }
