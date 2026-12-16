@@ -358,6 +358,9 @@ pub struct Scene {
     /// The net of each item on a net on copper (`IsConnected() && IsOnCopperLayer()`), which a
     /// net highlight brightens.
     nets: HashMap<ItemId, Arc<str>>,
+    /// A stamp taken whenever the scene may have changed, from the same counter as the mesh
+    /// stamps, so no two scenes or states share one.
+    generation: u64,
 }
 
 impl Scene {
@@ -381,6 +384,7 @@ impl Scene {
         decoded: HashMap<u64, Arc<Decoded>>,
     ) -> Scene {
         let mut scene = Scene {
+            generation: next_stamp(),
             layers: BTreeMap::new(),
             images: Vec::new(),
             decoded,
@@ -469,6 +473,7 @@ impl Scene {
     /// footprint only. An id may be a top-level item or a footprint's child (which rebuilds the
     /// whole footprint), and may name an item that is new or has gone.
     pub fn update_items(&mut self, board: &Board, ids: &[ItemId]) {
+        self.generation = next_stamp();
         if let Some(inspector) = self.inspector.get_mut() {
             inspector.update(board, ids);
         }
@@ -587,7 +592,17 @@ impl Scene {
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
         let ctx = Context::new(board, &vars, &drill);
-        self.names.lay_out(&ctx, viewport, scale, false)
+        let changed = self.names.lay_out(&ctx, viewport, scale, false);
+        if changed {
+            self.generation = next_stamp();
+        }
+        changed
+    }
+
+    /// Changes whenever the scene's meshes or images may have: a renderer that saw this
+    /// generation last frame has nothing to upload.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Drops what `owners` drew and draws again those of them the board lists, returning the

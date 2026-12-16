@@ -369,6 +369,10 @@ pub struct Renderer {
     emphasis_built: HashMap<RenderLayer, u64>,
     /// The layers whose emphasis meshes the last frame built again, for tests.
     emphasis_rebuilt: Vec<RenderLayer>,
+    /// The scene generation, zone display and side the meshes were last brought up to date for.
+    scene_seen: Option<(u64, ZoneDisplay, bool)>,
+    /// The scene generation the emphasis meshes were last brought up to date for.
+    emphasis_scene: Option<u64>,
     /// Counts uploads of scene layer meshes, which can move a group's box.
     upload_generation: u64,
     /// How many zone border and reflected text meshes are kept.
@@ -633,6 +637,8 @@ impl Renderer {
             emphasis_for: None,
             emphasis_built: HashMap::new(),
             emphasis_rebuilt: Vec::new(),
+            scene_seen: None,
+            emphasis_scene: None,
             upload_generation: 0,
             view_meshes: 0,
             group_boxes: None,
@@ -686,23 +692,31 @@ impl Renderer {
         emphasis: &Emphasis,
     ) -> Result<(), RenderError> {
         let camera = opts.camera(camera);
-        self.upload(scene);
-        self.upload_images(scene);
+        // The scene, zone display and side as last seen: unchanged, there is nothing to upload.
+        let seen = (scene.generation(), opts.zone_display, opts.from_back);
+        let fresh = self.scene_seen != Some(seen);
+        if fresh {
+            self.upload(scene);
+            self.upload_images(scene);
+        }
         if self.emphasis.as_ref() != Some(emphasis) {
             self.emphasis = Some(emphasis.clone());
             self.emphasis_generation += 1;
         }
         self.update_emphasis(scene, emphasis, opts.zone_display, opts.from_back);
-        if opts.zone_display == ZoneDisplay::Outline {
-            self.update_borders(scene);
-        } else {
-            self.drop_view_meshes(|k| matches!(k, GpuKey::Borders(_)));
-        }
-        if opts.from_back {
-            self.update_flipped(scene);
-        } else {
-            // Back to the front: the reflections go until the board is turned over again.
-            self.drop_view_meshes(|k| matches!(k, GpuKey::Flipped(_)));
+        if fresh {
+            if opts.zone_display == ZoneDisplay::Outline {
+                self.update_borders(scene);
+            } else {
+                self.drop_view_meshes(|k| matches!(k, GpuKey::Borders(_)));
+            }
+            if opts.from_back {
+                self.update_flipped(scene);
+            } else {
+                // Back to the front: the reflections go until the board is turned over again.
+                self.drop_view_meshes(|k| matches!(k, GpuKey::Flipped(_)));
+            }
+            self.scene_seen = Some(seen);
         }
         self.orders
             .entry(opts.active())
@@ -946,6 +960,7 @@ impl Renderer {
                 self.emphasis_built.clear();
                 self.mesh_generation += 1;
             }
+            self.emphasis_scene = None;
             return;
         }
         let state = (self.emphasis_generation, zones, from_back);
@@ -954,8 +969,12 @@ impl Renderer {
                 .retain(|k, _| !matches!(k, GpuKey::Emphasis(..)));
             self.emphasis_built.clear();
             self.emphasis_for = Some(state);
+            self.emphasis_scene = None;
             self.mesh_generation += 1;
+        } else if self.emphasis_scene == Some(scene.generation()) {
+            return;
         }
+        self.emphasis_scene = Some(scene.generation());
         // Layers the scene no longer has.
         let gone: Vec<RenderLayer> = self
             .emphasis_built

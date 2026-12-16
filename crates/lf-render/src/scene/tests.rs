@@ -197,6 +197,7 @@ fn a_drill_map_follows_the_board_outline() {
         .add_item(id(2), BoardItem::DrillMap(Box::new(map)))
         .unwrap();
     let mut scene = Scene::build(&board);
+    let built = scene.generation();
     let right = |scene: &Scene| {
         scene
             .mesh(RenderLayer::Board(PcbLayerId::DWGS_USER))
@@ -208,6 +209,8 @@ fn a_drill_map_follows_the_board_outline() {
     board.replace_item(&id(1), edge_rect(30.0)).unwrap();
     scene.update_items(&board, &[id(1)]);
     assert!((right(&scene).unwrap() - 130.1).abs() < 1e-4);
+    // A renderer reads the change from the scene's generation.
+    assert_ne!(scene.generation(), built);
     // With no closed outline the map draws nothing.
     board.remove_item(&id(1));
     scene.update_items(&board, &[id(1)]);
