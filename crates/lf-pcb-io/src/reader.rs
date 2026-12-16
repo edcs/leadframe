@@ -96,8 +96,9 @@ pub const DROP_GENERATOR_WITHOUT_MEMBERS: &str = "generator_without_members";
 pub const DROP_UNKNOWN_LAYER: &str = "unknown_layer_read_as_rescue";
 /// A pad whose legacy net number and net name name different nets, read with no net.
 pub const DROP_PAD_ORPHANED_NET: &str = "pad_orphaned_net";
-/// A zone fill from before KiCad 6 drawn with a stroke, kept as written where KiCad grows it
-/// by the stroke.
+/// A stroked zone fill (fill polygons in a file older than 20250210 without
+/// `filled_areas_thickness no`), kept as written where KiCad grows it by half the zone's
+/// minimum width.
 pub const DROP_LEGACY_STROKED_FILL: &str = "legacy_stroked_fill_kept";
 /// A zone's legacy segment fill, left out where KiCad turns it into polygons.
 pub const DROP_FILL_SEGMENTS: &str = "fill_segments_dropped";
