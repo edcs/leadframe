@@ -58,34 +58,6 @@
           "type": "object"
         }
       ]
-    },
-    "ViewBox": {
-      "description": "A rectangle of the board, in millimetres.",
-      "properties": {
-        "height": {
-          "format": "double",
-          "type": "number"
-        },
-        "width": {
-          "format": "double",
-          "type": "number"
-        },
-        "x": {
-          "format": "double",
-          "type": "number"
-        },
-        "y": {
-          "format": "double",
-          "type": "number"
-        }
-      },
-      "required": [
-        "x",
-        "y",
-        "width",
-        "height"
-      ],
-      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -302,14 +274,33 @@
       "type": "object"
     },
     {
-      "description": "Reserved: render the board to a PNG. Returns `unsupported` in this version.",
+      "description": "Draw the board as a PNG picture, so you can see what you are editing.\n\nReturns `png` (the image, base64), `width` and `height` in pixels, `center`, `width_mm` and `height_mm` of the view drawn (millimetres, in the same sheet coordinates every other command uses: origin at the top-left, Y pointing down), the `layers` shown and the board's `revision`.\n\nWith no arguments it draws the whole board, fitted to the Edge.Cuts outline (to everything drawn when there is none), with the layers the board shows by default on KiCad's dark background. `px` is the length of the picture's longer side, 1024 by default: the width for a wide board, the height for a tall one. The other side follows the board's shape, and is never under a quarter of `px`.\n\nTo zoom in, give `center` and `width_mm`: the picture then shows that many millimetres across. Either can be left out alone: `center` then stays on the board's middle and `width_mm` on the board's width. `center` may be up to 2000 mm from the origin on each axis, and `width_mm` up to 2000.\n\nThe default view fits Edge.Cuts, so items that hang past the outline can be clipped. Give a larger `width_mm` and a `center` to see them.\n\nRendering is slow compared with other commands: the first one starts the renderer, and a large board takes a few seconds. It doesn't block other commands. It shows the board as it is now, including unsaved edits.\n\nErrors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at most 2000, a `center` out of range, or a layer the board doesn't have, which the message names), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not even a software one.",
       "properties": {
+        "center": {
+          "description": "The board point at the middle of the picture, as `[x, y]` in millimetres. Left out, the middle of the board.",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "format": "double",
+              "type": "number"
+            }
+          ],
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "command": {
           "const": "render_png",
           "type": "string"
         },
         "layers": {
-          "description": "The layers to draw, by name; every visible layer when left out.",
+          "description": "The layers to draw, by name (such as `F.Cu` or `Edge.Cuts`); the layers the board shows by default when left out.",
           "items": {
             "type": "string"
           },
@@ -318,16 +309,22 @@
             "null"
           ]
         },
-        "view": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ViewBox"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The part of the board to show, in millimetres; the whole board when left out."
+        "px": {
+          "description": "The length in pixels of the picture's longer side, 1 to 4096. Default 1024.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "width_mm": {
+          "description": "How many millimetres the picture's width covers, up to 2000. Left out, the whole board fits.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "required": [

@@ -564,14 +564,16 @@ fn reads_describe_the_board() {
 }
 
 #[test]
-fn render_png_is_not_there_yet() {
+fn render_png_needs_the_server() {
     let (mut ws, _) = opened("render_png");
     assert_eq!(
         code(run(
             &mut ws,
             Command::RenderPng {
-                view: None,
-                layers: None
+                center: None,
+                width_mm: None,
+                layers: None,
+                px: None
             }
         )),
         ErrorCode::Unsupported

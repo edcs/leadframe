@@ -13,7 +13,8 @@ use serde_json::{Map, Value, json};
 use crate::command::Envelope;
 use crate::error::ApiError;
 use crate::result::{
-    BoardInfo, BoardSummary, ChangeSet, FootprintList, ItemDetail, Mutation, OpenBoards, Saved,
+    BoardInfo, BoardSummary, ChangeSet, FootprintList, ItemDetail, Mutation, OpenBoards,
+    RenderedPng, Saved,
 };
 
 /// The interface version the schemas describe.
@@ -43,6 +44,7 @@ fn result_of(command: &str) -> Option<&'static str> {
         "get_item" => "item_detail",
         "move_footprint" | "rotate_footprint" | "batch" | "undo" | "redo" => "mutation",
         "save" => "saved",
+        "render_png" => "rendered_png",
         _ => return None,
     })
 }
@@ -172,6 +174,7 @@ pub fn results() -> Vec<(&'static str, Value)> {
         ("item_detail", schema_value::<ItemDetail>()),
         ("mutation", schema_value::<Mutation>()),
         ("saved", schema_value::<Saved>()),
+        ("rendered_png", schema_value::<RenderedPng>()),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -255,7 +258,7 @@ mod tests {
                 "{}",
                 c.name
             );
-            assert_eq!(c.result.is_none(), c.name == "render_png");
+            assert!(c.result.is_some(), "{}", c.name);
         }
     }
 

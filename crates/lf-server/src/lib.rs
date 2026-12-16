@@ -16,6 +16,7 @@ pub mod bridge;
 pub mod guard;
 pub mod mcp;
 pub mod project;
+pub mod render;
 pub mod save;
 pub mod session;
 pub mod watch;

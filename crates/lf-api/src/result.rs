@@ -205,6 +205,27 @@ pub struct Saved {
     pub revision: u64,
 }
 
+/// The result of `render_png`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RenderedPng {
+    /// The picture, a PNG file, base64-encoded.
+    pub png: String,
+    /// The picture's width in pixels.
+    pub width: u32,
+    /// The picture's height in pixels.
+    pub height: u32,
+    /// The board point at the middle of the picture, `[x, y]` in millimetres.
+    pub center: [f64; 2],
+    /// How many millimetres the picture's width covers.
+    pub width_mm: f64,
+    /// How many millimetres the picture's height covers.
+    pub height_mm: f64,
+    /// The layers drawn, by name.
+    pub layers: Vec<String>,
+    /// The board's revision the picture shows.
+    pub revision: u64,
+}
+
 /// What changed in one step, sent to every client of the board so it can update its copy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ChangeSet {

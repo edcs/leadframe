@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `render_png`.",
+  "properties": {
+    "center": {
+      "description": "The board point at the middle of the picture, `[x, y]` in millimetres.",
+      "items": {
+        "format": "double",
+        "type": "number"
+      },
+      "maxItems": 2,
+      "minItems": 2,
+      "type": "array"
+    },
+    "height": {
+      "description": "The picture's height in pixels.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "height_mm": {
+      "description": "How many millimetres the picture's height covers.",
+      "format": "double",
+      "type": "number"
+    },
+    "layers": {
+      "description": "The layers drawn, by name.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "png": {
+      "description": "The picture, a PNG file, base64-encoded.",
+      "type": "string"
+    },
+    "revision": {
+      "description": "The board's revision the picture shows.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "width": {
+      "description": "The picture's width in pixels.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "width_mm": {
+      "description": "How many millimetres the picture's width covers.",
+      "format": "double",
+      "type": "number"
+    }
+  },
+  "required": [
+    "png",
+    "width",
+    "height",
+    "center",
+    "width_mm",
+    "height_mm",
+    "layers",
+    "revision"
+  ],
+  "title": "RenderedPng",
+  "type": "object"
+}

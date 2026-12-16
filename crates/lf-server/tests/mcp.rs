@@ -307,9 +307,9 @@ async fn an_api_error_is_a_tool_result_with_is_error() {
     assert_eq!(error["code"], "revision_mismatch");
     assert_eq!(error["current_revision"], 0);
 
-    let render = mcp.call("render_png", json!({})).await;
+    let render = mcp.call("render_png", json!({"px": 5000})).await;
     assert_eq!(render["isError"], true);
-    assert_eq!(text_json(&render)["code"], "unsupported");
+    assert_eq!(text_json(&render)["code"], "invalid_argument");
     server.shutdown().await;
 }
 

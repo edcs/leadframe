@@ -23,6 +23,7 @@ use lf_commit::Origin;
 use serde_json::{Map, Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+use crate::render::{self, RenderInput, RenderRequest};
 use crate::save::{DiskState, disk_state};
 
 /// A JSON text frame, shared by every subscriber it goes to.
@@ -49,6 +50,10 @@ enum Request {
     },
     Info {
         reply: oneshot::Sender<BoardInfo>,
+    },
+    RenderInput {
+        expected_revision: Option<u64>,
+        reply: oneshot::Sender<Result<RenderInput, ApiError>>,
     },
     Reload {
         reply: oneshot::Sender<Result<(), ApiError>>,
@@ -102,6 +107,21 @@ impl SessionHandle {
 
     /// Runs one command on the board. Change sets go to every subscriber.
     pub async fn execute(&self, envelope: Envelope, origin: Origin) -> Result<Value, ApiError> {
+        if let Command::RenderPng {
+            center,
+            width_mm,
+            layers,
+            px,
+        } = envelope.command
+        {
+            let request = RenderRequest {
+                center,
+                width_mm,
+                layers,
+                px,
+            };
+            return self.render(request, envelope.expected_revision).await;
+        }
         let (reply, answer) = oneshot::channel();
         self.ask(Request::Execute {
             envelope,
@@ -109,6 +129,27 @@ impl SessionHandle {
             reply,
         })?;
         answer.await.map_err(|_| gone())?
+    }
+
+    /// Draws the board as it is now. The session thread only copies what the picture needs;
+    /// the drawing runs on the blocking pool, so commands and other boards carry on.
+    async fn render(
+        &self,
+        request: RenderRequest,
+        expected_revision: Option<u64>,
+    ) -> Result<Value, ApiError> {
+        render::check(&request)?;
+        let (reply, answer) = oneshot::channel();
+        self.ask(Request::RenderInput {
+            expected_revision,
+            reply,
+        })?;
+        let input = answer.await.map_err(|_| gone())??;
+        let picture = tokio::task::spawn_blocking(move || render::render(input, &request))
+            .await
+            .map_err(|e| ApiError::internal(format!("rendering failed: {e}")))??;
+        serde_json::to_value(picture)
+            .map_err(|e| ApiError::internal(format!("the picture can't be sent: {e}")))
     }
 
     /// Subscribes to the board: a snapshot now and every change after it.
@@ -174,6 +215,28 @@ impl Session {
                 }
                 Request::Info { reply } => {
                     let _ = reply.send(board_info(&self.doc));
+                }
+                Request::RenderInput {
+                    expected_revision,
+                    reply,
+                } => {
+                    let revision = self.doc.revision();
+                    let result = match expected_revision {
+                        Some(expected) if expected != revision => {
+                            Err(ApiError::revision_mismatch(expected, revision))
+                        }
+                        _ => Ok(RenderInput {
+                            board: self.doc.board.clone(),
+                            text_variables: self
+                                .doc
+                                .project
+                                .as_ref()
+                                .map(|p| p.text_variables.clone())
+                                .unwrap_or_default(),
+                            revision,
+                        }),
+                    };
+                    let _ = reply.send(result);
                 }
                 Request::Reload { reply } => {
                     let result = self.doc.reload().map(|()| self.reloaded());

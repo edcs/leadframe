@@ -1,0 +1,66 @@
+// Ported from KiCad: none (tests of Leadframe's picture of a board)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A failed render drops the shared renderer, and the next one builds a new one. This has its
+//! own test binary because the fault hook acts on the process's one renderer, which tests
+//! sharing the process would trip over.
+
+use std::path::Path;
+
+use lf_api::{Command, Envelope, ErrorCode};
+use lf_commit::Origin;
+use lf_server::project::Project;
+use lf_server::render::{fail_next_render, renderer_builds};
+
+const BOARD: &str = "pic_programmer.kicad_pcb";
+
+fn render() -> Envelope {
+    Envelope::new(Command::RenderPng {
+        center: None,
+        width_mm: None,
+        layers: None,
+        px: Some(128),
+    })
+}
+
+#[tokio::test]
+async fn a_failed_render_rebuilds_the_renderer() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-render/fault");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let demo =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/demos/pic_programmer");
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        let file = format!("pic_programmer.{ext}");
+        std::fs::copy(demo.join(&file), dir.join(&file)).unwrap();
+    }
+    let project = Project::new(&dir).unwrap();
+    project.open(BOARD).await.unwrap();
+
+    match project.execute(render(), Origin::Server).await {
+        Ok(_) => {}
+        Err(e) if e.code == ErrorCode::Unsupported => {
+            let required =
+                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
+            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {e}");
+            println!("skipping the fault test: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    }
+    assert_eq!(renderer_builds(), 1);
+    project.execute(render(), Origin::Server).await.unwrap();
+    assert_eq!(renderer_builds(), 1, "a good renderer is reused");
+
+    fail_next_render();
+    let error = project
+        .execute(render(), Origin::Server)
+        .await
+        .expect_err("the injected fault");
+    assert_eq!(error.code, ErrorCode::Internal, "{error}");
+
+    let after = project.execute(render(), Origin::Server).await.unwrap();
+    assert_eq!(renderer_builds(), 2, "the failure dropped the renderer");
+    assert_eq!(after["width"], 128);
+}

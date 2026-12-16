@@ -19,6 +19,8 @@ use crate::colors::{Color, ColorTheme};
 use crate::layers::{LayerMask, RenderLayer};
 use crate::scene::Scene;
 
+/// How long `read_pixels` waits for the GPU before giving up.
+const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -149,13 +151,24 @@ impl Renderer {
         ))
     }
 
-    /// A renderer that draws into a texture `size` pixels across, for tests and snapshots.
+    /// A renderer that draws into a texture `size` pixels across, for tests and snapshots. It
+    /// asks for any adapter, then for the fallback (software) one.
     pub async fn new_offscreen(size: (u32, u32)) -> Result<Renderer, RenderError> {
         let instance = new_instance(false).await;
-        let adapter = instance
+        // Any adapter first; a software one (such as Mesa's lavapipe) when there is no GPU.
+        let adapter = match instance
             .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
-            .map_err(|e| RenderError::NoAdapter(e.to_string()))?;
+        {
+            Ok(adapter) => adapter,
+            Err(first) => instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    force_fallback_adapter: true,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| RenderError::NoAdapter(format!("{first}; fallback: {e}")))?,
+        };
         let (device, queue) = request_device(&adapter).await?;
         let texture = offscreen_texture(&device, size);
         let samples = sample_count(&adapter, OFFSCREEN_FORMAT);
@@ -402,7 +415,8 @@ impl Renderer {
         Ok(())
     }
 
-    /// The offscreen frame as RGBA bytes, row by row. `None` for a surface renderer.
+    /// The offscreen frame as RGBA bytes, row by row. `None` for a surface renderer, or when the
+    /// GPU doesn't finish within 30 seconds.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_pixels(&self) -> Option<Vec<u8>> {
         let Target::Offscreen { texture } = &self.target else {
@@ -440,7 +454,13 @@ impl Renderer {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r.is_ok());
         });
-        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        // A hung device mustn't hold the caller for ever.
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(READBACK_TIMEOUT),
+            })
+            .ok()?;
         if !rx.recv().ok()? {
             return None;
         }
