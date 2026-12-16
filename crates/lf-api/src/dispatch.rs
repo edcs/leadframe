@@ -15,6 +15,10 @@ use std::path::{Component, Path, PathBuf};
 use lf_board::{Board, BoardChild, BoardError, BoardItem, ItemId, Kiid};
 use lf_commit::{Change, Commit, Origin, apply, revert};
 use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
+use lf_inspect::{
+    Frame, GeometryOptions, KINDS, PointMm, Query, QueryError, ResolvedFrame, item_net,
+    item_properties, net_list_with,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -22,8 +26,8 @@ use crate::command::{Command, Envelope, MAX_BATCH_STEPS};
 use crate::document::{Document, file_error};
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
-    BoardInfo, BoardSummary, ChangeSet, ChangedItem, FootprintList, ItemDetail, ItemSummary,
-    LayerInfo, Mutation, OpenBoards, Saved,
+    BoardInfo, BoardSummary, ChangeSet, ChangedItem, FootprintList, FoundItems, ItemDetail,
+    ItemSummary, LayerInfo, Mutation, OpenBoards, Saved,
 };
 use crate::view;
 
@@ -33,6 +37,30 @@ const MAX_MM: f64 = i32::MAX as f64 / lf_geom::IU_PER_MM;
 /// What a command returns: its result as JSON, and the change set to send every client when
 /// it changed the board.
 pub type Outcome = (Value, Option<ChangeSet>);
+
+/// The frame a command's coordinates are in: placed on the board, and the frame to echo in
+/// the result, which is the one the command was given, if any.
+struct InFrame {
+    resolved: ResolvedFrame,
+    echo: Option<Frame>,
+}
+
+impl InFrame {
+    /// The page frame, not echoed: what every command had before frames.
+    fn page(board: &Board) -> InFrame {
+        InFrame {
+            resolved: Frame::default().resolve(board),
+            echo: None,
+        }
+    }
+
+    fn given(board: &Board, frame: Option<Frame>) -> InFrame {
+        InFrame {
+            resolved: frame.unwrap_or_default().resolve(board),
+            echo: frame,
+        }
+    }
+}
 
 /// The open boards of one workspace directory. `open_board` can only open files inside it.
 #[derive(Debug, Clone)]
@@ -242,6 +270,7 @@ impl Document {
     pub fn execute(&mut self, envelope: Envelope, origin: Origin) -> Result<Outcome, ApiError> {
         let Envelope {
             expected_revision,
+            frame,
             command,
             ..
         } = envelope;
@@ -269,18 +298,24 @@ impl Document {
             return Err(ApiError::revision_mismatch(expected, current));
         }
 
+        // Commands without coordinates ignore the frame.
+        let frame = frame.filter(|_| command.uses_frame());
+        let at = InFrame::given(&self.board, frame);
         match command {
             Command::OpenBoard { .. } | Command::ListOpen => Err(ApiError::unsupported(
                 "open_board and list_open go to the workspace, not to one board",
             )),
-            Command::BoardSummary => Ok((to_json(&self.summary())?, None)),
+            Command::BoardSummary => Ok((to_json(&self.summary(&at))?, None)),
             Command::ListFootprints { filter } => {
-                Ok((to_json(&self.footprints(filter.as_deref()))?, None))
+                Ok((to_json(&self.footprints(filter.as_deref(), &at))?, None))
             }
-            Command::GetItem { id } => Ok((to_json(&self.item_detail(&id)?)?, None)),
+            Command::GetItem { id, include_fill } => Ok((
+                to_json(&self.item_detail(&id, include_fill.unwrap_or(false), &at)?)?,
+                None,
+            )),
             command @ (Command::MoveFootprint { .. } | Command::RotateFootprint { .. }) => {
-                let changes = self.stage(&command)?;
-                self.commit(command.name(), changes, origin)
+                let changes = self.stage(&command, &at)?;
+                self.commit(command.name(), changes, origin, &at)
             }
             Command::Batch { commands, .. } => {
                 if commands.len() > MAX_BATCH_STEPS {
@@ -289,8 +324,8 @@ impl Document {
                         commands.len()
                     )));
                 }
-                let changes = self.stage_batch(&commands)?;
-                self.commit("batch", changes, origin)
+                let changes = self.stage_batch(&commands, &at)?;
+                self.commit("batch", changes, origin, &at)
             }
             Command::Undo => {
                 if !self.history.can_undo() {
@@ -303,7 +338,9 @@ impl Document {
                     ApiError::internal("the board no longer matches its history; nothing undone")
                 })?;
                 self.dirty = true;
-                self.changed(&applied.changes, origin)
+                let ids: Vec<ItemId> = applied.changes.iter().map(|c| c.id).collect();
+                self.inspector.update(&self.board, &ids);
+                self.changed(&applied.changes, origin, &InFrame::page(&self.board))
             }
             Command::Redo => {
                 if !self.history.can_redo() {
@@ -319,7 +356,9 @@ impl Document {
                 }
                 self.dirty = true;
                 let applied = self.history.latest().map_or(&[][..], |c| &c.changes);
-                self.changed(applied, origin)
+                let ids: Vec<ItemId> = applied.iter().map(|c| c.id).collect();
+                self.inspector.update(&self.board, &ids);
+                self.changed(applied, origin, &InFrame::page(&self.board))
             }
             Command::Save { force } => {
                 let warnings = self.save(force)?;
@@ -333,6 +372,49 @@ impl Document {
             Command::RenderPng { .. } => Err(ApiError::unsupported(
                 "render_png needs a renderer, which only the server has",
             )),
+            Command::FindItems {
+                kinds,
+                layers,
+                nets,
+                footprint,
+                text,
+                area,
+                limit,
+            } => {
+                let footprint = match footprint {
+                    Some(f) => Some(self.resolve_footprint(&f)?.to_string()),
+                    None => None,
+                };
+                let query = Query {
+                    kinds,
+                    layers,
+                    nets,
+                    footprint,
+                    text,
+                    area,
+                    limit,
+                };
+                let found = self
+                    .inspector
+                    .find(&self.board, &query, &at.resolved)
+                    .map_err(|e| query_error(&e))?;
+                let result = FoundItems {
+                    revision: self.revision(),
+                    frame: at.echo.unwrap_or_default(),
+                    found,
+                };
+                Ok((to_json(&result)?, None))
+            }
+            Command::ListNets { net } => {
+                let inspector = &self.inspector;
+                let list = net_list_with(&self.board, |n| inspector.net_classes(n), net.as_deref());
+                if let Some(name) = &net
+                    && list.nets.is_empty()
+                {
+                    return Err(ApiError::not_found(format!("no net is called {name:?}")));
+                }
+                Ok((to_json(&list)?, None))
+            }
         }
     }
 
@@ -342,11 +424,13 @@ impl Document {
         message: &str,
         changes: Vec<Change>,
         origin: Origin,
+        at: &InFrame,
     ) -> Result<Outcome, ApiError> {
         if changes.is_empty() {
             let mutation = Mutation {
                 revision: self.revision(),
                 changed: Vec::new(),
+                frame: at.echo,
             };
             return Ok((to_json(&mutation)?, None));
         }
@@ -356,11 +440,19 @@ impl Document {
             .commit(&mut self.board, commit)
             .map_err(|e| ApiError::internal(format!("the change was refused: {e}")))?;
         self.dirty = true;
-        self.changed(&applied, origin)
+        let ids: Vec<ItemId> = applied.iter().map(|c| c.id).collect();
+        self.inspector.update(&self.board, &ids);
+        self.changed(&applied, origin, at)
     }
 
-    /// The result and change set of changes now on the board.
-    fn changed(&self, changes: &[Change], origin: Origin) -> Result<Outcome, ApiError> {
+    /// The result and change set of changes now on the board. The result is in the frame; the
+    /// change set is in page coordinates, as every client keeps the board.
+    fn changed(
+        &self,
+        changes: &[Change],
+        origin: Origin,
+        at: &InFrame,
+    ) -> Result<Outcome, ApiError> {
         let roots = top_level_roots(&self.board, changes);
         let mut items = Vec::with_capacity(roots.len());
         let mut summaries = Vec::with_capacity(roots.len());
@@ -375,7 +467,7 @@ impl Document {
                         deleted: false,
                         sexpr,
                     });
-                    summaries.push(self.item_summary(&id, item));
+                    summaries.push(self.item_summary(&id, item, &at.resolved));
                 }
                 None => {
                     items.push(ChangedItem {
@@ -398,6 +490,7 @@ impl Document {
         let mutation = Mutation {
             revision,
             changed: summaries,
+            frame: at.echo,
         };
         let change_set = ChangeSet {
             revision,
@@ -407,7 +500,7 @@ impl Document {
         Ok((to_json(&mutation)?, Some(change_set)))
     }
 
-    fn item_summary(&self, id: &ItemId, item: &BoardItem) -> ItemSummary {
+    fn item_summary(&self, id: &ItemId, item: &BoardItem, frame: &ResolvedFrame) -> ItemSummary {
         let mut summary = ItemSummary {
             id: id.to_string(),
             kind: view::kind_name(item).to_string(),
@@ -418,21 +511,21 @@ impl Document {
         };
         if let BoardItem::Footprint(fp) = item {
             summary.reference = Some(view::field_text(&self.board, fp, "Reference"));
-            summary.position_mm = Some(view::point_mm(fp.position()));
-            summary.rotation_deg = Some(fp.orientation().as_degrees());
+            summary.position_mm = Some(frame.to_frame(fp.position()));
+            summary.rotation_deg = Some(frame.angle_to_frame(fp.orientation()));
         }
         summary
     }
 
     /// The changes of a batch: each command is staged and applied in turn, so the next sees
     /// it, then all are taken back off and merged into one set of changes.
-    fn stage_batch(&mut self, commands: &[Command]) -> Result<Vec<Change>, ApiError> {
+    fn stage_batch(&mut self, commands: &[Command], at: &InFrame) -> Result<Vec<Change>, ApiError> {
         let mut applied: Vec<Commit> = Vec::new();
         let mut failure = None;
         for (index, command) in commands.iter().enumerate() {
             let step = match command {
                 Command::MoveFootprint { .. } | Command::RotateFootprint { .. } => {
-                    self.stage(command)
+                    self.stage(command, at)
                 }
                 other => Err(ApiError::unsupported(format!(
                     "{} can't go in a batch; only move_footprint and rotate_footprint can",
@@ -473,12 +566,16 @@ impl Document {
         Ok(merge(applied.into_iter().flat_map(|c| c.changes)))
     }
 
-    /// The changes one edit command would make. The board is left as it was.
-    fn stage(&mut self, command: &Command) -> Result<Vec<Change>, ApiError> {
+    /// The changes one edit command would make, its coordinates in the frame. The board is left
+    /// as it was.
+    fn stage(&mut self, command: &Command, at: &InFrame) -> Result<Vec<Change>, ApiError> {
         match command {
             Command::MoveFootprint { id, x, y } => {
                 let target = self.resolve_footprint(id)?;
-                let pos = Vector2I::new(coordinate("x", *x)?, coordinate("y", *y)?);
+                let pos = match at.echo {
+                    None => Vector2I::new(coordinate("x", *x)?, coordinate("y", *y)?),
+                    Some(_) => framed_point(&at.resolved, *x, *y)?,
+                };
                 self.staged(&target, |board| board.set_footprint_position(&target, pos))
             }
             Command::RotateFootprint { id, angle } => {
@@ -543,7 +640,7 @@ impl Document {
         }
     }
 
-    fn summary(&self) -> BoardSummary {
+    fn summary(&self, at: &InFrame) -> BoardSummary {
         let board = &self.board;
         let layers = board
             .layers
@@ -570,18 +667,19 @@ impl Document {
             dirty: self.dirty,
             layers,
             copper_layers: board.layers.copper_layer_count(),
-            outline_bbox_mm: view::outline_extent(board).to_mm(),
+            outline_bbox_mm: view::outline_extent(board).to_frame(&at.resolved),
             counts,
             raw_nodes: board.raw_node_count(),
             // The unconnected net (code 0, no name) isn't a net.
             nets: board.nets.iter().filter(|n| !n.name.is_empty()).count(),
-            aux_origin_mm: view::point_mm(Vector2I::new(aux.0, aux.1)),
-            grid_origin_mm: view::point_mm(Vector2I::new(grid.0, grid.1)),
+            aux_origin_mm: at.resolved.to_frame(Vector2I::new(aux.0, aux.1)),
+            grid_origin_mm: at.resolved.to_frame(Vector2I::new(grid.0, grid.1)),
             project_loaded: self.project.is_some(),
+            frame: at.echo,
         }
     }
 
-    fn footprints(&self, filter: Option<&str>) -> FootprintList {
+    fn footprints(&self, filter: Option<&str>, at: &InFrame) -> FootprintList {
         let needle = filter.map(str::to_lowercase);
         let footprints = self
             .board
@@ -590,7 +688,7 @@ impl Document {
             .filter_map(|child| match child {
                 BoardChild::Item(id) => match self.board.item(id) {
                     Some(BoardItem::Footprint(fp)) => {
-                        Some(view::footprint_summary(&self.board, id, fp))
+                        Some(view::footprint_summary(&self.board, id, fp, &at.resolved))
                     }
                     _ => None,
                 },
@@ -607,10 +705,16 @@ impl Document {
         FootprintList {
             revision: self.revision(),
             footprints,
+            frame: at.echo,
         }
     }
 
-    fn item_detail(&self, id: &str) -> Result<ItemDetail, ApiError> {
+    fn item_detail(
+        &self,
+        id: &str,
+        include_fill: bool,
+        at: &InFrame,
+    ) -> Result<ItemDetail, ApiError> {
         let key = resolve(&self.board, id)?;
         let item = self
             .board
@@ -627,17 +731,28 @@ impl Document {
             sexpr,
             footprint: None,
             pad: None,
+            geometry: self.inspector.geometry(
+                &self.board,
+                &key,
+                &at.resolved,
+                &GeometryOptions { include_fill },
+            ),
+            properties: Some(item_properties(&self.board, &key, &at.resolved)),
+            approximate: Some(self.inspector.is_approximate(&self.board, &key)),
+            net_classes: item_net(item).map(|net| self.inspector.net_classes(net)),
+            frame: at.echo,
         };
         match item {
             BoardItem::Footprint(fp) => {
-                detail.footprint = Some(view::footprint_detail(&self.board, &key, fp));
+                detail.footprint =
+                    Some(view::footprint_detail(&self.board, &key, fp, &at.resolved));
             }
             BoardItem::Pad(pad) => {
                 let transform = owner.and_then(|o| match self.board.item(&o) {
                     Some(BoardItem::Footprint(fp)) => Some(fp.transform),
                     _ => None,
                 });
-                detail.pad = Some(view::pad_info(&key, pad, transform.as_ref()));
+                detail.pad = Some(view::pad_info(&key, pad, transform.as_ref(), &at.resolved));
             }
             _ => {}
         }
@@ -717,6 +832,25 @@ fn coordinate(name: &str, mm: f64) -> Result<i32, ApiError> {
         )));
     }
     Ok(mm_to_iu(mm))
+}
+
+/// A point given in a frame, as a board point, if it lies on the board's range.
+fn framed_point(frame: &ResolvedFrame, x: f64, y: f64) -> Result<Vector2I, ApiError> {
+    frame.from_frame(PointMm { x, y }).map_err(|e| {
+        ApiError::invalid(format!(
+            "({x}, {y}) mm in the frame: {e}; a board point lies within ±{MAX_MM} mm of the page's corner"
+        ))
+    })
+}
+
+/// A query `find_items` can't run, as the error it gives.
+fn query_error(e: &QueryError) -> ApiError {
+    match e {
+        QueryError::UnknownKind(_) => {
+            ApiError::invalid(format!("{e}; the kinds are {}", KINDS.join(", ")))
+        }
+        _ => ApiError::invalid(e.to_string()),
+    }
 }
 
 fn board_error(e: &BoardError) -> ApiError {

@@ -1,6 +1,50 @@
 {
+  "$defs": {
+    "Frame": {
+      "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/FrameOrigin",
+          "default": "page",
+          "description": "Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres."
+        },
+        "y_up": {
+          "default": false,
+          "description": "Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "FrameOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedOrigin"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
+    },
+    "NamedOrigin": {
+      "description": "A named origin, as the interface spells it.",
+      "enum": [
+        "page",
+        "aux",
+        "grid"
+      ],
+      "type": "string"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "List the board's footprints: UUID, reference, value, library ID, position (mm), rotation (degrees, counter-clockwise), side and bounding box (mm). `filter` keeps the footprints whose reference, value or library ID contains it, ignoring case.",
+  "description": "List the board's footprints: UUID, reference, value, library ID, position (mm), rotation (degrees, counter-clockwise), side and bounding box (mm), in the envelope's `frame`. `filter` keeps the footprints whose reference, value or library ID contains it, ignoring case.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
@@ -28,6 +72,17 @@
         "string",
         "null"
       ]
+    },
+    "frame": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Frame"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The coordinate frame for the command's coordinates, in and out: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates."
     }
   },
   "required": [

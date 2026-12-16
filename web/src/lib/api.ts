@@ -18,7 +18,15 @@ export type ApiError = {
 };
 
 /**
- * Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`.
+ * A region of the board, in the caller's frame.
+ */
+export type Area = BoxMm | {
+  center: PointMm;
+  radius: number;
+};
+
+/**
+ * Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.
  */
 export type BatchCommand = {
   /**
@@ -34,6 +42,10 @@ export type BatchCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
 };
 
 /**
@@ -112,6 +124,10 @@ export type BoardSummary = {
    */
   counts: Record<string, unknown>;
   dirty: boolean;
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
   grid_origin_mm: PointMm;
   /**
    * The enabled layers, in the order of their KiCad layer IDs.
@@ -134,7 +150,7 @@ export type BoardSummary = {
 };
 
 /**
- * Summarise the board: its layers, the bounding box of its board outline (Edge.Cuts) in millimetres, item counts by type, the number of nets, the revision, and the auxiliary and grid origins in millimetres. Coordinates are absolute, from the page's top-left corner with Y pointing down.
+ * Summarise the board: its layers, the bounding box of its board outline (Edge.Cuts) in millimetres, item counts by type, the number of nets, the revision, and the auxiliary and grid origins in millimetres. Coordinates are in the envelope's `frame`: absolute, from the page's top-left corner with Y pointing down, when it has none.
  */
 export type BoardSummaryCommand = {
   /**
@@ -146,6 +162,10 @@ export type BoardSummaryCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
 };
 
 /**
@@ -197,7 +217,33 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = BatchCommand | BoardSummaryCommand | GetItemCommand | ListFootprintsCommand | ListOpenCommand | MoveFootprintCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | UndoCommand;
+export type Command = BatchCommand | BoardSummaryCommand | FindItemsCommand | GetItemCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | MoveFootprintCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | UndoCommand;
+
+/**
+ * A footprint's courtyard on each side.
+ */
+export type Courtyard = {
+  back: PolygonMm[];
+  front: PolygonMm[];
+};
+
+/**
+ * A pad's hole.
+ */
+export type Drill = {
+  /**
+   * How far the pad's shape sits from its hole, in the pad's own axes before it turns.
+   */
+  offset_mm: PointMm;
+  /**
+   * `none` (no hole, as for an SMD pad), `circle` or `oblong`.
+   */
+  shape: string;
+  /**
+   * The hole's width and height before the pad turns.
+   */
+  size_mm: PointMm;
+};
 
 /**
  * A command with what every command may carry: the board it goes to and the revision it expects. On the wire the command's fields sit beside these, as in `{"board": "main.kicad_pcb", "expected_revision": 4, "command": "move_footprint", "id": "U3", "x": 10, "y": 20}`.
@@ -224,6 +270,10 @@ export type Envelope = ({
    * A UUID, or a reference designator such as `U3`.
    */
   id: string;
+  /**
+   * Include a zone's filled areas, layer by layer, in its geometry. Default false.
+   */
+  include_fill?: boolean | null;
 } | {
   command: "move_footprint";
   /**
@@ -270,7 +320,7 @@ export type Envelope = ({
   force?: boolean;
 } | {
   /**
-   * The board point at the middle of the picture, as `[x, y]` in millimetres. Left out, the middle of the board.
+   * The board point at the middle of the picture, as `[x, y]` in millimetres in the envelope's `frame`. Left out, the middle of the board.
    */
   center?: [number, number] | null;
   command: "render_png";
@@ -286,6 +336,42 @@ export type Envelope = ({
    * How many millimetres the picture's width covers, up to 2000. Left out, the whole board fits.
    */
   width_mm?: number | null;
+} | {
+  /**
+   * Items whose shape touches this area, in the envelope's `frame`: a box `{x_min, y_min, x_max, y_max}` or a circle `{center: {x, y}, radius}`, in millimetres.
+   */
+  area?: Area | null;
+  command: "find_items";
+  /**
+   * A footprint, by UUID or by a reference designator only one footprint has: the items it owns (pads, fields, shapes, ...).
+   */
+  footprint?: string | null;
+  /**
+   * Item kinds: `footprint`, `pad`, `track`, `arc`, `via`, `shape`, `text`, `field`, `text_box`, `zone`, `point`, `target`, `group`, `generator`, `constraint`, `drill_chart`, `drill_map`, `barcode`, `reference_image`, `table` or `dimension`.
+   */
+  kinds?: string[] | null;
+  /**
+   * Layer names, such as `F.Cu` or `B.SilkS`: items on any of them.
+   */
+  layers?: string[] | null;
+  /**
+   * The most items to return: 500 by default, at most 10000.
+   */
+  limit?: number | null;
+  /**
+   * Exact net names: items that carry any of these nets.
+   */
+  nets?: string[] | null;
+  /**
+   * Text that a reference, value, other field or free text contains, ignoring case.
+   */
+  text?: string | null;
+} | {
+  command: "list_nets";
+  /**
+   * One net's exact name.
+   */
+  net?: string | null;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -295,6 +381,10 @@ export type Envelope = ({
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
 };
 
 /**
@@ -308,6 +398,57 @@ export type ErrorCode = "revision_mismatch" | "not_found" | "ambiguous_ref" | "a
 export type FieldInfo = {
   name: string;
   text: string;
+};
+
+/**
+ * Find items by kind, layer, net, footprint, text and area. Every filter given must match; one left out matches everything. Items come in the order KiCad visits the board (footprints with their children, then tracks, and so on), at most `limit` of them (500 by default, at most 10000), with `truncated` true when more matched.
+ *
+ * Each item has its `id`, `kind`, `owner` (its footprint's UUID, if it belongs to one), `layers`, `net` (for an item that carries one), `position_mm` and `bbox_mm`, in the envelope's `frame`, which the result echoes with the `revision`. A constraint has no position or box. Pass an `id` to `get_item` for its full shape and properties.
+ *
+ * Errors: `invalid_argument` (a `limit` over 10000, a kind or layer name that doesn't exist, which the message names, or an `area` point off the board's range), `not_found` and `ambiguous_ref` (for `footprint`).
+ */
+export type FindItemsCommand = {
+  /**
+   * Items whose shape touches this area, in the envelope's `frame`: a box `{x_min, y_min, x_max, y_max}` or a circle `{center: {x, y}, radius}`, in millimetres.
+   */
+  area?: Area | null;
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "find_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * A footprint, by UUID or by a reference designator only one footprint has: the items it owns (pads, fields, shapes, ...).
+   */
+  footprint?: string | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * Item kinds: `footprint`, `pad`, `track`, `arc`, `via`, `shape`, `text`, `field`, `text_box`, `zone`, `point`, `target`, `group`, `generator`, `constraint`, `drill_chart`, `drill_map`, `barcode`, `reference_image`, `table` or `dimension`.
+   */
+  kinds?: string[] | null;
+  /**
+   * Layer names, such as `F.Cu` or `B.SilkS`: items on any of them.
+   */
+  layers?: string[] | null;
+  /**
+   * The most items to return: 500 by default, at most 10000.
+   */
+  limit?: number | null;
+  /**
+   * Exact net names: items that carry any of these nets.
+   */
+  nets?: string[] | null;
+  /**
+   * Text that a reference, value, other field or free text contains, ignoring case.
+   */
+  text?: string | null;
 };
 
 /**
@@ -350,6 +491,10 @@ export type FootprintDetail = {
  */
 export type FootprintList = {
   footprints: FootprintSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
   revision: number;
 };
 
@@ -387,7 +532,157 @@ export type FootprintSummary = {
 };
 
 /**
- * Describe one item in full: its kind, its owner if it has one, and its KiCad S-expression, in which every item carries its id as `(uuid ...)`, as in change sets, even where the file gave it none. A footprint also gets its fields and its pads with their board positions (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a footprint's reference designator when only one footprint has it. Errors: `not_found`, `ambiguous_ref`.
+ * One item `find` found, in the caller's frame.
+ */
+export type FoundItem = {
+  /**
+   * Its bounding box. An item with no shape has none.
+   */
+  bbox_mm?: BoxMm | null;
+  id: string;
+  kind: string;
+  /**
+   * The layers it is on.
+   */
+  layers: string[];
+  /**
+   * Its net, for an item that carries one.
+   */
+  net?: string | null;
+  /**
+   * The footprint the item belongs to, if it belongs to one.
+   */
+  owner?: string | null;
+  /**
+   * Its position (`GetPosition`). An item with no position of its own, such as a constraint, has none.
+   */
+  position_mm?: PointMm | null;
+};
+
+/**
+ * The result of `find_items`.
+ */
+export type FoundItems = {
+  /**
+   * The frame the positions and boxes are in.
+   */
+  frame: Frame;
+  items: FoundItem[];
+  /**
+   * The board's revision the items were found in.
+   */
+  revision: number;
+  /**
+   * More items matched than the limit let through.
+   */
+  truncated: boolean;
+};
+
+/**
+ * A coordinate frame: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. The default, the page with Y down, is board coordinates as the file holds them.
+ */
+export type Frame = {
+  /**
+   * Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres.
+   */
+  origin?: FrameOrigin;
+  /**
+   * Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.
+   */
+  y_up?: boolean;
+};
+
+/**
+ * How `Origin` reads and writes: a name, or `[x, y]` in page millimetres.
+ */
+export type FrameOrigin = NamedOrigin | number[];
+
+/**
+ * An item's exact shape, in the frame it was asked for. Lengths are in millimetres and angles in degrees, anticlockwise as seen on screen.
+ */
+export type Geometry = {
+  end: PointMm;
+  start: PointMm;
+  type: "segment";
+  width_mm: number;
+} | {
+  center: PointMm;
+  end: PointMm;
+  mid: PointMm;
+  radius_mm: number;
+  start: PointMm;
+  type: "arc";
+  width_mm: number;
+} | {
+  center: PointMm;
+  filled: boolean;
+  radius_mm: number;
+  type: "circle";
+  width_mm: number;
+} | {
+  corner_radius_mm: number;
+  corners: PointMm[];
+  filled: boolean;
+  type: "rect";
+  width_mm: number;
+} | {
+  filled: boolean;
+  polygons: PolygonMm[];
+  type: "polygon";
+  width_mm: number;
+} | {
+  points: PointMm[];
+  type: "polyline";
+  width_mm: number;
+} | {
+  control_points: PointMm[];
+  points: PointMm[];
+  type: "bezier";
+  width_mm: number;
+} | {
+  drill: Drill;
+  position: PointMm;
+  shapes: PadLayerShape[];
+  type: "pad";
+} | {
+  diameter_mm: number;
+  drill_mm: number;
+  layers: string[];
+  position: PointMm;
+  type: "via";
+} | {
+  fill?: Record<string, unknown> | null;
+  outline: PolygonMm[];
+  type: "zone";
+} | {
+  courtyard: Courtyard;
+  position: PointMm;
+  rotation_deg: number;
+  type: "footprint";
+} | {
+  shapes: Geometry[];
+  type: "dimension";
+  units: string;
+  value: number;
+} | {
+  anchor: PointMm;
+  angle_deg: number;
+  polygon: PointMm[];
+  type: "text";
+} | {
+  corners: PointMm[];
+  type: "image";
+} | {
+  corners: PointMm[];
+  type: "barcode";
+} | {
+  type: "none";
+};
+
+/**
+ * Describe one item in full: its kind, its owner if it has one, and its KiCad S-expression, in which every item carries its id as `(uuid ...)`, as in change sets, even where the file gave it none. A footprint also gets its fields and its pads with their board positions (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a footprint's reference designator when only one footprint has it.
+ *
+ * Every item also gets `geometry`, its exact shape (a `type` such as `segment`, `arc`, `circle`, `polygon`, `pad` or `via`, with points in millimetres and arcs flattened), `properties`, the name, value and unit of each property as KiCad's Properties panel lists them, and `approximate`, true when its shape is a stand-in (a barcode, or text in a font the file doesn't carry). An item on a net also gets `net_classes`, its net's classes. Positions are in the envelope's `frame`. A zone's fill is left out unless `include_fill` is true; it can be large. Errors: `not_found`, `ambiguous_ref`.
  */
 export type GetItemCommand = {
   /**
@@ -400,26 +695,54 @@ export type GetItemCommand = {
    */
   expected_revision?: number | null;
   /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
    * A UUID, or a reference designator such as `U3`.
    */
   id: string;
+  /**
+   * Include a zone's filled areas, layer by layer, in its geometry. Default false.
+   */
+  include_fill?: boolean | null;
 };
 
 /**
  * The result of `get_item`.
  */
 export type ItemDetail = {
+  /**
+   * True when the shape is a stand-in: a barcode, or text in an outline font the file doesn't carry, measured with the stroke font.
+   */
+  approximate?: boolean | null;
   footprint?: FootprintDetail | null;
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The item's exact shape, in the frame. Lengths are in millimetres, angles in degrees.
+   */
+  geometry?: Geometry | null;
   id: string;
   /**
    * The item's type: `footprint`, `pad`, `track`, `via`, `zone`, `shape`, ...
    */
   kind: string;
   /**
+   * The classes of the item's net, for an item that carries a net.
+   */
+  net_classes?: string[] | null;
+  /**
    * The item that owns this one (a pad's footprint), if any.
    */
   owner?: string | null;
   pad?: PadInfo | null;
+  /**
+   * The item's properties, as KiCad's Properties panel lists them, in its order.
+   */
+  properties?: Property[] | null;
   /**
    * The item as KiCad writes it, except that every item carries its id as `(uuid ...)`, as change sets do. An item a footprint owns is given in the footprint's frame, as the board file holds it. Null for an item KiCad writes nothing for, such as an empty group.
    */
@@ -460,7 +783,7 @@ export type LayerInfo = {
 };
 
 /**
- * List the board's footprints: UUID, reference, value, library ID, position (mm), rotation (degrees, counter-clockwise), side and bounding box (mm). `filter` keeps the footprints whose reference, value or library ID contains it, ignoring case.
+ * List the board's footprints: UUID, reference, value, library ID, position (mm), rotation (degrees, counter-clockwise), side and bounding box (mm), in the envelope's `frame`. `filter` keeps the footprints whose reference, value or library ID contains it, ignoring case.
  */
 export type ListFootprintsCommand = {
   /**
@@ -476,6 +799,29 @@ export type ListFootprintsCommand = {
    * Case-insensitive text to look for in the reference, value or library ID.
    */
   filter?: string | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+};
+
+/**
+ * List the board's nets, sorted by name: each net's `name`, its `classes` from the project's net class assignments and patterns (`["Default"]` when none applies), and how many `pads`, `tracks` (arc tracks included) and `vias` carry it. The unnamed net isn't listed. Give `net` for that net alone, with `pad_refs`, each of its pads as `REF.PAD` (such as `U3.2`). Errors: `not_found` (no net has that name).
+ */
+export type ListNetsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "list_nets";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * One net's exact name.
+   */
+  net?: string | null;
 };
 
 /**
@@ -494,7 +840,7 @@ export type ListOpenCommand = {
 };
 
 /**
- * Move a footprint so that its anchor is at (`x`, `y`): absolute board coordinates in millimetres, from the page's top-left corner with Y pointing down. Not a delta. Its pads and other children move with it. Returns the new revision and the changed items. Errors: `not_found`, `ambiguous_ref`, `invalid_argument` (not a footprint, or a coordinate that isn't finite or lies beyond ±2147.483647 mm), `unsupported` (the footprint holds a part that can't move yet), `revision_mismatch`.
+ * Move a footprint so that its anchor is at (`x`, `y`), in millimetres in the envelope's `frame`: absolute, from the page's top-left corner with Y pointing down, when it has none. Not a delta. Its pads and other children move with it. Returns the new revision and the changed items. Errors: `not_found`, `ambiguous_ref`, `invalid_argument` (not a footprint, or a coordinate that isn't finite or lies beyond ±2147.483647 mm of the page's corner), `unsupported` (the footprint holds a part that can't move yet), `revision_mismatch`.
  */
 export type MoveFootprintCommand = {
   /**
@@ -506,6 +852,10 @@ export type MoveFootprintCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
   /**
    * A UUID, or a reference designator such as `U3`.
    */
@@ -529,9 +879,55 @@ export type Mutation = {
    */
   changed: ItemSummary[];
   /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
    * The board's revision afterwards. A command that changes nothing leaves it as it was.
    */
   revision: number;
+};
+
+/**
+ * A named origin, as the interface spells it.
+ */
+export type NamedOrigin = "page" | "aux" | "grid";
+
+/**
+ * One net.
+ */
+export type NetInfo = {
+  /**
+   * The net's classes, as the project assigns or matches them, lowest priority first; `["Default"]` when none applies.
+   */
+  classes: string[];
+  name: string;
+  /**
+   * Each pad on the net as `REF.PAD`, such as `U3.2`, sorted. Only when one net was asked for.
+   */
+  pad_refs?: string[] | null;
+  /**
+   * How many pads carry the net.
+   */
+  pads: number;
+  /**
+   * How many tracks carry it, arc tracks included.
+   */
+  tracks: number;
+  /**
+   * How many vias carry it.
+   */
+  vias: number;
+};
+
+/**
+ * The result of `list_nets`.
+ */
+export type NetList = {
+  /**
+   * The nets, sorted by name. The unnamed net (no connection) isn't listed.
+   */
+  nets: NetInfo[];
 };
 
 /**
@@ -599,11 +995,42 @@ export type PadInfo = {
 };
 
 /**
+ * A pad's shape on some of its layers.
+ */
+export type PadLayerShape = {
+  /**
+   * The layers that have this shape, by name.
+   */
+  layers: string[];
+  /**
+   * The shape as closed rings of points. Most pads have one; a custom pad has its anchor and one per primitive, overlapping.
+   */
+  polygons: PointMm[][];
+};
+
+/**
  * A point in millimetres, in absolute board coordinates (Y points down).
  */
 export type PointMm = {
   x: number;
   y: number;
+};
+
+/**
+ * A polygon: its outline and its holes, each a closed ring of points (the last point isn't repeated).
+ */
+export type PolygonMm = {
+  holes: PointMm[][];
+  outline: PointMm[];
+};
+
+/**
+ * One property: its name as KiCad's panel shows it, its value, and the value's unit (`mm` or `deg`) when it has one.
+ */
+export type Property = {
+  name: string;
+  unit?: string | null;
+  value: string;
 };
 
 /**
@@ -638,11 +1065,11 @@ export type RedoCommand = {
 /**
  * Draw the board as a PNG picture, so you can see what you are editing.
  *
- * Returns `png` (the image, base64), `width` and `height` in pixels, `center`, `width_mm` and `height_mm` of the view drawn (millimetres, in the same sheet coordinates every other command uses: origin at the top-left, Y pointing down), the `layers` shown and the board's `revision`.
+ * Returns `png` (the image, base64), `width` and `height` in pixels, `center`, `width_mm` and `height_mm` of the view drawn (millimetres; `center` is in the envelope's `frame`, and with none in the sheet coordinates every other command uses: origin at the top-left, Y pointing down), the `layers` shown and the board's `revision`.
  *
  * With no arguments it draws the whole board, fitted to the Edge.Cuts outline (to everything drawn when there is none), with the layers the board shows by default on KiCad's dark background. `px` is the length of the picture's longer side, 1024 by default: the width for a wide board, the height for a tall one. The other side follows the board's shape, and is never under a quarter of `px`.
  *
- * To zoom in, give `center` and `width_mm`: the picture then shows that many millimetres across. Either can be left out alone: `center` then stays on the board's middle and `width_mm` on the board's width. `center` may be up to 2000 mm from the origin on each axis, and `width_mm` up to 2000.
+ * To zoom in, give `center` and `width_mm`: the picture then shows that many millimetres across. Either can be left out alone: `center` then stays on the board's middle and `width_mm` on the board's width. `center` may be up to 2000 mm from the frame's origin, and from the page's corner, on each axis, and `width_mm` up to 2000.
  *
  * The default view fits Edge.Cuts, so items that hang past the outline can be clipped. Give a larger `width_mm` and a `center` to see them.
  *
@@ -656,7 +1083,7 @@ export type RenderPngCommand = {
    */
   board?: string | null;
   /**
-   * The board point at the middle of the picture, as `[x, y]` in millimetres. Left out, the middle of the board.
+   * The board point at the middle of the picture, as `[x, y]` in millimetres in the envelope's `frame`. Left out, the middle of the board.
    */
   center?: [number, number] | null;
   command: "render_png";
@@ -664,6 +1091,10 @@ export type RenderPngCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
   /**
    * The layers to draw, by name (such as `F.Cu` or `Edge.Cuts`); the layers the board shows by default when left out.
    */
@@ -686,6 +1117,10 @@ export type RenderedPng = {
    * The board point at the middle of the picture, `[x, y]` in millimetres.
    */
   center: number[];
+  /**
+   * The frame `center` is in, when the command was given one.
+   */
+  frame?: Frame | null;
   /**
    * The picture's height in pixels.
    */
@@ -717,7 +1152,7 @@ export type RenderedPng = {
 };
 
 /**
- * Turn a footprint about its anchor to the absolute orientation `angle`, in degrees, counter-clockwise as KiCad shows it. Not a delta. The stored angle is folded into (-180, 180]. Returns the new revision and the changed items. Errors: as `move_footprint`.
+ * Turn a footprint about its anchor to the absolute orientation `angle`, in degrees, counter-clockwise as KiCad shows it, in every frame. Not a delta. The stored angle is folded into (-180, 180]. Returns the new revision and the changed items. Errors: as `move_footprint`.
  */
 export type RotateFootprintCommand = {
   /**
@@ -733,6 +1168,10 @@ export type RotateFootprintCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
   /**
    * A UUID, or a reference designator such as `U3`.
    */

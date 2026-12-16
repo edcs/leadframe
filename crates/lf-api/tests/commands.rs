@@ -193,14 +193,27 @@ fn ref_resolution() {
     let mut ws = Workspace::new(&dir);
     run(&mut ws, Command::OpenBoard { path: board_file() }).unwrap();
 
-    let u3 = run(&mut ws, Command::GetItem { id: "U3".into() }).unwrap();
+    let u3 = run(
+        &mut ws,
+        Command::GetItem {
+            id: "U3".into(),
+            include_fill: None,
+        },
+    )
+    .unwrap();
     assert_eq!(u3["kind"], "footprint");
     assert_eq!(u3["footprint"]["reference"], "U3");
     let uuid = u3["id"].as_str().unwrap().to_string();
     assert_eq!(uuid, "00000000-0000-0000-0000-00005a2a01d8");
 
     assert_eq!(
-        code(run(&mut ws, Command::GetItem { id: "R20".into() })),
+        code(run(
+            &mut ws,
+            Command::GetItem {
+                id: "R20".into(),
+                include_fill: None
+            }
+        )),
         ErrorCode::AmbiguousRef
     );
     assert_eq!(
@@ -208,11 +221,24 @@ fn ref_resolution() {
         ErrorCode::AmbiguousRef
     );
     assert_eq!(
-        code(run(&mut ws, Command::GetItem { id: "X99".into() })),
+        code(run(
+            &mut ws,
+            Command::GetItem {
+                id: "X99".into(),
+                include_fill: None
+            }
+        )),
         ErrorCode::NotFound
     );
 
-    let by_uuid = run(&mut ws, Command::GetItem { id: uuid.clone() }).unwrap();
+    let by_uuid = run(
+        &mut ws,
+        Command::GetItem {
+            id: uuid.clone(),
+            include_fill: None,
+        },
+    )
+    .unwrap();
     assert_eq!(by_uuid["footprint"]["reference"], "U3");
     run(&mut ws, mv(&uuid, 12.5, 7.25)).unwrap();
     assert_eq!(
@@ -242,7 +268,14 @@ fn units_are_mm_absolute() {
     // The orientation is absolute too, kept in (-180, 180].
     run(&mut ws, rot("U3", 270.0)).unwrap();
     assert_eq!(placement(board(&ws), "U3").1, -90.0);
-    let item = run(&mut ws, Command::GetItem { id: "U3".into() }).unwrap();
+    let item = run(
+        &mut ws,
+        Command::GetItem {
+            id: "U3".into(),
+            include_fill: None,
+        },
+    )
+    .unwrap();
     assert_eq!(item["footprint"]["rotation_deg"], json!(-90.0));
     assert_eq!(
         item["footprint"]["position_mm"],
@@ -549,7 +582,14 @@ fn reads_describe_the_board() {
     assert_eq!(u3["position_mm"], json!({"x": 96.52, "y": 71.12}));
     assert!(u3["bbox_mm"]["x_min"].is_number());
 
-    let item = run(&mut ws, Command::GetItem { id: "U3".into() }).unwrap();
+    let item = run(
+        &mut ws,
+        Command::GetItem {
+            id: "U3".into(),
+            include_fill: None,
+        },
+    )
+    .unwrap();
     let pads = item["footprint"]["pads"].as_array().unwrap();
     assert_eq!(pads.len(), 3 + 1, "three pins and the tab: {item}");
     assert!(pads.iter().all(|p| p["position_mm"]["x"].is_number()));
@@ -557,7 +597,14 @@ fn reads_describe_the_board() {
 
     // A pad on its own, by its UUID.
     let pad_id = pads[0]["id"].as_str().unwrap().to_string();
-    let pad = run(&mut ws, Command::GetItem { id: pad_id }).unwrap();
+    let pad = run(
+        &mut ws,
+        Command::GetItem {
+            id: pad_id,
+            include_fill: None,
+        },
+    )
+    .unwrap();
     assert_eq!(pad["kind"], "pad");
     assert_eq!(pad["owner"], item["id"]);
     assert_eq!(pad["pad"]["position_mm"], pads[0]["position_mm"]);
@@ -591,9 +638,13 @@ fn odd_envelopes_give_errors_not_panics() {
         mv("U1", -2147.5, 0.0),
         rot("U1", f64::NAN),
         mv("", 0.0, 0.0),
-        Command::GetItem { id: "".into() },
+        Command::GetItem {
+            id: "".into(),
+            include_fill: None,
+        },
         Command::GetItem {
             id: "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz".into(),
+            include_fill: None,
         },
         Command::Batch {
             commands: vec![Command::Batch {
@@ -620,7 +671,14 @@ fn odd_envelopes_give_errors_not_panics() {
         );
     }
     // A move of a pad, not a footprint.
-    let item = run(&mut ws, Command::GetItem { id: "U3".into() }).unwrap();
+    let item = run(
+        &mut ws,
+        Command::GetItem {
+            id: "U3".into(),
+            include_fill: None,
+        },
+    )
+    .unwrap();
     let pad_id = item["footprint"]["pads"][0]["id"]
         .as_str()
         .unwrap()
@@ -1009,7 +1067,14 @@ fn get_item_names_every_item_by_its_id() {
         },
     )
     .unwrap();
-    let item = run(&mut ws, Command::GetItem { id: "R1".into() }).unwrap();
+    let item = run(
+        &mut ws,
+        Command::GetItem {
+            id: "R1".into(),
+            include_fill: None,
+        },
+    )
+    .unwrap();
     let sexpr = item["sexpr"].as_str().unwrap();
     assert!(
         sexpr.contains(&format!("(uuid \"{}\")", item["id"].as_str().unwrap())),
@@ -1023,7 +1088,14 @@ fn get_item_names_every_item_by_its_id() {
             sexpr.contains(&format!("(uuid \"{id}\")")),
             "{id} in {sexpr}"
         );
-        let detail = run(&mut ws, Command::GetItem { id: id.into() }).unwrap();
+        let detail = run(
+            &mut ws,
+            Command::GetItem {
+                id: id.into(),
+                include_fill: None,
+            },
+        )
+        .unwrap();
         let own = detail["sexpr"].as_str().unwrap();
         assert!(own.contains(&format!("(uuid \"{id}\")")), "{own}");
     }
@@ -1185,4 +1257,42 @@ fn save_command_result_carries_the_font_warning() {
         json!([{"kind": "embedded_font_not_saved", "count": 1}]),
         "{result}"
     );
+}
+
+/// The document's query index follows every change: a move, its undo and its redo.
+#[test]
+fn find_items_follows_moves_undo_and_redo() {
+    let (mut ws, _dir) = opened("find_follows_changes");
+    let near = |ws: &mut Workspace| {
+        let found = run(
+            ws,
+            Command::FindItems {
+                kinds: Some(vec!["footprint".into()]),
+                layers: None,
+                nets: None,
+                footprint: None,
+                text: None,
+                area: Some(lf_inspect::Area::Circle {
+                    center: lf_api::PointMm { x: 20.0, y: 20.0 },
+                    radius: 1.0,
+                }),
+                limit: None,
+            },
+        )
+        .unwrap();
+        found["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(near(&mut ws).is_empty());
+    let moved = run(&mut ws, mv("U3", 20.0, 20.0)).unwrap();
+    let id = moved["changed"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(near(&mut ws), std::slice::from_ref(&id));
+    run(&mut ws, Command::Undo).unwrap();
+    assert!(near(&mut ws).is_empty());
+    run(&mut ws, Command::Redo).unwrap();
+    assert_eq!(near(&mut ws), [id]);
 }

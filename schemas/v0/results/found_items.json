@@ -1,0 +1,184 @@
+{
+  "$defs": {
+    "BoxMm": {
+      "description": "An axis-aligned box in millimetres, in absolute board coordinates (Y points down, so `y_min` is the top edge).",
+      "properties": {
+        "x_max": {
+          "format": "double",
+          "type": "number"
+        },
+        "x_min": {
+          "format": "double",
+          "type": "number"
+        },
+        "y_max": {
+          "format": "double",
+          "type": "number"
+        },
+        "y_min": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x_min",
+        "y_min",
+        "x_max",
+        "y_max"
+      ],
+      "type": "object"
+    },
+    "FoundItem": {
+      "description": "One item `find` found, in the caller's frame.",
+      "properties": {
+        "bbox_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoxMm"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its bounding box. An item with no shape has none."
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "layers": {
+          "description": "The layers it is on.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "net": {
+          "description": "Its net, for an item that carries one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "owner": {
+          "description": "The footprint the item belongs to, if it belongs to one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "position_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointMm"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its position (`GetPosition`). An item with no position of its own, such as a constraint, has none."
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "layers"
+      ],
+      "type": "object"
+    },
+    "Frame": {
+      "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/FrameOrigin",
+          "default": "page",
+          "description": "Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres."
+        },
+        "y_up": {
+          "default": false,
+          "description": "Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "FrameOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedOrigin"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
+    },
+    "NamedOrigin": {
+      "description": "A named origin, as the interface spells it.",
+      "enum": [
+        "page",
+        "aux",
+        "grid"
+      ],
+      "type": "string"
+    },
+    "PointMm": {
+      "description": "A point in millimetres, in absolute board coordinates (Y points down).",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `find_items`.",
+  "properties": {
+    "frame": {
+      "$ref": "#/$defs/Frame",
+      "description": "The frame the positions and boxes are in."
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/FoundItem"
+      },
+      "type": "array"
+    },
+    "revision": {
+      "description": "The board's revision the items were found in.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "truncated": {
+      "description": "More items matched than the limit let through.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "revision",
+    "frame",
+    "items",
+    "truncated"
+  ],
+  "title": "FoundItems",
+  "type": "object"
+}

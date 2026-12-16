@@ -99,7 +99,7 @@ impl<'de> Deserialize<'de> for Origin {
 
 impl JsonSchema for Origin {
     fn schema_name() -> Cow<'static, str> {
-        "Origin".into()
+        "FrameOrigin".into()
     }
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
