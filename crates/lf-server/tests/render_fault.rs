@@ -24,6 +24,14 @@ fn render() -> Envelope {
         width_mm: None,
         layers: None,
         px: Some(128),
+        focus: None,
+        highlight: None,
+        active_layer: None,
+        high_contrast: None,
+        from_back: None,
+        zone_display: None,
+        net_names: None,
+        overlay: None,
     })
 }
 

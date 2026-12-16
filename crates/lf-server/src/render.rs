@@ -18,10 +18,16 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use lf_api::{ApiError, RenderedPng};
-use lf_board::{Board, LayerSet, PcbLayerId};
-use lf_geom::mm_to_iu;
-use lf_render::{Camera, LayerMask, RenderError, RenderLayer, Renderer, Scene};
+use lf_api::{
+    ApiError, Command, Frame, Highlight, MAX_OVERLAY_SHAPES, OverlayColor, OverlayShape, PointMm,
+    RenderedPng, ResolvedFrame,
+};
+use lf_board::{Board, ItemId, LayerSet, PcbLayerId};
+use lf_geom::{IU_PER_MM, mm_to_iu};
+use lf_render::{
+    Camera, Color, Emphasis, LayerMask, Overlay, OverlayGeometry, RenderError, RenderLayer,
+    Renderer, Scene, ViewOptions, ZoneDisplay,
+};
 
 /// The widest picture, in pixels.
 pub const MAX_PX: u32 = 4096;
@@ -35,14 +41,72 @@ pub struct RenderInput {
     pub revision: u64,
 }
 
-/// What the caller asked for, as `render_png` carries it.
-#[derive(Debug, Clone)]
+/// What the caller asked for, as `render_png` carries it. `center` and the overlay are in
+/// `frame`, the page when it is `None`.
+#[derive(Debug, Clone, Default)]
 pub struct RenderRequest {
     pub center: Option<(f64, f64)>,
     pub width_mm: Option<f64>,
     pub layers: Option<Vec<String>>,
     pub px: Option<u32>,
+    pub focus: Option<Vec<String>>,
+    pub highlight: Option<Highlight>,
+    pub active_layer: Option<String>,
+    pub high_contrast: Option<bool>,
+    pub from_back: Option<bool>,
+    pub zone_display: Option<lf_api::ZoneDisplay>,
+    pub net_names: Option<bool>,
+    pub overlay: Option<Vec<OverlayShape>>,
+    pub frame: Option<Frame>,
 }
+
+impl RenderRequest {
+    /// The request a `render_png` command makes, in `frame`; `None` for any other command.
+    pub fn from_command(command: Command, frame: Option<Frame>) -> Option<RenderRequest> {
+        let Command::RenderPng {
+            center,
+            width_mm,
+            layers,
+            px,
+            focus,
+            highlight,
+            active_layer,
+            high_contrast,
+            from_back,
+            zone_display,
+            net_names,
+            overlay,
+        } = command
+        else {
+            return None;
+        };
+        Some(RenderRequest {
+            center,
+            width_mm,
+            layers,
+            px,
+            focus,
+            highlight,
+            active_layer,
+            high_contrast,
+            from_back,
+            zone_display,
+            net_names,
+            overlay,
+            frame,
+        })
+    }
+}
+
+/// The most items `focus`, or `highlight`'s `ids`, may name.
+pub const MAX_IDS: usize = 1000;
+/// The most points an overlay's shapes hold between them.
+pub const MAX_OVERLAY_POINTS: usize = 100_000;
+/// The most characters an overlay label holds.
+pub const MAX_LABEL_CHARS: usize = 200;
+/// The margin added around the items `focus` names, on each side, in millimetres, before the
+/// view's own margin of a twentieth.
+const FOCUS_MARGIN_MM: f64 = 1.0;
 
 /// The widest view, in millimetres.
 pub const MAX_WIDTH_MM: f64 = 2000.0;
@@ -116,21 +180,228 @@ pub fn check(request: &RenderRequest) -> Result<(), ApiError> {
             "center must be within {MAX_CENTER_MM} millimetres of the origin on each axis"
         )));
     }
+    if let Some(frame) = &request.frame {
+        lf_api::dispatch::frame_check(frame)?;
+    }
+    if let Some(focus) = &request.focus {
+        if focus.is_empty() {
+            return Err(ApiError::invalid(
+                "focus names no items; leave it out to fit the board",
+            ));
+        }
+        if focus.len() > MAX_IDS {
+            return Err(ApiError::invalid(format!(
+                "focus names at most {MAX_IDS} items, not {}",
+                focus.len()
+            )));
+        }
+    }
+    if let Some(Highlight::Ids { ids }) = &request.highlight
+        && ids.len() > MAX_IDS
+    {
+        return Err(ApiError::invalid(format!(
+            "highlight names at most {MAX_IDS} items, not {}",
+            ids.len()
+        )));
+    }
+    if let Some(shapes) = &request.overlay {
+        check_overlay(shapes)?;
+    }
     Ok(())
+}
+
+/// Checks an overlay's shapes for what doesn't need the board.
+fn check_overlay(shapes: &[OverlayShape]) -> Result<(), ApiError> {
+    if shapes.len() > MAX_OVERLAY_SHAPES {
+        return Err(ApiError::invalid(format!(
+            "an overlay holds at most {MAX_OVERLAY_SHAPES} shapes; this one has {}",
+            shapes.len()
+        )));
+    }
+    let mut points = 0usize;
+    for (i, shape) in shapes.iter().enumerate() {
+        let fail = |why: String| ApiError::invalid(format!("overlay shape {i}: {why}"));
+        match shape {
+            OverlayShape::Polyline { points: p, .. } if p.len() < 2 => {
+                return Err(fail(format!(
+                    "a polyline needs at least 2 points, not {}",
+                    p.len()
+                )));
+            }
+            OverlayShape::Polygon { points: p, .. } if p.len() < 3 => {
+                return Err(fail(format!(
+                    "a polygon needs at least 3 points, not {}",
+                    p.len()
+                )));
+            }
+            OverlayShape::Circle { radius, .. } if !(radius.is_finite() && *radius > 0.0) => {
+                return Err(fail(format!(
+                    "a circle's radius must be a length above 0, not {radius}"
+                )));
+            }
+            OverlayShape::Polyline { points: p, .. } | OverlayShape::Polygon { points: p, .. } => {
+                points += p.len();
+            }
+            OverlayShape::Circle { .. } | OverlayShape::Point { .. } => points += 1,
+        }
+        if let Some(label) = shape.label()
+            && label.chars().count() > MAX_LABEL_CHARS
+        {
+            return Err(fail(format!(
+                "a label holds at most {MAX_LABEL_CHARS} characters"
+            )));
+        }
+    }
+    if points > MAX_OVERLAY_POINTS {
+        return Err(ApiError::invalid(format!(
+            "an overlay's shapes hold at most {MAX_OVERLAY_POINTS} points between them, not {points}"
+        )));
+    }
+    Ok(())
+}
+
+/// The colour each overlay colour name draws in.
+pub fn overlay_color(color: OverlayColor) -> Color {
+    let (r, g, b) = match color {
+        OverlayColor::Red => (255, 48, 48),
+        OverlayColor::Orange => (255, 150, 0),
+        OverlayColor::Yellow => (255, 235, 0),
+        OverlayColor::Green => (0, 220, 60),
+        OverlayColor::Cyan => (0, 235, 235),
+        OverlayColor::Blue => (60, 120, 255),
+        OverlayColor::Magenta => (255, 0, 255),
+        OverlayColor::White => (255, 255, 255),
+    };
+    Color::from_css_rgba(r, g, b, 1.0)
+}
+
+/// A frame point as a board point, in board units, or why it isn't on the board's range.
+fn to_board(frame: &ResolvedFrame, [x, y]: [f64; 2], what: &str) -> Result<(f64, f64), ApiError> {
+    let p = frame
+        .from_frame(PointMm { x, y })
+        .map_err(|e| ApiError::invalid(format!("{what}: ({x}, {y}) mm in the frame: {e}")))?;
+    Ok((f64::from(p.x), f64::from(p.y)))
+}
+
+/// The overlay in board units: each point taken from the frame to the page.
+fn board_overlay(shapes: &[OverlayShape], frame: &ResolvedFrame) -> Result<Overlay, ApiError> {
+    let mut overlay = Overlay::default();
+    for (i, shape) in shapes.iter().enumerate() {
+        let what = format!("overlay shape {i}");
+        let points = |p: &[[f64; 2]]| -> Result<Vec<(f64, f64)>, ApiError> {
+            p.iter().map(|q| to_board(frame, *q, &what)).collect()
+        };
+        let geometry = match shape {
+            OverlayShape::Polyline { points: p, .. } => OverlayGeometry::Polyline(points(p)?),
+            OverlayShape::Polygon { points: p, .. } => OverlayGeometry::Polygon(points(p)?),
+            OverlayShape::Circle { center, radius, .. } => OverlayGeometry::Circle {
+                center: to_board(frame, *center, &what)?,
+                radius: radius * IU_PER_MM,
+            },
+            OverlayShape::Point { at, .. } => OverlayGeometry::Point(to_board(frame, *at, &what)?),
+        };
+        overlay.shapes.push(lf_render::OverlayShape {
+            geometry,
+            color: overlay_color(shape.color()),
+            label: shape.label().unwrap_or_default().to_string(),
+        });
+    }
+    Ok(overlay)
+}
+
+/// What `highlight` emphasises.
+fn emphasis(board: &Board, highlight: Option<&Highlight>) -> Result<Emphasis, ApiError> {
+    let mut emphasis = Emphasis::default();
+    match highlight {
+        None => {}
+        Some(Highlight::Ids { ids }) => {
+            for id in ids {
+                emphasis.selected.insert(lf_api::resolve(board, id)?);
+            }
+        }
+        Some(Highlight::Net { net }) => {
+            if net.is_empty() || board.find_net(net).is_none() {
+                return Err(ApiError::invalid(format!("no net is called {net:?}")));
+            }
+            emphasis.highlight_net = Some(net.clone());
+        }
+    }
+    Ok(emphasis)
+}
+
+/// A layer by its name or the user's name for it.
+fn find_layer(board: &Board, name: &str) -> Result<PcbLayerId, ApiError> {
+    board
+        .layers
+        .iter()
+        .find(|(_, def)| def.name == *name || (!def.user_name.is_empty() && def.user_name == *name))
+        .map(|(id, _)| id)
+        .ok_or_else(|| ApiError::invalid(format!("the board has no layer {name:?}")))
 }
 
 /// Draws the board and encodes the picture. Blocks: call it from `spawn_blocking`.
 pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng, ApiError> {
     check(request)?;
     let board = &input.board;
-    let (mask, names) = layer_mask(board, request.layers.as_deref())?;
+    let frame = request.frame.unwrap_or_default().resolve(board);
+    // `center` and the overlay come in the frame; the drawing works on the page.
+    let center = match request.center {
+        Some((x, y)) => {
+            let (x, y) = to_board(&frame, [x, y], "center")?;
+            let (x, y) = (x / IU_PER_MM, y / IU_PER_MM);
+            if x.abs() > MAX_CENTER_MM || y.abs() > MAX_CENTER_MM {
+                return Err(ApiError::invalid(format!(
+                    "center must be within {MAX_CENTER_MM} millimetres of the page's corner on each axis"
+                )));
+            }
+            Some((x, y))
+        }
+        None => None,
+    };
+    let (mut mask, names) = layer_mask(board, request.layers.as_deref())?;
+    if request.net_names == Some(false) {
+        mask.pad_netnames = false;
+        mask.via_netnames = false;
+        mask.track_netnames = false;
+    }
+    let opts = ViewOptions {
+        high_contrast: request.high_contrast.unwrap_or(false),
+        active_layer: request
+            .active_layer
+            .as_deref()
+            .map(|name| find_layer(board, name))
+            .transpose()?,
+        zone_display: match request.zone_display {
+            None | Some(lf_api::ZoneDisplay::Filled) => ZoneDisplay::Filled,
+            Some(lf_api::ZoneDisplay::Outline) => ZoneDisplay::Outline,
+            Some(lf_api::ZoneDisplay::Hidden) => ZoneDisplay::Hidden,
+        },
+        from_back: request.from_back.unwrap_or(false),
+    };
+    let emphasis = emphasis(board, request.highlight.as_ref())?;
+    let overlay = board_overlay(request.overlay.as_deref().unwrap_or_default(), &frame)?;
+    let focus = request
+        .focus
+        .iter()
+        .flatten()
+        .map(|id| lf_api::resolve(board, id))
+        .collect::<Result<Vec<ItemId>, ApiError>>()?;
+
     let mut scene = Scene::build_with_variables(board, &input.text_variables);
-    let bounds = fit_bounds(&scene);
+    let bounds = if focus.is_empty() {
+        fit_bounds(&scene)
+    } else {
+        let margin = FOCUS_MARGIN_MM * IU_PER_MM;
+        let [x0, y0, x1, y1] = scene.items_bounds(&focus).ok_or_else(|| {
+            ApiError::invalid("the items focus names draw nothing, so there is nothing to fit")
+        })?;
+        Some([x0 - margin, y0 - margin, x1 + margin, y1 + margin])
+    };
     let aspect = bounds
         .map(|[x0, y0, x1, y1]| (y1 - y0).max(1.0) / (x1 - x0).max(1.0))
         .unwrap_or(1.0);
     let (width, height) = picture_size(aspect, request.px.unwrap_or(DEFAULT_PX));
-    let (camera, center, width_mm) = view(request, bounds, (width, height));
+    let (camera, center, width_mm) = view(center, request.width_mm, bounds, (width, height));
     let height_mm = f64::from(height) * camera.iu_per_px / 1e6;
     // Pad numbers and net names for this one view, as the picture's scale shows them.
     let size = (f64::from(width), f64::from(height));
@@ -169,6 +440,7 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
     }
     let renderer = slot.renderer.as_mut().expect("a renderer was just made");
     renderer.resize((width, height));
+    renderer.set_overlay(overlay);
     #[cfg(feature = "fault-injection")]
     if PANIC_NEXT.swap(false, Ordering::SeqCst) {
         panic!("a panic was injected");
@@ -181,13 +453,7 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
         Err("a fault was injected".to_string())
     } else {
         renderer
-            .draw(
-                &scene,
-                &camera,
-                &mask,
-                &Default::default(),
-                &Default::default(),
-            )
+            .draw(&scene, &camera, &mask, &opts, &emphasis)
             .map_err(|e| e.to_string())
             .and_then(|()| {
                 renderer
@@ -208,6 +474,14 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
     drop(slot);
 
     let png = encode(&rgba, width, height)?;
+    // `center` goes back in the frame, which the result echoes when the request gave one.
+    let center = match request.frame {
+        Some(_) => {
+            let c = frame.to_frame_f64(center[0] * IU_PER_MM, center[1] * IU_PER_MM);
+            [c.x, c.y]
+        }
+        None => center,
+    };
     Ok(RenderedPng {
         png: STANDARD.encode(png),
         width,
@@ -217,7 +491,7 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
         height_mm,
         layers: names,
         revision: input.revision,
-        frame: None,
+        frame: request.frame,
     })
 }
 
@@ -247,14 +521,7 @@ fn layer_mask(
     match asked {
         Some(names) => {
             for name in names {
-                let id = board
-                    .layers
-                    .iter()
-                    .find(|(_, def)| {
-                        def.name == *name || (!def.user_name.is_empty() && def.user_name == *name)
-                    })
-                    .map(|(id, _)| id)
-                    .ok_or_else(|| ApiError::invalid(format!("the board has no layer {name:?}")))?;
+                let id = find_layer(board, name)?;
                 if !ids.contains(&id) {
                     ids.push(id);
                 }
@@ -306,9 +573,11 @@ fn fit_bounds(scene: &Scene) -> Option<[f64; 4]> {
     })
 }
 
-/// The camera, the centre in millimetres and the width in millimetres.
+/// The camera, the centre in millimetres and the width in millimetres, for a view at
+/// `center` (page millimetres) `width_mm` across, each fitting `bounds` when left out.
 fn view(
-    request: &RenderRequest,
+    center: Option<(f64, f64)>,
+    width_mm: Option<f64>,
     bounds: Option<[f64; 4]>,
     size: (u32, u32),
 ) -> (Camera, [f64; 2], f64) {
@@ -321,12 +590,11 @@ fn view(
             mirrored: false,
         },
     };
-    let center_iu = request.center.map_or(fitted.center_iu, |(x, y)| {
+    let center_iu = center.map_or(fitted.center_iu, |(x, y)| {
         (f64::from(mm_to_iu(x)), f64::from(mm_to_iu(y)))
     });
-    let iu_per_px = request
-        .width_mm
-        .map_or(fitted.iu_per_px, |w| w * 1e6 / viewport.0);
+    let iu_per_px = width_mm.map_or(fitted.iu_per_px, |w| w * 1e6 / viewport.0);
+    // Seen from the back, the renderer mirrors it (`ViewOptions::camera`).
     let camera = Camera {
         center_iu,
         iu_per_px,

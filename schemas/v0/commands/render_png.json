@@ -33,6 +33,40 @@
       ],
       "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
     },
+    "Highlight": {
+      "anyOf": [
+        {
+          "description": "Items by UUID or footprint reference, drawn as KiCad draws a selection.",
+          "properties": {
+            "ids": {
+              "description": "UUIDs or footprint references.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "ids"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A net by its exact name: its copper brightened, everything else dimmed.",
+          "properties": {
+            "net": {
+              "description": "The net's exact name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "net"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What `render_png` emphasises: items or a net."
+    },
     "NamedOrigin": {
       "description": "A named origin, as the interface spells it.",
       "enum": [
@@ -41,11 +75,228 @@
         "grid"
       ],
       "type": "string"
+    },
+    "OverlayColor": {
+      "description": "An overlay shape's colour, from a small fixed palette.",
+      "enum": [
+        "red",
+        "orange",
+        "yellow",
+        "green",
+        "cyan",
+        "blue",
+        "magenta",
+        "white"
+      ],
+      "type": "string"
+    },
+    "OverlayShape": {
+      "description": "A shape `render_png` draws over the board, tagged by `type`. Points are `[x, y]` in millimetres in the envelope's frame. Each takes an optional `label`, drawn beside it, and `color`, magenta when left out.",
+      "oneOf": [
+        {
+          "description": "An open line through `points`: at least 2.",
+          "properties": {
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OverlayColor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "label": {
+              "description": "Text drawn beside the first point.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "points": {
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "polyline",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A closed outline through `points`, not filled: at least 3.",
+          "properties": {
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OverlayColor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "label": {
+              "description": "Text drawn beside the first point.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "points": {
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "polygon",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A circle's outline: its `center` and its `radius` in millimetres, above 0.",
+          "properties": {
+            "center": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OverlayColor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "label": {
+              "description": "Text drawn beside the circle, up and to the right.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "radius": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "circle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "center",
+            "radius"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A point, marked with a small cross whatever the zoom.",
+          "properties": {
+            "at": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OverlayColor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "label": {
+              "description": "Text drawn beside the point.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "point",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "at"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ZoneDisplay": {
+      "description": "How `render_png` draws zone fills.",
+      "oneOf": [
+        {
+          "const": "filled",
+          "description": "The fills, and each zone's outline.",
+          "type": "string"
+        },
+        {
+          "const": "outline",
+          "description": "The fills' outlines only, and each zone's outline.",
+          "type": "string"
+        },
+        {
+          "const": "hidden",
+          "description": "Each zone's outline only.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Draw the board as a PNG picture, so you can see what you are editing.\n\nReturns `png` (the image, base64), `width` and `height` in pixels, `center`, `width_mm` and `height_mm` of the view drawn (millimetres; `center` is in the envelope's `frame`, and with none in the sheet coordinates every other command uses: origin at the top-left, Y pointing down), the `layers` shown and the board's `revision`.\n\nWith no arguments it draws the whole board, fitted to the Edge.Cuts outline (to everything drawn when there is none), with the layers the board shows by default on KiCad's dark background. `px` is the length of the picture's longer side, 1024 by default: the width for a wide board, the height for a tall one. The other side follows the board's shape, and is never under a quarter of `px`.\n\nTo zoom in, give `center` and `width_mm`: the picture then shows that many millimetres across. Either can be left out alone: `center` then stays on the board's middle and `width_mm` on the board's width. `center` may be up to 2000 mm from the frame's origin, and from the page's corner, on each axis, and `width_mm` up to 2000.\n\nThe default view fits Edge.Cuts, so items that hang past the outline can be clipped. Give a larger `width_mm` and a `center` to see them.\n\nRendering is slow compared with other commands: the first one starts the renderer, and a large board takes a few seconds. It doesn't block other commands. It shows the board as it is now, including unsaved edits.\n\nErrors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at most 2000, a `center` out of range, or a layer the board doesn't have, which the message names), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not even a software one.",
+  "description": "Draw the board as a PNG picture, so you can see what you are editing.\n\nReturns `png` (the image, base64), `width` and `height` in pixels, `center`, `width_mm` and `height_mm` of the view drawn (millimetres; `center` is in the envelope's `frame`, and with none in the sheet coordinates every other command uses: origin at the top-left, Y pointing down), the `layers` shown and the board's `revision`.\n\nWith no arguments it draws the whole board, fitted to the Edge.Cuts outline (to everything drawn when there is none), with the layers the board shows by default on KiCad's dark background. `px` is the length of the picture's longer side, 1024 by default: the width for a wide board, the height for a tall one. The other side follows the board's shape, and is never under a quarter of `px`.\n\nTo zoom in, give `center` and `width_mm`: the picture then shows that many millimetres across. Either can be left out alone: `center` then stays on the board's middle and `width_mm` on the board's width. `center` may be up to 2000 mm from the frame's origin, and from the page's corner, on each axis, and `width_mm` up to 2000.\n\nThe default view fits Edge.Cuts, so items that hang past the outline can be clipped. Give a larger `width_mm` and a `center` to see them.\n\nRendering is slow compared with other commands: the first one starts the renderer, and a large board takes a few seconds. It doesn't block other commands. It shows the board as it is now, including unsaved edits.\n\n`focus` fits the view to items instead of the board: the box around what they draw, with a margin. `center` and `width_mm`, when given, still win over it, as over the default fit. `highlight` emphasises items (`{\"ids\": [...]}`, drawn as KiCad draws a selection) or a net (`{\"net\": \"GND\"}`, brightened with everything else dimmed). `active_layer`, `high_contrast`, `zone_display` (`filled`, `outline` or `hidden`) and `from_back` (the board seen from below, mirrored left to right) are KiCad's view options; `net_names: false` hides pad numbers and net names.\n\n`overlay` draws up to 2000 shapes over the board, above every layer: `polyline`, `polygon` (a closed outline), `circle` and `point` (a small cross), in the envelope's `frame`, each 2 pixels wide whatever the zoom, with an optional `label` and a `color` from `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `magenta` (the default) and `white`.\n\nErrors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at most 2000, a `center` out of range, a layer the board doesn't have, which the message names, an unknown net, an empty `focus`, `focus` or `highlight` naming over 1000 items, focus items that draw nothing, more than 2000 overlay shapes or 100000 points between them, an overlay point off the board's range, a polyline under 2 points, a polygon under 3, a `radius` that isn't above 0, a label over 200 characters, or an unknown colour), `not_found` and `ambiguous_ref` (for `focus` and `highlight` ids), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not even a software one.",
   "properties": {
+    "active_layer": {
+      "description": "The layer being worked on, by name: drawn on top, and kept bright by `high_contrast`. Default `F.Cu`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
       "type": [
@@ -85,6 +336,16 @@
         "null"
       ]
     },
+    "focus": {
+      "description": "Items to fit the view to, by UUID or footprint reference: the box around what they draw, with a margin. `center` and `width_mm` win over it.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "frame": {
       "anyOf": [
         {
@@ -96,10 +357,52 @@
       ],
       "description": "The coordinate frame for the command's coordinates, in and out: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates."
     },
+    "from_back": {
+      "description": "See the board from the back, mirrored left to right. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "high_contrast": {
+      "description": "Dim every layer but the active one. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "highlight": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Highlight"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Items (`{\"ids\": [...]}`) or a net (`{\"net\": \"GND\"}`) to emphasise."
+    },
     "layers": {
       "description": "The layers to draw, by name (such as `F.Cu` or `Edge.Cuts`); the layers the board shows by default when left out.",
       "items": {
         "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "net_names": {
+      "description": "Show pad numbers and net names where they fit. Default true.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "overlay": {
+      "description": "Shapes to draw over the board, in the envelope's `frame`: at most 2000.",
+      "items": {
+        "$ref": "#/$defs/OverlayShape"
       },
       "type": [
         "array",
@@ -122,6 +425,17 @@
         "number",
         "null"
       ]
+    },
+    "zone_display": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ZoneDisplay"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "How zone fills draw. Default `filled`."
     }
   },
   "required": [

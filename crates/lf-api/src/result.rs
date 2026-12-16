@@ -10,7 +10,7 @@ use lf_commit::Origin;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use lf_inspect::frame::{BoxMm, PointMm};
+pub use lf_inspect::frame::{BoxMm, PointMm, ResolvedFrame};
 pub use lf_inspect::{
     BoardOutline, Found, FoundItem, Frame, Geometry, Measurement, NetInfo, NetList, Property,
 };
