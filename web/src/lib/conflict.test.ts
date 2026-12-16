@@ -34,7 +34,13 @@ describe('the conflict banner', () => {
   });
 
   it('a snapshot or board_reloaded clears the banner', () => {
-    store.handleFrame({ type: 'board_reloaded', board: 'b', revision: 3 });
+    store.handleFrame({
+      type: 'board_reloaded',
+      board: 'b',
+      revision: 3,
+      lossless_save: true,
+      warnings: [],
+    });
     expect(get(store.conflict)).toBe(false);
   });
 

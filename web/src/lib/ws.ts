@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The browser's end of the live connection (`/ws`): JSON text frames, as interface/v0.md
 // describes them.
-import type { ApiError, ChangeSet, Envelope } from './api';
+import type { ApiError, ChangeSet, Envelope, ReadWarning } from './api';
 
 export type ConnectionState = 'connecting' | 'open' | 'closed';
 
@@ -30,6 +30,10 @@ export interface BoardReloadedFrame {
   type: 'board_reloaded';
   board: string;
   revision: number;
+  lossless_save: boolean;
+  /** Why saving would lose data; only present when `lossless_save` is false. */
+  lossy_reason?: string | null;
+  warnings: ReadWarning[];
 }
 export interface ConflictFrame {
   type: 'conflict';

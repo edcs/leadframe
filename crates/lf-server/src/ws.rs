@@ -22,7 +22,9 @@
 //! - `{"type":"result","id","result"}` or `{"type":"error","id","error"}`; `id` is null for a
 //!   frame that couldn't be read or a failed `subscribe` or `reload`
 //! - `{"type":"change_set","board",...change set}` to every subscriber, the sender included
-//! - `{"type":"board_reloaded","board","revision"}`, after the snapshot of the reloaded board
+//! - `{"type":"board_reloaded","board","revision","lossless_save","lossy_reason","warnings"}`,
+//!   after the snapshot of the reloaded board; `lossy_reason` is present only when
+//!   `lossless_save` is false
 //! - `{"type":"conflict","board"}`
 //!
 //! A client that reads too slowly to keep up loses the frames it missed and gets a fresh
