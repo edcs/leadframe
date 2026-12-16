@@ -247,7 +247,7 @@ fn from_first_item(text: &str) -> Vec<&str> {
 
 /// Boards KiCad 11 does not save back as they are, though a current KiCad wrote them: it
 /// changes their drawings on load. The oracle conversion check covers each one.
-const ITEMS_KICAD_REWRITES: [(&str, &str); 10] = [
+const ITEMS_KICAD_REWRITES: [(&str, &str); 12] = [
     (
         "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
         "a footprint's units after its attributes, which KiCad writes before them",
@@ -279,6 +279,14 @@ const ITEMS_KICAD_REWRITES: [(&str, &str); 10] = [
     (
         "vendor/kicad/qa/data/pcbnew/issue25303.kicad_pcb",
         "footprint embedded files whose data the board doesn't hold, which KiCad leaves out",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/issue25065/issue25065.kicad_pcb",
+        "terminal_pad entries, which KiCad leaves out: BuildListOfNets runs after every load (board_loader.cpp, files.cpp:918), NETINFO_ITEM::Clear nulls the pad pointers (netinfo_item.cpp:72-81), only the parser resolves them (pcb_io_kicad_sexpr_parser.cpp:1789), and the writer tests GetTerminalPad (pcb_io_kicad_sexpr.cpp:1005-1018)",
+    ),
+    (
+        "vendor/kicad/qa/data/pcbnew/net_chain_bridging_tuning_profiles.kicad_pcb",
+        "terminal_pad entries, which KiCad leaves out: BuildListOfNets runs after every load (board_loader.cpp, files.cpp:918), NETINFO_ITEM::Clear nulls the pad pointers (netinfo_item.cpp:72-81), only the parser resolves them (pcb_io_kicad_sexpr_parser.cpp:1789), and the writer tests GetTerminalPad (pcb_io_kicad_sexpr.cpp:1005-1018)",
     ),
     (
         "vendor/kicad/qa/data/pcbnew/issue25650/issue25650.kicad_pcb",

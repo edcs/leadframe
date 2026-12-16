@@ -12,6 +12,9 @@ pub(crate) mod eda_text;
 pub(crate) mod footprint;
 pub(crate) mod header;
 pub(crate) mod pad;
+pub(crate) mod pcb_generator;
+pub(crate) mod pcb_group;
+pub(crate) mod pcb_point;
 pub(crate) mod pcb_shape;
 pub(crate) mod pcb_text;
 pub(crate) mod pcb_track;
@@ -54,6 +57,11 @@ pub(crate) fn format_item(
             crate::parse::mock::format(item, board).map(Some)
         }
         BoardItem::Zone(zone) => Ok(Some(zone::format_zone(zone, board))),
+        BoardItem::Point(point) => Ok(Some(pcb_point::format_point(point))),
+        BoardItem::Target(target) => Ok(Some(pcb_point::format_target(target))),
+        BoardItem::Group(group) => Ok(pcb_group::format_group(group, board)),
+        BoardItem::Generator(generator) => Ok(pcb_generator::format_generator(generator, board)),
+        BoardItem::Constraint(constraint) => Ok(pcb_group::format_constraint(constraint)),
         BoardItem::Footprint(fp) => Ok(Some(footprint::format_footprint(fp, board)?)),
         // A field is written inside its footprint.
         BoardItem::Field(_) => Err(WriteError::NotTopLevel(item.type_())),

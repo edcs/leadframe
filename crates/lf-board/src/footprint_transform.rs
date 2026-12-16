@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::Move, Rotate, SetPosition, SetOrientation, Flip), pcbnew/pad.cpp (PAD::OnFootprintTransformed), pcbnew/zone.cpp (ZONE::OnFootprintTransformed, Flip, Mirror), pcbnew/pcb_text.cpp (OnFootprintTransformed, KeepUpright), pcbnew/pcb_textbox.cpp (OnFootprintTransformed), pcbnew/pcb_3d_body.cpp (PCB_3D_BODY::Flip), pcbnew/board_item.cpp (GetFlippedLayer) @ 2608f6001b
-// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A raw dimension or reference image holds board coordinates that only its family can recompute, so a footprint holding one refuses to move until that family is typed; flipping also refuses a footprint holding a raw point, table or barcode, whose own flips KiCad calls. A footprint's zones lose their fills when it moves, turns or flips, as `ZONE::OnFootprintTransformed` does. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept.
+// Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::Move, Rotate, SetPosition, SetOrientation, Flip), pcbnew/pad.cpp (PAD::OnFootprintTransformed), pcbnew/zone.cpp (ZONE::OnFootprintTransformed, Flip, Mirror), pcbnew/pcb_point.cpp (PCB_POINT::Flip, OnFootprintTransformed), pcbnew/pcb_text.cpp (OnFootprintTransformed, KeepUpright), pcbnew/pcb_textbox.cpp (OnFootprintTransformed), pcbnew/pcb_3d_body.cpp (PCB_3D_BODY::Flip), pcbnew/board_item.cpp (GetFlippedLayer) @ 2608f6001b
+// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A raw dimension or reference image holds board coordinates that only its family can recompute, so a footprint holding one refuses to move until that family is typed; flipping also refuses a footprint holding a raw table or barcode, whose own flips KiCad calls. A footprint's zones lose their fills when it moves, turns or flips, as `ZONE::OnFootprintTransformed` does. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Moving, turning and flipping a footprint, as `FOOTPRINT::SetPosition`, `SetOrientation`,
@@ -14,7 +14,7 @@ use crate::{Board, BoardError, BoardItem, ItemId, PcbLayerId};
 const MOVE_REFUSES: &[&str] = &["dimension", "image"];
 
 /// The raw children a flip would have to flip as well.
-const FLIP_REFUSES: &[&str] = &["dimension", "image", "point", "table", "barcode"];
+const FLIP_REFUSES: &[&str] = &["dimension", "image", "table", "barcode"];
 
 impl Board {
     /// The footprint's transform and the keys of the children a transform touches.
@@ -161,9 +161,11 @@ impl Board {
         direction: FlipDirection,
     ) -> Result<(), BoardError> {
         let (transform, fields, drawings) = self.footprint_parts_refusing(id, FLIP_REFUSES)?;
-        let (pads, zones) = match self.item(id) {
-            Some(BoardItem::Footprint(fp)) => (fp.pads.clone(), fp.zones.clone()),
-            _ => (Vec::new(), Vec::new()),
+        let (pads, zones, points) = match self.item(id) {
+            Some(BoardItem::Footprint(fp)) => {
+                (fp.pads.clone(), fp.zones.clone(), fp.points.clone())
+            }
+            _ => (Vec::new(), Vec::new(), Vec::new()),
         };
 
         // Move the footprint to its final position.
@@ -219,6 +221,13 @@ impl Board {
                     shape.flip_lib(t.inverse_apply(pos), TB, &flip_layer);
                 }
                 _ => {}
+            }
+        }
+
+        // Points move but don't flip layer: they mirror their library position.
+        for child in &points {
+            if let Some(BoardItem::Point(point)) = arena.get_mut(child) {
+                point.flip_in_footprint(t.inverse_apply(pos), TB);
             }
         }
 

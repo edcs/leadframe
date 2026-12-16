@@ -8,7 +8,7 @@ use std::fmt;
 
 use std::cmp::Ordering;
 
-use lf_board::{Board, BoardChild, BoardItem, ItemId, KicadT, PcbLayerId};
+use lf_board::{Board, BoardChild, BoardItem, ItemId, KicadT, PcbLayerId, cmp_points};
 use lf_sexpr::Node;
 
 use crate::format::format_item;
@@ -89,9 +89,13 @@ fn item_sort_key(item: &BoardItem) -> Result<SortKey, WriteError> {
     let t = item.type_();
     match item {
         BoardItem::Footprint(_) => Ok((Section::Footprints, None)),
-        BoardItem::Shape(_) | BoardItem::Text(_) | BoardItem::TextBox(_) => {
+        BoardItem::Shape(_) | BoardItem::Text(_) | BoardItem::TextBox(_) | BoardItem::Target(_) => {
             Ok((Section::Drawings, Some(t)))
         }
+        BoardItem::Point(_) => Ok((Section::Points, None)),
+        BoardItem::Group(_) => Ok((Section::Groups, None)),
+        BoardItem::Generator(_) => Ok((Section::Generators, None)),
+        BoardItem::Constraint(_) => Ok((Section::Constraints, None)),
         BoardItem::Track(_) | BoardItem::Arc(_) | BoardItem::Via(_) => Ok((Section::Tracks, None)),
         BoardItem::Zone(_) => Ok((Section::Zones, None)),
         BoardItem::Pad(_) | BoardItem::Field(_) => Err(WriteError::NotTopLevel(t)),
@@ -115,6 +119,7 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
             key: (section, None),
             node,
             item: None,
+            layers: Vec::new(),
         });
     }
     let mut last = (Section::General, None);
@@ -133,7 +138,18 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
         last = key;
         // An item KiCad writes nothing for is left out.
         if let Some(node) = node {
-            keyed.push(Keyed { key, node, item });
+            let layers = match (&item, key.0) {
+                (Some((_, id)), Section::Groups | Section::Generators) => {
+                    Board::layer_seq(board.item_layer_set(id))
+                }
+                _ => Vec::new(),
+            };
+            keyed.push(Keyed {
+                key,
+                node,
+                item,
+                layers,
+            });
         }
     }
     if let Some(chains) = format_net_chains(board) {
@@ -141,6 +157,7 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
             key: (Section::NetChains, None),
             node: chains,
             item: None,
+            layers: Vec::new(),
         });
     }
     // `format( const BOARD* )` always prints `(embedded_fonts yes|no)`, from the board's flag,
@@ -155,6 +172,7 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
             key: (Section::EmbeddedFonts, None),
             node: pair("embedded_fonts", Node::Symbol("no".into())),
             item: None,
+            layers: Vec::new(),
         });
     }
     // Stable, so children that compare equal keep their order.
@@ -163,6 +181,16 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
             (Some(x), Some(y)) if a.key.0 == Section::Tracks => compare_tracks(x, y),
             (Some(x), Some(y)) if a.key.0 == Section::Footprints => compare_footprints(x, y),
             (Some(x), Some(y)) if a.key.0 == Section::Zones => compare_zones_of(x, y),
+            (Some(x), Some(y)) if a.key.0 == Section::Points => compare_points_of(x, y),
+            (Some(x), Some(y)) if a.key.0 == Section::Groups || a.key.0 == Section::Generators => {
+                // `BOARD_ITEM::ptr_cmp`: the layers, then the UUID.
+                a.layers
+                    .cmp(&b.layers)
+                    .then_with(|| file_uuid_or_key(x).cmp(&file_uuid_or_key(y)))
+            }
+            (Some(x), Some(y)) if a.key.0 == Section::Constraints => {
+                file_uuid_or_key(x).cmp(&file_uuid_or_key(y))
+            }
             (Some(x), Some(y)) => compare_drawings(x, y),
             // A raw node has no drawing key to compare, so it stays where the file had it
             // relative to the typed items of its kind.
@@ -198,6 +226,8 @@ struct Keyed<'a> {
     key: SortKey,
     node: Node,
     item: Option<(&'a BoardItem, ItemId)>,
+    /// `GetLayerSet().Seq()`, which `BOARD_ITEM::ptr_cmp` compares for groups and generators.
+    layers: Vec<PcbLayerId>,
 }
 
 /// `BOARD::cmp_drawings` after the type: the layer, the item's own comparison, then the UUID.
@@ -207,18 +237,22 @@ fn compare_drawings(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Order
         BoardItem::Shape(s) => Some(s.layer),
         BoardItem::Text(t) => Some(t.layer),
         BoardItem::TextBox(t) => Some(t.shape.layer),
+        BoardItem::Target(t) => Some(t.layer),
         _ => None,
     };
     let own = match (a.0, b.0) {
         (BoardItem::Shape(x), BoardItem::Shape(y)) => x.compare(y),
         (BoardItem::Text(x), BoardItem::Text(y)) => x.compare(y),
         (BoardItem::TextBox(x), BoardItem::TextBox(y)) => x.compare(y),
+        // A target has no comparison of its own: the UUID decides.
+        (BoardItem::Target(_), BoardItem::Target(_)) => Ordering::Equal,
         _ => return Ordering::Equal,
     };
     let uuid_of = |item: &BoardItem, id: ItemId| match item {
         BoardItem::Shape(s) => s.uuid.unwrap_or(id),
         BoardItem::Text(t) => t.uuid.unwrap_or(id),
         BoardItem::TextBox(t) => t.uuid.unwrap_or(id),
+        BoardItem::Target(t) => t.uuid.unwrap_or(id),
         _ => id,
     };
     layer_of(a.0)
@@ -238,6 +272,19 @@ fn compare_footprints(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Ord
     }
     match (parts(a.0, a.1), parts(b.0, b.1)) {
         (Some(x), Some(y)) => x.cmp(&y),
+        _ => Ordering::Equal,
+    }
+}
+
+/// The UUID the file gave an item, or its arena key when it gave none.
+fn file_uuid_or_key(item: &(&BoardItem, ItemId)) -> ItemId {
+    item.0.file_uuid().unwrap_or(item.1)
+}
+
+/// `PCB_POINT::cmp_points` for the board's points.
+fn compare_points_of(a: &(&BoardItem, ItemId), b: &(&BoardItem, ItemId)) -> Ordering {
+    match (a.0, b.0) {
+        (BoardItem::Point(x), BoardItem::Point(y)) => cmp_points((x, a.1, None), (y, b.1, None)),
         _ => Ordering::Equal,
     }
 }

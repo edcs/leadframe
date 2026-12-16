@@ -1,0 +1,248 @@
+// Ported from KiCad: none (checks the board model's move, turn and flip of a footprint's points, group and constraint by KiCad's re-save of the file)
+// Deliberate differences: no demo board has a footprint with a point that KiCad saves back as it reads it, so the test puts a point, a group and a constraint into a footprint of a corpus board.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Moves, turns and flips a footprint that holds points, a group and a constraint, saves the
+//! board, and asks kicad-cli to save it again: KiCad must give back the same bytes, so the
+//! children are written in the order and with the positions KiCad writes. Skips when kicad-cli
+//! isn't installed, unless `LEADFRAME_REQUIRE_ORACLE` is set.
+
+use std::path::Path;
+use std::process::Command;
+
+use lf_board::{
+    Board, BoardChild, BoardItem, Constraint, ConstraintAnchor, ConstraintMember, ConstraintType,
+    Group, ItemId, Kiid, PcbLayerId, Point,
+};
+use lf_conformance::manifest::workspace_root;
+use lf_conformance::oracle::{find_cli_from_env, require_oracle_from_env};
+use lf_conformance::{Manifest, oracle};
+use lf_geom::{EdaAngle, FlipDirection, Vector2I};
+use lf_pcb_io::{read_board, write_board};
+
+/// Has kicad-cli save the file again in place.
+fn upgrade(cli: &Path, file: &Path) {
+    let out = Command::new(cli)
+        .args(["pcb", "upgrade", "--force"])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "kicad-cli failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The first top-side footprint of a board that moves, turns and flips, and has a pad whose
+/// file UUID the group can name.
+fn first_footprint(board: &Board) -> Option<ItemId> {
+    let mut probe = read_board(&write_board(board).ok()?).ok()?;
+    board.children.iter().find_map(|child| {
+        let BoardChild::Item(id) = child else {
+            return None;
+        };
+        let Some(BoardItem::Footprint(fp)) = board.item(id) else {
+            return None;
+        };
+        let has_pad_uuid = fp
+            .pads
+            .iter()
+            .any(|p| matches!(board.item(p), Some(BoardItem::Pad(pad)) if pad.uuid.is_some()));
+        let flippable = !fp.is_flipped()
+            && has_pad_uuid
+            && probe
+                .flip_footprint(id, fp.position(), FlipDirection::TopBottom)
+                .is_ok();
+        flippable.then_some(*id)
+    })
+}
+
+/// A board KiCad 11 saves as it is, from the corpus, and a footprint of it to move.
+fn clean_board() -> (String, ItemId) {
+    let root = workspace_root();
+    let manifest = Manifest::load(&root).unwrap();
+    for entry in manifest.current_format() {
+        let input = std::fs::read(root.join(&entry.path)).unwrap();
+        let Some(text) = oracle::expected_text(&root, &input).unwrap() else {
+            continue;
+        };
+        let Ok(board) = read_board(&text) else {
+            continue;
+        };
+        if write_board(&board).ok().as_deref() != Some(text.as_str()) {
+            continue;
+        }
+        if let Some(id) = first_footprint(&board) {
+            println!("transform_footprint_children: {}", entry.path);
+            return (text, id);
+        }
+    }
+    panic!("no corpus board with a footprint to move");
+}
+
+type Step<'a> = (&'a str, Box<dyn Fn(&mut Board) + 'a>);
+
+/// Puts two points, a group of a point and a pad, and a constraint into the footprint.
+fn fill(board: &mut Board, id: &ItemId) {
+    let mut fp = match board.item(id) {
+        Some(BoardItem::Footprint(fp)) => (**fp).clone(),
+        _ => panic!("not a footprint"),
+    };
+    let pad_uuid = fp
+        .pads
+        .iter()
+        .find_map(|p| match board.item(p) {
+            Some(BoardItem::Pad(pad)) => pad.uuid,
+            _ => None,
+        })
+        .unwrap();
+
+    let add = |board: &mut Board, seed: u8, item: BoardItem| -> Kiid {
+        let key = board.free_id(Kiid::from_bytes([seed; 16]));
+        board.add_owned_item(key, item).unwrap();
+        key
+    };
+    let point = |x: i32, y: i32, layer: PcbLayerId, uuid: Kiid| {
+        BoardItem::Point(Box::new(Point {
+            uuid: Some(uuid),
+            lib_pos: Vector2I::new(x, y),
+            layer,
+            ..Point::default()
+        }))
+    };
+    let (u1, u2, u3, u4) = (
+        Kiid::from_bytes([0x61; 16]),
+        Kiid::from_bytes([0x62; 16]),
+        Kiid::from_bytes([0x63; 16]),
+        Kiid::from_bytes([0x64; 16]),
+    );
+    let k1 = add(
+        board,
+        0x61,
+        point(1_000_000, 2_000_000, PcbLayerId::F_CU, u1),
+    );
+    let k2 = add(
+        board,
+        0x62,
+        point(-3_000_000, 500_000, PcbLayerId::F_CU, u2),
+    );
+    fp.points.extend([k1, k2]);
+
+    let group = Group {
+        uuid: Some(u3),
+        name: "pair".into(),
+        members: vec![u1, pad_uuid],
+        ..Group::default()
+    };
+    let k3 = add(board, 0x63, BoardItem::Group(Box::new(group)));
+    fp.groups.push(k3);
+
+    let constraint = Constraint {
+        uuid: Some(u4),
+        constraint_type: ConstraintType::Coincident,
+        members: vec![
+            ConstraintMember {
+                item: u1,
+                anchor: ConstraintAnchor::Center,
+                index: -1,
+            },
+            ConstraintMember {
+                item: u2,
+                anchor: ConstraintAnchor::Center,
+                index: -1,
+            },
+        ],
+        ..Constraint::default()
+    };
+    let k4 = add(board, 0x64, BoardItem::Constraint(Box::new(constraint)));
+    fp.constraints.push(k4);
+    board.replace_item(id, BoardItem::Footprint(Box::new(fp)));
+}
+
+fn check(cli: &Path, dir: &Path, board: &Board, label: &str) {
+    let resaved = dir.join("resaved.kicad_pcb");
+    let ours = write_board(board).unwrap();
+    std::fs::write(&resaved, &ours).unwrap();
+    upgrade(cli, &resaved);
+    let theirs = std::fs::read_to_string(&resaved).unwrap();
+    let line = ours.lines().zip(theirs.lines()).position(|(a, b)| a != b);
+    assert!(
+        ours == theirs,
+        "{label}: first difference at line {:?}: ours {:?}, KiCad's {:?}",
+        line.map(|l| l + 1),
+        line.and_then(|l| ours.lines().nth(l)),
+        line.and_then(|l| theirs.lines().nth(l)),
+    );
+}
+
+#[test]
+fn transform_footprint_children() {
+    let Some(cli) = find_cli_from_env() else {
+        assert!(
+            !require_oracle_from_env(),
+            "kicad-cli not found and LEADFRAME_REQUIRE_ORACLE is set"
+        );
+        println!("skipped transform_footprint_children: kicad-cli not found");
+        return;
+    };
+    let (text, id) = clean_board();
+    let dir = workspace_root().join("target/tmp/transform_footprint_children");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut base = read_board(&text).unwrap();
+    fill(&mut base, &id);
+    let filled = write_board(&base).unwrap();
+    for token in ["\t\t(point", "\t\t(group", "\t\t(constraint"] {
+        assert!(filled.contains(token), "no {token} in the footprint");
+    }
+    check(&cli, &dir, &base, "as filled");
+
+    let centre = match base.item(&id) {
+        Some(BoardItem::Footprint(fp)) => fp.position() + Vector2I::new(2_540_000, -1_270_000),
+        _ => unreachable!(),
+    };
+    let steps: [Step; 5] = [
+        (
+            "move",
+            Box::new(|b| {
+                b.move_footprint(&id, Vector2I::new(1_270_000, 635_000))
+                    .unwrap()
+            }),
+        ),
+        (
+            "rotate",
+            Box::new(|b| b.rotate_footprint(&id, centre, EdaAngle(90.0)).unwrap()),
+        ),
+        (
+            "set orientation",
+            Box::new(|b| b.set_footprint_orientation(&id, EdaAngle(30.0)).unwrap()),
+        ),
+        (
+            "flip top to bottom",
+            Box::new(|b| {
+                b.flip_footprint(&id, centre, FlipDirection::TopBottom)
+                    .unwrap()
+            }),
+        ),
+        (
+            "flip left to right",
+            Box::new(|b| {
+                b.flip_footprint(&id, centre, FlipDirection::LeftRight)
+                    .unwrap()
+            }),
+        ),
+    ];
+    for (label, step) in steps {
+        let mut board = base.clone();
+        let before = write_board(&board).unwrap();
+        step(&mut board);
+        assert_ne!(
+            write_board(&board).unwrap(),
+            before,
+            "{label} changed nothing"
+        );
+        check(&cli, &dir, &board, label);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

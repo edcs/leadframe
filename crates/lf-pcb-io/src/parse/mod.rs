@@ -21,6 +21,9 @@ pub(crate) mod item_tokens;
 #[cfg(test)]
 pub(crate) mod mock;
 pub(crate) mod pad;
+pub(crate) mod pcb_generator;
+pub(crate) mod pcb_group;
+pub(crate) mod pcb_point;
 pub(crate) mod pcb_shape;
 pub(crate) mod pcb_text;
 pub(crate) mod pcb_textbox;
@@ -222,6 +225,53 @@ pub(crate) fn parse_item(node: &Node, ctx: &mut ReadContext) -> Result<Parsed, R
                 owned: Vec::new(),
             }))
         }
+        Some("point") => {
+            let point = pcb_point::parse_pcb_point(node, ctx)?;
+            let id = ctx.alloc_id(point.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::Point(Box::new(point)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("target") => {
+            let target = pcb_point::parse_pcb_target(node, ctx)?;
+            let id = ctx.alloc_id(target.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::Target(Box::new(target)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("group") => {
+            let group = pcb_group::parse_group(node)?;
+            let id = ctx.alloc_id(group.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::Group(Box::new(group)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("constraint") => {
+            let constraint = pcb_group::parse_constraint(node)?;
+            let id = ctx.alloc_id(constraint.uuid);
+            Ok(Parsed::Item(ParsedItem {
+                id,
+                item: BoardItem::Constraint(Box::new(constraint)),
+                owned: Vec::new(),
+            }))
+        }
+        Some("generated") => Ok(match pcb_generator::parse_generator(node, ctx)? {
+            Some(generator) => {
+                let id = ctx.alloc_id(generator.uuid);
+                Parsed::Item(ParsedItem {
+                    id,
+                    item: BoardItem::Generator(Box::new(generator)),
+                    owned: Vec::new(),
+                })
+            }
+            None => Parsed::Dropped,
+        }),
         _ => Ok(Parsed::Raw),
     }
 }

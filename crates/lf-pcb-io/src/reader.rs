@@ -9,6 +9,7 @@ use std::fmt;
 use lf_board::{Board, BoardChild, BoardItem, Header, ItemId};
 use lf_sexpr::Node;
 
+use crate::parse::pcb_group::{resolve_constraints, resolve_groups};
 use crate::parse::{Parsed, ParsedItem, ReadContext, header, parse_item};
 use crate::writer::SEXPR_BOARD_FILE_VERSION;
 
@@ -145,6 +146,9 @@ pub fn read_board(text: &str) -> Result<Board, ReadError> {
         }
     }
     board.properties = properties;
+    // `finishItem`: now that every item is read, the groups and constraints find their members.
+    resolve_groups(&mut board);
+    resolve_constraints(&mut board);
     Ok(board)
 }
 

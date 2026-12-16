@@ -55,15 +55,7 @@ fn field<'a>(board: &'a Board, fp: &Footprint, name: &str) -> Option<&'a Field> 
 }
 
 /// The children of other families that a footprint keeps raw until they are typed.
-const UNTYPED_CHILDREN: [&str; 7] = [
-    "group",
-    "dimension",
-    "point",
-    "image",
-    "table",
-    "barcode",
-    "constraint",
-];
+const UNTYPED_CHILDREN: [&str; 4] = ["dimension", "image", "table", "barcode"];
 
 /// Footprints are typed on every demo board: none is a raw node, every field and drawing is a
 /// typed item with nothing raw inside it, and the only raw children a footprint keeps belong
@@ -224,4 +216,14 @@ fn written_footprints_write_back_unchanged() {
         checked += 1;
     }
     assert!(checked > 0, "no demo board could be written");
+}
+
+/// Older files write a model's `hide` as a bare token, and the footprint still reads.
+#[test]
+fn model_with_a_bare_hide_reads() {
+    let text = "(kicad_pcb (version 20230620) (generator pcbnew)\n  (footprint \"R\" (layer \"F.Cu\")\n    (at 1 2)\n    (model \"a.wrl\" hide (offset (xyz 0 0 0)))\n  )\n)\n";
+    let board = read_board(text).unwrap();
+    let fp = footprints(&board)[0];
+    assert_eq!(fp.models.len(), 1);
+    assert!(!fp.models[0].show);
 }

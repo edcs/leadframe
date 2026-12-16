@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/footprint.h, pcbnew/footprint.cpp (FOOTPRINT constructor, AddVariant, GetNextFieldOrdinal, SetStackupMode, IsNetTie), common/lib_id.cpp (LIB_ID::Parse, Format, FixIllegalLibItemChars, GetLibIdForbiddenChars), common/jumper_group.cpp (JUMPER_GROUP::Make), include/case_insensitive_map.h, pcbnew/pcb_3d_body.h (EXTRUDED_3D_BODY), include/embedded_files.h @ 2608f6001b
-// Deliberate differences: a footprint lists its fields, drawings and pads by arena key, as the board lists its items. Children of families that aren't typed yet (zones, groups, dimensions, points, images, tables, barcodes and constraints) stay inside the footprint as raw nodes, each with its place among the file's children. The footprint keeps the names of its component classes, as written, where KiCad resolves them to a class object shared across the board. An embedded file keeps the text of its data, unchecked; KiCad decompresses it and checks the hash.
+// Deliberate differences: a footprint lists its fields, drawings and pads by arena key, as the board lists its items. Children of families that aren't typed yet (dimensions, images, tables and barcodes) stay inside the footprint as raw nodes, each with its place among the file's children. The footprint keeps the names of its component classes, as written, where KiCad resolves them to a class object shared across the board. An embedded file keeps the text of its data, unchecked; KiCad decompresses it and checks the hash.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
@@ -258,6 +258,12 @@ pub struct Footprint {
     /// The footprint's zones (`m_zones`), by arena key, in file order. They are stored in the
     /// library frame.
     pub zones: Vec<ItemId>,
+    /// The footprint's points (`m_points`), by arena key, in file order.
+    pub points: Vec<ItemId>,
+    /// The footprint's groups (`m_groups`), by arena key, in file order.
+    pub groups: Vec<ItemId>,
+    /// The footprint's geometric constraints (`m_constraints`), by arena key, in file order.
+    pub constraints: Vec<ItemId>,
     pub filters: String,
     /// The names of the component classes the footprint is in, as `(component_classes ...)`
     /// lists them.
@@ -313,6 +319,9 @@ impl Default for Footprint {
             drawings: Vec::new(),
             pads: Vec::new(),
             zones: Vec::new(),
+            points: Vec::new(),
+            groups: Vec::new(),
+            constraints: Vec::new(),
             filters: String::new(),
             component_classes: Vec::new(),
             path: Vec::new(),
