@@ -573,6 +573,7 @@ pub(crate) fn geometry_prims(geometry: &Geometry) -> Vec<Prim> {
             start,
             end,
             width_mm,
+            ..
         } => vec![Prim::Stroke {
             points: vec![pm(start), pm(end)],
             half: half(*width_mm),

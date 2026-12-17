@@ -715,12 +715,20 @@ export type FrameOrigin = NamedOrigin | number[];
  */
 export type Geometry = {
   end: PointMm;
+  /**
+   * A track's length, KiCad's Segment Length (`PCB_TRACK::GetLength`); absent for a drawn line.
+   */
+  length_mm?: number | null;
   start: PointMm;
   type: "segment";
   width_mm: number;
 } | {
   center: PointMm;
   end: PointMm;
+  /**
+   * An arc track's length along its centre line, KiCad's Segment Length (`PCB_ARC::GetLength`: the radius times the angle); absent for a drawn arc.
+   */
+  length_mm?: number | null;
   mid: PointMm;
   radius_mm: number;
   start: PointMm;

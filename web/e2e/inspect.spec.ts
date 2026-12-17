@@ -66,7 +66,7 @@ function lonelyTrack(page: Page) {
       const d = viewer.describe(item.id, '');
       const g = d.geometry;
       if (g.type !== 'segment' || !d.net) continue;
-      const length = Math.hypot(g.end.x - g.start.x, g.end.y - g.start.y);
+      const length = g.length_mm as number;
       if (length < 5) continue;
       const [px, py] = viewer.to_screen((g.start.x + g.end.x) / 2, (g.start.y + g.end.y) / 2);
       const c = viewer.selection_candidates(px, py);
@@ -138,7 +138,7 @@ test('select_track_shows_width_and_net', async ({ page, served }) => {
   await expect(properties(page).getByRole('heading', { level: 3 })).toHaveText(`Track ${track.net}`);
   await expect(row(page, 'Net')).toHaveText(track.net);
   await expect(row(page, 'Width')).toHaveText(`${track.width} mm`);
-  await expect(row(page, 'Length')).toHaveText(`${Number(track.length.toFixed(4))} mm`);
+  await expect(row(page, 'Segment Length')).toHaveText(`${Number(track.length.toFixed(4))} mm`);
   // No pick list: KiCad selects a lone track outright.
   await expect(page.getByRole('menu')).toHaveCount(0);
 

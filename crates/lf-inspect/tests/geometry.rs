@@ -44,11 +44,33 @@ fn geometry_track() {
             start: PointMm { x: 0.0, y: 0.0 },
             end: PointMm { x: 10.0, y: 0.0 },
             width_mm: 0.25,
+            length_mm: Some(10.0),
         })
     );
     let json = serde_json::to_value(item_geometry(&board, &id, &frame, &opts())).unwrap();
     assert_eq!(json["type"], "segment");
     assert_eq!(json["width_mm"], 0.25);
+    assert_eq!(json["length_mm"], 10.0);
+}
+
+#[test]
+fn arc_track_length_is_its_radius_times_its_angle() {
+    let board = lf_pcb_io::read_board(
+        r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+  (arc (start 1 0) (mid 0 -1) (end -1 0) (width 0.2) (layer "F.Cu") (net 0) (uuid "00000000-0000-0000-0000-000000000001")))
+"#,
+    )
+    .unwrap();
+    let id = Kiid::parse("00000000-0000-0000-0000-000000000001").unwrap();
+    let frame = Frame::default().resolve(&board);
+    let Some(Geometry::Arc { length_mm, .. }) = item_geometry(&board, &id, &frame, &opts()) else {
+        panic!("an arc");
+    };
+    assert!(
+        (length_mm.unwrap() - std::f64::consts::PI).abs() < 1e-6,
+        "{length_mm:?}"
+    );
 }
 
 const ROUNDRECT_BOARD: &str = r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
@@ -256,11 +278,13 @@ fn geometry_dimension_shapes() {
                 start: p(10.0, 8.0),
                 end: p(10.0, 12.0),
                 width_mm: 0.1,
+                length_mm: None,
             },
             Geometry::Segment {
                 start: p(12.0, 10.0),
                 end: p(8.0, 10.0),
                 width_mm: 0.1,
+                length_mm: None,
             },
         ]
     );

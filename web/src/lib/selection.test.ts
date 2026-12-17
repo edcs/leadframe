@@ -128,7 +128,7 @@ describe('properties', () => {
       { name: 'Width', unit: 'mm', value: '0.8' },
       { name: 'End X', unit: 'mm', value: '110.49' },
     ],
-    geometry: { type: 'segment', start: { x: 0, y: 0 }, end: { x: 3, y: 4 }, width_mm: 0.8 },
+    geometry: { type: 'segment', start: { x: 0, y: 0 }, end: { x: 3, y: 4 }, width_mm: 0.8, length_mm: 5 },
   };
 
   it('shows each property with its unit, and a track’s length after its width', () => {
@@ -136,12 +136,12 @@ describe('properties', () => {
       { name: 'Layer', value: 'F.Cu' },
       { name: 'Net', value: 'VCC' },
       { name: 'Width', value: '0.8 mm' },
-      { name: 'Length', value: '5 mm' },
+      { name: 'Segment Length', value: '5 mm' },
       { name: 'End X', value: '110.49 mm' },
     ]);
   });
 
-  it('measures an arc along its curve', () => {
+  it('takes a track’s length from get_item, and gives none for a drawn line', () => {
     const arc: Geometry = {
       type: 'arc',
       start: { x: 1, y: 0 },
@@ -150,10 +150,21 @@ describe('properties', () => {
       center: { x: 0, y: 0 },
       radius_mm: 1,
       width_mm: 0.2,
+      length_mm: Math.PI,
     };
-    expect(trackLength(arc)).toBeCloseTo(Math.PI, 9);
-    expect(trackLength({ type: 'segment', start: { x: 0, y: 0 }, end: { x: 0, y: 2 }, width_mm: 1 })).toBe(2);
+    expect(trackLength(arc)).toBe(Math.PI);
+    expect(trackLength({ type: 'segment', start: { x: 0, y: 0 }, end: { x: 0, y: 2 }, width_mm: 1 })).toBeNull();
     expect(trackLength(null)).toBeNull();
+  });
+
+  it('shows the length the live viewer’s get_item gives for a track', () => {
+    const viewer = Viewer.headless(400, 300);
+    viewer.load_snapshot(text, 0, '{}', '{}');
+    const id = (viewer.find(JSON.stringify({ kinds: ['track'], limit: 1 }), '') as FoundItems).items[0].id;
+    const detail = viewer.describe(id, '') as ItemDetail;
+    const g = detail.geometry as Extract<Geometry, { type: 'segment' }>;
+    expect(g.length_mm).toBeCloseTo(Math.hypot(g.end.x - g.start.x, g.end.y - g.start.y), 9);
+    expect(propertyRows(detail).find((r) => r.name === 'Segment Length')).toBeDefined();
   });
 
   it('names a pad with no number by its footprint alone', () => {
@@ -196,7 +207,7 @@ describe('the pick list', () => {
       id: 't',
       kind: 'track',
       properties: [{ name: 'Layer', value: 'F.Cu' }],
-      geometry: { type: 'segment', start: { x: 0, y: 0 }, end: { x: 3, y: 4 }, width_mm: 0.8 },
+      geometry: { type: 'segment', start: { x: 0, y: 0 }, end: { x: 3, y: 4 }, width_mm: 0.8, length_mm: 5 },
     };
     expect(choiceNote(track)).toBe('F.Cu, length 5 mm');
     const via: ItemDetail = {

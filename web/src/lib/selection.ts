@@ -9,6 +9,8 @@ export interface HitSummary {
   id: string;
   kind: string;
   label: string;
+  /** For a group a click selects, the item under the click it stands for. */
+  from?: string;
 }
 
 /** What a click selects: one item, or several to choose from, and what the narrowing set
@@ -94,23 +96,10 @@ export function formatProperty(p: Property): string {
   return `${p.value} ${p.unit}`;
 }
 
-/** How long a track is along its centre line, in mm: a segment's or an arc's. */
+/** A track's length, KiCad's Segment Length, as `get_item`'s geometry carries it for a track
+ * or an arc track; null for anything else. */
 export function trackLength(geometry: Geometry | null | undefined): number | null {
-  if (!geometry) return null;
-  if (geometry.type === 'segment') {
-    return Math.hypot(geometry.end.x - geometry.start.x, geometry.end.y - geometry.start.y);
-  }
-  if (geometry.type === 'arc') {
-    const { center: c, start: s, mid: m, end: e, radius_mm: r } = geometry;
-    const angle = (p: { x: number; y: number }) => Math.atan2(p.y - c.y, p.x - c.x);
-    const turn = (a: number) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
-    const a0 = angle(s);
-    // The sweep from start to end that passes through the middle point.
-    const toMid = turn(angle(m) - a0);
-    const toEnd = turn(angle(e) - a0);
-    const sweep = toMid <= toEnd ? toEnd : 2 * Math.PI - toEnd;
-    return r * (sweep === 0 ? 2 * Math.PI : sweep);
-  }
+  if (geometry?.type === 'segment' || geometry?.type === 'arc') return geometry.length_mm ?? null;
   return null;
 }
 
@@ -129,8 +118,7 @@ export function propertyRows(
   preview: { x: number; y: number } | null = null,
 ): PropertyRow[] {
   const rows: PropertyRow[] = [];
-  const length =
-    detail.kind === 'track' || detail.kind === 'arc' ? trackLength(detail.geometry) : null;
+  const length = trackLength(detail.geometry);
   for (const p of detail.properties ?? []) {
     let value = formatProperty(p);
     if (preview && detail.kind === 'footprint') {
@@ -138,7 +126,7 @@ export function propertyRows(
       if (p.name === 'Position Y') value = mm(preview.y);
     }
     rows.push({ name: p.name, value });
-    if (p.name === 'Width' && length !== null) rows.push({ name: 'Length', value: mm(length) });
+    if (p.name === 'Width' && length !== null) rows.push({ name: 'Segment Length', value: mm(length) });
   }
   return rows;
 }
