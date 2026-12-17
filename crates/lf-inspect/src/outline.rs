@@ -22,7 +22,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::chain::{self, chain_pieces};
-use crate::frame::{BoxMm, PointMm, ResolvedFrame};
+use crate::frame::{BoxMm, Frame, PointMm, ResolvedFrame};
 use crate::geometry::{Geometry, GeometryOptions, item_geometry_with_owner};
 
 /// `board_outline`'s default `limit`.
@@ -350,6 +350,31 @@ pub fn board_outline(
         holes,
         truncated,
     })
+}
+
+/// `BOARD::GetBoardPolygonOutlines` as a drill map reads it: every outline and cutout of the
+/// board polygon as a closed ring in board units, cut at `max_error`. Empty when there is no
+/// Edge.Cuts or any of it doesn't close (KiCad infers an outline then, which a drill map drops).
+pub fn board_polygon_rings(board: &Board, max_error: i32) -> Vec<Vec<Point>> {
+    let opts = OutlineOptions {
+        include: BTreeSet::new(),
+        tolerance_mm: f64::from(max_error.max(1)) / IU_PER_MM,
+        ..OutlineOptions::default()
+    };
+    let frame = Frame::default().resolve(board);
+    let Ok(outline) = board_outline(board, &opts, &frame) else {
+        return Vec::new();
+    };
+    outline
+        .outlines
+        .iter()
+        .flat_map(|o| std::iter::once(&o.outer).chain(&o.cutouts))
+        .map(|ring| {
+            ring.iter()
+                .map(|p| (p.x * IU_PER_MM, p.y * IU_PER_MM))
+                .collect()
+        })
+        .collect()
 }
 
 /// The board's thickness: `BuildBoardThicknessFromStackup` when the board has a stackup,

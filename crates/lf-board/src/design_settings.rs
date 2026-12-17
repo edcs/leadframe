@@ -193,6 +193,90 @@ impl Default for DrillSymbolProfile {
     }
 }
 
+impl DrillSymbolProfile {
+    /// `IsGroupedBy`.
+    pub fn is_grouped_by(&self, key: DrillGroupKey) -> bool {
+        self.group_by.contains(&key)
+    }
+
+    /// `GetAssignment`.
+    pub fn assignment(&self, key: &str) -> Option<&DrillSymbolAssignment> {
+        self.assignments.get(key)
+    }
+
+    /// `GroupKeyString`: the identity of the group an operation falls in, under this profile's
+    /// grouping. Copper ordinals stand for the layers, so a stackup rename keeps the key.
+    pub fn group_key_string(&self, op: &crate::drill_operation::DrillOperation) -> String {
+        let mut key = String::from("v1");
+        if self.is_grouped_by(DrillGroupKey::Size) {
+            key += &format!("|d{}", op.diameter);
+        }
+        if self.is_grouped_by(DrillGroupKey::Slot) {
+            if op.is_slot {
+                key += &format!("|s{}x{}", op.size_xy.x, op.size_xy.y);
+            } else {
+                key += "|s-";
+            }
+        }
+        if self.is_grouped_by(DrillGroupKey::Plating) {
+            key += if op.not_plated { "|p0" } else { "|p1" };
+        }
+        if self.is_grouped_by(DrillGroupKey::Span) {
+            key += &format!(
+                "|L{}-{}",
+                copper_layer_to_ordinal(op.top_layer),
+                copper_layer_to_ordinal(op.bottom_layer)
+            );
+        }
+        if self.is_grouped_by(DrillGroupKey::Operation) {
+            key += &format!("|k{}", op.kind as i32);
+        }
+        if self.is_grouped_by(DrillGroupKey::HoleFunction) {
+            key += &format!("|a{}", op.attribute as i32);
+        }
+        if self.is_grouped_by(DrillGroupKey::Protection) {
+            let b = |v: bool| u8::from(v);
+            key += &format!(
+                "|r{}{}{}{}{}{}{}{}",
+                b(op.filled),
+                b(op.capped),
+                b(op.top_covered),
+                b(op.bottom_covered),
+                b(op.top_plugged),
+                b(op.bottom_plugged),
+                b(op.top_tented),
+                b(op.bottom_tented)
+            );
+        }
+        if self.is_grouped_by(DrillGroupKey::PostMachining) {
+            let (f, k) = (&op.front_post_machining, &op.back_post_machining);
+            key += &format!(
+                "|m{}:{}:{}:{}/{}:{}:{}:{}",
+                f.mode_value(),
+                f.size,
+                f.depth,
+                f.angle,
+                k.mode_value(),
+                k.size,
+                k.depth,
+                k.angle
+            );
+        }
+        key
+    }
+}
+
+/// `CopperLayerToOrdinal`: F.Cu is 0, B.Cu is `MAX_CU_LAYERS - 1` and an inner layer its
+/// number. A layer that isn't copper is 0.
+fn copper_layer_to_ordinal(layer: PcbLayerId) -> i32 {
+    match layer {
+        PcbLayerId::F_CU => 0,
+        PcbLayerId::B_CU => 31,
+        l if l.is_copper() => (l.0 - PcbLayerId::B_CU.0) / 2,
+        _ => 0,
+    }
+}
+
 /// `NET_SETTINGS`: the net classes a legacy board file carries. Current files keep these in
 /// the project file.
 #[derive(Debug, Clone, PartialEq, Eq)]

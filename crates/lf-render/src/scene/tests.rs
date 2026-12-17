@@ -140,3 +140,154 @@ fn a_dimension_draws_its_shapes() {
     let area = mesh.area() / 1e12;
     assert!((area - 0.81).abs() < 0.01, "{area}");
 }
+
+/// An X target is turned 45 degrees, with arms of two thirds of its size and a circle of half
+/// of it, which reaches furthest.
+#[test]
+fn an_x_target_turns_its_arms_and_grows_its_circle() {
+    let mut board = board(mm_to_iu(0.005));
+    let target = lf_board::Target {
+        shape: 1,
+        pos: pt(10.0, 20.0),
+        size: mm_to_iu(5.0),
+        width: mm_to_iu(0.15),
+        ..lf_board::Target::default()
+    };
+    board
+        .add_item(id(1), BoardItem::Target(Box::new(target)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let b = scene
+        .mesh(RenderLayer::Board(PcbLayerId::EDGE_CUTS))
+        .and_then(|m| m.bounds())
+        .unwrap();
+    for (got, want) in b.iter().zip([7.425, 17.425, 12.575, 22.575]) {
+        assert!((got / 1e6 - want).abs() < 1e-4, "{b:?}");
+    }
+}
+
+fn edge_rect(x1: f64) -> BoardItem {
+    let mut shape = lf_board::Shape {
+        kind: lf_board::ShapeKind::Rectangle,
+        start: pt(0.0, 0.0),
+        end: pt(x1, 10.0),
+        layer: PcbLayerId::EDGE_CUTS,
+        ..lf_board::Shape::default()
+    };
+    shape.stroke.width = mm_to_iu(0.1);
+    BoardItem::Shape(Box::new(shape))
+}
+
+/// A drill map outlines the board, so a change to Edge.Cuts draws it again.
+#[test]
+fn a_drill_map_follows_the_board_outline() {
+    let mut board = board(mm_to_iu(0.005));
+    board.design_settings.drill_symbol_profile.symbol_width = mm_to_iu(0.2);
+    board.add_item(id(1), edge_rect(20.0)).unwrap();
+    let map = lf_board::DrillMap {
+        layer: PcbLayerId::DWGS_USER,
+        offset: pt(100.0, 0.0),
+        ..lf_board::DrillMap::default()
+    };
+    board
+        .add_item(id(2), BoardItem::DrillMap(Box::new(map)))
+        .unwrap();
+    let mut scene = Scene::build(&board);
+    let right = |scene: &Scene| {
+        scene
+            .mesh(RenderLayer::Board(PcbLayerId::DWGS_USER))
+            .and_then(|m| m.bounds())
+            .map(|b| b[2] / 1e6)
+    };
+    // The 0.2 mm outline round a 20 mm board moved 100 mm right.
+    assert!((right(&scene).unwrap() - 120.1).abs() < 1e-4);
+    board.replace_item(&id(1), edge_rect(30.0)).unwrap();
+    scene.update_items(&board, &[id(1)]);
+    assert!((right(&scene).unwrap() - 130.1).abs() < 1e-4);
+    // With no closed outline the map draws nothing.
+    board.remove_item(&id(1));
+    scene.update_items(&board, &[id(1)]);
+    assert_eq!(right(&scene), None);
+}
+
+/// A via drawing the marks of a map, as the map and the via change.
+#[test]
+fn holes_redraw_their_marks_when_the_map_or_the_hole_changes() {
+    let mut board = board(mm_to_iu(0.005));
+    let map = |x: f64| {
+        BoardItem::DrillMap(Box::new(lf_board::DrillMap {
+            layer: PcbLayerId::DWGS_USER,
+            offset: pt(x, 0.0),
+            symbol_size: mm_to_iu(2.0),
+            ..lf_board::DrillMap::default()
+        }))
+    };
+    let via = |x: f64| {
+        let mut v = lf_board::Via::default();
+        v.position = pt(x, 0.0);
+        v.set_drill(mm_to_iu(0.3));
+        BoardItem::Via(Box::new(v))
+    };
+    board.add_item(id(1), via(10.0)).unwrap();
+    let mut scene = Scene::build(&board);
+    let layer = RenderLayer::DrillSymbol(PcbLayerId::DWGS_USER);
+    let centre = |scene: &Scene| {
+        scene
+            .mesh(layer)
+            .and_then(|m| m.bounds())
+            .map(|b| ((b[0] + b[2]) / 2e6, (b[1] + b[3]) / 2e6))
+    };
+    // No map, no marks.
+    assert_eq!(centre(&scene), None);
+    board.add_item(id(2), map(50.0)).unwrap();
+    scene.update_items(&board, &[id(2)]);
+    assert_eq!(centre(&scene), Some((60.0, 0.0)));
+    // Moving the map moves every mark; moving the hole moves its own.
+    board.replace_item(&id(2), map(20.0)).unwrap();
+    scene.update_items(&board, &[id(2)]);
+    assert_eq!(centre(&scene), Some((30.0, 0.0)));
+    board.replace_item(&id(1), via(5.0)).unwrap();
+    scene.update_items(&board, &[id(1)]);
+    assert_eq!(centre(&scene), Some((25.0, 0.0)));
+    board.remove_item(&id(2));
+    scene.update_items(&board, &[id(2)]);
+    assert_eq!(centre(&scene), None);
+}
+
+/// Under the letters policy a hole's mark is its group's letter, stroked at the map's symbol
+/// size about the hole; under size text it is the drill in millimetres, wider than one letter.
+#[test]
+fn letter_and_size_marks_are_text_about_the_hole() {
+    use lf_board::design_settings::DrillMarkPolicy;
+    let mut board = board(mm_to_iu(0.005));
+    board
+        .add_item(
+            id(2),
+            BoardItem::DrillMap(Box::new(lf_board::DrillMap {
+                layer: PcbLayerId::DWGS_USER,
+                symbol_size: mm_to_iu(1.0),
+                ..lf_board::DrillMap::default()
+            })),
+        )
+        .unwrap();
+    let mut v = lf_board::Via::default();
+    v.position = pt(10.0, 10.0);
+    v.set_drill(mm_to_iu(0.3));
+    board.add_item(id(1), BoardItem::Via(Box::new(v))).unwrap();
+    let mut width = |policy| {
+        board.design_settings.drill_symbol_profile.mark_policy = policy;
+        let b = Scene::build(&board)
+            .mesh(RenderLayer::DrillSymbol(PcbLayerId::DWGS_USER))
+            .and_then(|m| m.bounds())
+            .expect("a mark")
+            .map(|v| v / 1e6);
+        // Centred on the hole, within a glyph's height.
+        assert!(((b[1] + b[3]) / 2.0 - 10.0).abs() < 0.2, "{b:?}");
+        assert!(((b[0] + b[2]) / 2.0 - 10.0).abs() < 0.2, "{b:?}");
+        b[2] - b[0]
+    };
+    let letter = width(DrillMarkPolicy::Letters);
+    let size = width(DrillMarkPolicy::SizeText);
+    assert!(letter < 1.2, "{letter}");
+    assert!(size > 2.0 * letter, "{size} vs {letter}");
+}

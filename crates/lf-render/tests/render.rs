@@ -124,6 +124,322 @@ fn vcu118_scene_build_time() {
     );
 }
 
+/// A board from KiCad's test data, or `None` (the test then says so and passes) when the
+/// submodule isn't checked out.
+fn corpus_board(path: &str) -> Option<Board> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew")
+        .join(path);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return None;
+    };
+    Some(lf_pcb_io::read_board(&text).expect("the board reads"))
+}
+
+/// Drops every top-level item but those `keep` accepts, so a layer's mesh is theirs alone.
+fn keep_only(board: &mut Board, keep: impl Fn(&Kiid, &BoardItem) -> bool) {
+    let gone: Vec<Kiid> = board
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            lf_board::BoardChild::Item(id) => Some(*id),
+            lf_board::BoardChild::Raw(_) => None,
+        })
+        .filter(|id| !board.item(id).is_some_and(|item| keep(id, item)))
+        .collect();
+    board.remove_items(&gone);
+}
+
+fn uuid(s: &str) -> Kiid {
+    Kiid::parse(s).expect("a UUID")
+}
+
+/// A layer's bounds in millimetres.
+fn layer_bounds_mm(scene: &Scene, layer: PcbLayerId) -> [f64; 4] {
+    let b = scene
+        .mesh(RenderLayer::Board(layer))
+        .and_then(|m| m.bounds())
+        .unwrap_or_else(|| panic!("nothing drawn on {layer:?}"));
+    b.map(|v| v / 1e6)
+}
+
+fn layer_area_mm2(scene: &Scene, layer: PcbLayerId) -> f64 {
+    scene
+        .mesh(RenderLayer::Board(layer))
+        .map_or(0.0, |m| m.area() / 1e12)
+}
+
+fn assert_bounds(got: [f64; 4], want: [f64; 4], tol: f64) {
+    assert!(
+        got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol),
+        "bounds {got:?}, want {want:?}"
+    );
+}
+
+/// `draw( PCB_TEXTBOX* )` on the kitchen-sink board's knockout box: its border is segments of
+/// 0.15 mm with round ends round the 140,58 to 160,68 box, and knockout fills the box with the
+/// text cut out of it.
+#[test]
+fn textbox_border_and_fill() {
+    let Some(mut board) = corpus_board("api_kitchen_sink.kicad_pcb") else {
+        return;
+    };
+    let id = uuid("80002e37-e2ba-4173-86e4-0c0475983032");
+    keep_only(&mut board, |i, _| *i == id);
+    let scene = Scene::build(&board);
+    assert_bounds(
+        layer_bounds_mm(&scene, PcbLayerId::F_CU),
+        [139.925, 57.925, 160.075, 68.075],
+        1e-4,
+    );
+    // The box is 200 mm² and the text is cut out of it: with no text the fill is whole.
+    let with_text = layer_area_mm2(&scene, PcbLayerId::F_CU);
+    let Some(BoardItem::TextBox(tb)) = board.item_mut(&id) else {
+        panic!("the text box");
+    };
+    tb.text.text.clear();
+    let without = layer_area_mm2(&Scene::build(&board), PcbLayerId::F_CU);
+    // The fill, plus the border's outer half and its round corners, plus the inner half that
+    // overlaps the fill.
+    let border = 60.0 * 0.15 + 4.0 * std::f64::consts::PI * 0.075 * 0.075;
+    assert!((without - (200.0 + border)).abs() < 0.05, "{without}");
+    assert!(with_text < without - 1.0, "{with_text} vs {without}");
+}
+
+/// `draw( PCB_TABLE* )` on the kitchen-sink table: 3 columns of 16 mm and 7 rows of 3.5 mm
+/// from 25,24.5, drawn on Dwgs.User. The outside border is 0.15 mm, drawn as lines without
+/// round ends (`DrawLine`); column separators of 0.24 mm stay inside it.
+#[test]
+fn table_grid_lines() {
+    let Some(mut board) = corpus_board("api_kitchen_sink.kicad_pcb") else {
+        return;
+    };
+    let id = uuid("92ad191f-2e6f-469e-907b-17d31887e14d");
+    keep_only(&mut board, |i, _| *i == id);
+    let scene = Scene::build(&board);
+    assert_bounds(
+        layer_bounds_mm(&scene, PcbLayerId::DWGS_USER),
+        [24.925, 24.425, 73.075, 49.075],
+        1e-4,
+    );
+    // The header separator of 0.15 mm runs the table's width and the two column separators its
+    // height, 0.24 mm wide but for the header row, where they take the border's 0.15 mm. Rows
+    // have no separators. Without the cells' text, the lines alone.
+    let Some(BoardItem::Table(table)) = board.item_mut(&id) else {
+        panic!("the table");
+    };
+    for cell in &mut table.cells {
+        cell.text_box.text.text.clear();
+    }
+    let area = layer_area_mm2(&Scene::build(&board), PcbLayerId::DWGS_USER);
+    let outside = 2.0 * 48.0 * 0.15 + 2.0 * 24.5 * 0.15;
+    let header = 48.0 * 0.15;
+    let columns = 2.0 * (3.5 * 0.15 + 21.0 * 0.24);
+    assert!(
+        (area - (outside + header + columns)).abs() < 0.01,
+        "{area} vs {}",
+        outside + header + columns
+    );
+}
+
+/// `draw( PCB_POINT* )` on the point in the kitchen-sink board's first footprint, size 1 mm at
+/// the footprint's 125.2,90.9 on F.Cu. It draws on `POINT_LAYER_FOR( F_Cu )`, not on F.Cu: an
+/// X reaching half the size each way in the `LAYER_POINTS` colour, then a ring of a quarter of
+/// the size in F.Cu's colour, both `m_outlineWidth` wide, which `RENDER_SETTINGS` sets to 1.
+#[test]
+fn point_marker_on_layer() {
+    let Some(mut board) = corpus_board("api_kitchen_sink.kicad_pcb") else {
+        return;
+    };
+    let fp_id = uuid("0b9cc5a8-6a75-47df-9617-9721c2785946");
+    keep_only(&mut board, |i, _| *i == fp_id);
+    let Some(BoardItem::Footprint(fp)) = board.item_mut(&fp_id) else {
+        panic!("the footprint");
+    };
+    // Its pads, drawings and fields draw elsewhere or on F.Cu too; the point alone stays.
+    fp.pads.clear();
+    fp.drawings.clear();
+    fp.fields.clear();
+    fp.zones.clear();
+    assert_eq!(fp.points.len(), 1);
+    let point = fp.points[0];
+    let scene = Scene::build(&board);
+    assert!(scene.mesh(RenderLayer::Board(PcbLayerId::F_CU)).is_none());
+    let bounds = |scene: &Scene, layer: RenderLayer| -> [f64; 4] {
+        let b = scene.mesh(layer).and_then(|m| m.bounds());
+        b.unwrap_or_else(|| panic!("nothing drawn on {layer:?}"))
+            .map(|v| v / 1e6)
+    };
+    let cross = RenderLayer::Point(PcbLayerId::F_CU);
+    let ring = RenderLayer::PointRing(PcbLayerId::F_CU);
+    // Vertices are `f32` in nanometres, about 8 nm apart this far from the origin, so the
+    // nanometre of width is below what the bounds can show.
+    assert_bounds(bounds(&scene, cross), [124.7, 90.4, 125.7, 91.4], 1e-4);
+    assert_bounds(bounds(&scene, ring), [124.95, 90.65, 125.45, 91.15], 1e-4);
+    let theme = lf_render::ColorTheme::kicad_default();
+    assert_eq!(theme.render_color(cross), theme.points);
+    assert_eq!(
+        theme.render_color(ring),
+        theme.render_color(RenderLayer::Board(PcbLayerId::F_CU))
+    );
+    assert!(!cross.plotted() && !ring.plotted());
+
+    // Moved to the origin, where `f32` resolves a fraction of a nanometre, the width shows in
+    // the area: two diagonals of 1.414 mm and a ring of 0.25 mm radius, 1 nm wide.
+    let Some(BoardItem::Footprint(fp)) = board.item_mut(&fp_id) else {
+        panic!("the footprint");
+    };
+    fp.transform.translate = Vector2I::default();
+    let Some(BoardItem::Point(p)) = board.item_mut(&point) else {
+        panic!("the point");
+    };
+    p.lib_pos = Vector2I::default();
+    let scene = Scene::build(&board);
+    let area = |layer| scene.mesh(layer).map_or(0.0, |m| m.area() / 1e12);
+    let width = 1e-6;
+    let want_cross = 2.0 * std::f64::consts::SQRT_2 * width;
+    let want_ring = 2.0 * std::f64::consts::PI * 0.25 * width;
+    assert!(
+        (area(cross) / want_cross - 1.0).abs() < 0.1,
+        "{} vs {want_cross}",
+        area(cross)
+    );
+    assert!(
+        (area(ring) / want_ring - 1.0).abs() < 0.1,
+        "{} vs {want_ring}",
+        area(ring)
+    );
+}
+
+/// The kitchen-sink map at an offset of 50,0 covers the F.Cu to B.Cu span. Its via at 120,102
+/// has a 0.3 mm drill, whose group key `v1|d300000|s-|p1|L0-31|k0|m0:0:0:0/0:0:0:0` the
+/// profile freezes at shape 0: curated mark 0, the X of `drill_markers`. The via draws it on
+/// `DRILL_SYMBOL_LAYER_FOR( Dwgs_User )` at 170,102, with a radius of half the map's 1.5 mm
+/// size, its arms `DrawLine`s of the profile's 0.15 mm width, ending flush at their points.
+#[test]
+fn drill_map_marks_at_holes() {
+    let Some(mut board) = corpus_board("api_kitchen_sink.kicad_pcb") else {
+        return;
+    };
+    let map = uuid("b8c07edd-23fd-4bb5-b51d-dcd8f5d85461");
+    let via = uuid("1960d56a-6a04-4e66-966f-9a4deaf28ebf");
+    keep_only(&mut board, |i, _| *i == map || *i == via);
+    let scene = Scene::build(&board);
+    let layer = RenderLayer::DrillSymbol(PcbLayerId::DWGS_USER);
+    let got = scene
+        .mesh(layer)
+        .and_then(|m| m.bounds())
+        .expect("the via draws its mark")
+        .map(|v| v / 1e6);
+    // A diagonal arm's flush end reaches past its corner by half the width across the arm:
+    // w / 2 / sqrt(2) in x and in y.
+    let reach = 0.75 + 0.075 * std::f64::consts::FRAC_1_SQRT_2;
+    assert_bounds(
+        got,
+        [170.0 - reach, 102.0 - reach, 170.0 + reach, 102.0 + reach],
+        1e-4,
+    );
+    // Two arms of 2 * 0.75 * sqrt(2) mm, 0.15 mm wide; the area counts the square where they
+    // cross twice.
+    let arm = 2.0 * 0.75 * std::f64::consts::SQRT_2;
+    let want = 2.0 * arm * 0.15;
+    let area = scene.mesh(layer).map_or(0.0, |m| m.area() / 1e12);
+    assert!((area - want).abs() < 0.01, "{area} vs {want}");
+    assert!(layer.plotted());
+
+    // The other map, offset 0 and covering every span, marks the hole itself.
+    let mut all = corpus_board("api_kitchen_sink.kicad_pcb").expect("the board");
+    let other = uuid("c9fd8f20-252d-4dd2-8479-e6a39ed756f9");
+    keep_only(&mut all, |i, _| *i == other || *i == via);
+    let got = Scene::build(&all)
+        .mesh(layer)
+        .and_then(|m| m.bounds())
+        .expect("the via draws its mark")
+        .map(|v| v / 1e6);
+    assert_bounds(
+        got,
+        [120.0 - reach, 102.0 - reach, 120.0 + reach, 102.0 + reach],
+        1e-4,
+    );
+}
+
+/// `draw( PCB_TARGET* )` on issue7567's plus target: 5 mm at 96.52,144.78 on Edge.Cuts with a
+/// 0.15 mm line. A plus has arms of half the size, drawn as lines without round ends, and a
+/// circle of a third of the size.
+#[test]
+fn target_cross_and_circle() {
+    let Some(mut board) = corpus_board("issue7567.kicad_pcb") else {
+        return;
+    };
+    keep_only(&mut board, |_, item| matches!(item, BoardItem::Target(_)));
+    let scene = Scene::build(&board);
+    assert_bounds(
+        layer_bounds_mm(&scene, PcbLayerId::EDGE_CUTS),
+        [94.02, 142.28, 99.02, 147.28],
+        1e-4,
+    );
+    // Two arms of 5 by 0.15 mm, overlapping in the middle, and a ring 0.15 mm wide about a
+    // radius of 5/3 mm.
+    let arms = 2.0 * 5.0 * 0.15;
+    let ring = 2.0 * std::f64::consts::PI * (5.0 / 3.0) * 0.15;
+    let area = layer_area_mm2(&scene, PcbLayerId::EDGE_CUTS);
+    assert!((area - (arms + ring)).abs() < 0.01, "{area}");
+}
+
+/// `draw( PCB_DRILL_MAP* )` and the drill chart's `drawChartSymbols` and table on the
+/// kitchen-sink board. The map at an offset of 50,0 outlines the board's Edge.Cuts outline
+/// (35.65..258.75 by 29.4..170.7) moved 50 mm right, with the profile's 0.15 mm symbol width.
+/// The chart is a table of two 16 mm columns from 25,55 whose rows add to 11.69207 mm, with a
+/// 0.15 mm border; its symbol column marks rows 1, 2 and 3 with an X, an O and a plus.
+#[test]
+fn drill_map_and_chart_draw() {
+    let Some(board) = corpus_board("api_kitchen_sink.kicad_pcb") else {
+        return;
+    };
+    let map = uuid("b8c07edd-23fd-4bb5-b51d-dcd8f5d85461");
+    let mut maps = board.clone();
+    keep_only(&mut maps, |i, item| {
+        *i == map || matches!(item, BoardItem::Shape(s) if s.layer == PcbLayerId::EDGE_CUTS)
+    });
+    let scene = Scene::build(&maps);
+    // The round ends at the corners are cut into straight pieces at the board's maximum error,
+    // 0.005 mm, which a slanted corner's extreme point needn't fall on.
+    assert_bounds(
+        layer_bounds_mm(&scene, PcbLayerId::DWGS_USER),
+        [85.575, 29.325, 308.825, 170.775],
+        0.005,
+    );
+
+    let chart = uuid("5383ee38-a9d4-45be-94ed-27ce389fc0fc");
+    let mut charts = board.clone();
+    keep_only(&mut charts, |i, _| *i == chart);
+    let scene = Scene::build(&charts);
+    assert_bounds(
+        layer_bounds_mm(&scene, PcbLayerId::DWGS_USER),
+        [24.925, 54.925, 57.075, 66.76707],
+        1e-4,
+    );
+    // The symbols: row 1 is 2.125 mm tall, so its X has a radius of a third of that; rows 2
+    // and 3 are taller and take half the profile's 1.5 mm size. Each is drawn 0.15 mm wide.
+    let with_symbols = layer_area_mm2(&scene, PcbLayerId::DWGS_USER);
+    let Some(BoardItem::DrillChart(c)) = charts.item_mut(&chart) else {
+        panic!("the chart");
+    };
+    c.row_shapes.clear();
+    let without = layer_area_mm2(&Scene::build(&charts), PcbLayerId::DWGS_USER);
+    let r1 = 2.125 / 3.0;
+    let x = 2.0 * (2.0 * r1 * std::f64::consts::SQRT_2) * 0.15;
+    let o = 2.0 * std::f64::consts::PI * 0.75 * 0.15;
+    let plus = 2.0 * 1.5 * 0.15;
+    let symbols = with_symbols - without;
+    assert!(
+        (symbols - (x + o + plus)).abs() < 0.02,
+        "{symbols} vs {}",
+        x + o + plus
+    );
+}
+
 /// Whether `LEADFRAME_PERF` asks for the time ceilings to be enforced. Debug builds are far
 /// slower than the ceilings assume, so they only print.
 fn perf_enforced() -> bool {

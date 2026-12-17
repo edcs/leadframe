@@ -364,3 +364,45 @@ fn hit_dimension_lines() {
     assert_eq!(at(10.04, 8.5), vec![id(1)]);
     assert!(at(10.5, 11.5).is_empty());
 }
+
+/// A drill map answers on the edges of the board outline it draws, moved by its offset, and
+/// follows the outline when Edge.Cuts change.
+#[test]
+fn hit_drill_map_on_its_outline() {
+    let mut board = empty_board();
+    let edge = |x1: f64| {
+        let mut shape = lf_board::Shape {
+            kind: lf_board::ShapeKind::Rectangle,
+            start: pt(0.0, 0.0),
+            end: pt(x1, 10.0),
+            layer: PcbLayerId::EDGE_CUTS,
+            ..lf_board::Shape::default()
+        };
+        shape.stroke.width = mm_to_iu(0.1);
+        BoardItem::Shape(Box::new(shape))
+    };
+    board.add_item(id(1), edge(20.0)).unwrap();
+    let map = lf_board::DrillMap {
+        layer: PcbLayerId::DWGS_USER,
+        offset: pt(100.0, 0.0),
+        ..lf_board::DrillMap::default()
+    };
+    board
+        .add_item(id(2), BoardItem::DrillMap(Box::new(map)))
+        .unwrap();
+    let mut inspector = Inspector::new(&board, NetSettings::default());
+    let at = |inspector: &Inspector, board: &Board, x: f64| {
+        inspector.hit_test(
+            board,
+            pt(x, 5.0),
+            &opts(every_layer(), PcbLayerId::F_CU, 0.01),
+        )
+    };
+    // The outline's right edge, moved 100 mm, and its middle, which isn't hit.
+    assert_eq!(at(&inspector, &board, 120.0), vec![id(2)]);
+    assert!(at(&inspector, &board, 110.0).is_empty());
+    board.replace_item(&id(1), edge(30.0)).unwrap();
+    inspector.update(&board, &[id(1)]);
+    assert!(at(&inspector, &board, 120.0).is_empty());
+    assert_eq!(at(&inspector, &board, 130.0), vec![id(2)]);
+}

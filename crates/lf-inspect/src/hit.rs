@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/collectors.cpp (GENERAL_COLLECTOR::Inspect, GENERAL_COLLECTOR::Collect), pcbnew/tools/pcb_selection_tool.cpp (getCollectorsGuide, collectAtPoint: the guide the selection tool builds), pcbnew/collectors.h (GENERAL_COLLECTORS_GUIDE), and each type's HitTest: pcbnew/pcb_track.cpp (PCB_TRACK, PCB_ARC, PCB_VIA), pcbnew/pad.cpp (PAD), common/eda_shape.cpp (EDA_SHAPE::hitTest), pcbnew/zone.cpp (HitTestForCorner, HitTestForEdge, HitTestFilledArea), pcbnew/footprint.cpp (FOOTPRINT::HitTest, HitTestAccurate), common/eda_text.cpp (EDA_TEXT::TextHitTest), pcbnew/pcb_textbox.cpp, pcbnew/pcb_table.cpp, pcbnew/pcb_dimension.cpp, pcbnew/pcb_target.cpp, pcbnew/pcb_point.cpp, pcbnew/pcb_barcode.cpp, pcbnew/pcb_reference_image.cpp, pcbnew/pcb_group.cpp @ 2608f6001b
-// Deliberate differences: the guide is the selection tool's with every element (footprints on both sides, pads, vias, tracks, text, values, references) shown and zone fills shown, so fills are hit. `HitOptions` carries only board layers, so they stand in for KiCad's separate pad, via and footprint switches: a pad, via or zone is hit only when one of its layers is shown, and a footprint only when one of its children's layers is (or it has none). The collector's preferred-layer split stays: items on the active layer come first, then the rest, each in `BOARD::Visit` order. Shapes are tested on `crate::geometry`'s flattened shapes: a rectangle's rounded corners are square, an ellipse is its polygon, a hatched fill counts as filled, and line endings (arrows) aren't tested. A dimension is tested on its text and on the shapes `lf_board::pcb_dimension_update` works out. A pad's bounding-radius shortcut is left out. Drill maps have no shape and are never hit, as groups and generators never are in KiCad.
+// Ported from KiCad: pcbnew/collectors.cpp (GENERAL_COLLECTOR::Inspect, GENERAL_COLLECTOR::Collect), pcbnew/tools/pcb_selection_tool.cpp (getCollectorsGuide, collectAtPoint: the guide the selection tool builds), pcbnew/collectors.h (GENERAL_COLLECTORS_GUIDE), and each type's HitTest: pcbnew/pcb_track.cpp (PCB_TRACK, PCB_ARC, PCB_VIA), pcbnew/pad.cpp (PAD), common/eda_shape.cpp (EDA_SHAPE::hitTest), pcbnew/zone.cpp (HitTestForCorner, HitTestForEdge, HitTestFilledArea), pcbnew/footprint.cpp (FOOTPRINT::HitTest, HitTestAccurate), common/eda_text.cpp (EDA_TEXT::TextHitTest), pcbnew/pcb_textbox.cpp, pcbnew/pcb_table.cpp, pcbnew/pcb_drill_map.cpp, pcbnew/pcb_dimension.cpp, pcbnew/pcb_target.cpp, pcbnew/pcb_point.cpp, pcbnew/pcb_barcode.cpp, pcbnew/pcb_reference_image.cpp, pcbnew/pcb_group.cpp @ 2608f6001b
+// Deliberate differences: the guide is the selection tool's with every element (footprints on both sides, pads, vias, tracks, text, values, references) shown and zone fills shown, so fills are hit. `HitOptions` carries only board layers, so they stand in for KiCad's separate pad, via and footprint switches: a pad, via or zone is hit only when one of its layers is shown, and a footprint only when one of its children's layers is (or it has none). The collector's preferred-layer split stays: items on the active layer come first, then the rest, each in `BOARD::Visit` order. Shapes are tested on `crate::geometry`'s flattened shapes: a rectangle's rounded corners are square, an ellipse is its polygon, a hatched fill counts as filled, and line endings (arrows) aren't tested. A dimension is tested on its text and on the shapes `lf_board::pcb_dimension_update` works out. A pad's bounding-radius shortcut is left out. A drill map is hit on the edges of the board outline it draws; the marks on its holes, which KiCad also tests, aren't drawn and aren't hit. Groups and generators are never hit, as in KiCad.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Hit testing: every item under a point, in KiCad's collector order, and the shapes it is
@@ -111,7 +111,7 @@ impl Inspector {
             // Groups are selected by promoting a child; generators are groups.
             BoardItem::Group(_) | BoardItem::Generator(_) => false,
             // Not in `AllBoardItems`, and without a shape.
-            BoardItem::Constraint(_) | BoardItem::DrillMap(_) => false,
+            BoardItem::Constraint(_) => false,
             BoardItem::Footprint(_) => {
                 let cache = self.footprint_cache(id)?;
                 on_layers = cache.layers;
@@ -173,6 +173,14 @@ impl Inspector {
                                 .iter()
                                 .any(|prim| prim.hit(p, accuracy))
                     }
+                    // `PCB_DRILL_MAP::HitTest`: on the outline's edges, without their width.
+                    // (The marks on the holes, which a map also answers for, aren't drawn.)
+                    BoardItem::DrillMap(_) => self.prims(board, id).iter().any(|prim| match prim {
+                        Prim::Stroke { points, closed, .. } => {
+                            stroke_distance(points, *closed, p) <= accuracy
+                        }
+                        _ => false,
+                    }),
                     BoardItem::Dimension(_) => {
                         // Dimensions feel hard to select, so they get half as much again.
                         let accuracy = f64::from(ki_round(accuracy * 1.5));

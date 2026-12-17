@@ -31,7 +31,7 @@ pub use measure::{Delta, MeasureError, MeasureTarget, Measurement, anchor, measu
 pub use nets::{NetInfo, NetList, net_list, net_list_with};
 pub use outline::{
     BoardOutline, EdgeShape, Hole, HoleClass, HoleDrill, OpenSegment, Outline, OutlineError,
-    OutlineOptions, board_outline,
+    OutlineOptions, board_outline, board_polygon_rings,
 };
 pub use properties::{Property, item_properties};
 pub use query::{Area, Found, FoundItem, KINDS, Query, QueryError, item_net, kind_name};
