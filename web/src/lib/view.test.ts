@@ -83,6 +83,15 @@ describe('view options', () => {
     expect(viewer.viewOptions.at(-1)).toMatchObject({ active_layer: 'F.Cu' });
   });
 
+  it('a preset that leaves the viewer with no active layer keeps the saved one', () => {
+    storage.setItem(VIEW_KEY, JSON.stringify({ activeLayer: 'In9.Cu' }));
+    const store = open();
+    store.applyPreset('all');
+    expect(get(store.viewOptions).activeLayer).toBe('In9.Cu');
+    expect(JSON.parse(storage.getItem(VIEW_KEY)!).activeLayer).toBe('In9.Cu');
+    expect(viewer.viewOptions.at(-1)).toMatchObject({ active_layer: null });
+  });
+
   it('a preset goes to the viewer, and only the back preset shows the back', () => {
     const store = open();
     store.applyPreset('back');

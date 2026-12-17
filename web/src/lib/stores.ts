@@ -831,14 +831,16 @@ export class BoardStore {
 
   /** Shows one of KiCad's layer presets. The viewer says what that did to the back view and
    * the active layer: the back preset turns the board over, and a preset without the active
-   * layer makes its own first layer the active one. */
+   * layer makes its own first layer the active one. A preset that leaves the viewer with no
+   * active layer keeps the saved one, which may be a layer this board lacks. */
   applyPreset(id: PresetId): void {
     this.viewer.apply_preset(id);
     const now = this.viewer.view_options();
+    const saved = get(this.viewOptions);
     this.viewOptions.set({
-      ...get(this.viewOptions),
+      ...saved,
       fromBack: now.from_back,
-      activeLayer: now.active_layer,
+      activeLayer: now.active_layer ?? saved.activeLayer,
     });
     this.pushView(false);
   }
