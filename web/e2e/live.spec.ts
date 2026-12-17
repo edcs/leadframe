@@ -56,6 +56,11 @@ test('browser_drag_seen_by_agent', async ({ browser, served, agent }) => {
   await one.mouse.move(before.px, before.py);
   await one.mouse.down();
   await one.mouse.move(before.px + 40, before.py + 30, { steps: 8 });
+  // Mid-drag the footprint is only drawn moved: the board and its revision stay put.
+  const held = await spot(one, REF);
+  expect(held.x).toBeCloseTo(before.x, 6);
+  expect(held.y).toBeCloseTo(before.y, 6);
+  expect(await one.evaluate(() => (window as any).__leadframe.viewer.revision())).toBe(0);
   await one.mouse.up();
 
   await expect(revText(one)).toHaveText('rev 1', { timeout: 1000 });
@@ -71,4 +76,24 @@ test('browser_drag_seen_by_agent', async ({ browser, served, agent }) => {
   expect(seen.position_mm.x).not.toBeCloseTo(start.position_mm.x, 1);
   const board = await agent.call('list_footprints', { board: 'pic_programmer.kicad_pcb' });
   expect(board.revision).toBe(1);
+});
+
+test('esc_abandons_a_drag', async ({ browser, served, agent }) => {
+  const one = await (await browser.newContext()).newPage();
+  await openApp(one, served);
+  const before = await spot(one, REF);
+
+  await one.mouse.move(before.px, before.py);
+  await one.mouse.down();
+  await one.mouse.move(before.px + 40, before.py + 30, { steps: 8 });
+  await one.keyboard.press('Escape');
+  await one.mouse.up();
+
+  // Nothing was sent: the board is where it was, at revision 0, here and on the server.
+  await expect(revText(one)).toHaveText('rev 0');
+  const after = await spot(one, REF);
+  expect(after.x).toBeCloseTo(before.x, 6);
+  expect(after.y).toBeCloseTo(before.y, 6);
+  const board = await agent.call('list_footprints', { board: 'pic_programmer.kicad_pcb' });
+  expect(board.revision).toBe(0);
 });

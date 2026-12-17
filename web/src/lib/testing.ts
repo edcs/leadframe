@@ -187,6 +187,13 @@ export class FakeViewer {
     this.previews.push([id, x, y]);
     this.calls.push('preview_move');
   }
+  /** Every `preview_items` call: the ids and the offset. */
+  groupPreviews: [string[], number, number][] = [];
+  preview_items(idsJson: string, dx: number, dy: number) {
+    if (this.throwOnPreview) throw new Error('no such items');
+    this.groupPreviews.push([JSON.parse(idsJson) as string[], dx, dy]);
+    this.calls.push('preview_items');
+  }
   end_preview() {
     this.calls.push('end_preview');
   }

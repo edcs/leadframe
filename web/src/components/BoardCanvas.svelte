@@ -33,7 +33,9 @@
 
   let pointer: PointerController | null = null;
   $effect(() => {
-    pointer = store && viewer ? new PointerController(viewer, store) : null;
+    const made = store && viewer ? new PointerController(viewer, store) : null;
+    pointer = made;
+    return () => made?.dispose();
   });
 
   function local(e: PointerEvent | WheelEvent) {
@@ -78,6 +80,11 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
+    // Esc during a drag abandons it and does nothing else.
+    if (e.key === 'Escape' && pointer?.escape()) {
+      e.preventDefault();
+      return;
+    }
     if (e.code === 'Space' && !(e.target as HTMLElement)?.matches?.('input, textarea, select, button')) {
       space = true;
       e.preventDefault();

@@ -5,7 +5,7 @@
 //! The board the browser holds and the view onto it, without any of the JavaScript glue, so
 //! it can be tested on the host.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use lf_board::net_settings::NetSettings;
 use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, Kiid, LayerSet, PcbLayerId};
@@ -26,6 +26,8 @@ const MAX_IU_PER_PX: f64 = 1_000_000_000.0;
 
 /// The items of a change set: each listed key, with the item that replaces it, if any.
 type Work = Vec<(ItemId, Option<ItemTree>)>;
+
+const OFF_BOARD: &str = "the move takes the footprint off the board";
 
 const STALE: &str =
     "the replica missed a change and is stale; load a new snapshot before applying more";
@@ -99,8 +101,6 @@ pub struct Replica {
     /// board.
     hidden: BTreeSet<String>,
     theme: ColorTheme,
-    /// Footprints being previewed, with the position the board has for each.
-    previews: HashMap<ItemId, Vector2I>,
     /// How the board is shown: high contrast, the active layer, zone display, the side.
     view: ViewOptions,
     /// What the frame emphasises: the selection and the highlight.
@@ -132,7 +132,6 @@ impl Replica {
             mask,
             hidden: BTreeSet::new(),
             theme: ColorTheme::default(),
-            previews: HashMap::new(),
             view: ViewOptions::default(),
             emphasis: Emphasis::default(),
             loaded: false,
@@ -280,7 +279,6 @@ impl Replica {
             .inspector_mut(&self.board)
             .set_net_settings(self.net_settings.clone());
         self.revision = revision;
-        self.previews.clear();
         self.stale = false;
         self.refresh_mask();
         if !self.loaded {
@@ -309,7 +307,8 @@ impl Replica {
 
     /// Applies a change set: every item it lists is replaced, whole, by the text it carries,
     /// or removed. Gives `false`, and changes nothing, when the set isn't newer than the
-    /// board. Any preview of a listed item ends.
+    /// board. A preview that moves a listed item ends first: its copies would otherwise be read
+    /// again from the changed board and moved a second time.
     ///
     /// Everything is checked before the board is touched: every text is read, and the keys
     /// the new items use must be free once the replaced ones are gone, also among the new
@@ -333,21 +332,23 @@ impl Replica {
                 return Err(format!("{e}; the replica needs a new snapshot"));
             }
         };
+        // A change set wins over a preview of the same item. The preview is cleared before the
+        // board and the scene change, or the scene would move the changed item again.
+        if let Some(p) = self.scene.preview()
+            && work.iter().any(|(old, _)| p.moves(old))
+        {
+            self.scene.clear_preview();
+        }
         let mut touched: Vec<ItemId> = Vec::new();
         let mut failure = None;
         for (old, tree) in work {
-            // A change set wins over a preview of the same item.
-            self.previews.remove(&old);
             touched.push(old);
             if let Some(BoardItem::Footprint(fp)) = self.board.item(&old) {
                 touched.extend(fp.pads.iter().copied());
             }
             match tree {
                 Some(tree) => match tree.insert_into(&mut self.board, Some(&old)) {
-                    Ok(id) => {
-                        self.previews.remove(&id);
-                        touched.push(id);
-                    }
+                    Ok(id) => touched.push(id),
                     Err(e) => {
                         failure = Some(format!("item {old} can't be placed: {e}"));
                         break;
@@ -422,7 +423,7 @@ impl Replica {
             let Some(BoardItem::Footprint(fp)) = self.board.item(id) else {
                 continue;
             };
-            let at = self.previews.get(id).copied().unwrap_or(fp.position());
+            let at = fp.position();
             out.push(FootprintInfo {
                 id: id.to_string(),
                 reference: field_text(&self.board, fp, "Reference"),
@@ -437,32 +438,52 @@ impl Replica {
         out
     }
 
-    /// Draws the footprint at `(x_mm, y_mm)` without touching the board or its revision.
+    /// Draws the footprint with its anchor at `(x_mm, y_mm)` without touching the board or its
+    /// revision: a preview of the move by the offset from where the board has it (see
+    /// [`Scene::set_preview`]). The anchor where the board has it ends the preview.
     pub fn preview_move(&mut self, id: &str, x_mm: f64, y_mm: f64) -> Result<(), String> {
         let id = Kiid::parse(id).ok_or_else(|| format!("`{id}` is not an item ID"))?;
         let Some(BoardItem::Footprint(fp)) = self.board.item(&id) else {
             return Err(format!("`{id}` is not a footprint on this board"));
         };
-        let original = fp.position();
         let at = Vector2I::new(to_iu(x_mm)?, to_iu(y_mm)?);
-        self.board
-            .set_footprint_position(&id, at)
-            .map_err(|e| format!("can't preview the move: {e}"))?;
-        self.previews.entry(id).or_insert(original);
-        self.scene.update_items(&self.board, &[id]);
-        Ok(())
+        let from = fp.position();
+        let offset = Vector2I::new(
+            i32::try_from(i64::from(at.x) - i64::from(from.x)).map_err(|_| OFF_BOARD)?,
+            i32::try_from(i64::from(at.y) - i64::from(from.y)).map_err(|_| OFF_BOARD)?,
+        );
+        self.set_preview(&[id], offset)
     }
 
-    /// Puts every previewed footprint back where the board has it.
-    pub fn end_preview(&mut self) {
-        let previews: Vec<(ItemId, Vector2I)> = self.previews.drain().collect();
-        let mut touched = Vec::with_capacity(previews.len());
-        for (id, original) in previews {
-            if self.board.set_footprint_position(&id, original).is_ok() {
-                touched.push(id);
-            }
+    /// Draws the items (a JSON array of UUIDs or footprint references) moved by `(dx_mm,
+    /// dy_mm)`, as a group drag shows them, without touching the board or its revision. A zero
+    /// offset ends the preview.
+    pub fn preview_items(&mut self, ids_json: &str, dx_mm: f64, dy_mm: f64) -> Result<(), String> {
+        let names: Vec<String> = serde_json::from_str(ids_json)
+            .map_err(|e| format!("the items are an array of IDs: {e}"))?;
+        let ids = names
+            .iter()
+            .map(|n| crate::inspect::resolve(&self.board, n))
+            .collect::<Result<Vec<ItemId>, String>>()?;
+        let offset = Vector2I::new(to_iu(dx_mm)?, to_iu(dy_mm)?);
+        self.set_preview(&ids, offset)
+    }
+
+    /// Sets the scene's preview, and says so when the board refuses the move.
+    fn set_preview(&mut self, ids: &[ItemId], offset: Vector2I) -> Result<(), String> {
+        self.scene.set_preview(&self.board, ids, offset);
+        if offset == Vector2I::default() {
+            return Ok(());
         }
-        self.scene.update_items(&self.board, &touched);
+        match self.scene.preview() {
+            Some(p) if ids.iter().all(|id| p.moves(id)) => Ok(()),
+            _ => Err("the board can't move these items there".into()),
+        }
+    }
+
+    /// Ends the preview: the board is drawn as it is.
+    pub fn end_preview(&mut self) {
+        self.scene.clear_preview();
     }
 
     /// The layers of the board, copper first, then the technical and user layers, then the

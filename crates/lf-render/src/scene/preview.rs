@@ -319,7 +319,8 @@ impl Scene {
     ///
     /// A call with the items of the preview set draws nothing: the copies drawn last are
     /// shifted to the new offset ([`Preview::shift`]), which the renderer does on the GPU, and
-    /// the move isn't checked; [`Scene::generation`] doesn't change, so the caller redraws. Once no call has come for [`PREVIEW_SETTLE_MS`], the next
+    /// the move isn't checked; [`Scene::generation`] doesn't change, so the caller redraws.
+    /// Once no call has come for [`PREVIEW_SETTLE_MS`], the next
     /// [`Scene::step`] draws them again at the offset itself (as [`Scene::settle_preview`]
     /// does), so a drag that has stopped draws what the committed move would; until then
     /// `step` reports work pending.
@@ -327,6 +328,10 @@ impl Scene {
     /// A zero offset clears the preview. A move the board would refuse (an item that isn't
     /// there or is a footprint's child, or a point out of range) leaves a new preview unset,
     /// and a settling one at the offset it was drawn at.
+    ///
+    /// To commit the move, call [`Scene::clear_preview`] before moving the items on the board
+    /// and calling [`Scene::update_items`]: a preview left set reads its copies again from the
+    /// moved board and moves the items twice.
     pub fn set_preview(&mut self, board: &Board, ids: &[ItemId], offset: Vector2I) {
         if offset == Vector2I::default() {
             self.clear_preview();

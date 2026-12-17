@@ -89,6 +89,69 @@ describe('dragging a footprint', () => {
     expect(viewer.previews).toEqual([]);
   });
 
+  it('Esc abandons a drag: the preview ends and nothing is sent', async () => {
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    expect(pointer.escape()).toBe(true);
+    expect(viewer.calls.at(-1)).toBe('end_preview');
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(link.commands).toEqual([]);
+  });
+
+  it('Esc with no drag going is left to the keys', () => {
+    expect(pointer.escape()).toBe(false);
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    expect(pointer.escape()).toBe(false);
+    expect(viewer.calls).not.toContain('end_preview');
+  });
+
+  it('a cancelled pointer ends the preview and sends nothing', async () => {
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    pointer.cancel();
+    expect(viewer.calls.at(-1)).toBe('end_preview');
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(link.commands).toEqual([]);
+  });
+
+  it('a refused commit ends the preview', async () => {
+    link.reply = async () => {
+      throw new CommandError({ code: 'invalid_argument', message: 'off the page' });
+    };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(viewer.calls.at(-1)).toBe('end_preview');
+  });
+
+  it('draws the preview again where the pointer is after a change set mid-drag', () => {
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    // A change set for the footprint (a rotation, say) ends its preview in the viewer.
+    store.handleFrame({
+      type: 'change_set',
+      board: 'b',
+      revision: 8,
+      origin: { kind: 'browser', client: 'me' },
+      items: [],
+    });
+    expect(viewer.calls.slice(-2)).toEqual(['apply_change_set', 'preview_move']);
+    expect(viewer.previews.at(-1)).toEqual(['a', 15, 23]);
+  });
+
+  it('leaves the board alone after a change set once the drag is over', async () => {
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    const before = viewer.previews.length;
+    store.handleFrame({ type: 'change_set', board: 'b', revision: 8, origin: { kind: 'browser', client: 'me' }, items: [] });
+    expect(viewer.previews.length).toBe(before);
+  });
+
   it('drops the drag with a notice when the footprint goes away mid-drag', async () => {
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.move({ x: 150, y: 230 });

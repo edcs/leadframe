@@ -100,7 +100,10 @@ export interface ViewerLike {
   snap(px: number, py: number, radiusPx: number): { x: number; y: number; id: string } | undefined;
   /** The server's `measure`: each end a JSON point in the frame or an item ID. */
   measure(fromJson: string, toJson: string, frameJson: string): Measured;
+  /** Draws a footprint with its anchor at a point (mm) over the board, which stays put. */
   preview_move(id: string, x: number, y: number): void;
+  /** Draws items (a JSON array of IDs) moved by an offset (mm) over the board. */
+  preview_items(idsJson: string, dx: number, dy: number): void;
   end_preview(): void;
   pan(dx: number, dy: number): void;
   zoom_at(px: number, py: number, factor: number): void;

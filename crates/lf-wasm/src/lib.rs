@@ -163,12 +163,24 @@ impl Viewer {
     }
 
     /// Draws the footprint at this anchor position (mm) without changing the board or its
-    /// revision. A change set for the footprint ends the preview.
+    /// revision: the board stays put and the footprint is drawn moved over it. A change set
+    /// for the footprint ends the preview. Throws for an item that isn't a footprint here, or
+    /// a move the board would refuse.
     pub fn preview_move(&mut self, id: &str, x_mm: f64, y_mm: f64) -> Result<(), JsValue> {
         self.replica.preview_move(id, x_mm, y_mm).map_err(js_error)
     }
 
-    /// Puts previewed footprints back where the board has them.
+    /// Draws the items (a JSON array of UUIDs or footprint references) moved by this offset
+    /// (mm), as a group drag shows them, without changing the board or its revision. A zero
+    /// offset ends the preview; a change set for any of the items ends it too. Throws for an
+    /// item the board doesn't have, or a move the board would refuse.
+    pub fn preview_items(&mut self, ids_json: &str, dx_mm: f64, dy_mm: f64) -> Result<(), JsValue> {
+        self.replica
+            .preview_items(ids_json, dx_mm, dy_mm)
+            .map_err(js_error)
+    }
+
+    /// Ends the preview: the board is drawn as it is.
     pub fn end_preview(&mut self) {
         self.replica.end_preview();
     }

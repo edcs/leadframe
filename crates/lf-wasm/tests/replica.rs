@@ -47,6 +47,16 @@ fn live_triangles(replica: &Replica, layer: RenderLayer) -> Vec<[i64; 6]> {
     out
 }
 
+fn demo_board() -> lf_board::Board {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb");
+    read_board(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn key(id: &str) -> ItemId {
+    lf_board::Kiid::parse(id).unwrap()
+}
+
 #[test]
 fn ending_a_preview_restores_the_drawing() {
     let mut replica = loaded();
@@ -56,11 +66,123 @@ fn ending_a_preview_restores_the_drawing() {
     replica
         .preview_move(&fp.id, fp.x + 7.0, fp.y - 3.0)
         .unwrap();
-    assert_ne!(live_triangles(&replica, layer), before);
+    let preview = replica.scene().preview().expect("a preview is set");
+    assert!(preview.moves(&key(&fp.id)));
+    assert!(
+        !preview.hidden().is_empty(),
+        "the footprint's drawing is hidden"
+    );
+    assert_eq!(
+        live_triangles(&replica, layer),
+        before,
+        "the scene's meshes stay"
+    );
     assert_eq!(replica.revision(), 3);
     replica.end_preview();
+    assert!(replica.scene().preview().is_none());
     assert_eq!(live_triangles(&replica, layer), before);
     assert_eq!(replica.footprints()[0], fp);
+}
+
+#[test]
+fn preview_leaves_the_board_unchanged() {
+    let mut replica = loaded();
+    let fp = replica.footprints().remove(0);
+    let id = key(&fp.id);
+    let at = |r: &Replica| match r.board().item(&id) {
+        Some(BoardItem::Footprint(f)) => f.position(),
+        _ => panic!("the footprint is gone"),
+    };
+    let position = at(&replica);
+    for step in 1..=3 {
+        let d = f64::from(step) * 2.5;
+        replica.preview_move(&fp.id, fp.x + d, fp.y - d).unwrap();
+        assert_eq!(at(&replica), position, "step {step}");
+        assert_eq!(replica.revision(), 3);
+        assert_eq!(replica.footprints()[0], fp);
+        let preview = replica.scene().preview().unwrap();
+        let iu = (d * 1e6).round() as i32;
+        assert_eq!(preview.offset(), lf_geom::Vector2I::new(iu, -iu));
+    }
+    // Back where the board has it: nothing to preview.
+    replica.preview_move(&fp.id, fp.x, fp.y).unwrap();
+    assert!(replica.scene().preview().is_none());
+}
+
+#[test]
+fn preview_items_moves_every_item_by_the_offset() {
+    let mut replica = loaded();
+    let fps = replica.footprints();
+    let ids = json!([fps[0].id, fps[1].id]).to_string();
+    replica.preview_items(&ids, 1.5, -2.0).unwrap();
+    let preview = replica.scene().preview().unwrap();
+    assert!(preview.moves(&key(&fps[0].id)) && preview.moves(&key(&fps[1].id)));
+    assert!(!preview.moves(&key(&fps[2].id)));
+    assert_eq!(
+        preview.offset(),
+        lf_geom::Vector2I::new(1_500_000, -2_000_000)
+    );
+    assert_eq!(replica.footprints(), fps, "the board stays put");
+    assert!(replica.preview_items("[", 1.0, 1.0).is_err());
+    assert!(replica.preview_items(r#"["zz"]"#, 1.0, 1.0).is_err());
+    assert!(replica.preview_items(&ids, f64::NAN, 1.0).is_err());
+    replica.end_preview();
+    assert!(replica.scene().preview().is_none());
+}
+
+/// A change set for the dragged footprint wins over the preview: the preview goes, and the
+/// footprint is drawn once where the change set puts it, not moved by the preview again.
+#[test]
+fn change_set_on_dragged_item_clears_preview() {
+    let mut replica = loaded();
+    let fp = replica.footprints().remove(0);
+    replica
+        .preview_move(&fp.id, fp.x + 7.0, fp.y - 3.0)
+        .unwrap();
+    // The server commits the same move.
+    let mut server = demo_board();
+    let id = key(&fp.id);
+    let offset = lf_geom::Vector2I::new(7_000_000, -3_000_000);
+    server.move_items(&[id], offset).unwrap();
+    let set = json!({"revision": 4, "items": [item(&server, &id)]});
+    assert!(replica.apply_change_set(&set.to_string()).unwrap());
+    assert!(replica.scene().preview().is_none());
+    let now = replica.footprints().remove(0);
+    assert!((now.x - (fp.x + 7.0)).abs() < 1e-6 && (now.y - (fp.y - 3.0)).abs() < 1e-6);
+
+    // The drawing is the committed board's, as a fresh snapshot of it draws.
+    let layer = RenderLayer::PadCopper(PcbLayerId::F_CU);
+    let mut fresh = Replica::new((800.0, 600.0));
+    fresh
+        .load_snapshot(&write_board_transport(&server).unwrap(), 4, "{}", "{}")
+        .unwrap();
+    assert_eq!(
+        live_triangles(&replica, layer),
+        live_triangles(&fresh, layer)
+    );
+}
+
+/// A change set for other items leaves the drag's preview where it is.
+#[test]
+fn change_set_on_other_items_keeps_the_preview() {
+    let mut replica = loaded();
+    let fps = replica.footprints();
+    replica
+        .preview_move(&fps[0].id, fps[0].x + 7.0, fps[0].y - 3.0)
+        .unwrap();
+    let mut server = demo_board();
+    let other = key(&fps[1].id);
+    server
+        .move_items(&[other], lf_geom::Vector2I::new(1_000_000, 0))
+        .unwrap();
+    let set = json!({"revision": 4, "items": [item(&server, &other)]});
+    assert!(replica.apply_change_set(&set.to_string()).unwrap());
+    let preview = replica.scene().preview().expect("the preview stays");
+    assert!(preview.moves(&key(&fps[0].id)));
+    assert_eq!(
+        preview.offset(),
+        lf_geom::Vector2I::new(7_000_000, -3_000_000)
+    );
 }
 
 #[test]
