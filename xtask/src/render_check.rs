@@ -1466,6 +1466,17 @@ mod tests {
             font_mask(&[&attrs], [0.0, 0.0, 1e6, 20e6]),
             [-0.5e6, -5e6, 1.5e6, 25e6]
         );
+        // The margin is the same on both sides of the text line, whichever way it is turned and
+        // wherever the box sits: it grows about the centre.
+        for degrees in [0.0, 90.0, 180.0, 270.0, 30.0, 120.0] {
+            attrs.angle = lf_geom::EdaAngle::from_degrees(degrees);
+            let rect = [3e6, -7e6, 13e6, -5e6];
+            let [x0, y0, x1, y1] = font_mask(&[&attrs], rect);
+            let (left, right) = (rect[0] - x0, x1 - rect[2]);
+            let (top, bottom) = (rect[1] - y0, y1 - rect[3]);
+            assert!((left - right).abs() < 1.0, "{degrees}: {left} {right}");
+            assert!((top - bottom).abs() < 1.0, "{degrees}: {top} {bottom}");
+        }
         // The share counts only pixels either side covers.
         let (k, l) = ([255u8, 255, 0, 0], [0u8, 255, 255, 0]);
         assert_eq!(masked_share(&k, &l, &[true, false, false, true]), (1, 3));
