@@ -5,11 +5,43 @@
 //! Drawing a frame offscreen, and building scenes of real boards.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
 use lf_board::{Board, BoardItem, Header, Kiid, PcbLayerId, Track};
 use lf_geom::{Vector2I, mm_to_iu};
-use lf_render::{Camera, LayerMask, RenderLayer, Renderer, Scene};
+use lf_render::{Camera, ColorTheme, LayerMask, RenderLayer, Renderer, Scene};
+
+/// The one 64-pixel renderer the frame tests share, each holding it while it draws, with the
+/// theme it was made with. A device per test, made and dropped on parallel test threads,
+/// crashed Mesa's lavapipe on CI now and then (SIGSEGV). Without an adapter it says so and
+/// returns `None`, unless `LEADFRAME_REQUIRE_RENDER` is set (as on CI).
+fn renderer(what: &str) -> Option<MutexGuard<'static, Renderer>> {
+    static SHARED: OnceLock<Result<(Mutex<Renderer>, ColorTheme), String>> = OnceLock::new();
+    let shared = SHARED.get_or_init(|| {
+        pollster::block_on(Renderer::new_offscreen((64, 64)))
+            .map(|r| {
+                let theme = r.theme.clone();
+                (Mutex::new(r), theme)
+            })
+            .map_err(|why| why.to_string())
+    });
+    match shared {
+        Ok((r, theme)) => {
+            let mut r = r.lock().unwrap_or_else(PoisonError::into_inner);
+            // A test may change the theme; the next one starts from the one it was made with.
+            r.theme = theme.clone();
+            Some(r)
+        }
+        Err(why) => {
+            let required =
+                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
+            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+            println!("skipping the {what}: {why}");
+            None
+        }
+    }
+}
 
 /// Draws a wide F.Cu track across a small board and checks the frame's middle pixel is the
 /// F.Cu colour and its corner the background. Without a GPU adapter it says so and passes,
@@ -33,15 +65,8 @@ fn offscreen_frame_draws_a_track() {
         .unwrap();
     let scene = Scene::build(&board);
 
-    let mut renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
-        Ok(r) => r,
-        Err(why) => {
-            let required =
-                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
-            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
-            println!("skipping the offscreen frame: {why}");
-            return;
-        }
+    let Some(mut renderer) = renderer("offscreen frame") else {
+        return;
     };
     let camera = Camera {
         center_iu: (0.0, 0.0),
@@ -110,15 +135,8 @@ fn a_hairline_and_a_point_are_visible() {
         .add_item(Kiid::from_bytes([2; 16]), BoardItem::Point(Box::new(point)))
         .unwrap();
     let scene = Scene::build(&board);
-    let mut renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
-        Ok(r) => r,
-        Err(why) => {
-            let required =
-                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
-            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
-            println!("skipping the hairline frame: {why}");
-            return;
-        }
+    let Some(mut renderer) = renderer("hairline frame") else {
+        return;
     };
     let camera = Camera {
         center_iu: (0.0, 0.0),
@@ -630,15 +648,8 @@ fn reference_image_pixels_reach_the_frame() {
     let scene = Scene::build(&board);
     assert_eq!(scene.images().len(), 1);
 
-    let mut renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
-        Ok(r) => r,
-        Err(why) => {
-            let required =
-                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
-            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
-            println!("skipping the image frame: {why}");
-            return;
-        }
+    let Some(mut renderer) = renderer("image frame") else {
+        return;
     };
     // `BOARD_OPACITY_DEFAULTS` draws images at 60%; at full opacity the pixels are exact.
     renderer.theme.opacity.images = 1.0;
