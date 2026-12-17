@@ -59,7 +59,7 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
   // Cmd+H hides the window on a Mac, so it is left alone.
   if (key === 'h' && !e.metaKey && !e.shiftKey && !(e.altKey ?? false)) {
     e.preventDefault();
-    store.toggleHighContrast();
+    store.cycleHighContrast();
     return true;
   }
   if (mod && key === 'z') {

@@ -338,8 +338,8 @@ fn high_contrast_dims_inactive_layers() {
     assert_close(frame.at(0.0, -2.0), rgb(f), "F.Cu, normal");
 }
 
-/// `HIGH_CONTRAST_MODE::HIDDEN`: only the active layer draws, selected items on the others
-/// included.
+/// `HIGH_CONTRAST_MODE::HIDDEN`: only the active layer draws. Selected items stay bright, as
+/// `GetColor` skips the high-contrast block for them.
 #[test]
 fn hidden_high_contrast_draws_only_active_layers() {
     let mut board = board();
@@ -356,7 +356,8 @@ fn hidden_high_contrast_draws_only_active_layers() {
     let Some(mut r) = renderer() else { return };
     let bg = rgb(r.theme.background);
     let f = rgb(r.theme.render_color(RenderLayer::Board(PcbLayerId::F_CU)));
-    let b = rgb(r.theme.render_color(RenderLayer::Board(PcbLayerId::B_CU)));
+    let b_color = r.theme.render_color(RenderLayer::Board(PcbLayerId::B_CU));
+    let b = rgb(b_color);
     let mut opts = ViewOptions {
         high_contrast: HighContrast::Hidden,
         active_layer: Some(PcbLayerId::F_CU),
@@ -370,7 +371,11 @@ fn hidden_high_contrast_draws_only_active_layers() {
         ..Emphasis::default()
     };
     let frame = Frame::draw(&mut r, &scene, &opts, &emphasis);
-    assert_close(frame.at(0.0, 2.0), bg, "selected on hidden B.Cu");
+    assert_close(
+        frame.at(0.0, 2.0),
+        rgb(selected(b_color)),
+        "selected on hidden B.Cu stays bright",
+    );
 
     opts.active_layer = Some(PcbLayerId::B_CU);
     let frame = Frame::draw(&mut r, &scene, &opts, &Emphasis::default());

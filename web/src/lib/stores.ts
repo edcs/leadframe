@@ -783,7 +783,7 @@ export class BoardStore {
   }
 
   /** Moves to the next inactive layer view mode: normal, dimmed, hidden. */
-  toggleHighContrast(): void {
+  cycleHighContrast(): void {
     this.setViewOptions({ highContrast: nextHighContrast(get(this.viewOptions).highContrast) });
   }
 

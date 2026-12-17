@@ -559,36 +559,6 @@ pub fn set_highlight(replica: &mut Replica, json: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `high_contrast` as JSON gives it: a mode, or the older true (dimmed) and false (normal).
-#[derive(Deserialize, Clone, Copy)]
-#[serde(untagged)]
-enum HighContrastJson {
-    Flag(bool),
-    Mode(HighContrastMode),
-}
-
-#[derive(Deserialize, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-enum HighContrastMode {
-    Normal,
-    Dimmed,
-    Hidden,
-}
-
-impl From<HighContrastJson> for HighContrast {
-    fn from(json: HighContrastJson) -> Self {
-        match json {
-            HighContrastJson::Flag(true) | HighContrastJson::Mode(HighContrastMode::Dimmed) => {
-                HighContrast::Dimmed
-            }
-            HighContrastJson::Flag(false) | HighContrastJson::Mode(HighContrastMode::Normal) => {
-                HighContrast::Normal
-            }
-            HighContrastJson::Mode(HighContrastMode::Hidden) => HighContrast::Hidden,
-        }
-    }
-}
-
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum Zones {
@@ -608,7 +578,7 @@ fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct ViewJson {
-    high_contrast: Option<HighContrastJson>,
+    high_contrast: Option<HighContrast>,
     #[serde(deserialize_with = "given")]
     active_layer: Option<Option<String>>,
     zone_display: Option<Zones>,
@@ -622,7 +592,7 @@ pub fn set_view_options(replica: &mut Replica, json: &str) -> Result<(), String>
     let v: ViewJson = serde_json::from_str(json).map_err(|e| format!("not view options: {e}"))?;
     let mut view = *replica.view();
     if let Some(mode) = v.high_contrast {
-        view.high_contrast = mode.into();
+        view.high_contrast = mode;
     }
     match v.active_layer {
         None => {}
@@ -672,7 +642,8 @@ pub fn view_options(replica: &Replica) -> Value {
     })
 }
 
-/// Shows one of KiCad's layer presets: `all`, `front`, `back`, `copper`, `inner_copper`, `no_layers`, `front_assembly` or `back_assembly`.
+/// Shows one of KiCad's layer presets: `all`, `front`, `back`, `copper`, `inner_copper`,
+/// `no_layers`, `front_assembly` or `back_assembly`.
 pub fn apply_preset(replica: &mut Replica, name: &str) -> Result<(), String> {
     let preset = match name {
         "all" => LayerPreset::All,
@@ -685,7 +656,8 @@ pub fn apply_preset(replica: &mut Replica, name: &str) -> Result<(), String> {
         "back_assembly" => LayerPreset::BackAssembly,
         other => {
             return Err(format!(
-                "no layer preset is called {other:?}; the presets are all, front, back, copper, inner_copper, no_layers, front_assembly and back_assembly"
+                "no layer preset is called {other:?}; the presets are all, front, back, copper, \
+                 inner_copper, no_layers, front_assembly and back_assembly"
             ));
         }
     };

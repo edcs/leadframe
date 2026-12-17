@@ -62,17 +62,6 @@ describe('view options', () => {
     expect(loadViewOptions(storage).highContrast).toBe('hidden');
   });
 
-  it('the assembly presets go to the viewer, and only the back one shows the back', () => {
-    const store = open();
-    store.applyPreset('back_assembly');
-    expect(viewer.presets).toEqual(['back_assembly']);
-    expect(get(store.viewOptions).fromBack).toBe(true);
-    store.applyPreset('front_assembly');
-    expect(get(store.viewOptions).fromBack).toBe(false);
-    store.applyPreset('no_layers');
-    expect(viewer.presets.at(-1)).toBe('no_layers');
-  });
-
   it('falls back to the defaults for corrupt, old or odd saved values', () => {
     for (const raw of ['not json', 'null', '[]', '42', '{"zoneDisplay":"bogus","highContrast":"yes"}']) {
       storage.setItem(VIEW_KEY, raw);

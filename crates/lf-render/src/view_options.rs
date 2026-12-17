@@ -1,5 +1,5 @@
 // Ported from KiCad: include/project/board_project_settings.h (ZONE_DISPLAY_MODE, HIGH_CONTRAST_MODE), pcbnew/pcb_painter.cpp (PCB_RENDER_SETTINGS::GetColor's high-contrast path, PCB_RENDER_SETTINGS::GetLayerDim, PCB_PAINTER::draw( const ZONE* ) and zoneOutlineOnly), pcbnew/pcb_draw_panel_gal.cpp (PCB_DRAW_PANEL_GAL::applyHighContrastLayer's high-contrast layers), common/settings/common_settings.cpp (appearance.hicontrast_dimming_factor), pcbnew/widgets/appearance_controls.cpp (the built-in LAYER_PRESETs at appearance_controls.cpp:400-422, doApplyLayerPreset), common/lset.cpp (LSET::FrontMask, BackMask, FrontAssembly at 559-563, BackAssembly at 566-570, AllCuMask, InternalCuMask), common/view/view.cpp (VIEW::SetMirror) @ 2608f6001b
-// Deliberate differences: `HIGH_CONTRAST_MODE` is `NORMAL`, `DIMMED` and `HIDDEN`; hidden draws an inactive layer not at all, including its net names, drag preview copies, emphasised items and reference images. High contrast dims and hides whole layers, where `GetColor` also hides pads, vias and blind via targets one by one when they don't flash on the active layer, and keeps the points of the active layer bright, which KiCad maps to LAYER_POINTS first. The zone display modes are `SHOW_FILLED`, `SHOW_FRACTURE_BORDERS` (Outline: the fills' outlines as hairlines, found as the edges of the fill triangles that no other triangle shares, without KiCad's fracture cuts) and `SHOW_ZONE_OUTLINE` (Hidden); `SHOW_TRIANGULATION` isn't ported. In Hidden mode a teardrop's outline moves to the zone layer with the others. Zone hatch lines aren't drawn. The presets set layers only, and not KiCad's `GAL_SET::DefaultVisible()` objects for the assembly views: `LayerPreset::flips_board` says which ones KiCad flips the view for and `LayerPreset::active_layer` which layer the assembly views make active, for the caller to apply.
+// Deliberate differences: `HIGH_CONTRAST_MODE` is `NORMAL`, `DIMMED` and `HIDDEN`; hidden draws an inactive layer not at all (its net names, drag preview copies and reference images included) except Edge.Cuts, which fades as in dimmed, and except selected, brightened and net-highlighted items, which `GetColor` exempts from high contrast. High contrast dims and hides whole layers, where `GetColor` also hides pads, vias and blind via targets one by one when they don't flash on the active layer, and keeps the points of the active layer bright, which KiCad maps to LAYER_POINTS first. The zone display modes are `SHOW_FILLED`, `SHOW_FRACTURE_BORDERS` (Outline: the fills' outlines as hairlines, found as the edges of the fill triangles that no other triangle shares, without KiCad's fracture cuts) and `SHOW_ZONE_OUTLINE` (Hidden); `SHOW_TRIANGULATION` isn't ported. In Hidden mode a teardrop's outline moves to the zone layer with the others. Zone hatch lines aren't drawn. The presets set layers only, and not KiCad's `GAL_SET::DefaultVisible()` objects for the assembly views: `LayerPreset::flips_board` says which ones KiCad flips the view for and `LayerPreset::active_layer` which layer the assembly views make active, for the caller to apply.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! How the board is shown: high contrast, the active layer, the zone display mode and the side
@@ -28,8 +28,10 @@ pub enum ZoneDisplay {
     Hidden,
 }
 
-/// `HIGH_CONTRAST_MODE`: how layers other than the active one draw.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+/// `HIGH_CONTRAST_MODE`: how layers other than the active one draw. As JSON it is `"normal"`,
+/// `"dimmed"` or `"hidden"`, and `true` (dimmed) or `false` (normal) from older callers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(from = "HighContrastInput")]
 pub enum HighContrast {
     /// `NORMAL`: every layer in its own colour.
     #[default]
@@ -38,6 +40,35 @@ pub enum HighContrast {
     Dimmed,
     /// `HIDDEN`: inactive layers don't draw at all.
     Hidden,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum HighContrastInput {
+    Flag(bool),
+    Mode(HighContrastMode),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum HighContrastMode {
+    Normal,
+    Dimmed,
+    Hidden,
+}
+
+impl From<HighContrastInput> for HighContrast {
+    fn from(input: HighContrastInput) -> Self {
+        match input {
+            HighContrastInput::Flag(true) | HighContrastInput::Mode(HighContrastMode::Dimmed) => {
+                HighContrast::Dimmed
+            }
+            HighContrastInput::Flag(false) | HighContrastInput::Mode(HighContrastMode::Normal) => {
+                HighContrast::Normal
+            }
+            HighContrastInput::Mode(HighContrastMode::Hidden) => HighContrast::Hidden,
+        }
+    }
 }
 
 /// The view options a frame is drawn with.
@@ -216,15 +247,9 @@ pub(crate) fn is_high_contrast(layer: RenderLayer, active: PcbLayerId) -> bool {
     }
 }
 
-/// Whether high contrast hides `layer` outright: it is `Hidden` and the layer isn't the active
-/// one's. Emphasised items on it hide too.
-pub(crate) fn is_hidden(layer: RenderLayer, opts: &ViewOptions) -> bool {
-    opts.high_contrast == HighContrast::Hidden && !is_high_contrast(layer, opts.active())
-}
-
 /// The colour a layer's plain items draw in: `color` faded as `GetLayerDim` and `GetColor`
 /// fade it for a net highlight and for high contrast, or `None` when high contrast hides the
-/// layer (an inactive net-name layer, or any inactive layer in `Hidden` mode).
+/// layer (an inactive net-name layer, or any inactive layer but Edge.Cuts in `Hidden` mode).
 pub(crate) fn layer_color(
     layer: RenderLayer,
     color: Color,
@@ -234,7 +259,12 @@ pub(crate) fn layer_color(
 ) -> Option<Color> {
     let inactive =
         opts.high_contrast != HighContrast::Normal && !is_high_contrast(layer, opts.active());
-    if inactive && opts.high_contrast == HighContrast::Hidden {
+    // `pcb_painter.cpp` clears every inactive layer in `HIDDEN` but Edge.Cuts, which mixes with
+    // the background as in `DIMMED`.
+    if inactive
+        && opts.high_contrast == HighContrast::Hidden
+        && layer != RenderLayer::Board(PcbLayerId::EDGE_CUTS)
+    {
         return None;
     }
     if let RenderLayer::Bitmap(_) = layer {
@@ -396,25 +426,17 @@ mod tests {
         assert_eq!(at(RenderLayer::Board(PcbLayerId::B_CU)), Some(c));
         assert_eq!(at(RenderLayer::PadCopper(PcbLayerId::B_CU)), Some(c));
         assert_eq!(at(RenderLayer::PadBkNetnames), Some(c));
-        // Everything else draws not at all, Edge.Cuts and reference images included.
+        // Everything else draws not at all, reference images included.
         for hidden in [
             RenderLayer::Board(PcbLayerId::F_CU),
-            RenderLayer::Board(PcbLayerId::EDGE_CUTS),
             RenderLayer::Zone(PcbLayerId::F_CU),
             RenderLayer::TrackNetnames(PcbLayerId::F_CU),
             RenderLayer::Bitmap(PcbLayerId::F_CU),
         ] {
             assert_eq!(at(hidden), None, "{hidden:?}");
-            assert!(is_hidden(hidden, &opts), "{hidden:?}");
         }
-        assert!(!is_hidden(RenderLayer::Board(PcbLayerId::B_CU), &opts));
-        // Dimmed and normal hide nothing.
-        for mode in [HighContrast::Normal, HighContrast::Dimmed] {
-            let opts = ViewOptions {
-                high_contrast: mode,
-                ..opts
-            };
-            assert!(!is_hidden(RenderLayer::Board(PcbLayerId::F_CU), &opts));
-        }
+        // Except Edge.Cuts, which mixes with the background at max(factor, 0.3) (pcb_painter.cpp).
+        let edge = at(RenderLayer::Board(PcbLayerId::EDGE_CUTS)).unwrap();
+        assert!((edge.r - 0.3).abs() < 1e-9);
     }
 }
