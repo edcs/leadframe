@@ -89,15 +89,22 @@ fn vcu118_scene_build_time() {
     };
     let board = lf_pcb_io::read_board(&text).expect("the board reads");
     let start = Instant::now();
-    let scene = Scene::build(&board);
+    let mut scene = Scene::build(&board);
     let elapsed = start.elapsed();
-    let (mut vertices, mut triangles) = (0, 0);
-    for layer in scene.draw_order() {
-        if let Some(mesh) = scene.mesh(*layer) {
-            vertices += mesh.vertices().len();
-            triangles += mesh.indices().len() / 3;
+    let count = |scene: &Scene| {
+        let (mut all, mut names) = ((0, 0), (0, 0));
+        for layer in scene.draw_order() {
+            if let Some(mesh) = scene.mesh(*layer) {
+                let n = (mesh.vertices().len(), mesh.indices().len() / 3);
+                all = (all.0 + n.0, all.1 + n.1);
+                if layer.is_netname() {
+                    names = (names.0 + n.0, names.1 + n.1);
+                }
+            }
         }
-    }
+        (all, names)
+    };
+    let ((vertices, triangles), _) = count(&scene);
     println!(
         "Scene::build on VCU118: {:.3} s, {vertices} vertices, {triangles} triangles",
         elapsed.as_secs_f64()
@@ -108,9 +115,41 @@ fn vcu118_scene_build_time() {
         "Scene::build took {:.3} s, over the 10 s ceiling",
         elapsed.as_secs_f64()
     );
+
+    // The names for a 1600 by 1000 pixel view fitted to the board, then zoomed in 16 times on
+    // its middle, then panned by a whole view.
+    let size = (1600.0, 1000.0);
+    let edges = scene
+        .mesh(RenderLayer::Board(PcbLayerId::EDGE_CUTS))
+        .and_then(|m| m.bounds())
+        .expect("the board has an outline");
+    let fit = Camera::fit(edges, size);
+    let zoomed = Camera {
+        iu_per_px: fit.iu_per_px / 16.0,
+        ..fit
+    };
+    let panned = Camera {
+        center_iu: (
+            zoomed.center_iu.0 + size.0 * zoomed.iu_per_px,
+            zoomed.center_iu.1,
+        ),
+        ..zoomed
+    };
+    for (what, camera) in [("fitted", fit), ("zoomed 16x", zoomed), ("panned", panned)] {
+        let start = Instant::now();
+        scene.set_view(&board, camera.viewport(size), camera.view_scale());
+        let laid = start.elapsed();
+        let (_, (names_v, names_t)) = count(&scene);
+        println!(
+            "net names {what} (scale {:.2}): laid out in {:.1} ms, {names_v} vertices, \
+             {names_t} triangles",
+            camera.view_scale(),
+            laid.as_secs_f64() * 1e3
+        );
+    }
+
     let start = Instant::now();
     let ids: Vec<_> = board.items().take(1).map(|(id, _)| *id).collect();
-    let mut scene = scene;
     scene.update_items(&board, &ids);
     let update = start.elapsed();
     println!(

@@ -45,6 +45,48 @@ try {
     };
   });
   console.log(JSON.stringify(stats));
+
+  // Zoomed in past the net-name thresholds: 20 wheel steps in (about 36 times the fitted
+  // scale, past where pad, via and track names appear), a pan there, and back out. The
+  // viewer's `zoom_at` and `pan` calls, where the names are laid out, are timed too.
+  await page.evaluate(() => {
+    window.__gaps.length = 0;
+    window.__lfFrames.length = 0;
+    window.__viewCalls = [];
+    const viewer = window.__leadframe.viewer;
+    for (const name of ['zoom_at', 'pan']) {
+      const call = viewer[name].bind(viewer);
+      viewer[name] = (...args) => {
+        const t = performance.now();
+        const out = call(...args);
+        window.__viewCalls.push(performance.now() - t);
+        return out;
+      };
+    }
+  });
+  for (let i = 0; i < 20; i++) await page.mouse.wheel(0, -120);
+  await page.mouse.down({ button: 'middle' });
+  for (let i = 0; i < 40; i++) await page.mouse.move(c.x + i * 12, c.y + i * 6);
+  await page.mouse.up({ button: 'middle' });
+  const deep = await page.evaluate(() => ({
+    heapUsed: performance.memory?.usedJSHeapSize ?? null,
+  }));
+  for (let i = 0; i < 20; i++) await page.mouse.wheel(0, 120);
+  const zoomed = await page.evaluate(() => {
+    const q = (a, p) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * p))];
+    return {
+      zoomedIn: true,
+      rafGapMs: { median: q(window.__gaps, 0.5), p95: q(window.__gaps, 0.95) },
+      renderCallMs: { median: q(window.__lfFrames, 0.5), p95: q(window.__lfFrames, 0.95) },
+      viewCallMs: {
+        median: q(window.__viewCalls, 0.5),
+        p95: q(window.__viewCalls, 0.95),
+        max: Math.max(...window.__viewCalls),
+        calls: window.__viewCalls.length,
+      },
+    };
+  });
+  console.log(JSON.stringify({ ...zoomed, ...deep }));
 } finally {
   await browser.close();
 }

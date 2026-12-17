@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn; a line of zero width draws nothing where KiCad draws a one-pixel hairline. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -20,6 +20,7 @@ mod barcode;
 mod dimension;
 mod image;
 mod marker;
+mod netname;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -54,13 +55,24 @@ fn next_stamp() -> u64 {
 }
 
 /// The run of a layer mesh's vertices and indices that one top-level item drew.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Span {
     owner: ItemId,
     /// The item that drew it was removed: its triangles are blanked and wait for compaction.
     dead: bool,
+    /// `ViewGetLOD` of what drew it: the view scale it shows above. 0 is `LOD_SHOW`.
+    lod: f64,
     vertices: (u32, u32),
     indices: (u32, u32),
+}
+
+/// A layer mesh's indices in level-of-detail order: see [`LayerMesh::lod_runs`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LodRuns {
+    /// The live indices, the lowest level's first.
+    pub indices: Vec<u32>,
+    /// Each level, lowest first, with the number of indices up to the end of its run.
+    pub runs: Vec<(f64, u32)>,
 }
 
 /// One drawing layer's triangles, in board units.
@@ -98,6 +110,31 @@ impl LayerMesh {
     /// The total area of the triangles, in square board units.
     pub fn area(&self) -> f64 {
         self.mesh.area()
+    }
+
+    /// For a mesh some of whose triangles show only when zoomed in (net names): its live
+    /// indices ordered by level of detail, lowest first, and for each level the number of
+    /// indices up to the end of its run. A view at scale `s` draws the indices of the runs
+    /// whose level is below `s` (`VIEW::IsShownAtScale`), which is a prefix. `None` when every
+    /// triangle always shows.
+    pub fn lod_runs(&self) -> Option<LodRuns> {
+        if self.spans.iter().all(|s| s.dead || s.lod == 0.0) {
+            return None;
+        }
+        let mut live: Vec<&Span> = self.spans.iter().filter(|s| !s.dead).collect();
+        live.sort_by(|a, b| a.lod.total_cmp(&b.lod));
+        let mut indices = Vec::with_capacity(self.mesh.indices.len() - self.dead_indices);
+        let mut runs: Vec<(f64, u32)> = Vec::new();
+        for span in live {
+            let (i0, i1) = (span.indices.0 as usize, span.indices.1 as usize);
+            indices.extend_from_slice(&self.mesh.indices[i0..i1]);
+            let end = indices.len() as u32;
+            match runs.last_mut() {
+                Some((lod, n)) if *lod == span.lod => *n = end,
+                _ => runs.push((span.lod, end)),
+            }
+        }
+        Some(LodRuns { indices, runs })
     }
 
     /// Drops the triangles of `owners`. Their spans are blanked in place (each triangle made
@@ -147,6 +184,7 @@ impl LayerMesh {
             spans.push(Span {
                 owner: span.owner,
                 dead: false,
+                lod: span.lod,
                 vertices: (base, self.mesh.vertices.len() as u32),
                 indices: (first, self.mesh.indices.len() as u32),
             });
@@ -212,6 +250,8 @@ pub struct Scene {
     inspector: OnceLock<Inspector>,
     /// The marks pads and vias drew for the board's drill maps.
     drill: Arc<marker::DrillMarks>,
+    /// Pad numbers and net names, drawn for the view: see [`Scene::set_view`].
+    names: netname::Names,
 }
 
 impl Scene {
@@ -245,6 +285,7 @@ impl Scene {
             board_vars: (board.title_block.clone(), board.properties.clone()),
             inspector: OnceLock::new(),
             drill: Arc::new(marker::DrillMarks::of(board)),
+            names: netname::Names::default(),
         };
         let vars = scene.text_variables.clone();
         let drill = scene.drill.clone();
@@ -283,10 +324,14 @@ impl Scene {
             // The index survives, with its net settings; only its text is measured again.
             let inspector = self.inspector.take();
             let decoded = std::mem::take(&mut self.decoded);
+            let view = self.names.view();
             *self = Scene::build_with_cache(board, text_variables, decoded);
             if let Some(mut inspector) = inspector {
                 inspector.set_text_variables(board, text_variables.clone());
                 let _ = self.inspector.set(inspector);
+            }
+            if let Some((viewport, scale)) = view {
+                self.set_view(board, viewport, scale);
             }
         }
     }
@@ -413,6 +458,29 @@ impl Scene {
                 mesh.stamp = next_stamp();
             }
         }
+        // The names of what changed, if the view shows them.
+        let vars = self.text_variables.clone();
+        let drill = self.drill.clone();
+        self.names.refresh(&Context::new(board, &vars, &drill));
+    }
+
+    /// Lays out the pad numbers and net names for a view of `viewport`
+    /// (`[x_min, y_min, x_max, y_max]` in board units, as [`crate::Camera::viewport`] gives
+    /// it) at view scale `scale` ([`crate::Camera::view_scale`]), as KiCad's `VIEW` draws an
+    /// item's net-name layer only once a viewport query finds it and its `ViewGetLOD` passes.
+    /// Call it whenever the view changes: it lays out again only when the view leaves the
+    /// region the last layout covered or its scale leaves that layout's band, so a pan or zoom
+    /// inside them costs a comparison. Gives whether the name meshes changed. Until it is
+    /// called the scene has no names; [`Scene::update_items`] keeps them up to date with the
+    /// last view.
+    pub fn set_view(&mut self, board: &Board, viewport: [f64; 4], scale: f64) -> bool {
+        if !viewport.iter().all(|v| v.is_finite()) || !(scale > 0.0 && scale.is_finite()) {
+            return false;
+        }
+        let vars = self.text_variables.clone();
+        let drill = self.drill.clone();
+        let ctx = Context::new(board, &vars, &drill);
+        self.names.lay_out(&ctx, viewport, scale, false)
     }
 
     /// Drops what `owners` drew and draws again those of them the board lists, returning the
@@ -429,6 +497,7 @@ impl Scene {
             }
         }
         self.parents.retain(|_, parent| !owners.contains(parent));
+        self.names.forget(owners);
         self.images.retain(|image| !owners.contains(&image.owner));
         for layer in &touched {
             if let Some(mesh) = self.layers.get_mut(layer) {
@@ -481,7 +550,11 @@ impl Scene {
 
     /// The mesh of one drawing layer, if anything has drawn on it.
     pub fn mesh(&self, layer: RenderLayer) -> Option<&LayerMesh> {
-        self.layers.get(&layer)
+        if layer.is_netname() {
+            self.names.layers.get(&layer)
+        } else {
+            self.layers.get(&layer)
+        }
     }
 
     /// The reference images to draw, each on [`RenderLayer::Bitmap`] of its layer. An image
@@ -500,17 +573,7 @@ impl Scene {
         let Some(item) = ctx.board.item(&owner) else {
             return BTreeSet::new();
         };
-        let mut sink = Sink {
-            layers: &mut self.layers,
-            images: &mut self.images,
-            decoded: &mut self.decoded,
-            image_keys: Vec::new(),
-            owner,
-            drawn: BTreeSet::new(),
-            transform: None,
-            dropped: 0,
-            reads: TextReads::default(),
-        };
+        let mut sink = Sink::new(&mut self.layers, &mut self.images, &mut self.decoded, owner);
         match item {
             BoardItem::Footprint(fp) => {
                 for child in fp.pads.iter().chain(&fp.drawings).chain(&fp.zones) {
@@ -531,6 +594,7 @@ impl Scene {
         }
         let (drawn, dropped_polygons, reads, image_keys) =
             (sink.drawn, sink.dropped, sink.reads, sink.image_keys);
+        self.names.add(sink.names);
         self.owners.insert(
             owner,
             OwnerInfo {
@@ -608,6 +672,8 @@ struct Context<'a> {
     copper_count: usize,
     /// The marks pads and vias draw for the drill maps.
     drill: &'a marker::DrillMarks,
+    /// The nets' display names, worked out the first time a net name is drawn.
+    display_names: std::cell::OnceCell<netname::DisplayNames>,
 }
 
 impl<'a> Context<'a> {
@@ -627,6 +693,7 @@ impl<'a> Context<'a> {
             enabled,
             copper_count: board.layers.copper_layer_count().max(2),
             drill,
+            display_names: std::cell::OnceCell::new(),
         }
     }
 
@@ -652,9 +719,40 @@ struct Sink<'a> {
     dropped: u32,
     /// What the texts this item drew read from outside it.
     reads: TextReads,
+    /// The level of detail what is drawn now shows above; 0 always shows.
+    lod: f64,
+    /// While set, grows to take in every vertex drawn, in board units.
+    extent: Option<[f64; 4]>,
+    /// The item being drawn: the owner, or the footprint pad being drawn.
+    item: ItemId,
+    /// The items drawn that have names to draw when a view needs them.
+    names: Vec<netname::NameItem>,
 }
 
-impl Sink<'_> {
+impl<'a> Sink<'a> {
+    fn new(
+        layers: &'a mut BTreeMap<RenderLayer, LayerMesh>,
+        images: &'a mut Vec<SceneImage>,
+        decoded: &'a mut HashMap<u64, Arc<Decoded>>,
+        owner: ItemId,
+    ) -> Sink<'a> {
+        Sink {
+            layers,
+            images,
+            decoded,
+            image_keys: Vec::new(),
+            owner,
+            drawn: BTreeSet::new(),
+            transform: None,
+            dropped: 0,
+            reads: TextReads::default(),
+            lod: 0.0,
+            extent: None,
+            item: owner,
+            names: Vec::new(),
+        }
+    }
+
     /// Runs `draw` on `layer`'s mesh and files what it added under the owner.
     fn draw(&mut self, layer: RenderLayer, draw: impl FnOnce(&mut Mesh)) {
         let created = !self.layers.contains_key(&layer);
@@ -679,9 +777,18 @@ impl Sink<'_> {
                 *v = [x as f32, y as f32];
             }
         }
+        if let Some(e) = &mut self.extent {
+            for v in &target.mesh.vertices[v0..v1] {
+                let (x, y) = (f64::from(v[0]), f64::from(v[1]));
+                *e = [e[0].min(x), e[1].min(y), e[2].max(x), e[3].max(y)];
+            }
+        }
         match target.spans.last_mut() {
             Some(last)
-                if !last.dead && last.owner == self.owner && last.vertices.1 as usize == v0 =>
+                if !last.dead
+                    && last.owner == self.owner
+                    && last.lod == self.lod
+                    && last.vertices.1 as usize == v0 =>
             {
                 last.vertices.1 = v1 as u32;
                 last.indices.1 = i1 as u32;
@@ -689,6 +796,7 @@ impl Sink<'_> {
             _ => target.spans.push(Span {
                 owner: self.owner,
                 dead: false,
+                lod: self.lod,
                 vertices: (v0 as u32, v1 as u32),
                 indices: (i0 as u32, i1 as u32),
             }),
@@ -738,7 +846,9 @@ fn draw_footprint(ctx: &Context, sink: &mut Sink, fp: &Footprint) {
     }
     for id in &fp.pads {
         if let Some(item) = ctx.board.item(id) {
+            let owner_item = std::mem::replace(&mut sink.item, *id);
             draw_item(ctx, sink, item, Some(fp));
+            sink.item = owner_item;
             // `PAD::ViewGetLayers` adds the drill symbol layers for plated and unplated holes.
             if let BoardItem::Pad(pad) = item
                 && matches!(pad.attribute(), PadAttrib::Pth | PadAttrib::Npth)
@@ -775,6 +885,7 @@ fn draw_track(ctx: &Context, sink: &mut Sink, track: &Track, mid: Option<Vector2
         let w = width + 2.0 * f64::from(ctx.mask_expansion(track.solder_mask_margin));
         sink.draw(RenderLayer::Board(mask), |m| shape(m, w));
     }
+    netname::note_track(sink, track, mid);
 }
 
 /// The mask layer over a copper layer, for an item with a solder-mask opening.
@@ -822,6 +933,7 @@ fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
             m.add_ring(center, outer - annular, outer, ctx.max_error)
         });
     }
+    netname::note_via(sink, via);
     if drill <= 0.0 {
         return;
     }
@@ -875,6 +987,10 @@ fn draw_pad(ctx: &Context, sink: &mut Sink, pad: &Pad, fp: Option<&Footprint>) {
     let t = fp.map(|f| f.transform);
     let t = t.as_ref();
     let layers = pad.layer_set();
+    // The holes and copper drawn make the pad's box, which places its number and net name.
+    let outer = sink
+        .extent
+        .replace([f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY]);
 
     // Holes.
     if let Some((a, b, width)) = effective_hole_shape(pad, t) {
@@ -919,6 +1035,9 @@ fn draw_pad(ctx: &Context, sink: &mut Sink, pad: &Pad, fp: Option<&Footprint>) {
             );
         }
     }
+
+    let extent = std::mem::replace(&mut sink.extent, outer);
+    netname::note_pad(sink, pad, extent);
 
     // Technical layers.
     for layer in PAD_TECH_LAYERS {

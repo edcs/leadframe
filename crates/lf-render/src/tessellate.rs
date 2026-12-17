@@ -211,6 +211,18 @@ impl Mesh {
     /// the two caps round the corner. A single point is a dot, and a width of zero or less
     /// draws nothing. `max_error` sets the cap's roughness, so a caller can pass a coarse one.
     pub fn add_stroke(&mut self, points: &[Point], width: f64, max_error: i32) {
+        self.add_capped_stroke(points, width, Some(max_error));
+    }
+
+    /// [`Mesh::add_stroke`] with square caps: each end runs on by half the width, which costs
+    /// no vertices of its own. For small text drawn in bulk, where a round cap is a pixel or
+    /// less across; a single point is a square.
+    pub fn add_square_stroke(&mut self, points: &[Point], width: f64) {
+        self.add_capped_stroke(points, width, None);
+    }
+
+    /// A stroke with round caps cut at `round` maximum error, or square caps for `None`.
+    fn add_capped_stroke(&mut self, points: &[Point], width: f64, round: Option<i32>) {
         if !positive(width) {
             return;
         }
@@ -220,9 +232,18 @@ impl Mesh {
                 pts.push(p);
             }
         }
-        match pts.len() {
-            0 => return,
-            1 => return self.add_circle(pts[0], width / 2.0, max_error),
+        match (pts.len(), round) {
+            (0, _) => return,
+            (1, Some(max_error)) => return self.add_circle(pts[0], width / 2.0, max_error),
+            (1, None) => {
+                let (c, r) = (pts[0], width / 2.0);
+                return self.add_convex(&[
+                    (c.0 - r, c.1 - r),
+                    (c.0 + r, c.1 - r),
+                    (c.0 + r, c.1 + r),
+                    (c.0 - r, c.1 + r),
+                ]);
+            }
             _ => {}
         }
         let dir = |a: Point, b: Point| {
@@ -241,15 +262,16 @@ impl Mesh {
             let reach = r * (u0.0 * u1.1 - u0.1 * u1.0).abs() / (1.0 + cos);
             let short = reach > length(pts[i - 1], pts[i]).min(length(pts[i], pts[i + 1]));
             if cos < MITER_LIMIT_COS || short {
-                self.add_stroke_piece(&pts[start..=i], width, max_error);
+                self.add_stroke_piece(&pts[start..=i], width, round);
                 start = i;
             }
         }
-        self.add_stroke_piece(&pts[start..], width, max_error);
+        self.add_stroke_piece(&pts[start..], width, round);
     }
 
-    /// A piece of at least two points whose turns are all gentle.
-    fn add_stroke_piece(&mut self, pts: &[Point], width: f64, max_error: i32) {
+    /// A piece of at least two points whose turns are all gentle, with round caps cut at
+    /// `round` maximum error or square ones.
+    fn add_stroke_piece(&mut self, pts: &[Point], width: f64, round: Option<i32>) {
         let r = width / 2.0;
         let k = pts.len();
         let dir = |a: Point, b: Point| {
@@ -260,7 +282,14 @@ impl Mesh {
         let base = self.vertices.len() as u32;
         let mut prev = dir(pts[0], pts[1]);
         let (first_u, mut last_u) = (prev, prev);
+        // Square caps move the end points out by half the width.
+        let end_u = dir(pts[k - 2], pts[k - 1]);
         for (i, &p) in pts.iter().enumerate() {
+            let p = match (round, i) {
+                (None, 0) => (p.0 - first_u.0 * r, p.1 - first_u.1 * r),
+                (None, i) if i == k - 1 => (p.0 + end_u.0 * r, p.1 + end_u.1 * r),
+                _ => p,
+            };
             // The offset to the left edge: the segment's normal, or at a join the miter.
             let off = if i == 0 {
                 (-prev.1 * r, prev.0 * r)
@@ -286,6 +315,9 @@ impl Mesh {
             );
             self.indices.extend([l0, r0, l1, r0, r1, l1]);
         }
+        let Some(max_error) = round else {
+            return;
+        };
         // Round caps: the end cap turns from the right edge through the tip to the left one,
         // the start cap from the left edge through the tail to the right one.
         let count = (circle_segments(r, max_error) / 2) * 2;
@@ -617,6 +649,26 @@ mod tests {
         let mut none = Mesh::default();
         none.add_line((1.0, 1.0), (1.0, 1.0), 2.0);
         assert!(none.indices.is_empty());
+    }
+
+    /// A square-capped stroke runs on by half its width at each end and adds no cap vertices;
+    /// a turn joins with a miter, and a lone point is a square.
+    #[test]
+    fn a_square_stroke_has_no_cap_vertices() {
+        let mut m = Mesh::default();
+        m.add_square_stroke(&[(0.0, 0.0), (10.0, 0.0)], 2.0);
+        assert_eq!(m.vertices.len(), 4);
+        assert_eq!(m.bounds(), Some([-1.0, -1.0, 11.0, 1.0]));
+        assert!((m.area() - 24.0).abs() < 1e-6);
+        let mut bent = Mesh::default();
+        bent.add_square_stroke(&[(0.0, 0.0), (10.0, 0.0), (20.0, 2.0)], 2.0);
+        assert_eq!(bent.vertices.len(), 6);
+        let mut round = Mesh::default();
+        round.add_stroke(&[(0.0, 0.0), (10.0, 0.0), (20.0, 2.0)], 2.0, 1);
+        assert!(round.vertices.len() > 6);
+        let mut dot = Mesh::default();
+        dot.add_square_stroke(&[(5.0, 5.0)], 2.0);
+        assert_eq!(dot.bounds(), Some([4.0, 4.0, 6.0, 6.0]));
     }
 
     /// Overlapping cuts take out their union once, whichever way the rings wind, and a kept

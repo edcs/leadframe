@@ -1,4 +1,4 @@
-// Ported from KiCad: common/settings/builtin_color_themes.h (s_defaultTheme, the board entries), pcbnew/pcb_painter.cpp (PCB_RENDER_SETTINGS::LoadColors, the normal path of PCB_RENDER_SETTINGS::GetColor), include/project/board_opacity_defaults.h (BOARD_OPACITY_DEFAULTS), libs/kimath/include/gal/color4d.h (COLOR4D::FromCSSRGBA) @ 2608f6001b
+// Ported from KiCad: common/settings/builtin_color_themes.h (s_defaultTheme, the board entries), pcbnew/pcb_painter.cpp (PCB_RENDER_SETTINGS::LoadColors with the net-name colours, the normal path of PCB_RENDER_SETTINGS::GetColor), include/project/board_opacity_defaults.h (BOARD_OPACITY_DEFAULTS), include/gal/color4d.h (COLOR4D::FromCSSRGBA, GetBrightness, Inverted) @ 2608f6001b
 // Deliberate differences: only the board-editor colours are kept, as named fields and a table of board-layer colours, so a future skinnable UI can override any of them. GetColor's selection, highlight, high-contrast, net-colour and group-edit paths aren't ported. Opacity overrides apply per render layer rather than per item type: pads, vias and zones have layers of their own, and the board layers that mix tracks and graphics take no override (both default to 1). Drill symbol layers take their board layer's colour without the pad or via opacity the hole drawing them would scale it by (both default to 1).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -122,7 +122,8 @@ pub struct ColorTheme {
     pub netnames: Color,
     /// `LAYER_PAD_NETNAMES`.
     pub pad_netnames: Color,
-    /// `LAYER_VIA_NETNAMES`.
+    /// `LAYER_VIA_NETNAMES`, as the theme gives it. `LoadColors` never loads it, so via names
+    /// draw in white; see [`ColorTheme::render_color`].
     pub via_netnames: Color,
     /// The per-type opacity overrides.
     pub opacity: Opacity,
@@ -294,6 +295,34 @@ impl ColorTheme {
             // `draw( const PCB_REFERENCE_IMAGE* )` scales an image's alpha by its board layer's
             // colour, which `GetColor` scales by the image opacity.
             RenderLayer::Bitmap(l) => scaled(self.board_layer(l), o.images),
+            // `LoadColors` gives LAYER_PAD_NETNAMES the track net-name colour.
+            RenderLayer::PadNetnames => scaled(self.netnames, o.pads),
+            // `GetColor` draws front and back pad names in their copper layer's name colour.
+            RenderLayer::PadFrNetnames => scaled(self.copper_label(PcbLayerId::F_CU), o.pads),
+            RenderLayer::PadBkNetnames => scaled(self.copper_label(PcbLayerId::B_CU), o.pads),
+            // `LoadColors` never loads LAYER_VIA_NETNAMES, so `GetColor` falls back to white
+            // and the theme's via name colour goes unused.
+            RenderLayer::ViaNetnames => scaled(Color::WHITE, o.vias),
+            RenderLayer::TrackNetnames(l) => scaled(self.copper_label(l), o.tracks),
+        }
+    }
+
+    /// `LoadColors` for `GetNetnameLayer( layer )`: the net-name colour on a dark copper
+    /// layer, and its inverse on a bright one, so names stay readable.
+    fn copper_label(&self, layer: PcbLayerId) -> Color {
+        let light = self.netnames;
+        let c = self.board_layer(layer);
+        // `COLOR4D::GetBrightness`: the weighted W3C formula.
+        if c.r * 0.299 + c.g * 0.587 + c.b * 0.117 > 0.5 {
+            // `COLOR4D::Inverted`.
+            Color {
+                r: 1.0 - light.r,
+                g: 1.0 - light.g,
+                b: 1.0 - light.b,
+                a: light.a,
+            }
+        } else {
+            light
         }
     }
 }
@@ -342,5 +371,23 @@ mod tests {
         // An alpha below 0.2 is raised, as LoadColors does.
         t.set_layer(PcbLayerId::F_CU, Color::WHITE.with_alpha(0.0));
         assert_eq!(t.render_color(RenderLayer::Board(PcbLayerId::F_CU)).a, 0.2);
+    }
+
+    /// Net names take the label colour, inverted on a bright copper layer; via names are
+    /// white, as `GetColor` falls back to.
+    #[test]
+    fn net_names_take_the_label_colour() {
+        let t = ColorTheme::kicad_default();
+        let label = css(255, 255, 255, 0.7);
+        assert_eq!(t.render_color(RenderLayer::PadNetnames), label);
+        assert_eq!(t.render_color(RenderLayer::PadFrNetnames), label);
+        assert_eq!(
+            t.render_color(RenderLayer::TrackNetnames(PcbLayerId::B_CU)),
+            label
+        );
+        // In8.Cu (242, 237, 161) is bright: its names are dark.
+        let dark = t.render_color(RenderLayer::TrackNetnames(inner(8)));
+        assert_eq!((dark.r, dark.g, dark.b, dark.a), (0.0, 0.0, 0.0, 0.7));
+        assert_eq!(t.render_color(RenderLayer::ViaNetnames), Color::WHITE);
     }
 }

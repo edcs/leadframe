@@ -9,6 +9,7 @@ use lf_board::{Arc, Board, BoardItem, Header, Kiid, PcbLayerId, Track, Zone};
 use lf_geom::{ShapeArc, ShapeLineChain, ShapePolySet, Vector2I, ki_round, mm_to_iu};
 
 use super::Scene;
+use crate::Camera;
 use crate::layers::RenderLayer;
 use lf_geom::shape_polygon::get_arc_to_segment_count;
 
@@ -661,4 +662,262 @@ fn a_decode_is_kept_while_an_image_uses_it() {
     board.remove_item(&id(1));
     scene.update_items(&board, &[id(1)]);
     assert!(scene.decoded.is_empty());
+}
+
+/// A small board with a footprint of three pads, a long track, an arc and a via, for the net
+/// names.
+fn netname_board() -> Board {
+    let text = r#"(kicad_pcb (version 20261031) (generator "pcbnew") (generator_version "10.99")
+(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user))
+(footprint "R" (layer "F.Cu") (uuid "00000000-0000-0000-0000-0000000000f1") (at 10 10 0)
+ (pad "1" smd rect (at -2 0) (size 2 1) (layers "F.Cu" "F.Mask") (net "/a/SIG") (uuid "00000000-0000-0000-0000-0000000000a1"))
+ (pad "2" thru_hole circle (at 2 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask") (net "GND") (uuid "00000000-0000-0000-0000-0000000000a2"))
+ (pad "123" smd rect (at 0 4) (size 0.5 2) (layers "B.Cu") (uuid "00000000-0000-0000-0000-0000000000a3"))
+ (pad "" smd rect (at 0 8) (size 1 1) (layers "F.Cu") (uuid "00000000-0000-0000-0000-0000000000a4")))
+(segment (start 0 30) (end 100 30) (width 0.25) (layer "F.Cu") (net "GND") (uuid "00000000-0000-0000-0000-0000000000b1"))
+(segment (start 0 40) (end 0.5 40) (width 0.25) (layer "F.Cu") (net "GND") (uuid "00000000-0000-0000-0000-0000000000b2"))
+(arc (start 0 60) (mid 10 50) (end 20 60) (width 0.2) (layer "B.Cu") (net "/a/SIG") (uuid "00000000-0000-0000-0000-0000000000b3"))
+(via (at 50 50) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND") (uuid "00000000-0000-0000-0000-0000000000c1")))"#;
+    lf_pcb_io::read_board(text).expect("the board reads")
+}
+
+/// A board box in board units from millimetres.
+fn mm_box(x0: f64, y0: f64, x1: f64, y1: f64) -> [f64; 4] {
+    [x0 * 1e6, y0 * 1e6, x1 * 1e6, y1 * 1e6]
+}
+
+fn bounds_mm(scene: &Scene, layer: RenderLayer) -> Option<[f64; 4]> {
+    scene
+        .mesh(layer)
+        .and_then(|m| m.bounds())
+        .map(|b| b.map(|v| v / 1e6))
+}
+
+/// `draw( const PAD* )` on the net-name layers: an SMD pad's number and net name over it on
+/// the front pad layer, a plated pad's on the plated pads' layer, a tall pad's number turned
+/// upright on the back, and nothing for a pad with neither. Each pad's names carry its
+/// `ViewGetLOD` scale: half a millimetre over its smaller side.
+#[test]
+fn pad_number_and_net_text() {
+    let board = netname_board();
+    let mut scene = Scene::build(&board);
+    // No names until a view asks for them.
+    assert!(scene.mesh(RenderLayer::PadFrNetnames).is_none());
+    assert!(scene.set_view(&board, mm_box(0.0, 0.0, 120.0, 120.0), 100.0));
+    // Pad 1, 2 mm by 1 mm at (8, 10): its number and name sit inside it.
+    let front = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("front pad names");
+    assert!(front[0] > 7.0 && front[2] < 9.0, "{front:?}");
+    assert!(front[1] > 9.5 && front[3] < 10.5, "{front:?}");
+    // Two lines of text: taller than one glyph of the number alone would be.
+    assert!(front[3] - front[1] > 0.4, "{front:?}");
+    // Pad 2, plated, at (12, 10).
+    let plated = bounds_mm(&scene, RenderLayer::PadNetnames).expect("plated pad names");
+    assert!((plated[0] + plated[2]) / 2.0 - 12.0 < 0.3, "{plated:?}");
+    assert!(plated[0] > 11.2 && plated[2] < 12.8, "{plated:?}");
+    // Pad 123, 0.5 mm by 2 mm on B.Cu with no net: its number turned to run up the pad.
+    let back = bounds_mm(&scene, RenderLayer::PadBkNetnames).expect("back pad number");
+    assert!(back[3] - back[1] > back[2] - back[0], "{back:?}");
+    assert!(back[0] > 9.7 && back[2] < 10.3, "{back:?}");
+    // Pad 4 has neither number nor net: nothing at (10, 18).
+    assert!(front[3] < 17.0);
+
+    // Levels of detail: 0.5 mm over the smaller side of each pad's box.
+    let runs = scene
+        .mesh(RenderLayer::PadFrNetnames)
+        .and_then(|m| m.lod_runs())
+        .expect("pad names have levels")
+        .runs;
+    assert_eq!(runs.len(), 1);
+    assert!((runs[0].0 - 0.5).abs() < 1e-3, "{runs:?}");
+    let runs = scene
+        .mesh(RenderLayer::PadBkNetnames)
+        .and_then(|m| m.lod_runs())
+        .unwrap()
+        .runs;
+    assert!((runs[0].0 - 1.0).abs() < 1e-3, "{runs:?}");
+    // The pads' copper itself always shows.
+    assert!(
+        scene
+            .mesh(RenderLayer::PadCopper(PcbLayerId::F_CU))
+            .unwrap()
+            .lod_runs()
+            .is_none()
+    );
+
+    // The via's name is centred on it and about as wide (three glyphs of three quarters of
+    // half its width), at 10 mm over its width.
+    let via = bounds_mm(&scene, RenderLayer::ViaNetnames).expect("via name");
+    assert!(((via[0] + via[2]) / 2.0 - 50.0).abs() < 0.01, "{via:?}");
+    assert!(((via[1] + via[3]) / 2.0 - 50.0).abs() < 0.05, "{via:?}");
+    assert!(via[2] - via[0] < 0.7, "{via:?}");
+    let runs = scene
+        .mesh(RenderLayer::ViaNetnames)
+        .and_then(|m| m.lod_runs())
+        .unwrap()
+        .runs;
+    assert!((runs[0].0 - 10.0 / 0.6).abs() < 1e-6, "{runs:?}");
+}
+
+/// `renderNetNameForSegment`: a long track repeats its name, one per viewport length, evenly
+/// spaced, keeping those inside the view; a track shorter than its name has none; an arc has
+/// one, at its middle.
+#[test]
+fn track_netname_repeats_along_length() {
+    use super::netname::{TrackView, segment_name_positions};
+    let width = mm_to_iu(0.25);
+    let everywhere = [-1e9, -1e9, 1e9, 1e9];
+    let view = TrackView {
+        size: (30e6, 20e6),
+        clip: everywhere,
+    };
+    let (start, end) = (pt(0.0, 30.0), pt(100.0, 30.0));
+    let placed = segment_name_positions(start, end, width, "GND", &view);
+    // round( 100 / 30 ) names, a quarter of the way apart.
+    assert_eq!(placed.len(), 3);
+    for (k, (at, angle)) in placed.iter().enumerate() {
+        assert!((f64::from(at.x) / 1e6 - 25.0 * (k + 1) as f64).abs() < 1e-5);
+        assert_eq!(at.y, mm_to_iu(30.0));
+        assert_eq!(angle.0, 0.0);
+    }
+    // Only those inside the view are drawn.
+    let clipped = TrackView {
+        clip: mm_box(40.0, 0.0, 60.0, 100.0),
+        ..view
+    };
+    let inside = segment_name_positions(start, end, width, "GND", &clipped);
+    assert_eq!(inside.len(), 1);
+    assert_eq!(inside[0].0.x, mm_to_iu(50.0));
+    // A vertical track uses the view's height, and its names read upwards.
+    let up = segment_name_positions(pt(0.0, 0.0), pt(0.0, 100.0), width, "GND", &view);
+    assert_eq!(up.len(), 5);
+    assert_eq!(up[0].1.0, 90.0);
+    // A diagonal going down to the right reads down to the right.
+    let diag = segment_name_positions(pt(0.0, 0.0), pt(10.0, 10.0), width, "GND", &view);
+    assert_eq!(diag.len(), 1);
+    assert_eq!(diag[0].1.0, -45.0);
+    // Half a millimetre is shorter than "GND" at 0.25 mm a character.
+    assert!(segment_name_positions(pt(0.0, 0.0), pt(0.5, 0.0), width, "GND", &view).is_empty());
+
+    let board = netname_board();
+    let mut scene = Scene::build(&board);
+    scene.set_view(&board, mm_box(0.0, 0.0, 120.0, 120.0), 100.0);
+    let names = bounds_mm(&scene, RenderLayer::TrackNetnames(PcbLayerId::F_CU)).unwrap();
+    // The long track's one name, at its middle, and none from the half-millimetre one at
+    // y = 40.
+    assert!(names[3] < 31.0 && names[1] > 29.0, "{names:?}");
+    assert!(names[0] > 49.0 && names[2] < 51.0, "{names:?}");
+    let runs = scene
+        .mesh(RenderLayer::TrackNetnames(PcbLayerId::F_CU))
+        .and_then(|m| m.lod_runs())
+        .unwrap()
+        .runs;
+    assert_eq!(runs.len(), 1);
+    assert!((runs[0].0 - 16.0).abs() < 1e-9);
+    // The arc's name, once, at its middle (10, 50) along its tangent.
+    let arc = bounds_mm(&scene, RenderLayer::TrackNetnames(PcbLayerId::B_CU)).unwrap();
+    assert!((arc[0] + arc[2]) / 2.0 - 10.0 < 0.05, "{arc:?}");
+    assert!(((arc[1] + arc[3]) / 2.0 - 50.0).abs() < 0.1, "{arc:?}");
+    assert!(arc[2] - arc[0] > arc[3] - arc[1], "{arc:?}");
+}
+
+/// The x of the middle of each name along a horizontal track: the name meshes' vertices,
+/// split where they are more than a millimetre apart.
+fn name_centres_mm(scene: &Scene, layer: RenderLayer) -> Vec<f64> {
+    let mut xs: Vec<f64> = scene
+        .mesh(layer)
+        .map(|m| m.vertices().iter().map(|v| f64::from(v[0]) / 1e6).collect())
+        .unwrap_or_default();
+    xs.sort_by(f64::total_cmp);
+    let mut centres = Vec::new();
+    let mut group: Vec<f64> = Vec::new();
+    for x in xs {
+        if group.last().is_some_and(|last| x - last > 1.0) {
+            centres.push((group[0] + group[group.len() - 1]) / 2.0);
+            group.clear();
+        }
+        group.push(x);
+    }
+    if let Some(last) = group.last() {
+        centres.push((group[0] + last) / 2.0);
+    }
+    centres
+}
+
+/// `PCB_EDIT_FRAME::redrawNetnames`: a long track's names are laid out for the view, about one
+/// a screen apart whatever the zoom. At 4 mm over the track's width (scale 16) and at four
+/// times that, a 1920 by 1080 pixel view of the track's middle shows names a viewport's width
+/// apart, give or take the rounding to a whole number per track.
+#[test]
+fn track_names_follow_the_viewport() {
+    let board = netname_board();
+    let mut scene = Scene::build(&board);
+    let layer = RenderLayer::TrackNetnames(PcbLayerId::F_CU);
+    for zoom in [1.05, 4.0] {
+        let scale = 16.0 * zoom;
+        let camera = Camera {
+            center_iu: (50e6, 30e6),
+            iu_per_px: Camera::iu_per_px_at_scale(scale),
+        };
+        let viewport = camera.viewport((1920.0, 1080.0));
+        let screen_mm = (viewport[2] - viewport[0]) / 1e6;
+        assert!(scene.set_view(&board, viewport, scale));
+        let centres = name_centres_mm(&scene, layer);
+        assert!(centres.len() >= 2, "zoom {zoom}: {centres:?}");
+        // Some name is on screen.
+        assert!(
+            centres
+                .iter()
+                .any(|x| *x > viewport[0] / 1e6 && *x < viewport[2] / 1e6),
+            "zoom {zoom}: {centres:?}"
+        );
+        for pair in centres.windows(2) {
+            let apart = (pair[1] - pair[0]) / screen_mm;
+            assert!(
+                (0.5..=1.5).contains(&apart),
+                "zoom {zoom}: names {apart} screens apart: {centres:?}"
+            );
+        }
+    }
+
+    // A pan inside the region laid out costs nothing; one past it lays out again, keeping
+    // only what the new region holds.
+    let camera = Camera {
+        center_iu: (50e6, 30e6),
+        iu_per_px: Camera::iu_per_px_at_scale(64.0),
+    };
+    let viewport = camera.viewport((1920.0, 1080.0));
+    let shift = |dx: f64| [viewport[0] + dx, viewport[1], viewport[2] + dx, viewport[3]];
+    let w = viewport[2] - viewport[0];
+    assert!(!scene.set_view(&board, shift(w / 4.0), 64.0));
+    assert!(scene.set_view(&board, shift(w), 64.0));
+    let centres = name_centres_mm(&scene, layer);
+    assert!(centres.iter().all(|x| *x > (viewport[0] + w / 2.0) / 1e6));
+    // A view of nothing drops every name.
+    assert!(scene.set_view(&board, mm_box(500.0, 500.0, 510.0, 510.0), 64.0));
+    assert!(scene.mesh(layer).is_none());
+    assert!(scene.mesh(RenderLayer::PadFrNetnames).is_none());
+}
+
+/// An edit to a pad drops its names and lays them out again for the view; a zoom out past an
+/// item's level drops its names.
+#[test]
+fn names_follow_edits_and_zoom() {
+    let mut board = netname_board();
+    let mut scene = Scene::build(&board);
+    scene.set_view(&board, mm_box(0.0, 0.0, 20.0, 20.0), 4.0);
+    let before = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("pad 1's names");
+    // Move the footprint 5 mm to the right.
+    let fp_id = lf_board::Kiid::parse("00000000-0000-0000-0000-0000000000f1").unwrap();
+    board
+        .set_footprint_position(&fp_id, pt(15.0, 10.0))
+        .expect("the footprint moves");
+    scene.update_items(&board, &[fp_id]);
+    let after = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("pad 1's names");
+    assert!(
+        (after[0] - before[0] - 5.0).abs() < 1e-3,
+        "{before:?} {after:?}"
+    );
+    // Below a pad's level (0.5 mm over 1 mm is 0.5) the band leaves its names out.
+    scene.set_view(&board, mm_box(0.0, 0.0, 20.0, 20.0), 0.25);
+    assert!(scene.mesh(RenderLayer::PadFrNetnames).is_none());
 }

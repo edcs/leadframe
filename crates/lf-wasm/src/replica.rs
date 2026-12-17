@@ -66,6 +66,17 @@ pub struct LayerInfo {
     pub visible: bool,
 }
 
+/// The net-name layers the layer list shows after the board's layers, by KiCad's names for
+/// them (`LayerName`), and the layer each takes its swatch colour from.
+const NETNAME_LAYERS: [(&str, RenderLayer); 3] = [
+    ("Pad net names", RenderLayer::PadNetnames),
+    ("Via net names", RenderLayer::ViaNetnames),
+    (
+        "Track net names",
+        RenderLayer::TrackNetnames(PcbLayerId::F_CU),
+    ),
+];
+
 /// The board, its drawing, the camera and the previews.
 pub struct Replica {
     board: Board,
@@ -137,6 +148,17 @@ impl Replica {
 
     pub fn resize(&mut self, size: (f64, f64)) {
         self.viewport = (size.0.max(1.0), size.1.max(1.0));
+        self.sync_view();
+    }
+
+    /// Gives the scene the view, so it lays out the pad numbers and net names it shows. The
+    /// scene lays out again only when the view leaves what it laid out last.
+    fn sync_view(&mut self) {
+        self.scene.set_view(
+            &self.board,
+            self.camera.viewport(self.viewport),
+            self.camera.view_scale(),
+        );
     }
 
     /// Replaces the whole board with the server's snapshot. The first snapshot also fits the
@@ -167,6 +189,7 @@ impl Replica {
             self.loaded = true;
             self.fit();
         }
+        self.sync_view();
         Ok(())
     }
 
@@ -338,26 +361,45 @@ impl Replica {
         self.scene.update_items(&self.board, &touched);
     }
 
-    /// The layers of the board, copper first, then the technical and user layers.
+    /// The layers of the board, copper first, then the technical and user layers, then the
+    /// pad, via and track net names.
     pub fn layers(&self) -> Vec<LayerInfo> {
         let table = &self.board.layers;
         let mut ids = table.cu_stack();
         ids.extend(table.tech_and_user_order());
-        ids.into_iter()
-            .map(|id| {
-                let c = self.theme.render_color(RenderLayer::Board(id));
-                let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                LayerInfo {
-                    name: self.display_name(id),
-                    color: format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b)),
-                    visible: self.mask.layers.contains(id),
-                }
+        let swatch = |layer: RenderLayer| {
+            let c = self.theme.render_color(layer);
+            let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+        };
+        let mut list: Vec<LayerInfo> = ids
+            .into_iter()
+            .map(|id| LayerInfo {
+                name: self.display_name(id),
+                color: swatch(RenderLayer::Board(id)),
+                visible: self.mask.layers.contains(id),
             })
-            .collect()
+            .collect();
+        list.extend(NETNAME_LAYERS.iter().map(|(name, layer)| LayerInfo {
+            name: (*name).to_string(),
+            color: swatch(*layer),
+            visible: !self.hidden.contains(*name),
+        }));
+        list
     }
 
-    /// Shows or hides a layer, by its name or the user's name for it.
+    /// Shows or hides a layer, by its name or the user's name for it, or one of the net-name
+    /// layers by its name in the list.
     pub fn set_layer_visible(&mut self, name: &str, visible: bool) -> Result<(), String> {
+        if let Some((name, _)) = NETNAME_LAYERS.iter().find(|(n, _)| *n == name) {
+            if visible {
+                self.hidden.remove(*name);
+            } else {
+                self.hidden.insert((*name).to_string());
+            }
+            self.refresh_mask();
+            return Ok(());
+        }
         let id = self
             .board
             .layers
@@ -382,6 +424,7 @@ impl Replica {
         finite(&[dx_px, dy_px])?;
         self.camera.center_iu.0 -= dx_px * self.camera.iu_per_px;
         self.camera.center_iu.1 -= dy_px * self.camera.iu_per_px;
+        self.sync_view();
         Ok(())
     }
 
@@ -399,6 +442,7 @@ impl Replica {
         self.camera.center_iu.0 += cx * (old - new);
         self.camera.center_iu.1 += cy * (old - new);
         self.camera.iu_per_px = new;
+        self.sync_view();
         Ok(())
     }
 
@@ -431,6 +475,7 @@ impl Replica {
             let mut camera = Camera::fit(bounds, self.viewport);
             camera.iu_per_px = camera.iu_per_px.clamp(MIN_IU_PER_PX, MAX_IU_PER_PX);
             self.camera = camera;
+            self.sync_view();
         }
     }
 
@@ -473,6 +518,10 @@ impl Replica {
                 mask.layers = LayerSet(mask.layers.0 & !(1u128 << id.0));
             }
         }
+        let [pads, vias, tracks] = NETNAME_LAYERS.map(|(name, _)| !self.hidden.contains(name));
+        mask.pad_netnames = pads;
+        mask.via_netnames = vias;
+        mask.track_netnames = tracks;
         self.mask = mask;
     }
 }

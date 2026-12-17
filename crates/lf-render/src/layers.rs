@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_draw_panel_gal.cpp (GAL_LAYER_ORDER, ApplyPcbGalLayerOrder, PCB_DRAW_PANEL_GAL::SetTopLayer), common/view/view.cpp (VIEW::SetTopLayer, TOP_LAYER_MODIFIER), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::ViewGetLOD), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLOD), include/layer_ids.h (ZONE_LAYER_FOR, PAD_COPPER_LAYER_FOR, VIA_COPPER_LAYER_FOR, POINT_LAYER_FOR, DRILL_SYMBOL_LAYER_FOR, BITMAP_LAYER_FOR, the hole layers), pcbnew/pcb_reference_image.cpp (PCB_REFERENCE_IMAGE::ViewGetLayers), pcbnew/plot_brditems_plotter.cpp (images never plot) @ 2608f6001b
-// Deliberate differences: a pad's shape on a technical layer is a view layer of its own, listed just under that layer's graphics, where KiCad draws both on the one layer and hides the pad by level of detail. Only the view layers this renderer draws are listed, in KiCad's relative order; the net-name, clearance, overlay and UI layers are left out, which doesn't change the order of the rest. A point draws on two view layers at its point layer's place, the cross and then the ring, because a mesh has one colour and KiCad draws the two in different ones. A point layer `GAL_LAYER_ORDER` doesn't list (the front and back technical layers) keeps its GAL id as its order, as KiCad's view does; any number past the listed ones gives the same order, and 1000 plus the board layer is used. A drill symbol layer takes its board layer's order before the active layer is brought forward, as `ApplyPcbGalLayerOrder` sets it, and is drawn just in front of that layer where KiCad leaves the tie to `std::sort`. Points have no `LAYER_POINTS` switch: they show while their board layer does. LAYER_MARKER_SHADOWS stays in the list as a marker, because SetTopLayer places an active non-copper layer next to it. Via copper is drawn per copper layer, as KiCad 11 does, so LAYER_VIA_THROUGH and its blind, buried and micro siblings have nothing to draw and are left out.
+// Ported from KiCad: pcbnew/pcb_draw_panel_gal.cpp (GAL_LAYER_ORDER, ApplyPcbGalLayerOrder, PCB_DRAW_PANEL_GAL::SetTopLayer), common/view/view.cpp (VIEW::SetTopLayer, TOP_LAYER_MODIFIER), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::ViewGetLOD), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLOD), pcbnew/pcb_draw_panel_gal.cpp (ApplyPcbGalLayerDeps, the net-name layers' SetRequired), include/layer_ids.h (NETNAMES_LAYER_INDEX, LAYER_PAD_NETNAMES and its front and back twins, LAYER_VIA_NETNAMES, ZONE_LAYER_FOR, PAD_COPPER_LAYER_FOR, VIA_COPPER_LAYER_FOR, POINT_LAYER_FOR, DRILL_SYMBOL_LAYER_FOR, BITMAP_LAYER_FOR, the hole layers), pcbnew/pcb_reference_image.cpp (PCB_REFERENCE_IMAGE::ViewGetLayers), pcbnew/plot_brditems_plotter.cpp (images never plot) @ 2608f6001b
+// Deliberate differences: a pad's shape on a technical layer is a view layer of its own, listed just under that layer's graphics, where KiCad draws both on the one layer and hides the pad by level of detail. Only the view layers this renderer draws are listed, in KiCad's relative order; the clearance, overlay and UI layers are left out, which doesn't change the order of the rest. Net-name layers show by a switch of their own for pads, vias and tracks, and where `PAD::ViewGetLOD` and `PCB_VIA::ViewGetLOD` hide an item's name unless it flashes on a shown layer, a pad or via name layer here shows while F.Cu, B.Cu or any copper layer (as fits the layer) does; `LAYER_TRACKS` and the footprint side switches aren't modelled. A point draws on two view layers at its point layer's place, the cross and then the ring, because a mesh has one colour and KiCad draws the two in different ones. A point layer `GAL_LAYER_ORDER` doesn't list (the front and back technical layers) keeps its GAL id as its order, as KiCad's view does; any number past the listed ones gives the same order, and 1000 plus the board layer is used. A drill symbol layer takes its board layer's order before the active layer is brought forward, as `ApplyPcbGalLayerOrder` sets it, and is drawn just in front of that layer where KiCad leaves the tie to `std::sort`. Points have no `LAYER_POINTS` switch: they show while their board layer does. LAYER_MARKER_SHADOWS stays in the list as a marker, because SetTopLayer places an active non-copper layer next to it. Via copper is drawn per copper layer, as KiCad 11 does, so LAYER_VIA_THROUGH and its blind, buried and micro siblings have nothing to draw and are left out.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The layers the renderer draws, and the order KiCad's GAL draws them in.
@@ -43,6 +43,18 @@ pub enum RenderLayer {
     /// `BITMAP_LAYER_FOR( layer )`: the reference images on a board layer, and the labelled
     /// outlines of those that can't be drawn.
     Bitmap(PcbLayerId),
+    /// `LAYER_PAD_NETNAMES`: the numbers and net names of pads on several copper layers, or
+    /// on one inner layer, and of plated pads on one outer layer.
+    PadNetnames,
+    /// `LAYER_PAD_FR_NETNAMES`: the numbers and net names of unplated pads on F.Cu alone.
+    PadFrNetnames,
+    /// `LAYER_PAD_BK_NETNAMES`: the numbers and net names of unplated pads on B.Cu alone.
+    PadBkNetnames,
+    /// `LAYER_VIA_NETNAMES`: the net names and layer spans written on vias.
+    ViaNetnames,
+    /// `NETNAMES_LAYER_INDEX( layer )`: the net names along the tracks and arcs on a copper
+    /// layer.
+    TrackNetnames(PcbLayerId),
 }
 
 impl RenderLayer {
@@ -57,20 +69,35 @@ impl RenderLayer {
             | RenderLayer::Point(l)
             | RenderLayer::PointRing(l)
             | RenderLayer::DrillSymbol(l)
-            | RenderLayer::Bitmap(l) => Some(l),
+            | RenderLayer::Bitmap(l)
+            | RenderLayer::TrackNetnames(l) => Some(l),
             _ => None,
         }
+    }
+
+    /// Whether this is one of the net-name layers, whose text shows only when zoomed in.
+    pub fn is_netname(self) -> bool {
+        matches!(
+            self,
+            RenderLayer::PadNetnames
+                | RenderLayer::PadFrNetnames
+                | RenderLayer::PadBkNetnames
+                | RenderLayer::ViaNetnames
+                | RenderLayer::TrackNetnames(_)
+        )
     }
 
     /// Whether KiCad's plotter draws what is on this layer. `kicad-cli` doesn't plot
     /// `PCB_POINT`, so a render check against its output (Task 14's `render-check`) must leave
     /// the point layers out; drill symbols are plotted on their map's layer. Reference images
-    /// never plot (`PlotFootprintGraphicItems` and `PlotStandardLayer` skip them).
+    /// never plot (`PlotFootprintGraphicItems` and `PlotStandardLayer` skip them), and nor do
+    /// net names and pad numbers, which only the canvas draws.
     pub fn plotted(self) -> bool {
-        !matches!(
-            self,
-            RenderLayer::Point(_) | RenderLayer::PointRing(_) | RenderLayer::Bitmap(_)
-        )
+        !self.is_netname()
+            && !matches!(
+                self,
+                RenderLayer::Point(_) | RenderLayer::PointRing(_) | RenderLayer::Bitmap(_)
+            )
     }
 }
 
@@ -150,7 +177,8 @@ const UNLISTED_ORDER: i64 = 1000;
 fn gal_layer_order() -> Vec<GalEntry> {
     use GalEntry::{Drawn, MarkerShadows};
     use RenderLayer as R;
-    let mut order = vec![MarkerShadows];
+    // LAYER_MARKER_SHADOWS, then LAYER_PAD_NETNAMES and LAYER_VIA_NETNAMES.
+    let mut order = vec![MarkerShadows, Drawn(R::PadNetnames), Drawn(R::ViaNetnames)];
     // Dwgs_User, Cmts_User, Eco1_User, Eco2_User, Edge_Cuts, Margin, then User_1 to User_45,
     // each with its zone layer.
     for l in [
@@ -183,6 +211,8 @@ fn gal_layer_order() -> Vec<GalEntry> {
         .map(Drawn),
     );
     // The front side.
+    order.push(Drawn(R::PadFrNetnames));
+    order.push(Drawn(R::TrackNetnames(PcbLayerId::F_CU)));
     order.push(Drawn(R::PadCopper(PcbLayerId::F_CU)));
     order.push(Drawn(R::ViaCopper(PcbLayerId::F_CU)));
     for l in [
@@ -199,6 +229,7 @@ fn gal_layer_order() -> Vec<GalEntry> {
     }
     // The inner layers, front to back.
     for l in (1..=30).map(inner) {
+        order.push(Drawn(R::TrackNetnames(l)));
         order.push(Drawn(R::PadCopper(l)));
         order.push(Drawn(R::ViaCopper(l)));
         order.extend(point_entries(l));
@@ -206,6 +237,8 @@ fn gal_layer_order() -> Vec<GalEntry> {
         order.push(Drawn(R::Zone(l)));
     }
     // The back side.
+    order.push(Drawn(R::PadBkNetnames));
+    order.push(Drawn(R::TrackNetnames(PcbLayerId::B_CU)));
     order.push(Drawn(R::PadCopper(PcbLayerId::B_CU)));
     order.push(Drawn(R::ViaCopper(PcbLayerId::B_CU)));
     order.extend(point_entries(PcbLayerId::B_CU));
@@ -298,6 +331,8 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
         R::PadPlatedHoles,
         R::PadHoleWalls,
         R::NonPlatedHoles,
+        R::PadNetnames,
+        R::ViaNetnames,
     ] {
         set_top(Drawn(l), &mut top);
     }
@@ -339,6 +374,15 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
             set_top(Drawn(R::Point(l)), &mut top);
             set_top(Drawn(R::PointRing(l)), &mut top);
         }
+        // LAYER_PAD_FR_NETNAMES and NETNAMES_LAYER_INDEX( F_Cu ), or their back twins.
+        let side = if is_front_layer(active) {
+            [R::PadFrNetnames, R::TrackNetnames(PcbLayerId::F_CU)]
+        } else {
+            [R::PadBkNetnames, R::TrackNetnames(PcbLayerId::B_CU)]
+        };
+        for l in side {
+            set_top(Drawn(l), &mut top);
+        }
         // Move the active layer to the top of the stack but below all the overlay layers.
         if !active.is_copper()
             && let Some(marker) = index_of(GalEntry::MarkerShadows)
@@ -349,12 +393,17 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
             overrides.push((Drawn(R::Zone(active)), marker + 2));
             overrides.push((Drawn(R::Point(active)), marker + 3));
             overrides.push((Drawn(R::PointRing(active)), marker + 3));
+            // "Fix up pad and via netnames to be below."
+            overrides.push((Drawn(R::PadNetnames), marker + 4));
+            overrides.push((Drawn(R::ViaNetnames), marker + 5));
         }
     }
     if active.is_copper() {
         set_top(Drawn(R::Zone(active)), &mut top);
         set_top(Drawn(R::PadCopper(active)), &mut top);
         set_top(Drawn(R::ViaCopper(active)), &mut top);
+        // Display labels for copper layers on the top.
+        set_top(Drawn(R::TrackNetnames(active)), &mut top);
     }
     set_top(Drawn(R::Point(active)), &mut top);
     set_top(Drawn(R::PointRing(active)), &mut top);
@@ -391,6 +440,12 @@ pub struct LayerMask {
     pub vias: bool,
     /// `LAYER_ZONES`: zone fills.
     pub zones: bool,
+    /// Pad numbers and net names (`LAYER_PAD_NETNAMES` and its front and back twins).
+    pub pad_netnames: bool,
+    /// Via net names (`LAYER_VIA_NETNAMES`).
+    pub via_netnames: bool,
+    /// Track net names (the `NETNAMES_LAYER_INDEX` layers).
+    pub track_netnames: bool,
 }
 
 impl LayerMask {
@@ -401,6 +456,9 @@ impl LayerMask {
             pads: true,
             vias: true,
             zones: true,
+            pad_netnames: true,
+            via_netnames: true,
+            track_netnames: true,
         }
     }
 
@@ -415,8 +473,16 @@ impl LayerMask {
 
     /// Whether a render layer is drawn. Hole layers follow the pad or via switch; pad holes
     /// stay visible while any layer is. Points and drill symbols follow their board layer.
+    ///
+    /// Net names follow their own switch. A track's net names also need its copper layer
+    /// (`SetRequired( GetNetnameLayer( layer ), layer )`); pad numbers need the pad switch
+    /// (`SetRequired( LAYER_PAD_NETNAMES, LAYER_PADS )`) and via names the via switch. Where
+    /// `PAD::ViewGetLOD` and `PCB_VIA::ViewGetLOD` ask each item whether it flashes on a shown
+    /// layer, a whole layer is asked here: front and back pad names need F.Cu or B.Cu, and the
+    /// others any copper layer.
     pub fn shows(&self, layer: RenderLayer) -> bool {
         let on = |l: PcbLayerId| l.0 >= 0 && self.layers.contains(l);
+        let any_copper = self.layers.0 & LayerSet::all_cu_mask().0 != 0;
         match layer {
             RenderLayer::Board(l) => on(l),
             RenderLayer::PadTech(l) => self.pads && on(l),
@@ -434,6 +500,11 @@ impl LayerMask {
             | RenderLayer::PointRing(l)
             | RenderLayer::DrillSymbol(l)
             | RenderLayer::Bitmap(l) => on(l),
+            RenderLayer::PadNetnames => self.pads && self.pad_netnames && any_copper,
+            RenderLayer::PadFrNetnames => self.pads && self.pad_netnames && on(PcbLayerId::F_CU),
+            RenderLayer::PadBkNetnames => self.pads && self.pad_netnames && on(PcbLayerId::B_CU),
+            RenderLayer::ViaNetnames => self.vias && self.via_netnames && any_copper,
+            RenderLayer::TrackNetnames(l) => self.track_netnames && on(l),
         }
     }
 }
@@ -462,11 +533,12 @@ mod tests {
         // 6 user-defined, 45 user, 14 front/back technical and copper, 30 inner layers, each
         // with a zone layer; pad and via copper on 32 copper layers; five hole layers; and a
         // pad layer for each of the eleven technical layers pads draw on; and a drill symbol
-        // layer, two point layers (cross and ring) and a bitmap layer for every board layer.
+        // layer, two point layers (cross and ring) and a bitmap layer for every board layer;
+        // and four pad and via net-name layers and one for each copper layer's tracks.
         let board_layers = 6 + 45 + 14 + 30;
         assert_eq!(
             order.len(),
-            (6 + 45 + 14 + 30) * 2 + 32 * 2 + 5 + PAD_TECH_LAYERS.len() + board_layers * 4
+            (6 + 45 + 14 + 30) * 2 + 32 * 2 + 5 + PAD_TECH_LAYERS.len() + board_layers * 4 + 4 + 32
         );
     }
 
@@ -478,10 +550,18 @@ mod tests {
         assert!(at(&order, RenderLayer::Board(inner(1))) < edge);
         assert!(at(&order, RenderLayer::Board(PcbLayerId::B_CU)) < edge);
         assert!(edge < at(&order, RenderLayer::Board(PcbLayerId::F_FAB)));
-        // Holes are drawn last of all but the active layer's points.
+        // Pad and via names are drawn last of all, then the active layer's points, then the
+        // holes.
         let n = order.len();
-        assert_eq!(order[n - 3], RenderLayer::ViaHoles);
-        assert_eq!(order[n - 1], RenderLayer::PointRing(PcbLayerId::F_CU));
+        assert_eq!(order[n - 1], RenderLayer::PadNetnames);
+        assert_eq!(order[n - 2], RenderLayer::ViaNetnames);
+        assert_eq!(order[n - 3], RenderLayer::PointRing(PcbLayerId::F_CU));
+        assert_eq!(order[n - 5], RenderLayer::ViaHoles);
+        // F.Cu's track and pad names sit over its copper, under the holes.
+        let names = at(&order, RenderLayer::TrackNetnames(PcbLayerId::F_CU));
+        assert_eq!(at(&order, RenderLayer::PadFrNetnames), names + 1);
+        assert!(names > at(&order, RenderLayer::PadCopper(PcbLayerId::F_CU)));
+        assert!(names < at(&order, RenderLayer::ViaHoles));
     }
 
     #[test]
@@ -538,5 +618,51 @@ mod tests {
         // Its pads' shapes sit just under it, and its zones under those.
         assert_eq!(order[n - 2], RenderLayer::PadTech(PcbLayerId::F_SILKS));
         assert_eq!(order[n - 3], RenderLayer::Zone(PcbLayerId::F_SILKS));
+    }
+
+    /// Each kind of net name has its own switch; track names also follow their copper layer
+    /// and pad names the pad switch, and none of them plot.
+    #[test]
+    fn netnames_layer_toggle() {
+        use RenderLayer as R;
+        let all = LayerMask::all();
+        let names = [
+            R::PadNetnames,
+            R::PadFrNetnames,
+            R::PadBkNetnames,
+            R::ViaNetnames,
+            R::TrackNetnames(PcbLayerId::F_CU),
+            R::TrackNetnames(inner(3)),
+        ];
+        for l in names {
+            assert!(all.shows(l), "{l:?}");
+            assert!(!l.plotted(), "{l:?}");
+            assert!(l.is_netname());
+        }
+        let mut mask = all;
+        mask.pad_netnames = false;
+        assert!(!mask.shows(R::PadNetnames) && !mask.shows(R::PadFrNetnames));
+        assert!(mask.shows(R::ViaNetnames) && mask.shows(R::TrackNetnames(PcbLayerId::F_CU)));
+        let mut mask = all;
+        mask.track_netnames = false;
+        assert!(!mask.shows(R::TrackNetnames(PcbLayerId::B_CU)));
+        assert!(mask.shows(R::PadBkNetnames));
+        let mut mask = all;
+        mask.via_netnames = false;
+        assert!(!mask.shows(R::ViaNetnames) && mask.shows(R::PadNetnames));
+        // Hiding F.Cu hides its track names and its own pads' names, not the back's.
+        let mut mask = all;
+        mask.layers = LayerSet(mask.layers.0 & !(1u128 << PcbLayerId::F_CU.0));
+        assert!(!mask.shows(R::TrackNetnames(PcbLayerId::F_CU)));
+        assert!(!mask.shows(R::PadFrNetnames));
+        assert!(mask.shows(R::PadBkNetnames) && mask.shows(R::PadNetnames));
+        // The pad switch takes the pad names with it.
+        let mut mask = all;
+        mask.pads = false;
+        assert!(!mask.shows(R::PadNetnames) && !mask.shows(R::PadBkNetnames));
+        // With no copper layer shown, no pad or via names.
+        let mut mask = all;
+        mask.layers = LayerSet(mask.layers.0 & !LayerSet::all_cu_mask().0);
+        assert!(!mask.shows(R::PadNetnames) && !mask.shows(R::ViaNetnames));
     }
 }

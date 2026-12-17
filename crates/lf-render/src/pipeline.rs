@@ -10,6 +10,11 @@
 //! first triangle at a pixel win, so overlapping items on one layer don't darken where they
 //! overlap; later layers sit nearer and blend over earlier ones.
 //!
+//! Net names show only when zoomed in. Their meshes come with their indices ordered by each
+//! item's `ViewGetLOD` scale, so a frame draws the prefix of items whose scale is below the
+//! view's (`VIEW::IsShownAtScale`), and skips the draw call when none is. The view's scale
+//! is [`Camera::view_scale`], for a window and for a picture alike.
+//!
 //! Reference images draw on their bitmap layers as textured quads, with a pipeline of their
 //! own that WebGL2 can run: an RGBA8 texture per image, sampled nearest as KiCad's OpenGL GAL
 //! does, with no mipmaps, uploaded once per image stamp.
@@ -22,7 +27,7 @@ use crate::camera::Camera;
 use crate::colors::{Color, ColorTheme};
 use crate::layers::{LayerMask, RenderLayer};
 use crate::mesh_split;
-use crate::scene::{Scene, SceneImage};
+use crate::scene::{LodRuns, Scene, SceneImage};
 
 /// How long `read_pixels` waits for the GPU before giving up.
 #[cfg(not(target_arch = "wasm32"))]
@@ -91,6 +96,29 @@ struct GpuChunk {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
+    /// For a mesh with levels of detail: each level, lowest first, with the number of indices
+    /// that draw once the view's scale is above it. Empty when every index always draws.
+    lods: Vec<(f64, u32)>,
+}
+
+impl GpuChunk {
+    /// How many of the chunk's indices draw at view scale `scale`.
+    fn drawn(&self, scale: f64) -> u32 {
+        drawn_count(&self.lods, self.count, scale)
+    }
+}
+
+/// The indices that draw at view scale `scale`, for `count` indices whose levels of detail are
+/// `lods` (see [`GpuChunk::lods`]): those of every level below the scale, as
+/// `VIEW::IsShownAtScale` keeps an item when `lod < scale`.
+fn drawn_count(lods: &[(f64, u32)], count: u32, scale: f64) -> u32 {
+    if lods.is_empty() {
+        return count;
+    }
+    match lods.partition_point(|(lod, _)| *lod < scale) {
+        0 => 0,
+        k => lods[k - 1].1,
+    }
 }
 
 /// A reference image on the GPU: its texture's bind group and its quad.
@@ -421,13 +449,17 @@ impl Renderer {
                 images.entry(gpu.layer).or_default().push(image.stamp);
             }
         }
+        let scale = camera.view_scale();
         let layers: Vec<RenderLayer> = scene
             .draw_order()
             .iter()
             .copied()
             .filter(|l| {
                 visible.shows(*l)
-                    && (self.meshes.get(l).is_some_and(|m| !m.chunks.is_empty())
+                    && (self
+                        .meshes
+                        .get(l)
+                        .is_some_and(|m| m.chunks.iter().any(|c| c.drawn(scale) > 0))
                         || images.contains_key(l))
             })
             .collect();
@@ -512,9 +544,13 @@ impl Renderer {
                 };
                 pass.set_pipeline(&self.pipeline);
                 for chunk in &mesh.chunks {
+                    let count = chunk.drawn(scale);
+                    if count == 0 {
+                        continue;
+                    }
                     pass.set_vertex_buffer(0, chunk.vertices.slice(..));
                     pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..chunk.count, 0, 0..1);
+                    pass.draw_indexed(0..count, 0, 0..1);
                 }
             }
         }
@@ -613,13 +649,28 @@ impl Renderer {
                 self.meshes.remove(layer);
                 continue;
             }
-            let chunks = if mesh_split::fits(mesh.vertices().len(), mesh.indices().len(), limit) {
-                vec![self.upload_chunk(mesh.vertices(), mesh.indices())]
-            } else {
-                mesh_split::split_mesh(mesh.vertices(), mesh.indices(), limit)
-                    .iter()
-                    .map(|c| self.upload_chunk(&c.vertices, &c.indices))
-                    .collect()
+            let chunks = match mesh.lod_runs() {
+                None => self.upload_chunks(mesh.vertices(), mesh.indices(), limit),
+                Some(LodRuns { indices, runs }) => {
+                    if mesh_split::fits(mesh.vertices().len(), indices.len(), limit) {
+                        let mut chunk = self.upload_chunk(mesh.vertices(), &indices);
+                        chunk.lods = runs;
+                        vec![chunk]
+                    } else {
+                        // Too big for one buffer: each level's run on its own.
+                        let mut chunks = Vec::new();
+                        let mut first = 0;
+                        for (lod, end) in runs {
+                            let run = &indices[first as usize..end as usize];
+                            first = end;
+                            for mut chunk in self.upload_chunks(mesh.vertices(), run, limit) {
+                                chunk.lods = vec![(lod, chunk.count)];
+                                chunks.push(chunk);
+                            }
+                        }
+                        chunks
+                    }
+                }
             };
             self.meshes.insert(
                 *layer,
@@ -733,6 +784,18 @@ impl Renderer {
         })
     }
 
+    /// A mesh as one chunk, or as several when it is too big for a buffer of `limit` bytes.
+    fn upload_chunks(&self, vertices: &[[f32; 2]], indices: &[u32], limit: u64) -> Vec<GpuChunk> {
+        if mesh_split::fits(vertices.len(), indices.len(), limit) {
+            vec![self.upload_chunk(vertices, indices)]
+        } else {
+            mesh_split::split_mesh(vertices, indices, limit)
+                .iter()
+                .map(|c| self.upload_chunk(&c.vertices, &c.indices))
+                .collect()
+        }
+    }
+
     fn upload_chunk(&self, vertices: &[[f32; 2]], indices: &[u32]) -> GpuChunk {
         GpuChunk {
             vertices: upload_buffer(
@@ -750,6 +813,7 @@ impl Renderer {
                 wgpu::BufferUsages::INDEX,
             ),
             count: indices.len() as u32,
+            lods: Vec::new(),
         }
     }
 
@@ -1106,5 +1170,83 @@ mod tests {
         scene.update_items(&board, &[img]);
         renderer.draw(&scene, &camera, &all).unwrap();
         assert!(renderer.images.is_empty());
+    }
+
+    /// Net names carry their `ViewGetLOD` scale: a frame below it leaves them out, a frame
+    /// above draws them. A track 2 mm wide shows its name above scale 2 (`4 mm / 2 mm`).
+    #[test]
+    fn lod_hides_below_threshold() {
+        use lf_board::{Board, BoardItem, Header, Kiid, PcbLayerId, Track};
+        use lf_geom::{Vector2I, mm_to_iu};
+        let mut board = Board::new(Header {
+            version: 20261031,
+            generator: "pcbnew".into(),
+            generator_version: None,
+        });
+        let track = Track {
+            start: Vector2I::new(mm_to_iu(-15.0), 0),
+            end: Vector2I::new(mm_to_iu(15.0), 0),
+            width: mm_to_iu(2.0),
+            layer: PcbLayerId::F_CU,
+            net: Some("GND".into()),
+            ..Track::default()
+        };
+        board
+            .add_item(Kiid::from_bytes([1; 16]), BoardItem::Track(track))
+            .unwrap();
+        let mut scene = Scene::build(&board);
+        let at = |scale: f64| Camera {
+            center_iu: (0.0, 0.0),
+            iu_per_px: Camera::iu_per_px_at_scale(scale),
+        };
+        // Laid out for the view above the threshold; the frame below it draws the same scene.
+        scene.set_view(&board, at(2.1).viewport((256.0, 64.0)), 2.1);
+        let names = RenderLayer::TrackNetnames(PcbLayerId::F_CU);
+        let mesh = scene.mesh(names).expect("the track's name");
+        let LodRuns {
+            indices,
+            runs: lods,
+        } = mesh.lod_runs().expect("names have a level of detail");
+        assert_eq!(lods, vec![(2.0, indices.len() as u32)]);
+        let count = indices.len() as u32;
+        // `VIEW::IsShownAtScale`: shown when the level is below the scale.
+        assert_eq!(drawn_count(&lods, count, at(1.99).view_scale()), 0);
+        assert_eq!(drawn_count(&lods, count, at(2.0).view_scale()), 0);
+        assert_eq!(drawn_count(&lods, count, at(2.01).view_scale()), count);
+        // A mesh with no levels always draws.
+        assert_eq!(drawn_count(&[], 9, 0.0), 9);
+        // Levels draw as a prefix: the lowest first.
+        let two = [(1.0, 6), (3.0, 15)];
+        assert_eq!(drawn_count(&two, 15, 2.0), 6);
+        assert_eq!(drawn_count(&two, 15, 4.0), 15);
+
+        // On the GPU: the name's light pixels (F.Cu is red, the board dark blue) appear only
+        // above the scale. Without an adapter this part is skipped, unless
+        // `LEADFRAME_REQUIRE_RENDER` is set.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut renderer = match pollster::block_on(Renderer::new_offscreen((256, 64))) {
+                Ok(renderer) => renderer,
+                Err(why) => {
+                    let required = std::env::var("LEADFRAME_REQUIRE_RENDER")
+                        .is_ok_and(|v| !v.is_empty() && v != "0");
+                    assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+                    println!("skipping the frames: {why}");
+                    return;
+                }
+            };
+            let mut light = |scale: f64| {
+                renderer
+                    .draw(&scene, &at(scale), &LayerMask::all())
+                    .unwrap();
+                let pixels = renderer.read_pixels().unwrap();
+                pixels
+                    .chunks(4)
+                    .filter(|p| p[1] > 150 && p[2] > 150)
+                    .count()
+            };
+            assert_eq!(light(1.9), 0, "no name below the scale");
+            assert!(light(2.1) > 20, "the name above the scale");
+        }
     }
 }
