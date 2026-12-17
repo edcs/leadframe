@@ -291,7 +291,7 @@ export type Delta = {
  */
 export type Drill = {
   /**
-   * How far the pad's shape sits from its hole, in the pad's own axes before it turns.
+   * How far the pad's shape sits from its hole, in the pad's own axes before it turns, with Y down whatever the frame.
    */
   offset_mm: PointMm;
   /**

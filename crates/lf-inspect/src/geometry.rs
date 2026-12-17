@@ -56,7 +56,8 @@ pub struct Drill {
     pub shape: String,
     /// The hole's width and height before the pad turns.
     pub size_mm: PointMm,
-    /// How far the pad's shape sits from its hole, in the pad's own axes before it turns.
+    /// How far the pad's shape sits from its hole, in the pad's own axes before it turns,
+    /// with Y down whatever the frame.
     pub offset_mm: PointMm,
 }
 
