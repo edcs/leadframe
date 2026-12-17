@@ -301,6 +301,18 @@ impl Viewer {
         inspect::apply_preset(&mut self.replica, name).map_err(js_error)
     }
 
+    /// Works on the net-name layout the last view change left pending for about `budget_ms`
+    /// milliseconds. Returns 0 when nothing is pending, 1 when more work remains and 2 when
+    /// finished names were swapped in, so the next frame shows them.
+    pub fn step(&mut self, budget_ms: f64) -> u8 {
+        let budget = std::time::Duration::from_secs_f64(budget_ms.clamp(0.0, 1000.0) / 1000.0);
+        match self.replica.step(budget) {
+            lf_render::StepResult::Idle => 0,
+            lf_render::StepResult::Working => 1,
+            lf_render::StepResult::Swapped => 2,
+        }
+    }
+
     /// Draws a frame.
     pub fn render(&mut self) -> Result<(), JsValue> {
         let Some(renderer) = &mut self.renderer else {

@@ -191,6 +191,11 @@ describe('previews', () => {
 });
 
 describe('the view', () => {
+  it('step_reports_idle_on_an_empty_board', () => {
+    const empty = Viewer.headless(800, 600);
+    expect(empty.step(4)).toBe(0);
+  });
+
   it('picks the footprint under a pixel after fit', () => {
     viewer.fit();
     const fps = viewer.footprints() as Footprint[];

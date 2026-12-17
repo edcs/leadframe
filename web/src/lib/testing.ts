@@ -226,7 +226,17 @@ export class FakeViewer {
   }
   resize(_w: number, _h: number) {}
   set_pixel_ratio(_r: number) {}
-  render() {}
+  render() {
+    this.calls.push('render');
+  }
+  /** What the next `step` calls answer, in order; 0 (idle) once it runs out. */
+  stepResults: number[] = [];
+  stepBudgets: number[] = [];
+  step(budgetMs: number) {
+    this.stepBudgets.push(budgetMs);
+    this.calls.push('step');
+    return this.stepResults.shift() ?? 0;
+  }
   fit() {
     this.calls.push('fit');
   }

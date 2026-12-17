@@ -88,6 +88,9 @@ export interface ViewerLike {
   nets(filter?: string | null): NetList;
   /** The nets whose names contain the text, ignoring case: `list_nets`'s `name_contains`. */
   nets_matching(contains: string): NetList;
+  /** Works on the net-name layout for about `budgetMs`: 0 when nothing is pending, 1 while
+   * more work remains, 2 when finished names were swapped in (draw again). */
+  step(budgetMs: number): number;
   to_screen(x: number, y: number): Float64Array | number[];
   /** `{x, y}`: the board point under a canvas pixel, in mm in the frame. */
   cursor(px: number, py: number, frameJson: string): { x: number; y: number };
