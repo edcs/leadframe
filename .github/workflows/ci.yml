@@ -41,7 +41,7 @@ jobs:
         env:
           LEADFRAME_REQUIRE_RENDER: "1"
       - name: The committed stroke font matches KiCad's source
-        run: cargo xtask gen-font && git diff --exit-code -- crates/lf-render/src/font/
+        run: cargo xtask gen-font && git diff --exit-code -- crates/lf-board/src/font/
 
   schema:
     runs-on: ubuntu-latest
@@ -60,7 +60,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: >-
           cargo build --target wasm32-unknown-unknown
-          -p lf-sexpr -p lf-geom -p lf-board -p lf-pcb-io -p lf-commit -p lf-api -p lf-render -p lf-wasm
+          -p lf-sexpr -p lf-geom -p lf-board -p lf-inspect -p lf-pcb-io -p lf-commit -p lf-api -p lf-render -p lf-wasm
 
   web:
     runs-on: ubuntu-latest

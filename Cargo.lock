@@ -883,6 +883,7 @@ dependencies = [
  "lf-board",
  "lf-commit",
  "lf-geom",
+ "lf-inspect",
  "lf-pcb-io",
  "lf-sexpr",
  "schemars",
@@ -929,6 +930,18 @@ dependencies = [
 [[package]]
 name = "lf-geom"
 version = "0.0.0"
+
+[[package]]
+name = "lf-inspect"
+version = "0.0.0"
+dependencies = [
+ "lf-board",
+ "lf-geom",
+ "lf-pcb-io",
+ "schemars",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "lf-pcb-io"

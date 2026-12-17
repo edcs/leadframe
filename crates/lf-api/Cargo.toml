@@ -10,6 +10,7 @@ publish = false
 lf-board = { path = "../lf-board" }
 lf-commit = { path = "../lf-commit" }
 lf-geom = { path = "../lf-geom" }
+lf-inspect = { path = "../lf-inspect" }
 lf-pcb-io = { path = "../lf-pcb-io" }
 lf-sexpr = { path = "../lf-sexpr" }
 schemars = "1.2.3"

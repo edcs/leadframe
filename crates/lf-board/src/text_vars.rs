@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use lf_board::{Board, BoardItem, Footprint, PcbLayerId};
+use crate::{Board, BoardItem, Footprint, PcbLayerId};
 
 /// `ADVANCED_CFG::m_ResolveTextRecursionDepth`.
 const MAX_DEPTH: i32 = 6;
@@ -19,7 +19,7 @@ const ESC_AT: &str = "<<<ESC_AT:";
 
 /// What the text of an item is resolved against.
 #[derive(Clone, Copy)]
-pub(crate) struct TextEnv<'a> {
+pub struct TextEnv<'a> {
     pub board: &'a Board,
     /// The project's `text_variables`.
     pub variables: &'a BTreeMap<String, String>,
@@ -37,18 +37,13 @@ enum Finish {
 /// `PCB_TEXT::GetShownText( FOR_CANVAS )` and `PCB_FIELD::GetShownText( FOR_CANVAS )`: the
 /// text with escapes undone and variables resolved. `layer` is the item's layer (`${LAYER}`),
 /// and `fp` its footprint.
-pub(crate) fn shown_text(
-    env: &TextEnv,
-    raw: &str,
-    layer: PcbLayerId,
-    fp: Option<&Footprint>,
-) -> String {
+pub fn shown_text(env: &TextEnv, raw: &str, layer: PcbLayerId, fp: Option<&Footprint>) -> String {
     shown(env, raw, layer, fp, 0, Finish::Canvas, None)
 }
 
 /// [`shown_text`] for a table cell: `extra` resolves `ROW`, `COL` and `ADDR` first
 /// (`tableCellResolver`).
-pub(crate) fn shown_cell_text(
+pub fn shown_cell_text(
     env: &TextEnv,
     raw: &str,
     layer: PcbLayerId,
@@ -109,7 +104,7 @@ fn finalize(text: &mut String, finish: Finish) {
 /// `UnescapeString`: `{dblquote}`, `{quote}`, `{lt}`, `{gt}`, `{backslash}`, `{slash}`,
 /// `{bar}`, `{comma}`, `{colon}`, `{space}`, `{dollar}`, `{tab}`, `{return}` and `{brace}` turn
 /// into the character they name, except straight after `$`, `~`, `^` or `_`.
-pub(crate) fn unescape_string(source: &str) -> String {
+pub fn unescape_string(source: &str) -> String {
     let s: Vec<char> = source.chars().collect();
     // The smallest escape is three characters.
     if s.len() <= 2 {
@@ -325,7 +320,7 @@ fn expand_text_vars(source: &str, resolver: &dyn Fn(&mut String) -> bool, depth:
 /// footprint, in another footprint (`BOARD::ResolveTextVar`'s `REF:TOKEN`), or on the board
 /// (title block, project variables and board properties).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct TextReads {
+pub struct TextReads {
     /// Reference designators of other footprints the text reads, lower-cased; `*` when the
     /// designator is itself computed.
     pub cross: std::collections::BTreeSet<String>,
@@ -409,7 +404,7 @@ impl TextReads {
 }
 
 /// `FOOTPRINT::GetField( name )`.
-fn field_text<'a>(board: &'a Board, fp: &Footprint, name: &str) -> Option<&'a lf_board::Field> {
+fn field_text<'a>(board: &'a Board, fp: &Footprint, name: &str) -> Option<&'a crate::Field> {
     fp.fields.iter().find_map(|id| match board.item(id) {
         Some(BoardItem::Field(f)) if f.name() == name => Some(&**f),
         _ => None,
@@ -417,7 +412,7 @@ fn field_text<'a>(board: &'a Board, fp: &Footprint, name: &str) -> Option<&'a lf
 }
 
 /// A field's shown text for another text to include (`GetShownText( INTERNAL )`).
-fn field_shown(env: &TextEnv, fp: &Footprint, field: &lf_board::Field, depth: i32) -> String {
+fn field_shown(env: &TextEnv, fp: &Footprint, field: &crate::Field, depth: i32) -> String {
     shown(
         env,
         &field.text.text.text,

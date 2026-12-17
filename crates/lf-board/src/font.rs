@@ -1,4 +1,4 @@
-// Ported from KiCad: common/font/stroke_font.cpp (STROKE_FONT::loadNewStrokeFont, GetInterline, GetTextAsGlyphs), common/font/glyph.cpp (STROKE_GLYPH::Transform), common/font/font.cpp (FONT::Draw, getLinePositions, drawMarkup, drawSingleLineText, boundingBoxSingleLine), include/font/font.h (ITALIC_TILT), include/font/font_metrics.h (METRICS), include/font/stroke_font.h (the super and subscript constants), common/newstroke_font.cpp (the glyph table, through `cargo xtask gen-font`), pcbnew/pcb_painter.cpp (PCB_PAINTER::strokeText) @ 2608f6001b
+// Ported from KiCad: common/font/stroke_font.cpp (STROKE_FONT::loadNewStrokeFont, GetInterline, GetTextAsGlyphs), common/font/glyph.cpp (STROKE_GLYPH::Transform), common/font/font.cpp (FONT::Draw, getLinePositions, drawMarkup, drawSingleLineText, boundingBoxSingleLine, StringBoundaryLimits), include/font/font.h (ITALIC_TILT), include/font/font_metrics.h (METRICS), include/font/stroke_font.h (the super and subscript constants), common/newstroke_font.cpp (the glyph table, through `cargo xtask gen-font`), pcbnew/pcb_painter.cpp (PCB_PAINTER::strokeText) @ 2608f6001b
 // Deliberate differences: the glyph table is the strings of newstroke_font.cpp in a binary file, decoded when a glyph is first used rather than all at once at start-up; glyphs below U+0100 are kept after decoding. A glyph's strokes are `(f64, f64)` polylines and a text's strokes come back as polylines, because the GAL draws them as doubles; `stroke_text` rounds them to the nearest nanometre. Underline and hover are left out, as a board file can't set them. The text's angle is an argument instead of the attributes' `angle`, so a caller can pass a footprint field's draw rotation. `stroke_polylines` includes the half-pen shift `PCB_PAINTER::strokeText` applies before it calls `FONT::Draw`. Outline fonts aren't loaded: a text in one with no stored glyph cache falls back to this font.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -19,8 +19,8 @@ mod markup;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-use lf_board::TextAttributes;
-use lf_board::eda_text::{HorizAlign, VertAlign};
+use crate::TextAttributes;
+use crate::eda_text::{HorizAlign, VertAlign};
 use lf_geom::{EdaAngle, Vector2I, ki_round, rotate_point_f64};
 
 use markup::{Kind, Node};
@@ -235,15 +235,36 @@ struct Placement {
     origin: Vector2I,
 }
 
+/// A bounding box as `[x_min, y_min, x_max, y_max]`, or `None` before anything is in it, as
+/// a `BOX2I` that hasn't been set.
+type Bounds = Option<[i32; 4]>;
+
+/// `BOX2I::Merge`: a box that hasn't been set takes the other box whole.
+fn merge_bounds(bounds: &mut Bounds, other: [i32; 4]) {
+    *bounds = Some(match *bounds {
+        None => other,
+        Some(b) => [
+            b[0].min(other[0]),
+            b[1].min(other[1]),
+            b[2].max(other[2]),
+            b[3].max(other[3]),
+        ],
+    });
+}
+
 /// `STROKE_FONT::GetTextAsGlyphs`: lays a run out from `position` and returns where the next
-/// run starts. With `out` set, the glyph strokes are added to it.
+/// run starts. With `out` set, the glyph strokes are added to it; with `bbox` set, the run's
+/// box is merged into it.
 fn text_as_glyphs(
     text: &str,
     at: &Placement,
     position: Vector2I,
     style: u32,
     mut out: Option<&mut Strokes>,
+    bbox: Option<&mut Bounds>,
 ) -> Vector2I {
+    // `INTER_CHAR`: the gap after a glyph, which the run's box leaves out.
+    const INTER_CHAR: f64 = 0.2;
     let size = at.size;
     let mut cursor = position;
     let mut glyph_size = (f64::from(size.x), f64::from(size.y));
@@ -313,6 +334,21 @@ fn text_as_glyphs(
         char_count = char_count.wrapping_add(1);
     }
 
+    if let Some(bbox) = bbox {
+        // `SetOrigin( aPosition ); SetEnd( ... ); Normalize()`.
+        let end_x = cursor.x.wrapping_sub(ki_round(glyph_size.0 * INTER_CHAR));
+        let end_y = (f64::from(cursor.y) - glyph_size.1) as i32;
+        merge_bounds(
+            bbox,
+            [
+                position.x.min(end_x),
+                position.y.min(end_y),
+                position.x.max(end_x),
+                position.y.max(end_y),
+            ],
+        );
+    }
+
     Vector2I::new(cursor.x, position.y)
 }
 
@@ -324,6 +360,7 @@ fn draw_markup(
     at: &Placement,
     style: u32,
     mut out: Option<&mut Strokes>,
+    mut bbox: Option<&mut Bounds>,
 ) -> Vector2I {
     let mut next = position;
     let mut style = style;
@@ -336,11 +373,25 @@ fn draw_markup(
         }
         overbar = node.kind == Kind::Overbar;
         if node.has_content() {
-            next = text_as_glyphs(&node.text, at, next, style, out.as_deref_mut());
+            next = text_as_glyphs(
+                &node.text,
+                at,
+                next,
+                style,
+                out.as_deref_mut(),
+                bbox.as_deref_mut(),
+            );
         }
     }
     for child in &node.children {
-        next = draw_markup(child, next, at, style, out.as_deref_mut());
+        next = draw_markup(
+            child,
+            next,
+            at,
+            style,
+            out.as_deref_mut(),
+            bbox.as_deref_mut(),
+        );
     }
     if overbar && let Some(out) = out {
         // The bar is shortened a little so its rounded ends don't make it over-long.
@@ -372,7 +423,7 @@ fn draw_line(
     out: Option<&mut Strokes>,
 ) -> Vector2I {
     let root = markup::parse(line);
-    draw_markup(&root, position, at, style, out)
+    draw_markup(&root, position, at, style, out, None)
 }
 
 /// `wxStringSplit( text, lines, '\n' )`: each `\n` ends a line, and a last line with nothing
@@ -500,6 +551,40 @@ pub fn stroke_text(
         .collect()
 }
 
+/// `FONT::StringBoundaryLimits` for the stroke font: the size of a line's box, laid out at
+/// the origin and grown by one and a half pen widths to take in the pen and diacriticals.
+pub fn string_boundary_limits(
+    text: &str,
+    size: Vector2I,
+    thickness: i32,
+    italic: bool,
+) -> Vector2I {
+    let at = Placement {
+        size,
+        angle: EdaAngle::ANGLE_0,
+        mirror: false,
+        origin: Vector2I::default(),
+    };
+    let style = if italic { STYLE_ITALIC } else { 0 };
+    let mut bbox: Bounds = None;
+    let root = markup::parse(text);
+    draw_markup(
+        &root,
+        Vector2I::default(),
+        &at,
+        style,
+        None,
+        Some(&mut bbox),
+    );
+    let [x0, y0, x1, y1] = bbox.unwrap_or([0; 4]);
+    // `BOX2I::Inflate( KiROUND( aThickness * 1.5 ) )` grows each side.
+    let grow = ki_round(f64::from(thickness) * 1.5);
+    Vector2I::new(
+        x1.wrapping_sub(x0).wrapping_add(grow.wrapping_mul(2)),
+        y1.wrapping_sub(y0).wrapping_add(grow.wrapping_mul(2)),
+    )
+}
+
 /// `wxStringTokenizer( text, " ", wxTOKEN_RET_DELIMS )`: a token ends after each space, which
 /// stays on it; what follows the last space is the last token.
 fn tokens_keeping_spaces(text: &str) -> Vec<String> {
@@ -525,7 +610,7 @@ fn run_width(text: &str, size: Vector2I, style: u32) -> i32 {
         mirror: false,
         origin: Vector2I::default(),
     };
-    text_as_glyphs(text, &at, Vector2I::default(), style, None).x
+    text_as_glyphs(text, &at, Vector2I::default(), style, None, None).x
 }
 
 /// `wordbreakMarkup` (the free function of `font.cpp`): breaks marked-up text into "words": a

@@ -10,22 +10,7 @@ use lf_commit::Origin;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// A point in millimetres, in absolute board coordinates (Y points down).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct PointMm {
-    pub x: f64,
-    pub y: f64,
-}
-
-/// An axis-aligned box in millimetres, in absolute board coordinates (Y points down, so
-/// `y_min` is the top edge).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct BoxMm {
-    pub x_min: f64,
-    pub y_min: f64,
-    pub x_max: f64,
-    pub y_max: f64,
-}
+pub use lf_inspect::frame::{BoxMm, PointMm};
 
 /// An open board. Returned by `open_board`, and listed by `list_open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

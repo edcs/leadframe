@@ -10,36 +10,18 @@ use lf_board::{
     BoardItem, EdaText, FillMode, Footprint, HorizAlign, PcbLayerId, ShapeKind, Table, TextBox,
     VertAlign,
 };
-use lf_geom::{EdaAngle, TransformTrs, Vector2I, ki_round};
+use lf_geom::{EdaAngle, TransformTrs, Vector2I};
 
 use super::{Context, Sink, point, poly_contours};
-use crate::font;
 use crate::layers::RenderLayer;
-use crate::text_vars::{TextEnv, shown_cell_text, shown_text};
+use lf_board::font;
+use lf_board::pcb_text::{scaled_size, scaled_thickness};
+use lf_board::text_vars::{TextEnv, shown_cell_text, shown_text};
 
 fn env<'a>(ctx: &'a Context) -> TextEnv<'a> {
     TextEnv {
         board: ctx.board,
         variables: ctx.variables,
-    }
-}
-
-/// `PCB_TEXT::GetTextSize`: the library size scaled by the footprint's scale.
-fn scaled_size(lib: Vector2I, t: Option<&TransformTrs>) -> Vector2I {
-    match t {
-        Some(t) => Vector2I::new(
-            ki_round(f64::from(lib.x) * t.scale_x.abs()),
-            ki_round(f64::from(lib.y) * t.scale_y.abs()),
-        ),
-        None => lib,
-    }
-}
-
-/// `PCB_TEXT::GetTextThickness`.
-fn scaled_thickness(lib: i32, t: Option<&TransformTrs>) -> i32 {
-    match t {
-        Some(t) => ki_round(f64::from(lib) * (t.scale_x.abs() + t.scale_y.abs()) * 0.5),
-        None => lib,
     }
 }
 

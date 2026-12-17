@@ -1,12 +1,12 @@
-// Ported from KiCad: common/eda_text.cpp (EDA_TEXT, Compare), include/eda_text.h, include/font/text_attributes.h, common/font/text_attributes.cpp (TEXT_ATTRIBUTES, Compare), libs/kimath/include/geometry/eda_angle.h (EDA_ORIENTATION) @ 2608f6001b
-// Deliberate differences: a text's font is its face name as the file wrote it; KiCad resolves the name to a font object after loading, which Leadframe doesn't do. Colour, underline, hyperlink, hover and the multiline flag are left out because a board file can't set them. Cached glyph shapes are kept as the file wrote them and never regenerated. The bounding-box and shown-text caches are not ported.
+// Ported from KiCad: common/eda_text.cpp (EDA_TEXT, Compare, GetTextBox), include/eda_text.h, include/font/text_attributes.h, common/font/text_attributes.cpp (TEXT_ATTRIBUTES, Compare), libs/kimath/include/geometry/eda_angle.h (EDA_ORIENTATION) @ 2608f6001b
+// Deliberate differences: a text's font is its face name as the file wrote it; KiCad resolves the name to a font object after loading, which Leadframe doesn't do. Colour, underline, hyperlink, hover and the multiline flag are left out because a board file can't set them. Cached glyph shapes are kept as the file wrote them and never regenerated. The bounding-box and shown-text caches are not ported. GetTextBox measures with the stroke font whatever the text's font, as Leadframe has no outline fonts.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Text attributes shared by board text, text boxes and footprint text.
 
 use std::cmp::Ordering;
 
-use lf_geom::{EdaAngle, ShapePolySet, Vector2I, ki_round};
+use lf_geom::{Box2I, EdaAngle, ShapePolySet, Vector2I, ki_round};
 
 /// `DEFAULT_SIZE_TEXT`: the default text height in mils.
 pub const DEFAULT_SIZE_TEXT: i32 = 50;
@@ -208,6 +208,80 @@ impl EdaText {
         // Clip pen size for small texts.
         let max = ki_round(f64::from(size.x.abs().min(size.y.abs())) * 0.25);
         pen.min(max)
+    }
+
+    /// `GetTextBox( nullptr, -1 )` in the stroke font: the box of every line, before the
+    /// text's rotation, for a text drawn at `draw_pos` with `size` and pen width `pen` (see
+    /// [`EdaText::effective_pen_width`]). `shown` is the text with its variables resolved, and
+    /// `multiline` is `IsMultilineAllowed`, which a board text and field have.
+    pub fn text_box(
+        &self,
+        shown: &str,
+        draw_pos: Vector2I,
+        size: Vector2I,
+        pen: i32,
+        multiline: bool,
+    ) -> Box2I {
+        let attrs = &self.attributes;
+        // `wxStringSplit( text, strings, '\n' )`: a last line with nothing in it isn't kept.
+        let mut strings: Vec<&str> = shown.split('\n').collect();
+        if strings.last().is_some_and(|l| l.is_empty()) {
+            strings.pop();
+        }
+        let text = if multiline {
+            strings.first().copied().unwrap_or(shown)
+        } else {
+            shown
+        };
+        let extents = crate::font::string_boundary_limits(text, size, pen, attrs.italic);
+        let mut textsize = extents;
+        let fudge = ki_round(f64::from(extents.y) * 0.17);
+        textsize.y = textsize.y.wrapping_add(fudge);
+        let interline = ki_round(crate::font::interline(f64::from(size.y)) * attrs.line_spacing);
+        let overbar_offset = if text.contains("~{") {
+            extents.y / 6
+        } else {
+            0
+        };
+        if multiline && strings.len() > 1 {
+            for line in &strings[1..] {
+                let e = crate::font::string_boundary_limits(line, size, pen, attrs.italic);
+                textsize.x = textsize.x.max(e.x);
+            }
+            // Interline spacing is only between lines.
+            let between = i32::try_from(strings.len() - 1).unwrap_or(i32::MAX);
+            textsize.y = textsize.y.wrapping_add(between.wrapping_mul(interline));
+        }
+        textsize.y = textsize.y.wrapping_add(overbar_offset);
+
+        let mut bbox = Box2I {
+            origin: draw_pos,
+            size: textsize,
+        };
+        let italic_offset = if attrs.italic {
+            ki_round(f64::from(size.y) * crate::font::ITALIC_TILT)
+        } else {
+            0
+        };
+        let width = bbox.size.x.wrapping_sub(italic_offset);
+        match attrs.h_align {
+            HorizAlign::Left if attrs.mirrored => bbox.origin.x = bbox.origin.x.wrapping_sub(width),
+            HorizAlign::Left => {}
+            HorizAlign::Center => bbox.origin.x = bbox.origin.x.wrapping_sub(width / 2),
+            HorizAlign::Right if !attrs.mirrored => {
+                bbox.origin.x = bbox.origin.x.wrapping_sub(width)
+            }
+            HorizAlign::Right => {}
+        }
+        match attrs.v_align {
+            VertAlign::Top => bbox.origin.y = bbox.origin.y.wrapping_sub(fudge),
+            VertAlign::Center => bbox.origin.y = bbox.origin.y.wrapping_sub(bbox.size.y / 2),
+            VertAlign::Bottom => {
+                bbox.origin.y = bbox.origin.y.wrapping_sub(bbox.size.y).wrapping_add(fudge)
+            }
+        }
+        bbox.normalize();
+        bbox
     }
 
     /// `MigrateLegacyBoldStrokeWidth`.

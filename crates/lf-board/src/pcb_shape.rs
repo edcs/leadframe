@@ -49,6 +49,20 @@ pub struct Ellipse {
     pub end_angle: EdaAngle,
 }
 
+impl Ellipse {
+    /// The ellipse as points, or with `arc` its arc from `start_angle` to `end_angle`, cut
+    /// fine enough for `max_error` (see `lf_geom::flatten::ellipse_points`).
+    pub fn points(&self, arc: bool, max_error: i32) -> Vec<(f64, f64)> {
+        lf_geom::flatten::ellipse_points(
+            self.center,
+            (self.major_radius, self.minor_radius),
+            self.rotation,
+            arc.then_some((self.start_angle, self.end_angle)),
+            max_error,
+        )
+    }
+}
+
 /// `PCB_SHAPE`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shape {

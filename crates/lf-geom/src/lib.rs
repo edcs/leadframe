@@ -3,8 +3,10 @@
 pub mod angle;
 pub mod arc;
 pub mod box2;
+pub mod flatten;
 pub mod mirror;
 pub mod poly;
+pub mod shape_polygon;
 pub mod transform_trs;
 pub mod units;
 pub mod vector;

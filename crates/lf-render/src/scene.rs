@@ -19,18 +19,17 @@ use lf_board::{
 mod tests;
 mod text;
 
-use lf_geom::{ShapeLineChain, ShapePolySet, TransformTrs, Vector2I};
+use lf_geom::{TransformTrs, Vector2I};
 
-use crate::convert_basic_shapes_to_polygon::{
-    RectPlacement, transform_round_chamfered_rect_to_polygon,
-};
 use crate::layers::{PAD_TECH_LAYERS, RenderLayer, draw_order};
-use crate::pad_shape::{
+use crate::tessellate::{ArcGeom, Mesh, Point, bounds_of};
+use lf_board::pad_shape::{
     PadPolygon, effective_hole_shape, round_rect_radius, solder_paste_margin,
     transform_shape_to_polygon,
 };
-use crate::tessellate::{ArcGeom, Mesh, Point, bounds_of};
-use crate::text_vars::TextReads;
+use lf_board::text_vars::TextReads;
+use lf_geom::flatten::{arc_points, bezier_points, poly_contours};
+use lf_geom::shape_polygon::{RectPlacement, transform_round_chamfered_rect_to_polygon};
 
 /// `ADVANCED_CFG::m_HoleWallThickness`: 0.020 mm, the plating drawn around a hole.
 const HOLE_WALL_THICKNESS: f64 = 20_000.0;
@@ -918,99 +917,6 @@ fn draw_shape(ctx: &Context, sink: &mut Sink, shape: &Shape, t: Option<Transform
     sink.transform = previous;
 }
 
-/// The points of a chain with its arcs cut into pieces.
-fn chain_points(chain: &ShapeLineChain, max_error: i32) -> Vec<Point> {
-    debug_assert!(chain.check().is_ok(), "{:?}", chain.check());
-    let pts = &chain.points;
-    let n = pts.len();
-    let mut out = Vec::with_capacity(n);
-    let mut i = 0;
-    while i < n {
-        let arc = chain.shapes.get(i).and_then(|&(a, b)| {
-            [b, a].into_iter().find_map(|k| {
-                let arc = chain.arcs.get(usize::try_from(k).ok()?)?;
-                let (m, e) = (pts.get(i + 1)?, pts.get(i + 2)?);
-                (pts[i] == arc.start && *m == arc.mid && *e == arc.end).then_some(*arc)
-            })
-        });
-        match arc.and_then(|a| ArcGeom::through(point(a.start), point(a.mid), point(a.end))) {
-            Some(geom) => {
-                let flat = geom.flatten(max_error);
-                out.extend_from_slice(&flat[..flat.len() - 1]);
-                i += 2;
-            }
-            None => {
-                out.push(point(pts[i]));
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
-/// A polygon set's outlines and holes, flattened.
-fn poly_contours(set: &ShapePolySet, max_error: i32) -> Vec<Vec<Point>> {
-    set.polys
-        .iter()
-        .flat_map(|poly| poly.iter())
-        .map(|chain| chain_points(chain, max_error))
-        .collect()
-}
-
-/// A cubic Bezier as points, in even steps fine enough for `max_error`.
-fn bezier_points(p: [Point; 4], max_error: i32) -> Vec<Point> {
-    let hull: f64 = p
-        .windows(2)
-        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
-        .sum();
-    let steps = ((hull / f64::from(max_error.max(1))).sqrt().ceil() as usize).clamp(2, 512);
-    (0..=steps)
-        .map(|k| {
-            let t = k as f64 / steps as f64;
-            let u = 1.0 - t;
-            let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-            (
-                a * p[0].0 + b * p[1].0 + c * p[2].0 + d * p[3].0,
-                a * p[0].1 + b * p[1].1 + c * p[2].1 + d * p[3].1,
-            )
-        })
-        .collect()
-}
-
-/// An ellipse or an elliptical arc as points: `C + R(rotation) (a cos t, b sin t)`.
-fn ellipse_points(shape: &Shape, arc: bool, max_error: i32) -> Vec<Point> {
-    let e = &shape.ellipse;
-    let (a, b) = (f64::from(e.major_radius), f64::from(e.minor_radius));
-    let (t0, mut t1) = if arc {
-        (e.start_angle.0, e.end_angle.0)
-    } else {
-        (0.0, 360.0)
-    };
-    if t1 <= t0 {
-        t1 += 360.0;
-    }
-    let segs = crate::convert_basic_shapes_to_polygon::get_arc_to_segment_count(
-        lf_geom::ki_round(a.max(b)),
-        max_error,
-        t1 - t0,
-    )
-    .max(8) as usize;
-    let c = point(e.center);
-    let (cr, sr) = {
-        // `RotatePoint` turns counter-clockwise on a Y-down screen.
-        let r = -e.rotation.0.to_radians();
-        (r.cos(), r.sin())
-    };
-    let count = if arc { segs + 1 } else { segs };
-    (0..count)
-        .map(|k| {
-            let t = (t0 + (t1 - t0) * k as f64 / segs as f64).to_radians();
-            let (x, y) = (a * t.cos(), b * t.sin());
-            (c.0 + x * cr - y * sr, c.1 + x * sr + y * cr)
-        })
-        .collect()
-}
-
 /// Draws a shape's outline and fill on `target`, through the sink's transform.
 fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLayer) {
     let err = ctx.max_error;
@@ -1090,7 +996,7 @@ fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLa
         }
         ShapeKind::Ellipse | ShapeKind::EllipseArc => {
             let arc = shape.kind == ShapeKind::EllipseArc;
-            let pts = ellipse_points(shape, arc, err);
+            let pts = shape.ellipse.points(arc, err);
             sink.draw(target, |m| {
                 if filled && !arc {
                     m.add_polygons(std::slice::from_ref(&pts));
@@ -1152,20 +1058,12 @@ fn courtyard_on(ctx: &Context, fp: &Footprint, layer: PcbLayerId) -> Vec<(Point,
         match shape.kind {
             ShapeKind::Segment => ring(&[s, e], false, &mut edges),
             ShapeKind::Rectangle => ring(&[s, (e.0, s.1), e, (s.0, e.1)], true, &mut edges),
-            ShapeKind::Arc => match ArcGeom::through(s, point(shape.arc_mid), e) {
-                Some(arc) => {
-                    let mut pts = arc.flatten(err);
-                    // Keep the exact ends so neighbouring edges meet.
-                    if let Some(first) = pts.first_mut() {
-                        *first = s;
-                    }
-                    if let Some(last) = pts.last_mut() {
-                        *last = e;
-                    }
-                    ring(&pts, false, &mut edges);
-                }
-                None => ring(&[s, e], false, &mut edges),
-            },
+            // The exact ends are kept so neighbouring edges meet.
+            ShapeKind::Arc => ring(
+                &arc_points(s, point(shape.arc_mid), e, err),
+                false,
+                &mut edges,
+            ),
             ShapeKind::Circle => {
                 let r = (e.0 - s.0).hypot(e.1 - s.1);
                 if let Some(arc) =
@@ -1188,7 +1086,7 @@ fn courtyard_on(ctx: &Context, fp: &Footprint, layer: PcbLayerId) -> Vec<(Point,
             }
             ShapeKind::Ellipse | ShapeKind::EllipseArc => {
                 let arc = shape.kind == ShapeKind::EllipseArc;
-                ring(&ellipse_points(shape, arc, err), !arc, &mut edges);
+                ring(&shape.ellipse.points(arc, err), !arc, &mut edges);
             }
         }
     }

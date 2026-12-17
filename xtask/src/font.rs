@@ -3,13 +3,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `cargo xtask gen-font`: turns the glyph table of KiCad's stroke font into
-//! `crates/lf-render/src/font/newstroke.bin`, which the renderer includes at build time so it
+//! `crates/lf-board/src/font/newstroke.bin`, which the renderer includes at build time so it
 //! never needs `vendor/` at run time.
 //!
 //! The table in `common/newstroke_font.cpp` is a C array of strings, one per character from
 //! U+0020 up. Each string is a run of two-letter pairs: the glyph's left and right edge, then
 //! its points as `<x><y>` (each a character offset from `R`), with `" R"` lifting the pen. The
-//! file keeps those strings as they are: the decoding is in `lf-render`'s `font` module, a port
+//! file keeps those strings as they are: the decoding is in `lf-board`'s `font` module, a port
 //! of `STROKE_FONT::loadNewStrokeFont`.
 //!
 //! File layout, all integers little-endian:
@@ -23,7 +23,7 @@ use std::fs;
 use std::path::Path;
 
 const SOURCE: &str = "vendor/kicad/common/newstroke_font.cpp";
-const OUTPUT: &str = "crates/lf-render/src/font/newstroke.bin";
+const OUTPUT: &str = "crates/lf-board/src/font/newstroke.bin";
 
 pub fn generate(root: &Path) -> Result<(), String> {
     let source = fs::read_to_string(root.join(SOURCE)).map_err(|e| format!("{SOURCE}: {e}"))?;
