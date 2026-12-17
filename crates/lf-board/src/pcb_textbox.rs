@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_textbox.h, pcbnew/pcb_textbox.cpp (PCB_TEXTBOX, Move, GetLegacyTextMargin, Flip, GetTextAngle, GetCornersInSequence, GetBoundingBox, OnFootprintTransformed for a rectangle), common/eda_shape.cpp (Compare, GetCornersInSequence) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_textbox.h, pcbnew/pcb_textbox.cpp (PCB_TEXTBOX, Move, GetLegacyTextMargin, Flip, GetTextAngle, GetCornersInSequence, GetDrawPos, Rotate, GetBoundingBox, OnFootprintTransformed for a rectangle), common/eda_shape.cpp (Compare, GetCornersInSequence) @ 2608f6001b
 // Deliberate differences: as for `Shape`, a text box holds the geometry its file gave. Its text angle is the one the file gave; KiCad keeps a separate library-frame copy that equals it at board level. A table cell is a text box in KiCad; the table family adds its own type. A footprint's text box keeps only its library-frame box, so the board-frame box `OnFootprintTransformed` caches is worked out when asked for.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -171,6 +171,86 @@ impl TextBox {
     /// `GetCorners`: the corners in the sequence of the draw angle.
     pub fn corners(&self, t: Option<&TransformTrs>) -> Vec<Vector2I> {
         self.corners_in_sequence(t, self.text_angle(t))
+    }
+
+    /// `PCB_TEXTBOX::GetDrawPos( aIsFlipped )`: where the text is anchored in the box whose
+    /// `corners` are given in the sequence of the draw `angle`, on a view flipped or not.
+    pub fn draw_pos_in(&self, corners: &[Vector2I], angle: EdaAngle, flipped: bool) -> Vector2I {
+        let mid = |a: Vector2I, b: Vector2I| {
+            Vector2I::new(a.x.wrapping_add(b.x) / 2, a.y.wrapping_add(b.y) / 2)
+        };
+        let [c0, c1, c2, c3] = match corners {
+            [a, b, c, d] => [*a, *b, *c, *d],
+            _ => return Vector2I::default(),
+        };
+        let a = &self.text.attributes;
+        let mut h = a.h_align;
+        if a.mirrored != flipped {
+            h = match h {
+                HorizAlign::Left => HorizAlign::Right,
+                HorizAlign::Center => HorizAlign::Center,
+                HorizAlign::Right => HorizAlign::Left,
+            };
+        }
+        let v = a.v_align;
+        let centre = Vector2I::new(
+            c0.x.wrapping_add(c1.x)
+                .wrapping_add(c2.x)
+                .wrapping_add(c3.x)
+                / 4,
+            c0.y.wrapping_add(c1.y)
+                .wrapping_add(c2.y)
+                .wrapping_add(c3.y)
+                / 4,
+        );
+        let anchor = match (h, v) {
+            (HorizAlign::Left, VertAlign::Top) => c0,
+            (HorizAlign::Center, VertAlign::Top) => mid(c0, c1),
+            (HorizAlign::Right, VertAlign::Top) => c1,
+            (HorizAlign::Left, VertAlign::Center) => mid(c0, c3),
+            (HorizAlign::Center, VertAlign::Center) => centre,
+            (HorizAlign::Right, VertAlign::Center) => mid(c1, c2),
+            (HorizAlign::Left, VertAlign::Bottom) => c3,
+            (HorizAlign::Center, VertAlign::Bottom) => mid(c3, c2),
+            (HorizAlign::Right, VertAlign::Bottom) => c2,
+        };
+        // Margins are left, top, right, bottom.
+        let m = &self.margins;
+        let mut offset = Vector2I::default();
+        match h {
+            HorizAlign::Left => offset.x = m[0],
+            HorizAlign::Right => offset.x = m[2].wrapping_neg(),
+            HorizAlign::Center => {}
+        }
+        match v {
+            VertAlign::Top => offset.y = m[1],
+            VertAlign::Bottom => offset.y = m[3].wrapping_neg(),
+            VertAlign::Center => {}
+        }
+        anchor + offset.rotate(angle)
+    }
+
+    /// `PCB_TEXTBOX::GetDrawPos()` for a box on the board.
+    pub fn draw_pos(&self) -> Vector2I {
+        let angle = self.text_angle(None);
+        self.draw_pos_in(&self.corners_in_sequence(None, angle), angle, false)
+    }
+
+    /// `PCB_TEXTBOX::Rotate` for a box on the board: the box slides so its centre turns about
+    /// `centre`, and the turn goes into the text angle.
+    pub fn rotate(&mut self, centre: Vector2I, angle: EdaAngle) {
+        let (start, end) = (self.shape.start, self.shape.end);
+        let old = (
+            (f64::from(start.x) + f64::from(end.x)) * 0.5,
+            (f64::from(start.y) + f64::from(end.y)) * 0.5,
+        );
+        let (cx, cy) = (f64::from(centre.x), f64::from(centre.y));
+        let turned = lf_geom::rotate_point_f64(old.0 - cx, old.1 - cy, angle);
+        let new = (turned.0 + cx, turned.1 + cy);
+        let delta = Vector2I::new(ki_round(new.0 - old.0), ki_round(new.1 - old.1));
+        self.shape.start = start + delta;
+        self.shape.end = end + delta;
+        self.text.attributes.angle = (self.text.attributes.angle + angle).normalized();
     }
 
     /// `PCB_TEXTBOX::GetBoundingBox`: the box round the corners, grown by half the border's

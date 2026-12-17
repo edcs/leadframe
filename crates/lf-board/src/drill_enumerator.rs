@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/drill/drill_enumerator.cpp, pcbnew/drill/drill_enumerator.h, pcbnew/pcb_track.cpp (PCB_VIA's Resolve*Mode for tenting, covering, plugging, capping and filling), pcbnew/pad.cpp (PAD::IsRoundDrill, PAD::HasHole) @ 2608f6001b
-// Deliberate differences: `enumerate_hole_operations` lists one pad's or via's operations without walking the board, which KiCad has no counterpart for. A backdrill's stub length (`BOARD_STACKUP::GetDrillDepth`) isn't worked out and stays unset; nothing that groups or draws a mark reads it. A via's drill comes from the board's default net class when the via has none, as `PCB_VIA::GetDrillValue` reads it without the project's class assignments.
+// Deliberate differences: `enumerate_hole_operations` lists one pad's or via's operations without walking the board, which KiCad has no counterpart for. A backdrill's stub length (`BOARD_STACKUP::GetDrillDepth`) isn't worked out and stays unset; nothing that groups or draws a mark reads it, and a drill chart's stub column shows an em dash. A via's drill comes from the board's default net class when the via has none, as `PCB_VIA::GetDrillValue` reads it without the project's class assignments.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The one place that decides what the board's holes are.

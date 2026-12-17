@@ -1,5 +1,5 @@
-// Ported from KiCad: qa/tests/pcbnew/test_drill_chart.cpp (RowKeysSurviveABoardFileRoundTrip) @ 2608f6001b
-// Deliberate differences: the KiCad case builds the holes and rebuilds the cells before it saves; this builds the file text, since the cells aren't generated here. The other cases in that file group holes, rebuild cells and follow the board, which needs the drill enumeration and layout that aren't ported.
+// Ported from KiCad: none (the drill chart's file form; `qa/tests/pcbnew/test_drill_chart.cpp` is ported in `lf-board/tests/drill_chart.rs`) @ 2608f6001b
+// Deliberate differences: KiCad has no test of its own for the drill chart's tokens; this reads every corpus board that holds one and checks the chart is typed, then reads and writes text of its own. A chart is rebuilt from the board's holes as it is read, so what comes back is compared as written text.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #![cfg(not(target_arch = "wasm32"))]
@@ -73,21 +73,28 @@ fn drill_charts_are_typed_on_every_corpus_board() {
     assert!(count >= 1, "{count} drill charts");
 }
 
-/// The row keys come back from a save and a load, which a rebuild after a load needs to match
-/// the loaded rows against.
+/// The row keys and shapes a read rebuilds come back from a save and a load, which a rebuild
+/// after a load needs to match the loaded rows against.
 #[test]
 fn row_keys_and_shapes_survive_a_save_and_a_load() {
+    let via = "(via (at 0 0) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (uuid \"00000000-0000-0000-0000-0000000000d1\"))";
     let extra = "(row_keys (key 1 \"v1|d300000|s-|p1|L0-31|k0|m0:0:0:0/0:0:0:0\") (key 2 \"v1|d1143000\")) (row_shapes (column 0) (shape 1 0) (shape 2 1))";
-    let board = read_board(&board_text(&chart_text(extra, "Dwgs.User"))).unwrap();
+    let text = board_text(&format!("{via}\n{}", chart_text(extra, "Dwgs.User")));
+    let board = read_board(&text).unwrap();
     assert_eq!(board.raw_node_count(), 0);
     let chart = &charts(&board)[0];
-    assert_eq!(chart.row_keys.len(), 2);
+    // The one hole size the board has.
+    assert_eq!(
+        chart.row_keys.values().collect::<Vec<_>>(),
+        ["v1|d300000|s-|p1|L0-31|k0|m0:0:0:0/0:0:0:0"]
+    );
     assert_eq!(chart.symbol_column, 0);
+    assert_eq!(chart.row_shapes.get(&1), Some(&0));
     let written = write_board(&board).unwrap();
     let again = read_board(&written).unwrap();
     assert_eq!(charts(&again)[0].row_keys, chart.row_keys);
     assert_eq!(charts(&again)[0].row_shapes, chart.row_shapes);
-    assert_eq!(charts(&again)[0], *chart);
+    assert_eq!(write_board(&again).unwrap(), written);
 }
 
 /// What the reader would arrive at on its own isn't written: a chart nobody has reconfigured
@@ -123,8 +130,11 @@ fn defaults_are_left_out_and_everything_else_is_kept() {
     assert_eq!(chart.columns[0].width, 4_000_000);
     assert!(!chart.filter.plated && !chart.filter.castellated);
     assert!(!chart.show_totals);
-    let again = read_board(&write_board(&board).unwrap()).unwrap();
-    assert_eq!(charts(&again)[0], *chart);
+    let written = write_board(&board).unwrap();
+    assert_eq!(
+        write_board(&read_board(&written).unwrap()).unwrap(),
+        written
+    );
 }
 
 #[test]
@@ -166,12 +176,13 @@ fn a_group_member_drill_chart_resolves_and_adds_its_layer() {
 }
 
 /// Two drill charts on one layer are written in `PCB_TABLE::Compare` order, as `cmp_drawings`
-/// sorts a chart as the table it is: the narrower column first, whatever the UUIDs say.
+/// sorts a chart as the table it is: the narrower column first, whatever the UUIDs say. The
+/// columns are as wide as the charts' authored widths, which a rebuild keeps as minimums.
 #[test]
 fn drill_charts_on_one_layer_are_written_in_table_order() {
     let chart = |uuid: &str, width: &str| {
         format!(
-            "(drill_chart (uuid \"{uuid}\") (layer \"Dwgs.User\") (column_count 1) (border (external yes) (header yes) (stroke (width 0.15) (type default))) (separators (rows yes) (cols yes) (stroke (width 0.15) (type default))) (column_widths {width}) (row_heights 5) (cells {CELL}))"
+            "(drill_chart (uuid \"{uuid}\") (layer \"Dwgs.User\") (column (id symbol) (width {width})) (column_count 1) (border (external yes) (header yes) (stroke (width 0.15) (type default))) (separators (rows yes) (cols yes) (stroke (width 0.15) (type default))) (column_widths {width}) (row_heights 5) (cells {CELL}))"
         )
     };
     let wide = "00000000-0000-0000-0000-0000000000a1";

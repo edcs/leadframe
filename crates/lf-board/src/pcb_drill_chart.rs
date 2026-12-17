@@ -1,11 +1,22 @@
-// Ported from KiCad: pcbnew/pcb_drill_chart.h, pcbnew/pcb_generated_table.h (PCB_GENERATED_TABLE), pcbnew/board_tables/generated_table_schema.cpp (GENERATED_TABLE_SCHEMA, Validate, tokens), pcbnew/drill/drill_chart_template.cpp (DrillChartSchema, DRILL_CHART_FILTER) @ 2608f6001b
-// Deliberate differences: a drill chart keeps what its file holds: the columns, the filter, the row keys and shapes, and the cells as written. KiCad builds the cells again from the board's holes whenever it saves (`RefreshGeneratedTables`), and the drill enumeration, the symbol assignment and the layout that needs are not ported, so a chart whose cells have gone stale is written back as it was read. Hidden columns stay in the one column list with their flag, where KiCad keeps them apart with the position they came from.
+// Ported from KiCad: pcbnew/pcb_drill_chart.h, pcbnew/pcb_drill_chart.cpp (PCB_DRILL_CHART, buildGroups, IsStale, IsDataRow, operator==, generate, spanText, operationText, protectionText, symbolText, onRebuilt), pcbnew/pcb_generated_table.h (PCB_GENERATED_TABLE), pcbnew/board_tables/generated_table_schema.cpp (GENERATED_TABLE_SCHEMA, Validate, tokens, FormatGeneratedTableLength), pcbnew/drill/drill_chart_template.cpp (DrillChartSchema, DRILL_CHART_FILTER) @ 2608f6001b
+// Deliberate differences: the board keeps no drill generation, so a chart is stale when it hasn't been built since it was read, or when what it would show differs from its cells (`PCB_GENERATED_TABLE::IsStale`), where KiCad compares the generation it was built at with the board's; `built` stands for `m_builtGeneration` and isn't compared. Nothing changes the totals setting between rebuilds, so the setting a keyless chart was laid out with (`m_laidOutShowTotals`) is the one it has. Hidden columns stay in the one column list with their flag, where KiCad keeps them apart with the position they came from. A backdrill's stub length isn't worked out (see `drill_enumerator`), so that column shows an em dash.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use crate::Board;
+use crate::design_settings::{DrillMarkMode, DrillSymbolProfile};
+use crate::drill_chart_model::{DrillChartGroup, build_drill_chart};
+use crate::drill_enumerator::enumerate_drill_spans;
+use crate::drill_operation::DrillOpKind;
+use crate::drill_symbol_assigner::{assign_drill_symbols, resolve_drill_symbols};
+use crate::padstack::is_back_layer;
+use crate::pcb_generated_table::{
+    GeneratedContent, GeneratedLayout, GeneratedRow, GeneratedTableRefresh, is_data_row, is_stale,
+};
 use crate::pcb_table::Table;
 use crate::stroke_params::{LineStyle, Stroke};
+use crate::text_vars::TextEnv;
 
 /// `GENERATED_TABLE_ALIGN`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,8 +232,52 @@ impl Default for DrillChartFilter {
     }
 }
 
+/// `FormatGeneratedTableLength`: a length in the table's units, at its precision, with the
+/// unit after it.
+pub fn format_generated_table_length(
+    value_iu: i64,
+    units: GeneratedUnits,
+    precision: u8,
+) -> String {
+    let mm = value_iu as f64 / lf_geom::IU_PER_MM;
+    let p = usize::from(precision);
+    match units {
+        GeneratedUnits::Inch => format!("{:.*}\u{2033}", p, mm / 25.4),
+        GeneratedUnits::Mils => format!("{:.*} mil", p, mm / 25.4 * 1000.0),
+        GeneratedUnits::Mm => format!("{:.*} mm", p, mm),
+    }
+}
+
+/// `DRILL_CHART_COLUMN_ID`, by index into [`DRILL_CHART_COLUMNS`].
+mod column_id {
+    pub const SYMBOL: i32 = 0;
+    pub const DRILL_DIAMETER: i32 = 1;
+    pub const SLOT_SIZE: i32 = 2;
+    pub const PLATING: i32 = 3;
+    pub const OPERATION_COUNT: i32 = 4;
+    pub const SITE_COUNT: i32 = 5;
+    pub const LAYER_SPAN: i32 = 6;
+    pub const OPERATION: i32 = 7;
+    pub const PROTECTION: i32 = 8;
+    pub const BACKDRILL_STUB: i32 = 9;
+    pub const ASPECT_RATIO: i32 = 10;
+    pub const DESCRIPTION: i32 = 11;
+}
+
+/// `NO_VALUE`.
+const NO_VALUE: &str = "\u{2014}";
+
+/// `DRILL_CHART_CONTENT`: a chart's rows, with the shape each row's mark is drawn with.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DrillChartContent {
+    pub content: GeneratedContent,
+    /// Per row of `content`, `None` when the mark isn't a shape.
+    pub row_shapes: Vec<Option<i32>>,
+    pub symbol_column: i32,
+}
+
 /// `PCB_DRILL_CHART`: a table generated from the board's holes, written as `(drill_chart ...)`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct DrillChart {
     /// The table it is: its identity, layer, geometry and cells.
     pub table: Table,
@@ -238,6 +293,24 @@ pub struct DrillChart {
     pub symbol_column: i32,
     /// The symbol each row shows, by row.
     pub row_shapes: BTreeMap<i32, i32>,
+    /// `m_builtGeneration`, as whether the cells were built since the chart was read or made.
+    /// Never written, and not compared.
+    pub built: bool,
+}
+
+impl PartialEq for DrillChart {
+    /// `PCB_DRILL_CHART::operator==`: everything but when the cells were built.
+    fn eq(&self, other: &DrillChart) -> bool {
+        self.table == other.table
+            && self.units == other.units
+            && self.precision == other.precision
+            && self.columns == other.columns
+            && self.row_keys == other.row_keys
+            && self.filter == other.filter
+            && self.show_totals == other.show_totals
+            && self.symbol_column == other.symbol_column
+            && self.row_shapes == other.row_shapes
+    }
 }
 
 impl Default for DrillChart {
@@ -260,6 +333,7 @@ impl Default for DrillChart {
             show_totals: true,
             symbol_column: -1,
             row_shapes: BTreeMap::new(),
+            built: false,
         }
     }
 }
@@ -268,6 +342,240 @@ impl DrillChart {
     /// Raw sub-nodes held: none, every token is read.
     pub fn raw_node_count(&self) -> usize {
         0
+    }
+
+    /// `m_columns`: the columns the table shows, in order.
+    pub fn shown_columns(&self) -> Vec<GeneratedColumn> {
+        self.columns.iter().filter(|c| c.visible).cloned().collect()
+    }
+
+    /// `PCB_DRILL_CHART::IsDataRow`: a row that reports a drill group. A chart without row keys
+    /// is laid out as a rebuild lays it out, the totals last when it shows them.
+    pub fn is_data_row(&self, row: i32) -> bool {
+        is_data_row(
+            &self.table,
+            &self.row_keys,
+            i32::from(self.show_totals),
+            row,
+        )
+    }
+
+    /// `buildGroups`: the board's holes as chart rows, grouped the way `profile` says.
+    fn build_groups(&self, board: &Board, profile: &DrillSymbolProfile) -> Vec<DrillChartGroup> {
+        // Every span on the board. What shares a row is the profile's grouping to decide.
+        build_drill_chart(
+            profile,
+            board,
+            &enumerate_drill_spans(board, false),
+            &self.filter,
+        )
+        .0
+    }
+
+    /// `PCB_DRILL_CHART::generate`: the rows the chart reports. With a `pending` profile, the
+    /// groups are grouped by it and new groups' symbols are assigned into it; without, the
+    /// symbols are the board's, resolved without changing it.
+    pub fn generate(
+        &self,
+        board: &Board,
+        pending: Option<&mut DrillSymbolProfile>,
+    ) -> DrillChartContent {
+        let groups = match pending {
+            Some(profile) => {
+                let mut groups = self.build_groups(board, profile);
+                // The refresh's copy, so a batch rebuild accumulates instead of keeping only
+                // the last chart's.
+                assign_drill_symbols(&mut groups, profile);
+                groups
+            }
+            None => {
+                let mut groups =
+                    self.build_groups(board, &board.design_settings.drill_symbol_profile);
+                // Whole board, not this chart's filtered subset, or a filtered chart prints a
+                // different symbol from the map for the same hole.
+                let resolved = resolve_drill_symbols(board);
+                for group in &mut groups {
+                    if let Some(symbol) = resolved.get(&group.symbol_key) {
+                        group.symbol = symbol.clone();
+                    }
+                }
+                groups
+            }
+        };
+
+        let columns = self.shown_columns();
+        let units = self.units;
+        let precision = u8::try_from(self.precision.clamp(0, 6)).unwrap_or(0);
+        let length = |v: i32| format_generated_table_length(i64::from(v), units, precision);
+        let mut out = DrillChartContent {
+            symbol_column: -1,
+            ..DrillChartContent::default()
+        };
+        for (col, column) in columns.iter().enumerate() {
+            if column.id == column_id::SYMBOL {
+                out.symbol_column = col as i32;
+            }
+        }
+        let stackup = board.stackup_or_default();
+        for group in &groups {
+            out.row_shapes.push(
+                (group.symbol.mark_mode == DrillMarkMode::Shape)
+                    .then_some(group.symbol.shape_index),
+            );
+            let mut row = GeneratedRow {
+                key: group.key.clone(),
+                cells: Vec::with_capacity(columns.len()),
+            };
+            for column in &columns {
+                let text = match column.id {
+                    column_id::SYMBOL => match group.symbol.mark_mode {
+                        DrillMarkMode::Letter => group.symbol.letter.clone(),
+                        DrillMarkMode::SizeText => length(group.diameter),
+                        // The shape itself is drawn by the painter. The cell carries no text.
+                        DrillMarkMode::Shape => String::new(),
+                    },
+                    column_id::DRILL_DIAMETER => length(group.diameter),
+                    column_id::SLOT_SIZE => {
+                        if group.is_slot {
+                            format!("{} x {}", length(group.size_xy.x), length(group.size_xy.y))
+                        } else {
+                            NO_VALUE.to_string()
+                        }
+                    }
+                    column_id::PLATING => if group.not_plated { "No" } else { "Yes" }.to_string(),
+                    column_id::OPERATION_COUNT => group.operation_count.to_string(),
+                    column_id::SITE_COUNT => group.site_count.to_string(),
+                    // The board's own layer names, so a chart matches the stackup the
+                    // fabricator was given.
+                    column_id::LAYER_SPAN => format!(
+                        "{} / {}",
+                        board.layers.layer_name(group.top_layer),
+                        board.layers.layer_name(group.bottom_layer)
+                    ),
+                    column_id::OPERATION => if group.kind != DrillOpKind::PrimaryDrill {
+                        "Backdrill"
+                    } else if group.is_slot {
+                        "Slot"
+                    } else {
+                        "Drill"
+                    }
+                    .to_string(),
+                    column_id::PROTECTION => protection_text(group),
+                    column_id::BACKDRILL_STUB => {
+                        group.stub_length.map_or(NO_VALUE.to_string(), length)
+                    }
+                    column_id::ASPECT_RATIO => {
+                        // Depth over diameter, the number a fabricator judges plating by.
+                        let depth = stackup.layer_distance(group.top_layer, group.bottom_layer);
+                        if depth > 0 && group.diameter > 0 {
+                            format!("{:.1}:1", f64::from(depth) / f64::from(group.diameter))
+                        } else {
+                            NO_VALUE.to_string()
+                        }
+                    }
+                    column_id::DESCRIPTION => group.symbol.description.clone(),
+                    _ => String::new(),
+                };
+                row.cells.push(text);
+            }
+            out.content.rows.push(row);
+        }
+
+        if self.show_totals {
+            let operations: i32 = groups.iter().map(|g| g.operation_count).sum();
+            // Sites are counted over distinct coordinates, not summed per group. A backdrilled
+            // via contributes several operations at one location and is still one site.
+            let sites: BTreeSet<(i32, i32)> = groups
+                .iter()
+                .flat_map(|g| g.sites.iter().map(|s| (s.x, s.y)))
+                .collect();
+            out.content
+                .trailer
+                .push(vec![format!("{operations} OPS / {} SITES", sites.len())]);
+        }
+        out
+    }
+
+    /// `IsStale`: whether a refresh has to rebuild the cells.
+    pub fn is_stale(&self, board: &Board) -> bool {
+        if !self.built {
+            return true;
+        }
+        let content = self.generate(board, None);
+        is_stale(
+            &self.table,
+            &self.row_keys,
+            &self.shown_columns(),
+            &content.content,
+        )
+    }
+
+    /// `RebuildCells( aBoard )`: the cells regenerated from the board, the symbols resolved
+    /// without changing the board's profile. Cells are reused rather than made again, so their
+    /// UUIDs and formatting stay with the rows that report the same thing.
+    pub fn rebuild_cells(&mut self, board: &Board) {
+        let content = self.generate(board, None);
+        self.lay_out(board, content);
+    }
+
+    /// `RebuildCells( aBoard, &aRefresh )`: as [`DrillChart::rebuild_cells`], with new symbols
+    /// assigned into the refresh's profile for the caller to commit.
+    pub fn rebuild_cells_with(&mut self, board: &Board, refresh: &mut GeneratedTableRefresh) {
+        let content = self.generate(board, Some(refresh.drill_profile(board)));
+        self.lay_out(board, content);
+    }
+
+    /// The rest of `RebuildCells` and `onRebuilt`.
+    fn lay_out(&mut self, board: &Board, content: DrillChartContent) {
+        let variables = BTreeMap::new();
+        let env = TextEnv {
+            board,
+            variables: &variables,
+        };
+        let columns = self.shown_columns();
+        let mirrored = is_back_layer(self.table.layer);
+        GeneratedLayout {
+            table: &mut self.table,
+            row_keys: &mut self.row_keys,
+            columns: &columns,
+            positional_trailers: i32::from(self.show_totals),
+        }
+        .rebuild(&env, &content.content, mirrored);
+
+        // `onRebuilt`.
+        self.row_shapes = content
+            .row_shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(ii, shape)| shape.map(|s| (1 + ii as i32, s)))
+            .collect();
+        self.symbol_column = content.symbol_column;
+        self.built = true;
+    }
+}
+
+/// `protectionText`.
+fn protection_text(group: &DrillChartGroup) -> String {
+    let mut parts = Vec::new();
+    if group.filled {
+        parts.push("filled");
+    }
+    if group.capped {
+        parts.push("capped");
+    }
+    if group.top_plugged || group.bottom_plugged {
+        parts.push("plugged");
+    }
+    if group.top_covered || group.bottom_covered {
+        parts.push("covered");
+    }
+    if group.top_tented || group.bottom_tented {
+        parts.push("tented");
+    }
+    if parts.is_empty() {
+        NO_VALUE.to_string()
+    } else {
+        parts.join(",")
     }
 }
 

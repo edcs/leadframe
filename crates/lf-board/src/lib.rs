@@ -35,6 +35,7 @@ pub mod pcb_dimension_update;
 pub mod pcb_drill_chart;
 pub mod pcb_drill_map;
 pub mod pcb_field;
+pub mod pcb_generated_table;
 pub mod pcb_generator;
 pub mod pcb_group;
 pub mod pcb_plot_params;
@@ -86,11 +87,13 @@ pub use pcb_constraint::{Constraint, ConstraintAnchor, ConstraintMember, Constra
 pub use pcb_dimension::{ArrowDirection, DimOrientation, DimUnits, Dimension, DimensionKind};
 pub use pcb_drill_chart::{
     ColumnDef, DRILL_CHART_COLUMNS, DRILL_CHART_DEFAULT_PRECISION, DRILL_CHART_DEFAULT_UNITS,
-    DrillChart, DrillChartFilter, GeneratedAlign, GeneratedColumn, GeneratedUnits, column_token,
-    find_column, find_column_token, validate_columns,
+    DrillChart, DrillChartContent, DrillChartFilter, GeneratedAlign, GeneratedColumn,
+    GeneratedUnits, column_token, find_column, find_column_token, format_generated_table_length,
+    validate_columns,
 };
 pub use pcb_drill_map::{DrillMap, is_documentation_layer};
 pub use pcb_field::{Field, FieldId};
+pub use pcb_generated_table::{GeneratedContent, GeneratedRow, GeneratedTableRefresh};
 pub use pcb_generator::{Generator, GeneratorKind, GeneratorValue};
 pub use pcb_group::Group;
 pub use pcb_plot_params::{

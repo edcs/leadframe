@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseGeneratedTable, parseGeneratedTableExtra) @ 2608f6001b
-// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A token KiCad skips with `skipCurrent` is skipped here whatever it holds. Only the drill chart is read: the stackup table has no model yet, so it stays raw. The cells are kept as the file gave them; KiCad builds them again from the board's holes when it saves.
+// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A token KiCad skips with `skipCurrent` is skipped here whatever it holds. Only the drill chart is read: the stackup table has no model yet, so it stays raw. The cells are read as the file gave them; `read_board` rebuilds them from the board's holes once the whole board is read (`RefreshGeneratedTables`).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `drill_chart`.

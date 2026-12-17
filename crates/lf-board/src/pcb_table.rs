@@ -1,15 +1,20 @@
-// Ported from KiCad: qa/tests/pcbnew/test_pcb_table.cpp (CellAddrCarriesPastZ), pcbnew/pcb_table.h, pcbnew/pcb_table.cpp (PCB_TABLE, GetRowCount, SetLayer, Move, Flip in a footprint, mirrorCellColumns, Compare), pcbnew/pcb_tablecell.cpp (PCB_TABLECELL) @ 2608f6001b
-// Deliberate differences: a table keeps what its file holds: the grid, its strokes and its cells, each of them a text box with a span. A table on the board isn't flipped or turned here, only moved. The layout work KiCad does on a table (`Normalize`, `Autosize`, the borders it draws, the bounding box) isn't done.
+// Ported from KiCad: qa/tests/pcbnew/test_pcb_table.cpp (CellAddrCarriesPastZ), pcbnew/pcb_table.h, pcbnew/pcb_table.cpp (PCB_TABLE, GetRowCount, ResizeCells, SetLayer, GetPosition, Normalize, Autosize, Move, Flip in a footprint, mirrorCellColumns, Compare), pcbnew/pcb_tablecell.cpp (PCB_TABLECELL, GetUnwrappedShownText, GetShownText), pcbnew/pcb_textbox.cpp (TransformTextToPolySet for text in the stroke font) @ 2608f6001b
+// Deliberate differences: a table keeps what its file holds: the grid, its strokes and its cells, each of them a text box with a span. A table on the board isn't flipped or turned here, only moved. `Normalize` and `Autosize` lay out a table on the board, not one in a footprint, and measure text in the stroke font whatever its font, as Leadframe has no outline fonts; a cell's text is resolved without the project's text variables. The borders KiCad draws and the table's bounding box aren't worked out here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use lf_geom::{FlipDirection, TransformTrs, Vector2I};
+use lf_geom::shape_polygon::transform_oval_to_polygon;
+use lf_geom::{EdaAngle, FlipDirection, TransformTrs, Vector2I, ki_round};
 
 use crate::pcb_textbox::TextBox;
 use crate::stroke_params::{LineStyle, Stroke};
+use crate::text_vars::{TextEnv, shown_cell_text};
 use crate::{Kiid, LayerType, PcbLayerId};
+
+/// `ARC_LOW_DEF`: the error text polygons are cut to when a table measures its cells.
+const ARC_LOW_DEF: i32 = 20_000;
 
 /// `PCB_TABLECELL`: a text box that spans some columns and rows of its table.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +38,83 @@ impl TableCell {
             col_span: 1,
             row_span: 1,
         }
+    }
+
+    /// `GetEffectiveTextPenWidth`.
+    pub fn pen_width(&self) -> i32 {
+        let text = &self.text_box.text;
+        text.effective_pen_width(text.attributes.size, text.attributes.stroke_width)
+    }
+
+    /// `GetUnwrappedShownText( FOR_CANVAS )` for the cell at `row` and `col` of a table on the
+    /// board: `ROW`, `COL` and `ADDR` are the cell's place.
+    pub fn unwrapped_shown_text(&self, env: &TextEnv, row: i32, col: i32) -> String {
+        let extra = move |token: &mut String| -> bool {
+            match token.as_str() {
+                "ROW" => *token = (row + 1).to_string(),
+                "COL" => *token = (col + 1).to_string(),
+                "ADDR" => *token = Table::cell_addr(row, col),
+                _ => return false,
+            }
+            true
+        };
+        let tb = &self.text_box;
+        shown_cell_text(env, &tb.text.text, tb.shape.layer, None, &extra)
+    }
+
+    /// `PCB_TABLECELL::GetShownText( FOR_CANVAS )`: the text broken to the width of the cell
+    /// less its margins.
+    pub fn shown_text(&self, env: &TextEnv, row: i32, col: i32) -> String {
+        let text = self.unwrapped_shown_text(env, row, col);
+        let tb = &self.text_box;
+        let angle = tb.text_angle(None);
+        let corners = tb.corners_in_sequence(None, angle);
+        let mut col_width = match corners.as_slice() {
+            [c0, c1, ..] => (*c1 - *c0).euclidean_norm(),
+            _ => 0,
+        };
+        let m = &tb.margins;
+        let horizontal = angle.0 == 0.0 || angle.0 == 180.0;
+        col_width = col_width.wrapping_sub(if horizontal {
+            m[0].wrapping_add(m[2])
+        } else {
+            m[1].wrapping_add(m[3])
+        });
+        let a = &tb.text.attributes;
+        crate::font::linebreak_text(&text, col_width, a.size, self.pen_width(), a.italic)
+    }
+
+    /// The box of `TransformTextToPolySet( ..., 0, ARC_LOW_DEF, ERROR_INSIDE )` turned back by
+    /// the draw rotation about the draw position, as `[x_min, y_min, x_max, y_max]`, and the
+    /// draw position; `None` when the text draws nothing.
+    pub fn glyph_box(&self, env: &TextEnv, row: i32, col: i32) -> Option<([i32; 4], Vector2I)> {
+        let shown = self.shown_text(env, row, col);
+        let tb = &self.text_box;
+        let angle = tb.text_angle(None);
+        let anchor = tb.draw_pos();
+        let pen = self.pen_width();
+        let mut attrs = tb.text.attributes.clone();
+        attrs.stroke_width = pen;
+        let round = |p: (f64, f64)| Vector2I::new(ki_round(p.0), ki_round(p.1));
+        let mut b: Option<[i32; 4]> = None;
+        for line in crate::font::draw_polylines(&shown, &attrs, anchor, angle) {
+            for w in line.windows(2) {
+                for p in transform_oval_to_polygon(round(w[0]), round(w[1]), pen, ARC_LOW_DEF, 0) {
+                    let p = if angle == EdaAngle::ANGLE_0 {
+                        p
+                    } else {
+                        p.rotate_about(anchor, -angle)
+                    };
+                    b = Some(match b {
+                        None => [p.x, p.y, p.x, p.y],
+                        Some([x0, y0, x1, y1]) => {
+                            [x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)]
+                        }
+                    });
+                }
+            }
+        }
+        b.map(|b| (b, anchor))
     }
 }
 
@@ -98,6 +180,174 @@ impl Table {
     /// `GetRowHeight`.
     pub fn row_height(&self, row: i32) -> i32 {
         self.row_heights.get(&row).copied().unwrap_or(0)
+    }
+
+    /// `GetCell`: `None` past the cells the table has.
+    pub fn cell(&self, row: i32, col: i32) -> Option<&TableCell> {
+        let i = usize::try_from(row.checked_mul(self.col_count)?.checked_add(col)?).ok()?;
+        if col < 0 || col >= self.col_count {
+            return None;
+        }
+        self.cells.get(i)
+    }
+
+    /// [`Table::cell`], to change.
+    pub fn cell_mut(&mut self, row: i32, col: i32) -> Option<&mut TableCell> {
+        let i = usize::try_from(row.checked_mul(self.col_count)?.checked_add(col)?).ok()?;
+        if col < 0 || col >= self.col_count {
+            return None;
+        }
+        self.cells.get_mut(i)
+    }
+
+    /// `PCB_TABLE::GetPosition`: the first cell's, or the origin for a table with none.
+    pub fn position(&self) -> Vector2I {
+        self.cells
+            .first()
+            .map_or(Vector2I::default(), |c| c.text_box.shape.start)
+    }
+
+    /// `ResizeCells`: `rows` by `cols` cells, dropping from the end or adding new cells there,
+    /// mirrored as a cell of this table is.
+    pub fn resize_cells(&mut self, rows: i32, cols: i32, mirrored: bool) {
+        let wanted =
+            usize::try_from(rows.max(0)).unwrap_or(0) * usize::try_from(cols.max(0)).unwrap_or(0);
+        self.col_count = cols;
+        self.cells.truncate(wanted);
+        while self.cells.len() < wanted {
+            self.add_cell(TableCell::new(mirrored));
+        }
+    }
+
+    /// `PCB_TABLE::Move` for a table on the board.
+    pub fn move_cells(&mut self, offset: Vector2I) {
+        self.move_by(offset);
+    }
+
+    /// `m_colWidths[col]`: the width, a missing one stored as 0 first.
+    fn col_width_entry(&mut self, col: i32) -> i32 {
+        *self.col_widths.entry(col).or_insert(0)
+    }
+
+    /// `m_rowHeights[row]`: the height, a missing one stored as 0 first.
+    fn row_height_entry(&mut self, row: i32) -> i32 {
+        *self.row_heights.entry(row).or_insert(0)
+    }
+
+    /// `PCB_TABLE::Normalize` for a table on the board: every cell takes the box its row and
+    /// column give it, laid out from the first cell's centre, which stays where it was.
+    pub fn normalize(&mut self) {
+        let Some(first) = self.cells.first() else {
+            return;
+        };
+        let angle = first.text_box.text_angle(None);
+        let centre = |tb: &TextBox| {
+            let b = tb.bounding_box(None).unwrap_or([0; 4]);
+            let half =
+                |lo: i32, hi: i32| (i64::from(lo) + (i64::from(hi) - i64::from(lo)) / 2) as i32;
+            Vector2I::new(half(b[0], b[2]), half(b[1], b[3]))
+        };
+        let stable = centre(&first.text_box);
+        let (span_c, span_r) = (first.col_span, first.row_span);
+        let mut w0 = self.col_width_entry(0);
+        let mut h0 = self.row_height_entry(0);
+        for ii in 1..span_c {
+            w0 = w0.wrapping_add(self.col_width_entry(ii));
+        }
+        for ii in 1..span_r {
+            h0 = h0.wrapping_add(self.row_height_entry(ii));
+        }
+        if angle != EdaAngle::ANGLE_0 {
+            for cell in &mut self.cells {
+                cell.text_box.rotate(stable, -angle);
+            }
+        }
+        let origin = Vector2I::new(stable.x.wrapping_sub(w0 / 2), stable.y.wrapping_sub(h0 / 2));
+        let (rows, cols) = (self.row_count(), self.col_count);
+        let mut y = origin.y;
+        for row in 0..rows {
+            let mut x = origin.x;
+            let row_height = self.row_height_entry(row);
+            for col in 0..cols {
+                let col_width = self.col_width_entry(col);
+                let idx = (row * cols + col) as usize;
+                let (cs, rs) = (self.cells[idx].col_span, self.cells[idx].row_span);
+                let mut w = col_width;
+                let mut h = row_height;
+                if cs > 1 || rs > 1 {
+                    for ii in col + 1..col + cs {
+                        w = w.wrapping_add(self.col_width_entry(ii));
+                    }
+                    for ii in row + 1..row + rs {
+                        h = h.wrapping_add(self.row_height_entry(ii));
+                    }
+                }
+                let shape = &mut self.cells[idx].text_box.shape;
+                shape.start = Vector2I::new(x, y);
+                shape.end = Vector2I::new(x.wrapping_add(w), y.wrapping_add(h));
+                x = x.wrapping_add(col_width);
+            }
+            y = y.wrapping_add(row_height);
+        }
+        if angle != EdaAngle::ANGLE_0 {
+            for cell in &mut self.cells {
+                cell.text_box.rotate(stable, angle);
+            }
+        }
+        let moved = centre(&self.cells[0].text_box);
+        if moved != stable {
+            self.move_by(stable - moved);
+        }
+    }
+
+    /// The measuring half of `PCB_TABLE::Autosize`: each column's width and each row's
+    /// height as the cells' text needs them, with margins.
+    pub fn autosize_needs(&self, env: &TextEnv) -> (Vec<i32>, Vec<i32>) {
+        let (rows, cols) = (self.row_count(), self.col_count);
+        let mut extents = vec![(0, 0); (rows.max(0) * cols.max(0)) as usize];
+        for row in 0..rows {
+            for col in 0..cols {
+                let idx = (row * cols + col) as usize;
+                if let Some((b, _)) = self.cells[idx].glyph_box(env, row, col) {
+                    extents[idx] = (b[2].wrapping_sub(b[0]), b[3].wrapping_sub(b[1]));
+                }
+            }
+        }
+        let mut widths = Vec::new();
+        for col in 0..cols {
+            let mut width = 0;
+            for row in 0..rows {
+                let idx = (row * cols + col) as usize;
+                let m = &self.cells[idx].text_box.margins;
+                let margins = m[0].wrapping_add(m[2]);
+                // `std::max<int>`: the sum is a double, cut to an int.
+                width = width.max((f64::from(extents[idx].0) + f64::from(margins) * 1.5) as i32);
+            }
+            widths.push(width);
+        }
+        let mut needed = Vec::new();
+        for row in 0..rows {
+            let mut height = 0;
+            for col in 0..cols {
+                let idx = (row * cols + col) as usize;
+                let m = &self.cells[idx].text_box.margins;
+                height = height.max(extents[idx].1.wrapping_add(m[1]).wrapping_add(m[3]));
+            }
+            needed.push(height);
+        }
+        (widths, needed)
+    }
+
+    /// `PCB_TABLE::Autosize` for a plain table: every column and row as its text needs.
+    pub fn autosize(&mut self, env: &TextEnv) {
+        let (widths, needed) = self.autosize_needs(env);
+        for (col, width) in widths.into_iter().enumerate() {
+            self.col_widths.insert(col as i32, width);
+        }
+        for (row, height) in needed.into_iter().enumerate() {
+            self.row_heights.insert(row as i32, height);
+        }
+        self.normalize();
     }
 
     /// `PCB_TABLECELL::GetAddr`: the spreadsheet address of the cell at `row` and `col`, the
