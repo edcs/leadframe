@@ -29,6 +29,10 @@ export interface FootprintInfo {
   pad_count: number;
 }
 
+/** What `describe` gives: `get_item`'s fields, with the item's `net` (null for none), which
+ * the generated type leaves out. */
+export type Described = ItemDetail & { net?: string | null };
+
 /** The part of the wasm `Viewer` the app uses. */
 export interface ViewerLike {
   load_snapshot(
@@ -49,13 +53,15 @@ export interface ViewerLike {
   hits(px: number, py: number): HitSummary[];
   /** `get_item`'s fields for an item, in a frame (`''` for the page frame). Throws for an
    * item the board doesn't have. */
-  describe(id: string, frameJson: string): ItemDetail;
+  describe(id: string, frameJson: string): Described;
   set_selection(idsJson: string): void;
   set_highlight(json: string): void;
   /** `find_items`: the items matching a query, in a frame (`''` for the page frame). */
   find(queryJson: string, frameJson: string): FoundItems;
   /** `list_nets`: every net, or with a name that one net. Throws for a net the board lacks. */
   nets(filter?: string | null): NetList;
+  /** The nets whose names contain the text, ignoring case: `list_nets`'s `name_contains`. */
+  nets_matching(contains: string): NetList;
   to_screen(x: number, y: number): Float64Array | number[];
   preview_move(id: string, x: number, y: number): void;
   end_preview(): void;
@@ -476,8 +482,7 @@ export class BoardStore {
 
   private netOfItem(id: string): string | null {
     try {
-      const detail = this.viewer.describe(id, '');
-      return detail.properties?.find((p) => p.name === 'Net')?.value || null;
+      return this.viewer.describe(id, '').net || null;
     } catch {
       return null;
     }
@@ -494,14 +499,18 @@ export class BoardStore {
 
   /**
    * Searches the board: items whose reference, value or text contains the query, found by
-   * `find_items`, and the nets whose names do. Footprints and free text only; a footprint's
+   * `find_items`, and the nets whose names do, by `list_nets`. Footprints and free text only; a footprint's
    * fields are found through it.
    */
   search(query: string): SearchResults {
     const q = query.trim();
     if (!q) return { nets: [], items: [], truncated: false };
-    const needle = q.toLowerCase();
-    const nets = get(this.nets).filter((n) => n.name.toLowerCase().includes(needle));
+    let nets: NetInfo[] = [];
+    try {
+      nets = this.viewer.nets_matching(q).nets;
+    } catch {
+      // No net list: the items are still searched.
+    }
     let found: FoundItems;
     try {
       found = this.viewer.find(

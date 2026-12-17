@@ -80,7 +80,7 @@
       "schema": "commands/find_items.json"
     },
     {
-      "description": "List the board's nets, sorted by name: each net's `name`, its `classes` from the project's net class assignments and patterns (`[\"Default\"]` when none applies), and how many `pads`, `tracks` (arc tracks included) and `vias` carry it. The unnamed net isn't listed. Give `net` for that net alone, with `pad_refs`, each of its pads as `REF.PAD` (such as `U3.2`). Errors: `not_found` (no net has that name).",
+      "description": "List the board's nets, sorted by name: each net's `name`, its `classes` from the project's net class assignments and patterns (`[\"Default\"]` when none applies), and how many `pads`, `tracks` (arc tracks included) and `vias` carry it. The unnamed net isn't listed. Give `net` for that net alone, with `pad_refs`, each of its pads as `REF.PAD` (such as `U3.2`). Give `name_contains` for the nets whose names contain that text, ignoring case. Errors: `not_found` (no net has that name).",
       "name": "list_nets",
       "result": "results/net_list.json",
       "schema": "commands/list_nets.json"

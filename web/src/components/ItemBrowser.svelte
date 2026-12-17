@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { BoardStore } from '../lib/stores';
+  import type { BoardStore, SearchResults } from '../lib/stores';
 
   let { store }: { store: BoardStore } = $props();
   const footprints = store.footprints;
@@ -21,11 +21,28 @@
     [...$footprints].sort((a, b) => a.reference.localeCompare(b.reference, undefined, { numeric: true })),
   );
   // The search runs on the board as it is now: it follows a change of the board too.
-  const results = $derived.by(() => {
-    // Read so the results follow the board; `search` reads the stores itself.
-    void [$footprints, $nets];
-    return query.trim() ? store.search(query) : null;
+  /** What the search found; null while the box is empty. */
+  let results = $state<SearchResults | null>(null);
+  const DEBOUNCE_MS = 150;
+
+  // A search scans the board, so it waits for a pause in the typing; it runs again when the
+  // board's footprints change.
+  $effect(() => {
+    void $footprints;
+    const q = query;
+    if (!q.trim()) {
+      results = null;
+      return;
+    }
+    const timer = setTimeout(() => (results = store.search(q)), DEBOUNCE_MS);
+    return () => clearTimeout(timer);
   });
+
+  const status = $derived(
+    results
+      ? `${results.nets.length} ${results.nets.length === 1 ? 'net' : 'nets'}, ${results.items.length}${results.truncated ? '+' : ''} ${results.items.length === 1 ? 'item' : 'items'} found`
+      : '',
+  );
 
   function onTabKey(e: KeyboardEvent, i: number) {
     const to =
@@ -75,8 +92,10 @@
       aria-label="Search the board" />
   </div>
 
+  <p class="sr-only" role="status">{status}</p>
+
   {#if results}
-    <div class="results" role="region" aria-label="Search results" aria-live="polite">
+    <div class="results" role="region" aria-label="Search results">
       <h2>Nets <span class="count mono">{results.nets.length}</span></h2>
       <ul>
         {#each results.nets.slice(0, LIMIT) as net (net.name)}
@@ -105,6 +124,8 @@
         {/if}
       </ul>
     </div>
+  {:else if query.trim()}
+    <p class="empty">Searching…</p>
   {:else}
     <div role="tablist" aria-label="Browse by" class="tabs">
       {#each TABS as t, i (t.id)}
@@ -112,7 +133,7 @@
           role="tab"
           id="tab-{t.id}"
           aria-selected={tab === t.id}
-          aria-controls="panel-{t.id}"
+          aria-controls={tab === t.id ? `panel-${t.id}` : undefined}
           tabindex={tab === t.id ? 0 : -1}
           onclick={() => (tab = t.id)}
           onkeydown={(e) => onTabKey(e, i)}>
@@ -178,6 +199,15 @@
     margin-left: var(--sp-2);
     color: var(--text-faint);
     font-weight: 400;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .search {
     padding: var(--sp-3) var(--sp-4);

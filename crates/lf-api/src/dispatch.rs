@@ -477,9 +477,14 @@ impl Document {
                 };
                 Ok((to_json(&result)?, None))
             }
-            Command::ListNets { net } => {
+            Command::ListNets { net, name_contains } => {
                 let inspector = &self.inspector;
-                let list = net_list_with(&self.board, |n| inspector.net_classes(n), net.as_deref());
+                let list = net_list_with(
+                    &self.board,
+                    |n| inspector.net_classes(n),
+                    net.as_deref(),
+                    name_contains.as_deref(),
+                );
                 if let Some(name) = &net
                     && list.nets.is_empty()
                 {

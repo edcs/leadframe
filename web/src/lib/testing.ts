@@ -76,7 +76,7 @@ export class FakeViewer {
     const c = this.selection_candidates(x, y);
     return [...c.items, ...c.more];
   }
-  describe(id: string, frame: string): ItemDetail {
+  describe(id: string, frame: string): ItemDetail & { net?: string | null } {
     const shift = frame ? ((JSON.parse(frame) as Frame).origin as number[] | undefined)?.[0] ?? 0 : 0;
     const fp = this.footprintList.find((f) => f.id === id);
     if (fp) {
@@ -100,6 +100,7 @@ export class FakeViewer {
       id,
       kind: other.kind,
       owner: other.owner ?? null,
+      net: this.itemNets[id] ?? null,
       properties: this.itemNets[id] ? [{ name: 'Net', value: this.itemNets[id] }] : [],
     };
   }
@@ -117,6 +118,9 @@ export class FakeViewer {
       if (text.toLowerCase().includes(needle)) items.push({ id, kind: 'text', layers: [], owner: null });
     }
     return { frame: { origin: 'page', y_up: false }, items, revision: this.rev, truncated: false };
+  }
+  nets_matching(contains: string): NetList {
+    return { nets: this.netList.filter((n) => n.name.toLowerCase().includes(contains.toLowerCase())) };
   }
   nets(filter?: string | null): NetList {
     const nets = this.netList.filter((n) => !filter || n.name === filter);

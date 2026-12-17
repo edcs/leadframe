@@ -259,11 +259,16 @@ pub enum Command {
     /// project's net class assignments and patterns (`["Default"]` when none applies), and how
     /// many `pads`, `tracks` (arc tracks included) and `vias` carry it. The unnamed net isn't
     /// listed. Give `net` for that net alone, with `pad_refs`, each of its pads as `REF.PAD`
-    /// (such as `U3.2`). Errors: `not_found` (no net has that name).
+    /// (such as `U3.2`). Give `name_contains` for the nets whose names contain that text,
+    /// ignoring case. Errors: `not_found` (no net has that name).
     ListNets {
         /// One net's exact name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
+        /// Only the nets whose names contain this text, ignoring case. An empty list is not
+        /// an error.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name_contains: Option<String>,
     },
     /// Measure from one point or item to another, in millimetres in the envelope's `frame`.
     /// `from` and `to` are each a point `[x, y]` in the frame, or an item: a UUID, or a

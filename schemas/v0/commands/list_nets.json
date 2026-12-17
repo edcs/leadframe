@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "List the board's nets, sorted by name: each net's `name`, its `classes` from the project's net class assignments and patterns (`[\"Default\"]` when none applies), and how many `pads`, `tracks` (arc tracks included) and `vias` carry it. The unnamed net isn't listed. Give `net` for that net alone, with `pad_refs`, each of its pads as `REF.PAD` (such as `U3.2`). Errors: `not_found` (no net has that name).",
+  "description": "List the board's nets, sorted by name: each net's `name`, its `classes` from the project's net class assignments and patterns (`[\"Default\"]` when none applies), and how many `pads`, `tracks` (arc tracks included) and `vias` carry it. The unnamed net isn't listed. Give `net` for that net alone, with `pad_refs`, each of its pads as `REF.PAD` (such as `U3.2`). Give `name_contains` for the nets whose names contain that text, ignoring case. Errors: `not_found` (no net has that name).",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
@@ -19,6 +19,13 @@
       "minimum": 0,
       "type": [
         "integer",
+        "null"
+      ]
+    },
+    "name_contains": {
+      "description": "Only the nets whose names contain this text, ignoring case. An empty list is not an error.",
+      "type": [
+        "string",
         "null"
       ]
     },

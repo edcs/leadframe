@@ -49,16 +49,26 @@ struct Counts {
 /// pads listed. A `net` the board doesn't have gives an empty list.
 pub fn net_list(board: &Board, nets: &NetSettings, net: Option<&str>) -> NetList {
     let compiled = CompiledNetSettings::new(nets.clone());
-    net_list_with(board, |n| compiled.effective_classes(n), net)
+    net_list_with(board, |n| compiled.effective_classes(n), net, None)
 }
 
-/// [`net_list`], with each net's classes from `classes`.
+/// [`net_list`], with each net's classes from `classes`, and optionally only the nets whose
+/// names contain `contains`, ignoring case (a net search). `net` and `contains` both given
+/// must both hold.
 pub fn net_list_with(
     board: &Board,
     classes: impl Fn(&str) -> Vec<String>,
     net: Option<&str>,
+    contains: Option<&str>,
 ) -> NetList {
-    let wanted = |name: &str| !name.is_empty() && net.is_none_or(|n| n == name);
+    let needle = contains.map(str::to_lowercase);
+    let wanted = |name: &str| {
+        !name.is_empty()
+            && net.is_none_or(|n| n == name)
+            && needle
+                .as_deref()
+                .is_none_or(|n| name.to_lowercase().contains(n))
+    };
     let mut counts: BTreeMap<&str, Counts> = BTreeMap::new();
     for info in &board.nets {
         if wanted(&info.name) {
@@ -130,6 +140,35 @@ mod tests {
         let project = std::fs::read_to_string(dir.join("pic_programmer.kicad_pro")).unwrap();
         let project = lf_pcb_io::parse_project(&project).unwrap();
         (board, project.net_settings)
+    }
+
+    #[test]
+    fn nets_can_be_searched_by_part_of_their_name_ignoring_case() {
+        let (board, settings) = demo();
+        let compiled = CompiledNetSettings::new(settings);
+        let all = net_list_with(&board, |n| compiled.effective_classes(n), None, None);
+        let some = all
+            .nets
+            .iter()
+            .find(|n| n.name.len() > 2)
+            .unwrap()
+            .name
+            .clone();
+        let part = some[1..some.len() - 1].to_uppercase();
+        let found = net_list_with(&board, |n| compiled.effective_classes(n), None, Some(&part));
+        assert!(found.nets.iter().any(|n| n.name == some));
+        assert!(
+            found
+                .nets
+                .iter()
+                .all(|n| n.name.to_lowercase().contains(&part.to_lowercase()))
+        );
+        // Counts are the same as in the full list, and the order is the name order.
+        for n in &found.nets {
+            assert_eq!(Some(n), all.nets.iter().find(|a| a.name == n.name));
+        }
+        let none = net_list_with(&board, |_| vec![], None, Some("no such net anywhere"));
+        assert!(none.nets.is_empty());
     }
 
     #[test]
