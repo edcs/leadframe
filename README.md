@@ -79,9 +79,9 @@ In the browser, `pnpm -C web browser:perf` times the viewer's calls on VCU118, o
 | `selection_candidates()`, what a click selects | 0.7 ms | 2.2 ms |
 | `hits()`, the items under the pointer | 0.4 ms | 1.2 ms |
 | `preview_move()`, one update of a footprint drag | 3.8 ms | 4.6 ms |
-| `render()`, the frame after a drag update | 110 ms | 182 ms |
+| `render()`, the frame after a drag update | 62 ms | 114 ms |
 
-The picks time a grid of points over the fitted board, and the median stays under the 2 ms target. The frame after a drag update sends each layer the footprint draws on to the GPU again, whole, so in the software rasteriser it takes about 110 ms. Uploading only the part of a layer that changed would cut that; a hardware GPU wasn't measured.
+The picks time a grid of points over the fitted board, and the median stays under the 2 ms target. The frame after a drag update sends each layer the footprint draws on to the GPU again, whole, so in the software rasteriser it takes about 60 ms, and its p95 varies between runs because a drag gives only 12 samples. Uploading only the part of a layer that changed would cut that; a hardware GPU wasn't measured.
 
 ## Not there yet
 
