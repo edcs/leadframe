@@ -984,9 +984,18 @@ fn corpus_paths(root: &Path) -> Vec<String> {
 /// marks approximate. Groups and generators, which KiCad draws only when selected, are checked
 /// selected: their boxes change the picture. Constraints hold no geometry and KiCad's view never
 /// holds one (`PCB_DRAW_PANEL_GAL::DisplayBoard` skips them), so there is nothing to draw.
+/// Only where `LEADFRAME_REQUIRE_RENDER` is set (the render job, CI's `test` job).
 #[test]
 fn every_item_type_draws() {
     use std::collections::{BTreeMap, BTreeSet};
+
+    // It builds every corpus board's scene, which takes minutes: like the corpus tests, it runs
+    // where the render job asks for the renderer (`LEADFRAME_REQUIRE_RENDER`), once, and not
+    // in a plain `cargo test`.
+    if !std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0") {
+        println!("skipping: LEADFRAME_REQUIRE_RENDER isn't set, as it is in the render job");
+        return;
+    }
 
     use lf_board::{ItemId, KicadT};
     use lf_render::offscreen::{self, Options, View};
