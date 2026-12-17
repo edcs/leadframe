@@ -611,3 +611,37 @@ fn dangling_ends_match_kicad() {
         assert_eq!(found, (tracks, vias), "{name}");
     }
 }
+
+#[test]
+fn clusters_are_what_the_lines_join() {
+    // The zone has an island at each pad, and the track is on its own.
+    let islands = [square(-1.0, -1.0, 2.0), square(9.0, -1.0, 2.0)];
+    let b = board(&[
+        zone(1, "F.Cu", "A", &[&islands[0], &islands[1]], ""),
+        track(2, (20.0, 0.0), (25.0, 0.0), "F.Cu", "A"),
+        track(3, (30.0, 0.0), (35.0, 0.0), "F.Cu", ""),
+        pad_at(11, (0.0, 0.0), "A"),
+        pad_at(21, (10.0, 0.0), "A"),
+    ]);
+    let c = Connectivity::build(&b);
+    let clusters = c.clusters();
+    let on: Vec<&str> = clusters.iter().map(|(net, _)| c.net_name(*net)).collect();
+    assert_eq!(on, ["A"; 3]);
+    let items: Vec<&[ItemId]> = clusters.iter().map(|(_, items)| &items[..]).collect();
+    assert_eq!(items, [&[id(1), id(11)][..], &[id(1), id(21)], &[id(2)]]);
+    assert_eq!(c.unconnected_count(), 2);
+}
+
+#[test]
+fn anchors_are_where_lines_can_end() {
+    let b = board(&[
+        zone(1, "F.Cu", "A", &[&square(-1.0, -1.0, 2.0)], ""),
+        track(2, (20.0, 0.0), (25.0, 0.0), "F.Cu", "A"),
+        pad_at(11, (0.0, 0.0), "A"),
+    ]);
+    let c = Connectivity::build(&b);
+    assert_eq!(c.anchors(&id(1)), []);
+    assert_eq!(c.anchors(&id(2)), [at(20.0, 0.0), at(25.0, 0.0)]);
+    assert_eq!(c.anchors(&id(11)), [at(0.0, 0.0)]);
+    assert_eq!(c.anchors(&id(99)), []);
+}

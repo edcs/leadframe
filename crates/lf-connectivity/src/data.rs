@@ -262,6 +262,28 @@ impl Connectivity {
         self.unconnected.len()
     }
 
+    /// `SearchClusters` as the missing connections need it: the items that copper joins on each net,
+    /// in order of net. A zone whose islands are in several clusters is in each of them.
+    pub fn clusters(&self) -> Vec<(NetCode, Vec<ItemId>)> {
+        search_clusters(&self.nodes, Follow::Ratsnest)
+            .into_iter()
+            .map(|cluster| {
+                let nodes = cluster.items.iter().map(|n| &self.nodes[*n as usize]);
+                let mut items: Vec<ItemId> = nodes.map(|node| node.id).collect();
+                items.dedup();
+                (cluster.origin_net, items)
+            })
+            .collect()
+    }
+
+    /// `GetAnchor`: the places on an item where a missing connection can end. A zone has none, as
+    /// a line to it ends on the edge of its fill.
+    pub fn anchors(&self, id: &ItemId) -> &[Vector2I] {
+        self.nodes_of(id)
+            .first()
+            .map_or(&[], |n| &self.nodes[*n as usize].anchors)
+    }
+
     /// The name of a net. Empty for no net, and for a number that isn't a net's.
     pub fn net_name(&self, net: NetCode) -> &str {
         let place = (net.0 as usize).checked_sub(1);
