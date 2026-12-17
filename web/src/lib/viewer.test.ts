@@ -196,6 +196,12 @@ describe('the view', () => {
     expect(empty.step(4)).toBe(0);
   });
 
+  it('step_takes_a_non_finite_budget_as_none', () => {
+    expect(() => viewer.step(Number.NaN)).not.toThrow();
+    expect(() => viewer.step(Number.POSITIVE_INFINITY)).not.toThrow();
+    expect(() => viewer.step(-1)).not.toThrow();
+  });
+
   it('picks the footprint under a pixel after fit', () => {
     viewer.fit();
     const fps = viewer.footprints() as Footprint[];

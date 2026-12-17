@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { FrameLoop } from './frameloop';
 import { FakeViewer } from './testing';
@@ -61,6 +61,34 @@ describe('the frame loop', () => {
     };
     loop.tick();
     expect(seen).toBe(1);
+  });
+
+  it('keeps stepping and draws when a change lands while work is pending', () => {
+    const { viewer, loop, count } = setup();
+    viewer.stepResults = [1, 1, 1];
+    loop.tick();
+    loop.mark();
+    loop.tick();
+    loop.tick();
+    expect(count('step')).toBe(3);
+    expect(count('render')).toBe(2);
+  });
+
+  it('stops stepping after a throw, logging once', () => {
+    const { viewer, loop, count } = setup();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    viewer.step = () => {
+      viewer.calls.push('step');
+      throw new Error('boom');
+    };
+    expect(() => {
+      loop.tick();
+      loop.tick();
+      loop.tick();
+    }).not.toThrow();
+    expect(count('step')).toBe(1);
+    expect(log).toHaveBeenCalledTimes(1);
+    log.mockRestore();
   });
 
   it('does nothing without a viewer', () => {

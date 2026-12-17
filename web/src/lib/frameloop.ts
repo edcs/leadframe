@@ -38,7 +38,15 @@ export class FrameLoop {
     if (this.pending) {
       // Called on the viewer itself, not a saved reference: the zoom sweep wraps
       // `viewer.step` to time it, and a bound copy would hide the calls from it.
-      const r = viewer.step(this.budgetMs);
+      let r: number;
+      try {
+        r = viewer.step(this.budgetMs);
+      } catch (e) {
+        // Stop stepping, so one failure is logged once rather than thrown every frame.
+        this.pending = false;
+        console.error('step failed', e);
+        return;
+      }
       if (r === 0) this.pending = false;
       else if (r === 2) this.dirty = true;
     }

@@ -305,7 +305,13 @@ impl Viewer {
     /// milliseconds. Returns 0 when nothing is pending, 1 when more work remains and 2 when
     /// finished names were swapped in, so the next frame shows them.
     pub fn step(&mut self, budget_ms: f64) -> u8 {
-        let budget = std::time::Duration::from_secs_f64(budget_ms.clamp(0.0, 1000.0) / 1000.0);
+        // A NaN budget would panic in `from_secs_f64`: treat anything not finite as none.
+        let ms = if budget_ms.is_finite() {
+            budget_ms.clamp(0.0, 1000.0)
+        } else {
+            0.0
+        };
+        let budget = std::time::Duration::from_secs_f64(ms / 1000.0);
         match self.replica.step(budget) {
             lf_render::StepResult::Idle => 0,
             lf_render::StepResult::Working => 1,
