@@ -1603,3 +1603,93 @@ fn placed_runs_follow_the_upload_order() {
         assert_eq!(live.indices[p.at as usize..p.at as usize + len], want[..]);
     }
 }
+
+/// The marks a scene holds after updates are the marks a rebuild resolves.
+fn assert_marks_match_rebuild(scene: &Scene, board: &Board) {
+    assert_eq!(*scene.drill, super::marker::DrillMarks::of(board));
+}
+
+#[test]
+fn moving_a_footprint_keeps_marks_equal_to_rebuild() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return;
+    };
+    let mut board = lf_pcb_io::read_board(&text).expect("the board reads");
+    let mut scene = Scene::build(&board);
+    assert!(!scene.drill.is_empty(), "the board has drill maps");
+    assert!(scene.drill.pad_hole_count() > 0, "pads carry marks");
+    assert_marks_match_rebuild(&scene, &board);
+    let footprints: Vec<(Kiid, Vector2I)> = board
+        .items()
+        .filter_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) => Some((*id, fp.position())),
+            _ => None,
+        })
+        .collect();
+    assert!(!footprints.is_empty());
+    for (fp, at) in footprints {
+        board
+            .set_footprint_position(&fp, Vector2I::new(at.x + mm_to_iu(1.5), at.y))
+            .expect("the move fits");
+        scene.update_items(&board, &[fp]);
+        assert_marks_match_rebuild(&scene, &board);
+    }
+}
+
+#[test]
+fn resizing_a_hole_reassigns_symbols() {
+    let mut board = board(mm_to_iu(0.005));
+    board
+        .add_item(
+            id(9),
+            BoardItem::DrillMap(Box::new(lf_board::DrillMap {
+                layer: PcbLayerId::DWGS_USER,
+                ..lf_board::DrillMap::default()
+            })),
+        )
+        .unwrap();
+    let via = |x: f64, drill: f64| {
+        let mut v = lf_board::Via::default();
+        v.position = pt(x, 0.0);
+        v.set_drill(mm_to_iu(drill));
+        BoardItem::Via(Box::new(v))
+    };
+    board.add_item(id(1), via(0.0, 0.2)).unwrap();
+    board.add_item(id(2), via(5.0, 0.3)).unwrap();
+    board.add_item(id(3), via(10.0, 0.4)).unwrap();
+    board.add_item(id(4), via(15.0, 0.3)).unwrap();
+    let mut scene = Scene::build(&board);
+    assert_marks_match_rebuild(&scene, &board);
+    let shape_of = |scene: &Scene, n: u8| scene.drill.entries(&id(n))[0].symbol.shape_index;
+    assert_eq!(
+        [1, 2, 3].map(|n| shape_of(&scene, n)),
+        [0, 1, 2],
+        "marks go out smallest first"
+    );
+
+    // The largest becomes the smallest: every group's mark moves up one.
+    board.replace_item(&id(3), via(10.0, 0.1)).unwrap();
+    scene.update_items(&board, &[id(3)]);
+    assert_marks_match_rebuild(&scene, &board);
+    assert_eq!([1, 2, 3].map(|n| shape_of(&scene, n)), [1, 2, 0]);
+    // The other 0.3 mm via shares its group, so its mark moved with it.
+    assert_eq!(shape_of(&scene, 4), 2);
+
+    // A hole added in the middle, a hole removed, and one that joins an existing group.
+    board.add_item(id(5), via(20.0, 0.25)).unwrap();
+    scene.update_items(&board, &[id(5)]);
+    assert_marks_match_rebuild(&scene, &board);
+    board.remove_item(&id(1));
+    scene.update_items(&board, &[id(1)]);
+    assert_marks_match_rebuild(&scene, &board);
+    board.replace_item(&id(5), via(20.0, 0.3)).unwrap();
+    scene.update_items(&board, &[id(5)]);
+    assert_marks_match_rebuild(&scene, &board);
+    assert_eq!(
+        scene.drill.entries(&id(5))[0].symbol,
+        scene.drill.entries(&id(2))[0].symbol
+    );
+}

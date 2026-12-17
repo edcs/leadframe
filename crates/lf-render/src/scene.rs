@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; of the generators, only a via-stitching area draws anything of its own (its outline). A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Dashed and dotted lines are cut by the `dashes` module, hatch fills aren't drawn, and line endings are drawn by the `line_ending` module. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt. A drag preview draws moved copies of the dragged items into meshes of its own (the `preview` module), leaving the scene's as they are, where KiCad's move tool moves the items themselves.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the drill marks of the holes it touches again (when the board has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; of the generators, only a via-stitching area draws anything of its own (its outline). A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Dashed and dotted lines are cut by the `dashes` module, hatch fills aren't drawn, and line endings are drawn by the `line_ending` module. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt. A drag preview draws moved copies of the dragged items into meshes of its own (the `preview` module), leaving the scene's as they are, where KiCad's move tool moves the items themselves.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -522,7 +522,9 @@ impl Scene {
     /// Drill maps are drawn again when what changed drew on Edge.Cuts before or after, since a
     /// map outlines the board. (An Edge.Cuts shape of zero width draws nothing and goes unseen.)
     /// Pads and vias are drawn again when the marks they draw for the drill maps changed: every
-    /// hole's when a map changed, else those whose resolved marks differ.
+    /// hole's when a map changed, else those whose resolved marks differ. Only the holes `ids`
+    /// touch are resolved again, and those of a group whose mark moved when the set of hole
+    /// sizes changed.
     ///
     /// A text that reads its own footprint (`${REFERENCE}`, `${VALUE}`) is drawn again with that
     /// footprint only. An id may be a top-level item or a footprint's child (which rebuilds the
@@ -591,21 +593,8 @@ impl Scene {
         }
 
         // Pads and vias draw the drill maps' marks: those whose marks changed are drawn again.
-        // Resolving the marks walks the whole board, so a change that can't add the first
-        // drill map, on a board that has none, skips it: only an item in `ids` that is a
-        // drill map now can, and a map removed was in the marks before.
-        let maps_possible = !self.drill.is_empty()
-            || ids
-                .iter()
-                .any(|id| matches!(board.item(id), Some(BoardItem::DrillMap(_))));
-        let holes = if maps_possible {
-            let drill = Arc::new(marker::DrillMarks::of(board));
-            let holes = self.drill.changed(&drill);
-            self.drill = drill;
-            holes
-        } else {
-            BTreeSet::new()
-        };
+        // Only the holes `ids` name are resolved again (see `DrillMarks::update`).
+        let holes = Arc::make_mut(&mut self.drill).update(board, ids);
         if !holes.is_empty() {
             let mut children = None;
             for hole in holes {

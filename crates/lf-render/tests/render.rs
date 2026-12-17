@@ -332,6 +332,61 @@ fn vcu118_footprint_move_time() {
     );
 }
 
+/// The median time, in milliseconds, of 41 one-footprint moves through `Scene::update_items`
+/// on `board`, moving the first footprint that has pads back and forth by a millimetre.
+fn median_footprint_move_ms(mut board: Board) -> f64 {
+    let mut scene = Scene::build(&board);
+    scene.inspector(&board);
+    let (id, at) = board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) if !fp.pads.is_empty() => Some((*id, fp.position())),
+            _ => None,
+        })
+        .expect("the board has footprints");
+    let mut times = Vec::new();
+    for i in 0..41 {
+        let dx = if i % 2 == 0 { mm_to_iu(1.0) } else { 0 };
+        board
+            .set_footprint_position(&id, Vector2I::new(at.x + dx, at.y))
+            .expect("the move fits");
+        let start = Instant::now();
+        scene.update_items(&board, &[id]);
+        times.push(start.elapsed().as_secs_f64() * 1e3);
+    }
+    times.sort_by(f64::total_cmp);
+    times[times.len() / 2]
+}
+
+/// A footprint move on a board with drill maps costs no more than 2 ms over the same move
+/// with the maps removed: only the moved footprint's holes resolve their marks again. Run it
+/// in release with `--ignored`; with `LEADFRAME_PERF` set it fails over the ceiling.
+#[test]
+#[ignore = "a timing run; run in release with --ignored"]
+fn drill_map_footprint_move_time() {
+    let Some(board) = corpus_board("api_kitchen_sink.kicad_pcb") else {
+        return;
+    };
+    let mut bare = board.clone();
+    let maps: Vec<Kiid> = bare
+        .items()
+        .filter(|(_, item)| matches!(item, BoardItem::DrillMap(_)))
+        .map(|(id, _)| *id)
+        .collect();
+    assert!(!maps.is_empty(), "the board has drill maps");
+    bare.remove_items(&maps);
+    let with_maps = median_footprint_move_ms(board);
+    let without = median_footprint_move_ms(bare);
+    println!(
+        "one footprint move: {with_maps:.3} ms median with drill maps, {without:.3} ms without"
+    );
+    assert!(
+        !perf_enforced() || with_maps - without <= 2.0,
+        "drill maps cost {:.3} ms a move, over the 2 ms ceiling",
+        with_maps - without
+    );
+}
+
 /// Times a wheel zoom on the largest board: 60 zoom steps on the board's middle, in from a
 /// sixth of the track-name scale to past it and back, each recording the view
 /// (`Scene::set_view`) and then working on the names for a frame (`Scene::step` with a 4 ms

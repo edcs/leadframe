@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/drill/drill_enumerator.cpp, pcbnew/drill/drill_enumerator.h, pcbnew/pcb_track.cpp (PCB_VIA's Resolve*Mode for tenting, covering, plugging, capping and filling), pcbnew/pad.cpp (PAD::IsRoundDrill, PAD::HasHole) @ 2608f6001b
-// Deliberate differences: a backdrill's stub length (`BOARD_STACKUP::GetDrillDepth`) isn't worked out and stays unset; nothing that groups or draws a mark reads it. A via's drill comes from the board's default net class when the via has none, as `PCB_VIA::GetDrillValue` reads it without the project's class assignments.
+// Deliberate differences: `enumerate_hole_operations` lists one pad's or via's operations without walking the board, which KiCad has no counterpart for. A backdrill's stub length (`BOARD_STACKUP::GetDrillDepth`) isn't worked out and stays unset; nothing that groups or draws a mark reads it. A via's drill comes from the board's default net class when the via has none, as `PCB_VIA::GetDrillValue` reads it without the project's class assignments.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The one place that decides what the board's holes are.
@@ -258,6 +258,62 @@ pub fn enumerate_drill_operations(board: &Board, query: &DrillQuery) -> Vec<Dril
         }
     }
     operations
+}
+
+/// `EnumerateDrillOperations` for one pad or via, over the spans `EnumerateDrillSpans` would
+/// give it (pad backdrills left out): each span with the operations the item makes in it, in
+/// the order the whole-board enumeration reaches them. `footprint` is the pad's footprint.
+pub fn enumerate_hole_operations(
+    board: &Board,
+    id: &ItemId,
+    footprint: Option<&Footprint>,
+) -> Vec<(DrillSpan, DrillOperation)> {
+    let mut out = Vec::new();
+    match board.item(id) {
+        Some(BoardItem::Via(via)) => {
+            let mut unique = BTreeSet::new();
+            let (top, bottom) = via.layer_pair();
+            if (top, bottom) != THROUGH {
+                unique.insert(DrillSpan::new(top, bottom, false, false));
+            }
+            for drill in [&via.padstack.secondary_drill, &via.padstack.tertiary_drill] {
+                if is_backdrill_set(drill) {
+                    unique.insert(DrillSpan::new(drill.start, drill.end, true, false));
+                }
+            }
+            let mut spans = vec![DrillSpan::default()];
+            spans.extend(
+                unique
+                    .into_iter()
+                    .filter(|s| s.is_backdrill || s.pair() != THROUGH),
+            );
+            for span in spans {
+                let query = DrillQuery {
+                    span,
+                    merge_pth_npth: true,
+                    ..DrillQuery::default()
+                };
+                let mut ops = Vec::new();
+                enumerate_via(*id, via, board, &query, &mut ops);
+                out.extend(ops.into_iter().map(|op| (span, op)));
+            }
+        }
+        Some(BoardItem::Pad(pad)) => {
+            if let Some(fp) = footprint {
+                let span = DrillSpan::default();
+                let query = DrillQuery {
+                    span,
+                    merge_pth_npth: true,
+                    ..DrillQuery::default()
+                };
+                let mut ops = Vec::new();
+                enumerate_pad(*id, pad, fp, &query, &mut ops);
+                out.extend(ops.into_iter().map(|op| (span, op)));
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// `EnumerateDrillSpans`: every drill span on the board, the through span first and the rest
