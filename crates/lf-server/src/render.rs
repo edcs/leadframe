@@ -101,6 +101,8 @@ pub const MAX_IDS: usize = 1000;
 pub const MAX_OVERLAY_POINTS: usize = 100_000;
 /// The most characters an overlay label holds.
 pub const MAX_LABEL_CHARS: usize = 200;
+/// The most label characters an overlay's shapes hold between them.
+pub const MAX_OVERLAY_LABEL_CHARS: usize = 20_000;
 /// The widest view, in millimetres.
 pub const MAX_WIDTH_MM: f64 = 2000.0;
 /// How far from the origin `center` may be, in millimetres, on each axis.
@@ -167,6 +169,7 @@ fn check_overlay(shapes: &[OverlayShape]) -> Result<(), ApiError> {
         )));
     }
     let mut points = 0usize;
+    let mut label_chars = 0usize;
     for (i, shape) in shapes.iter().enumerate() {
         let fail = |why: String| ApiError::invalid(format!("overlay shape {i}: {why}"));
         match shape {
@@ -192,13 +195,20 @@ fn check_overlay(shapes: &[OverlayShape]) -> Result<(), ApiError> {
             }
             OverlayShape::Circle { .. } | OverlayShape::Point { .. } => points += 1,
         }
-        if let Some(label) = shape.label()
-            && label.chars().count() > MAX_LABEL_CHARS
-        {
-            return Err(fail(format!(
-                "a label holds at most {MAX_LABEL_CHARS} characters"
-            )));
+        if let Some(label) = shape.label() {
+            let chars = label.chars().count();
+            if chars > MAX_LABEL_CHARS {
+                return Err(fail(format!(
+                    "a label holds at most {MAX_LABEL_CHARS} characters"
+                )));
+            }
+            label_chars += chars;
         }
+    }
+    if label_chars > MAX_OVERLAY_LABEL_CHARS {
+        return Err(ApiError::invalid(format!(
+            "an overlay's labels hold at most {MAX_OVERLAY_LABEL_CHARS} characters between them, not {label_chars}"
+        )));
     }
     if points > MAX_OVERLAY_POINTS {
         return Err(ApiError::invalid(format!(
@@ -212,7 +222,6 @@ fn check_overlay(shapes: &[OverlayShape]) -> Result<(), ApiError> {
 pub fn overlay_color(color: OverlayColor) -> Color {
     let (r, g, b) = match color {
         OverlayColor::Red => (255, 48, 48),
-        OverlayColor::Orange => (255, 150, 0),
         OverlayColor::Yellow => (255, 235, 0),
         OverlayColor::Green => (0, 220, 60),
         OverlayColor::Cyan => (0, 235, 235),

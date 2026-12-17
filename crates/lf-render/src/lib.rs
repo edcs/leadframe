@@ -1,5 +1,5 @@
 //! The wgpu board renderer: a scene of triangle meshes built from the board model, drawn in
-//! KiCad's layer order and colours, and footprint picking.
+//! KiCad's layer order and colours.
 
 mod camera;
 mod colors;
@@ -10,7 +10,6 @@ mod mesh_split;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod offscreen;
 mod overlay;
-mod pick;
 mod pipeline;
 mod scene;
 mod tessellate;
@@ -24,7 +23,6 @@ pub use layers::{LayerMask, RenderLayer, draw_order};
 pub use overlay::{
     OVERLAY_LABEL_PX, OVERLAY_LINE_PX, OVERLAY_MARKER_PX, Overlay, OverlayGeometry, OverlayShape,
 };
-pub use pick::pick_footprint;
 #[cfg(any(test, feature = "fault-injection"))]
 #[doc(hidden)]
 pub use pipeline::time_out_next_readback;

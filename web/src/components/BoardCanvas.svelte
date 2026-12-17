@@ -95,6 +95,7 @@
     height = r.height;
     canvas.width = Math.max(1, Math.round(r.width * dpr));
     canvas.height = Math.max(1, Math.round(r.height * dpr));
+    viewer?.set_pixel_ratio(dpr);
     viewer?.resize(canvas.width, canvas.height);
     store?.invalidate();
   }
@@ -103,7 +104,7 @@
   $effect(() => {
     if (viewer) size();
   });
-  // The snap reach is in CSS pixels; the canvas's are device pixels.
+  // The snap and hit reaches are in CSS pixels; the canvas's are device pixels.
   $effect(() => {
     if (store) store.pixelRatio = dpr;
   });

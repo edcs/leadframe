@@ -285,8 +285,13 @@ fn draw_pad_netname(
         return;
     };
     let mut pad_number = unescape_string(&pad.number);
-    let mut netname = display_netname(ctx, pad.net.as_deref());
-    // `PAD::IsNoConnectPad` and `PAD::IsFreePad`.
+    // `m_NetNames` and `m_DisplayPadNumbers` each blank their text, and the rest takes the room.
+    let mut netname = if ctx.options.hide_pad_net_names {
+        String::new()
+    } else {
+        display_netname(ctx, pad.net.as_deref())
+    };
+    // `PAD::IsNoConnectPad` and `PAD::IsFreePad` mark the pad whatever `m_NetNames` says.
     if is_no_connect(pad) {
         netname = "x".to_string();
     } else if pad
@@ -297,10 +302,6 @@ fn draw_pad_netname(
         && pad.pin_type == "free"
     {
         netname = "*".to_string();
-    }
-    // `m_NetNames` and `m_DisplayPadNumbers` each blank their text, and the rest takes the room.
-    if ctx.options.hide_pad_net_names {
-        netname.clear();
     }
     if ctx.options.hide_pad_numbers {
         pad_number.clear();

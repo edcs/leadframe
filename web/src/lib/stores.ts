@@ -73,7 +73,6 @@ export interface ViewerLike {
   /** The view options as `set_view_options` takes them; `active_layer` is the layer's name in
    * the layer list, null when none is set. */
   view_options(): { active_layer: string | null; from_back: boolean };
-  pick(px: number, py: number): string | undefined;
   /** What a click at a pixel selects, narrowed as KiCad narrows it. */
   selection_candidates(px: number, py: number): Candidates;
   /** Every item under a pixel. */
@@ -104,6 +103,8 @@ export interface ViewerLike {
   zoom_at(px: number, py: number, factor: number): void;
   fit(): void;
   resize(width: number, height: number): void;
+  /** Canvas pixels per CSS pixel, so the hit test reaches 5 CSS pixels. */
+  set_pixel_ratio(ratio: number): void;
   render(): void;
 }
 

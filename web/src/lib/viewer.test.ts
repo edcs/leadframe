@@ -52,6 +52,16 @@ function find(viewer: Viewer, id: string): Footprint {
   return fp;
 }
 
+/** Whether the footprint is among the items under a canvas pixel. */
+function under(px: number, py: number, id: string): boolean {
+  return (viewer.hits(px, py) as { id: string }[]).some((h) => h.id === id);
+}
+
+/** Whether any footprint is under a canvas pixel. */
+function anyFootprint(px: number, py: number): boolean {
+  return (viewer.hits(px, py) as { kind: string }[]).some((h) => h.kind === 'footprint');
+}
+
 let text: string;
 let blocks: string[];
 let viewer: Viewer;
@@ -156,14 +166,14 @@ describe('previews', () => {
     viewer.fit();
     const fp = (viewer.footprints() as Footprint[])[0];
     const [px, py] = viewer.to_screen(fp.x, fp.y);
-    expect(viewer.pick(px, py)).toBe(fp.id);
+    expect(under(px, py, fp.id)).toBe(true);
     viewer.preview_move(fp.id, fp.x + 20, fp.y);
     expect(viewer.revision()).toBe(0);
     expect(find(viewer, fp.id).x).toBeCloseTo(fp.x, 6);
     const [qx, qy] = viewer.to_screen(fp.x + 20, fp.y);
-    expect(viewer.pick(qx, qy)).toBe(fp.id);
+    expect(under(qx, qy, fp.id)).toBe(true);
     viewer.end_preview();
-    expect(viewer.pick(px, py)).toBe(fp.id);
+    expect(under(px, py, fp.id)).toBe(true);
   });
 
   it('end when a change set for the item arrives', () => {
@@ -176,7 +186,7 @@ describe('previews', () => {
     expect(fp.x).toBeCloseTo(250, 6);
     viewer.fit();
     const [px, py] = viewer.to_screen(250, fp.y);
-    expect(viewer.pick(px, py)).toBe(id);
+    expect(under(px, py, id)).toBe(true);
   });
 });
 
@@ -187,10 +197,10 @@ describe('the view', () => {
     let hits = 0;
     for (const fp of fps) {
       const [px, py] = viewer.to_screen(fp.x, fp.y);
-      if (viewer.pick(px, py) === fp.id) hits++;
+      if (under(px, py, fp.id)) hits++;
     }
     expect(hits).toBeGreaterThan(fps.length / 2);
-    expect(viewer.pick(0, 0)).toBeUndefined();
+    expect(anyFootprint(0, 0)).toBe(false);
   });
 
   it('pans and zooms about a point', () => {
@@ -353,6 +363,31 @@ describe('inspection', () => {
     // 3 px past the edge is still within KiCad's 5 px guide, 8 px is not.
     expect(ids(3)).toContain(pad.id);
     expect(ids(4.5)).toContain(pad.id);
+    expect(ids(8)).not.toContain(pad.id);
+  });
+
+  it('hits within five CSS pixels at a device pixel ratio of 2', () => {
+    viewer.fit();
+    const pad = padsOf('U3')[0];
+    const box = pad.bbox_mm!;
+    const y = (box.y_min + box.y_max) / 2;
+    const [cx, cy] = viewer.to_screen(box.x_max, y);
+    viewer.zoom_at(cx, cy, 8);
+    const [ex, ey] = viewer.to_screen(box.x_max, y);
+    const ids = (dx: number) => (viewer.hits(ex + dx, ey) as Hit[]).map((h) => h.id);
+    const chosen = (dx: number) => {
+      const c = viewer.selection_candidates(ex + dx, ey) as { items: Hit[]; more: Hit[] };
+      return [...c.items, ...c.more].map((h) => h.id);
+    };
+    viewer.set_pixel_ratio(2);
+    try {
+      // Canvas pixels are device pixels: 8 of them is 4 CSS pixels, within the 5.
+      expect(ids(8)).toContain(pad.id);
+      expect(chosen(8)).toContain(pad.id);
+      expect(ids(14)).not.toContain(pad.id);
+    } finally {
+      viewer.set_pixel_ratio(1);
+    }
     expect(ids(8)).not.toContain(pad.id);
   });
 

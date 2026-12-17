@@ -285,6 +285,53 @@ fn vcu118_scene_build_time() {
     );
 }
 
+/// Times one footprint move on the largest board, as a drag preview, a commit, an undo or a
+/// remote change set makes it: `Scene::update_items` with the scene's inspector built, so
+/// its index is updated too. Run it in release with `--ignored`. With `LEADFRAME_PERF` set
+/// it fails when the median move takes 1.5 ms or more: the full viewer's whole-board passes
+/// had made it about 70 ms, against 0.76 ms before them.
+#[test]
+#[ignore = "a timing run on a 48 MB board; run in release with --ignored"]
+fn vcu118_footprint_move_time() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
+    );
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return;
+    };
+    let mut board = lf_pcb_io::read_board(&text).expect("the board reads");
+    let mut scene = Scene::build(&board);
+    scene.inspector(&board);
+    // A footprint with pads, moved back and forth by a millimetre.
+    let (id, at) = board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) if !fp.pads.is_empty() => Some((*id, fp.position())),
+            _ => None,
+        })
+        .expect("the board has footprints");
+    let mut times = Vec::new();
+    for i in 0..41 {
+        let dx = if i % 2 == 0 { mm_to_iu(1.0) } else { 0 };
+        board
+            .set_footprint_position(&id, Vector2I::new(at.x + dx, at.y))
+            .expect("the move fits");
+        let start = Instant::now();
+        scene.update_items(&board, &[id]);
+        times.push(start.elapsed().as_secs_f64() * 1e3);
+    }
+    times.sort_by(f64::total_cmp);
+    let (median, worst) = (times[times.len() / 2], times[times.len() - 1]);
+    println!(
+        "one footprint move, scene and inspector: {median:.3} ms median, {worst:.3} ms at most"
+    );
+    assert!(
+        !perf_enforced() || median < 1.5,
+        "a footprint move took {median:.3} ms, over the 1.5 ms ceiling"
+    );
+}
+
 /// A board from KiCad's test data, or `None` (the test then says so and passes) when the
 /// submodule isn't checked out.
 fn corpus_board(path: &str) -> Option<Board> {

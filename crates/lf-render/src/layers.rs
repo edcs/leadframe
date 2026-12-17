@@ -110,7 +110,7 @@ impl RenderLayer {
     }
 
     /// Whether KiCad's plotter draws what is on this layer. `kicad-cli` doesn't plot
-    /// `PCB_POINT`, so a render check against its output (Task 14's `render-check`) must leave
+    /// `PCB_POINT`, so a render check against its output (`cargo xtask render-check`) must leave
     /// the point layers out; drill symbols are plotted on their map's layer. Reference images
     /// never plot (`PlotFootprintGraphicItems` and `PlotStandardLayer` skip them), and nor do
     /// net names and pad numbers, which only the canvas draws. Zone outlines are left out of

@@ -931,6 +931,27 @@ fn pad_numbers_and_net_names_switch_apart() {
     assert_eq!(bounds_mm(&scene, RenderLayer::PadFrNetnames), Some(both));
 }
 
+/// KiCad marks a no-connect pad "x" and a free pad "*" whatever `m_NetNames` says, so hiding
+/// the pads' net names (and their numbers) keeps the markers.
+#[test]
+fn no_connect_and_free_markers_survive_hidden_net_names() {
+    let text = r#"(kicad_pcb (version 20261031) (generator "pcbnew") (generator_version "10.99")
+(layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+(footprint "U" (layer "F.Cu") (uuid "00000000-0000-0000-0000-0000000000f1") (at 10 10 0)
+ (pad "1" smd rect (at -2 0) (size 2 1) (layers "F.Cu") (net "unconnected-(U-Pad1)") (pintype "no_connect") (uuid "00000000-0000-0000-0000-0000000000a1"))
+ (pad "2" smd rect (at 2 0) (size 2 1) (layers "F.Cu") (net "unconnected-(U-Pad2)") (pintype "free") (uuid "00000000-0000-0000-0000-0000000000a2"))
+ (pad "3" smd rect (at 0 4) (size 2 1) (layers "F.Cu") (net "SIG") (uuid "00000000-0000-0000-0000-0000000000a3"))))"#;
+    let board = lf_pcb_io::read_board(text).expect("the board reads");
+    let mut scene = Scene::build(&board);
+    scene.set_view(&board, mm_box(0.0, 0.0, 20.0, 20.0), 4.0);
+    assert!(scene.set_pad_text(&board, false, false));
+    let marks = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("the markers stay");
+    // Pads 1 and 2 sit at x 8 and 12 on y 10; pad 3's name, at y 14, is gone.
+    assert!(marks[0] > 7.0 && marks[2] < 13.0, "{marks:?}");
+    assert!(marks[2] > 11.0, "both markers: {marks:?}");
+    assert!(marks[3] < 11.0, "pad 3's net name is hidden: {marks:?}");
+}
+
 /// An edit to a pad drops its names and lays them out again for the view; a zoom out past an
 /// item's level drops its names.
 #[test]

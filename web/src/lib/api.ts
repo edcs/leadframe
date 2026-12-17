@@ -58,11 +58,11 @@ export type BatchStep = {
    */
   id: string;
   /**
-   * The anchor's X in millimetres.
+   * The anchor's X in millimetres, in the request's frame.
    */
   x: number;
   /**
-   * The anchor's Y in millimetres, pointing down.
+   * The anchor's Y in millimetres, in the request's frame.
    */
   y: number;
 } | {
@@ -334,11 +334,11 @@ export type Envelope = ({
    */
   id: string;
   /**
-   * The anchor's X in millimetres.
+   * The anchor's X in millimetres, in the request's frame.
    */
   x: number;
   /**
-   * The anchor's Y in millimetres, pointing down.
+   * The anchor's Y in millimetres, in the request's frame.
    */
   y: number;
 } | {
@@ -1025,7 +1025,7 @@ export type ListOpenCommand = {
 /**
  * Measure from one point or item to another, in millimetres in the envelope's `frame`. `from` and `to` are each a point `[x, y]` in the frame, or an item: a UUID, or a footprint's reference designator when only one footprint has it.
  *
- * Returns `anchors` and `bbox_centers`, each the ruler between two places as `dx` and `dy` along the frame's axes (so `dy` changes sign with `y_up`), `distance` (the same in every frame) and `angle_deg`, KiCad's ruler angle: degrees, positive anticlockwise as seen on screen, in every frame, whatever `y_up` says. `anchors` run between the two anchors; a point is its own anchor. An item's anchor is its position: a footprint's origin, a pad's or via's centre, the midpoint of a track, an arc's or circle's centre, the centre of a rectangle's or polygon's box, a zone's first outline corner, a text's position, a text box's first corner, and the centre of its box for a group, generator, drill map or constraint. `bbox_centers` run between the centres of the boxes around the two (a point is its own box).
+ * Returns `anchors` and `bbox_centers`, each the ruler between two places as `dx` and `dy` along the frame's axes (so `dy` changes sign with `y_up`), `distance` (the same in every frame) and `angle_deg`, KiCad's ruler angle: degrees, positive anticlockwise as seen on screen, in every frame, whatever `y_up` says. `anchors` run between the two anchors; a point is its own anchor. An item's anchor is its position: a footprint's origin; a pad's or via's centre; a track's midpoint; an arc's or circle's centre; the centre of the box around a rectangle, polygon or curve; a zone's first outline corner; a text's position; a text box's or table's first corner; a dimension's start; a target's, point's, barcode's or reference image's position; and the centre of the box for a group, generator, drill map or constraint. `bbox_centers` run between the centres of the boxes around the two (a point is its own box).
  *
  * Between two items, `gap_mm` is the least distance between their shapes, 0 when they touch or overlap. With `layer`, only their shapes on that layer count. `gap_mm` is absent when either end is a point, and when an item has no shapes (an empty group, for one) and no `layer` was given.
  *
@@ -1112,11 +1112,11 @@ export type MoveFootprintCommand = {
    */
   id: string;
   /**
-   * The anchor's X in millimetres.
+   * The anchor's X in millimetres, in the request's frame.
    */
   x: number;
   /**
-   * The anchor's Y in millimetres, pointing down.
+   * The anchor's Y in millimetres, in the request's frame.
    */
   y: number;
 };
@@ -1285,10 +1285,10 @@ export type OutlineResult = {
 /**
  * An overlay shape's colour, from a small fixed palette.
  */
-export type OverlayColor = "red" | "orange" | "yellow" | "green" | "cyan" | "blue" | "magenta" | "white";
+export type OverlayColor = "red" | "green" | "blue" | "yellow" | "magenta" | "cyan" | "white";
 
 /**
- * A shape `render_png` draws over the board, tagged by `type`. Points are `[x, y]` in millimetres in the envelope's frame. Each takes an optional `label`, drawn beside it, and `color`, magenta when left out.
+ * A shape `render_png` draws over the board, tagged by `type`. Points are `[x, y]` in millimetres in the envelope's frame. Each takes an optional `label`, drawn beside it, and `color`, yellow when left out.
  */
 export type OverlayShape = {
   color?: OverlayColor | null;
@@ -1431,11 +1431,11 @@ export type RedoCommand = {
  *
  * Rendering is slow compared with other commands: the first one starts the renderer, and a large board takes a few seconds. It doesn't block other commands. It shows the board as it is now, including unsaved edits.
  *
- * `focus` fits the view to items instead of the board: the box around what they draw, with a margin. `center` and `width_mm`, when given, still win over it, as over the default fit. `highlight` emphasises items (`{"ids": [...]}`, drawn as KiCad draws a selection) or a net (`{"net": "GND"}`, brightened with everything else dimmed). `active_layer`, `high_contrast`, `zone_display` (`filled`, `outline` or `hidden`) and `from_back` (the board seen from below, mirrored left to right) are KiCad's view options; `net_names: false` hides pad numbers and net names.
+ * `focus` fits the view to items instead of the board: the box around what they draw, with a margin. `center` and `width_mm`, when given, still win over it, as over the default fit. `highlight` emphasises items (`{"ids": [...]}`, drawn as KiCad draws a selection) or a net (`{"net": "GND"}`, brightened with everything else dimmed). `active_layer`, `high_contrast`, `zone_display` (`filled`, `outline` or `hidden`) and `from_back` (the board seen from below, mirrored left to right) are KiCad's view options; `net_names: false` hides pad numbers and net names, along with the `x` and `*` that mark no-connect and free pads.
  *
- * `overlay` draws up to 2000 shapes over the board, above every layer: `polyline`, `polygon` (a closed outline), `circle` and `point` (a small cross), in the envelope's `frame`, each 2 pixels wide whatever the zoom, with an optional `label` and a `color` from `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `magenta` (the default) and `white`.
+ * `overlay` draws up to 2000 shapes over the board, above every layer: `polyline`, `polygon` (a closed outline), `circle` and `point` (a small cross), in the envelope's `frame`, each 2 pixels wide whatever the zoom, with an optional `label` and a `color` from `red`, `green`, `blue`, `yellow` (the default), `magenta`, `cyan` and `white`.
  *
- * Errors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at most 2000, a `center` out of range, a layer the board doesn't have, which the message names, an unknown net, an empty `focus`, `focus` or `highlight` naming over 1000 items, focus items that draw nothing, more than 2000 overlay shapes or 100000 points between them, an overlay point off the board's range, a polyline under 2 points, a polygon under 3, a `radius` that isn't above 0, a label over 200 characters, or an unknown colour), `not_found` and `ambiguous_ref` (for `focus` and `highlight` ids), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not even a software one.
+ * Errors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at most 2000, a `center` out of range, a layer the board doesn't have, which the message names, an unknown net, an empty `focus`, `focus` or `highlight` naming over 1000 items, focus items that draw nothing, more than 2000 overlay shapes or 100000 points between them, an overlay point off the board's range, a polyline under 2 points, a polygon under 3, a `radius` that isn't above 0, a label over 200 characters, labels over 20000 characters between them, or an unknown colour), `not_found` and `ambiguous_ref` (for `focus` and `highlight` ids), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not even a software one.
  */
 export type RenderPngCommand = {
   /**

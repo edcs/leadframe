@@ -295,6 +295,9 @@ struct OwnerInfo {
     image_keys: Vec<u64>,
     /// It and its children that are on a net on copper, whose nets the scene keeps.
     net_items: Vec<ItemId>,
+    /// A footprint's children that `parents` maps to it, and those of its groups in
+    /// `fp_groups`, so that drawing it again drops just those.
+    children: Vec<ItemId>,
     /// For a group or generator: what selecting it draws.
     group: Option<GroupInfo>,
 }
@@ -568,9 +571,21 @@ impl Scene {
         }
 
         // Pads and vias draw the drill maps' marks: those whose marks changed are drawn again.
-        let drill = Arc::new(marker::DrillMarks::of(board));
-        let holes = self.drill.changed(&drill);
-        self.drill = drill;
+        // Resolving the marks walks the whole board, so a change that can't add the first
+        // drill map, on a board that has none, skips it: only an item in `ids` that is a
+        // drill map now can, and a map removed was in the marks before.
+        let maps_possible = !self.drill.is_empty()
+            || ids
+                .iter()
+                .any(|id| matches!(board.item(id), Some(BoardItem::DrillMap(_))));
+        let holes = if maps_possible {
+            let drill = Arc::new(marker::DrillMarks::of(board));
+            let holes = self.drill.changed(&drill);
+            self.drill = drill;
+            holes
+        } else {
+            BTreeSet::new()
+        };
         if !holes.is_empty() {
             let mut children = None;
             for hole in holes {
@@ -674,15 +689,18 @@ impl Scene {
                 for item in &info.net_items {
                     self.nets.remove(item);
                 }
+                for child in &info.children {
+                    // A child another footprint has taken since stays with that one.
+                    if self.parents.get(child) == Some(owner) {
+                        self.parents.remove(child);
+                        self.fp_groups.remove(child);
+                    }
+                }
                 had_images |= !info.image_keys.is_empty();
                 touched.extend(info.layers);
                 top_level.insert(*owner);
             }
         }
-        let parents = &self.parents;
-        self.fp_groups
-            .retain(|id, _| !parents.get(id).is_some_and(|p| owners.contains(p)));
-        self.parents.retain(|_, parent| !owners.contains(parent));
         self.names.forget(owners);
         self.images.retain(|image| !owners.contains(&image.owner));
         for layer in &touched {
@@ -895,18 +913,25 @@ impl Scene {
             return BTreeSet::new();
         };
         let mut sink = Sink::new(&mut self.layers, &mut self.images, &mut self.decoded, owner);
+        let mut kept = Vec::new();
         match item {
             BoardItem::Footprint(fp) => {
-                for child in fp.pads.iter().chain(&fp.drawings).chain(&fp.zones) {
+                for child in fp
+                    .pads
+                    .iter()
+                    .chain(&fp.drawings)
+                    .chain(&fp.zones)
+                    .chain(&fp.fields)
+                    .chain(&fp.points)
+                {
                     self.parents.insert(*child, owner);
-                }
-                for child in fp.fields.iter().chain(&fp.points) {
-                    self.parents.insert(*child, owner);
+                    kept.push(*child);
                 }
                 for child in &fp.groups {
                     if let Some(group) = ctx.board.item(child).and_then(group_info) {
                         self.parents.insert(*child, owner);
                         self.fp_groups.insert(*child, group);
+                        kept.push(*child);
                     }
                 }
                 draw_footprint(ctx, &mut sink, fp);
@@ -953,6 +978,7 @@ impl Scene {
                 readable: readable_values(ctx.board, &owner),
                 image_keys,
                 net_items,
+                children: kept,
                 group,
             },
         );

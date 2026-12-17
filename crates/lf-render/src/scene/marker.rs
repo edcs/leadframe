@@ -130,6 +130,11 @@ impl DrillMarks {
         }
     }
 
+    /// Whether the board had no drill maps, so no hole draws marks.
+    pub(super) fn is_empty(&self) -> bool {
+        self.maps.is_empty()
+    }
+
     /// The holes whose marks differ from `other`'s: every hole when the maps or the width
     /// changed, else those whose entries did.
     pub(super) fn changed(&self, other: &DrillMarks) -> BTreeSet<ItemId> {

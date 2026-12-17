@@ -2,11 +2,21 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! End-to-end acceptance: a board edited by an agent over MCP and saved is a file KiCad accepts.
+//! End-to-end acceptance over MCP:
+//!
+//! - a board edited by an agent and saved is a file KiCad accepts;
+//! - the LED-matrix check: an agent finds a grid of LEDs in the drill/place origin's frame,
+//!   measures each against a target point standing in for its enclosure drawing, and renders
+//!   the LEDs with the targets overlaid;
+//! - `board_outline` gives the Edge.Cuts outline and the NPTH holes each file holds.
+//!
 //! The browser half of the exit criteria is in `web/e2e`.
 //!
-//! Needs the oracle, `kicad-cli` (see `lf_conformance::oracle::find_cli`). Without one the test
-//! prints a message and passes, unless `LEADFRAME_REQUIRE_ORACLE` is set.
+//! `saved_file_passes_oracle` needs the oracle, `kicad-cli` (see
+//! `lf_conformance::oracle::find_cli`). Without one it prints a message and passes, unless
+//! `LEADFRAME_REQUIRE_ORACLE` is set. The render step of `led_matrix_check` needs a graphics
+//! adapter, a software one will do; without one it says so and skips that step, unless
+//! `LEADFRAME_REQUIRE_RENDER` is set.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -190,4 +200,492 @@ async fn saved_file_passes_oracle() {
         saved.len(),
         upgraded.len()
     );
+}
+
+/// A project folder in `target/tmp/` holding copies of the given boards (and their project
+/// files, where they have one), each by its path from the workspace root.
+fn project_with(name: &str, boards: &[&str]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-acceptance")
+        .join(name);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    for board in boards {
+        let from = workspace(board);
+        let to = dir.join("project").join(from.file_name().unwrap());
+        std::fs::copy(&from, &to).unwrap();
+        let pro = from.with_extension("kicad_pro");
+        if pro.is_file() {
+            std::fs::copy(&pro, to.with_extension("kicad_pro")).unwrap();
+        }
+    }
+    dir
+}
+
+fn workspace(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path)
+}
+
+async fn serve(dir: &Path) -> Server {
+    lf_server::start(Config {
+        root: dir.join("project"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        web_dist: dir.join("dist"),
+        allow_hosts: Vec::new(),
+    })
+    .await
+    .unwrap()
+}
+
+/// An MCP client in its own session.
+struct Mcp<'a> {
+    server: &'a Server,
+    session: String,
+    next: u64,
+}
+
+impl<'a> Mcp<'a> {
+    async fn connect(server: &'a Server) -> Mcp<'a> {
+        let (session, reply) = post(
+            server,
+            None,
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "acceptance", "version": "1.0"}}}),
+        )
+        .await;
+        assert!(reply["result"].is_object(), "{reply}");
+        let session = session.expect("a session id");
+        post(
+            server,
+            Some(&session),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        )
+        .await;
+        Mcp {
+            server,
+            session,
+            next: 0,
+        }
+    }
+
+    /// A tool call's whole result: its content blocks and `isError`.
+    async fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        self.next += 1;
+        let (_, reply) = post(
+            self.server,
+            Some(&self.session),
+            json!({"jsonrpc": "2.0", "id": self.next, "method": "tools/call",
+                   "params": {"name": tool, "arguments": arguments}}),
+        )
+        .await;
+        assert!(reply.get("error").is_none(), "{tool}: {reply}");
+        reply["result"].clone()
+    }
+
+    /// A tool call that must succeed: its result, from the text block.
+    async fn ok(&mut self, tool: &str, arguments: Value) -> Value {
+        let result = self.call(tool, arguments.clone()).await;
+        assert_eq!(result["isError"], false, "{tool} {arguments}: {result}");
+        serde_json::from_str(text_block(&result)).unwrap()
+    }
+}
+
+fn text_block(result: &Value) -> &str {
+    result["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "text")
+        .and_then(|c| c["text"].as_str())
+        .expect("a text block")
+}
+
+/// 1 nm, in millimetres.
+const NM: f64 = 1e-6;
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap_or_else(|| panic!("{v} is not a number"))
+}
+
+/// A point as a key, to the nanometre.
+fn key(x: f64, y: f64) -> (i64, i64) {
+    ((x * 1e6).round() as i64, (y * 1e6).round() as i64)
+}
+
+/// Every `(head ...)` list in a file's text whose body mentions `needle`.
+fn lists<'t>(text: &'t str, head: &str, needle: &str) -> Vec<&'t str> {
+    let mut out = Vec::new();
+    let open = format!("({head}");
+    let mut from = 0;
+    while let Some(at) = text[from..].find(&open) {
+        let start = from + at;
+        from = start + open.len();
+        if !text
+            .as_bytes()
+            .get(from)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            continue;
+        }
+        let mut depth = 0;
+        let mut end = start;
+        for (i, b) in text[start..].bytes().enumerate() {
+            match b {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = start + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let body = &text[start..end];
+        if body.contains(needle) {
+            out.push(body);
+        }
+    }
+    out
+}
+
+/// The numbers after the first `(name ` in a list's body.
+fn numbers(body: &str, name: &str) -> Vec<f64> {
+    let open = format!("({name} ");
+    let at = body
+        .find(&open)
+        .unwrap_or_else(|| panic!("no {name} in {body}"));
+    let rest = &body[at + open.len()..];
+    rest[..rest.find(')').unwrap()]
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect()
+}
+
+/// A footprint's position and angle in page millimetres and degrees, as its file gives them:
+/// `(at x y angle)` in older files, `(transform (translate x y) (rotate angle))` in newer.
+fn footprint_placement(body: &str) -> (f64, f64, f64) {
+    if body.contains("(transform") {
+        let at = numbers(body, "translate");
+        let angle = numbers(body, "rotate").first().copied().unwrap_or(0.0);
+        (at[0], at[1], angle)
+    } else {
+        let at = numbers(body, "at");
+        (at[0], at[1], at.get(2).copied().unwrap_or(0.0))
+    }
+}
+
+/// The NPTH pads in a file, each as its centre on the page and whether its footprint is a
+/// mounting hole. A pad's `(at ...)` is in its footprint's frame before the footprint's
+/// rotation, which turns it anticlockwise on screen (KiCad's `RotatePoint`, Y down).
+fn npth_pads(text: &str) -> Vec<((i64, i64), bool)> {
+    let mut out = Vec::new();
+    for fp in lists(text, "footprint", "np_thru_hole") {
+        let (fx, fy, angle) = footprint_placement(fp);
+        let (s, c) = angle.to_radians().sin_cos();
+        let mounting = fp.starts_with("(footprint \"MountingHole:");
+        for pad in lists(fp, "pad", "np_thru_hole") {
+            let at = numbers(pad, "at");
+            let (lx, ly) = (at[0], at[1]);
+            out.push((key(fx + lx * c + ly * s, fy - lx * s + ly * c), mounting));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The ends of every Edge.Cuts line drawn on the board itself, keyed to the nanometre.
+fn edge_line_ends(text: &str) -> std::collections::BTreeSet<(i64, i64)> {
+    let mut ends = std::collections::BTreeSet::new();
+    for line in lists(text, "gr_line", "\"Edge.Cuts\"") {
+        for name in ["start", "end"] {
+            let n = numbers(line, name);
+            ends.insert(key(n[0], n[1]));
+        }
+    }
+    ends
+}
+
+const LED_GRID: &str = "crates/lf-server/tests/fixtures/led_grid/led_grid.kicad_pcb";
+const PIC_PROGRAMMER: &str = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb";
+const VCU118: &str = "vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb";
+
+/// The fixture's drill/place origin, in page millimetres: the grid's lower-left LED.
+const LED_GRID_AUX: (f64, f64) = (100.0, 115.0);
+
+/// The 16 points an agent would take from the enclosure's SVG, in the drill/place origin's
+/// frame with Y up: a 4×4 grid at a 5 mm pitch from the origin, D1 to D16 row by row upward.
+fn led_targets() -> Vec<(String, f64, f64)> {
+    (0..16)
+        .map(|k| {
+            let (i, j) = (f64::from(k % 4), f64::from(k / 4));
+            (format!("D{}", k + 1), 5.0 * i, 5.0 * j)
+        })
+        .collect()
+}
+
+struct Picture {
+    width: u32,
+    height: u32,
+    rgb: Vec<u8>,
+}
+
+impl Picture {
+    fn decode(png_base64: &str) -> Picture {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(png_base64)
+            .expect("base64");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .expect("a PNG");
+        let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buffer).expect("a frame");
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        buffer.truncate(info.buffer_size());
+        Picture {
+            width: info.width,
+            height: info.height,
+            rgb: buffer,
+        }
+    }
+
+    fn pixel(&self, x: i64, y: i64) -> Option<[u8; 3]> {
+        if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
+            return None;
+        }
+        let i = 3 * (y as usize * self.width as usize + x as usize);
+        Some([self.rgb[i], self.rgb[i + 1], self.rgb[i + 2]])
+    }
+
+    /// The pixels within one of (x, y).
+    fn near(&self, x: i64, y: i64) -> Vec<[u8; 3]> {
+        (-1..=1)
+            .flat_map(|i| (-1..=1).map(move |j| (i, j)))
+            .filter_map(|(i, j)| self.pixel(x + i, y + j))
+            .collect()
+    }
+}
+
+/// The user's LED-matrix check, as an agent runs it over MCP.
+#[tokio::test]
+async fn led_matrix_check() {
+    let dir = project_with("led_matrix_check", &[LED_GRID]);
+    let server = serve(&dir).await;
+    let mut mcp = Mcp::connect(&server).await;
+    let opened = mcp
+        .ok("open_board", json!({"path": "led_grid.kicad_pcb"}))
+        .await;
+    assert_eq!(opened["lossless_save"], true, "{opened}");
+    let frame = json!({"origin": "aux", "y_up": true});
+    let summary = mcp.ok("board_summary", json!({})).await;
+    assert_eq!(
+        summary["aux_origin_mm"],
+        json!({"x": LED_GRID_AUX.0, "y": LED_GRID_AUX.1}),
+        "{summary}"
+    );
+
+    // 1. The LEDs: the footprints over the grid, in the drill/place origin's frame, Y up.
+    let found = mcp
+        .ok(
+            "find_items",
+            json!({"kinds": ["footprint"], "frame": frame,
+                   "area": {"x_min": -2.5, "y_min": -2.5, "x_max": 17.5, "y_max": 17.5}}),
+        )
+        .await;
+    assert_eq!(found["frame"], frame);
+    let leds = found["items"].as_array().unwrap();
+    assert_eq!(leds.len(), 16, "{found}");
+    let found_at: std::collections::BTreeSet<_> = leds
+        .iter()
+        .map(|i| key(num(&i["position_mm"]["x"]), num(&i["position_mm"]["y"])))
+        .collect();
+    let targets = led_targets();
+    let target_at: std::collections::BTreeSet<_> =
+        targets.iter().map(|(_, x, y)| key(*x, *y)).collect();
+    assert_eq!(found_at, target_at, "the LEDs sit on the targets");
+
+    // The board file agrees: each LED's position in the file, moved to the frame.
+    let text = std::fs::read_to_string(workspace(LED_GRID)).unwrap();
+    let in_file: std::collections::BTreeSet<_> =
+        lists(&text, "footprint", "\"LED_SMD:LED_0603_1608Metric\"")
+            .into_iter()
+            .map(|fp| {
+                let (x, y, _) = footprint_placement(fp);
+                key(x - LED_GRID_AUX.0, LED_GRID_AUX.1 - y)
+            })
+            .collect();
+    assert_eq!(in_file, found_at, "find_items agrees with the file");
+
+    // 2. Each LED against its target: every offset under 1 nm.
+    for (reference, x, y) in &targets {
+        let m = mcp
+            .ok(
+                "measure",
+                json!({"from": [x, y], "to": reference, "frame": frame}),
+            )
+            .await;
+        for field in ["dx", "dy", "distance"] {
+            assert!(
+                num(&m["anchors"][field]).abs() < NM,
+                "{reference} is {} mm off its target in {field}",
+                m["anchors"][field]
+            );
+        }
+    }
+
+    // 3. A picture of the LEDs with the targets overlaid. Each target's cross lands on its LED.
+    let refs: Vec<&str> = targets.iter().map(|(r, _, _)| r.as_str()).collect();
+    let view =
+        |overlay: Value| json!({"frame": frame, "focus": refs, "px": 800, "overlay": overlay});
+    let plain = mcp.call("render_png", view(json!([]))).await;
+    if plain["isError"] == true {
+        let message = text_block(&plain);
+        assert!(message.contains("no graphics adapter"), "{message}");
+        let required =
+            std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
+        assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {message}");
+        println!("skipping the render step: {message}");
+        server.shutdown().await;
+        return;
+    }
+    let overlay: Vec<Value> = targets
+        .iter()
+        .map(|(r, x, y)| {
+            json!({"type": "point", "at": [x, y], "label": format!("{r} target"),
+                   "color": "cyan"})
+        })
+        .collect();
+    let marked = mcp.call("render_png", view(json!(overlay))).await;
+    assert_eq!(marked["isError"], false, "{marked}");
+    let image = |result: &Value| {
+        let block = result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == "image")
+            .expect("an image block")
+            .clone();
+        assert_eq!(block["mimeType"], "image/png");
+        Picture::decode(block["data"].as_str().unwrap())
+    };
+    let (plain_picture, picture) = (image(&plain), image(&marked));
+    let view: Value = serde_json::from_str(text_block(&marked)).unwrap();
+    assert_eq!(view["frame"], frame);
+    assert_eq!(
+        (picture.width, picture.height),
+        (
+            view["width"].as_u64().unwrap() as u32,
+            view["height"].as_u64().unwrap() as u32
+        )
+    );
+    let [cx, cy] = [0, 1].map(|i| num(&view["center"][i]));
+    let per_px = num(&view["width_mm"]) / f64::from(picture.width);
+    let cyan = |p: &[u8; 3]| p[0] < 60 && p[1] > 200 && p[2] > 200;
+    for led in leds {
+        let (x, y) = (num(&led["position_mm"]["x"]), num(&led["position_mm"]["y"]));
+        let px = ((x - cx) / per_px + f64::from(picture.width) / 2.0).round() as i64;
+        let py = (-(y - cy) / per_px + f64::from(picture.height) / 2.0).round() as i64;
+        let near = picture.near(px, py);
+        assert!(
+            near.iter().any(cyan),
+            "the target at ({x}, {y}) mm doesn't mark its LED's pixel ({px}, {py}): {near:?}"
+        );
+        assert!(
+            !plain_picture.near(px, py).iter().any(cyan),
+            "the LED at ({x}, {y}) mm is cyan without the overlay"
+        );
+    }
+    server.shutdown().await;
+}
+
+/// `board_outline` against the Edge.Cuts and NPTH pads each file holds.
+#[tokio::test]
+async fn outline_and_mounting_holes() {
+    let dir = project_with(
+        "outline_and_mounting_holes",
+        &[PIC_PROGRAMMER, VCU118, LED_GRID],
+    );
+    let server = serve(&dir).await;
+    let mut mcp = Mcp::connect(&server).await;
+    for board in [PIC_PROGRAMMER, VCU118, LED_GRID] {
+        let text = std::fs::read_to_string(workspace(board)).unwrap();
+        let name = Path::new(board).file_name().unwrap().to_str().unwrap();
+        mcp.ok("open_board", json!({"path": name})).await;
+        let outline = mcp
+            .ok("board_outline", json!({"board": name, "limit": 10000}))
+            .await;
+
+        // One closed outline, no loose ends, every Edge.Cuts shape listed and every line's
+        // ends on the outline.
+        let outlines = outline["outlines"].as_array().unwrap();
+        assert_eq!(outlines.len(), 1, "{name}: {outline}");
+        assert!(
+            outlines[0]["cutouts"].as_array().unwrap().is_empty(),
+            "{name}"
+        );
+        assert!(
+            outline["open_segments"].as_array().unwrap().is_empty(),
+            "{name}: {}",
+            outline["open_segments"]
+        );
+        let edge_shapes = [
+            "gr_line",
+            "gr_arc",
+            "gr_circle",
+            "gr_rect",
+            "gr_poly",
+            "gr_curve",
+        ]
+        .iter()
+        .map(|head| lists(&text, head, "\"Edge.Cuts\"").len())
+        .sum::<usize>()
+            + lists(&text, "fp_line", "\"Edge.Cuts\"").len()
+            + lists(&text, "fp_arc", "\"Edge.Cuts\"").len();
+        assert_eq!(
+            outline["shapes"].as_array().unwrap().len(),
+            edge_shapes,
+            "{name}"
+        );
+        let corners: std::collections::BTreeSet<_> = outlines[0]["outer"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| key(num(&p["x"]), num(&p["y"])))
+            .collect();
+        let ends = edge_line_ends(&text);
+        assert!(!ends.is_empty(), "{name}");
+        assert!(
+            ends.is_subset(&corners),
+            "{name}: a line end is off the outline"
+        );
+
+        // The holes: each NPTH pad in the file, at its centre, mounting holes as such.
+        let holes = outline["holes"].as_array().unwrap();
+        assert_eq!(outline["truncated"], false);
+        let mut got: Vec<_> = holes
+            .iter()
+            .map(|h| {
+                (
+                    key(num(&h["position_mm"]["x"]), num(&h["position_mm"]["y"])),
+                    h["class"] == "mounting",
+                )
+            })
+            .collect();
+        got.sort();
+        assert!(
+            holes
+                .iter()
+                .all(|h| h["class"] == "npth" || h["class"] == "mounting"),
+            "{name}: {holes:?}"
+        );
+        assert_eq!(got, npth_pads(&text), "{name}");
+    }
+    server.shutdown().await;
 }

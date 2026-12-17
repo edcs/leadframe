@@ -13,7 +13,7 @@ use lf_geom::{Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
 use lf_render::{
     Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, RenderLayer, Scene, ViewOptions,
-    pick_footprint, preset_layers,
+    preset_layers,
 };
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +92,8 @@ pub struct Replica {
     net_settings: NetSettings,
     camera: Camera,
     viewport: (f64, f64),
+    /// Canvas (device) pixels per CSS pixel.
+    pixel_ratio: f64,
     mask: LayerMask,
     /// Layers the user hid, by canonical name; they stay hidden when a snapshot replaces the
     /// board.
@@ -126,6 +128,7 @@ impl Replica {
             net_settings: NetSettings::default(),
             camera: Camera::default(),
             viewport: (size.0.max(1.0), size.1.max(1.0)),
+            pixel_ratio: 1.0,
             mask,
             hidden: BTreeSet::new(),
             theme: ColorTheme::default(),
@@ -157,6 +160,20 @@ impl Replica {
     /// The viewport, in canvas pixels.
     pub fn viewport(&self) -> (f64, f64) {
         self.viewport
+    }
+
+    /// Canvas pixels per CSS pixel: the browser's `devicePixelRatio`.
+    pub fn pixel_ratio(&self) -> f64 {
+        self.pixel_ratio
+    }
+
+    /// Sets the canvas pixels per CSS pixel. A ratio that isn't a finite number above 0 is 1.
+    pub fn set_pixel_ratio(&mut self, ratio: f64) {
+        self.pixel_ratio = if ratio.is_finite() && ratio > 0.0 {
+            ratio
+        } else {
+            1.0
+        };
     }
 
     /// How the board is shown.
@@ -554,17 +571,6 @@ impl Replica {
             self.camera = camera;
             self.sync_view();
         }
-    }
-
-    /// The footprint under a canvas pixel.
-    pub fn pick(&self, px_x: f64, px_y: f64) -> Option<String> {
-        if !px_x.is_finite() || !px_y.is_finite() {
-            return None;
-        }
-        let at = self
-            .view_camera()
-            .viewport_to_board((px_x, px_y), self.viewport);
-        pick_footprint(&self.scene, &self.board, at, &self.mask).map(|id| id.to_string())
     }
 
     /// The canvas pixel a board point (millimetres) is at.

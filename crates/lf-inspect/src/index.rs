@@ -376,8 +376,10 @@ impl Inspector {
                 reorder = true;
             }
             if matches!(now, Some(BoardItem::Footprint(_))) || self.children.contains_key(id) {
+                // A footprint moved, turned or edited keeps its place in the visit order; only
+                // a change to its children (checked below) or to the footprint's presence
+                // reorders.
                 footprints.insert(*id);
-                reorder = true;
             } else if let Some(owner) = self.owners.get(id) {
                 footprints.insert(*owner);
             } else if now.is_some() && !self.entries.contains_key(id) {
@@ -408,9 +410,10 @@ impl Inspector {
 
         let page = page_frame(board);
         for fp_id in &footprints {
-            for child in self.children.remove(fp_id).unwrap_or_default() {
-                self.owners.remove(&child);
-                self.remove_entry(&child);
+            let before = self.children.remove(fp_id).unwrap_or_default();
+            for child in &before {
+                self.owners.remove(child);
+                self.remove_entry(child);
             }
             self.remove_entry(fp_id);
             self.footprints.remove(fp_id);
@@ -419,6 +422,13 @@ impl Inspector {
                     self.owners.insert(child, *fp_id);
                 }
                 self.compute_footprint(board, &page, fp_id, fp);
+                if self
+                    .children
+                    .get(fp_id)
+                    .map_or(!before.is_empty(), |now| *now != before)
+                {
+                    reorder = true;
+                }
                 self.place(fp_id);
                 for child in self.children.get(fp_id).cloned().unwrap_or_default() {
                     self.place(&child);

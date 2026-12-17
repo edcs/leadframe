@@ -75,9 +75,9 @@ pub enum Command {
     MoveFootprint {
         /// A UUID, or a reference designator such as `U3`.
         id: String,
-        /// The anchor's X in millimetres.
+        /// The anchor's X in millimetres, in the request's frame.
         x: f64,
-        /// The anchor's Y in millimetres, pointing down.
+        /// The anchor's Y in millimetres, in the request's frame.
         y: f64,
     },
     /// Turn a footprint about its anchor to the absolute orientation `angle`, in degrees,
@@ -154,20 +154,21 @@ pub enum Command {
     /// or a net (`{"net": "GND"}`, brightened with everything else dimmed). `active_layer`,
     /// `high_contrast`, `zone_display` (`filled`, `outline` or `hidden`) and `from_back` (the
     /// board seen from below, mirrored left to right) are KiCad's view options; `net_names:
-    /// false` hides pad numbers and net names.
+    /// false` hides pad numbers and net names, along with the `x` and `*` that mark no-connect
+    /// and free pads.
     ///
     /// `overlay` draws up to 2000 shapes over the board, above every layer: `polyline`,
     /// `polygon` (a closed outline), `circle` and `point` (a small cross), in the envelope's
     /// `frame`, each 2 pixels wide whatever the zoom, with an optional `label` and a `color`
-    /// from `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `magenta` (the default) and
-    /// `white`.
+    /// from `red`, `green`, `blue`, `yellow` (the default), `magenta`, `cyan` and `white`.
     ///
     /// Errors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at
     /// most 2000, a `center` out of range, a layer the board doesn't have, which the message
     /// names, an unknown net, an empty `focus`, `focus` or `highlight` naming over 1000 items,
     /// focus items that draw nothing, more than 2000 overlay shapes or 100000 points between
     /// them, an overlay point off the board's range, a polyline under 2 points, a polygon under
-    /// 3, a `radius` that isn't above 0, a label over 200 characters, or an unknown colour),
+    /// 3, a `radius` that isn't above 0, a label over 200 characters, labels over 20000
+    /// characters between them, or an unknown colour),
     /// `not_found` and `ambiguous_ref` (for `focus` and `highlight` ids), `revision_mismatch`,
     /// `unsupported` when the server has no graphics adapter, not even a software one.
     RenderPng {
@@ -279,11 +280,12 @@ pub enum Command {
     /// every frame) and `angle_deg`, KiCad's ruler angle: degrees, positive anticlockwise as
     /// seen on screen, in every frame, whatever `y_up` says. `anchors` run between the two
     /// anchors; a point is its own anchor. An item's anchor is its position: a footprint's
-    /// origin, a pad's or via's centre, the midpoint of a track, an arc's or circle's centre,
-    /// the centre of a rectangle's or polygon's box, a zone's first outline corner, a text's
-    /// position, a text box's first corner, and the centre of its box for a group, generator,
-    /// drill map or constraint. `bbox_centers` run between the centres of the boxes around the
-    /// two (a point is its own box).
+    /// origin; a pad's or via's centre; a track's midpoint; an arc's or circle's centre; the
+    /// centre of the box around a rectangle, polygon or curve; a zone's first outline corner;
+    /// a text's position; a text box's or table's first corner; a dimension's start; a
+    /// target's, point's, barcode's or reference image's position; and the centre of the box
+    /// for a group, generator, drill map or constraint. `bbox_centers` run between the centres
+    /// of the boxes around the two (a point is its own box).
     ///
     /// Between two items, `gap_mm` is the least distance between their shapes, 0 when they
     /// touch or overlap. With `layer`, only their shapes on that layer count. `gap_mm` is
@@ -379,25 +381,23 @@ pub const MAX_OVERLAY_SHAPES: usize = 2000;
 #[serde(rename_all = "snake_case")]
 pub enum OverlayColor {
     Red,
-    Orange,
-    Yellow,
     Green,
-    Cyan,
     Blue,
+    Yellow,
     Magenta,
+    Cyan,
     White,
 }
 
 impl OverlayColor {
     /// Every colour, in the palette's order.
-    pub const ALL: [OverlayColor; 8] = [
+    pub const ALL: [OverlayColor; 7] = [
         OverlayColor::Red,
-        OverlayColor::Orange,
-        OverlayColor::Yellow,
         OverlayColor::Green,
-        OverlayColor::Cyan,
         OverlayColor::Blue,
+        OverlayColor::Yellow,
         OverlayColor::Magenta,
+        OverlayColor::Cyan,
         OverlayColor::White,
     ];
 
@@ -405,12 +405,11 @@ impl OverlayColor {
     pub fn name(self) -> &'static str {
         match self {
             OverlayColor::Red => "red",
-            OverlayColor::Orange => "orange",
-            OverlayColor::Yellow => "yellow",
             OverlayColor::Green => "green",
-            OverlayColor::Cyan => "cyan",
             OverlayColor::Blue => "blue",
+            OverlayColor::Yellow => "yellow",
             OverlayColor::Magenta => "magenta",
+            OverlayColor::Cyan => "cyan",
             OverlayColor::White => "white",
         }
     }
@@ -418,7 +417,7 @@ impl OverlayColor {
 
 /// A shape `render_png` draws over the board, tagged by `type`. Points are `[x, y]` in
 /// millimetres in the envelope's frame. Each takes an optional `label`, drawn beside it, and
-/// `color`, magenta when left out.
+/// `color`, yellow when left out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OverlayShape {
@@ -472,13 +471,13 @@ impl OverlayShape {
         }
     }
 
-    /// The shape's colour: magenta when it gives none.
+    /// The shape's colour: yellow when it gives none.
     pub fn color(&self) -> OverlayColor {
         match self {
             OverlayShape::Polyline { color, .. }
             | OverlayShape::Polygon { color, .. }
             | OverlayShape::Circle { color, .. }
-            | OverlayShape::Point { color, .. } => color.unwrap_or(OverlayColor::Magenta),
+            | OverlayShape::Point { color, .. } => color.unwrap_or(OverlayColor::Yellow),
         }
     }
 }
@@ -537,9 +536,9 @@ pub enum BatchStep {
     MoveFootprint {
         /// A UUID, or a reference designator such as `U3`.
         id: String,
-        /// The anchor's X in millimetres.
+        /// The anchor's X in millimetres, in the request's frame.
         x: f64,
-        /// The anchor's Y in millimetres, pointing down.
+        /// The anchor's Y in millimetres, in the request's frame.
         y: f64,
     },
     /// As the `rotate_footprint` command: the orientation to `angle` degrees.

@@ -4,6 +4,7 @@
     NET_LAYERS,
     NET_NAME_MODES,
     netNameMode,
+    netNameSwitches,
     PRESETS,
     ZONE_DISPLAYS,
     type NetNameMode,
@@ -26,8 +27,7 @@
   const netMode = $derived(netNameMode($options));
 
   function setNetMode(id: NetNameMode) {
-    const m = NET_NAME_MODES.find((x) => x.id === id)!;
-    store.setViewOptions({ padNames: m.pads, viaNames: m.tracks, trackNames: m.tracks });
+    store.setViewOptions(netNameSwitches(id));
   }
 
   function toggle(key: 'highContrast' | 'fromBack' | 'padNumbers') {

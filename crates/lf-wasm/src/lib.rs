@@ -148,9 +148,10 @@ impl Viewer {
         }
     }
 
-    /// The ID of the footprint under the pixel, or `undefined`.
-    pub fn pick(&self, px_x: f64, px_y: f64) -> Option<String> {
-        self.replica.pick(px_x, px_y)
+    /// Tells the viewer how many canvas pixels make a CSS pixel (`devicePixelRatio`), so the
+    /// hit test reaches 5 CSS pixels from an item whatever the screen.
+    pub fn set_pixel_ratio(&mut self, ratio: f64) {
+        self.replica.set_pixel_ratio(ratio);
     }
 
     /// `[px_x, px_y]`: where a board point, in mm, is on the canvas now.
