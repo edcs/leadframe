@@ -190,7 +190,8 @@ impl Document {
         // `BOARD::BuildConnectivity`, as KiCad does when it loads a board: nets spread through
         // copper. The board isn't marked as changed, but the copy the index takes and the round
         // trip below see the new nets, and a save writes them.
-        let (connectivity, spread) = Connectivity::load_on(&mut board, ENGINE_THREADS);
+        let (mut connectivity, spread) = Connectivity::load_on(&mut board, LOAD_THREADS);
+        connectivity.set_threads(lf_connectivity::default_threads());
         if !spread.is_empty() {
             warnings.push(ReadWarning {
                 kind: WARN_NET_REASSIGNED.to_string(),
@@ -356,10 +357,11 @@ impl Document {
     }
 }
 
-/// The threads the connectivity engine uses. More make opening VCU118 about 0.2 s faster, but
-/// the memory each thread frees stays with the process: a server holding it opened has used a
-/// sixth more, and edits gain nothing.
-const ENGINE_THREADS: usize = 1;
+/// The threads the connectivity engine is built on when a board opens. More make opening VCU118
+/// about 0.25 s faster, but the memory each thread frees stays with the process: a server holding
+/// vme-wren used about 4% more. Edits use them all, which halves the time of an edit to a large
+/// part.
+const LOAD_THREADS: usize = 1;
 
 /// The project's net settings and text variables, as the query index takes them.
 fn index_settings(project: Option<&ProjectSettings>) -> (NetSettings, BTreeMap<String, String>) {
