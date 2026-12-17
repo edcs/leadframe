@@ -75,6 +75,9 @@ const FONT_MARGIN_ALONG_SHARE: f64 = 0.25;
 /// layer fails: past it the check no longer says much about the layer, or fontconfig failed
 /// and every outline-font text was masked.
 pub const FONT_MASK_CAP: f64 = 0.10;
+/// The most a `[font_cap]` entry may raise a layer's cap to: past it the layer is hardly
+/// compared at all, which is a gap to list in `[render_gaps]` with its reason, not a cap.
+pub const FONT_CAP_CEILING: f64 = 0.90;
 
 /// What `kicad-cli pcb export svg` is asked for; part of the cache key. Black and white plots
 /// every layer opaque, where the theme's colours carry the layer's alpha.
@@ -777,10 +780,11 @@ fn font_cap_check(share: f64, listed: Option<f64>) -> Result<(), String> {
     match listed {
         None if share > FONT_MASK_CAP => Err(format!("more than {}", pct(FONT_MASK_CAP))),
         None => Ok(()),
-        Some(cap) if !(cap > FONT_MASK_CAP && cap < 1.0) => Err(format!(
-            "its [font_cap] of {} must be above {} and below 100%",
+        Some(cap) if !(cap > FONT_MASK_CAP && cap <= FONT_CAP_CEILING) => Err(format!(
+            "its [font_cap] of {} must be above {} and at most {}",
             pct(cap),
-            pct(FONT_MASK_CAP)
+            pct(FONT_MASK_CAP),
+            pct(FONT_CAP_CEILING)
         )),
         Some(_) if share <= FONT_MASK_CAP => Err(format!(
             "within {}, so its [font_cap] entry should go",
@@ -1412,6 +1416,9 @@ mod tests {
         assert!(font_cap_check(0.05, Some(0.3)).is_err());
         assert!(font_cap_check(0.2, Some(0.05)).is_err());
         assert!(font_cap_check(0.2, Some(1.0)).is_err());
+        // An entry is at most 90%: past it the layer says too little to pass with a cap.
+        assert!(font_cap_check(0.89, Some(0.9)).is_ok());
+        assert!(font_cap_check(0.89, Some(0.95)).is_err());
     }
 
     /// An entry for a board outside the set checked is left alone, even a tier-2 board that
