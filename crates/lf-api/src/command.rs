@@ -91,15 +91,33 @@ pub enum Command {
         /// The orientation in degrees, counter-clockwise.
         angle: f64,
     },
-    /// Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision
+    /// Move a group and everything in it by (`dx`, `dy`), in millimetres in the envelope's
+    /// `frame`: a delta, so the Y sign follows the frame (with `y_up`, a positive `dy` moves
+    /// the members up the page). Members in nested groups move too, each once; a footprint
+    /// carries its pads and other children, and a zone moves with its fills. A zone inside a
+    /// footprint loses its fill, as in KiCad. One undo step. Returns the new revision and the
+    /// changed items. Errors: `not_found` (no such group), `invalid_argument` (the id names
+    /// something that isn't a group, several groups share the name, a delta that isn't
+    /// finite, or a move that would carry any member beyond ±2147.483647 mm of the page's
+    /// corner, which changes nothing), `unsupported`, `revision_mismatch`.
+    MoveGroup {
+        /// A group's UUID or its name. A name that several groups share is
+        /// `invalid_argument`; use the UUID.
+        id: String,
+        /// The shift along X in millimetres, in the request's frame.
+        dx: f64,
+        /// The shift along Y in millimetres, in the request's frame.
+        dy: f64,
+    },
+    /// Apply `move_footprint`, `rotate_footprint` and `move_group` commands as one change: one new revision
     /// and one undo step. Each command sees the effect of the ones before it. If any command
     /// fails, none is applied and the error is `batch_failed`, with `failed_index` naming the
     /// command and the message giving its own error. Other commands can't go in a batch. A
     /// batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's
     /// `frame` applies to every command in it.
     Batch {
-        /// The commands, applied in order: `move_footprint` and `rotate_footprint` only, at
-        /// most 1000 of them.
+        /// The commands, applied in order: `move_footprint`, `rotate_footprint` and
+        /// `move_group` only, at most 1000 of them.
         #[schemars(with = "Vec<BatchStep>")]
         commands: Vec<Command>,
         /// The revision the batch expects the board to be at; on the wire it is the
@@ -493,6 +511,7 @@ impl Command {
             Command::GetItem { .. } => "get_item",
             Command::MoveFootprint { .. } => "move_footprint",
             Command::RotateFootprint { .. } => "rotate_footprint",
+            Command::MoveGroup { .. } => "move_group",
             Command::Batch { .. } => "batch",
             Command::Undo => "undo",
             Command::Redo => "redo",
@@ -513,12 +532,13 @@ impl Command {
 }
 
 /// The commands the envelope's `frame` applies to; the rest ignore it.
-pub const FRAME_COMMANDS: [&str; 10] = [
+pub const FRAME_COMMANDS: [&str; 11] = [
     "board_summary",
     "list_footprints",
     "get_item",
     "move_footprint",
     "rotate_footprint",
+    "move_group",
     "batch",
     "render_png",
     "find_items",
@@ -528,7 +548,7 @@ pub const FRAME_COMMANDS: [&str; 10] = [
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
 // refuses any kind but these two with `batch_failed`.
-/// A command that can go in a batch: `move_footprint` or `rotate_footprint`.
+/// A command that can go in a batch: `move_footprint`, `rotate_footprint` or `move_group`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum BatchStep {
@@ -547,6 +567,15 @@ pub enum BatchStep {
         id: String,
         /// The orientation in degrees, counter-clockwise.
         angle: f64,
+    },
+    /// As the `move_group` command: the group and its members by (`dx`, `dy`) millimetres.
+    MoveGroup {
+        /// A group's UUID or its name.
+        id: String,
+        /// The shift along X in millimetres, in the request's frame.
+        dx: f64,
+        /// The shift along Y in millimetres, in the request's frame.
+        dy: f64,
     },
 }
 

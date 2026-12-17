@@ -1545,3 +1545,204 @@ fn an_unedited_save_writes_rebuilt_generated_tables() {
     assert!(saved.contains("\"1.14 mm\""), "the saved chart");
     assert_eq!(chart_texts(board(&ws)).1[5], "1.14");
 }
+
+// Group moves.
+
+const GROUPS: &str = "group_placement";
+
+/// A workspace over a scratch copy of the board whose groups hold footprints and filled zones.
+fn opened_groups(name: &str) -> Workspace {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/downgrade/regressions/group_placement");
+    let file = format!("{GROUPS}.kicad_pcb");
+    std::fs::copy(src.join(&file), dir.join(&file)).unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(&mut ws, Command::OpenBoard { path: file }).unwrap();
+    ws
+}
+
+fn group_move(id: &str, dx: f64, dy: f64) -> Command {
+    Command::MoveGroup {
+        id: id.into(),
+        dx,
+        dy,
+    }
+}
+
+/// Every item on the board, by key.
+fn snapshot(ws: &Workspace) -> Vec<(lf_board::ItemId, BoardItem)> {
+    board(ws)
+        .items()
+        .map(|(k, item)| (*k, item.clone()))
+        .collect()
+}
+
+/// The members of the group, at any depth, apart from groups.
+fn members_of(ws: &Workspace, name: &str) -> Vec<lf_board::ItemId> {
+    let b = board(ws);
+    let (root, _) = b
+        .items()
+        .find(|(_, i)| matches!(i, BoardItem::Group(g) if g.name == name))
+        .expect("group");
+    let mut out = Vec::new();
+    let mut stack = vec![*root];
+    while let Some(k) = stack.pop() {
+        let item = b.item(&k).unwrap();
+        if matches!(item, BoardItem::Group(_)) {
+            stack.extend(Board::member_uuids(item));
+        } else {
+            out.push(k);
+        }
+    }
+    out
+}
+
+#[test]
+fn move_group_moves_every_member() {
+    let mut ws = opened_groups("move_group_members");
+    let before = snapshot(&ws);
+    let members = members_of(&ws, "SourceB");
+    assert!(members.len() >= 2);
+    let rev = revision(&ws);
+    let result = run(&mut ws, group_move("SourceB", 1.5, -2.0)).unwrap();
+    assert_eq!(revision(&ws), rev + 1);
+    assert_eq!(result["revision"], rev + 1);
+    let changed: Vec<&str> = result["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    for m in &members {
+        assert!(changed.contains(&m.to_string().as_str()), "{m} changed");
+        let old = &before.iter().find(|(k, _)| k == m).unwrap().1;
+        assert_ne!(board(&ws).item(m).unwrap(), old, "{m} moved");
+    }
+    // Nothing outside the group moved.
+    for (k, old) in &before {
+        if !members.contains(k) {
+            assert_eq!(board(&ws).item(k).unwrap(), old);
+        }
+    }
+    for (k, old) in &before {
+        if let (BoardItem::Footprint(a), Some(BoardItem::Footprint(b))) = (old, board(&ws).item(k))
+            && members.contains(k)
+        {
+            assert_eq!(
+                b.position(),
+                a.position() + Vector2I::new(1_500_000, -2_000_000)
+            );
+        }
+    }
+}
+
+#[test]
+fn move_group_is_one_undo_step() {
+    let mut ws = opened_groups("move_group_undo");
+    let before = snapshot(&ws);
+    let members = members_of(&ws, "SourceB");
+    let has_fill = members
+        .iter()
+        .any(|k| matches!(board(&ws).item(k), Some(BoardItem::Zone(z)) if !z.filled.is_empty()));
+    // A group with a filled zone, so the fill is checked as well.
+    let name = if has_fill { "SourceB" } else { "SourceA" };
+    let members = members_of(&ws, name);
+    assert!(
+        members.iter().any(|k| {
+            matches!(board(&ws).item(k), Some(BoardItem::Zone(z)) if !z.filled.is_empty())
+        }),
+        "the fixture has a group with a filled zone"
+    );
+    let rev = revision(&ws);
+    run(&mut ws, group_move(name, 3.0, 4.0)).unwrap();
+    assert_ne!(snapshot(&ws), before);
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(
+        snapshot(&ws),
+        before,
+        "one undo restores every member and fill"
+    );
+    // Undo is a revision of its own, not a return to the old one.
+    assert_eq!(revision(&ws), rev + 2);
+    run(&mut ws, Command::Redo).unwrap();
+    assert_ne!(snapshot(&ws), before);
+}
+
+#[test]
+fn move_group_y_up_frame() {
+    let mut ws = opened_groups("move_group_y_up");
+    let members = members_of(&ws, "SourceB");
+    let fp = members
+        .iter()
+        .find(|k| matches!(board(&ws).item(k), Some(BoardItem::Footprint(_))))
+        .copied()
+        .expect("a footprint in the group");
+    let at = |ws: &Workspace| match board(ws).item(&fp) {
+        Some(BoardItem::Footprint(f)) => f.position(),
+        _ => unreachable!(),
+    };
+    let start = at(&ws);
+    let envelope: Envelope = serde_json::from_value(json!({
+        "command": "move_group", "id": "SourceB", "dx": 1.0, "dy": 2.0,
+        "frame": { "origin": "aux", "y_up": true }
+    }))
+    .unwrap();
+    ws.execute(envelope, agent()).unwrap();
+    // Up the page is smaller Y in board units, whatever the frame's origin.
+    assert_eq!(at(&ws), start + Vector2I::new(1_000_000, -2_000_000));
+}
+
+#[test]
+fn move_group_unknown_is_not_found() {
+    let mut ws = opened_groups("move_group_unknown");
+    assert_eq!(
+        code(run(&mut ws, group_move("Nope", 1.0, 1.0))),
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        code(run(
+            &mut ws,
+            group_move("00000000-0000-4000-8000-000000000000", 1.0, 1.0)
+        )),
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        code(run(&mut ws, group_move("SourceB", f64::NAN, 1.0))),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        code(run(&mut ws, group_move("SourceB", 1.0, f64::INFINITY))),
+        ErrorCode::InvalidArgument
+    );
+    // A move off the board's range is refused and changes nothing.
+    let rev = revision(&ws);
+    assert_eq!(
+        code(run(&mut ws, group_move("SourceB", 2000.0, 0.0))),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(revision(&ws), rev);
+}
+
+#[test]
+fn move_group_goes_in_a_batch() {
+    let mut ws = opened_groups("move_group_batch");
+    let before = snapshot(&ws);
+    run(
+        &mut ws,
+        Command::Batch {
+            commands: vec![
+                group_move("SourceA", 1.0, 0.0),
+                group_move("SourceB", 0.0, 1.0),
+            ],
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(snapshot(&ws), before);
+}

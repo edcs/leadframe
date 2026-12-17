@@ -1,7 +1,7 @@
 {
   "$defs": {
     "BatchStep": {
-      "description": "A command that can go in a batch: `move_footprint` or `rotate_footprint`.",
+      "description": "A command that can go in a batch: `move_footprint`, `rotate_footprint` or `move_group`.",
       "oneOf": [
         {
           "description": "As the `move_footprint` command: the anchor to (`x`, `y`) in millimetres.",
@@ -56,6 +56,36 @@
             "angle"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `move_group` command: the group and its members by (`dx`, `dy`) millimetres.",
+          "properties": {
+            "command": {
+              "const": "move_group",
+              "type": "string"
+            },
+            "dx": {
+              "description": "The shift along X in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "dy": {
+              "description": "The shift along Y in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "id": {
+              "description": "A group's UUID or its name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "id",
+            "dx",
+            "dy"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -103,7 +133,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
+  "description": "Apply `move_footprint`, `rotate_footprint` and `move_group` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
@@ -117,7 +147,7 @@
       "type": "string"
     },
     "commands": {
-      "description": "The commands, applied in order: `move_footprint` and `rotate_footprint` only, at most 1000 of them.",
+      "description": "The commands, applied in order: `move_footprint`, `rotate_footprint` and `move_group` only, at most 1000 of them.",
       "items": {
         "$ref": "#/$defs/BatchStep"
       },

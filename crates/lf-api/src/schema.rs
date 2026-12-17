@@ -42,7 +42,9 @@ fn result_of(command: &str) -> Option<&'static str> {
         "board_summary" => "board_summary",
         "list_footprints" => "footprint_list",
         "get_item" => "item_detail",
-        "move_footprint" | "rotate_footprint" | "batch" | "undo" | "redo" => "mutation",
+        "move_footprint" | "rotate_footprint" | "move_group" | "batch" | "undo" | "redo" => {
+            "mutation"
+        }
         "save" => "saved",
         "render_png" => "rendered_png",
         "find_items" => "found_items",
@@ -254,6 +256,7 @@ mod tests {
                 "get_item",
                 "move_footprint",
                 "rotate_footprint",
+                "move_group",
                 "batch",
                 "undo",
                 "redo",
