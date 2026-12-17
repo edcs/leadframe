@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Project 1's exit criteria in real browsers: an agent edits live, the browser sees it, undo
+// The live-editing flow in real browsers: an agent edits live, the browser sees it, undo
 // works across clients. Each test has its own server and board copy, so a board opens at
 // revision 0. Waits are on status-bar text, never fixed sleeps.
 import { expect, openApp, originText, revText, REF, spot, test } from './support';
