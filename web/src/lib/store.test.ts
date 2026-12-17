@@ -154,6 +154,34 @@ describe('the revision commands expect', () => {
   });
 });
 
+describe('the revisions this client made', () => {
+  /** The server: each command is one revision more than the last. */
+  const server = (from: number) => {
+    let rev = from;
+    link.reply = async () => ({ revision: ++rev, changed: [{}] });
+  };
+  const own = () => (store as unknown as { own: Map<number, number> }).own;
+
+  it('keeps none that no drag can still ask about', async () => {
+    store.handleFrame(snap('x.kicad_pcb', 7));
+    server(7);
+    for (let r = 7; r < 17; r++) await store.move('a', 1, 2, r);
+    expect(store.expectedRevision()).toBe(17);
+    expect(own().size).toBe(0);
+  });
+
+  it('keeps those after a pressed drag’s revision until its drop walks them', async () => {
+    store.handleFrame(snap('x.kicad_pcb', 7));
+    server(7);
+    const pressed = store.pressRevision();
+    for (let r = 7; r < 10; r++) await store.move('a', 1, 2, r);
+    expect(await store.revisionAfterOwn(pressed)).toBe(10);
+    // Once the drop has walked them, the next command drops them.
+    await store.move('a', 1, 2, 10);
+    expect(own().size).toBe(0);
+  });
+});
+
 describe('a stale viewer', () => {
   it('asks for a fresh snapshot once per episode', () => {
     store.handleFrame({ type: 'snapshot', board: 'x.kicad_pcb', revision: 1, text: '', text_variables: {} });

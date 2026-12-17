@@ -9,7 +9,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use lf_api::{Command, Envelope, Workspace};
@@ -26,12 +26,24 @@ fn origin() -> Origin {
     }
 }
 
+/// A scratch directory, removed when dropped, so the test leaves no board copy behind whether
+/// it passes or fails.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 #[ignore = "a timing test: run it in a release build"]
 fn vcu118_footprint_move_commit_time() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-api/perf");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // Declared before the workspace, so it is dropped after it.
+    let _scratch = Scratch(dir.clone());
     let src = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0");
     for ext in ["kicad_pcb", "kicad_pro"] {
