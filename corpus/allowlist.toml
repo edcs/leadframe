@@ -44,6 +44,12 @@
 # Boards with a known conformance failure, mapped to the tracking issue URL.
 [known_failures]
 
+# Older boards that hold nets KiCad changes as it loads them, with how many items it changes.
+# Spreading nets changes nothing on any other board, so the checks fail when it does: the reader
+# or the writer lost a net.
+[nets_reassigned]
+"vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb" = { count = 1876, reason = "BOARD::BuildConnectivity runs CN_CONNECTIVITY_ALGO::PropagateNets, which gives every track, via and shape in a cluster the net of the cluster's pads" }
+
 # Current-format boards whose input doesn't convert to KiCad 11's output byte for byte yet.
 # `head` is where the board first differs from KiCad's output, and the test fails if it moves.
 # `class` is one of:

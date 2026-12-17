@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/connectivity/connectivity_data.cpp (CONNECTIVITY_DATA::Build, IsConnectedOnLayer, GetConnectedItems) @ 2608f6001b
-// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. Missing connections aren't found. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`). It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first.
+// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. As in KiCad, `load` finds the contacts before it spreads nets and doesn't look again, so a via that takes its drill from its net class keeps those of its old drill. Missing connections aren't found. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`). It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What KiCad's connectivity answers about a board.
@@ -99,8 +99,10 @@ impl Connectivity {
     pub fn load_on(board: &mut Board, threads: usize) -> (Connectivity, Vec<NetChange>) {
         let mut build = Build::new(board, threads);
         let changes = spread(&mut build);
-        // The contacts stand: spreading changes neither a pad's net, a zone's nor a free via's,
-        // and only those decide one.
+        // The contacts stay as they were found, as KiCad searches once for a load. A new net
+        // can change one, that of a via with no drill of its own: where its copper is
+        // conditional it touches by its hole, whose size its net class gives. The next load
+        // finds that contact.
         let mut connectivity = Connectivity::of(build, threads);
         set_nets(board, &changes);
         connectivity.update_drills(board, &changes);

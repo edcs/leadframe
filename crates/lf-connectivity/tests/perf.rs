@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! In a release build, the contacts of VCU118 and of vme-wren must be found, and their nets
-//! spread, well within the time a board takes to load, and be the same for any number of threads. Large fills with many
-//! teeth must not take long either.
+//! spread, well within the time a board takes to load, and be the same for any number of
+//! threads. Large fills with many teeth must not take long either.
 
 #![cfg(not(target_arch = "wasm32"))]
 

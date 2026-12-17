@@ -11,8 +11,8 @@ mod support;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use lf_board::{Board, BoardItem, ItemId, PcbLayerId, ZoneFillMode};
-use lf_conformance::Manifest;
 use lf_conformance::manifest::workspace_root;
+use lf_conformance::{Allowlist, Manifest};
 use lf_connectivity::{ConnectedOptions, Connectivity, NetChange, spread_nets};
 use lf_geom::Vector2I;
 use support::{board, board_with, footprint, id, line, pad, smd, square, track, vendor, via, zone};
@@ -488,6 +488,33 @@ fn flashing_uses_the_drill_of_the_vias_new_net() {
     assert_same(&b, &c, &Connectivity::build(&b));
 }
 
+#[test]
+fn a_load_keeps_the_contacts_it_found_before_spreading() {
+    // On In1.Cu the via is its hole: 0.2 mm until it is on POWER, then 1.0 mm, which reaches
+    // the track. KiCad doesn't search again, so it takes a second load to join them.
+    let classes = "(net_class \"Default\" \"\" (via_drill 0.2))
+        (net_class \"Wide\" \"\" (via_drill 1.0) (add_net \"POWER\"))";
+    let bare = format!(
+        "(via (at 0 0) (size 1.2) (layers \"F.Cu\" \"B.Cu\") {NO_INNER}
+          (uuid \"00000000-0000-4000-8000-000000000001\"))"
+    );
+    let mut b = board_with(
+        "",
+        classes,
+        &[
+            bare,
+            track(2, (0.4, 0.0), (5.0, 0.0), "In1.Cu", ""),
+            pad_at(11, (0.0, 0.0), "POWER"),
+        ],
+    );
+    let (c, changes) = Connectivity::load(&mut b);
+    assert_eq!(changes, [change(1, Some("POWER"))]);
+    assert_eq!(c.touching(&id(1)), ids(&[11]));
+    let (c, changes) = Connectivity::load(&mut b);
+    assert_eq!(changes, [change(2, Some("POWER"))]);
+    assert_eq!(c.touching(&id(1)), ids(&[2, 11]));
+}
+
 /// Two engines for `board` that say the same of every item.
 fn assert_same(board: &Board, a: &Connectivity, b: &Connectivity) {
     for (id, _) in board.items() {
@@ -595,11 +622,12 @@ fn clusters_are_the_connected_components() {
 
 #[test]
 fn vcu118_reassigns_as_kicad_does() {
-    let mut b = vendor(
-        "qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
-    );
+    let path = "qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb";
+    let mut b = vendor(path);
+    let reassigned = Allowlist::load(&workspace_root()).unwrap().nets_reassigned;
+    let expected = reassigned[&format!("vendor/kicad/{path}")].count;
     let segment = lf_board::Kiid::parse("3cfcce3c-a4ee-4b91-9c16-7403a6ec3992").unwrap();
     assert_eq!(b.item(&segment).unwrap().net(), Some("GND"));
-    assert_eq!(spread_nets(&mut b), 1876);
+    assert_eq!(spread_nets(&mut b), expected);
     assert_eq!(b.item(&segment).unwrap().net(), Some("17N1576"));
 }
