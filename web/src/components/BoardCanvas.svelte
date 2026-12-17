@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
 
   import { PointerController } from '../lib/drag';
-  import { handleKey } from '../lib/keys';
+  import { handleKey, handleKeyUp } from '../lib/keys';
+  import MeasureOverlay from './MeasureOverlay.svelte';
   import PickList from './PickList.svelte';
   import SelectionMarker from './SelectionMarker.svelte';
   import type { BoardStore, ViewerLike } from '../lib/stores';
@@ -26,7 +27,8 @@
   let panning = $state(false);
   let dpr = $state(1);
 
-  const frame = $derived(store ? store.frame : null);
+  const redraw = $derived(store ? store.redraw : null);
+  const measuring = $derived(store ? store.measure.active : null);
 
   let pointer: PointerController | null = null;
   $effect(() => {
@@ -40,6 +42,11 @@
 
   function onpointerdown(e: PointerEvent) {
     if (!pointer) return;
+    // The press is prevented below, so the browser wouldn't move the focus: a control used
+    // last (the frame picker, Y up) would keep the keys meant for the board, such as Space.
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      document.activeElement.blur();
+    }
     canvas.setPointerCapture(e.pointerId);
     panning = e.button === 1 || (e.button === 0 && space);
     pointer.down({ ...local(e), button: e.button, space });
@@ -48,14 +55,11 @@
   function onpointermove(e: PointerEvent) {
     if (!pointer || !store || !viewer) return;
     const p = local(e);
-    store.hoverAt = p;
     pointer.move(p);
-    const o = viewer.to_screen(0, 0);
-    const s = viewer.to_screen(1, 0)[0] - o[0];
-    if (s) store.cursor.set({ x: (p.x - o[0]) / s, y: (p.y - o[1]) / s });
+    store.pointerAt(p);
   }
   function onpointerleave() {
-    if (store) store.hoverAt = null;
+    store?.pointerAt(null);
   }
   function onpointerup(e: PointerEvent) {
     pointer?.up(local(e));
@@ -81,6 +85,7 @@
   }
   function onkeyup(e: KeyboardEvent) {
     if (e.code === 'Space') space = false;
+    if (store) handleKeyUp(e, store);
   }
 
   function size() {
@@ -98,12 +103,16 @@
   $effect(() => {
     if (viewer) size();
   });
+  // The snap reach is in CSS pixels; the canvas's are device pixels.
+  $effect(() => {
+    if (store) store.pixelRatio = dpr;
+  });
 
   // A change of the picture marks it dirty; the animation frame draws it.
   let dirty = true;
   $effect(() => {
-    if (!frame) return;
-    return frame.subscribe(() => (dirty = true));
+    if (!redraw) return;
+    return redraw.subscribe(() => (dirty = true));
   });
 
   onMount(() => {
@@ -133,11 +142,17 @@
 
 <svelte:window {onkeydown} {onkeyup} />
 
-<div class="host" bind:this={host} class:grab={space} class:grabbing={panning}>
+<div
+  class="host"
+  bind:this={host}
+  class:grab={space}
+  class:grabbing={panning}
+  class:measure={measuring && $measuring}
+>
   <div
     class="surface"
     role="img"
-    aria-label="Board view. Click an item to select it; drag a footprint or one of its pads to move the footprint."
+    aria-label="Board view. Click an item to select it; drag a footprint or one of its pads to move the footprint. Ctrl+Shift+M measures between two clicks; Space sets the local origin at the pointer."
   >
     <canvas
       bind:this={canvas}
@@ -153,6 +168,7 @@
   {#if store && viewer}
     <SelectionMarker {store} {viewer} {width} {height} {dpr} />
     <PickList {store} {dpr} {width} {height} />
+    <MeasureOverlay {store} {viewer} {width} {height} {dpr} />
   {/if}
 </div>
 
@@ -174,6 +190,9 @@
     height: 100%;
     touch-action: none;
     cursor: default;
+  }
+  .measure canvas {
+    cursor: crosshair;
   }
   .grab canvas {
     cursor: grab;

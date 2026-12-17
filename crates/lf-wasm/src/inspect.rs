@@ -334,6 +334,15 @@ pub fn cursor(replica: &Replica, px: f64, py: f64, frame: &str) -> Result<Value,
     to_value(&resolved.to_frame(at))
 }
 
+/// `{x, y}`: a point given in page millimetres, such as one `snap` gives, in the frame.
+pub fn to_frame(replica: &Replica, x_mm: f64, y_mm: f64, frame: &str) -> Result<Value, String> {
+    if !x_mm.is_finite() || !y_mm.is_finite() {
+        return Err("a point was not finite".into());
+    }
+    let (_, resolved) = frame_of(replica, frame)?;
+    to_value(&resolved.to_frame_f64(x_mm * lf_geom::IU_PER_MM, y_mm * lf_geom::IU_PER_MM))
+}
+
 /// The shapes' points in `fp`'s frame placed on the board.
 fn placed(t: Option<&lf_geom::TransformTrs>, p: Vector2I) -> Vector2I {
     t.map_or(p, |t| t.apply(p))
@@ -683,6 +692,19 @@ mod tests {
         let [px, py] = r.to_screen(60.0, 60.0).unwrap();
         let c = selection_candidates(&r, px, py).unwrap();
         assert!(c["items"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn to_frame_moves_a_page_point_into_the_frame() {
+        let r = replica();
+        let at = |frame: &str| {
+            let v = to_frame(&r, 70.0, 50.0, frame).unwrap();
+            (v["x"].as_f64().unwrap(), v["y"].as_f64().unwrap())
+        };
+        assert_eq!(at(""), (70.0, 50.0));
+        assert_eq!(at(r#"{"origin": [60, 40], "y_up": true}"#), (10.0, -10.0));
+        assert!(to_frame(&r, f64::NAN, 0.0, "").is_err());
+        assert!(to_frame(&r, 0.0, 0.0, "not a frame").is_err());
     }
 
     #[test]

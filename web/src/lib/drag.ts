@@ -37,7 +37,9 @@ type Mode =
         last: { x: number; y: number } | null;
       } | null;
     }
-  | { kind: 'background'; startPx: { x: number; y: number }; dragging: boolean };
+  | { kind: 'background'; startPx: { x: number; y: number }; dragging: boolean }
+  /** A press with the measure tool on: a drag from it ends the ruler where it is let go. */
+  | { kind: 'measure'; startPx: { x: number; y: number }; dragging: boolean };
 
 /** Rounds to 0.001 mm (a micrometre), which is finer than any grid and drops float noise. */
 const round = (v: number) => Math.round(v * 1000) / 1000;
@@ -56,10 +58,18 @@ export class PointerController {
     const choosing = get(this.store.pickChoices) !== null;
     if (choosing) this.store.closeChoices();
     if (e.button === 1 || (e.button === 0 && e.space)) {
+      // Space held for this pan doesn't also set the local origin when it comes up.
+      if (e.space) this.store.spacePanned();
       this.mode = { kind: 'pan', x: e.x, y: e.y };
       return;
     }
     if (e.button !== 0) return;
+    if (get(this.store.measure.active)) {
+      // The tool takes the click, as KiCad's does: nothing is selected or dragged.
+      this.store.measure.click(e.x, e.y);
+      this.mode = { kind: 'measure', startPx: { x: e.x, y: e.y }, dragging: false };
+      return;
+    }
     if (choosing) {
       this.mode = { kind: 'idle' };
       return;
@@ -133,15 +143,18 @@ export class PointerController {
       }
       if (get(this.store.selection) === f.id) this.store.setPreview(x, y);
       this.store.invalidate();
-    } else if (m.kind === 'background') {
+    } else if (m.kind === 'background' || m.kind === 'measure') {
       if (Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) >= DRAG_THRESHOLD) m.dragging = true;
     }
   }
 
-  up(_e: { x: number; y: number }): void {
+  up(e: { x: number; y: number }): void {
     const m = this.mode;
     this.mode = { kind: 'idle' };
-    if (m.kind === 'background') {
+    if (m.kind === 'measure') {
+      // KiCad's tool takes a drag as well as two clicks: the release ends the ruler.
+      if (m.dragging && get(this.store.measure.ruler)?.fixed === false) this.store.measure.click(e.x, e.y);
+    } else if (m.kind === 'background') {
       if (!m.dragging) this.store.select(null);
     } else if (m.kind === 'item') {
       const f = m.footprint;

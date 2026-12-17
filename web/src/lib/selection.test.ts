@@ -98,7 +98,7 @@ describe('the selection on a live board', () => {
   it('describes any item in the frame the store holds, the page frame by default', () => {
     store.select(pad);
     const page = Number(value(propertyRows(get(store.detail)!), 'Position X')?.replace(' mm', ''));
-    store.positionFrame.set({ origin: [100, 0] });
+    store.frame.set({ origin: [100, 0] });
     const moved = Number(value(propertyRows(get(store.detail)!), 'Position X')?.replace(' mm', ''));
     expect(moved).toBeCloseTo(page - 100, 6);
   });

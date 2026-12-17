@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPage } from '../lib/frame';
   import { itemTitle, propertyRows } from '../lib/selection';
   import type { BoardStore } from '../lib/stores';
 
@@ -6,12 +7,12 @@
   const detail = store.detail;
   const footprints = store.footprints;
   const selectedAt = store.selectedAt;
-  const positionFrame = store.positionFrame;
+  const frame = store.frame;
 
   // A dragged footprint shows where it is drawn until the move lands; the preview is in page
   // millimetres, so only in the page frame.
   const rows = $derived(
-    $detail ? propertyRows($detail, $positionFrame === null ? $selectedAt : null) : [],
+    $detail ? propertyRows($detail, isPage($frame) ? $selectedAt : null) : [],
   );
   const title = $derived($detail ? itemTitle($detail, $footprints) : '');
   /** The footprint that moves and turns with the selection: itself, or its owner. */

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { choiceOf, FRAME_NAMES, type FrameChoice } from '../lib/frame';
   import type { BoardStore } from '../lib/stores';
 
   let { store }: { store: BoardStore } = $props();
@@ -7,6 +8,8 @@
   const cursor = store.cursor;
   const connection = store.connection;
   const board = store.board;
+  const frame = store.frame;
+  const choices = store.frameChoices;
 
   const connectionText = $derived(
     $connection === 'open' ? 'Connected' : $connection === 'connecting' ? 'Connecting' : 'Reconnecting',
@@ -18,10 +21,28 @@
   {#if $label}<span class="mono origin">{$label}</span>{/if}
   <span class="grow"></span>
   {#if $cursor}
-    <span class="mono">x {$cursor.x.toFixed(3)}</span>
-    <span class="mono">y {$cursor.y.toFixed(3)}</span>
+    <span class="mono cursor-x">x {$cursor.x.toFixed(3)}</span>
+    <span class="mono cursor-y">y {$cursor.y.toFixed(3)}</span>
     <span class="unit">mm</span>
   {/if}
+  <label class="frame">
+    <span>Origin</span>
+    <select
+      title="Where positions are measured from. Space sets the local origin at the pointer."
+      value={choiceOf($frame)}
+      onchange={(e) => store.setFrameChoice(e.currentTarget.value as FrameChoice)}
+    >
+      {#each $choices as choice (choice)}<option value={choice}>{FRAME_NAMES[choice]}</option>{/each}
+    </select>
+  </label>
+  <label class="frame">
+    <input
+      type="checkbox"
+      checked={$frame.y_up ?? false}
+      onchange={(e) => store.setYUp(e.currentTarget.checked)}
+    />
+    <span>Y up</span>
+  </label>
   {#if $board}<span class="board mono">{$board}</span>{/if}
   <span class="conn" class:open={$connection === 'open'} role="status">
     <i></i>{connectionText}
@@ -53,6 +74,19 @@
   .unit {
     margin-left: calc(-1 * var(--sp-4));
     color: var(--text-faint);
+  }
+  .frame {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .frame select {
+    height: 18px;
+    padding: 0 var(--sp-2);
+    font-size: var(--text-xs);
+  }
+  .frame input {
+    margin: 0;
   }
   .board {
     overflow: hidden;

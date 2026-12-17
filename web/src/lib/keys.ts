@@ -9,17 +9,30 @@ export interface KeyLike {
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
+  /** True for the presses a held key repeats. */
+  repeat?: boolean;
   /** The element the key went to (an `EventTarget` in the browser). */
   target: unknown;
   preventDefault(): void;
 }
 
+/** Inputs that take no typing: a key on one is the board's, Space aside. */
+const UNTYPED = ['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color'];
+
 /** True when typing should go to the element, not to a shortcut. */
 function typing(raw: unknown): boolean {
   if (!raw) return false;
-  const target = raw as { tagName?: string; isContentEditable?: boolean };
+  const target = raw as { tagName?: string; type?: string; isContentEditable?: boolean };
   if (target.isContentEditable) return true;
-  return ['INPUT', 'TEXTAREA', 'SELECT'].includes((target.tagName ?? '').toUpperCase());
+  const tag = (target.tagName ?? '').toUpperCase();
+  if (tag === 'INPUT') return !UNTYPED.includes((target.type ?? 'text').toLowerCase());
+  return tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+/** True when Space belongs to the element: a field, or a button or checkbox it presses. */
+function spaceIsTheElements(raw: unknown): boolean {
+  const tag = ((raw as { tagName?: string } | null)?.tagName ?? '').toUpperCase();
+  return typing(raw) || tag === 'BUTTON' || tag === 'INPUT';
 }
 
 /** Runs the shortcut for a key press. True when it was one. */
@@ -34,6 +47,12 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
   }
   // In a text field, undo and every plain key belong to the field.
   if (typing(e.target)) return false;
+  // KiCad's Measure Tool key, Ctrl+Shift+M (Cmd on a Mac).
+  if (mod && e.shiftKey && key === 'm') {
+    e.preventDefault();
+    store.measure.toggle();
+    return true;
+  }
   if (mod && key === 'z') {
     e.preventDefault();
     void (e.shiftKey ? store.redo() : store.undo());
@@ -60,13 +79,34 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
     store.clearHighlight();
     return true;
   }
+  if (key === ' ') {
+    if (spaceIsTheElements(e.target)) return false;
+    // The page doesn't scroll; the release sets the local origin (see `handleKeyUp`).
+    e.preventDefault();
+    if (!e.repeat) store.spacePressed();
+    return true;
+  }
   if (key === 'escape') {
-    // KiCad's order: an open pick list closes; else the selection clears; else, with
-    // nothing selected, the net highlight does.
+    // KiCad's order: an open pick list closes; else the active tool takes it (the measure
+    // tool drops its ruler, or ends); else the selection clears; else, with nothing
+    // selected, the net highlight does.
     if (get(store.pickChoices) !== null) store.closeChoices();
+    else if (store.measure.escape()) return true;
     else if (get(store.selection) !== null) store.select(null);
     else store.clearHighlight();
     return true;
   }
   return false;
+}
+
+/** Runs what a key's release does. Space's release sets the local origin under the pointer,
+ * KiCad's Reset Local Coordinates; on its release rather than its press, so that Space held
+ * to pan with a drag doesn't move it. */
+export function handleKeyUp(e: KeyLike, store: BoardStore): void {
+  if (e.key !== ' ') return;
+  if (spaceIsTheElements(e.target)) {
+    store.spacePanned();
+    return;
+  }
+  store.spaceReleased();
 }
