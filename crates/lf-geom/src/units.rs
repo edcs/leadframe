@@ -1,4 +1,4 @@
-// Ported from KiCad: common/eda_units.cpp, libs/kimath/include/math/util.h, libs/kimath/src/math/util.cpp (rescale, RoundedHypotWide), common/string_utils.cpp (FormatDouble2Str) @ 2608f6001b
+// Ported from KiCad: common/eda_units.cpp, libs/kimath/include/math/util.h, libs/kimath/src/math/util.cpp (rescale, RoundedHypotWide, isqrt), common/string_utils.cpp (FormatDouble2Str) @ 2608f6001b
 // Deliberate differences: KiROUND is fixed to f64 -> i32 and saturates without logging; the C++ overflow log is dropped. `rescale` works in 128-bit integers on every platform, as the C++ does where the compiler has them, and a zero denominator gives 0 rather than a division fault. `RoundedHypot` always takes the exact wide path; both of KiCad's paths give the same nearest integer. fmt's {:.10g} is reimplemented because Rust has no %g. Only the DISTANCE data type is ported (1 mm = 1e6 IU).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -142,4 +142,19 @@ pub fn rounded_hypot(x: i64, y: i64) -> u64 {
 /// Port of `EDA_UNIT_UTILS::FormatAngle`, which formats degrees with `{:.10g}`.
 pub fn format_angle(deg: f64) -> String {
     format_g(deg, 10)
+}
+
+/// `isqrt`: the exact floor of the square root of a non-negative value.
+pub(crate) fn isqrt(v: i64) -> i64 {
+    if v <= 0 {
+        return 0;
+    }
+    let mut r = (v as f64).sqrt() as i64;
+    while r > 0 && r.saturating_mul(r) > v {
+        r -= 1;
+    }
+    while (r + 1).saturating_mul(r + 1) <= v {
+        r += 1;
+    }
+    r
 }

@@ -22,23 +22,67 @@ fn cross(a: (i128, i128), b: (i128, i128)) -> i128 {
     a.0 * b.1 - a.1 * b.0
 }
 
+/// `SEG::Square( int )`.
+pub(crate) fn int_sq(a: i32) -> i64 {
+    i64::from(a) * i64::from(a)
+}
+
 /// A 64-bit coordinate narrowed to an `int`.
-fn narrow(v: i64) -> i32 {
+pub(crate) fn narrow(v: i64) -> i32 {
     v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
-/// `rescale` on 128-bit values, rounded half away from zero and exact while the product
-/// fits in 128 bits.
+/// `rescale` on 128-bit values, rounded half away from zero and exact whatever the size of
+/// the product (it is worked in 256 bits when it passes 128). The quotient is held at the top
+/// of the 128-bit range.
 fn rescale_exact(n: i128, v: i128, d: i128) -> i128 {
     if d == 0 {
         return 0;
     }
-    let product = n * v;
-    if (product < 0) ^ (d < 0) {
-        (product - d / 2) / d
-    } else {
-        (product + d / 2) / d
+    let negative = (n < 0) ^ (v < 0) ^ (d < 0);
+    let (a, b, c) = (n.unsigned_abs(), v.unsigned_abs(), d.unsigned_abs());
+    let (hi, lo) = mul_wide(a, b);
+    let (lo, carry) = lo.overflowing_add(c / 2);
+    let hi = hi + u128::from(carry);
+    let q = i128::try_from(div_wide(hi, lo, c)).unwrap_or(i128::MAX);
+    if negative { -q } else { q }
+}
+
+/// The 256-bit product of two 128-bit values, as high and low halves.
+fn mul_wide(a: u128, b: u128) -> (u128, u128) {
+    let mask = u128::from(u64::MAX);
+    let (a0, a1) = (a & mask, a >> 64);
+    let (b0, b1) = (b & mask, b >> 64);
+    let (p00, p01, p10, p11) = (a0 * b0, a0 * b1, a1 * b0, a1 * b1);
+    let mid = (p00 >> 64) + (p01 & mask) + (p10 & mask);
+    let lo = (p00 & mask) | (mid << 64);
+    let hi = p11 + (p01 >> 64) + (p10 >> 64) + (mid >> 64);
+    (hi, lo)
+}
+
+/// A 256-bit value over a 128-bit divisor, held at `u128::MAX` when the quotient is wider.
+fn div_wide(hi: u128, lo: u128, d: u128) -> u128 {
+    let mut rem: u128 = 0;
+    let mut quotient: u128 = 0;
+    for bit in (0..256).rev() {
+        let next = if bit >= 128 {
+            (hi >> (bit - 128)) & 1
+        } else {
+            (lo >> bit) & 1
+        };
+        // `rem < d` always, so the shift only passes 128 bits when `d` does.
+        let top = rem >> 127;
+        rem = (rem << 1) | next;
+        let fits = top == 0;
+        if !fits || rem >= d {
+            rem = rem.wrapping_sub(d);
+            if bit >= 128 {
+                return u128::MAX;
+            }
+            quotient |= 1 << bit;
+        }
     }
+    quotient
 }
 
 /// `rescale` on 128-bit values that fit in 64.

@@ -21,7 +21,7 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> Shape {
 
 fn polygon(points: &[(i32, i32)]) -> Shape {
     let points = points.iter().map(|p| v(p.0, p.1)).collect();
-    Shape::Simple(ShapeLineChain::from_points(points, true))
+    Shape::simple(ShapeLineChain::from_points(points, true))
 }
 
 /// The upper half of a circle of radius 1000000 about the origin, from east through north
@@ -222,17 +222,19 @@ fn rect_against_segment_and_polygon() {
 
 #[test]
 fn a_chain_with_a_width_is_a_stroke_without_an_inside() {
-    let ring = |width| Shape::Chain {
-        chain: ShapeLineChain::from_points(
-            vec![
-                v(-1000, -1000),
-                v(1000, -1000),
-                v(1000, 1000),
-                v(-1000, 1000),
-            ],
-            true,
-        ),
-        width,
+    let ring = |width| {
+        Shape::chain(
+            ShapeLineChain::from_points(
+                vec![
+                    v(-1000, -1000),
+                    v(1000, -1000),
+                    v(1000, 1000),
+                    v(-1000, 1000),
+                ],
+                true,
+            ),
+            width,
+        )
     };
     // Unstroked, a closed chain is a filled outline.
     assert!(both_ways(&ring(0), &circle(0, 0, 10)));
@@ -292,17 +294,17 @@ fn collides_is_symmetric() {
         ]),
         half_circle(0),
         half_circle(200_000),
-        Shape::Chain {
-            chain: ShapeLineChain::from_points(vec![v(-50, -50), v(50, -50), v(50, 50)], false),
-            width: 0,
-        },
-        Shape::Chain {
-            chain: ShapeLineChain::from_points(
+        Shape::chain(
+            ShapeLineChain::from_points(vec![v(-50, -50), v(50, -50), v(50, 50)], false),
+            0,
+        ),
+        Shape::chain(
+            ShapeLineChain::from_points(
                 vec![v(0, 0), v(1_000_000, 0), v(1_000_000, 900_000)],
                 false,
             ),
-            width: 100_000,
-        },
+            100_000,
+        ),
         Shape::Compound(vec![
             circle(0, 0, 100),
             segment((0, 0), (3_000_000, 0), 100),
@@ -380,4 +382,142 @@ fn bbox_covers_the_shape() {
         .unwrap();
     assert_eq!((b.origin, b.size), (v(-10, -10), v(120, 20)));
     assert!(Shape::Compound(Vec::new()).bbox().is_none());
+}
+
+fn arc3(start: (i32, i32), mid: (i32, i32), end: (i32, i32), width: i32) -> Shape {
+    Shape::Arc {
+        arc: ShapeArc {
+            start: v(start.0, start.1),
+            mid: v(mid.0, mid.1),
+            end: v(end.0, end.1),
+            width: 0,
+        },
+        width,
+    }
+}
+
+#[test]
+fn an_arc_of_enormous_radius_is_measured_along_its_chords() {
+    // The radius passes half the `int` range, where KiCad tests the arc's own chords.
+    let arc = arc3(
+        (2_694_025, 1_399_405),
+        (49_860, 1_747_874),
+        (-5_905_706, 2_512_014),
+        1_026_218,
+    );
+    let track = segment((9_890_278, 4_721_548), (7_471_184, 3_821_477), 1_608_616);
+    assert!(both_ways(&arc, &track));
+
+    let flat = arc3(
+        (0, -200_000_000),
+        (50_000_000, -199_990_000),
+        (100_000_000, -200_000_000),
+        0,
+    );
+    assert!(both_ways(&flat, &circle(50_000_000, -199_400_000, 50_000)));
+}
+
+#[test]
+fn a_huge_arc_meets_a_circle_on_its_start_point() {
+    let far = 2_147_000_000;
+    let big = arc3((far, 0), (0, far), (-far, 0), 0);
+    assert!(both_ways(&big, &circle(far, 0, 1000)));
+}
+
+#[test]
+fn arcs_whose_products_pass_64_bits_do_not_panic() {
+    let a = arc3(
+        (2_798_822, -8_622_036),
+        (-3_423_633, -1_314_266),
+        (-8_408_991, 4_498_320),
+        1_560_338,
+    );
+    let b = arc3(
+        (1_942_483, 1_934_935),
+        (401_964, 253_613),
+        (5_868_117, 6_237_080),
+        1_407_682,
+    );
+    both_ways(&a, &b);
+    let far = 2_147_000_000;
+    let straight = arc3((-far, -far), (far, -far), (far, far), 0);
+    both_ways(&straight, &circle(0, 0, 1000));
+    both_ways(&straight, &circle(far, far, 1000));
+}
+
+#[test]
+fn an_outline_with_an_arc_is_measured_along_the_arc() {
+    let mut chain = ShapeLineChain::new();
+    chain.append_arc(ShapeArc {
+        start: v(1_000_000, 0),
+        mid: v(0, 1_000_000),
+        end: v(-1_000_000, 0),
+        width: 0,
+    });
+    chain.set_closed(true);
+    for disc in [Shape::simple(chain.clone()), Shape::chain(chain, 0)] {
+        // Neither is inside the triangle through the arc's three points.
+        let small = circle(565_685, 565_685, 10_000);
+        let short = segment((636_396, 636_396), (640_000, 640_000), 0);
+        assert!(both_ways(&disc, &small));
+        assert!(both_ways(&disc, &short));
+        assert!(disc.collides_point(v(636_396, 636_396)));
+        assert!(!both_ways(&disc, &circle(800_000, 800_000, 10_000)));
+        assert!(!both_ways(
+            &disc,
+            &segment((800_000, 800_000), (820_000, 820_000), 0)
+        ));
+    }
+}
+
+#[test]
+fn a_rectangle_with_no_width_is_a_line() {
+    // Inside the bow of the arc and off it.
+    assert!(!both_ways(&half_circle(0), &rect(0, 500_000, 0, 100_000)));
+    assert!(both_ways(&half_circle(0), &rect(0, 900_000, 0, 200_000)));
+}
+
+#[test]
+fn a_simple_outline_tests_a_point_by_its_nearest_point() {
+    let sliver = polygon(&[(0, 0), (1000, 1), (1000, 1000), (0, 1000)]);
+    assert!(!sliver.collides_point(v(600, 0)));
+    assert!(sliver.collides_point(v(600, 1)));
+}
+
+#[test]
+fn a_simple_outline_is_closed() {
+    let open = Shape::simple(ShapeLineChain::from_points(
+        vec![v(0, 0), v(1000, 0), v(1000, 1000)],
+        false,
+    ));
+    assert!(both_ways(&open, &circle(800, 400, 10)));
+}
+
+#[test]
+fn arcs_with_a_width_touch_when_their_strokes_do() {
+    let wide = half_circle(100_000);
+    let around = |radius: i32| arc3((radius, 0), (0, radius), (-radius, 0), 100_000);
+    assert!(both_ways(&wide, &around(1_099_999)));
+    assert!(both_ways(&wide, &around(1_100_000)));
+    assert!(!both_ways(&wide, &around(1_100_001)));
+}
+
+#[test]
+fn an_effectively_straight_arc_is_its_chord() {
+    let flat = arc3((0, 0), (500_000, 0), (1_000_000, 0), 0);
+    assert!(both_ways(
+        &flat,
+        &segment((500_000, -1000), (500_000, 1000), 0)
+    ));
+    assert!(both_ways(&flat, &circle(500_000, 10_000, 10_001)));
+    assert!(!both_ways(&flat, &circle(500_000, 10_000, 10_000)));
+    assert!(both_ways(&flat, &rect(400_000, -10, 100_000, 20)));
+}
+
+#[test]
+fn an_arc_that_nearly_closes_leaves_its_gap_open() {
+    let almost = arc3((1_000_000, 0), (-1_000_000, 0), (1_000_000, -1414), 0);
+    assert!(both_ways(&almost, &circle(0, 1_000_000, 1000)));
+    assert!(both_ways(&almost, &circle(0, -1_000_000, 1000)));
+    assert!(!both_ways(&almost, &circle(0, 0, 1000)));
 }

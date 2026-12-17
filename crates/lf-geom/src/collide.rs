@@ -1,17 +1,28 @@
-// Ported from KiCad: libs/kimath/src/geometry/shape_collisions.cpp (collideShapes, collideSingleShapes and the Collide overloads for rect, circle, segment, arc and line chain), libs/kimath/include/geometry/shape_segment.h, shape_circle.h, shape_rect.h (Collide), libs/kimath/src/geometry/shape_rect.cpp (SHAPE_RECT::Collide( SEG )), libs/kimath/src/geometry/shape_line_chain.cpp (Collide( VECTOR2I ), Collide( SEG )), libs/kimath/src/geometry/shape_arc.cpp (SHAPE_ARC::Collide, NearestPoints, update_values, GetCentralAngle, sliceContainsPoint, IsEffectiveLine, CollisionUsesFullCircle, BBox), libs/kimath/src/geometry/shape_nearest_points.cpp (arc and rect), libs/kimath/src/geometry/circle.cpp (NearestPoint, FurthestPoint, Intersect( CIRCLE )) @ 2608f6001b
-// Deliberate differences: only the clearance-0 path, with no actual distance, location or push-out vector, and none of the index shortcuts for large chains, which do not change the answer. Touching is not colliding for a pair that compares with `<` (two circles, a circle or segment against a segment, a stroked segment), as in KiCad; an arc compares with `<=`, and a rectangle or a point on a rectangle's edge counts. Segment against segment adds `(width + 1) / 2` for the first and `width / 2` for the second, as KiCad does, so two segments of odd width can answer differently in the two orders. A circle is measured against an arc, a circle against a circle and a rectangle against an arc on its outline, as in KiCad, so a circle that holds a whole arc does not collide with it. A shape inside a compound is never a compound (KiCad does not support that and returns false). A rectangle is normalised first, so a negative size is read as the box it spans. A `Chain` with a width is a compound of stroked segments and arcs, with no interior, where KiCad's `SHAPE_LINE_CHAIN` ignores its width in a collision; a `Chain` with no width, and a `Simple`, take the line-chain paths, and a `Simple` has no arcs. Products that can pass 64 bits are worked in 128. A pair of shapes whose boxes are farther apart than a few nanometres is rejected without testing it. The circle helpers `NearestPoint`, `FurthestPoint` and `Intersect( CIRCLE )` live here, private.
+// Ported from KiCad: libs/kimath/src/geometry/shape_collisions.cpp (collideShapes, collideSingleShapes and the Collide overloads for rect, circle, segment, arc and line chain), libs/kimath/include/geometry/shape_segment.h, shape_rect.h (Collide), libs/kimath/src/geometry/shape_rect.cpp (SHAPE_RECT::Collide( SEG )), libs/kimath/include/geometry/shape_simple.h (SHAPE_SIMPLE), libs/kimath/src/geometry/shape_line_chain.cpp (Collide( VECTOR2I ), Collide( SEG ), Append( SHAPE_ARC )) @ 2608f6001b
+// Deliberate differences: only the clearance-0 path, with no actual distance, location or push-out vector, and none of the index shortcuts for large chains, which do not change the answer. Touching is not colliding for a pair that compares with `<` (two circles, a circle or segment against a segment, a stroked segment), as in KiCad; an arc compares with `<=`, and a rectangle or a point on a rectangle's edge counts. Segment against segment adds `(width + 1) / 2` for the first and `width / 2` for the second, as KiCad does, so two segments of odd width can answer differently in the two orders. A circle is measured against an arc, a circle against a circle and a rectangle against an arc on its outline, as in KiCad, so a circle that holds a whole arc does not collide with it. A shape inside a compound is never a compound (KiCad does not support that and returns false). A rectangle is normalised first, so a negative size is read as the box it spans. A `Chain` with a width is a compound of stroked segments and arcs, with no interior, where KiCad's `SHAPE_LINE_CHAIN` ignores its width in a collision; a `Chain` with no width takes the line-chain paths, and a `Simple` takes the base-chain paths, apart from `Collide( SEG )`, which counts its arcs as KiCad's does. An outline is made by `Shape::simple` or `Shape::chain`, which cut each arc into the polyline `Append( SHAPE_ARC )` makes and keep the arc, so the work is done once; a `Simple` is closed. Products that can pass 64 bits are worked in 128. No box test rejects a pair: a caller filters by box, as KiCad's do.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Whether two shapes share a point: `SHAPE::Collide` with no clearance.
 
-use crate::angle::EdaAngle;
-use crate::arc::{angle_of_vector, calc_arc_center, resize};
 use crate::box2::Box2I;
 use crate::circle::Circle;
 use crate::poly::{ShapeArc, ShapeLineChain};
-use crate::seg::Seg;
-use crate::units::{ki_round, rounded_hypot};
-use crate::vector::Vector2I;
+use crate::seg::{Seg, int_sq, narrow};
+use crate::shape_arc::ArcShape;
+use crate::vector::{Vector2I, pt_dist_sq};
+
+/// `SHAPE_ARC::DefaultAccuracyForPCB() / 5`: the error an arc in a chain is cut to.
+const ARC_POLYGONIZATION_MAX_ERROR: i32 = 1000;
+
+/// An outline as `SHAPE_LINE_CHAIN` holds it: the points, with each arc cut into a fine
+/// polyline, and the arcs themselves. Made by [`Shape::simple`] and [`Shape::chain`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outline {
+    chain: ShapeLineChain,
+    arcs: Vec<ArcShape>,
+    /// The segments and arcs of a stroked chain, each with the chain's width.
+    strokes: Vec<Shape>,
+}
 
 /// A shape that can be tested against another.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,24 +33,140 @@ pub enum Shape {
         width: i32,
     },
     Rect(Box2I),
-    /// A closed outline, filled.
-    Simple(ShapeLineChain),
+    /// A closed outline, filled. Make it with [`Shape::simple`].
+    Simple(Outline),
     Arc {
         arc: ShapeArc,
         width: i32,
     },
-    /// An open or closed outline stroked with `width`.
+    /// An open or closed outline stroked with `width`. Make it with [`Shape::chain`].
     Chain {
-        chain: ShapeLineChain,
+        chain: Outline,
         width: i32,
     },
     Compound(Vec<Shape>),
 }
 
-/// How far apart two boxes may be before a pair is rejected without being tested.
-const BOX_MARGIN: i32 = 8;
+impl Outline {
+    /// What `SHAPE_LINE_CHAIN::Append( SHAPE_ARC )` makes of each arc of `chain`: a polyline
+    /// of its points, with the arc kept beside it.
+    fn new(chain: &ShapeLineChain, close: bool) -> Outline {
+        let mut out = if chain.arcs.is_empty() {
+            chain.clone()
+        } else {
+            let mut out = ShapeLineChain::new();
+            let n = chain.points.len();
+            let mut i = 0;
+            while i < n {
+                let shape = chain.shapes[i];
+                if shape == (-1, -1) {
+                    append_point(&mut out, chain.points[i]);
+                    i += 1;
+                    continue;
+                }
+                // A point shared by two arcs starts the second.
+                let k = usize::try_from(if shape.1 != -1 { shape.1 } else { shape.0 }).unwrap_or(0);
+                if let Some(arc) = chain.arcs.get(k) {
+                    append_arc(&mut out, *arc);
+                }
+                // The arc's end is the next point but one; a shared one starts the next arc.
+                i += 2;
+                let shared = chain.shapes.get(i).is_some_and(|s| s.0 != -1 && s.1 != -1);
+                if !shared {
+                    i += 1;
+                }
+            }
+            out.width = chain.width;
+            out.closed = chain.closed;
+            out.set_closed(chain.closed);
+            out
+        };
+        if close {
+            out.set_closed(true);
+        }
+        let arcs = out.arcs.iter().map(|a| ArcShape::new(a, a.width)).collect();
+        Outline {
+            chain: out,
+            arcs,
+            strokes: Vec::new(),
+        }
+    }
+
+    fn poly(&self, is_chain: bool) -> Poly<'_> {
+        Poly {
+            chain: &self.chain,
+            arcs: &self.arcs,
+            is_chain,
+        }
+    }
+}
+
+/// `SHAPE_LINE_CHAIN::Append( VECTOR2I )`: a point that repeats the last is dropped.
+fn append_point(chain: &mut ShapeLineChain, p: Vector2I) {
+    if chain.points.last() != Some(&p) {
+        chain.points.push(p);
+        chain.shapes.push((-1, -1));
+    }
+}
+
+/// `SHAPE_LINE_CHAIN::Append( SHAPE_ARC, aMaxError )`.
+fn append_arc(chain: &mut ShapeLineChain, arc: ShapeArc) {
+    let points = ArcShape::new(&arc, arc.width).convert_to_polyline(ARC_POLYGONIZATION_MAX_ERROR);
+    if points.len() <= 2 {
+        for p in points {
+            append_point(chain, p);
+        }
+        return;
+    }
+    let index = chain.arcs.len() as isize;
+    chain.arcs.push(ShapeArc { width: 0, ..arc });
+    for (j, p) in points.into_iter().enumerate() {
+        if j == 0 && chain.points.last() == Some(&p) {
+            let last = chain.shapes.last_mut().expect("one shape per point");
+            if *last == (-1, -1) {
+                last.0 = index;
+            } else {
+                last.1 = index;
+            }
+        } else {
+            chain.points.push(p);
+            chain.shapes.push((index, -1));
+        }
+    }
+}
 
 impl Shape {
+    /// A `SHAPE_SIMPLE`: `chain`, closed, with each of its arcs cut into a polyline.
+    pub fn simple(chain: ShapeLineChain) -> Shape {
+        Shape::Simple(Outline::new(&chain, true))
+    }
+
+    /// A `SHAPE_LINE_CHAIN`, with each of its arcs cut into a polyline. With a `width` above
+    /// zero it is the stroke of its segments and arcs, with no inside; with none it is the
+    /// chain itself, filled when it is closed.
+    pub fn chain(chain: ShapeLineChain, width: i32) -> Shape {
+        let mut outline = Outline::new(&chain, false);
+        if width > 0 {
+            let poly = outline.poly(true);
+            let mut strokes: Vec<Shape> = poly
+                .straight_segments()
+                .map(|seg| Shape::Segment { seg, width })
+                .collect();
+            strokes.extend(
+                outline
+                    .chain
+                    .arcs
+                    .iter()
+                    .map(|arc| Shape::Arc { arc: *arc, width }),
+            );
+            outline.strokes = strokes;
+        }
+        Shape::Chain {
+            chain: outline,
+            width,
+        }
+    }
+
     /// `SHAPE::Collide( const SHAPE* )` with no clearance: whether the two share a point.
     pub fn collides(&self, other: &Shape) -> bool {
         match (self, other) {
@@ -55,20 +182,13 @@ impl Shape {
     /// `SHAPE::Collide( const VECTOR2I& )` with no clearance: whether `p` lies on the shape.
     pub fn collides_point(&self, p: Vector2I) -> bool {
         match self {
-            Shape::Circle(c) => circle_collides_seg(c, &Seg::new(p, p), 0),
+            Shape::Circle(c) => c.collides_seg(&Seg::new(p, p), 0),
             Shape::Segment { seg, width } => segment_collides_point(seg, *width, 0, p),
             Shape::Rect(r) => normalized(r).contains(p),
-            Shape::Simple(chain) => poly_collides_seg(
-                &Poly {
-                    chain,
-                    is_chain: false,
-                },
-                &Seg::new(p, p),
-                0,
-            ),
+            Shape::Simple(o) => simple_collides_point(&o.chain, p),
             Shape::Arc { arc, width } => ArcShape::new(arc, *width).collide_point(p, 0),
             Shape::Chain { chain, width } if *width > 0 => {
-                stroke(chain, *width).iter().any(|s| s.collides_point(p))
+                chain.strokes.iter().any(|s| s.collides_point(p))
             }
             Shape::Chain { chain, .. } => chain_collides_point(chain, p),
             Shape::Compound(shapes) => shapes.iter().any(|s| s.collides_point(p)),
@@ -76,7 +196,9 @@ impl Shape {
     }
 
     /// `SHAPE::BBox( 0 )`: the box the shape lies in, or `None` for a shape with no points.
-    /// A box wider than the `int` range saturates its size.
+    /// A box wider than the `int` range keeps its origin and saturates its size, so its
+    /// `right()` and `bottom()` fall short of the shape: a caller that filters by this box
+    /// must treat a box of `i32::MAX` in a size as unbounded on that side.
     pub fn bbox(&self) -> Option<Box2I> {
         self.edges().map(|e| box_from(e.0, e.1, e.2, e.3))
     }
@@ -99,12 +221,12 @@ impl Shape {
                 ))
             }
             Shape::Rect(r) => Some(box_edges(r)),
-            Shape::Simple(chain) => points_edges(chain.points.iter().copied()),
+            Shape::Simple(o) => points_edges(o.chain.points.iter().copied()),
             Shape::Arc { arc, width } => Some(box_edges(&ArcShape::new(arc, *width).bbox(0))),
             Shape::Chain { chain, width } => {
-                let mut e = points_edges(chain.points.iter().copied());
+                let mut e = points_edges(chain.chain.points.iter().copied());
                 for arc in &chain.arcs {
-                    e = union(e, Some(box_edges(&ArcShape::new(arc, arc.width).bbox(0))));
+                    e = union(e, Some(box_edges(&arc.bbox(0))));
                 }
                 let i = if *width > 0 {
                     i64::from(width.saturating_add(1) / 2 + 1)
@@ -165,100 +287,8 @@ fn normalized(b: &Box2I) -> Box2I {
     b
 }
 
-/// `SEG::Square( int )`.
-fn int_sq(a: i32) -> i64 {
-    i64::from(a) * i64::from(a)
-}
-
-/// `SquaredDistance( VECTOR2I )`, held at the top of the 64-bit range.
-fn pt_dist_sq(a: Vector2I, b: Vector2I) -> i64 {
-    let dx = i128::from(a.x) - i128::from(b.x);
-    let dy = i128::from(a.y) - i128::from(b.y);
-    (dx * dx + dy * dy).min(i128::from(i64::MAX)) as i64
-}
-
-fn diff_i64(a: Vector2I, b: Vector2I) -> (i64, i64) {
-    (
-        i64::from(a.x) - i64::from(b.x),
-        i64::from(a.y) - i64::from(b.y),
-    )
-}
-
-fn narrow(v: i64) -> i32 {
-    v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-}
-
-fn vec_angle(d: (i64, i64)) -> EdaAngle {
-    angle_of_vector(d.0 as f64, d.1 as f64)
-}
-
-/// `isqrt` for a non-negative value.
-fn isqrt(v: i64) -> i64 {
-    if v <= 0 {
-        return 0;
-    }
-    let mut r = (v as f64).sqrt() as i64;
-    while r > 0 && r.saturating_mul(r) > v {
-        r -= 1;
-    }
-    while (r + 1).saturating_mul(r + 1) <= v {
-        r += 1;
-    }
-    r
-}
-
 // ---------------------------------------------------------------------------------------
 // Circles
-
-/// `CIRCLE::NearestPoint( VECTOR2I )`.
-fn circle_nearest_point(c: &Circle, p: Vector2I) -> Vector2I {
-    let mut v = p - c.center;
-    if v.x == 0 && v.y == 0 {
-        v.x = 1;
-    }
-    v.resize(c.radius) + c.center
-}
-
-/// `CIRCLE::FurthestPoint( VECTOR2I )`.
-fn circle_furthest_point(c: &Circle, p: Vector2I) -> Vector2I {
-    let mut v = c.center - p;
-    if v.x == 0 && v.y == 0 {
-        v.x = 1;
-    }
-    v.resize(c.radius) + c.center
-}
-
-/// `CIRCLE::Intersect( const CIRCLE& )`.
-fn circle_intersect_circle(a: &Circle, b: &Circle) -> Vec<Vector2I> {
-    let v = diff_i64(b.center, a.center);
-    let d = rounded_hypot(v.0, v.1).min(i64::MAX as u64) as i64;
-    let (r1, r2) = (i64::from(a.radius), i64::from(b.radius));
-    if d > r1 + r2 || d < (r1 - r2).abs() || d == 0 {
-        return Vec::new();
-    }
-    let x = (d * d + r1 * r1 - r2 * r2) / (2 * d);
-    let r1_sq_minus_x_sq = r1 * r1 - x * x;
-    if r1_sq_minus_x_sq < 0 {
-        return Vec::new();
-    }
-    let y = i64::from(ki_round((r1_sq_minus_x_sq as f64).sqrt()));
-    let rot = vec_angle(v);
-    let mut out = Vec::new();
-    let s1 = Vector2I::new(narrow(x), narrow(y)).rotate(-rot) + a.center;
-    out.push(s1);
-    if y != 0 {
-        out.push(Vector2I::new(narrow(x), narrow(-y)).rotate(-rot) + a.center);
-    }
-    out
-}
-
-/// `SHAPE_CIRCLE::Collide( SEG, aClearance )`.
-fn circle_collides_seg(c: &Circle, seg: &Seg, clearance: i32) -> bool {
-    let min_dist = clearance.wrapping_add(c.radius);
-    let pn = seg.nearest_point(c.center);
-    let dist_sq = pt_dist_sq(pn, c.center);
-    dist_sq == 0 || dist_sq < int_sq(min_dist)
-}
 
 /// `Collide( SHAPE_CIRCLE, SHAPE_CIRCLE )`.
 fn circle_circle(a: &Circle, b: &Circle) -> bool {
@@ -353,10 +383,11 @@ fn segment_segment(a: &Seg, wa: i32, b: &Seg, wb: i32) -> bool {
 // ---------------------------------------------------------------------------------------
 // Line chains
 
-/// A chain as `SHAPE_LINE_CHAIN` (with its arcs) or as `SHAPE_SIMPLE` (points only).
+/// An outline as `SHAPE_LINE_CHAIN` (with its arcs) or as `SHAPE_SIMPLE` (points only).
 #[derive(Clone, Copy)]
 struct Poly<'a> {
     chain: &'a ShapeLineChain,
+    arcs: &'a [ArcShape],
     is_chain: bool,
 }
 
@@ -365,8 +396,16 @@ impl<'a> Poly<'a> {
         self.is_chain && self.chain.is_arc_segment(i)
     }
 
-    fn arcs(&self) -> &'a [ShapeArc] {
-        if self.is_chain { &self.chain.arcs } else { &[] }
+    /// The same outline, with its arcs counted.
+    fn with_arcs(self) -> Poly<'a> {
+        Poly {
+            is_chain: true,
+            ..self
+        }
+    }
+
+    fn arcs(&self) -> &'a [ArcShape] {
+        if self.is_chain { self.arcs } else { &[] }
     }
 
     /// Every segment, arc segments included.
@@ -386,7 +425,7 @@ impl<'a> Poly<'a> {
 
 /// `Collide( SHAPE_CIRCLE, SHAPE_LINE_CHAIN_BASE )`.
 fn circle_poly(c: &Circle, poly: &Poly) -> bool {
-    poly.chain.point_inside(c.center) || poly.segments().any(|s| circle_collides_seg(c, &s, 0))
+    poly.chain.point_inside(c.center) || poly.segments().any(|s| c.collides_seg(&s, 0))
 }
 
 /// `Collide( SHAPE_LINE_CHAIN_BASE, SHAPE_LINE_CHAIN_BASE )`.
@@ -409,11 +448,7 @@ fn poly_poly(a: &Poly, b: &Poly) -> bool {
     }
     // The arcs of a `SHAPE_LINE_CHAIN` are measured against the other chain as arcs.
     for (poly, other) in [(a, b), (b, a)] {
-        if poly
-            .arcs()
-            .iter()
-            .any(|arc| arc_poly(&ArcShape::new(arc, arc.width), other))
-        {
+        if poly.arcs().iter().any(|arc| arc_poly(arc, other)) {
             return true;
         }
     }
@@ -434,530 +469,45 @@ fn poly_collides_seg(poly: &Poly, seg: &Seg, clearance: i32) -> bool {
     }
     poly.arcs()
         .iter()
-        .any(|arc| ArcShape::new(arc, arc.width).collide_seg(seg, clearance))
+        .any(|arc| arc.collide_seg(seg, clearance))
 }
 
-/// `Collide( SHAPE_LINE_CHAIN_BASE, SHAPE_SEGMENT )`.
+/// `Collide( SHAPE_LINE_CHAIN_BASE, SHAPE_SEGMENT )`: the outline's own `Collide( SEG )`, which
+/// counts the arcs of a `SHAPE_SIMPLE` too.
 fn poly_segment(poly: &Poly, seg: &Seg, width: i32) -> bool {
-    poly_collides_seg(poly, seg, width / 2)
+    poly_collides_seg(&poly.with_arcs(), seg, width / 2)
 }
 
 /// `SHAPE_LINE_CHAIN::Collide( VECTOR2I )`.
-fn chain_collides_point(chain: &ShapeLineChain, p: Vector2I) -> bool {
-    if chain.point_inside(p) {
+fn chain_collides_point(outline: &Outline, p: Vector2I) -> bool {
+    if outline.chain.point_inside(p) {
         return true;
     }
-    let poly = Poly {
-        chain,
-        is_chain: true,
-    };
-    if poly
+    if outline
+        .poly(true)
         .straight_segments()
         .any(|s| pt_dist_sq(s.nearest_point(p), p) == 0)
     {
         return true;
     }
-    chain
-        .arcs
-        .iter()
-        .any(|arc| ArcShape::new(arc, arc.width).collide_point(p, 0))
+    outline.arcs.iter().any(|arc| arc.collide_point(p, 0))
 }
 
-/// A stroked chain: its segments and arcs, each with the chain's width.
-fn stroke(chain: &ShapeLineChain, width: i32) -> Vec<Shape> {
-    let poly = Poly {
-        chain,
-        is_chain: true,
-    };
-    let mut out: Vec<Shape> = poly
-        .straight_segments()
-        .map(|seg| Shape::Segment { seg, width })
-        .collect();
-    out.extend(chain.arcs.iter().map(|arc| Shape::Arc { arc: *arc, width }));
-    out
+/// `SHAPE_LINE_CHAIN_BASE::Collide( VECTOR2I )`, which is what `SHAPE_SIMPLE` uses.
+fn simple_collides_point(chain: &ShapeLineChain, p: Vector2I) -> bool {
+    if chain.point_inside(p) {
+        return true;
+    }
+    (0..chain.segment_count()).any(|i| pt_dist_sq(chain.segment(i).nearest_point(p), p) == 0)
 }
 
 // ---------------------------------------------------------------------------------------
 // Arcs
 
-/// A `SHAPE_ARC` with the values `update_values` works out.
-#[derive(Clone, Copy)]
-struct ArcShape {
-    start: Vector2I,
-    mid: Vector2I,
-    end: Vector2I,
-    width: i32,
-    center: Vector2I,
-    radius: f64,
-}
-
-impl ArcShape {
-    fn new(arc: &ShapeArc, width: i32) -> ArcShape {
-        let center = calc_arc_center(arc.start, arc.mid, arc.end);
-        let dx = f64::from(arc.start.x) - f64::from(center.x);
-        let dy = f64::from(arc.start.y) - f64::from(center.y);
-        ArcShape {
-            start: arc.start,
-            mid: arc.mid,
-            end: arc.end,
-            width,
-            center,
-            radius: (dx * dx + dy * dy).sqrt(),
-        }
-    }
-
-    /// `IsEffectiveLine`.
-    fn is_effective_line(&self) -> bool {
-        let v1 = Seg::new(self.start, self.mid);
-        let v2 = Seg::new(self.mid, self.end);
-        let d1 = diff_i64(self.mid, self.start);
-        let d2 = diff_i64(self.end, self.mid);
-        let dot = i128::from(d1.0) * i128::from(d2.0) + i128::from(d1.1) * i128::from(d2.1);
-        v1.approx_collinear(&v2, 1) && dot > 0
-    }
-
-    /// `IsCCW`.
-    fn is_ccw(&self) -> bool {
-        let v1 = diff_i64(self.end, self.mid);
-        let v2 = diff_i64(self.start, self.mid);
-        i128::from(v1.0) * i128::from(v2.1) - i128::from(v1.1) * i128::from(v2.0) > 0
-    }
-
-    /// `GetCentralAngle`, in degrees.
-    fn central_angle(&self) -> f64 {
-        if self.start == self.end {
-            return 360.0;
-        }
-        if self.is_effective_line() {
-            return 0.0;
-        }
-        let mut angle = vec_angle(diff_i64(self.end, self.center)).0
-            - vec_angle(diff_i64(self.start, self.center)).0;
-        if self.is_ccw() {
-            if angle < 0.0 {
-                angle += 360.0;
-            }
-        } else if angle > 0.0 {
-            angle -= 360.0;
-        }
-        angle
-    }
-
-    fn start_angle(&self) -> EdaAngle {
-        vec_angle(diff_i64(self.start, self.center)).normalized()
-    }
-
-    fn end_angle(&self) -> EdaAngle {
-        vec_angle(diff_i64(self.end, self.center)).normalized()
-    }
-
-    /// `sliceContainsPoint`.
-    fn slice_contains_point(&self, p: Vector2I) -> bool {
-        let sa = self.start_angle().normalized().0;
-        let ca = self.central_angle();
-        let ea = sa + ca;
-        let mut phi = vec_angle(diff_i64(p, self.center)).normalized().0;
-        if ca >= 0.0 {
-            while phi < sa {
-                phi += 360.0;
-            }
-            phi >= sa && phi <= ea
-        } else {
-            while phi > sa {
-                phi -= 360.0;
-            }
-            phi <= sa && phi >= ea
-        }
-    }
-
-    /// `m_bbox` from `update_values`: the three points and the quadrant points the arc covers.
-    fn raw_bbox(&self) -> Box2I {
-        let mut points = vec![self.start, self.mid, self.end];
-        let mut start_angle = self.start_angle().0;
-        let mut end_angle = start_angle + self.central_angle();
-        if start_angle > end_angle {
-            std::mem::swap(&mut start_angle, &mut end_angle);
-        }
-        let quad_start = (start_angle / 90.0).ceil() as i32;
-        let quad_end = (end_angle / 90.0).floor() as i32;
-        if self.radius < f64::from(i32::MAX) / 2.0 {
-            let radius = ki_round(self.radius);
-            for quad in quad_start..=quad_end {
-                let offset = match quad % 4 {
-                    0 => Vector2I::new(radius, 0),
-                    1 | -3 => Vector2I::new(0, radius),
-                    2 | -2 => Vector2I::new(-radius, 0),
-                    _ => Vector2I::new(0, -radius),
-                };
-                points.push(self.center + offset);
-            }
-        }
-        let e = points_edges(points.into_iter()).unwrap_or_default();
-        box_from(e.0, e.1, e.2, e.3)
-    }
-
-    /// `BBox( aClearance )`.
-    fn bbox(&self, clearance: i32) -> Box2I {
-        let mut b = self.raw_bbox();
-        if self.width != 0 {
-            let i = ki_round(f64::from(self.width) / 2.0).saturating_add(1);
-            b.inflate(i, i);
-        }
-        if clearance != 0 {
-            b.inflate(clearance, clearance);
-        }
-        b
-    }
-
-    /// `CollisionUsesFullCircle`.
-    fn collision_uses_full_circle(&self, clearance: i32) -> bool {
-        self.width == 0
-            && self.central_angle() > 180.0
-            && pt_dist_sq(self.start, self.end) < int_sq(clearance)
-    }
-
-    /// `Collide( VECTOR2I, aClearance )`.
-    fn collide_point(&self, p: Vector2I, clearance: i32) -> bool {
-        let min_dist = clearance.wrapping_add(self.width / 2);
-        if !self.bbox(min_dist).contains(p) {
-            return false;
-        }
-        let to_start = diff_i64(self.center, self.start);
-        let radius = ((to_start.0 as f64).powi(2) + (to_start.1 as f64).powi(2)).sqrt();
-
-        if radius >= f64::from(i32::MAX) / 2.0 {
-            let dist1 = isqrt(Seg::new(self.start, self.mid).squared_distance(p));
-            let dist2 = isqrt(Seg::new(self.mid, self.end).squared_distance(p));
-            return dist1.min(dist2) <= i64::from(min_dist);
-        }
-
-        let full = Circle::new(self.center, radius as i32);
-        let mut v = (
-            f64::from(p.x) - f64::from(self.center.x),
-            f64::from(p.y) - f64::from(self.center.y),
-        );
-        if v.0 == 0.0 && v.1 == 0.0 {
-            v.0 = 1.0;
-        }
-        let r = resize(v, f64::from(full.radius));
-        let nearest = (
-            r.0 + f64::from(self.center.x),
-            r.1 + f64::from(self.center.y),
-        );
-        let (dx, dy) = (nearest.0 - f64::from(p.x), nearest.1 - f64::from(p.y));
-        let mut dist = ki_round((dx * dx + dy * dy).sqrt());
-        let angle_to_pt = vec_angle(diff_i64(p, full.center));
-
-        if dist == 0 {
-            let d = diff_i64(p, self.center);
-            dist = ki_round(radius - ((d.0 as f64).powi(2) + (d.1 as f64).powi(2)).sqrt());
-        }
-
-        if self.start != self.end {
-            let ccw = self.central_angle() > 0.0;
-            let start = self.start_angle().0;
-            let rotated_pt = EdaAngle(angle_to_pt.normalized().0 - start).normalized().0;
-            let rotated_end = EdaAngle(self.end_angle().0 - start).normalized().0;
-            if (ccw && rotated_pt > rotated_end) || (!ccw && rotated_pt < rotated_end) {
-                let dist_start = (p - self.start).euclidean_norm();
-                let dist_end = (p - self.end).euclidean_norm();
-                dist = if dist_start < dist_end {
-                    dist_start
-                } else {
-                    dist_end
-                };
-            }
-        }
-        dist <= min_dist
-    }
-
-    /// `Collide( SEG, aClearance )`.
-    fn collide_seg(&self, seg: &Seg, clearance: i32) -> bool {
-        let to_start = diff_i64(self.center, self.start);
-        let radius = ((to_start.0 as f64).powi(2) + (to_start.1 as f64).powi(2)).sqrt();
-
-        if radius >= f64::from(i32::MAX) / 2.0 {
-            let arc_seg1 = Seg::new(self.start, self.mid);
-            let arc_seg2 = Seg::new(self.mid, self.end);
-            let candidates = [
-                seg.nearest_point(self.start),
-                seg.nearest_point(self.mid),
-                seg.nearest_point(self.end),
-                arc_seg1.nearest_point(seg.a),
-                arc_seg1.nearest_point(seg.b),
-                arc_seg2.nearest_point(seg.a),
-                arc_seg2.nearest_point(seg.b),
-                seg.a,
-                seg.b,
-            ];
-            return candidates.iter().any(|c| self.collide_point(*c, clearance));
-        }
-
-        let circle = Circle::new(self.center, radius as i32);
-        if self.collision_uses_full_circle(clearance) {
-            let a_dist_sq = pt_dist_sq(seg.a, self.center);
-            let b_dist_sq = pt_dist_sq(seg.b, self.center);
-            let radius_sq = int_sq((radius - f64::from(clearance)) as i32);
-            if a_dist_sq < radius_sq && b_dist_sq < radius_sq {
-                return false;
-            }
-            return circle_collides_seg(&circle, seg, clearance);
-        }
-
-        let mut candidates = circle.intersect(seg);
-        candidates.extend([
-            seg.nearest_point(self.center),
-            seg.nearest_point(self.start),
-            seg.nearest_point(self.end),
-            seg.a,
-            seg.b,
-        ]);
-        candidates.iter().any(|c| self.collide_point(*c, clearance))
-    }
-
-    /// `NearestPoints( SHAPE_CIRCLE )`: the squared distance, with the arc's width taken off.
-    fn nearest_points_circle(&self, circle: &Circle) -> i64 {
-        let own = Circle::new(self.center, self.radius as i32);
-        if self.center == circle.center && self.radius == f64::from(circle.radius) {
-            return 0;
-        }
-        if circle_intersect_circle(&own, circle)
-            .iter()
-            .any(|p| self.slice_contains_point(*p))
-        {
-            return 0;
-        }
-        let mut dist_sq = i64::MAX;
-        let (mut pa, mut pb) = (Vector2I::default(), Vector2I::default());
-        for pt in [
-            self.start,
-            self.end,
-            circle_nearest_point(&own, circle.center),
-        ] {
-            if self.slice_contains_point(pt) {
-                let nearest = circle_nearest_point(circle, pt);
-                let d = pt_dist_sq(pt, nearest);
-                if d < dist_sq {
-                    dist_sq = d;
-                    pa = pt;
-                    pb = nearest;
-                }
-            }
-        }
-        pa = pa + (pb - pa).resize(self.width / 2);
-        if dist_sq < int_sq(self.width / 2) {
-            0
-        } else {
-            pt_dist_sq(pa, pb)
-        }
-    }
-
-    /// `NearestPoints( SEG )`: the squared distance, with the arc's width taken off, and the
-    /// two points.
-    fn nearest_points_seg(&self, seg: &Seg) -> (Vector2I, Vector2I, i64) {
-        let circle = Circle::new(self.center, self.radius as i32);
-        for pt in circle.intersect(seg) {
-            if self.slice_contains_point(pt) {
-                return (pt, pt, 0);
-            }
-        }
-        let mut dist_sq = i64::MAX;
-        let (mut pa, mut pb) = (Vector2I::default(), Vector2I::default());
-        for pt in [seg.a, seg.b] {
-            if self.slice_contains_point(pt) {
-                let on_arc = circle_nearest_point(&circle, pt);
-                let d = pt_dist_sq(pt, on_arc);
-                if d < dist_sq {
-                    dist_sq = d;
-                    pa = on_arc;
-                    pb = pt;
-                }
-            }
-        }
-        for pt in [self.start, self.end] {
-            let on_seg = seg.nearest_point(pt);
-            let d = pt_dist_sq(pt, on_seg);
-            if d < dist_sq {
-                dist_sq = d;
-                pa = pt;
-                pb = on_seg;
-            }
-        }
-        let on_seg = seg.nearest_point(self.center);
-        if self.slice_contains_point(on_seg) {
-            let on_arc = circle_nearest_point(&circle, on_seg);
-            let d = pt_dist_sq(on_seg, on_arc);
-            if d < dist_sq {
-                dist_sq = d;
-                pa = on_arc;
-                pb = on_seg;
-            }
-        }
-        if dist_sq < int_sq(self.width / 2) {
-            (pb, pb, 0)
-        } else {
-            pa = pa + (pb - pa).resize(self.width / 2);
-            (pa, pb, pt_dist_sq(pa, pb))
-        }
-    }
-
-    /// `NearestPoints( SHAPE_RECT )` for a rectangle without rounded corners: the squared
-    /// distance between the points of the nearest side and of the arc.
-    fn nearest_points_rect(&self, rect: &Box2I) -> i64 {
-        let mut best: Option<(Vector2I, Vector2I, i64)> = None;
-        for side in rect_sides(rect) {
-            let (arc_pt, side_pt, d) = self.nearest_points_seg(&side);
-            if best.is_none_or(|(_, _, b)| d < b) {
-                best = Some((side_pt, arc_pt, d));
-            }
-        }
-        best.map_or(i64::MAX, |(pa, pb, _)| pt_dist_sq(pa, pb))
-    }
-
-    /// `NearestPoints( SHAPE_ARC )`: the squared distance.
-    fn nearest_points_arc(&self, other: &ArcShape) -> i64 {
-        let mut pa = Vector2I::default();
-        let mut pb = Vector2I::default();
-        let mut dist_sq = i64::MAX;
-
-        let adjust = |pa: &mut Vector2I, pb: &mut Vector2I, dist_sq: &mut i64| {
-            *pa = *pa + (*pb - *pa).resize(self.width / 2);
-            *pb = *pb + (*pa - *pb).resize(other.width / 2);
-            let widths = self.width / 2 + other.width / 2;
-            *dist_sq = if *dist_sq < int_sq(widths) {
-                0
-            } else {
-                pt_dist_sq(*pa, *pb)
-            };
-        };
-
-        let center1 = self.center;
-        let center2 = other.center;
-        let center_dist_sq = pt_dist_sq(center1, center2);
-        let center_epsilon = i64::from(ki_round(self.radius.min(other.radius) / 1000.0));
-        let colocated = center_dist_sq < center_epsilon * center_epsilon;
-
-        let pts1 = [self.start, self.end];
-        let pts2 = [other.start, other.end];
-
-        for pt1 in pts1 {
-            for pt2 in pts2 {
-                let d = pt_dist_sq(pt1, pt2);
-                if d < dist_sq {
-                    dist_sq = d;
-                    pa = pt1;
-                    pb = pt2;
-                    if dist_sq == 0 {
-                        return 0;
-                    }
-                }
-            }
-        }
-
-        for pt in pts1 {
-            if other.slice_contains_point(pt) {
-                let circle = Circle::new(center2, other.radius as i32);
-                pa = pt;
-                pb = circle_nearest_point(&circle, pt);
-                dist_sq = pt_dist_sq(pa, pb);
-                if colocated || dist_sq == 0 {
-                    if dist_sq != 0 {
-                        adjust(&mut pa, &mut pb, &mut dist_sq);
-                    }
-                    return dist_sq;
-                }
-            }
-        }
-
-        for pt in pts2 {
-            if self.slice_contains_point(pt) {
-                let circle = Circle::new(center1, self.radius as i32);
-                pa = circle_nearest_point(&circle, pt);
-                pb = pt;
-                dist_sq = pt_dist_sq(pa, pb);
-                if colocated || dist_sq == 0 {
-                    if dist_sq != 0 {
-                        adjust(&mut pa, &mut pb, &mut dist_sq);
-                    }
-                    return dist_sq;
-                }
-            }
-        }
-
-        if colocated {
-            return dist_sq;
-        }
-
-        let circle1 = Circle::new(center1, self.radius as i32);
-        let circle2 = Circle::new(center2, other.radius as i32);
-        for pt in circle_intersect_circle(&circle1, &circle2) {
-            if self.slice_contains_point(pt) && other.slice_contains_point(pt) {
-                return 0;
-            }
-        }
-
-        let (r1, r2) = (self.radius, other.radius);
-        let contained = (center_dist_sq as f64) < (r1 - r2) * (r1 - r2);
-        let (pt1, pt2) = if contained && r1 > r2 {
-            (
-                circle_nearest_point(&circle1, center2),
-                circle_furthest_point(&circle2, center1),
-            )
-        } else if contained {
-            (
-                circle_furthest_point(&circle1, center2),
-                circle_nearest_point(&circle2, center1),
-            )
-        } else {
-            (
-                circle_nearest_point(&circle1, center2),
-                circle_nearest_point(&circle2, center1),
-            )
-        };
-
-        let pt1_in_slice = self.slice_contains_point(pt1);
-        let pt2_in_slice = other.slice_contains_point(pt2);
-
-        if pt1_in_slice && pt2_in_slice {
-            let d = pt_dist_sq(pt1, pt2);
-            if d < dist_sq {
-                dist_sq = d;
-                pa = pt1;
-                pb = pt2;
-            }
-            adjust(&mut pa, &mut pb, &mut dist_sq);
-            return dist_sq;
-        }
-
-        if pt2_in_slice {
-            for pt in pts1 {
-                let d = pt_dist_sq(pt, pt2);
-                if d < dist_sq {
-                    dist_sq = d;
-                    pa = pt;
-                    pb = pt2;
-                }
-            }
-        }
-        if pt1_in_slice {
-            for pt in pts2 {
-                let d = pt_dist_sq(pt, pt1);
-                if d < dist_sq {
-                    dist_sq = d;
-                    pa = pt1;
-                    pb = pt;
-                }
-            }
-        }
-        adjust(&mut pa, &mut pb, &mut dist_sq);
-        dist_sq
-    }
-}
-
 /// `Collide( SHAPE_ARC, SHAPE_CIRCLE )`.
 fn arc_circle(arc: &ArcShape, c: &Circle) -> bool {
     if arc.is_effective_line() {
-        return circle_collides_seg(c, &Seg::new(arc.start, arc.end), arc.width / 2);
+        return c.collides_seg(&Seg::new(arc.start, arc.end), arc.width / 2);
     }
     arc.nearest_points_circle(c) == 0
 }
@@ -1009,9 +559,7 @@ fn arc_chain(arc: &ArcShape, poly: &Poly) -> bool {
     if poly.straight_segments().any(|s| arc.collide_seg(&s, 0)) {
         return true;
     }
-    poly.arcs()
-        .iter()
-        .any(|other| arc_arc(arc, &ArcShape::new(other, other.width)))
+    poly.arcs().iter().any(|other| arc_arc(arc, other))
 }
 
 fn arc_simple(arc: &ArcShape, poly: &Poly) -> bool {
@@ -1042,36 +590,22 @@ fn collide_single(a: &Shape, b: &Shape) -> bool {
     if let Shape::Chain { chain, width } = a
         && *width > 0
     {
-        return stroke(chain, *width).iter().any(|s| collide_single(s, b));
+        return chain.strokes.iter().any(|s| collide_single(s, b));
     }
     if let Shape::Chain { chain, width } = b
         && *width > 0
     {
-        return stroke(chain, *width).iter().any(|s| collide_single(a, s));
-    }
-    if let (Some(x), Some(y)) = (a.edges(), b.edges()) {
-        let m = i64::from(BOX_MARGIN);
-        if x.0 - m > y.2 || y.0 - m > x.2 || x.1 - m > y.3 || y.1 - m > x.3 {
-            return false;
-        }
+        return chain.strokes.iter().any(|s| collide_single(a, s));
     }
 
     use Shape::*;
-    let simple = |chain| Poly {
-        chain,
-        is_chain: false,
-    };
-    let chained = |chain| Poly {
-        chain,
-        is_chain: true,
-    };
     match (a, b) {
         (Compound(_), _) | (_, Compound(_)) => false,
         (Rect(x), Rect(y)) => normalized(x).intersects(&normalized(y)),
         (Rect(r), Circle(c)) | (Circle(c), Rect(r)) => rect_circle(r, c),
-        (Rect(r), Simple(ch)) | (Simple(ch), Rect(r)) => rect_poly(r, &simple(ch)),
+        (Rect(r), Simple(o)) | (Simple(o), Rect(r)) => rect_poly(r, &o.poly(false)),
         (Rect(r), Chain { chain, .. }) | (Chain { chain, .. }, Rect(r)) => {
-            rect_poly(r, &chained(chain))
+            rect_poly(r, &chain.poly(true))
         }
         (Rect(r), Segment { seg, width }) | (Segment { seg, width }, Rect(r)) => {
             rect_collides_seg(r, seg, width / 2)
@@ -1080,33 +614,33 @@ fn collide_single(a: &Shape, b: &Shape) -> bool {
             arc_rect(&ArcShape::new(arc, *width), r)
         }
         (Circle(x), Circle(y)) => circle_circle(x, y),
-        (Circle(c), Simple(ch)) | (Simple(ch), Circle(c)) => circle_poly(c, &simple(ch)),
+        (Circle(c), Simple(o)) | (Simple(o), Circle(c)) => circle_poly(c, &o.poly(false)),
         (Circle(c), Chain { chain, .. }) | (Chain { chain, .. }, Circle(c)) => {
-            circle_poly(c, &chained(chain))
+            circle_poly(c, &chain.poly(true))
         }
         (Circle(c), Segment { seg, width }) | (Segment { seg, width }, Circle(c)) => {
-            circle_collides_seg(c, seg, width / 2)
+            c.collides_seg(seg, width / 2)
         }
         (Circle(c), Arc { arc, width }) | (Arc { arc, width }, Circle(c)) => {
             arc_circle(&ArcShape::new(arc, *width), c)
         }
-        (Simple(x), Simple(y)) => poly_poly(&simple(x), &simple(y)),
-        (Chain { chain: x, .. }, Chain { chain: y, .. }) => poly_poly(&chained(x), &chained(y)),
+        (Simple(x), Simple(y)) => poly_poly(&x.poly(false), &y.poly(false)),
+        (Chain { chain: x, .. }, Chain { chain: y, .. }) => poly_poly(&x.poly(true), &y.poly(true)),
         (Simple(x), Chain { chain: y, .. }) | (Chain { chain: y, .. }, Simple(x)) => {
-            poly_poly(&chained(y), &simple(x))
+            poly_poly(&y.poly(true), &x.poly(false))
         }
-        (Simple(ch), Segment { seg, width }) | (Segment { seg, width }, Simple(ch)) => {
-            poly_segment(&simple(ch), seg, *width)
+        (Simple(o), Segment { seg, width }) | (Segment { seg, width }, Simple(o)) => {
+            poly_segment(&o.poly(false), seg, *width)
         }
         (Chain { chain, .. }, Segment { seg, width })
         | (Segment { seg, width }, Chain { chain, .. }) => {
-            poly_segment(&chained(chain), seg, *width)
+            poly_segment(&chain.poly(true), seg, *width)
         }
-        (Simple(ch), Arc { arc, width }) | (Arc { arc, width }, Simple(ch)) => {
-            arc_poly(&ArcShape::new(arc, *width), &simple(ch))
+        (Simple(o), Arc { arc, width }) | (Arc { arc, width }, Simple(o)) => {
+            arc_poly(&ArcShape::new(arc, *width), &o.poly(false))
         }
         (Chain { chain, .. }, Arc { arc, width }) | (Arc { arc, width }, Chain { chain, .. }) => {
-            arc_poly(&ArcShape::new(arc, *width), &chained(chain))
+            arc_poly(&ArcShape::new(arc, *width), &chain.poly(true))
         }
         (Segment { seg: s1, width: w1 }, Segment { seg: s2, width: w2 }) => {
             segment_segment(s1, *w1, s2, *w2)
