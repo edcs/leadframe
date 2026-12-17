@@ -44,6 +44,7 @@ use lf_board::pad_shape::{
     PadPolygon, effective_hole_shape, round_rect_radius, solder_mask_expansion,
     solder_paste_margin, transform_shape_to_polygon,
 };
+use lf_board::solder_mask::mask_over;
 use lf_board::text_vars::TextReads;
 use lf_geom::flatten::{bezier_points, poly_contours};
 use lf_geom::shape_polygon::{RectPlacement, transform_round_chamfered_rect_to_polygon};
@@ -1495,20 +1496,11 @@ fn draw_track(ctx: &Context, sink: &mut Sink, track: &Track, mid: Option<Vector2
         }
     };
     sink.draw(RenderLayer::Board(track.layer), |m| shape(m, width));
-    if let Some(mask) = mask_layer(track.layer, track.has_solder_mask) {
+    if let Some(mask) = mask_over(track.layer, track.has_solder_mask) {
         let w = width + 2.0 * f64::from(track.solder_mask_expansion(ctx.board));
         sink.draw(RenderLayer::Board(mask), |m| shape(m, w));
     }
     netname::note_track(sink, track, mid);
-}
-
-/// The mask layer over a copper layer, for an item with a solder-mask opening.
-fn mask_layer(layer: PcbLayerId, has_solder_mask: bool) -> Option<PcbLayerId> {
-    match (has_solder_mask, layer) {
-        (true, PcbLayerId::F_CU) => Some(PcbLayerId::F_MASK),
-        (true, PcbLayerId::B_CU) => Some(PcbLayerId::B_MASK),
-        _ => None,
-    }
 }
 
 /// `PCB_VIA::FlashLayer` without connectivity.
@@ -1827,7 +1819,7 @@ fn line_thickness(width: i32) -> i32 {
 fn draw_shape(ctx: &Context, sink: &mut Sink, shape: &Shape, t: Option<TransformTrs>) {
     let previous = std::mem::replace(&mut sink.transform, t);
     draw_shape_on(ctx, sink, shape, RenderLayer::Board(shape.layer));
-    if let Some(mask) = mask_layer(shape.layer, shape.has_solder_mask) {
+    if let Some(mask) = mask_over(shape.layer, shape.has_solder_mask) {
         let mut grown = shape.clone();
         // A mask opening is solid whatever the line's style.
         grown.stroke.style = lf_board::stroke_params::LineStyle::Solid;

@@ -12,8 +12,9 @@ use lf_board::{
     Board, BoardChild, BoardItem, ItemId, LayerSet, PadAttrib, PcbLayerId, ZoneLayerOverride,
 };
 
-use crate::items::{Copper, NetCode, Node, NodeKind, Rank, Source, ZoneFill, layers_of, ordinal};
+use crate::items::{Copper, NetCode, Node, NodeKind, Rank, Source, layers_of, ordinal};
 use crate::rtree::{CnRtree, Entry};
+use crate::zone_fill::ZoneFill;
 
 /// Runs `work` over `0..len` in blocks, on up to `threads` threads, and gives what the blocks
 /// pushed in order.

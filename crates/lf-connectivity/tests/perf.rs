@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! In a release build, the contacts of VCU118 and of vme-wren must be found well within the
-//! time a board takes to load, and be the same for any number of threads.
+//! time a board takes to load, and be the same for any number of threads. Large fills with many
+//! teeth must not take long either.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -57,6 +58,65 @@ fn large_boards_build_in_time() {
         assert!(
             cfg!(debug_assertions) || elapsed < CEILING,
             "{path} took {elapsed:?}"
+        );
+    }
+}
+
+/// Two combs of one net with their teeth between each other's, which don't touch, so every
+/// point of each is looked for in the other.
+///
+/// Run with `cargo test --release -p lf-connectivity --test perf -- --ignored --nocapture`.
+#[test]
+#[ignore = "tests fills of a hundred thousand points; run it in release"]
+fn interleaved_combs_build_in_time() {
+    // Millimetres, round the origin: each comb has `TEETH` teeth of four points.
+    const TEETH: usize = 25_000;
+    const PITCH: f64 = 0.04;
+    let half = TEETH as f64 * PITCH / 2.0;
+    let comb = |shift: f64, up: f64| -> Vec<(f64, f64)> {
+        let mut points = vec![
+            (half + 1.0, -up * (half + 1.0)),
+            (-half - 1.0, -up * (half + 1.0)),
+        ];
+        for tooth in 0..TEETH {
+            let x = -half + tooth as f64 * PITCH + shift;
+            let (root, tip) = (-up * half, up * (half - 1.0));
+            points.extend([(x, root), (x, tip), (x + 0.01, tip), (x + 0.01, root)]);
+        }
+        points
+    };
+    let combs = [comb(0.0, 1.0), comb(0.02, -1.0)];
+    for (label, degrees) in [
+        ("vertical", 0.0_f64),
+        ("horizontal", 90.0),
+        ("45 degree", 45.0),
+    ] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let turned = |points: &[(f64, f64)]| -> Vec<(f64, f64)> {
+            let to_nm = |v: f64| (v * 1e6).round() / 1e6;
+            points
+                .iter()
+                .map(|(x, y)| (to_nm(x * cos - y * sin), to_nm(x * sin + y * cos)))
+                .collect()
+        };
+        let (a, b) = (turned(&combs[0]), turned(&combs[1]));
+        let board = support::board(&[
+            support::zone(1, "F.Cu", "GND", &[&a], ""),
+            support::zone(2, "F.Cu", "GND", &[&b], ""),
+        ]);
+        let start = Instant::now();
+        let c = Connectivity::build_on(&board, 1);
+        let elapsed = start.elapsed();
+        println!(
+            "{label} teeth, {} points each: {:.1} ms",
+            a.len(),
+            elapsed.as_secs_f64() * 1000.0
+        );
+        assert!(c.touching(&support::id(1)).is_empty());
+        // Bands run along X or Y, so neither helps with long diagonal teeth.
+        assert!(
+            cfg!(debug_assertions) || degrees == 45.0 || elapsed < CEILING,
+            "{label} teeth took {elapsed:?}"
         );
     }
 }

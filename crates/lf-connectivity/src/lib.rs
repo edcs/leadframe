@@ -10,6 +10,7 @@ mod algo;
 mod data;
 mod items;
 mod rtree;
+mod zone_fill;
 
 pub use data::Connectivity;
 pub use items::NetCode;

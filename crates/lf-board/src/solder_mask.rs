@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_track.cpp (PCB_TRACK::GetSolderMaskExpansion, PCB_VIA::GetSolderMaskExpansion, PCB_VIA::IsTented, PCB_VIA::GetLayerSet), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetSolderMaskExpansion), include/layer_ids.h (IsSolderMaskLayer) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_track.cpp (PCB_TRACK::GetLayerSet, PCB_TRACK::GetSolderMaskExpansion, PCB_VIA::GetSolderMaskExpansion, PCB_VIA::IsTented, PCB_VIA::GetLayerSet), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetLayerSet, PCB_SHAPE::GetSolderMaskExpansion), include/layer_ids.h (IsSolderMaskLayer) @ 2608f6001b
 // Deliberate differences: no DRC rules are evaluated, which a board file alone doesn't carry, so a rule that sets the expansion isn't seen. An item is taken to be on a board. A pad's expansion is `pad_shape::solder_mask_expansion`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -11,6 +11,25 @@ use crate::{Board, LayerSet, PcbLayerId, Shape, Track, Via};
 /// `IsSolderMaskLayer`.
 pub fn is_solder_mask_layer(layer: PcbLayerId) -> bool {
     layer == PcbLayerId::F_MASK || layer == PcbLayerId::B_MASK
+}
+
+/// The mask layer over an outer copper layer, for a track or a shape that opens the mask.
+pub fn mask_over(layer: PcbLayerId, has_solder_mask: bool) -> Option<PcbLayerId> {
+    match layer {
+        PcbLayerId::F_CU if has_solder_mask => Some(PcbLayerId::F_MASK),
+        PcbLayerId::B_CU if has_solder_mask => Some(PcbLayerId::B_MASK),
+        _ => None,
+    }
+}
+
+/// `PCB_TRACK::GetLayerSet` and `PCB_SHAPE::GetLayerSet`: the item's layer, and the mask it
+/// opens over it.
+pub fn with_mask_over(layer: PcbLayerId, has_solder_mask: bool) -> LayerSet {
+    let mut set = LayerSet::from_layers(&[layer]);
+    if let Some(mask) = mask_over(layer, has_solder_mask) {
+        set.set(mask);
+    }
+    set
 }
 
 impl Track {
@@ -66,5 +85,21 @@ impl Via {
             }
         }
         set
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_outer_copper_has_a_mask_over_it() {
+        use PcbLayerId as L;
+        assert_eq!(mask_over(L::F_CU, true), Some(L::F_MASK));
+        assert_eq!(mask_over(L::B_CU, true), Some(L::B_MASK));
+        assert_eq!(mask_over(L::F_CU, false), None);
+        assert_eq!(mask_over(L::IN1_CU, true), None);
+        let set = with_mask_over(L::B_CU, true);
+        assert_eq!(set.0, LayerSet::from_layers(&[L::B_CU, L::B_MASK]).0);
     }
 }

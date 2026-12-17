@@ -19,19 +19,13 @@ pub(crate) struct Bounds {
 }
 
 impl Bounds {
-    /// The box from `center` out to `reach` on every side, and `more` on the right and bottom.
-    pub fn new(x: (i32, i32), y: (i32, i32), reach: i64, more: i64) -> Bounds {
-        let c = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-        Bounds {
-            x0: c(i64::from(x.0) - reach),
-            y0: c(i64::from(y.0) - reach),
-            x1: c(i64::from(x.1) + reach + more),
-            y1: c(i64::from(y.1) + reach + more),
-        }
-    }
-
     pub fn of_point(p: Vector2I) -> Bounds {
-        Bounds::new((p.x, p.x), (p.y, p.y), 0, 0)
+        Bounds {
+            x0: p.x,
+            y0: p.y,
+            x1: p.x,
+            y1: p.y,
+        }
     }
 
     /// The edges of `Shape::bbox`, where a size of `i32::MAX` has no end.
@@ -190,7 +184,10 @@ mod tests {
         let mut next = numbers();
         let mut bounds = || {
             let (x, y) = (next(1000), next(1000));
-            Bounds::new((x, x + next(60)), (y, y + next(60)), 0, 0)
+            Bounds::of_box(&Box2I::new(
+                Vector2I::new(x, y),
+                Vector2I::new(next(60), next(60)),
+            ))
         };
         let spans = [(0, 0), (31, 31), (0, 31), (1, 3)];
         for count in [0, 1, 15, 16, 17, 300, 5000] {
@@ -223,15 +220,15 @@ mod tests {
 
     #[test]
     fn boxes_that_share_an_edge_meet() {
-        let a = Bounds::new((0, 10), (0, 10), 0, 0);
-        assert!(a.intersects(&Bounds::new((10, 20), (10, 20), 0, 0)));
-        assert!(!a.intersects(&Bounds::new((11, 20), (0, 10), 0, 0)));
+        let square = |x: i32, y: i32| {
+            Bounds::of_box(&Box2I::new(Vector2I::new(x, y), Vector2I::new(10, 10)))
+        };
+        assert!(square(0, 0).intersects(&square(10, 10)));
+        assert!(!square(0, 0).intersects(&square(11, 0)));
     }
 
     #[test]
-    fn edges_stop_at_the_end_of_the_range() {
-        let b = Bounds::new((i32::MIN, i32::MAX), (0, 0), 5, 1);
-        assert_eq!((b.x0, b.x1, b.y0, b.y1), (i32::MIN, i32::MAX, -5, 6));
+    fn a_box_with_no_end_reaches_the_end_of_the_range() {
         let wide = Box2I::new(Vector2I::new(-2_000_000_000, 0), Vector2I::new(i32::MAX, 5));
         assert_eq!(Bounds::of_box(&wide).x1, i32::MAX);
         assert_eq!(Bounds::of_box(&wide).y1, 5);

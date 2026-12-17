@@ -1,9 +1,10 @@
-// Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::GetLayerSet), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetLayerSet), pcbnew/pcb_track.cpp (PCB_TRACK::GetLayerSet, PCB_VIA::GetLayerSet), pcbnew/pcb_group.cpp (PCB_GROUP::GetLayerSet), pcbnew/pcb_generator.cpp (PCB_GENERATOR::GetLayerSet) @ 2608f6001b
-// Deliberate differences: a via's layer set leaves out the mask layers an untented side adds, since the via model doesn't carry tenting in the form `IsTented` reads. A group's or generator's members are the arena keys the reader resolved them to, and are found by those keys alone; KiCad holds the items themselves.
+// Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::GetLayerSet), pcbnew/pcb_track.cpp (PCB_VIA::GetLayerSet), pcbnew/pcb_group.cpp (PCB_GROUP::GetLayerSet), pcbnew/pcb_generator.cpp (PCB_GENERATOR::GetLayerSet) @ 2608f6001b
+// Deliberate differences: a via's layer set leaves out the mask layers an untented side adds, which `Via::layer_set` adds. A group's or generator's members are the arena keys the reader resolved them to, and are found by those keys alone; KiCad holds the items themselves.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The layers an item is on, which orders groups and generators in a written file.
 
+use crate::solder_mask::with_mask_over;
 use crate::{Board, BoardItem, ItemId, Kiid, LayerSet, PcbLayerId};
 
 /// A group holds groups, so the walk is bounded in case a file made a cycle.
@@ -20,25 +21,11 @@ impl Board {
             return LayerSet::new();
         };
         let single = |layer: PcbLayerId| LayerSet::from_layers(&[layer]);
-        // `PCB_SHAPE::GetLayerSet` and `PCB_TRACK::GetLayerSet` add the mask layer of a
-        // copper layer that has solder mask.
-        let with_mask = |layer: PcbLayerId, has_mask: bool| {
-            let mut set = single(layer);
-            if has_mask {
-                if layer == PcbLayerId::F_CU {
-                    set.set(PcbLayerId::F_MASK);
-                }
-                if layer == PcbLayerId::B_CU {
-                    set.set(PcbLayerId::B_MASK);
-                }
-            }
-            set
-        };
         match item {
             BoardItem::Footprint(fp) => single(fp.layer),
             BoardItem::Pad(pad) => pad.layer_set(),
-            BoardItem::Track(t) => with_mask(t.layer, t.has_solder_mask),
-            BoardItem::Arc(a) => with_mask(a.track.layer, a.track.has_solder_mask),
+            BoardItem::Track(t) => with_mask_over(t.layer, t.has_solder_mask),
+            BoardItem::Arc(a) => with_mask_over(a.track.layer, a.track.has_solder_mask),
             BoardItem::Via(via) => {
                 let count = self.layers.copper_layer_count().clamp(2, 32);
                 let mut stack = vec![PcbLayerId::F_CU];
@@ -60,8 +47,8 @@ impl Board {
                 }
                 set
             }
-            BoardItem::Shape(s) => with_mask(s.layer, s.has_solder_mask),
-            BoardItem::TextBox(t) => with_mask(t.shape.layer, t.shape.has_solder_mask),
+            BoardItem::Shape(s) => with_mask_over(s.layer, s.has_solder_mask),
+            BoardItem::TextBox(t) => with_mask_over(t.shape.layer, t.shape.has_solder_mask),
             BoardItem::Text(t) => single(t.layer),
             BoardItem::Field(f) => single(f.text.layer),
             BoardItem::Zone(z) => z.layer_set(),
