@@ -906,6 +906,7 @@ name = "lf-board"
 version = "0.0.0"
 dependencies = [
  "lf-geom",
+ "lf-pcb-io",
  "lf-sexpr",
  "regex",
  "serde",

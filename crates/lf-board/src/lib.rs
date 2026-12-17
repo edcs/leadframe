@@ -25,6 +25,7 @@ pub mod page_info;
 pub mod pcb_barcode;
 pub mod pcb_constraint;
 pub mod pcb_dimension;
+pub mod pcb_dimension_update;
 pub mod pcb_drill_chart;
 pub mod pcb_drill_map;
 pub mod pcb_field;

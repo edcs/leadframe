@@ -114,3 +114,29 @@ fn text_variables_keep_the_built_index_and_its_net_settings() {
     assert_eq!(inspector.text_variables(), &vars);
     assert_eq!(inspector.net_classes("GND"), ["Power", "Default"]);
 }
+
+/// A dimension draws its shapes as well as its text: a centre mark, which has no text, is a
+/// cross of two lines of the dimension's thickness.
+#[test]
+fn a_dimension_draws_its_shapes() {
+    let mut board = board(mm_to_iu(0.005));
+    let mut dim = lf_board::Dimension::new(lf_board::DimensionKind::Center);
+    dim.start = pt(10.0, 10.0);
+    dim.end = pt(10.0, 12.0);
+    dim.line_thickness = mm_to_iu(0.1);
+    board
+        .add_item(id(1), BoardItem::Dimension(Box::new(dim)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let mesh = scene
+        .mesh(RenderLayer::Board(PcbLayerId::DWGS_USER))
+        .expect("the centre mark is drawn");
+    let [x0, y0, x1, y1] = mesh.bounds().unwrap();
+    // Two 4 mm arms with round ends 0.05 mm out.
+    for (got, want) in [(x0, 7.95), (y0, 7.95), (x1, 12.05), (y1, 12.05)] {
+        assert!((got / 1e6 - want).abs() < 0.01, "{got} {want}");
+    }
+    // Two 4.1 mm by 0.1 mm strokes that overlap at the centre.
+    let area = mesh.area() / 1e12;
+    assert!((area - 0.81).abs() < 0.01, "{area}");
+}

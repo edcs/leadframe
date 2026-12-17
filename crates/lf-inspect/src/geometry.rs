@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_track.cpp (PCB_TRACK::GetEffectiveShape, PCB_ARC::GetEffectiveShape, PCB_VIA::GetEffectiveShape), pcbnew/pad.cpp (PAD::GetEffectiveShape, GetEffectiveHoleShape, through lf_board::pad_shape), pcbnew/pcb_shape.cpp and common/eda_shape.cpp (PCB_SHAPE::GetEffectiveShape, EDA_SHAPE::MakeEffectiveShapes), pcbnew/zone.cpp (ZONE::GetEffectiveShape), pcbnew/footprint.cpp (FOOTPRINT::BuildCourtyardCaches), pcbnew/pcb_text.cpp and common/eda_text.cpp (EDA_TEXT::TextHitTest's box, GetTextBox, GetDrawRotation), pcbnew/pcb_textbox.cpp (PCB_TEXTBOX::GetEffectiveShape), pcbnew/pcb_table.cpp (PCB_TABLE::GetEffectiveShape), pcbnew/pcb_point.cpp (PCB_POINT::GetEffectiveShape), pcbnew/pcb_target.cpp (PCB_TARGET::GetEffectiveShape), pcbnew/pcb_reference_image.cpp and common/reference_image.cpp and common/bitmap_base.cpp (GetSize, updatePixelSizeInIU), pcbnew/pcb_barcode.cpp (AssembleBarcode's placement) @ 2608f6001b
-// Deliberate differences: geometry comes back as plain shapes in millimetres in the caller's frame, not as SHAPE objects. Arcs, circles in outlines, beziers and ellipses are flattened at the board's maximum error through `lf_geom::flatten`, the renderer's own cutting, beziers and ellipses in even steps. A custom pad isn't merged into one polygon: its anchor and each primitive come back as separate polygons (a segment, arc or bezier primitive as ovals along it, a circle as its outer edge, a rectangle or polygon as its outline without its stroke). A footprint's courtyard chains its shapes with KiCad's 0.02 mm epsilon, but a side whose shapes don't close comes back empty; the chaining and the holes are `crate::chain`'s. A text's box is measured with the stroke font, or from its cached outline glyphs when the cache matches the text shown. A table is the box around all its cells, without its border strokes. A reference image is its turned quad rather than the axis-aligned box around it, and its size and resolution come from `crate::image_header`. A barcode is its width-by-height quad, a stand-in (see `is_approximate`). Groups, generators, constraints and drill maps have no geometry of their own (`none`). A dimension carries its value and units; its shapes are left empty until its `Update` is ported.
+// Ported from KiCad: pcbnew/pcb_track.cpp (PCB_TRACK::GetEffectiveShape, PCB_ARC::GetEffectiveShape, PCB_VIA::GetEffectiveShape), pcbnew/pad.cpp (PAD::GetEffectiveShape, GetEffectiveHoleShape, through lf_board::pad_shape), pcbnew/pcb_shape.cpp and common/eda_shape.cpp (PCB_SHAPE::GetEffectiveShape, EDA_SHAPE::MakeEffectiveShapes), pcbnew/zone.cpp (ZONE::GetEffectiveShape), pcbnew/footprint.cpp (FOOTPRINT::BuildCourtyardCaches), pcbnew/pcb_text.cpp and common/eda_text.cpp (EDA_TEXT::TextHitTest's box, GetTextBox, GetDrawRotation), pcbnew/pcb_textbox.cpp (PCB_TEXTBOX::GetEffectiveShape), pcbnew/pcb_table.cpp (PCB_TABLE::GetEffectiveShape), pcbnew/pcb_point.cpp (PCB_POINT::GetEffectiveShape), pcbnew/pcb_target.cpp (PCB_TARGET::GetEffectiveShape), pcbnew/pcb_reference_image.cpp and common/reference_image.cpp and common/bitmap_base.cpp (GetSize, updatePixelSizeInIU), pcbnew/pcb_barcode.cpp (AssembleBarcode's placement), pcbnew/pcb_dimension.cpp (PCB_DIMENSION_BASE::GetEffectiveShape's shapes) @ 2608f6001b
+// Deliberate differences: geometry comes back as plain shapes in millimetres in the caller's frame, not as SHAPE objects. Arcs, circles in outlines, beziers and ellipses are flattened at the board's maximum error through `lf_geom::flatten`, the renderer's own cutting, beziers and ellipses in even steps. A custom pad isn't merged into one polygon: its anchor and each primitive come back as separate polygons (a segment, arc or bezier primitive as ovals along it, a circle as its outer edge, a rectangle or polygon as its outline without its stroke). A footprint's courtyard chains its shapes with KiCad's 0.02 mm epsilon, but a side whose shapes don't close comes back empty; the chaining and the holes are `crate::chain`'s. A text's box is measured with the stroke font, or from its cached outline glyphs when the cache matches the text shown. A table is the box around all its cells, without its border strokes. A reference image is its turned quad rather than the axis-aligned box around it, and its size and resolution come from `crate::image_header`. A barcode is its width-by-height quad, a stand-in (see `is_approximate`). Groups, generators, constraints and drill maps have no geometry of their own (`none`). A dimension carries its value and units, and the shapes `lf_board::pcb_dimension_update` works out from it (its text is a separate item in KiCad's effective shape and isn't repeated here).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Item geometry: each item's exact shape, in millimetres in a coordinate frame.
@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use lf_board::eda_text::is_stroke_font_name;
 use lf_board::pad_shape::{PadPolygon, round_rect_radius, transform_shape_to_polygon};
 use lf_board::padstack::DrillShape;
+use lf_board::pcb_dimension_update::{DimShape, dimension_drawing};
 use lf_board::pcb_text::{scaled_size, scaled_thickness};
 use lf_board::text_vars::{TextEnv, shown_text};
 use lf_board::{
@@ -356,7 +357,7 @@ fn geometry_of(
         BoardItem::TextBox(tb) => text_box_geometry(&ctx, tb, t),
         BoardItem::Table(table) => table_geometry(&ctx, table, t),
         BoardItem::DrillChart(chart) => table_geometry(&ctx, &chart.table, t),
-        BoardItem::Dimension(dim) => dimension_geometry(dim),
+        BoardItem::Dimension(dim) => dimension_geometry(&ctx, dim, t),
         BoardItem::Point(point) => {
             let c = f(point.position(t));
             let h = f64::from(point.size) / 2.0;
@@ -952,18 +953,37 @@ fn table_geometry(ctx: &Ctx, table: &Table, t: Option<&TransformTrs>) -> Geometr
     }
 }
 
-/// A dimension's measured value in the units it shows.
-fn dimension_geometry(dim: &Dimension) -> Geometry {
+/// A dimension's measured value in the units it shows, and the shapes `Update` draws for it
+/// (`GetShapes`, the part of `GetEffectiveShape` besides the text) at its line thickness.
+fn dimension_geometry(ctx: &Ctx, dim: &Dimension, t: Option<&TransformTrs>) -> Geometry {
     let iu = f64::from(dim.measured_value);
     let (value, units) = match dim.units {
         DimUnits::Mm => (iu / IU_PER_MM, "mm"),
         DimUnits::Mils => (iu / (IU_PER_MM * 0.0254), "mils"),
         DimUnits::Inch => (iu / (IU_PER_MM * 25.4), "in"),
     };
+    let width_mm = ctx.mm(f64::from(dim.line_thickness));
+    let shapes = dimension_drawing(dim, t)
+        .shapes
+        .into_iter()
+        .map(|shape| match shape {
+            DimShape::Segment { start, end } => Geometry::Segment {
+                start: ctx.pt(start),
+                end: ctx.pt(end),
+                width_mm,
+            },
+            DimShape::Circle { center, radius } => Geometry::Circle {
+                center: ctx.pt(center),
+                radius_mm: ctx.mm(f64::from(radius)),
+                width_mm,
+                filled: false,
+            },
+        })
+        .collect();
     Geometry::Dimension {
         value,
         units: units.to_string(),
-        shapes: Vec::new(),
+        shapes,
     }
 }
 

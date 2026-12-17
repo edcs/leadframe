@@ -229,3 +229,39 @@ fn geometry_reference_text_box() {
     }
     assert!(checked > 10);
 }
+
+/// A dimension's geometry carries the shapes `Update` draws, at its line thickness.
+#[test]
+fn geometry_dimension_shapes() {
+    let mut board = empty_board();
+    let id = Kiid::from_bytes([3; 16]);
+    let mut dim = lf_board::Dimension::new(lf_board::DimensionKind::Center);
+    dim.start = Vector2I::new(mm_to_iu(10.0), mm_to_iu(10.0));
+    dim.end = Vector2I::new(mm_to_iu(10.0), mm_to_iu(12.0));
+    dim.line_thickness = mm_to_iu(0.1);
+    dim.measured_value = 0;
+    board
+        .add_item(id, BoardItem::Dimension(Box::new(dim)))
+        .unwrap();
+    let frame = Frame::default().resolve(&board);
+    let Some(Geometry::Dimension { shapes, .. }) = item_geometry(&board, &id, &frame, &opts())
+    else {
+        panic!("a dimension");
+    };
+    let p = |x: f64, y: f64| PointMm { x, y };
+    assert_eq!(
+        shapes,
+        vec![
+            Geometry::Segment {
+                start: p(10.0, 8.0),
+                end: p(10.0, 12.0),
+                width_mm: 0.1,
+            },
+            Geometry::Segment {
+                start: p(12.0, 10.0),
+                end: p(8.0, 10.0),
+                width_mm: 0.1,
+            },
+        ]
+    );
+}
