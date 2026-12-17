@@ -192,9 +192,10 @@ fn hierarchy_remembers_the_footprint_a_group_stands_for() {
   (group "" (uuid "00000000-0000-0000-0000-000000000009") (members "00000000-0000-0000-0000-000000000001"))"#,
     );
     let c = candidates(&b, pt(20.0, 30.0), &opts(0.01, PcbLayerId::F_CU));
-    // The pad and the footprint both give way to the footprint's group.
+    // The pad and the footprint both give way to the footprint's group, which stands for the
+    // footprint: its pad covers it, so the narrowing keeps the footprint.
     assert_eq!(c.items, vec![uuid(9)]);
-    assert_eq!(c.promoted.get(&uuid(9)), Some(&uuid(2)));
+    assert_eq!(c.promoted.get(&uuid(9)), Some(&uuid(1)));
 }
 
 #[test]
@@ -202,4 +203,23 @@ fn nothing_under_the_point_selects_nothing() {
     let b = board(&segment(1, (0.0, 0.0), (10.0, 0.0), "F.Cu"));
     let c = candidates(&b, pt(5.0, 3.0), &opts(0.01, PcbLayerId::F_CU));
     assert!(c.items.is_empty() && c.more.is_empty());
+}
+
+/// A group stands for the hit the narrowing would pick among those it was promoted from, not
+/// the first one found: here a small footprint on a large one, both in one group. Each is
+/// covered by its pad, so both stay, and the smaller wins.
+#[test]
+fn hierarchy_remembers_the_hit_the_narrowing_picks() {
+    let b = board(
+        r#"(footprint "Test:Big" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000001") (at 20 30)
+    (pad "1" smd rect (at 0 0) (size 10 10) (layers "F.Cu" "F.Paste" "F.Mask")
+      (uuid "00000000-0000-0000-0000-000000000002")))
+  (footprint "Test:Small" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000003") (at 20 30)
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask")
+      (uuid "00000000-0000-0000-0000-000000000004")))
+  (group "" (uuid "00000000-0000-0000-0000-000000000009") (members "00000000-0000-0000-0000-000000000001" "00000000-0000-0000-0000-000000000003"))"#,
+    );
+    let c = candidates(&b, pt(20.0, 30.0), &opts(0.01, PcbLayerId::F_CU));
+    assert_eq!(c.items, vec![uuid(9)]);
+    assert_eq!(c.promoted.get(&uuid(9)), Some(&uuid(3)));
 }
