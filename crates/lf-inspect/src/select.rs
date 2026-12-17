@@ -537,6 +537,25 @@ pub(crate) struct CoverGrid {
 }
 
 impl CoverGrid {
+    /// The bytes it holds on the heap, besides its own size.
+    #[cfg(test)]
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let prim = |p: &Prim| match p {
+            Prim::Stroke { points, .. } => points.capacity() * size_of::<P>(),
+            Prim::Fill { rings, .. } => {
+                rings.capacity() * size_of::<Vec<P>>()
+                    + rings
+                        .iter()
+                        .map(|r| r.capacity() * size_of::<P>())
+                        .sum::<usize>()
+            }
+            _ => 0,
+        };
+        (self.inside.capacity() + self.pads.capacity()) * size_of::<u64>()
+            + self.texts.capacity() * size_of::<Prim>()
+            + self.texts.iter().map(prim).sum::<usize>()
+    }
+
     /// The samples of `hull`, with `pads` marked.
     pub(crate) fn new(hull: &[P], pads: &[Prim], texts: Vec<Prim>, max_error: i32) -> CoverGrid {
         let words = (COVER_SAMPLES * COVER_SAMPLES).div_ceil(64);

@@ -1113,6 +1113,35 @@ mod tests {
         }
     }
 
+    /// The footprints' coverage grids on VCU118, the largest board in the KiCad tree. Run it
+    /// in a release build with `--ignored --nocapture` to see the figure.
+    #[test]
+    #[ignore = "a measurement on a large board"]
+    fn cover_grid_memory_on_vcu118() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/",
+            "8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb"
+        );
+        let Ok(text) = std::fs::read_to_string(path) else {
+            eprintln!("skipped: no VCU118 board at {path}");
+            return;
+        };
+        let board = lf_pcb_io::read_board(&text).expect("VCU118 reads");
+        let inspector = Inspector::new(&board, lf_board::net_settings::NetSettings::default());
+        let grids = inspector.footprints.len();
+        let bytes: usize = inspector
+            .footprints
+            .values()
+            .map(|f| size_of::<CoverGrid>() + f.cover.heap_bytes())
+            .sum();
+        eprintln!(
+            "cover grids on VCU118: {grids} footprints, {bytes} bytes ({:.2} MB)",
+            bytes as f64 / 1e6
+        );
+        assert!(bytes < 64_000_000, "{bytes} bytes");
+    }
+
     #[test]
     fn degenerate_hull_keeps_its_points() {
         assert_eq!(convex_hull(vec![(1.0, 1.0); 5]), vec![(1.0, 1.0)]);
