@@ -166,7 +166,8 @@ pub enum Command {
     /// names, an unknown net, an empty `focus`, `focus` or `highlight` naming over 1000 items,
     /// focus items that draw nothing, more than 2000 overlay shapes or 100000 points between
     /// them, an overlay point off the board's range, a polyline under 2 points, a polygon under
-    /// 3, a `radius` that isn't above 0, a label over 200 characters, or an unknown colour),
+    /// 3, a `radius` that isn't above 0, a label over 200 characters, labels over 20000
+    /// characters between them, or an unknown colour),
     /// `not_found` and `ambiguous_ref` (for `focus` and `highlight` ids), `revision_mismatch`,
     /// `unsupported` when the server has no graphics adapter, not even a software one.
     RenderPng {

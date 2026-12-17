@@ -815,6 +815,35 @@ async fn overlay_circle_lands_on_pad() {
 }
 
 #[tokio::test]
+async fn overlay_labels_over_20000_characters_are_invalid() {
+    let project = project("overlay_labels_over_20000_characters_are_invalid").await;
+    let label = "x".repeat(200);
+    let points = |n: usize| -> Value {
+        (0..n)
+            .map(|i| json!({"type": "point", "at": [100.0 + i as f64, 80.0], "label": label}))
+            .collect()
+    };
+    let error = run(
+        &project,
+        json!({"command": "render_png", "px": 64, "overlay": points(101)}),
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(error.code, ErrorCode::InvalidArgument, "{error}");
+    assert!(
+        error.message.contains("20000") && error.message.contains("20200"),
+        "{error}"
+    );
+    rendered(
+        run(
+            &project,
+            json!({"command": "render_png", "px": 64, "overlay": points(100)}),
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
 async fn overlay_over_2000_is_invalid() {
     let project = project("overlay_over_2000_is_invalid").await;
     let points = |n: usize| -> Value {
