@@ -166,11 +166,13 @@ pub enum Geometry {
     None,
 }
 
-/// What every shape needs: the board, the frame, and how finely curves are cut.
+/// What every shape needs: the board, the frame, how finely curves are cut, and the project's
+/// text variables.
 struct Ctx<'a> {
     board: &'a Board,
     frame: &'a ResolvedFrame,
     max_error: i32,
+    variables: &'a BTreeMap<String, String>,
 }
 
 impl Ctx<'_> {
@@ -237,7 +239,7 @@ pub fn item_geometry(
         }
         _ => owner_footprint(board, id),
     };
-    geometry_of(board, id, fp, frame, opts)
+    geometry_of(board, id, fp, frame, opts, &BTreeMap::new())
 }
 
 /// Each footprint child's footprint, from one walk over the board.
@@ -272,11 +274,28 @@ pub fn item_geometry_with_owner(
     frame: &ResolvedFrame,
     opts: &GeometryOptions,
 ) -> Option<Geometry> {
-    let fp = owner.and_then(|o| match board.item(o) {
+    item_geometry_with_variables(board, id, owner, frame, opts, &BTreeMap::new())
+}
+
+/// [`item_geometry_with_owner`] with the project's text variables, which text resolves
+/// `${NAME}` against before it is measured.
+pub fn item_geometry_with_variables(
+    board: &Board,
+    id: &ItemId,
+    owner: Option<&ItemId>,
+    frame: &ResolvedFrame,
+    opts: &GeometryOptions,
+    variables: &BTreeMap<String, String>,
+) -> Option<Geometry> {
+    geometry_of(board, id, footprint(board, owner), frame, opts, variables)
+}
+
+/// The footprint under `owner`, if it is one.
+fn footprint<'a>(board: &'a Board, owner: Option<&ItemId>) -> Option<&'a Footprint> {
+    owner.and_then(|o| match board.item(o) {
         Some(BoardItem::Footprint(fp)) => Some(&**fp),
         _ => None,
-    });
-    geometry_of(board, id, fp, frame, opts)
+    })
 }
 
 fn geometry_of(
@@ -285,12 +304,14 @@ fn geometry_of(
     fp: Option<&Footprint>,
     frame: &ResolvedFrame,
     opts: &GeometryOptions,
+    variables: &BTreeMap<String, String>,
 ) -> Option<Geometry> {
     let item = board.item(id)?;
     let ctx = Ctx {
         board,
         frame,
         max_error: board.design_settings.legacy.max_error.max(1),
+        variables,
     };
     let t = fp.map(|f| &f.transform);
     Some(match item {
@@ -371,8 +392,33 @@ fn geometry_of(
 }
 
 /// `PCB_BARCODE`'s stand-in and outline-font text without a cache matching what it shows:
-/// the item is drawn and measured as a labelled approximation.
+/// the item is drawn and measured as a labelled approximation. Text is read with the board's
+/// own variables; [`is_approximate_with_variables`] adds the project's.
 pub fn is_approximate(board: &Board, id: &ItemId) -> bool {
+    let owner = match board.item(id) {
+        Some(BoardItem::Footprint(_)) | None => None,
+        Some(_) => owner_footprint(board, id),
+    };
+    approximate(board, id, owner, &BTreeMap::new())
+}
+
+/// [`is_approximate`] for an item whose owning footprint, if any, is already known, with the
+/// project's text variables.
+pub fn is_approximate_with_variables(
+    board: &Board,
+    id: &ItemId,
+    owner: Option<&ItemId>,
+    variables: &BTreeMap<String, String>,
+) -> bool {
+    approximate(board, id, footprint(board, owner), variables)
+}
+
+fn approximate(
+    board: &Board,
+    id: &ItemId,
+    fp: Option<&Footprint>,
+    variables: &BTreeMap<String, String>,
+) -> bool {
     let Some(item) = board.item(id) else {
         return false;
     };
@@ -380,8 +426,7 @@ pub fn is_approximate(board: &Board, id: &ItemId) -> bool {
         if is_stroke_font_name(&text.attributes.font_name) {
             return false;
         }
-        let fp = owner_footprint(board, id);
-        let shown = shown(board, &text.text, layer, fp);
+        let shown = shown(board, variables, &text.text, layer, fp);
         !text.render_cache.as_ref().is_some_and(|c| c.text == shown)
     };
     match item {
@@ -398,13 +443,15 @@ pub fn is_approximate(board: &Board, id: &ItemId) -> bool {
     }
 }
 
-/// The text as shown, with the board's own variables resolved.
-fn shown(board: &Board, source: &str, layer: PcbLayerId, fp: Option<&Footprint>) -> String {
-    let variables = BTreeMap::new();
-    let env = TextEnv {
-        board,
-        variables: &variables,
-    };
+/// The text as shown, with the board's own variables and the project's `variables` resolved.
+fn shown(
+    board: &Board,
+    variables: &BTreeMap<String, String>,
+    source: &str,
+    layer: PcbLayerId,
+    fp: Option<&Footprint>,
+) -> String {
+    let env = TextEnv { board, variables };
     shown_text(&env, source, layer, fp)
 }
 
@@ -785,21 +832,32 @@ fn courtyard(ctx: &Ctx, fp: &Footprint, layer: PcbLayerId) -> Vec<PolygonMm> {
 /// A text or field: its draw position and rotation, and its box (`GetTextBox`) turned about
 /// the position as `TextHitTest` reads it.
 fn text_geometry(ctx: &Ctx, text: &Text, fp: Option<&Footprint>) -> Geometry {
+    let (pos, angle, corners) = text_box(ctx.board, ctx.variables, text, fp);
+    Geometry::Text {
+        anchor: ctx.pt(pos),
+        angle_deg: ctx.frame.angle_to_frame(angle),
+        polygon: ctx.ring(&corners),
+    }
+}
+
+/// A text's draw position, its draw rotation, and the four corners of its box on the board.
+pub(crate) fn text_box(
+    board: &Board,
+    variables: &BTreeMap<String, String>,
+    text: &Text,
+    fp: Option<&Footprint>,
+) -> (Vector2I, EdaAngle, [(f64, f64); 4]) {
     let t = fp.map(|f| &f.transform);
     let pos = t.map_or(text.text.pos, |t| text.fp_text_pos(t));
     let angle = match t {
         Some(t) => text.fp_draw_rotation(t),
         None => text.draw_rotation(false),
     };
-    let shown = shown(ctx.board, &text.text.text, text.layer, fp);
+    let shown = shown(board, variables, &text.text.text, text.layer, fp);
     let size = scaled_size(text.text.attributes.size, t);
     let thickness = scaled_thickness(text.text.attributes.stroke_width, t);
     let corners = text_corners(&text.text, &shown, pos, angle, size, thickness);
-    Geometry::Text {
-        anchor: ctx.pt(pos),
-        angle_deg: ctx.frame.angle_to_frame(angle),
-        polygon: ctx.ring(&corners),
-    }
+    (pos, angle, corners)
 }
 
 /// The four corners of a text's box on the board. An outline-font text whose cached glyphs

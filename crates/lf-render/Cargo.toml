@@ -10,6 +10,7 @@ publish = false
 bytemuck = { version = "1.24.0", features = ["derive"] }
 lf-board = { path = "../lf-board" }
 lf-geom = { path = "../lf-geom" }
+lf-inspect = { path = "../lf-inspect" }
 lyon_tessellation = "1.0.23"
 wgpu = { version = "31.0.1", features = ["webgl"] }
 

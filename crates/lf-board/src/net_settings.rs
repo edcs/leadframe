@@ -37,6 +37,16 @@ impl NetSettings {
     /// priority wins a value), then by name. When the classes between them leave a value
     /// unset, the default class follows them.
     pub fn effective_classes(&self, net: &str) -> Vec<String> {
+        self.resolve(net, |n, net| {
+            compile_pattern(&self.patterns[n].1)
+                .iter()
+                .any(|re| matches_from_start(re, net))
+        })
+    }
+
+    /// [`NetSettings::effective_classes`] with `matches(n, net)` saying whether the `n`th
+    /// pattern matches the net.
+    fn resolve(&self, net: &str, matches: impl Fn(usize, &str) -> bool) -> Vec<String> {
         let default = NetClass::DEFAULT_NAME;
         // <no net> is forced into the default class.
         if net.is_empty() {
@@ -47,8 +57,8 @@ impl NetSettings {
         if let Some(names) = self.assignments.get(net) {
             resolved.extend(names.iter().map(String::as_str));
         }
-        for (class, pattern) in &self.patterns {
-            if pattern_matches(pattern, net) {
+        for (n, (class, _)) in self.patterns.iter().enumerate() {
+            if matches(n, net) {
                 resolved.insert(class);
             }
         }
@@ -178,10 +188,49 @@ impl<'de> Deserialize<'de> for NetSettings {
     }
 }
 
-/// `EDA_COMBINED_MATCHER( pattern, CTX_NETCLASS )::StartsWith( net )`: the pattern read as an
-/// anchored regular expression, and as an anchored wildcard (`*` and `?`). Either matching the
-/// whole name counts. A form that doesn't compile is dropped, as `AddMatcher` does.
-fn pattern_matches(pattern: &str, net: &str) -> bool {
+/// [`NetSettings`] with its patterns compiled once, for callers that ask about many nets.
+#[derive(Debug, Clone, Default)]
+pub struct CompiledNetSettings {
+    settings: NetSettings,
+    /// Each pattern's compiled forms, in the order of `settings.patterns`.
+    matchers: Vec<Vec<Regex>>,
+}
+
+impl CompiledNetSettings {
+    pub fn new(settings: NetSettings) -> CompiledNetSettings {
+        let matchers = settings
+            .patterns
+            .iter()
+            .map(|(_, pattern)| compile_pattern(pattern))
+            .collect();
+        CompiledNetSettings { settings, matchers }
+    }
+
+    /// The settings the patterns were compiled from.
+    pub fn settings(&self) -> &NetSettings {
+        &self.settings
+    }
+
+    /// [`NetSettings::effective_classes`], without compiling a pattern.
+    pub fn effective_classes(&self, net: &str) -> Vec<String> {
+        self.settings.resolve(net, |n, net| {
+            self.matchers[n]
+                .iter()
+                .any(|re| matches_from_start(re, net))
+        })
+    }
+}
+
+impl PartialEq for CompiledNetSettings {
+    fn eq(&self, other: &CompiledNetSettings) -> bool {
+        self.settings == other.settings
+    }
+}
+
+/// `EDA_COMBINED_MATCHER( pattern, CTX_NETCLASS )`: the pattern read as an anchored regular
+/// expression, and as an anchored wildcard (`*` and `?`). A form that doesn't compile is
+/// dropped, as `AddMatcher` does.
+fn compile_pattern(pattern: &str) -> Vec<Regex> {
     let anchored_regex = {
         let mut p = pattern.to_string();
         if !p.starts_with('^') {
@@ -201,12 +250,15 @@ fn pattern_matches(pattern: &str, net: &str) -> bool {
         }
     }
     wildcard.push('$');
-    [anchored_regex, wildcard].iter().any(|source| {
-        Regex::new(source)
-            .ok()
-            .and_then(|re| re.find(net))
-            .is_some_and(|m| m.start() == 0)
-    })
+    [anchored_regex, wildcard]
+        .iter()
+        .filter_map(|source| Regex::new(source).ok())
+        .collect()
+}
+
+/// `StartsWith( net )`: either compiled form matching the whole name counts.
+fn matches_from_start(re: &Regex, net: &str) -> bool {
+    re.find(net).is_some_and(|m| m.start() == 0)
 }
 
 /// `readNetClass`: an entry must be an object with a name.
@@ -316,6 +368,23 @@ mod tests {
         assert_eq!(s.effective_classes("/SIG1"), ["Default"]);
         assert_eq!(s.effective_classes(""), ["Default"]);
         assert_eq!(NetSettings::default().effective_classes("GND"), ["Default"]);
+    }
+
+    #[test]
+    fn compiled_settings_answer_as_the_patterns_do() {
+        let s = settings(
+            &[full("Power", 0), full("Bus", 1)],
+            &[("Power", "/PWR*"), ("Bus", "D[0-9]+"), ("Bus", "(?=x)bad")],
+        );
+        let compiled = CompiledNetSettings::new(s.clone());
+        for net in ["", "/PWR_3V3", "D12", "D", "X/PWR", "(?=x)bad"] {
+            assert_eq!(
+                compiled.effective_classes(net),
+                s.effective_classes(net),
+                "{net}"
+            );
+        }
+        assert_eq!(compiled.settings(), &s);
     }
 
     #[test]

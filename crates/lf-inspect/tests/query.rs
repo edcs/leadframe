@@ -1,0 +1,362 @@
+// Ported from KiCad: none (tests for Leadframe's find)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Finding items: by kind and layer, by area, by net name, by text, and the limit.
+
+use lf_board::net_settings::NetSettings;
+use lf_board::{Board, BoardItem, Header, ItemId, Kiid, PcbLayerId, Track};
+use lf_geom::{Vector2I, mm_to_iu};
+use lf_inspect::frame::{BoxMm, Frame, Origin, PointMm};
+use lf_inspect::{Area, Inspector, Query, QueryError};
+
+fn empty_board() -> Board {
+    Board::new(Header {
+        version: 20241229,
+        generator: "pcbnew".into(),
+        generator_version: None,
+    })
+}
+
+fn pt(x: f64, y: f64) -> Vector2I {
+    Vector2I::new(mm_to_iu(x), mm_to_iu(y))
+}
+
+fn id(n: u8) -> ItemId {
+    Kiid::from_bytes([n; 16])
+}
+
+fn add_track(board: &mut Board, n: u8, from: Vector2I, to: Vector2I, net: Option<&str>) -> ItemId {
+    let track = Track {
+        start: from,
+        end: to,
+        width: mm_to_iu(0.2),
+        net: net.map(str::to_string),
+        ..Track::default()
+    };
+    board.add_item(id(n), BoardItem::Track(track)).unwrap();
+    id(n)
+}
+
+fn pic_programmer() -> Board {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+    );
+    let text = std::fs::read_to_string(path).expect("pic_programmer is in vendor/kicad");
+    lf_pcb_io::read_board(&text).expect("pic_programmer reads")
+}
+
+fn ids(found: &lf_inspect::Found) -> Vec<String> {
+    found.items.iter().map(|i| i.id.clone()).collect()
+}
+
+#[test]
+fn find_by_kind_and_layer() {
+    let board = pic_programmer();
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let frame = Frame::default().resolve(&board);
+    let q = Query {
+        kinds: Some(vec!["track".into()]),
+        layers: Some(vec!["B.Cu".into()]),
+        ..Query::default()
+    };
+    let found = inspector.find(&board, &q, &frame).unwrap();
+    let expected = board
+        .items()
+        .filter(|(_, item)| matches!(item, BoardItem::Track(t) if t.layer == PcbLayerId::B_CU))
+        .count();
+    assert!(expected > 0);
+    assert_eq!(found.items.len(), expected);
+    assert!(!found.truncated);
+    for item in &found.items {
+        assert_eq!(item.kind, "track");
+        assert_eq!(item.layers, vec!["B.Cu".to_string()]);
+        assert!(item.net.is_some());
+        assert!(item.owner.is_none());
+    }
+
+    // Pads on F.Cu: through-hole pads are on it too, and each has its footprint as owner.
+    let q = Query {
+        kinds: Some(vec!["pad".into()]),
+        layers: Some(vec!["F.Cu".into()]),
+        ..Query::default()
+    };
+    let found = inspector.find(&board, &q, &frame).unwrap();
+    assert!(!found.items.is_empty());
+    for item in &found.items {
+        assert_eq!(item.kind, "pad");
+        assert!(item.layers.iter().any(|l| l == "F.Cu"));
+        assert!(item.owner.is_some());
+    }
+
+    // A name that isn't a kind or a layer is an error, not an empty answer.
+    let q = Query {
+        kinds: Some(vec!["trak".into()]),
+        ..Query::default()
+    };
+    assert!(matches!(
+        inspector.find(&board, &q, &frame),
+        Err(QueryError::UnknownKind(_))
+    ));
+    let q = Query {
+        layers: Some(vec!["F.Copper".into()]),
+        ..Query::default()
+    };
+    assert!(matches!(
+        inspector.find(&board, &q, &frame),
+        Err(QueryError::UnknownLayer(_))
+    ));
+}
+
+#[test]
+fn find_area_circle_touching() {
+    let mut board = empty_board();
+    // A 0.2 mm track along the x axis, and a diagonal one.
+    let flat = add_track(&mut board, 1, pt(0.0, 0.0), pt(10.0, 0.0), None);
+    let diagonal = add_track(&mut board, 2, pt(0.0, 0.0), pt(10.0, 10.0), None);
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let page = Frame::default().resolve(&board);
+    let circle = |x: f64, y: f64, radius: f64| Query {
+        area: Some(Area::Circle {
+            center: PointMm { x, y },
+            radius,
+        }),
+        ..Query::default()
+    };
+
+    // The flat track's copper reaches y = 0.1; a circle at (5, 1) of radius 0.95 reaches
+    // down to y = 0.05.
+    let found = inspector
+        .find(&board, &circle(5.0, 1.0, 0.95), &page)
+        .unwrap();
+    assert_eq!(ids(&found), vec![flat.to_string()]);
+    let found = inspector
+        .find(&board, &circle(5.0, 1.0, 0.85), &page)
+        .unwrap();
+    assert!(found.items.is_empty());
+
+    // (8, 2) is inside the diagonal track's bounding box, but its copper is 4.14 mm away.
+    let found = inspector
+        .find(&board, &circle(8.0, 2.0, 1.0), &page)
+        .unwrap();
+    assert!(found.items.is_empty(), "{:?}", ids(&found));
+    let found = inspector
+        .find(&board, &circle(8.0, 2.0, 4.1), &page)
+        .unwrap();
+    assert_eq!(ids(&found), vec![flat.to_string()]);
+    let found = inspector
+        .find(&board, &circle(8.0, 2.0, 4.2), &page)
+        .unwrap();
+    assert_eq!(ids(&found), vec![flat.to_string(), diagonal.to_string()]);
+
+    // The area is in the caller's frame: (5, 1) with Y up from (0, 2) is the page's (5, 1).
+    board.design_settings.aux_origin = (0, mm_to_iu(2.0));
+    let aux = Frame {
+        origin: Origin::Aux,
+        y_up: true,
+    }
+    .resolve(&board);
+    let found = inspector
+        .find(&board, &circle(5.0, 1.0, 0.95), &aux)
+        .unwrap();
+    assert_eq!(ids(&found), vec![flat.to_string()]);
+    // Results come back in that frame too.
+    let item = &found.items[0];
+    assert_eq!(item.position_mm, Some(PointMm { x: 0.0, y: 2.0 }));
+    assert_eq!(
+        item.bbox_mm,
+        Some(BoxMm {
+            x_min: -0.1,
+            y_min: 1.9,
+            x_max: 10.1,
+            y_max: 2.1,
+        })
+    );
+
+    // A rectangle that only touches the end cap of the flat track.
+    let rect = Query {
+        area: Some(Area::Rect(BoxMm {
+            x_min: 10.05,
+            y_min: -1.0,
+            x_max: 11.0,
+            y_max: -0.5,
+        })),
+        ..Query::default()
+    };
+    assert!(
+        inspector
+            .find(&board, &rect, &page)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    let rect = Query {
+        area: Some(Area::Rect(BoxMm {
+            x_min: 10.05,
+            y_min: -1.0,
+            x_max: 11.0,
+            y_max: 0.0,
+        })),
+        ..Query::default()
+    };
+    assert_eq!(
+        ids(&inspector.find(&board, &rect, &page).unwrap()),
+        vec![flat.to_string()]
+    );
+}
+
+#[test]
+fn find_by_odd_net_names() {
+    let mut board = empty_board();
+    let none = add_track(&mut board, 1, pt(0.0, 0.0), pt(1.0, 0.0), None);
+    let empty = add_track(&mut board, 2, pt(0.0, 1.0), pt(1.0, 1.0), Some(""));
+    let odd = add_track(
+        &mut board,
+        3,
+        pt(0.0, 2.0),
+        pt(1.0, 2.0),
+        Some("/a b/\"q\""),
+    );
+    let umlaut = add_track(&mut board, 4, pt(0.0, 3.0), pt(1.0, 3.0), Some("Ä"));
+    let lower = add_track(&mut board, 5, pt(0.0, 4.0), pt(1.0, 4.0), Some("ä"));
+    // A silkscreen line carries no net at all.
+    let mut text = lf_board::Shape {
+        layer: PcbLayerId::F_SILKS,
+        start: pt(0.0, 5.0),
+        end: pt(1.0, 5.0),
+        ..lf_board::Shape::default()
+    };
+    text.net = None;
+    board
+        .add_item(id(6), BoardItem::Shape(Box::new(text)))
+        .unwrap();
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let frame = Frame::default().resolve(&board);
+    let by_net = |names: &[&str]| {
+        let q = Query {
+            nets: Some(names.iter().map(|s| s.to_string()).collect()),
+            ..Query::default()
+        };
+        ids(&inspector.find(&board, &q, &frame).unwrap())
+    };
+
+    assert_eq!(by_net(&[""]), vec![empty.to_string()]);
+    assert_eq!(by_net(&["/a b/\"q\""]), vec![odd.to_string()]);
+    assert_eq!(by_net(&["Ä"]), vec![umlaut.to_string()]);
+    assert_eq!(by_net(&["ä"]), vec![lower.to_string()]);
+    assert_eq!(
+        by_net(&["Ä", "/a b/\"q\""]),
+        vec![odd.to_string(), umlaut.to_string()]
+    );
+    assert!(by_net(&["/a b/"]).is_empty());
+    assert!(by_net(&[]).is_empty());
+    // With no net filter, every item is found, with its net as it is: the board's drawings
+    // come before its tracks, as `BOARD::Visit` reaches them.
+    let all = inspector.find(&board, &Query::default(), &frame).unwrap();
+    assert_eq!(all.items.len(), 6);
+    assert_eq!(all.items[0].id, id(6).to_string());
+    assert_eq!(all.items[0].net, None);
+    assert_eq!(all.items[1].id, none.to_string());
+    assert_eq!(all.items[1].net, None);
+    assert_eq!(all.items[2].net, Some(String::new()));
+}
+
+#[test]
+fn find_by_text_and_footprint() {
+    let board = pic_programmer();
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let frame = Frame::default().resolve(&board);
+    // The reference matches the footprint and its reference field, whatever the case.
+    let q = Query {
+        text: Some("u1".into()),
+        kinds: Some(vec!["footprint".into()]),
+        ..Query::default()
+    };
+    let found = inspector.find(&board, &q, &frame).unwrap();
+    assert!(!found.items.is_empty());
+    let q = Query {
+        footprint: Some("U1".into()),
+        kinds: Some(vec!["pad".into()]),
+        ..Query::default()
+    };
+    let pads = inspector.find(&board, &q, &frame).unwrap();
+    assert!(!pads.items.is_empty());
+    let owner = pads.items[0].owner.clone().expect("a pad has an owner");
+    assert!(pads.items.iter().all(|p| p.owner.as_ref() == Some(&owner)));
+    // The footprint's UUID finds the same children.
+    let q = Query {
+        footprint: Some(owner),
+        kinds: Some(vec!["pad".into()]),
+        ..Query::default()
+    };
+    assert_eq!(inspector.find(&board, &q, &frame).unwrap(), pads);
+}
+
+fn vcu118() -> Option<Board> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb"
+    );
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(lf_pcb_io::read_board(&text).expect("VCU118 reads"))
+}
+
+#[test]
+fn find_limit_truncates() {
+    let board = vcu118().expect("VCU118 is in vendor/kicad");
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let frame = Frame::default().resolve(&board);
+    let found = inspector.find(&board, &Query::default(), &frame).unwrap();
+    assert_eq!(found.items.len(), 500);
+    assert!(found.truncated);
+
+    let q = Query {
+        limit: Some(10_000),
+        ..Query::default()
+    };
+    let found = inspector.find(&board, &q, &frame).unwrap();
+    assert_eq!(found.items.len(), 10_000);
+    assert!(found.truncated);
+
+    let q = Query {
+        limit: Some(10_001),
+        ..Query::default()
+    };
+    assert_eq!(
+        inspector.find(&board, &q, &frame),
+        Err(QueryError::LimitTooLarge(10_001))
+    );
+}
+
+/// An old-format board writes unconnected tracks as `(net 0)`, the unnamed net. They carry no
+/// net, so `""` doesn't find them.
+#[test]
+fn find_old_format_net_zero_is_no_net() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vendor/kicad/qa/data/pcbnew/issue16566.kicad_pcb"
+    );
+    let text = std::fs::read_to_string(path).expect("issue16566 is in vendor/kicad");
+    assert!(text.contains("(version 20231231)") && text.contains("(net 0)"));
+    let board = lf_pcb_io::read_board(&text).expect("issue16566 reads");
+    let inspector = Inspector::new(&board, NetSettings::default());
+    let frame = Frame::default().resolve(&board);
+    let tracks = Query {
+        kinds: Some(vec!["track".into()]),
+        ..Query::default()
+    };
+    let tracks = inspector.find(&board, &tracks, &frame).unwrap();
+    assert!(tracks.items.iter().any(|t| t.net.is_none()));
+    let empty = Query {
+        nets: Some(vec![String::new()]),
+        ..Query::default()
+    };
+    assert!(
+        inspector
+            .find(&board, &empty, &frame)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}

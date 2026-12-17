@@ -1,0 +1,891 @@
+// Ported from KiCad: pcbnew/collectors.cpp (GENERAL_COLLECTOR::Inspect, GENERAL_COLLECTOR::Collect), pcbnew/tools/pcb_selection_tool.cpp (getCollectorsGuide, collectAtPoint: the guide the selection tool builds), pcbnew/collectors.h (GENERAL_COLLECTORS_GUIDE), and each type's HitTest: pcbnew/pcb_track.cpp (PCB_TRACK, PCB_ARC, PCB_VIA), pcbnew/pad.cpp (PAD), common/eda_shape.cpp (EDA_SHAPE::hitTest), pcbnew/zone.cpp (HitTestForCorner, HitTestForEdge, HitTestFilledArea), pcbnew/footprint.cpp (FOOTPRINT::HitTest, HitTestAccurate), common/eda_text.cpp (EDA_TEXT::TextHitTest), pcbnew/pcb_textbox.cpp, pcbnew/pcb_table.cpp, pcbnew/pcb_dimension.cpp, pcbnew/pcb_target.cpp, pcbnew/pcb_point.cpp, pcbnew/pcb_barcode.cpp, pcbnew/pcb_reference_image.cpp, pcbnew/pcb_group.cpp @ 2608f6001b
+// Deliberate differences: the guide is the selection tool's with every element (footprints on both sides, pads, vias, tracks, text, values, references) shown and zone fills shown, so fills are hit. `HitOptions` carries only board layers, so they stand in for KiCad's separate pad, via and footprint switches: a pad, via or zone is hit only when one of its layers is shown, and a footprint only when one of its children's layers is (or it has none). The collector's preferred-layer split stays: items on the active layer come first, then the rest, each in `BOARD::Visit` order. Shapes are tested on `crate::geometry`'s flattened shapes: a rectangle's rounded corners are square, an ellipse is its polygon, a hatched fill counts as filled, and line endings (arrows) aren't tested. A dimension is tested on its text only, until its `Update` is ported. A pad's bounding-radius shortcut is left out. Drill maps have no shape and are never hit, as groups and generators never are in KiCad.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Hit testing: every item under a point, in KiCad's collector order, and the shapes it is
+//! tested on, which `find` also reads.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use lf_board::pad_shape::effective_hole_shape;
+use lf_board::{Board, BoardItem, ItemId, PcbLayerId};
+use lf_geom::flatten::arc_points;
+use lf_geom::{IU_PER_MM, Vector2I, ki_round};
+
+use crate::frame::{PointMm, ResolvedFrame};
+use crate::geometry::{Geometry, GeometryOptions, item_geometry_with_variables, text_box};
+use crate::index::{Bbox, Inspector, bbox_around, bbox_contains, bbox_inflate, bbox_union};
+
+/// A point in board units.
+pub(crate) type P = (f64, f64);
+
+/// What a hit test looks through: the layers shown, the active layer (KiCad's preferred
+/// layer, whose items come first), and how far from an item a point may be and still hit it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HitOptions {
+    pub visible: BTreeSet<PcbLayerId>,
+    pub active_layer: PcbLayerId,
+    pub tolerance_iu: i32,
+}
+
+/// One item under the point, and whether it is on the active layer: the hits on it come
+/// first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hit {
+    pub id: ItemId,
+    pub on_active_layer: bool,
+}
+
+impl Inspector {
+    /// `GENERAL_COLLECTOR::Collect` with `AllBoardItems`: every item under `at`, those on the
+    /// active layer first, then the rest, each in the order KiCad visits the board.
+    pub fn hit_test(&self, board: &Board, at: Vector2I, opts: &HitOptions) -> Vec<ItemId> {
+        self.hits(board, at, opts)
+            .into_iter()
+            .map(|h| h.id)
+            .collect()
+    }
+
+    /// [`Inspector::hit_test`], saying of each hit whether it is on the active layer.
+    pub fn hits(&self, board: &Board, at: Vector2I, opts: &HitOptions) -> Vec<Hit> {
+        self.hits_of_kinds(board, at, opts, None)
+    }
+
+    /// [`Inspector::hits`] restricted to items of `kinds` (as `find` names them), when given.
+    /// Items of other kinds aren't tested at all, so picking footprints does no zone fill or
+    /// text work.
+    pub fn hits_of_kinds(
+        &self,
+        board: &Board,
+        at: Vector2I,
+        opts: &HitOptions,
+        kinds: Option<&[&str]>,
+    ) -> Vec<Hit> {
+        let p = (f64::from(at.x), f64::from(at.y));
+        let accuracy = f64::from(opts.tolerance_iu.max(0));
+        // A zone's corners answer from twice the accuracy and a dimension from one and a half.
+        let reach = bbox_around(p, 2.0 * accuracy + 1.0);
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        for id in self.candidates(&reach) {
+            if let Some(kinds) = kinds
+                && !self.entry(&id).is_some_and(|e| kinds.contains(&e.kind))
+            {
+                continue;
+            }
+            if let Some(on_active_layer) = self.inspect(board, &id, p, accuracy, opts) {
+                let hit = Hit {
+                    id,
+                    on_active_layer,
+                };
+                if on_active_layer {
+                    first.push(hit);
+                } else {
+                    second.push(hit);
+                }
+            }
+        }
+        first.extend(second);
+        first
+    }
+
+    /// `GENERAL_COLLECTOR::Inspect` for one item: `None` when it isn't hit, otherwise whether
+    /// it is on the preferred layer (the first list) or only on another shown layer (the
+    /// second).
+    fn inspect(
+        &self,
+        board: &Board,
+        id: &ItemId,
+        p: P,
+        accuracy: f64,
+        opts: &HitOptions,
+    ) -> Option<bool> {
+        let item = board.item(id)?;
+        let entry = self.entry(id)?;
+        let shown = |layer: PcbLayerId| opts.visible.contains(&layer);
+        let any_shown = |layers: &lf_board::LayerSet| layers.seq().into_iter().any(shown);
+        let mut on_layers = entry.layers;
+        let hit = match item {
+            // Groups are selected by promoting a child; generators are groups.
+            BoardItem::Group(_) | BoardItem::Generator(_) => false,
+            // Not in `AllBoardItems`, and without a shape.
+            BoardItem::Constraint(_) | BoardItem::DrillMap(_) => false,
+            BoardItem::Footprint(_) => {
+                let cache = self.footprint_cache(id)?;
+                on_layers = cache.layers;
+                if cache.layers.0 != 0 && !any_shown(&cache.layers) {
+                    return None;
+                }
+                // `HitTest` (the box without text) and `HitTestAccurate` (the hull).
+                bbox_contains(&bbox_inflate(&cache.bbox_no_text, accuracy), p)
+                    && Prim::Fill {
+                        rings: vec![cache.hull.clone()],
+                        half: 0.0,
+                    }
+                    .hit(p, accuracy)
+            }
+            BoardItem::Zone(_) => {
+                if !any_shown(&entry.layers) {
+                    return None;
+                }
+                let cache = self.zone_cache(id)?;
+                let outline = &cache.outline;
+                // `HitTestForCorner`, `HitTestForEdge`, then `HitTestFilledArea` on each
+                // shown layer, each polygon behind its box.
+                outline
+                    .iter()
+                    .any(|prim| prim.near_corner(p, 2.0 * accuracy))
+                    || outline.iter().any(|prim| prim.near_edge(p, accuracy))
+                    || cache.fills.iter().any(|(layer, polys)| {
+                        shown(*layer) && polys.iter().any(|poly| poly.contains(p))
+                    })
+            }
+            BoardItem::Pad(_) | BoardItem::Via(_) => {
+                if !any_shown(&entry.layers) {
+                    return None;
+                }
+                self.prims(board, id)
+                    .iter()
+                    .any(|prim| prim.hit(p, accuracy))
+            }
+            BoardItem::Field(field) if !field.text.text.visible => false,
+            _ => {
+                if !shown(item_layer(item)) {
+                    return None;
+                }
+                let bbox = || {
+                    entry
+                        .bbox
+                        .is_some_and(|b| bbox_contains(&bbox_inflate(&b, accuracy), p))
+                };
+                match item {
+                    // `GetBoundingBox().Inflate( aAccuracy ).Contains( aPosition )`.
+                    BoardItem::TextBox(_)
+                    | BoardItem::Table(_)
+                    | BoardItem::DrillChart(_)
+                    | BoardItem::ReferenceImage(_) => bbox(),
+                    BoardItem::Barcode(_) => {
+                        entry.bbox.is_some_and(|b| bbox_contains(&b, p))
+                            && self
+                                .prims(board, id)
+                                .iter()
+                                .any(|prim| prim.hit(p, accuracy))
+                    }
+                    BoardItem::Dimension(_) => {
+                        // Dimensions feel hard to select, so they get half as much again.
+                        let accuracy = f64::from(ki_round(accuracy * 1.5));
+                        self.prims(board, id)
+                            .iter()
+                            .any(|prim| prim.hit(p, accuracy))
+                    }
+                    _ => self
+                        .prims(board, id)
+                        .iter()
+                        .any(|prim| prim.hit(p, accuracy)),
+                }
+            }
+        };
+        hit.then(|| on_layers.contains(opts.active_layer))
+    }
+}
+
+/// `GetLayer()`: the one layer an item is drawn on, for the layer visibility test.
+fn item_layer(item: &BoardItem) -> PcbLayerId {
+    match item {
+        BoardItem::Track(t) => t.layer,
+        BoardItem::Arc(a) => a.track.layer,
+        BoardItem::Shape(s) => s.layer,
+        BoardItem::Text(t) => t.layer,
+        BoardItem::Field(f) => f.text.layer,
+        BoardItem::TextBox(t) => t.shape.layer,
+        BoardItem::Table(t) => t.layer,
+        BoardItem::DrillChart(c) => c.table.layer,
+        BoardItem::DrillMap(m) => m.layer,
+        BoardItem::Dimension(d) => d.text.layer,
+        BoardItem::Target(t) => t.layer,
+        BoardItem::Point(p) => p.layer,
+        BoardItem::Barcode(b) => b.layer,
+        BoardItem::ReferenceImage(i) => i.layer,
+        BoardItem::Footprint(fp) => fp.layer,
+        BoardItem::Generator(g) => g.layer,
+        BoardItem::Pad(_)
+        | BoardItem::Via(_)
+        | BoardItem::Zone(_)
+        | BoardItem::Group(_)
+        | BoardItem::Constraint(_) => PcbLayerId::UNDEFINED,
+    }
+}
+
+/// A piece of an item's shape in board units, as hit testing and `find` read it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Prim {
+    /// A run of points drawn with a pen of `half` the width; `closed` joins the last point to
+    /// the first.
+    Stroke {
+        points: Vec<P>,
+        half: f64,
+        closed: bool,
+    },
+    /// An arc from `start` through `mid` to `end`, drawn with a pen of `half` the width.
+    Arc { start: P, mid: P, end: P, half: f64 },
+    /// A filled circle.
+    Disc { center: P, radius: f64 },
+    /// A circle's outline drawn with a pen of `half` the width.
+    Ring { center: P, radius: f64, half: f64 },
+    /// A filled polygon: closed rings, read even-odd, with an outline pen of `half` the width.
+    Fill { rings: Vec<Vec<P>>, half: f64 },
+    /// A turned rectangle (a text's box): a point hits it inside the box grown by the
+    /// accuracy on every side, as `TextHitTest` reads it.
+    Box { corners: [P; 4] },
+}
+
+impl Prim {
+    /// The distance from `p` to the shape, zero inside it.
+    pub fn distance(&self, p: P) -> f64 {
+        match self {
+            Prim::Stroke {
+                points,
+                half,
+                closed,
+            } => (stroke_distance(points, *closed, p) - half).max(0.0),
+            Prim::Arc {
+                start,
+                mid,
+                end,
+                half,
+            } => (arc_distance(*start, *mid, *end, p) - half).max(0.0),
+            Prim::Disc { center, radius } => (dist(*center, p) - radius).max(0.0),
+            Prim::Ring {
+                center,
+                radius,
+                half,
+            } => ((dist(*center, p) - radius).abs() - half).max(0.0),
+            Prim::Fill { rings, half } => {
+                if inside_rings(rings, p) {
+                    0.0
+                } else {
+                    let edge = rings
+                        .iter()
+                        .map(|r| stroke_distance(r, true, p))
+                        .fold(f64::INFINITY, f64::min);
+                    (edge - half).max(0.0)
+                }
+            }
+            Prim::Box { corners } => {
+                if inside_rings(&[corners.to_vec()], p) {
+                    0.0
+                } else {
+                    stroke_distance(corners, true, p)
+                }
+            }
+        }
+    }
+
+    /// Whether `p` hits the shape with `accuracy`.
+    pub fn hit(&self, p: P, accuracy: f64) -> bool {
+        match self {
+            Prim::Box { corners } => {
+                // In the box's own axes, the box grown by the accuracy contains the point.
+                let (o, a, b) = (corners[0], corners[1], corners[3]);
+                let (ux, uy) = (a.0 - o.0, a.1 - o.1);
+                let (vx, vy) = (b.0 - o.0, b.1 - o.1);
+                let (lu, lv) = (ux.hypot(uy), vx.hypot(vy));
+                let (dx, dy) = (p.0 - o.0, p.1 - o.1);
+                let along = |len: f64, x: f64, y: f64| {
+                    if len > 0.0 {
+                        (dx * x + dy * y) / len
+                    } else {
+                        0.0
+                    }
+                };
+                let u = along(lu, ux, uy);
+                let v = along(lv, vx, vy);
+                u >= -accuracy && u <= lu + accuracy && v >= -accuracy && v <= lv + accuracy
+            }
+            _ => self.distance(p) <= accuracy,
+        }
+    }
+
+    /// `HitTestForCorner`: whether a polygon corner is within `accuracy`.
+    fn near_corner(&self, p: P, accuracy: f64) -> bool {
+        match self {
+            Prim::Fill { rings, .. } => rings.iter().flatten().any(|c| dist(*c, p) <= accuracy),
+            _ => false,
+        }
+    }
+
+    /// `HitTestForEdge`: whether a polygon edge is within `accuracy`.
+    fn near_edge(&self, p: P, accuracy: f64) -> bool {
+        match self {
+            Prim::Fill { rings, .. } => rings
+                .iter()
+                .any(|r| stroke_distance(r, true, p) <= accuracy),
+            _ => false,
+        }
+    }
+
+    /// Whether the shape touches the box `r`.
+    pub fn touches_box(&self, r: &Bbox, max_error: i32) -> bool {
+        match self {
+            Prim::Stroke {
+                points,
+                half,
+                closed,
+            } => stroke_box_distance(points, *closed, r) <= *half,
+            Prim::Arc {
+                start,
+                mid,
+                end,
+                half,
+            } => stroke_box_distance(&arc_points(*start, *mid, *end, max_error), false, r) <= *half,
+            Prim::Disc { center, radius } => point_box_distance(*center, r) <= *radius,
+            Prim::Ring {
+                center,
+                radius,
+                half,
+            } => {
+                let far = box_corners(r)
+                    .iter()
+                    .map(|c| dist(*c, *center))
+                    .fold(0.0, f64::max);
+                point_box_distance(*center, r) <= radius + half && far >= radius - half
+            }
+            Prim::Fill { rings, half } => {
+                box_corners(r).iter().any(|c| inside_rings(rings, *c))
+                    || rings
+                        .iter()
+                        .any(|ring| stroke_box_distance(ring, true, r) <= *half)
+            }
+            Prim::Box { corners } => {
+                let rings = [corners.to_vec()];
+                box_corners(r).iter().any(|c| inside_rings(&rings, *c))
+                    || stroke_box_distance(corners, true, r) <= 0.0
+            }
+        }
+    }
+
+    /// The box around the shape.
+    pub fn bbox(&self, max_error: i32) -> Option<Bbox> {
+        let around = |pts: &[P], half: f64| {
+            pts.iter()
+                .fold(None, |b, p| bbox_union(b, Some(bbox_around(*p, half))))
+        };
+        match self {
+            Prim::Stroke { points, half, .. } => around(points, *half),
+            Prim::Arc {
+                start,
+                mid,
+                end,
+                half,
+            } => around(&arc_points(*start, *mid, *end, max_error), *half),
+            Prim::Disc { center, radius } => Some(bbox_around(*center, *radius)),
+            Prim::Ring {
+                center,
+                radius,
+                half,
+            } => Some(bbox_around(*center, radius + half)),
+            Prim::Fill { rings, half } => rings
+                .iter()
+                .fold(None, |b, ring| bbox_union(b, around(ring, *half))),
+            Prim::Box { corners } => around(corners, 0.0),
+        }
+    }
+
+    /// Points whose convex hull covers the shape, for a footprint's hull.
+    pub fn hull_points(&self, out: &mut Vec<P>, max_error: i32) {
+        let pen = |out: &mut Vec<P>, p: P, half: f64, steps: usize| {
+            if half <= 0.0 {
+                out.push(p);
+                return;
+            }
+            for k in 0..steps {
+                let a = std::f64::consts::TAU * k as f64 / steps as f64;
+                out.push((p.0 + half * a.cos(), p.1 + half * a.sin()));
+            }
+        };
+        match self {
+            Prim::Stroke { points, half, .. } => {
+                for p in points {
+                    pen(out, *p, *half, 8);
+                }
+            }
+            Prim::Arc {
+                start,
+                mid,
+                end,
+                half,
+            } => {
+                for p in arc_points(*start, *mid, *end, max_error) {
+                    pen(out, p, *half, 8);
+                }
+            }
+            Prim::Disc { center, radius } => pen(out, *center, *radius, 16),
+            Prim::Ring {
+                center,
+                radius,
+                half,
+            } => pen(out, *center, radius + half, 16),
+            Prim::Fill { rings, half } => {
+                for p in rings.iter().flatten() {
+                    pen(out, *p, *half, 8);
+                }
+            }
+            Prim::Box { corners } => out.extend(corners),
+        }
+    }
+}
+
+/// An item's shapes in board units: its geometry from `crate::geometry` in the page frame,
+/// with the pad's hole, the via's widest layer and the point's cross read from the board.
+pub(crate) fn item_prims(
+    board: &Board,
+    id: &ItemId,
+    owner: Option<&ItemId>,
+    page: &ResolvedFrame,
+    variables: &BTreeMap<String, String>,
+) -> Vec<Prim> {
+    let Some(item) = board.item(id) else {
+        return Vec::new();
+    };
+    let fp = owner.and_then(|o| match board.item(o) {
+        Some(BoardItem::Footprint(fp)) => Some(&**fp),
+        _ => None,
+    });
+    let t = fp.map(|f| &f.transform);
+    match item {
+        BoardItem::Via(via) => {
+            // `PCB_VIA::HitTest`: the widest of its layers.
+            let width = board
+                .item_layer_set(id)
+                .seq()
+                .into_iter()
+                .filter(|l| l.is_copper())
+                .map(|l| via.width(l))
+                .max()
+                .unwrap_or_else(|| via.width(via.layer_pair().0));
+            return vec![Prim::Disc {
+                center: f(via.position),
+                radius: f64::from(width) / 2.0,
+            }];
+        }
+        BoardItem::Point(point) => {
+            // `PCB_POINT::HitTest`: the two bars of its cross and a circle of half its size.
+            let c = f(point.position(t));
+            let s = f64::from(point.size / 2);
+            return vec![
+                Prim::Stroke {
+                    points: vec![(c.0 - s, c.1 - s), (c.0 + s, c.1 + s)],
+                    half: 0.0,
+                    closed: false,
+                },
+                Prim::Stroke {
+                    points: vec![(c.0 - s, c.1 + s), (c.0 + s, c.1 - s)],
+                    half: 0.0,
+                    closed: false,
+                },
+                Prim::Disc {
+                    center: c,
+                    radius: f64::from(point.size / 2 / 2),
+                },
+            ];
+        }
+        BoardItem::Target(target) => {
+            // `PCB_TARGET::HitTest`: the square around it.
+            let (c, h) = (f(target.pos), f64::from(target.size / 2));
+            return vec![Prim::Box {
+                corners: [
+                    (c.0 - h, c.1 - h),
+                    (c.0 + h, c.1 - h),
+                    (c.0 + h, c.1 + h),
+                    (c.0 - h, c.1 + h),
+                ],
+            }];
+        }
+        BoardItem::Dimension(dim) => {
+            // `TextHitTest`; the dimension's own lines wait for `Update`.
+            let (_, _, corners) = text_box(board, variables, &dim.text, fp);
+            return vec![Prim::Box { corners }];
+        }
+        _ => {}
+    }
+    let opts = GeometryOptions::default();
+    let Some(geometry) = item_geometry_with_variables(board, id, owner, page, &opts, variables)
+    else {
+        return Vec::new();
+    };
+    let mut prims = geometry_prims(&geometry);
+    if let BoardItem::Pad(pad) = item
+        && let Some((a, b, width)) = effective_hole_shape(pad, t)
+    {
+        prims.push(Prim::Stroke {
+            points: vec![f(a), f(b)],
+            half: f64::from(width) / 2.0,
+            closed: false,
+        });
+    }
+    prims
+}
+
+fn f(p: Vector2I) -> P {
+    (f64::from(p.x), f64::from(p.y))
+}
+
+/// A page-frame point in board units.
+fn pm(p: &PointMm) -> P {
+    (p.x * IU_PER_MM, p.y * IU_PER_MM)
+}
+
+fn ring(points: &[PointMm]) -> Vec<P> {
+    points.iter().map(pm).collect()
+}
+
+/// `geometry`'s shapes in board units. It must be in the page frame.
+fn geometry_prims(geometry: &Geometry) -> Vec<Prim> {
+    let half = |w: f64| (w * IU_PER_MM / 2.0).max(0.0);
+    match geometry {
+        Geometry::Segment {
+            start,
+            end,
+            width_mm,
+        } => vec![Prim::Stroke {
+            points: vec![pm(start), pm(end)],
+            half: half(*width_mm),
+            closed: false,
+        }],
+        Geometry::Arc {
+            start,
+            mid,
+            end,
+            width_mm,
+            ..
+        } => vec![Prim::Arc {
+            start: pm(start),
+            mid: pm(mid),
+            end: pm(end),
+            half: half(*width_mm),
+        }],
+        Geometry::Circle {
+            center,
+            radius_mm,
+            width_mm,
+            filled,
+        } => {
+            let radius = radius_mm * IU_PER_MM;
+            if *filled {
+                vec![Prim::Disc {
+                    center: pm(center),
+                    radius: radius + half(*width_mm),
+                }]
+            } else {
+                vec![Prim::Ring {
+                    center: pm(center),
+                    radius,
+                    half: half(*width_mm),
+                }]
+            }
+        }
+        Geometry::Rect {
+            corners,
+            width_mm,
+            filled,
+            ..
+        } => {
+            if *filled {
+                vec![Prim::Fill {
+                    rings: vec![ring(corners)],
+                    half: half(*width_mm),
+                }]
+            } else {
+                vec![Prim::Stroke {
+                    points: ring(corners),
+                    half: half(*width_mm),
+                    closed: true,
+                }]
+            }
+        }
+        Geometry::Polygon {
+            polygons,
+            width_mm,
+            filled,
+        } => {
+            if *filled {
+                polygons
+                    .iter()
+                    .map(|poly| Prim::Fill {
+                        rings: std::iter::once(&poly.outline)
+                            .chain(&poly.holes)
+                            .map(|r| ring(r))
+                            .collect(),
+                        half: half(*width_mm),
+                    })
+                    .collect()
+            } else {
+                polygons
+                    .iter()
+                    .flat_map(|poly| std::iter::once(&poly.outline).chain(&poly.holes))
+                    .map(|r| Prim::Stroke {
+                        points: ring(r),
+                        half: half(*width_mm),
+                        closed: true,
+                    })
+                    .collect()
+            }
+        }
+        Geometry::Polyline { points, width_mm } => vec![Prim::Stroke {
+            points: ring(points),
+            half: half(*width_mm),
+            closed: false,
+        }],
+        Geometry::Bezier {
+            points, width_mm, ..
+        } => vec![Prim::Stroke {
+            points: ring(points),
+            half: half(*width_mm),
+            closed: false,
+        }],
+        Geometry::Pad { shapes, .. } => shapes
+            .iter()
+            .flat_map(|s| &s.polygons)
+            .map(|poly| Prim::Fill {
+                rings: vec![ring(poly)],
+                half: 0.0,
+            })
+            .collect(),
+        Geometry::Via {
+            position,
+            diameter_mm,
+            ..
+        } => vec![Prim::Disc {
+            center: pm(position),
+            radius: diameter_mm * IU_PER_MM / 2.0,
+        }],
+        Geometry::Zone { outline, .. } => outline
+            .iter()
+            .map(|poly| Prim::Fill {
+                rings: std::iter::once(&poly.outline)
+                    .chain(&poly.holes)
+                    .map(|r| ring(r))
+                    .collect(),
+                half: 0.0,
+            })
+            .collect(),
+        Geometry::Text { polygon, .. } => match ring(polygon).as_slice() {
+            [a, b, c, d] => vec![Prim::Box {
+                corners: [*a, *b, *c, *d],
+            }],
+            _ => Vec::new(),
+        },
+        Geometry::Image { corners } | Geometry::Barcode { corners } => vec![Prim::Fill {
+            rings: vec![ring(corners)],
+            half: 0.0,
+        }],
+        Geometry::Dimension { shapes, .. } => shapes.iter().flat_map(geometry_prims).collect(),
+        Geometry::Footprint { .. } | Geometry::None => Vec::new(),
+    }
+}
+
+fn dist(a: P, b: P) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// The distance from `p` to the segment `a`–`b`.
+pub(crate) fn segment_distance(a: P, b: P, p: P) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    dist(p, (a.0 + t * dx, a.1 + t * dy))
+}
+
+/// The distance from `p` to a run of points (to the point itself when there is one).
+fn stroke_distance(points: &[P], closed: bool, p: P) -> f64 {
+    match points {
+        [] => f64::INFINITY,
+        [only] => dist(*only, p),
+        _ => {
+            let mut d = points
+                .windows(2)
+                .map(|w| segment_distance(w[0], w[1], p))
+                .fold(f64::INFINITY, f64::min);
+            if closed {
+                d = d.min(segment_distance(points[points.len() - 1], points[0], p));
+            }
+            d
+        }
+    }
+}
+
+/// `PCB_ARC::HitTest` and `EDA_SHAPE::hitTest`'s arc as a distance: to the circle inside the
+/// swept angle, to the nearer end outside it.
+fn arc_distance(start: P, mid: P, end: P, p: P) -> f64 {
+    let ends = dist(start, p).min(dist(end, p));
+    let Some((center, radius)) = circle_through(start, mid, end) else {
+        return stroke_distance(&[start, mid, end], false, p).min(ends);
+    };
+    let angle = |q: P| (q.1 - center.1).atan2(q.0 - center.0);
+    let norm = |a: f64| a.rem_euclid(std::f64::consts::TAU);
+    let (a0, am, a1, ap) = (angle(start), angle(mid), angle(end), angle(p));
+    let span = norm(a1 - a0);
+    // The way round from start to end that passes the middle.
+    let inside = if norm(am - a0) <= span {
+        norm(ap - a0) <= span
+    } else {
+        norm(a0 - ap) <= norm(a0 - a1)
+    };
+    if inside {
+        (dist(center, p) - radius).abs().min(ends)
+    } else {
+        ends
+    }
+}
+
+/// The circle through three points, or `None` when they are in a line.
+fn circle_through(a: P, b: P, c: P) -> Option<(P, f64)> {
+    let d = 2.0 * (a.0 * (b.1 - c.1) + b.0 * (c.1 - a.1) + c.0 * (a.1 - b.1));
+    if d.abs() < 1e-9 {
+        return None;
+    }
+    let sq = |p: P| p.0 * p.0 + p.1 * p.1;
+    let x = (sq(a) * (b.1 - c.1) + sq(b) * (c.1 - a.1) + sq(c) * (a.1 - b.1)) / d;
+    let y = (sq(a) * (c.0 - b.0) + sq(b) * (a.0 - c.0) + sq(c) * (b.0 - a.0)) / d;
+    let center = (x, y);
+    Some((center, dist(center, a)))
+}
+
+/// Even-odd point in polygon over closed rings; a point on an edge counts as inside.
+pub(crate) fn inside_rings(rings: &[Vec<P>], p: P) -> bool {
+    let mut odd = false;
+    for ring in rings {
+        let n = ring.len();
+        if n < 3 {
+            continue;
+        }
+        for k in 0..n {
+            let (a, b) = (ring[k], ring[(k + 1) % n]);
+            if segment_distance(a, b, p) == 0.0 {
+                return true;
+            }
+            if (a.1 > p.1) != (b.1 > p.1) {
+                let x = a.0 + (p.1 - a.1) * (b.0 - a.0) / (b.1 - a.1);
+                if p.0 < x {
+                    odd = !odd;
+                }
+            }
+        }
+    }
+    odd
+}
+
+fn box_corners(r: &Bbox) -> [P; 4] {
+    [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]
+}
+
+fn point_box_distance(p: P, r: &Bbox) -> f64 {
+    let dx = (r[0] - p.0).max(0.0).max(p.0 - r[2]);
+    let dy = (r[1] - p.1).max(0.0).max(p.1 - r[3]);
+    dx.hypot(dy)
+}
+
+/// Whether segments `a`–`b` and `c`–`d` meet, ends included.
+fn segments_meet(a: P, b: P, c: P, d: P) -> bool {
+    let cross = |o: P, p: P, q: P| (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0);
+    let (d1, d2) = (cross(c, d, a), cross(c, d, b));
+    let (d3, d4) = (cross(a, b, c), cross(a, b, d));
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    {
+        return true;
+    }
+    segment_distance(c, d, a) == 0.0
+        || segment_distance(c, d, b) == 0.0
+        || segment_distance(a, b, c) == 0.0
+        || segment_distance(a, b, d) == 0.0
+}
+
+/// The distance from the segment `a`–`b` to the box `r`, zero when they meet.
+fn segment_box_distance(a: P, b: P, r: &Bbox) -> f64 {
+    let contains = |p: P| p.0 >= r[0] && p.0 <= r[2] && p.1 >= r[1] && p.1 <= r[3];
+    if contains(a) || contains(b) {
+        return 0.0;
+    }
+    let corners = box_corners(r);
+    for k in 0..4 {
+        if segments_meet(a, b, corners[k], corners[(k + 1) % 4]) {
+            return 0.0;
+        }
+    }
+    let ends = point_box_distance(a, r).min(point_box_distance(b, r));
+    corners
+        .iter()
+        .map(|c| segment_distance(a, b, *c))
+        .fold(ends, f64::min)
+}
+
+fn stroke_box_distance(points: &[P], closed: bool, r: &Bbox) -> f64 {
+    match points {
+        [] => f64::INFINITY,
+        [only] => point_box_distance(*only, r),
+        _ => {
+            let mut d = points
+                .windows(2)
+                .map(|w| segment_box_distance(w[0], w[1], r))
+                .fold(f64::INFINITY, f64::min);
+            if closed {
+                d = d.min(segment_box_distance(points[points.len() - 1], points[0], r));
+            }
+            d
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arc_distance_inside_and_outside_its_sweep() {
+        // A quarter circle of radius 10 from (10, 0) through (7.07, 7.07) to (0, 10).
+        let (s, m, e) = ((10.0, 0.0), (7.0710678, 7.0710678), (0.0, 10.0));
+        assert!((arc_distance(s, m, e, (0.0, 0.0)) - 10.0).abs() < 1e-6);
+        assert!((arc_distance(s, m, e, (14.0, 14.0)) - (14.0f64.hypot(14.0) - 10.0)).abs() < 1e-6);
+        // Opposite the sweep, the nearer end answers.
+        assert!((arc_distance(s, m, e, (-10.0, 0.0)) - 200f64.sqrt()).abs() < 1e-6);
+        // The same arc the other way round.
+        assert!((arc_distance(e, m, s, (14.0, 14.0)) - (14.0f64.hypot(14.0) - 10.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn even_odd_leaves_a_hole() {
+        let square = |x0: f64, s: f64| vec![(x0, x0), (x0 + s, x0), (x0 + s, x0 + s), (x0, x0 + s)];
+        let rings = vec![square(0.0, 10.0), square(4.0, 2.0)];
+        assert!(inside_rings(&rings, (1.0, 1.0)));
+        assert!(!inside_rings(&rings, (5.0, 5.0)));
+        assert!(!inside_rings(&rings, (11.0, 5.0)));
+        assert!(inside_rings(&rings, (10.0, 5.0)));
+    }
+
+    #[test]
+    fn box_hit_grows_square() {
+        let b = Prim::Box {
+            corners: [(0.0, 0.0), (10.0, 0.0), (10.0, 4.0), (0.0, 4.0)],
+        };
+        assert!(b.hit((5.0, 2.0), 0.0));
+        assert!(!b.hit((10.5, 4.5), 0.0));
+        // The corner of the grown box is square, as `BOX2I::Inflate` makes it.
+        assert!(b.hit((10.9, 4.9), 1.0));
+    }
+
+    #[test]
+    fn fill_touches_a_box_inside_it_and_around_it() {
+        let fill = Prim::Fill {
+            rings: vec![vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]],
+            half: 0.0,
+        };
+        assert!(fill.touches_box(&[4.0, 4.0, 5.0, 5.0], 1));
+        assert!(fill.touches_box(&[-5.0, -5.0, 15.0, 15.0], 1));
+        assert!(!fill.touches_box(&[11.0, 0.0, 12.0, 1.0], 1));
+    }
+}

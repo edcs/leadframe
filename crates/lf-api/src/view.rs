@@ -13,31 +13,7 @@ use lf_geom::{EdaAngle, TransformTrs, Vector2I, iu_to_mm};
 use crate::result::{BoxMm, FieldInfo, FootprintDetail, FootprintSummary, PadInfo, PointMm};
 
 /// The interface's name for an item's type.
-pub fn kind_name(item: &BoardItem) -> &'static str {
-    match item {
-        BoardItem::Footprint(_) => "footprint",
-        BoardItem::Pad(_) => "pad",
-        BoardItem::Track(_) => "track",
-        BoardItem::Arc(_) => "arc",
-        BoardItem::Via(_) => "via",
-        BoardItem::Shape(_) => "shape",
-        BoardItem::Text(_) => "text",
-        BoardItem::Field(_) => "field",
-        BoardItem::TextBox(_) => "text_box",
-        BoardItem::Zone(_) => "zone",
-        BoardItem::Point(_) => "point",
-        BoardItem::Target(_) => "target",
-        BoardItem::Group(_) => "group",
-        BoardItem::Generator(_) => "generator",
-        BoardItem::Constraint(_) => "constraint",
-        BoardItem::DrillChart(_) => "drill_chart",
-        BoardItem::DrillMap(_) => "drill_map",
-        BoardItem::Barcode(_) => "barcode",
-        BoardItem::ReferenceImage(_) => "reference_image",
-        BoardItem::Table(_) => "table",
-        BoardItem::Dimension(_) => "dimension",
-    }
-}
+pub use lf_inspect::kind_name;
 
 pub fn point_mm(p: Vector2I) -> PointMm {
     PointMm {

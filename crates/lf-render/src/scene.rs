@@ -6,6 +6,7 @@
 //! of which item drew which triangles so an edit rebuilds only those.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use lf_board::padstack::{
@@ -19,16 +20,18 @@ use lf_board::{
 mod tests;
 mod text;
 
+use lf_board::net_settings::NetSettings;
 use lf_geom::{TransformTrs, Vector2I};
+use lf_inspect::Inspector;
 
 use crate::layers::{PAD_TECH_LAYERS, RenderLayer, draw_order};
-use crate::tessellate::{ArcGeom, Mesh, Point, bounds_of};
+use crate::tessellate::{ArcGeom, Mesh, Point};
 use lf_board::pad_shape::{
     PadPolygon, effective_hole_shape, round_rect_radius, solder_paste_margin,
     transform_shape_to_polygon,
 };
 use lf_board::text_vars::TextReads;
-use lf_geom::flatten::{arc_points, bezier_points, poly_contours};
+use lf_geom::flatten::{bezier_points, poly_contours};
 use lf_geom::shape_polygon::{RectPlacement, transform_round_chamfered_rect_to_polygon};
 
 /// `ADVANCED_CFG::m_HoleWallThickness`: 0.020 mm, the plating drawn around a hole.
@@ -147,22 +150,9 @@ impl LayerMesh {
     }
 }
 
-/// What picking needs to know about a footprint.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FootprintPick {
-    /// On the front: `F.Cu` is its layer.
-    pub front: bool,
-    /// The edges of its courtyard on its own side (or the other side when its own has none),
-    /// when they close.
-    pub courtyard: Option<Vec<(Point, Point)>>,
-    /// The bounds of everything it drew.
-    pub bounds: Option<[f64; 4]>,
-}
-
 #[derive(Debug, Clone, Default)]
 struct OwnerInfo {
     layers: BTreeSet<RenderLayer>,
-    footprint: Option<FootprintPick>,
     /// How many polygon fills the tessellator refused while drawing it.
     dropped_polygons: u32,
     /// What its texts read from other footprints and from the board.
@@ -183,6 +173,9 @@ pub struct Scene {
     text_variables: BTreeMap<String, String>,
     /// The title block and board properties the scene's text last resolved against.
     board_vars: (TitleBlock, BTreeMap<String, String>),
+    /// The query core's index of the same board, for picking, built the first time it is
+    /// asked for: a scene drawn once for a picture never needs it.
+    inspector: OnceLock<Inspector>,
 }
 
 impl Scene {
@@ -202,6 +195,7 @@ impl Scene {
             order: draw_order(PcbLayerId::F_CU),
             text_variables: text_variables.clone(),
             board_vars: (board.title_block.clone(), board.properties.clone()),
+            inspector: OnceLock::new(),
         };
         let vars = scene.text_variables.clone();
         let ctx = Context::new(board, &vars);
@@ -225,7 +219,13 @@ impl Scene {
     /// scene is rebuilt whole when they changed, so every layer gets a fresh stamp.
     pub fn set_text_variables(&mut self, board: &Board, text_variables: &BTreeMap<String, String>) {
         if *text_variables != self.text_variables {
+            // The index survives, with its net settings; only its text is measured again.
+            let inspector = self.inspector.take();
             *self = Scene::build_with_variables(board, text_variables);
+            if let Some(mut inspector) = inspector {
+                inspector.set_text_variables(board, text_variables.clone());
+                let _ = self.inspector.set(inspector);
+            }
         }
     }
 
@@ -250,6 +250,9 @@ impl Scene {
     /// footprint only. An id may be a top-level item or a footprint's child (which rebuilds the
     /// whole footprint), and may name an item that is new or has gone.
     pub fn update_items(&mut self, board: &Board, ids: &[ItemId]) {
+        if let Some(inspector) = self.inspector.get_mut() {
+            inspector.update(board, ids);
+        }
         let mut owners = BTreeSet::new();
         let mut unknown = Vec::new();
         for id in ids {
@@ -341,6 +344,27 @@ impl Scene {
         }
     }
 
+    /// The query core's index of the board the scene drew, with the scene's text variables,
+    /// kept up to date by [`Scene::update_items`]. The first call builds it from `board`, which
+    /// must be the board the scene drew. Its net settings start empty.
+    pub fn inspector(&self, board: &Board) -> &Inspector {
+        self.inspector.get_or_init(|| {
+            Inspector::with_text_variables(
+                board,
+                NetSettings::default(),
+                self.text_variables.clone(),
+            )
+        })
+    }
+
+    /// [`Scene::inspector`], to give it the project's net settings.
+    pub fn inspector_mut(&mut self, board: &Board) -> &mut Inspector {
+        self.inspector(board);
+        self.inspector
+            .get_mut()
+            .expect("`inspector` has just built it")
+    }
+
     /// The mesh of one drawing layer, if anything has drawn on it.
     pub fn mesh(&self, layer: RenderLayer) -> Option<&LayerMesh> {
         self.layers.get(&layer)
@@ -349,16 +373,6 @@ impl Scene {
     /// Every drawing layer, back to front: KiCad's order with `F.Cu` the active layer.
     pub fn draw_order(&self) -> &[RenderLayer] {
         &self.order
-    }
-
-    /// What picking knows about a footprint the scene drew.
-    pub(crate) fn footprint_pick(&self, id: &ItemId) -> Option<&FootprintPick> {
-        self.owners.get(id).and_then(|o| o.footprint.as_ref())
-    }
-
-    /// The layers a top-level item drew on.
-    pub(crate) fn drawn_layers(&self, id: &ItemId) -> Option<&BTreeSet<RenderLayer>> {
-        self.owners.get(id).map(|o| &o.layers)
     }
 
     /// Draws one top-level item and returns the layers it drew on.
@@ -371,11 +385,9 @@ impl Scene {
             owner,
             drawn: BTreeSet::new(),
             transform: None,
-            bounds: None,
             dropped: 0,
             reads: TextReads::default(),
         };
-        let mut footprint = None;
         match item {
             BoardItem::Footprint(fp) => {
                 for child in fp.pads.iter().chain(&fp.drawings).chain(&fp.zones) {
@@ -385,12 +397,6 @@ impl Scene {
                     self.parents.insert(*child, owner);
                 }
                 draw_footprint(ctx, &mut sink, fp);
-                footprint = Some(FootprintPick {
-                    front: !fp.is_flipped(),
-                    courtyard: courtyard_edges(ctx, fp),
-                    // `GetBoundingBox` starts from the footprint's position.
-                    bounds: Some(merge_point(sink.bounds, point(fp.position()))),
-                });
             }
             other => draw_item(ctx, &mut sink, other, None),
         }
@@ -399,7 +405,6 @@ impl Scene {
             owner,
             OwnerInfo {
                 layers: drawn.clone(),
-                footprint,
                 dropped_polygons,
                 reads,
                 readable: readable_values(ctx.board, &owner),
@@ -498,7 +503,6 @@ struct Sink<'a> {
     drawn: BTreeSet<RenderLayer>,
     /// The footprint transform the primitives are drawn through, if any.
     transform: Option<TransformTrs>,
-    bounds: Option<[f64; 4]>,
     /// Polygon fills the tessellator refused while this item drew.
     dropped: u32,
     /// What the texts this item drew read from outside it.
@@ -525,14 +529,6 @@ impl Sink<'_> {
                 *v = [x as f32, y as f32];
             }
         }
-        if let Some([x0, y0, x1, y1]) =
-            bounds_of(&target.mesh.vertices, &target.mesh.indices[i0..i1])
-        {
-            self.bounds = Some(match self.bounds {
-                None => [x0, y0, x1, y1],
-                Some(b) => [b[0].min(x0), b[1].min(y0), b[2].max(x1), b[3].max(y1)],
-            });
-        }
         match target.spans.last_mut() {
             Some(last)
                 if !last.dead && last.owner == self.owner && last.vertices.1 as usize == v0 =>
@@ -548,14 +544,6 @@ impl Sink<'_> {
             }),
         }
         self.drawn.insert(layer);
-    }
-}
-
-/// Bounds grown to take in a point.
-fn merge_point(bounds: Option<[f64; 4]>, p: Point) -> [f64; 4] {
-    match bounds {
-        None => [p.0, p.1, p.0, p.1],
-        Some(b) => [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)],
     }
 }
 
@@ -1017,91 +1005,4 @@ fn draw_zone(ctx: &Context, sink: &mut Sink, zone: &Zone) {
         sink.draw(RenderLayer::Zone(*layer), |m| m.add_polygons(&contours));
     }
     sink.transform = previous;
-}
-
-/// The edges of a footprint's courtyard, in board units, when they close: its own side's
-/// courtyard, or the other side's when its own has none.
-fn courtyard_edges(ctx: &Context, fp: &Footprint) -> Option<Vec<(Point, Point)>> {
-    let (own, other) = if fp.is_flipped() {
-        (PcbLayerId::B_CRTYD, PcbLayerId::F_CRTYD)
-    } else {
-        (PcbLayerId::F_CRTYD, PcbLayerId::B_CRTYD)
-    };
-    [own, other]
-        .into_iter()
-        .map(|layer| courtyard_on(ctx, fp, layer))
-        .find(|edges| !edges.is_empty())
-        .filter(|edges| closes(edges))
-}
-
-fn courtyard_on(ctx: &Context, fp: &Footprint, layer: PcbLayerId) -> Vec<(Point, Point)> {
-    let err = ctx.max_error;
-    let t = &fp.transform;
-    let map = |p: Point| t.apply_f64(p.0, p.1);
-    let mut edges = Vec::new();
-    let ring = |pts: &[Point], closed: bool, edges: &mut Vec<(Point, Point)>| {
-        for w in pts.windows(2) {
-            edges.push((map(w[0]), map(w[1])));
-        }
-        if closed && pts.len() > 2 {
-            edges.push((map(pts[pts.len() - 1]), map(pts[0])));
-        }
-    };
-    for id in &fp.drawings {
-        let Some(BoardItem::Shape(shape)) = ctx.board.item(id) else {
-            continue;
-        };
-        if shape.layer != layer {
-            continue;
-        }
-        let (s, e) = (point(shape.start), point(shape.end));
-        match shape.kind {
-            ShapeKind::Segment => ring(&[s, e], false, &mut edges),
-            ShapeKind::Rectangle => ring(&[s, (e.0, s.1), e, (s.0, e.1)], true, &mut edges),
-            // The exact ends are kept so neighbouring edges meet.
-            ShapeKind::Arc => ring(
-                &arc_points(s, point(shape.arc_mid), e, err),
-                false,
-                &mut edges,
-            ),
-            ShapeKind::Circle => {
-                let r = (e.0 - s.0).hypot(e.1 - s.1);
-                if let Some(arc) =
-                    ArcGeom::around(s, (s.0 + r, s.1), (s.0 - r, s.1), (s.0 + r, s.1))
-                {
-                    let mut pts = arc.flatten(err);
-                    pts.pop();
-                    ring(&pts, true, &mut edges);
-                }
-            }
-            ShapeKind::Poly => {
-                for c in poly_contours(&shape.poly, err) {
-                    ring(&c, true, &mut edges);
-                }
-            }
-            ShapeKind::Bezier => {
-                let pts =
-                    bezier_points([s, point(shape.bezier_c1), point(shape.bezier_c2), e], err);
-                ring(&pts, false, &mut edges);
-            }
-            ShapeKind::Ellipse | ShapeKind::EllipseArc => {
-                let arc = shape.kind == ShapeKind::EllipseArc;
-                ring(&shape.ellipse.points(arc, err), !arc, &mut edges);
-            }
-        }
-    }
-    edges.retain(|(a, b)| a != b);
-    edges
-}
-
-/// Whether edges close: every end is shared by an even number of edges, to within a
-/// nanometre.
-fn closes(edges: &[(Point, Point)]) -> bool {
-    let key = |p: Point| (p.0.round() as i64, p.1.round() as i64);
-    let mut ends: HashMap<(i64, i64), usize> = HashMap::new();
-    for (a, b) in edges {
-        *ends.entry(key(*a)).or_default() += 1;
-        *ends.entry(key(*b)).or_default() += 1;
-    }
-    !edges.is_empty() && ends.values().all(|n| n % 2 == 0)
 }

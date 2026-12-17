@@ -1,0 +1,969 @@
+// Ported from KiCad: pcbnew/board.cpp (BOARD::Visit), pcbnew/footprint.cpp (FOOTPRINT::Visit, FOOTPRINT::GetBoundingBox, FOOTPRINT::GetBoundingHull, FOOTPRINT::IsOnLayer), pcbnew/collectors.cpp (GENERAL_COLLECTOR::AllBoardItems) @ 2608f6001b
+// Deliberate differences: KiCad walks the whole board for every hit test; here an `Inspector` keeps each item's bounding box in a uniform grid, and the order `BOARD::Visit` reaches items in with `AllBoardItems`, and both are updated by the IDs a change touched. Constraints, which `AllBoardItems` doesn't scan, come last in their footprint's and the board's lists, for `find`. A footprint's bounding box includes every visible field, since the viewer's layer visibility isn't known here. Its hull is built from each child's shape points, a stroke's width added as eight points around each point and a circle as sixteen, rather than from `TransformShapeToPolygon` at `ARC_LOW_DEF`; text contributes its box. A child edit rebuilds its whole footprint. Text that reads another footprint (`${REF:TOKEN}`) or the board's title block keeps its old box until it, or its footprint, changes. Groups and generators have no box of their own here: `find` takes the box around their members when it reports them.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The `Inspector`: the query core's index of a board. It keeps each item's bounding box in a
+//! grid, the order KiCad's collector visits items in, each footprint's hull, and the project's
+//! net settings and text variables.
+
+use std::collections::BTreeMap;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use lf_board::net_settings::{CompiledNetSettings, NetSettings};
+use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, LayerSet, PcbLayerId};
+use lf_geom::IU_PER_MM;
+use lf_geom::flatten::chain_points;
+
+use crate::frame::{Frame, ResolvedFrame};
+use crate::geometry::{
+    Geometry, GeometryOptions, footprint_owners, is_approximate_with_variables,
+    item_geometry_with_variables,
+};
+use crate::hit::{P, Prim, item_prims};
+use crate::query::{item_net, kind_name};
+
+/// An axis-aligned box in board units: `[x_min, y_min, x_max, y_max]`.
+pub(crate) type Bbox = [f64; 4];
+
+pub(crate) fn bbox_union(a: Option<Bbox>, b: Option<Bbox>) -> Option<Bbox> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some([
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+pub(crate) fn bbox_around(c: P, half: f64) -> Bbox {
+    [c.0 - half, c.1 - half, c.0 + half, c.1 + half]
+}
+
+pub(crate) fn bbox_contains(b: &Bbox, p: P) -> bool {
+    p.0 >= b[0] && p.0 <= b[2] && p.1 >= b[1] && p.1 <= b[3]
+}
+
+pub(crate) fn bbox_intersects(a: &Bbox, b: &Bbox) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
+pub(crate) fn bbox_inflate(b: &Bbox, by: f64) -> Bbox {
+    [b[0] - by, b[1] - by, b[2] + by, b[3] + by]
+}
+
+/// What the index knows about one item.
+#[derive(Debug, Clone)]
+pub(crate) struct Entry {
+    /// `GetBoundingBox()`, in board units, rounded to the nanometre.
+    pub bbox: Option<Bbox>,
+    /// The box the grid holds it under: for a footprint, its bounding box and its hull's.
+    pub reach: Option<Bbox>,
+    /// `GetLayerSet()`.
+    pub layers: LayerSet,
+    /// Its kind, as `find` names it.
+    pub kind: &'static str,
+    /// The net it carries, if it carries one.
+    pub net: Option<String>,
+}
+
+/// What hit testing a footprint needs, built with its children.
+#[derive(Debug, Clone)]
+pub(crate) struct FootprintCache {
+    /// `GetBoundingBox( false )`: without its text.
+    pub bbox_no_text: Bbox,
+    /// `GetBoundingHull`: a convex ring, or one or two points when it is degenerate.
+    pub hull: Vec<P>,
+    /// The layers its pads, zones, fields and drawings are on (`FOOTPRINT::IsOnLayer`).
+    pub layers: LayerSet,
+}
+
+/// A zone's shapes, flattened once: hit tests read them on every click.
+#[derive(Debug, Clone)]
+pub(crate) struct ZoneCache {
+    /// Its outline, as `crate::hit` reads it.
+    pub outline: Vec<Prim>,
+    /// Each filled layer's polygons, indexed for point tests.
+    pub fills: Vec<(PcbLayerId, Vec<BandedPolygon>)>,
+}
+
+/// A polygon (closed rings, read even-odd) with its edges sorted into horizontal bands, so a
+/// point test reads only the edges level with the point. Zone fills can have many thousands.
+#[derive(Debug, Clone)]
+pub(crate) struct BandedPolygon {
+    bbox: Bbox,
+    band: f64,
+    bands: Vec<Vec<(P, P)>>,
+}
+
+impl BandedPolygon {
+    pub fn new(rings: &[Vec<P>]) -> BandedPolygon {
+        let mut edges = Vec::new();
+        let mut bbox = None;
+        for ring in rings.iter().filter(|r| r.len() >= 3) {
+            for k in 0..ring.len() {
+                edges.push((ring[k], ring[(k + 1) % ring.len()]));
+                bbox = bbox_union(bbox, Some(bbox_around(ring[k], 0.0)));
+            }
+        }
+        let Some(bbox) = bbox else {
+            return BandedPolygon {
+                bbox: [0.0, 0.0, -1.0, -1.0],
+                band: 1.0,
+                bands: Vec::new(),
+            };
+        };
+        let count = (edges.len() / 8).clamp(1, 8192);
+        let band = ((bbox[3] - bbox[1]) / count as f64).max(1.0);
+        let index = |y: f64| (((y - bbox[1]) / band) as usize).min(count - 1);
+        let mut bands = vec![Vec::new(); count];
+        for (a, b) in edges {
+            for list in &mut bands[index(a.1.min(b.1))..=index(a.1.max(b.1))] {
+                list.push((a, b));
+            }
+        }
+        BandedPolygon { bbox, band, bands }
+    }
+
+    /// Even-odd point in polygon; a point on an edge counts as inside.
+    pub fn contains(&self, p: P) -> bool {
+        if self.bands.is_empty() || !bbox_contains(&self.bbox, p) {
+            return false;
+        }
+        let k = (((p.1 - self.bbox[1]) / self.band) as usize).min(self.bands.len() - 1);
+        let mut odd = false;
+        for &(a, b) in &self.bands[k] {
+            if crate::hit::segment_distance(a, b, p) == 0.0 {
+                return true;
+            }
+            if (a.1 > p.1) != (b.1 > p.1) {
+                let x = a.0 + (p.1 - a.1) * (b.0 - a.0) / (b.1 - a.1);
+                if p.0 < x {
+                    odd = !odd;
+                }
+            }
+        }
+        odd
+    }
+}
+
+/// A uniform grid of item boxes. An item that spans too many cells is kept in one list that
+/// every query reads.
+#[derive(Debug, Clone)]
+struct Grid {
+    cell: f64,
+    cells: FxHashMap<(i32, i32), Vec<ItemId>>,
+    big: FxHashSet<ItemId>,
+    placed: FxHashMap<ItemId, Placement>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Placement {
+    Cells([i32; 4]),
+    Big,
+}
+
+/// The most cells an item may cover before it goes in the shared list.
+const MAX_CELLS: i64 = 256;
+
+impl Grid {
+    fn new(cell: f64) -> Grid {
+        Grid {
+            cell,
+            cells: FxHashMap::default(),
+            big: FxHashSet::default(),
+            placed: FxHashMap::default(),
+        }
+    }
+
+    fn span(&self, b: &Bbox) -> [i32; 4] {
+        let c = |v: f64| (v / self.cell).floor().clamp(-1e9, 1e9) as i32;
+        [c(b[0]), c(b[1]), c(b[2]), c(b[3])]
+    }
+
+    fn insert(&mut self, id: ItemId, b: &Bbox) {
+        let s = self.span(b);
+        if self.cells_spanned(b) > MAX_CELLS {
+            self.big.insert(id);
+            self.placed.insert(id, Placement::Big);
+            return;
+        }
+        for x in s[0]..=s[2] {
+            for y in s[1]..=s[3] {
+                self.cells.entry((x, y)).or_default().push(id);
+            }
+        }
+        self.placed.insert(id, Placement::Cells(s));
+    }
+
+    fn remove(&mut self, id: &ItemId) {
+        match self.placed.remove(id) {
+            Some(Placement::Big) => {
+                self.big.remove(id);
+            }
+            Some(Placement::Cells(s)) => {
+                for x in s[0]..=s[2] {
+                    for y in s[1]..=s[3] {
+                        if let Some(list) = self.cells.get_mut(&(x, y)) {
+                            list.retain(|i| i != id);
+                            if list.is_empty() {
+                                self.cells.remove(&(x, y));
+                            }
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// How many cells `b` spans.
+    fn cells_spanned(&self, b: &Bbox) -> i64 {
+        let s = self.span(b);
+        (i64::from(s[2]) - i64::from(s[0]) + 1) * (i64::from(s[3]) - i64::from(s[1]) + 1)
+    }
+
+    /// Whether `b` spans more cells than a quarter of those in use.
+    fn spans_most(&self, b: &Bbox) -> bool {
+        self.cells_spanned(b) > (self.cells.len() / 4).max(64) as i64
+    }
+
+    /// Every item whose cell overlaps `b`, possibly more than once, in no order.
+    fn query(&self, b: &Bbox, out: &mut Vec<ItemId>) {
+        out.extend(self.big.iter().copied());
+        let s = self.span(b);
+        if self.cells_spanned(b) > self.cells.len() as i64 {
+            for ((x, y), list) in &self.cells {
+                if *x >= s[0] && *x <= s[2] && *y >= s[1] && *y <= s[3] {
+                    out.extend(list.iter().copied());
+                }
+            }
+            return;
+        }
+        for x in s[0]..=s[2] {
+            for y in s[1]..=s[3] {
+                if let Some(list) = self.cells.get(&(x, y)) {
+                    out.extend(list.iter().copied());
+                }
+            }
+        }
+    }
+}
+
+/// The query core's view of a board: a spatial index of its items, the order KiCad's collector
+/// reaches them in, the project's net settings and text variables. Build it once with
+/// [`Inspector::new`] and keep it current with [`Inspector::update`] after every change.
+#[derive(Debug, Clone)]
+pub struct Inspector {
+    nets: CompiledNetSettings,
+    variables: BTreeMap<String, String>,
+    /// Each footprint child's footprint.
+    owners: FxHashMap<ItemId, ItemId>,
+    /// Each footprint's children, as the index last saw them.
+    children: FxHashMap<ItemId, Vec<ItemId>>,
+    entries: FxHashMap<ItemId, Entry>,
+    footprints: FxHashMap<ItemId, FootprintCache>,
+    zones: FxHashMap<ItemId, ZoneCache>,
+    grid: Grid,
+    /// Every item in the order `BOARD::Visit` reaches it with `AllBoardItems`.
+    visit: Vec<ItemId>,
+    /// Each item's place in `visit`.
+    rank: FxHashMap<ItemId, u32>,
+}
+
+impl Inspector {
+    /// Indexes every item on the board.
+    pub fn new(board: &Board, nets: NetSettings) -> Inspector {
+        Inspector::with_text_variables(board, nets, BTreeMap::new())
+    }
+
+    /// [`Inspector::new`] with the project's text variables, which text resolves `${NAME}`
+    /// against before it is measured.
+    pub fn with_text_variables(
+        board: &Board,
+        nets: NetSettings,
+        variables: BTreeMap<String, String>,
+    ) -> Inspector {
+        let mut inspector = Inspector {
+            nets: CompiledNetSettings::new(nets),
+            variables,
+            owners: FxHashMap::default(),
+            children: FxHashMap::default(),
+            entries: FxHashMap::default(),
+            footprints: FxHashMap::default(),
+            zones: FxHashMap::default(),
+            grid: Grid::new(IU_PER_MM),
+            visit: Vec::new(),
+            rank: FxHashMap::default(),
+        };
+        inspector.rebuild(board);
+        inspector
+    }
+
+    fn rebuild(&mut self, board: &Board) {
+        self.owners = footprint_owners(board).into_iter().collect();
+        self.children.clear();
+        self.entries.clear();
+        self.footprints.clear();
+        self.zones.clear();
+        self.rebuild_order(board);
+        let page = page_frame(board);
+        for child in &board.children {
+            let BoardChild::Item(id) = child else {
+                continue;
+            };
+            match board.item(id) {
+                Some(BoardItem::Footprint(fp)) => self.compute_footprint(board, &page, id, fp),
+                Some(_) => {
+                    self.compute_entry(board, &page, id, None);
+                }
+                None => {}
+            }
+        }
+        // A cell about twice the mean spacing of the items, from a millimetre... to ten
+        // centimetres.
+        let mut extent: Option<Bbox> = None;
+        let mut count = 0usize;
+        for entry in self.entries.values() {
+            if let Some(r) = entry.reach {
+                extent = bbox_union(extent, Some(r));
+                count += 1;
+            }
+        }
+        let cell = match extent {
+            Some(e) if count > 0 => {
+                let area = ((e[2] - e[0]) * (e[3] - e[1])).max(1.0);
+                (2.0 * (area / count as f64).sqrt()).clamp(0.05 * IU_PER_MM, 100.0 * IU_PER_MM)
+            }
+            _ => IU_PER_MM,
+        };
+        self.grid = Grid::new(cell);
+        for (id, entry) in &self.entries {
+            if let Some(r) = entry.reach {
+                self.grid.insert(*id, &r);
+            }
+        }
+    }
+
+    /// Brings the index up to date with the board after the items `ids` changed: added,
+    /// edited or removed. A footprint's ID covers its children; a child's ID rebuilds its
+    /// footprint.
+    pub fn update(&mut self, board: &Board, ids: &[ItemId]) {
+        let mut footprints: FxHashSet<ItemId> = FxHashSet::default();
+        let mut top_level: FxHashSet<ItemId> = FxHashSet::default();
+        let mut reorder = false;
+        let mut unknown = Vec::new();
+        for id in ids {
+            let now = board.item(id);
+            if now.is_none() || !self.rank.contains_key(id) {
+                reorder = true;
+            }
+            if matches!(now, Some(BoardItem::Footprint(_))) || self.children.contains_key(id) {
+                footprints.insert(*id);
+                reorder = true;
+            } else if let Some(owner) = self.owners.get(id) {
+                footprints.insert(*owner);
+            } else if now.is_some() && !self.entries.contains_key(id) {
+                unknown.push(*id);
+            } else {
+                top_level.insert(*id);
+            }
+        }
+        // An item the index hasn't seen may be a footprint's new child.
+        if !unknown.is_empty() {
+            let owners = footprint_owners(board);
+            for id in unknown {
+                match owners.get(&id) {
+                    Some(owner) => {
+                        footprints.insert(*owner);
+                        reorder = true;
+                    }
+                    None => {
+                        top_level.insert(id);
+                    }
+                }
+            }
+        }
+
+        let page = page_frame(board);
+        for fp_id in &footprints {
+            for child in self.children.remove(fp_id).unwrap_or_default() {
+                self.owners.remove(&child);
+                self.remove_entry(&child);
+            }
+            self.remove_entry(fp_id);
+            self.footprints.remove(fp_id);
+            if let Some(BoardItem::Footprint(fp)) = board.item(fp_id) {
+                for child in footprint_children(fp) {
+                    self.owners.insert(child, *fp_id);
+                }
+                self.compute_footprint(board, &page, fp_id, fp);
+                self.place(fp_id);
+                for child in self.children.get(fp_id).cloned().unwrap_or_default() {
+                    self.place(&child);
+                }
+            }
+        }
+        for id in &top_level {
+            self.remove_entry(id);
+            if board.item(id).is_some() {
+                self.compute_entry(board, &page, id, None);
+                self.place(id);
+            }
+        }
+        if reorder {
+            self.rebuild_order(board);
+        }
+    }
+
+    /// Replaces the project's net settings.
+    pub fn set_net_settings(&mut self, nets: NetSettings) {
+        self.nets = CompiledNetSettings::new(nets);
+    }
+
+    /// The project's net settings.
+    pub fn net_settings(&self) -> &NetSettings {
+        self.nets.settings()
+    }
+
+    /// `GetEffectiveNetClass` for a net: the names of its classes, with the patterns compiled
+    /// once.
+    pub fn net_classes(&self, net: &str) -> Vec<String> {
+        self.nets.effective_classes(net)
+    }
+
+    /// Replaces the project's text variables and measures the board's text again with them.
+    /// Only the items whose shape is measured from text (texts, fields and dimensions) are
+    /// measured again, with their footprints; the rest of the index and the net settings stay.
+    pub fn set_text_variables(&mut self, board: &Board, variables: BTreeMap<String, String>) {
+        if variables != self.variables {
+            self.variables = variables;
+            let ids: Vec<ItemId> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| matches!(e.kind, "text" | "field" | "dimension"))
+                .map(|(id, _)| *id)
+                .collect();
+            self.update(board, &ids);
+        }
+    }
+
+    /// The project's text variables.
+    pub fn text_variables(&self) -> &BTreeMap<String, String> {
+        &self.variables
+    }
+
+    /// The footprint that owns an item, if one does.
+    pub fn owner(&self, id: &ItemId) -> Option<&ItemId> {
+        self.owners.get(id)
+    }
+
+    /// [`crate::item_geometry`], with the owner from the index and the project's text
+    /// variables.
+    pub fn geometry(
+        &self,
+        board: &Board,
+        id: &ItemId,
+        frame: &ResolvedFrame,
+        opts: &GeometryOptions,
+    ) -> Option<Geometry> {
+        item_geometry_with_variables(board, id, self.owner(id), frame, opts, &self.variables)
+    }
+
+    /// [`crate::is_approximate`], with the owner from the index and the project's text
+    /// variables.
+    pub fn is_approximate(&self, board: &Board, id: &ItemId) -> bool {
+        is_approximate_with_variables(board, id, self.owner(id), &self.variables)
+    }
+
+    pub(crate) fn entry(&self, id: &ItemId) -> Option<&Entry> {
+        self.entries.get(id)
+    }
+
+    pub(crate) fn footprint_cache(&self, id: &ItemId) -> Option<&FootprintCache> {
+        self.footprints.get(id)
+    }
+
+    pub(crate) fn visit_order(&self) -> &[ItemId] {
+        &self.visit
+    }
+
+    /// The items whose box may overlap `b`, each once, in visit order.
+    pub(crate) fn candidates(&self, b: &Bbox) -> Vec<ItemId> {
+        let overlaps = |id: &ItemId| {
+            self.entries
+                .get(id)
+                .and_then(|e| e.reach)
+                .is_some_and(|r| bbox_intersects(&r, b))
+        };
+        // Over much of the board, one pass in order beats gathering and sorting.
+        if self.grid.spans_most(b) {
+            return self
+                .visit
+                .iter()
+                .filter(|id| overlaps(id))
+                .copied()
+                .collect();
+        }
+        let mut found = Vec::new();
+        self.grid.query(b, &mut found);
+        let mut ranked: Vec<(u32, ItemId)> = found
+            .into_iter()
+            .filter(overlaps)
+            .filter_map(|id| self.rank.get(&id).map(|r| (*r, id)))
+            .collect();
+        ranked.sort_unstable_by_key(|(r, _)| *r);
+        ranked.dedup_by_key(|(r, _)| *r);
+        ranked.into_iter().map(|(_, id)| id).collect()
+    }
+
+    fn remove_entry(&mut self, id: &ItemId) {
+        self.entries.remove(id);
+        self.zones.remove(id);
+        self.grid.remove(id);
+    }
+
+    fn place(&mut self, id: &ItemId) {
+        if let Some(r) = self.entries.get(id).and_then(|e| e.reach) {
+            self.grid.insert(*id, &r);
+        }
+    }
+
+    /// An item's shape, as hit testing and `find` read it.
+    pub(crate) fn zone_cache(&self, id: &ItemId) -> Option<&ZoneCache> {
+        self.zones.get(id)
+    }
+
+    pub(crate) fn prims(&self, board: &Board, id: &ItemId) -> Vec<Prim> {
+        if let Some(cache) = self.zones.get(id) {
+            return cache.outline.clone();
+        }
+        if let Some(cache) = self.footprints.get(id) {
+            return vec![Prim::Fill {
+                rings: vec![cache.hull.clone()],
+                half: 0.0,
+            }];
+        }
+        item_prims(
+            board,
+            id,
+            self.owner(id),
+            &page_frame(board),
+            &self.variables,
+        )
+    }
+
+    /// Computes a top-level item's entry, or a footprint child's (`owner`); returns its
+    /// shape.
+    fn compute_entry(
+        &mut self,
+        board: &Board,
+        page: &ResolvedFrame,
+        id: &ItemId,
+        owner: Option<&ItemId>,
+    ) -> Vec<Prim> {
+        let max_error = max_error(board);
+        let prims = match board.item(id) {
+            Some(BoardItem::Group(_) | BoardItem::Generator(_) | BoardItem::Constraint(_))
+            | None => Vec::new(),
+            Some(_) => item_prims(board, id, owner, page, &self.variables),
+        };
+        let mut bbox = None;
+        for prim in &prims {
+            bbox = bbox_union(bbox, prim.bbox(max_error));
+        }
+        if let Some(BoardItem::Dimension(dim)) = board.item(id) {
+            let t = owner.and_then(|o| match board.item(o) {
+                Some(BoardItem::Footprint(fp)) => Some(&fp.transform),
+                _ => None,
+            });
+            for p in [dim.board_start(t), dim.board_end(t)] {
+                bbox = bbox_union(
+                    bbox,
+                    Some(bbox_around((f64::from(p.x), f64::from(p.y)), 0.0)),
+                );
+            }
+        }
+        if let Some(BoardItem::Zone(zone)) = board.item(id) {
+            let fills = zone
+                .filled
+                .iter()
+                .map(|(layer, set)| {
+                    let polys = set
+                        .polys
+                        .iter()
+                        .map(|poly| {
+                            let rings: Vec<Vec<P>> =
+                                poly.iter().map(|c| chain_points(c, max_error)).collect();
+                            BandedPolygon::new(&rings)
+                        })
+                        .collect();
+                    (*layer, polys)
+                })
+                .collect();
+            self.zones.insert(
+                *id,
+                ZoneCache {
+                    outline: prims.clone(),
+                    fills,
+                },
+            );
+        }
+        let bbox = bbox.map(round_out);
+        self.entries.insert(
+            *id,
+            Entry {
+                bbox,
+                reach: bbox,
+                layers: board.item_layer_set(id),
+                kind: board.item(id).map_or("", kind_name),
+                net: board.item(id).and_then(item_net).map(str::to_string),
+            },
+        );
+        prims
+    }
+
+    /// Computes a footprint's children, then the footprint: `GetBoundingBox`,
+    /// `GetBoundingBox( false )` and `GetBoundingHull`.
+    fn compute_footprint(
+        &mut self,
+        board: &Board,
+        page: &ResolvedFrame,
+        fp_id: &ItemId,
+        fp: &Footprint,
+    ) {
+        let max_error = max_error(board);
+        let anchor = (f64::from(fp.position().x), f64::from(fp.position().y));
+        // `bbox.Inflate( pcbIUScale.mmToIU( 0.25 ) )`: a minimum size.
+        let mut bbox = Some(bbox_around(anchor, 0.25 * IU_PER_MM));
+        let mut no_text = bbox;
+        let mut texts: Option<Bbox> = None;
+        let mut hull_points: Vec<P> = Vec::new();
+        let mut layers = LayerSet::new();
+        let children = footprint_children(fp);
+
+        for id in &fp.drawings {
+            let prims = self.compute_entry(board, page, id, Some(fp_id));
+            let Some(item) = board.item(id) else {
+                continue;
+            };
+            layers.0 |= board.item_layer_set(id).0;
+            let item_box = self.entries.get(id).and_then(|e| e.bbox);
+            match item {
+                // The reference image's box only counts in the footprint editor.
+                BoardItem::ReferenceImage(_) => continue,
+                BoardItem::Text(_) => texts = bbox_union(texts, item_box),
+                BoardItem::Dimension(_) => bbox = bbox_union(bbox, item_box),
+                _ => {
+                    bbox = bbox_union(bbox, item_box);
+                    let annotation = matches!(
+                        board.item_layer_set(id).seq().first(),
+                        Some(&PcbLayerId::CMTS_USER)
+                            | Some(&PcbLayerId::DWGS_USER)
+                            | Some(&PcbLayerId::ECO1_USER)
+                            | Some(&PcbLayerId::ECO2_USER)
+                    );
+                    if !annotation {
+                        no_text = bbox_union(no_text, item_box);
+                    }
+                }
+            }
+            for prim in &prims {
+                prim.hull_points(&mut hull_points, max_error);
+            }
+        }
+        for id in &fp.pads {
+            let prims = self.compute_entry(board, page, id, Some(fp_id));
+            layers.0 |= board.item_layer_set(id).0;
+            let item_box = self.entries.get(id).and_then(|e| e.bbox);
+            bbox = bbox_union(bbox, item_box);
+            no_text = bbox_union(no_text, item_box);
+            for prim in &prims {
+                prim.hull_points(&mut hull_points, max_error);
+            }
+        }
+        for id in &fp.zones {
+            self.compute_entry(board, page, id, Some(fp_id));
+            layers.0 |= board.item_layer_set(id).0;
+            let item_box = self.entries.get(id).and_then(|e| e.bbox);
+            bbox = bbox_union(bbox, item_box);
+            no_text = bbox_union(no_text, item_box);
+            // The hull takes a zone's fill, not its outline.
+            if let Some(BoardItem::Zone(zone)) = board.item(id) {
+                for set in zone.filled.values() {
+                    for poly in &set.polys {
+                        if let Some(outline) = poly.first() {
+                            hull_points.extend(
+                                outline
+                                    .points
+                                    .iter()
+                                    .map(|p| (f64::from(p.x), f64::from(p.y))),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for id in &fp.points {
+            self.compute_entry(board, page, id, Some(fp_id));
+            let item_box = self.entries.get(id).and_then(|e| e.bbox);
+            bbox = bbox_union(bbox, item_box);
+            no_text = bbox_union(no_text, item_box);
+        }
+        for id in &fp.fields {
+            self.compute_entry(board, page, id, Some(fp_id));
+            layers.0 |= board.item_layer_set(id).0;
+            if let Some(BoardItem::Field(field)) = board.item(id)
+                && field.text.text.visible
+            {
+                texts = bbox_union(texts, self.entries.get(id).and_then(|e| e.bbox));
+            }
+        }
+        for id in fp.groups.iter().chain(&fp.constraints) {
+            self.compute_entry(board, page, id, Some(fp_id));
+        }
+        bbox = bbox_union(bbox, texts);
+        if fp.drawings.is_empty() && fp.pads.is_empty() && fp.zones.is_empty() {
+            no_text = bbox_union(no_text, texts);
+        }
+
+        // `GetBoundingHull`: with fewer than three points, a 2 mm square around the anchor.
+        if hull_points.len() < 3 {
+            hull_points = vec![
+                (anchor.0 - IU_PER_MM, anchor.1 - IU_PER_MM),
+                (anchor.0 + IU_PER_MM, anchor.1 - IU_PER_MM),
+                (anchor.0 + IU_PER_MM, anchor.1 + IU_PER_MM),
+                (anchor.0 - IU_PER_MM, anchor.1 + IU_PER_MM),
+            ];
+        }
+        let hull = convex_hull(hull_points);
+        let mut hull_box = None;
+        for p in &hull {
+            hull_box = bbox_union(hull_box, Some(bbox_around(*p, 0.0)));
+        }
+        let bbox = bbox.map(round_out);
+        let no_text = no_text.map(round_out).unwrap_or(bbox_around(anchor, 0.0));
+        self.entries.insert(
+            *fp_id,
+            Entry {
+                bbox,
+                reach: bbox_union(bbox, hull_box.map(round_out)),
+                layers: board.item_layer_set(fp_id),
+                kind: "footprint",
+                net: None,
+            },
+        );
+        self.footprints.insert(
+            *fp_id,
+            FootprintCache {
+                bbox_no_text: no_text,
+                hull,
+                layers,
+            },
+        );
+        self.children.insert(*fp_id, children);
+    }
+
+    /// `BOARD::Visit` and `FOOTPRINT::Visit` with `GENERAL_COLLECTOR::AllBoardItems`: each
+    /// footprint (its drawings, pads, fields, itself, its groups, zones and points), then the
+    /// board's drawings, tracks, groups, zones, points and generators. Constraints, which
+    /// that list doesn't scan, follow their footprint's points and end the board's list.
+    fn rebuild_order(&mut self, board: &Board) {
+        let mut footprints = Vec::new();
+        let mut drawings = Vec::new();
+        let mut tracks = Vec::new();
+        let mut groups = Vec::new();
+        let mut zones = Vec::new();
+        let mut points = Vec::new();
+        let mut generators = Vec::new();
+        let mut constraints = Vec::new();
+        for child in &board.children {
+            let BoardChild::Item(id) = child else {
+                continue;
+            };
+            let Some(item) = board.item(id) else {
+                continue;
+            };
+            match item {
+                BoardItem::Footprint(fp) => footprints.push((*id, &**fp)),
+                BoardItem::Track(_) | BoardItem::Arc(_) | BoardItem::Via(_) => tracks.push(*id),
+                BoardItem::Group(_) => groups.push(*id),
+                BoardItem::Zone(_) => zones.push(*id),
+                BoardItem::Point(_) => points.push(*id),
+                BoardItem::Generator(_) => generators.push(*id),
+                BoardItem::Constraint(_) => constraints.push(*id),
+                BoardItem::Pad(_) | BoardItem::Field(_) => drawings.push(*id),
+                BoardItem::Shape(_)
+                | BoardItem::Text(_)
+                | BoardItem::TextBox(_)
+                | BoardItem::Table(_)
+                | BoardItem::DrillChart(_)
+                | BoardItem::DrillMap(_)
+                | BoardItem::Dimension(_)
+                | BoardItem::Target(_)
+                | BoardItem::Barcode(_)
+                | BoardItem::ReferenceImage(_) => drawings.push(*id),
+            }
+        }
+        let mut visit = Vec::with_capacity(self.entries.len().max(board.children.len()));
+        for (id, fp) in footprints {
+            visit.extend(&fp.drawings);
+            visit.extend(&fp.pads);
+            visit.extend(&fp.fields);
+            visit.push(id);
+            visit.extend(&fp.groups);
+            visit.extend(&fp.zones);
+            visit.extend(&fp.points);
+            visit.extend(&fp.constraints);
+        }
+        for list in [
+            drawings,
+            tracks,
+            groups,
+            zones,
+            points,
+            generators,
+            constraints,
+        ] {
+            visit.extend(list);
+        }
+        let mut rank = FxHashMap::with_capacity_and_hasher(visit.len(), Default::default());
+        visit.retain(|id| {
+            let next = rank.len() as u32;
+            board.item(id).is_some() && rank.insert(*id, next).is_none()
+        });
+        self.visit = visit;
+        self.rank = rank;
+    }
+}
+
+/// Every child a footprint lists.
+fn footprint_children(fp: &Footprint) -> Vec<ItemId> {
+    [
+        &fp.drawings,
+        &fp.pads,
+        &fp.fields,
+        &fp.groups,
+        &fp.zones,
+        &fp.points,
+        &fp.constraints,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .collect()
+}
+
+pub(crate) fn page_frame(board: &Board) -> ResolvedFrame {
+    Frame::default().resolve(board)
+}
+
+pub(crate) fn max_error(board: &Board) -> i32 {
+    board.design_settings.legacy.max_error.max(1)
+}
+
+/// A box with its edges moved out to whole nanometres.
+fn round_out(b: Bbox) -> Bbox {
+    // The shapes come back through millimetres, so allow for the rounding on the way.
+    let snap = |v: f64| {
+        let r = v.round();
+        if (v - r).abs() < 1e-6 { r } else { v }
+    };
+    [
+        snap(b[0]).floor(),
+        snap(b[1]).floor(),
+        snap(b[2]).ceil(),
+        snap(b[3]).ceil(),
+    ]
+}
+
+/// `BuildConvexHull`: Andrew's monotone chain, anticlockwise on a Y-up page. Duplicate points
+/// collapse, so a degenerate set gives one or two points.
+pub(crate) fn convex_hull(mut points: Vec<P>) -> Vec<P> {
+    points.retain(|p| p.0.is_finite() && p.1.is_finite());
+    points.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    points.dedup();
+    if points.len() < 3 {
+        return points;
+    }
+    let cross = |o: P, a: P, b: P| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+    let mut hull: Vec<P> = Vec::with_capacity(points.len() * 2);
+    for pass in 0..2 {
+        let start = hull.len();
+        let iter: Box<dyn Iterator<Item = &P>> = if pass == 0 {
+            Box::new(points.iter())
+        } else {
+            Box::new(points.iter().rev())
+        };
+        for &p in iter {
+            while hull.len() >= start + 2
+                && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0
+            {
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop();
+    }
+    hull
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hull_of_a_square_and_its_centre() {
+        let hull = convex_hull(vec![
+            (0.0, 0.0),
+            (2.0, 0.0),
+            (1.0, 1.0),
+            (2.0, 2.0),
+            (0.0, 2.0),
+        ]);
+        assert_eq!(hull.len(), 4);
+        assert!(!hull.contains(&(1.0, 1.0)));
+    }
+
+    #[test]
+    fn banded_polygon_agrees_with_even_odd() {
+        // A square with a square hole, and a long thin ring of many points.
+        let square = |x0: f64, s: f64| vec![(x0, x0), (x0 + s, x0), (x0 + s, x0 + s), (x0, x0 + s)];
+        let circle: Vec<P> = (0..400)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 400.0;
+                (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
+            })
+            .collect();
+        for rings in [vec![square(0.0, 10.0), square(4.0, 2.0)], vec![circle]] {
+            let banded = BandedPolygon::new(&rings);
+            for i in 0..80 {
+                for j in 0..80 {
+                    let p = (i as f64 + 0.37, j as f64 + 0.61);
+                    assert_eq!(
+                        banded.contains(p),
+                        crate::hit::inside_rings(&rings, p),
+                        "{p:?}"
+                    );
+                }
+            }
+            assert!(banded.contains(rings[0][0]));
+        }
+    }
+
+    #[test]
+    fn degenerate_hull_keeps_its_points() {
+        assert_eq!(convex_hull(vec![(1.0, 1.0); 5]), vec![(1.0, 1.0)]);
+    }
+
+    #[test]
+    fn round_out_snaps_millimetre_noise() {
+        assert_eq!(
+            round_out([-100000.00000000001, 0.4, 10100000.000000002, 5.5]),
+            [-100000.0, 0.0, 10100000.0, 6.0]
+        );
+    }
+}
