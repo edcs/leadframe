@@ -52,7 +52,7 @@ impl Point {
 
     /// `PCB_POINT::Move` for a point that isn't in a footprint: `SetPosition( GetPosition() +
     /// offset )`, where the position is the library position.
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.lib_pos = self.lib_pos + offset;
     }
 

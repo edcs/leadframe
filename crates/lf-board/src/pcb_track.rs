@@ -82,7 +82,7 @@ impl Track {
     }
 
     /// `PCB_TRACK::Move`.
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.moved_points(&mut |p| *p = *p + offset);
     }
 
@@ -110,7 +110,7 @@ impl Arc {
     }
 
     /// `PCB_ARC::Move`.
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.moved_points(&mut |p| *p = *p + offset);
     }
 
@@ -341,7 +341,7 @@ impl Via {
     }
 
     /// `PCB_VIA::Move`, which is `PCB_TRACK::Move` on a via whose start is its end.
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.position = self.position + offset;
     }
 

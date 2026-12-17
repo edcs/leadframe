@@ -86,7 +86,7 @@ impl TextBox {
 
     /// `PCB_TEXTBOX::Move` for a box that isn't in a footprint: the box moves as a shape
     /// does (`PCB_SHAPE::Move`), and the text as `EDA_TEXT::Offset` moves it.
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.shape.move_by(offset);
         self.text.offset(offset);
     }

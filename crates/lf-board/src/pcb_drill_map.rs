@@ -75,7 +75,7 @@ impl Default for DrillMap {
 
 impl DrillMap {
     /// `PCB_DRILL_MAP::Move`: the offset of every mark from its hole.
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.offset = self.offset + offset;
     }
 

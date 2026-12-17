@@ -121,7 +121,7 @@ impl Table {
 
     /// `PCB_TABLE::Move` for a table that isn't in a footprint: each cell moves as a text box
     /// does (`PCB_TABLECELL` is a `PCB_TEXTBOX`).
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         for cell in &mut self.cells {
             cell.text_box.move_by(offset);
         }

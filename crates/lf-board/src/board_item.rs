@@ -185,13 +185,14 @@ impl BoardItem {
 
     /// `BOARD_ITEM::Move`: the type's own `Move`, for an item that isn't in a footprint.
     ///
-    /// A footprint moves its anchor only; its children keep library-frame values and follow,
-    /// but the care `Board::move_footprint` takes over them (a reference image's board
-    /// position, a zone's fill, a text's glyphs) needs the board. A group's and a generator's
+    /// Private to the crate: outside it, items move through `Board::move_items`, and a drag
+    /// draws `Board::moved_copies`. A footprint moves its anchor only here; its children keep
+    /// library-frame values and follow, but the care `Board::move_footprint` takes over them
+    /// (a reference image's board position, a zone's fill, a text's glyphs) needs the board. A group's and a generator's
     /// members are moved by the board too (`PCB_GROUP::Move`). A pad and a field are always a
     /// footprint's and move with it, so they are left alone here, as is a constraint, whose
     /// `Move` does nothing. A dimension works out its text again (`Update`).
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         match self {
             BoardItem::Footprint(fp) => {
                 fp.transform.translate = fp.transform.translate + offset;

@@ -42,7 +42,7 @@ impl Default for Target {
 
 impl Target {
     /// `PCB_TARGET::Move`.
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.pos = self.pos + offset;
     }
 

@@ -518,7 +518,7 @@ impl Generator {
     /// The generator's own part of `Move` (`PCB_TUNING_PATTERN::Move`, `PCB_VIA_STACK::Move`,
     /// `PCB_VIA_STITCH::Move`): the geometry in its property map. The members are left to
     /// the board (see [`Generator::moves_members`]).
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.moved_points(&mut |p| *p = *p + offset);
     }
 

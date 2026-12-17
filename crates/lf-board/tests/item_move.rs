@@ -204,6 +204,77 @@ fn tuning_pattern(members: Vec<ItemId>) -> Generator {
     g
 }
 
+fn generator(kind: GeneratorKind, points: &[(&str, Vector2I)], chains: &[&str]) -> Generator {
+    let mut props = std::collections::BTreeMap::new();
+    for (name, p) in points {
+        props.insert(name.to_string(), GeneratorValue::Point(*p));
+    }
+    for name in chains {
+        props.insert(
+            name.to_string(),
+            GeneratorValue::Chain(ShapeLineChain::from_points(
+                vec![
+                    Vector2I::new(0, 0),
+                    Vector2I::new(4_000, 0),
+                    Vector2I::new(4_000, 4_000),
+                ],
+                false,
+            )),
+        );
+    }
+    Generator::from_file(kind, PcbLayerId::F_CU, &props, None)
+}
+
+fn square(at: i32) -> ShapePolySet {
+    let mut p = ShapePolySet::new();
+    p.add_outline(ShapeLineChain::from_points(
+        vec![
+            Vector2I::new(at, at),
+            Vector2I::new(at + 500, at),
+            Vector2I::new(at + 500, at + 500),
+        ],
+        true,
+    ));
+    p
+}
+
+/// A footprint child as the committed move leaves it: library values stay, the glyphs cached
+/// for the old placement go, a text's library angle is stored again as an orientation, a zone
+/// loses its fill, and a reference image (which keeps a board position) moves.
+fn expected_child(before: &BoardItem) -> BoardItem {
+    use lf_board::eda_text::orientation;
+    let mut item = before.clone();
+    match &mut item {
+        BoardItem::Field(f) => {
+            f.text.text.attributes.angle = orientation(f.text.text.attributes.angle);
+            f.text.text.render_cache = None;
+        }
+        BoardItem::Text(t) => {
+            t.text.attributes.angle = orientation(t.text.attributes.angle);
+            t.text.render_cache = None;
+        }
+        BoardItem::TextBox(t) => t.text.render_cache = None,
+        BoardItem::Table(t) => t
+            .cells
+            .iter_mut()
+            .for_each(|c| c.text_box.text.render_cache = None),
+        BoardItem::Dimension(d) => {
+            d.text.text.attributes.angle = orientation(d.text.text.attributes.angle);
+            d.text.text.render_cache = None;
+        }
+        BoardItem::Zone(z) => {
+            for fill in z.filled.values_mut() {
+                *fill = ShapePolySet::new();
+            }
+            z.islands.clear();
+            z.is_filled = false;
+        }
+        BoardItem::ReferenceImage(i) => shift(&mut i.pos),
+        _ => {}
+    }
+    item
+}
+
 fn track(x: i32) -> Track {
     Track {
         start: Vector2I::new(x, 0),
@@ -254,9 +325,89 @@ fn every_item_kind_moves_by_offset() {
         )
         .unwrap();
 
+    // Shapes, a text in an outline font and generators the kitchen sink lacks.
+    let bezier = Shape {
+        kind: ShapeKind::Bezier,
+        start: Vector2I::new(0, 0),
+        bezier_c1: Vector2I::new(1_000, 3_000),
+        bezier_c2: Vector2I::new(4_000, 3_000),
+        end: Vector2I::new(5_000, 0),
+        ..Shape::default()
+    };
+    let mut ellipse = Shape {
+        kind: ShapeKind::EllipseArc,
+        start: Vector2I::new(7, 8),
+        end: Vector2I::new(9, 10),
+        ..Shape::default()
+    };
+    ellipse.ellipse.center = Vector2I::new(20_000, 30_000);
+    ellipse.ellipse.major_radius = 5_000;
+    ellipse.ellipse.minor_radius = 2_000;
+    let mut text = lf_board::Text::default();
+    text.text.text = "Hi".into();
+    text.text.pos = Vector2I::new(3_000, 4_000);
+    text.text.render_cache = Some(lf_board::RenderCache {
+        text: "Hi".into(),
+        angle: lf_geom::EdaAngle::ANGLE_0,
+        glyphs: vec![square(0), square(1_000)],
+    });
+    board
+        .add_item(key(7), BoardItem::Shape(Box::new(bezier)))
+        .unwrap();
+    board
+        .add_item(key(8), BoardItem::Shape(Box::new(ellipse)))
+        .unwrap();
+    board
+        .add_item(key(9), BoardItem::Text(Box::new(text)))
+        .unwrap();
+    // A via stack takes its member along; a via stitching area leaves its vias to its next
+    // update. Both members are arena items only, so only their generators name them.
+    board
+        .add_owned_item(key(30), BoardItem::Track(track(70_000)))
+        .unwrap();
+    board
+        .add_owned_item(key(31), BoardItem::Track(track(80_000)))
+        .unwrap();
+    let mut stack = generator(
+        GeneratorKind::ViaStack,
+        &[("origin", Vector2I::new(1, 2))],
+        &["hops"],
+    );
+    stack.members = vec![key(30)];
+    let mut stitch = generator(
+        GeneratorKind::ViaStitch,
+        &[("origin", Vector2I::new(3, 4))],
+        &["outline"],
+    );
+    stitch.members = vec![key(31)];
+    board
+        .add_item(key(32), BoardItem::Generator(Box::new(stack)))
+        .unwrap();
+    board
+        .add_item(key(33), BoardItem::Generator(Box::new(stitch)))
+        .unwrap();
+
     let before = board.clone();
     let ids = top_level(&board);
     board.move_items(&ids, OFFSET).unwrap();
+
+    assert_eq!(
+        board.item(&key(30)),
+        Some(&expected(before.item(&key(30)).unwrap())),
+        "the via stack's member"
+    );
+    assert_eq!(
+        board.item(&key(31)),
+        before.item(&key(31)),
+        "the via stitching area's member"
+    );
+    for (n, what) in [(7, "bezier"), (8, "ellipse arc"), (9, "outline text")] {
+        assert_eq!(
+            board.item(&key(n)),
+            Some(&expected(before.item(&key(n)).unwrap())),
+            "{what}"
+        );
+    }
 
     let mut kinds = BTreeSet::new();
     for id in &ids {
@@ -266,17 +417,17 @@ fn every_item_kind_moves_by_offset() {
             (BoardItem::Footprint(a), BoardItem::Footprint(b)) => {
                 assert_eq!(b.transform.translate, a.transform.translate + OFFSET);
                 assert_eq!(b.transform.rotate, a.transform.rotate);
-                // Each pad keeps its library position, so it lands offset on the board.
-                for pad in &a.pads {
-                    let (Some(BoardItem::Pad(p0)), Some(BoardItem::Pad(p1))) =
-                        (before.item(pad), board.item(pad))
-                    else {
-                        panic!("pad {pad} missing")
-                    };
-                    assert_eq!(p1.lib_pos, p0.lib_pos);
+                let mut moved = a.clone();
+                moved.transform.translate = moved.transform.translate + OFFSET;
+                assert_eq!(b, &moved, "footprint {id}");
+                // Every child, in full.
+                for child in Board::referenced_ids(old) {
+                    let was = before.item(&child).unwrap();
                     assert_eq!(
-                        b.transform.apply(p1.lib_pos),
-                        a.transform.apply(p0.lib_pos) + OFFSET
+                        board.item(&child),
+                        Some(&expected_child(was)),
+                        "{:?} {child} of footprint {id}",
+                        was.type_()
                     );
                 }
             }
@@ -454,4 +605,104 @@ fn footprint_child_moves_only_with_its_footprint() {
         })
     );
     assert_eq!(board, before);
+}
+
+/// A footprint holding a raw dimension refuses to move, and a selection that holds it moves
+/// nothing, not even the items named before it.
+#[test]
+fn a_refused_footprint_leaves_the_whole_selection_unmoved() {
+    let mut board = kitchen_sink();
+    board.add_item(key(40), BoardItem::Track(track(0))).unwrap();
+    let fp = top_level(&board)
+        .into_iter()
+        .find(|id| matches!(board.item(id), Some(BoardItem::Footprint(_))))
+        .unwrap();
+    let Some(BoardItem::Footprint(f)) = board.item_mut(&fp) else {
+        panic!()
+    };
+    f.raw
+        .push((0, lf_sexpr::parse("(dimension (width 0.15))").unwrap()));
+    let before = board.clone();
+    assert_eq!(
+        board.move_items(&[key(40), fp], OFFSET),
+        Err(BoardError::UntypedFootprintChild {
+            footprint: fp,
+            kind: "dimension".into()
+        })
+    );
+    assert_eq!(board, before);
+}
+
+/// The copies a drag draws are the items a committed move leaves: a footprint with all its
+/// children (its zone unfilled) and the members of nested groups.
+#[test]
+fn moved_copies_are_what_the_move_leaves() {
+    let mut board = kitchen_sink();
+    // Give a footprint with pads and a text a filled zone too.
+    let fp = top_level(&board)
+        .into_iter()
+        .find(|id| match board.item(id) {
+            Some(BoardItem::Footprint(f)) => !f.pads.is_empty() && !f.fields.is_empty(),
+            _ => false,
+        })
+        .unwrap();
+    let mut zone = lf_board::Zone::default();
+    zone.set_layer_set(lf_board::LayerSet::from_layers(&[PcbLayerId::F_CU]));
+    zone.outline = square(0);
+    zone.is_filled = true;
+    zone.set_filled_polys_list(PcbLayerId::F_CU, square(100));
+    board
+        .add_owned_item(key(50), BoardItem::Zone(Box::new(zone)))
+        .unwrap();
+    if let Some(BoardItem::Footprint(f)) = board.item_mut(&fp) {
+        f.zones.push(key(50));
+    }
+    board.add_item(key(51), BoardItem::Track(track(0))).unwrap();
+    board
+        .add_item(key(52), BoardItem::Track(track(9_000)))
+        .unwrap();
+    board
+        .add_item(
+            key(53),
+            BoardItem::Group(Box::new(Group {
+                members: vec![key(52), fp],
+                ..Group::default()
+            })),
+        )
+        .unwrap();
+    board
+        .add_item(
+            key(54),
+            BoardItem::Group(Box::new(Group {
+                members: vec![key(51), key(53)],
+                ..Group::default()
+            })),
+        )
+        .unwrap();
+
+    let before = board.clone();
+    let copies = board.moved_copies(&[key(54)], OFFSET).unwrap();
+    assert_eq!(board, before, "moved_copies changed the board");
+
+    let mut moved = board.clone();
+    moved.move_items(&[key(54)], OFFSET).unwrap();
+    let copied: BTreeSet<ItemId> = copies.iter().map(|(id, _)| *id).collect();
+    assert_eq!(copied.len(), copies.len(), "an item copied twice");
+    for (id, item) in &copies {
+        assert_eq!(moved.item(id), Some(item), "copy of {id}");
+    }
+    // Everything the move changed is copied, the footprint's children with it.
+    for (id, item) in moved.items() {
+        if before.item(id) != Some(item) {
+            assert!(copied.contains(id), "{id} changed but wasn't copied");
+        }
+    }
+    assert!(copied.contains(&key(50)) && copied.contains(&fp));
+    for child in Board::referenced_ids(before.item(&fp).unwrap()) {
+        assert!(copied.contains(&child), "child {child} missing");
+    }
+    let Some(BoardItem::Zone(z)) = moved.item(&key(50)) else {
+        panic!()
+    };
+    assert!(!z.is_filled);
 }

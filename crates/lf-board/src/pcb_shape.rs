@@ -276,7 +276,7 @@ impl Shape {
 
     /// `PCB_SHAPE::Move` for a shape that isn't in a footprint: `EDA_SHAPE::move`, with
     /// nothing to sync since the library copy is the board copy.
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.moved_points(&mut |p| *p = *p + offset);
     }
 

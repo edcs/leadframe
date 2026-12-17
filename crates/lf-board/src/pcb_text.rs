@@ -103,7 +103,7 @@ impl Text {
     }
 
     /// `PCB_TEXT::Move` (`Offset`) for a text that isn't in a footprint.
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.text.offset(offset);
     }
 

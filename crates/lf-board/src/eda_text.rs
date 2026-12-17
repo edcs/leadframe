@@ -186,7 +186,7 @@ impl EdaText {
     }
 
     /// `EDA_TEXT::Offset`: the position moves, and so do the cached glyph outlines.
-    pub fn offset(&mut self, offset: Vector2I) {
+    pub(crate) fn offset(&mut self, offset: Vector2I) {
         if offset == Vector2I::default() {
             return;
         }

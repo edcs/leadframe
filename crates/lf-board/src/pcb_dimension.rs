@@ -573,7 +573,7 @@ impl Dimension {
     /// `PCB_DIMENSION_BASE::Move` for a dimension that isn't in a footprint: the text, the
     /// start and the end move by the offset, then `Update` works out the value and the text's
     /// place again.
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.text.move_by(offset);
         self.start = self.start + offset;
         self.end = self.end + offset;

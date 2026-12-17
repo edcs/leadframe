@@ -476,7 +476,7 @@ impl Zone {
     /// `ZONE::Move` for a zone that isn't in a footprint: the outline and the fills move by
     /// the offset, so the zone stays filled. There are no hatch lines or bounding boxes to
     /// carry along.
-    pub fn move_by(&mut self, offset: Vector2I) {
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.outline.move_by(offset);
         for fill in self.filled.values_mut() {
             fill.move_by(offset);
