@@ -154,7 +154,8 @@ pub enum Command {
     /// or a net (`{"net": "GND"}`, brightened with everything else dimmed). `active_layer`,
     /// `high_contrast`, `zone_display` (`filled`, `outline` or `hidden`) and `from_back` (the
     /// board seen from below, mirrored left to right) are KiCad's view options; `net_names:
-    /// false` hides pad numbers and net names.
+    /// false` hides pad numbers and net names, along with the `x` and `*` that mark no-connect
+    /// and free pads.
     ///
     /// `overlay` draws up to 2000 shapes over the board, above every layer: `polyline`,
     /// `polygon` (a closed outline), `circle` and `point` (a small cross), in the envelope's
