@@ -141,13 +141,23 @@ fn label(replica: &Replica, id: &ItemId, item: &BoardItem) -> String {
 
 /// `[{id, kind, label}]`: the items under a canvas pixel, those on the active layer first, then
 /// the rest, each in the order KiCad visits the board.
-pub fn hits(replica: &Replica, px: f64, py: f64) -> Result<Value, String> {
+pub fn hits(
+    replica: &Replica,
+    px: f64,
+    py: f64,
+    tolerance_px: Option<f64>,
+) -> Result<Value, String> {
+    let tolerance = match tolerance_px {
+        None => hit_tolerance(replica),
+        Some(t) if t.is_finite() && t >= 0.0 => t * replica.pixel_ratio(),
+        Some(_) => return Err("the hit tolerance must be zero or more pixels".into()),
+    };
     if !px.is_finite() || !py.is_finite() {
         return Ok(json!([]));
     }
     let board = replica.board();
     let at = board_point(replica, px, py)?;
-    let opts = hit_options(replica, hit_tolerance(replica));
+    let opts = hit_options(replica, tolerance);
     let list: Vec<Value> = replica
         .scene()
         .inspector(board)
@@ -787,7 +797,7 @@ mod tests {
         let mut r = replica();
         r.fit();
         let [px, py] = r.to_screen(70.0, 50.0).unwrap();
-        let raw = hits(&r, px, py).unwrap();
+        let raw = hits(&r, px, py, None).unwrap();
         assert_eq!(raw.as_array().unwrap().len(), 2, "{raw}");
         let c = selection_candidates(&r, px, py).unwrap();
         let items = c["items"].as_array().unwrap();

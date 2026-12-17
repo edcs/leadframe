@@ -188,8 +188,14 @@ impl Viewer {
     /// `[{id, kind, label}]`: the items under a canvas pixel, those on the active layer first,
     /// as the viewer is showing the board now (layers, active layer, side). `label` is a
     /// footprint's reference, a pad as `REF.PAD`, a text's string, or an item's net or kind.
-    pub fn hits(&self, px_x: f64, px_y: f64) -> Result<JsValue, JsValue> {
-        inspect::hits(&self.replica, px_x, px_y)
+    /// `tolerance_px`, in CSS pixels, replaces KiCad's 5 pixel reach when given (0 for none).
+    pub fn hits(
+        &self,
+        px_x: f64,
+        px_y: f64,
+        tolerance_px: Option<f64>,
+    ) -> Result<JsValue, JsValue> {
+        inspect::hits(&self.replica, px_x, px_y, tolerance_px)
             .map_err(js_error)
             .and_then(|v| to_js(&v))
     }

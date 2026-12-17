@@ -52,14 +52,14 @@ function find(viewer: Viewer, id: string): Footprint {
   return fp;
 }
 
-/** Whether the footprint is among the items under a canvas pixel. */
+/** Whether the footprint is among the items under a canvas pixel, with no tolerance. */
 function under(px: number, py: number, id: string): boolean {
-  return (viewer.hits(px, py) as { id: string }[]).some((h) => h.id === id);
+  return (viewer.hits(px, py, 0) as { id: string }[]).some((h) => h.id === id);
 }
 
-/** Whether any footprint is under a canvas pixel. */
+/** Whether any footprint is under a canvas pixel, with no tolerance. */
 function anyFootprint(px: number, py: number): boolean {
-  return (viewer.hits(px, py) as { kind: string }[]).some((h) => h.kind === 'footprint');
+  return (viewer.hits(px, py, 0) as { kind: string }[]).some((h) => h.kind === 'footprint');
 }
 
 let text: string;
@@ -386,6 +386,13 @@ describe('inspection', () => {
     expect(ids(3)).toContain(pad.id);
     expect(ids(4.5)).toContain(pad.id);
     expect(ids(8)).not.toContain(pad.id);
+    // A tolerance given in CSS pixels replaces the guide's: none hits only the pad itself.
+    const exact = (dx: number, tolerance: number) =>
+      (viewer.hits(ex + dx, ey, tolerance) as Hit[]).map((h) => h.id);
+    expect(exact(-1, 0)).toContain(pad.id);
+    expect(exact(3, 0)).not.toContain(pad.id);
+    expect(exact(8, 10)).toContain(pad.id);
+    expect(() => viewer.hits(ex, ey, -1)).toThrow();
   });
 
   it('hits within five CSS pixels at a device pixel ratio of 2', () => {

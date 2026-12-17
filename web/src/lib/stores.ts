@@ -77,7 +77,7 @@ export interface ViewerLike {
   /** What a click at a pixel selects, narrowed as KiCad narrows it. */
   selection_candidates(px: number, py: number): Candidates;
   /** Every item under a pixel. */
-  hits(px: number, py: number): HitSummary[];
+  hits(px: number, py: number, tolerancePx?: number): HitSummary[];
   /** `get_item`'s fields for an item, in a frame (`''` for the page frame). Throws for an
    * item the board doesn't have. */
   describe(id: string, frameJson: string): Described;
