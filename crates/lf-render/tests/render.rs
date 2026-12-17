@@ -387,6 +387,44 @@ fn drill_map_footprint_move_time() {
     );
 }
 
+/// A footprint move on the largest board, once it has a drill map: the move costs no more than
+/// 2 ms over the same move on the board without it. Only the moved footprint's holes resolve
+/// their marks again, where resolving every via and pad on the board again took tens of
+/// milliseconds. Run it in release with `--ignored`; with `LEADFRAME_PERF` set it fails over
+/// the ceiling.
+#[test]
+#[ignore = "a timing run on a 48 MB board; run in release with --ignored"]
+fn vcu118_drill_map_footprint_move_time() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
+    );
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return;
+    };
+    let bare = lf_pcb_io::read_board(&text).expect("the board reads");
+    let mut mapped = bare.clone();
+    mapped
+        .add_item(
+            Kiid::from_bytes([0xd7; 16]),
+            BoardItem::DrillMap(Box::new(lf_board::DrillMap {
+                layer: PcbLayerId::DWGS_USER,
+                ..lf_board::DrillMap::default()
+            })),
+        )
+        .expect("the map is new");
+    let with_map = median_footprint_move_ms(mapped);
+    let without = median_footprint_move_ms(bare);
+    println!(
+        "one footprint move on VCU118: {with_map:.3} ms median with a drill map, {without:.3} ms without"
+    );
+    assert!(
+        !perf_enforced() || with_map - without <= 2.0,
+        "a drill map costs {:.3} ms a move, over the 2 ms ceiling",
+        with_map - without
+    );
+}
+
 /// Times a wheel zoom on the largest board: 60 zoom steps on the board's middle, in from a
 /// sixth of the track-name scale to past it and back, each recording the view
 /// (`Scene::set_view`) and then working on the names for a frame (`Scene::step` with a 4 ms

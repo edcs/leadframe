@@ -134,7 +134,7 @@ pub(super) struct DrillMarks {
     owned: BTreeMap<ItemId, BTreeSet<ItemId>>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Group {
     count: usize,
     not_plated: bool,
@@ -196,6 +196,19 @@ impl DrillMarks {
     #[cfg(test)]
     pub(super) fn entries(&self, hole: &ItemId) -> &[DrillSymbolEntry] {
         self.by_item.get(hole).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether every field, bookkeeping included, matches `other`'s: what an update must leave
+    /// the same as a rebuild does.
+    #[cfg(test)]
+    pub(super) fn same_state(&self, other: &DrillMarks) -> bool {
+        self == other
+            && self.map_ids == other.map_ids
+            && self.settings == other.settings
+            && self.groups == other.groups
+            && self.assignments == other.assignments
+            && self.owners == other.owners
+            && self.owned == other.owned
     }
 
     /// How many pads carry marks.
@@ -383,6 +396,8 @@ impl DrillMarks {
                 .copied(),
         );
         if !moved.is_empty() {
+            // The deliberate worst case: a change to the set of hole sizes walks every hole's
+            // marks, as the groups' order decides which mark each group carries.
             for (hole, entries) in &mut self.by_item {
                 let mut touched = false;
                 for entry in entries {

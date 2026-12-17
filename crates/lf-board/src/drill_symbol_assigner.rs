@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/drill/drill_symbol_assigner.cpp, pcbnew/drill/drill_symbol_assigner.h, pcbnew/board.h (DRILL_SYMBOL_CACHE), pcbnew/board.cpp (BOARD::DrillSymbolCache, BOARD::DrillMapsOnLayer, BOARD::RefreshDrillSymbolLayers) @ 2608f6001b
-// Deliberate differences: `resolve_hole_entries` and `assign_symbols_for_keys` resolve one hole's marks and a set of groups' marks without walking the board, which KiCad has no counterpart for; the cache is built on request and returned by value; KiCad keeps one on the board, rebuilt when the board's drill generation or the profile's fingerprint changes. Entries are keyed by the board's item key rather than by the item's KIID.
+// Deliberate differences: `resolve_hole_entries` and `assign_symbols_for_keys` resolve one hole's marks and a set of groups' marks without walking the board, which KiCad has no counterpart for; the cache is built on request and returned by value; KiCad keeps one on the board, rebuilt when the board's drill generation or the profile's fingerprint changes. Entries are keyed by the board's item key rather than by the item's KIID, and carry their group key and whether the hole is plated, which the renderer reads to update one hole's marks.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Which mark each hole carries, resolved from the board's drill symbol profile.
