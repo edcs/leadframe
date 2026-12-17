@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (collectAtPoint, FilterCollectorForHierarchy with aMultiselect false, GuessSelectionCandidates, hitTestDistance), pcbnew/pcb_group.cpp (getClosestGroup, getNestedGroup), and the GetCoverageArea overrides: pcbnew/board_item.cpp, pcbnew/footprint.cpp (GetCoverageArea, CoverageRatio), pcbnew/pad.cpp, pcbnew/pcb_shape.cpp, pcbnew/pcb_text.cpp, pcbnew/pcb_textbox.cpp, pcbnew/pcb_track.cpp, pcbnew/zone.cpp, pcbnew/pcb_group.cpp @ 2608f6001b
-// Deliberate differences: no group is ever entered, and nothing is filtered by the selection filter, locks or `FilterCollectorForFootprints` (the hit test already skips what is on no shown layer). `pruneObscuredSelectionCandidates` is left out, as KiCad's default visibility ratio of 1 leaves it out. Table cells aren't separate items, so a table is measured on its box. Distances and areas are taken on `crate::hit`'s shapes: a text is its box (grown by the margin for its area) rather than its glyphs, a pad's area is its largest layer's, a shape's area adds its pieces without removing their overlaps, and a stroke's is its length times its width plus its round ends. A footprint's coverage ratio is sampled on a 48 by 48 grid over its hull rather than computed by polygon booleans. Markers don't exist here.
+// Deliberate differences: no group is ever entered, and nothing is filtered by the selection filter or locks. `pruneObscuredSelectionCandidates` is left out, as KiCad's default visibility ratio of 1 leaves it out. Table cells aren't separate items, so a table is measured on its box. Distances and areas are taken on `crate::hit`'s shapes: a text is its box (grown by the margin for its area) rather than its glyphs, a pad's area is its largest layer's, a shape's area adds its pieces without removing their overlaps, and a stroke's is its length times its width plus its round ends. A footprint's coverage ratio is sampled on a 48 by 48 grid over its hull rather than computed by polygon booleans: the index keeps each footprint's samples, those its pads cover and its texts' shapes, so a click only adds the texts (grown by its margin) and the other hits; and the count stops once it passes the 0.70 KiCad compares it with. `FilterCollectorForFootprints` isn't ported: it acts only on a footprint whose own layer is hidden, which the hit test already leaves out, or outside the high-contrast layers, which goes unfiltered here (its direct-hit rule applies only to such footprints too). The groups each hit was promoted to remember the hit (`Candidates::promoted`), which KiCad doesn't need: there a drag moves the whole group, while Leadframe moves only footprints and moves the footprint under the click. Markers don't exist here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What a click selects. The hit test gives every item under the point; the selection tool
@@ -8,8 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use lf_board::{Board, BoardItem, Footprint, GeneratorKind, ItemId, Kiid, PcbLayerId, ShapeKind};
-use lf_geom::flatten::{arc_points, chain_points};
+use lf_board::{Board, BoardItem, GeneratorKind, ItemId, Kiid, PcbLayerId, ShapeKind};
+use lf_geom::flatten::arc_points;
 use lf_geom::{Vector2I, ki_round};
 
 use crate::hit::{HitOptions, P, Prim, dist, inside_rings, stroke_distance};
@@ -33,6 +33,9 @@ pub struct SelectOptions {
 pub struct Candidates {
     pub items: Vec<ItemId>,
     pub more: Vec<ItemId>,
+    /// For each group a hit was promoted to, the first hit it stands for: what the click
+    /// actually landed on, such as a footprint of the group.
+    pub promoted: BTreeMap<ItemId, ItemId>,
 }
 
 /// `MAX_SLOP`: hits further than this many pixels from the point count as sloppy.
@@ -57,32 +60,40 @@ impl Inspector {
         opts: &SelectOptions,
     ) -> Candidates {
         let mut items = self.hit_test(board, at, &opts.hit);
-        self.filter_collector_for_hierarchy(board, &mut items);
+        let promoted = self.filter_collector_for_hierarchy(board, &mut items);
         let mut more = Vec::new();
         if items.len() > 1 {
             self.guess_selection_candidates(board, at, opts, &mut items, &mut more);
         }
-        Candidates { items, more }
+        Candidates {
+            items,
+            more,
+            promoted,
+        }
     }
 
     /// `FilterCollectorForHierarchy( aCollector, false )` with no group entered: an item in a
     /// group (an item in a footprint by its footprint's group) gives way to the top-level
     /// group, unless it is a via stitching area's via, which is selected alone.
-    fn filter_collector_for_hierarchy(&self, board: &Board, items: &mut Vec<ItemId>) {
-        let parents = group_parents(board);
+    fn filter_collector_for_hierarchy(
+        &self,
+        board: &Board,
+        items: &mut Vec<ItemId>,
+    ) -> BTreeMap<ItemId, ItemId> {
         let mut groups: Vec<ItemId> = Vec::new();
+        let mut promoted = BTreeMap::new();
         items.retain(|id| {
             let start = self.owner(id).copied().unwrap_or(*id);
-            if let Some(g) = parents.get(id)
+            if let Some(g) = self.group_of(id)
                 && matches!(board.item(g), Some(BoardItem::Generator(generator)) if generator.kind == GeneratorKind::ViaStitch)
             {
                 return true;
             }
-            let Some(mut top) = parents.get(&start).copied() else {
+            let Some(mut top) = self.group_of(&start).copied() else {
                 return true;
             };
             let mut seen = BTreeSet::new();
-            while let Some(up) = parents.get(&top) {
+            while let Some(up) = self.group_of(&top) {
                 if !seen.insert(top) {
                     break;
                 }
@@ -94,6 +105,7 @@ impl Inspector {
             if !groups.contains(&top) {
                 groups.push(top);
             }
+            promoted.entry(top).or_insert(*id);
             false
         });
         for g in groups {
@@ -101,6 +113,7 @@ impl Inspector {
                 items.push(g);
             }
         }
+        promoted
     }
 
     fn guess_selection_candidates(
@@ -221,8 +234,8 @@ impl Inspector {
         // it stays for the menu.
         let collected = items.clone();
         rejected.retain(|id| {
-            !matches!(board.item(id), Some(BoardItem::Footprint(fp))
-                if self.coverage_ratio(board, id, fp, &collected, opts) > MAX_COVER_RATIO)
+            !matches!(board.item(id), Some(BoardItem::Footprint(_))
+                if self.coverage_ratio(board, id, &collected, opts) > MAX_COVER_RATIO)
         });
 
         // Never set aside everything.
@@ -387,25 +400,10 @@ impl Inspector {
                 })
                 .sum(),
             BoardItem::Zone(zone) => {
-                if !zone.is_rule_area {
-                    let largest = zone
-                        .filled
-                        .values()
-                        .filter(|set| !set.polys.is_empty())
-                        .map(|set| {
-                            set.polys
-                                .iter()
-                                .map(|poly| {
-                                    let rings: Vec<Vec<P>> =
-                                        poly.iter().map(|c| chain_points(c, max_error)).collect();
-                                    rings_area(&rings)
-                                })
-                                .sum::<f64>()
-                        })
-                        .fold(None, |m: Option<f64>, a| Some(m.map_or(a, |m| m.max(a))));
-                    if let Some(largest) = largest {
-                        return largest;
-                    }
+                if !zone.is_rule_area
+                    && let Some(largest) = self.zone_cache(id).and_then(|z| z.largest_fill_area)
+                {
+                    return largest;
                 }
                 // A rule area, or an unfilled zone, counts by its outline.
                 self.zone_cache(id).map_or(0.0, |z| prims_area(&z.outline))
@@ -428,40 +426,52 @@ impl Inspector {
     }
 
     /// `FOOTPRINT::CoverageRatio`: how much of the footprint's hull its pads and texts, and
-    /// the other hits, cover.
+    /// the other hits, cover. The pads' share is kept with the footprint (`CoverGrid`); the
+    /// texts, which grow by the click's margin, and the hits are added here, each only over
+    /// the samples its box reaches.
     fn coverage_ratio(
         &self,
         board: &Board,
         fp_id: &ItemId,
-        fp: &Footprint,
         collected: &[ItemId],
         opts: &SelectOptions,
     ) -> f64 {
         let Some(cache) = self.footprint_cache(fp_id) else {
             return 1.0;
         };
-        let hull = &cache.hull;
-        if hull.len() < 3 {
+        let grid = &cache.cover;
+        if grid.inside_count == 0 {
             return 1.0;
         }
+        let max_error = max_error(board);
         let margin = f64::from(opts.hit.tolerance_iu.max(0));
-        // What covers it: its pads; its texts grown by the margin; the hits of the covering
-        // kinds that aren't its own; and the other footprints' hulls.
-        let mut cover: Vec<(Vec<Prim>, f64)> = Vec::new();
-        for pad in &fp.pads {
-            cover.push((self.prims(board, pad), 0.0));
-        }
-        for id in fp.fields.iter().chain(&fp.drawings) {
-            match board.item(id) {
-                Some(BoardItem::Field(f)) if f.text.text.visible => {
-                    cover.push((self.prims(board, id), margin));
+        let ratio = |bits: &[u64]| {
+            let count: u32 = bits.iter().map(|w| w.count_ones()).sum();
+            (f64::from(count) / f64::from(grid.inside_count)).min(1.0)
+        };
+        // The caller only asks whether the ratio passes `MAX_COVER_RATIO`, so the count stops
+        // once it does: the other footprints' hulls first, as they cover most at least cost.
+        let mut covered = grid.pads.clone();
+        for id in collected {
+            if id != fp_id
+                && matches!(board.item(id), Some(BoardItem::Footprint(_)))
+                && let Some(other) = self.footprint_cache(id)
+            {
+                grid.mark_convex(&mut covered, &other.hull);
+                if ratio(&covered) > MAX_COVER_RATIO {
+                    return ratio(&covered);
                 }
-                Some(BoardItem::Text(_) | BoardItem::TextBox(_)) => {
-                    cover.push((self.prims(board, id), margin));
-                }
-                _ => {}
             }
         }
+        // Its texts, grown by the margin.
+        for prim in &grid.texts {
+            grid.mark(&mut covered, prim, margin, max_error);
+        }
+
+        if ratio(&covered) > MAX_COVER_RATIO {
+            return ratio(&covered);
+        }
+        // The hits of the covering kinds that aren't its own.
         for id in collected {
             if id == fp_id {
                 continue;
@@ -476,22 +486,42 @@ impl Inspector {
                     | BoardItem::Track(_)
                     | BoardItem::Arc(_)
                     | BoardItem::Via(_),
-                ) if self.owner(id) != Some(fp_id) => cover.push((self.prims(board, id), 0.0)),
-                Some(BoardItem::Footprint(_)) => {
-                    if let Some(other) = self.footprint_cache(id) {
-                        cover.push((
-                            vec![Prim::Fill {
-                                rings: vec![other.hull.clone()],
-                                half: 0.0,
-                            }],
-                            0.0,
-                        ));
+                ) if self.owner(id) != Some(fp_id) => {
+                    for prim in self.prims(board, id) {
+                        grid.mark(&mut covered, &prim, 0.0, max_error);
                     }
                 }
                 _ => {}
             }
         }
-        let b = cache.hull.iter().fold(
+        ratio(&covered)
+    }
+}
+
+/// A footprint's coverage samples: `COVER_SAMPLES` by `COVER_SAMPLES` cell centres over its
+/// hull's box, those inside the hull, and those its pads cover. The index builds it with the
+/// footprint, so a click only adds the texts and the other hits.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct CoverGrid {
+    origin: P,
+    step: P,
+    /// One bit a sample, row by row: set when the sample is inside the hull.
+    inside: Vec<u64>,
+    pub inside_count: u32,
+    /// The samples inside the hull that a pad covers.
+    pub pads: Vec<u64>,
+    /// Its texts' shapes, which a click grows by its margin.
+    texts: Vec<Prim>,
+}
+
+impl CoverGrid {
+    /// The samples of `hull`, with `pads` marked.
+    pub(crate) fn new(hull: &[P], pads: &[Prim], texts: Vec<Prim>, max_error: i32) -> CoverGrid {
+        let words = (COVER_SAMPLES * COVER_SAMPLES).div_ceil(64);
+        if hull.len() < 3 {
+            return CoverGrid::default();
+        }
+        let b = hull.iter().fold(
             [
                 f64::INFINITY,
                 f64::INFINITY,
@@ -500,30 +530,132 @@ impl Inspector {
             ],
             |b, q| [b[0].min(q.0), b[1].min(q.1), b[2].max(q.0), b[3].max(q.1)],
         );
-        let rings = vec![hull.clone()];
-        let (mut inside, mut covered) = (0usize, 0usize);
-        for i in 0..COVER_SAMPLES {
-            for j in 0..COVER_SAMPLES {
-                let q = (
-                    b[0] + (b[2] - b[0]) * (i as f64 + 0.5) / COVER_SAMPLES as f64,
-                    b[1] + (b[3] - b[1]) * (j as f64 + 0.5) / COVER_SAMPLES as f64,
-                );
-                if !inside_rings(&rings, q) {
-                    continue;
+        let n = COVER_SAMPLES as f64;
+        let mut grid = CoverGrid {
+            origin: (b[0], b[1]),
+            step: ((b[2] - b[0]) / n, (b[3] - b[1]) / n),
+            inside: vec![0; words],
+            inside_count: 0,
+            pads: vec![0; words],
+            texts,
+        };
+        // The samples inside the hull, row by row.
+        grid.inside = vec![u64::MAX; words];
+        grid.inside = grid.fill(&[hull]);
+        grid.inside_count = grid.inside.iter().map(|w| w.count_ones()).sum();
+        let mut covered = std::mem::take(&mut grid.pads);
+        for prim in pads {
+            grid.mark(&mut covered, prim, 0.0, max_error);
+        }
+        grid.pads = covered;
+        grid
+    }
+
+    /// Marks in `bits` the samples inside the hull that another footprint's convex hull
+    /// covers: all of them at once when the hull holds the whole grid.
+    pub(crate) fn mark_convex(&self, bits: &mut [u64], hull: &[P]) {
+        if self.inside_count == 0 || hull.len() < 3 {
+            return;
+        }
+        let n = COVER_SAMPLES as f64;
+        let (x0, y0) = self.origin;
+        let (x1, y1) = (x0 + self.step.0 * n, y0 + self.step.1 * n);
+        let ring = [hull.to_vec()];
+        if [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            .iter()
+            .all(|c| inside_rings(&ring, *c))
+        {
+            for (b, i) in bits.iter_mut().zip(&self.inside) {
+                *b |= i;
+            }
+            return;
+        }
+        for (b, f) in bits.iter_mut().zip(self.fill(&[hull])) {
+            *b |= f;
+        }
+    }
+
+    /// The samples inside the hull that are inside `rings` (read even-odd, a sample on an
+    /// edge counting as inside), found row by row from where the row crosses the edges.
+    fn fill(&self, rings: &[&[P]]) -> Vec<u64> {
+        let mut bits = vec![0u64; self.inside.len()];
+        let last = COVER_SAMPLES as f64;
+        let mut xs: Vec<f64> = Vec::new();
+        for j in 0..COVER_SAMPLES {
+            let y = self.origin.1 + self.step.1 * (j as f64 + 0.5);
+            xs.clear();
+            for ring in rings {
+                for k in 0..ring.len() {
+                    let (a, c) = (ring[k], ring[(k + 1) % ring.len()]);
+                    if (a.1 > y) != (c.1 > y) {
+                        xs.push(a.0 + (y - a.1) * (c.0 - a.0) / (c.1 - a.1));
+                    }
                 }
-                inside += 1;
-                if cover
-                    .iter()
-                    .any(|(prims, grow)| prims.iter().any(|prim| prim.hit(q, *grow)))
-                {
-                    covered += 1;
+            }
+            xs.sort_by(f64::total_cmp);
+            for span in xs.as_chunks::<2>().0 {
+                let (i0, i1) = if self.step.0 > 0.0 {
+                    (
+                        ((span[0] - self.origin.0) / self.step.0 - 0.5)
+                            .ceil()
+                            .clamp(0.0, last) as usize,
+                        (((span[1] - self.origin.0) / self.step.0 - 0.5).floor() + 1.0)
+                            .clamp(0.0, last) as usize,
+                    )
+                } else {
+                    (0, COVER_SAMPLES)
+                };
+                for i in i0..i1 {
+                    let bit = j * COVER_SAMPLES + i;
+                    bits[bit / 64] |= 1 << (bit % 64);
                 }
             }
         }
-        if inside == 0 {
-            return 1.0;
+        for (b, i) in bits.iter_mut().zip(&self.inside) {
+            *b &= i;
         }
-        (covered as f64 / inside as f64).min(1.0)
+        bits
+    }
+
+    /// Marks in `bits` the samples inside the hull that `prim` covers, grown by `grow`,
+    /// testing only those within its box.
+    pub(crate) fn mark(&self, bits: &mut [u64], prim: &Prim, grow: f64, max_error: i32) {
+        if self.inside_count == 0 {
+            return;
+        }
+        let Some(b) = prim.bbox(max_error) else {
+            return;
+        };
+        // A text's box grows along its own axes, so its corners reach further than `grow`.
+        let reach = grow * std::f64::consts::SQRT_2;
+        // The samples whose centres lie within the box, as a half-open index range.
+        let last = COVER_SAMPLES as f64;
+        let range = |lo: f64, hi: f64, o: f64, d: f64| -> (usize, usize) {
+            if d <= 0.0 {
+                return (0, COVER_SAMPLES);
+            }
+            let a = ((lo - reach - o) / d - 0.5).ceil().clamp(0.0, last);
+            let z = ((hi + reach - o) / d - 0.5).floor().clamp(-1.0, last - 1.0) + 1.0;
+            (a as usize, z as usize)
+        };
+        let (i0, i1) = range(b[0], b[2], self.origin.0, self.step.0);
+        let (j0, j1) = range(b[1], b[3], self.origin.1, self.step.1);
+        for j in j0..j1 {
+            for i in i0..i1 {
+                let bit = j * COVER_SAMPLES + i;
+                let (w, m) = (bit / 64, 1u64 << (bit % 64));
+                if self.inside[w] & m == 0 || bits[w] & m != 0 {
+                    continue;
+                }
+                let q = (
+                    self.origin.0 + self.step.0 * (i as f64 + 0.5),
+                    self.origin.1 + self.step.1 * (j as f64 + 0.5),
+                );
+                if prim.hit(q, grow) {
+                    bits[w] |= m;
+                }
+            }
+        }
     }
 }
 
@@ -539,17 +671,6 @@ fn single_layer_silk_type(item: &BoardItem) -> Option<PcbLayerId> {
         BoardItem::Barcode(b) => Some(b.layer),
         _ => None,
     }
-}
-
-/// Each group's and generator's members, by member: `GetParentGroup`.
-fn group_parents(board: &Board) -> BTreeMap<ItemId, ItemId> {
-    let mut parents = BTreeMap::new();
-    for (id, item) in board.items() {
-        for m in members(board, item) {
-            parents.insert(m, *id);
-        }
-    }
-    parents
 }
 
 /// A group's or generator's members that are on the board.
@@ -591,7 +712,7 @@ fn ring_area(ring: &[P]) -> f64 {
 }
 
 /// The area of rings read even-odd: a ring inside an odd number of others is a hole.
-fn rings_area(rings: &[Vec<P>]) -> f64 {
+pub(crate) fn rings_area(rings: &[Vec<P>]) -> f64 {
     rings
         .iter()
         .enumerate()

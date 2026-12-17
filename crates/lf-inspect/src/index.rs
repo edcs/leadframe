@@ -22,6 +22,7 @@ use crate::geometry::{
 };
 use crate::hit::{P, Prim, item_prims};
 use crate::query::{item_net, kind_name};
+use crate::select::{CoverGrid, rings_area};
 
 /// An axis-aligned box in board units: `[x_min, y_min, x_max, y_max]`.
 pub(crate) type Bbox = [f64; 4];
@@ -79,6 +80,8 @@ pub(crate) struct FootprintCache {
     pub hull: Vec<P>,
     /// The layers its pads, zones, fields and drawings are on (`FOOTPRINT::IsOnLayer`).
     pub layers: LayerSet,
+    /// Its hull's coverage samples and those its pads cover, for `CoverageRatio`.
+    pub cover: CoverGrid,
 }
 
 /// A zone's shapes, flattened once: hit tests read them on every click.
@@ -88,6 +91,8 @@ pub(crate) struct ZoneCache {
     pub outline: Vec<Prim>,
     /// Each filled layer's polygons, indexed for point tests.
     pub fills: Vec<(PcbLayerId, Vec<BandedPolygon>)>,
+    /// The largest filled layer's area, or `None` when no layer is filled.
+    pub largest_fill_area: Option<f64>,
 }
 
 /// A polygon (closed rings, read even-odd) with its edges sorted into horizontal bands, so a
@@ -272,6 +277,11 @@ pub struct Inspector {
     visit: Vec<ItemId>,
     /// Each item's place in `visit`.
     rank: FxHashMap<ItemId, u32>,
+    /// Each group's and generator's members, as the index last saw them.
+    group_members: FxHashMap<ItemId, Vec<ItemId>>,
+    /// Each member's group (`GetParentGroup`), so the selection tool finds an item's group
+    /// without walking the board.
+    group_parent: FxHashMap<ItemId, ItemId>,
 }
 
 impl Inspector {
@@ -298,6 +308,8 @@ impl Inspector {
             grid: Grid::new(IU_PER_MM),
             visit: Vec::new(),
             rank: FxHashMap::default(),
+            group_members: FxHashMap::default(),
+            group_parent: FxHashMap::default(),
         };
         inspector.rebuild(board);
         inspector
@@ -309,6 +321,8 @@ impl Inspector {
         self.entries.clear();
         self.footprints.clear();
         self.zones.clear();
+        self.group_members.clear();
+        self.group_parent.clear();
         self.rebuild_order(board);
         let page = page_frame(board);
         for child in &board.children {
@@ -566,8 +580,18 @@ impl Inspector {
 
     fn remove_entry(&mut self, id: &ItemId) {
         self.entries.remove(id);
+        for member in self.group_members.remove(id).unwrap_or_default() {
+            if self.group_parent.get(&member) == Some(id) {
+                self.group_parent.remove(&member);
+            }
+        }
         self.zones.remove(id);
         self.grid.remove(id);
+    }
+
+    /// The group or generator an item is a member of.
+    pub(crate) fn group_of(&self, id: &ItemId) -> Option<&ItemId> {
+        self.group_parent.get(id)
     }
 
     fn place(&mut self, id: &ItemId) {
@@ -610,6 +634,17 @@ impl Inspector {
         owner: Option<&ItemId>,
     ) -> Vec<Prim> {
         let max_error = max_error(board);
+        let members = match board.item(id) {
+            Some(BoardItem::Group(g)) => Some(&g.members),
+            Some(BoardItem::Generator(g)) => Some(&g.members),
+            _ => None,
+        };
+        if let Some(members) = members {
+            for m in members {
+                self.group_parent.insert(*m, *id);
+            }
+            self.group_members.insert(*id, members.clone());
+        }
         let prims = match board.item(id) {
             Some(BoardItem::Group(_) | BoardItem::Generator(_) | BoardItem::Constraint(_))
             | None => Vec::new(),
@@ -632,19 +667,26 @@ impl Inspector {
             }
         }
         if let Some(BoardItem::Zone(zone)) = board.item(id) {
+            // The largest filled layer's area, which `GetCoverageArea` ranks a zone by.
+            let mut largest_fill_area: Option<f64> = None;
             let fills = zone
                 .filled
                 .iter()
                 .map(|(layer, set)| {
+                    let mut area = 0.0;
                     let polys = set
                         .polys
                         .iter()
                         .map(|poly| {
                             let rings: Vec<Vec<P>> =
                                 poly.iter().map(|c| chain_points(c, max_error)).collect();
+                            area += rings_area(&rings);
                             BandedPolygon::new(&rings)
                         })
                         .collect();
+                    if !set.polys.is_empty() {
+                        largest_fill_area = Some(largest_fill_area.map_or(area, |a| a.max(area)));
+                    }
                     (*layer, polys)
                 })
                 .collect();
@@ -653,6 +695,7 @@ impl Inspector {
                 ZoneCache {
                     outline: prims.clone(),
                     fills,
+                    largest_fill_area,
                 },
             );
         }
@@ -689,6 +732,8 @@ impl Inspector {
         let mut layers = LayerSet::new();
         let children = footprint_children(fp);
 
+        // Its texts, for `CoverageRatio`.
+        let mut text_prims: Vec<Prim> = Vec::new();
         for id in &fp.drawings {
             let prims = self.compute_entry(board, page, id, Some(fp_id));
             let Some(item) = board.item(id) else {
@@ -696,6 +741,9 @@ impl Inspector {
             };
             layers.0 |= board.item_layer_set(id).0;
             let item_box = self.entries.get(id).and_then(|e| e.bbox);
+            if matches!(item, BoardItem::Text(_) | BoardItem::TextBox(_)) {
+                text_prims.extend(prims.iter().cloned());
+            }
             match item {
                 // The reference image's box only counts in the footprint editor.
                 BoardItem::ReferenceImage(_) => continue,
@@ -719,6 +767,7 @@ impl Inspector {
                 prim.hull_points(&mut hull_points, max_error);
             }
         }
+        let mut pad_prims: Vec<Prim> = Vec::new();
         for id in &fp.pads {
             let prims = self.compute_entry(board, page, id, Some(fp_id));
             layers.0 |= board.item_layer_set(id).0;
@@ -728,6 +777,7 @@ impl Inspector {
             for prim in &prims {
                 prim.hull_points(&mut hull_points, max_error);
             }
+            pad_prims.extend(prims);
         }
         for id in &fp.zones {
             self.compute_entry(board, page, id, Some(fp_id));
@@ -758,12 +808,13 @@ impl Inspector {
             no_text = bbox_union(no_text, item_box);
         }
         for id in &fp.fields {
-            self.compute_entry(board, page, id, Some(fp_id));
+            let prims = self.compute_entry(board, page, id, Some(fp_id));
             layers.0 |= board.item_layer_set(id).0;
             if let Some(BoardItem::Field(field)) = board.item(id)
                 && field.text.text.visible
             {
                 texts = bbox_union(texts, self.entries.get(id).and_then(|e| e.bbox));
+                text_prims.extend(prims);
             }
         }
         for id in fp.groups.iter().chain(&fp.constraints) {
@@ -808,6 +859,7 @@ impl Inspector {
             *fp_id,
             FootprintCache {
                 bbox_no_text: no_text,
+                cover: CoverGrid::new(&hull, &pad_prims, text_prims, max_error),
                 hull,
                 layers,
             },

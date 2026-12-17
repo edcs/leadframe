@@ -179,6 +179,22 @@ fn hierarchy_selects_the_group_a_track_is_in() {
     ));
     let c = candidates(&b, pt(5.0, 0.0), &opts(0.01, PcbLayerId::F_CU));
     assert_eq!(c.items, vec![uuid(9)]);
+    // The click landed on the track, which the group stands for.
+    assert_eq!(c.promoted.get(&uuid(9)), Some(&uuid(1)));
+}
+
+#[test]
+fn hierarchy_remembers_the_footprint_a_group_stands_for() {
+    let b = board(
+        r#"(footprint "Test:TP" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000001") (at 20 30)
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask")
+      (uuid "00000000-0000-0000-0000-000000000002")))
+  (group "" (uuid "00000000-0000-0000-0000-000000000009") (members "00000000-0000-0000-0000-000000000001"))"#,
+    );
+    let c = candidates(&b, pt(20.0, 30.0), &opts(0.01, PcbLayerId::F_CU));
+    // The pad and the footprint both give way to the footprint's group.
+    assert_eq!(c.items, vec![uuid(9)]);
+    assert_eq!(c.promoted.get(&uuid(9)), Some(&uuid(2)));
 }
 
 #[test]
