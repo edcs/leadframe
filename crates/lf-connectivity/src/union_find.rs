@@ -1,11 +1,12 @@
 // Ported from KiCad: libs/core/include/core/union_find.h (KI_UNION_FIND) @ 2608f6001b
-// Deliberate differences: it isn't shared between threads, so its parents aren't atomic and no link is ever lost to another thread. `Reset`, `Size`, `ComponentCount`, `Find` and `Connected`, which nothing calls, aren't here.
+// Deliberate differences: it isn't shared between threads, so its parents aren't atomic and no link is ever lost to another thread. `Reset`, `Size` and `Find`, which nothing calls, aren't here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Disjoint sets over a range of indices. Each tree's root is its smallest index.
 
 pub(crate) struct UnionFind {
     parent: Vec<u32>,
+    components: usize,
 }
 
 impl UnionFind {
@@ -14,11 +15,22 @@ impl UnionFind {
         let count = u32::try_from(count).expect("a node's index is a u32");
         UnionFind {
             parent: (0..count).collect(),
+            components: count as usize,
         }
     }
 
-    /// `Unite`: merges the sets that hold `a` and `b`.
-    pub fn unite(&mut self, a: u32, b: u32) {
+    /// `ComponentCount`: how many sets are left.
+    pub fn component_count(&self) -> usize {
+        self.components
+    }
+
+    /// `Connected`: whether one set holds both. Shortens the paths to it, which KiCad's doesn't.
+    pub fn connected(&mut self, a: u32, b: u32) -> bool {
+        self.find_compress(a) == self.find_compress(b)
+    }
+
+    /// `Unite`: merges the sets that hold `a` and `b`. False when they are one already.
+    pub fn unite(&mut self, a: u32, b: u32) -> bool {
         let (mut u, mut v) = (a, b);
         let (mut pu, mut pv) = (self.parent[u as usize], self.parent[v as usize]);
         while pu != pv {
@@ -29,13 +41,15 @@ impl UnionFind {
             }
             if u == pu {
                 self.parent[u as usize] = pv;
-                return;
+                self.components -= 1;
+                return true;
             }
             // Lift `u` one level and climb.
             self.parent[u as usize] = self.parent[pu as usize];
             u = pu;
             pu = self.parent[u as usize];
         }
+        false
     }
 
     /// `FindCompress`: the smallest index in the set that holds `x`. Shortens the path to it.
@@ -64,9 +78,17 @@ mod tests {
     #[test]
     fn the_smallest_index_stands_for_the_set() {
         let mut sets = UnionFind::new(7);
-        for (a, b) in [(5, 3), (3, 5), (6, 5), (1, 4), (2, 2)] {
-            sets.unite(a, b);
+        for (a, b, merged) in [
+            (5, 3, true),
+            (3, 5, false),
+            (6, 5, true),
+            (1, 4, true),
+            (2, 2, false),
+        ] {
+            assert_eq!(sets.unite(a, b), merged);
         }
+        assert_eq!(sets.component_count(), 4);
+        assert!(sets.connected(3, 6) && !sets.connected(3, 4));
         assert_eq!(roots(&mut sets), [0, 1, 2, 3, 1, 3, 3]);
         sets.unite(4, 6);
         assert_eq!(roots(&mut sets), [0, 1, 2, 1, 1, 1, 1]);

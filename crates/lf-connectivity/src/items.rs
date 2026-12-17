@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/connectivity/connectivity_items.h (CN_ITEM, CN_ZONE_LAYER), pcbnew/connectivity/connectivity_items.cpp (CN_LIST::Add, CN_ITEM::AnchorCount, GetAnchor, CN_ZONE_LAYER::GetAnchor), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetConnectionPoints), common/eda_shape.cpp (EDA_SHAPE::getCenter) @ 2608f6001b
+// Ported from KiCad: pcbnew/connectivity/connectivity_items.h (CN_ITEM, CN_ZONE_LAYER), pcbnew/connectivity/connectivity_items.cpp (CN_LIST::Add, CN_ITEM::AnchorCount, GetAnchor, CN_ZONE_LAYER::GetAnchor), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetConnectionPoints), common/eda_shape.cpp (EDA_SHAPE::getCenter, getPosition) @ 2608f6001b
 // Deliberate differences: (1) A node names its board item by ID, and its neighbours by their place in the node list. (2) KiCad orders an item's neighbours by address. Here each node has a rank, its place in the order KiCad holds the items in after loading the file: zones (by layer, then island), tracks with arcs and vias, pads by footprint, then drawings. (3) KiCad's `Dirty` flag and cluster links are left out. (4) A node keeps whether its pad is a free one, which KiCad asks the pad.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -132,6 +132,11 @@ impl Copper {
             Some((on, shape)) if on.contains(layer) => Some(shape),
             _ => self.flashed(layer),
         }
+    }
+
+    /// Whether `p` is on the flashed shape of any layer.
+    pub fn covers(&self, p: Vector2I) -> bool {
+        self.rings.iter().any(|(_, shape)| shape.collides_point(p))
     }
 }
 
@@ -407,6 +412,15 @@ fn shape_center(s: &PcbShape, max_error: i32) -> Vector2I {
             middle(&BezierPoly::cubic(s.start, s.bezier_c1, s.bezier_c2, s.end).get_poly(max_error))
         }
         ShapeKind::Ellipse | ShapeKind::EllipseArc => s.ellipse.center,
+    }
+}
+
+/// `PCB_SHAPE::GetPosition`.
+pub(crate) fn shape_position(s: &PcbShape, max_error: i32) -> Vector2I {
+    match s.kind {
+        ShapeKind::Arc | ShapeKind::Ellipse | ShapeKind::EllipseArc => shape_center(s, max_error),
+        ShapeKind::Poly => poly_points(s).first().copied().unwrap_or(s.start),
+        _ => s.start,
     }
 }
 

@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/connectivity/connectivity_data.cpp (CONNECTIVITY_DATA::Build, IsConnectedOnLayer, GetConnectedItems) @ 2608f6001b
-// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. As in KiCad, `load` finds the contacts before it spreads nets and doesn't look again, so a via that takes its drill from its net class keeps those of its old drill. Missing connections aren't found. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`). It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first.
+// Ported from KiCad: pcbnew/connectivity/connectivity_data.cpp (CONNECTIVITY_DATA::Build, IsConnectedOnLayer, GetConnectedItems, GetUnconnectedCount, RunOnUnconnectedEdges, TestTrackEndpointDangling, getMinDist) @ 2608f6001b
+// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. As in KiCad, `load` finds the contacts before it spreads nets and doesn't look again, so a via that takes its drill from its net class keeps those of its old drill. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`). It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first. (5) `TestTrackEndpointDangling` always ignores tracks inside a pad (`aIgnoreTracksInPads`), as the DRC asks it to. It tests an end against an item as a track of no length, which can differ by a nanometre from the test of a point.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What KiCad's connectivity answers about a board.
@@ -7,13 +7,16 @@
 use rustc_hash::FxHashMap;
 
 use lf_board::{
-    Board, BoardItem, Flashing, Footprint, ItemId, LayerSet, PcbLayerId, UnconnectedLayerMode,
-    effective_shape, pad_flashes, via_flashes,
+    Board, BoardItem, Flash, Flashing, Footprint, ItemId, LayerSet, PadAttrib, PcbLayerId, Track,
+    UnconnectedLayerMode, effective_shape, pad_flashes, via_flashes,
 };
-use lf_geom::Shape;
+use lf_geom::{Circle, Seg, Shape, Vector2I, ki_round};
 
-use crate::algo::{Build, flashes_conditionally, in_blocks, propagate_nets, search_clusters};
-use crate::items::{Node, NodeKind, flashing_for, layers_of, ordinal};
+use crate::algo::{
+    Build, Follow, flashes_conditionally, in_blocks, propagate_nets, search_clusters,
+};
+use crate::items::{NetCode, Node, NodeKind, flashing_for, layers_of, ordinal, shape_position};
+use crate::ratsnest::{Unconnected, unconnected};
 
 /// An item whose net changed, and the net it has now. `None` is no net.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,17 +71,23 @@ fn default_threads() -> usize {
     cores.min(MAX_THREADS)
 }
 
-/// The copper contacts of a board's items. It names them by ID and holds no part of the board.
+/// The copper contacts of a board's items, and the connections still missing. It names items by ID
+/// and holds no part of the board.
 #[derive(Debug, Clone)]
 pub struct Connectivity {
     nodes: Vec<Node>,
     /// `m_itemMap`: the nodes of each item, in order of rank. A zone has one for each island.
     index: FxHashMap<ItemId, Vec<u32>>,
     flashing: Flashing,
+    net_names: Vec<String>,
+    /// The first net with each name.
+    net_codes: FxHashMap<String, NetCode>,
+    /// In order of net.
+    unconnected: Vec<Unconnected>,
 }
 
 impl Connectivity {
-    /// The contacts of `board`. Nothing on the board changes.
+    /// The contacts and missing connections of `board`. Nothing on the board changes.
     pub fn build(board: &Board) -> Connectivity {
         Connectivity::build_on(board, default_threads())
     }
@@ -117,10 +126,19 @@ impl Connectivity {
         for (i, node) in build.nodes.iter().enumerate() {
             index.entry(node.id).or_default().push(i as u32);
         }
+        let unconnected = unconnected(&build, threads);
+        let net_names: Vec<String> = build.nets.names().map(str::to_string).collect();
+        let mut net_codes = FxHashMap::default();
+        for (code, name) in (1..).zip(&net_names) {
+            net_codes.entry(name.clone()).or_insert(NetCode(code));
+        }
         Connectivity {
             nodes: build.nodes,
             index,
             flashing,
+            net_names,
+            net_codes,
+            unconnected,
         }
     }
 
@@ -182,7 +200,10 @@ impl Connectivity {
         if own.is_empty() {
             return Vec::new();
         }
-        let joined = search_clusters(&self.nodes, opts.exclude_zones)
+        let follow = Follow::Copper {
+            exclude_zones: opts.exclude_zones,
+        };
+        let joined = search_clusters(&self.nodes, follow)
             .into_iter()
             .filter(|cluster| own.iter().any(|n| cluster.items.contains(n)))
             .flat_map(|cluster| cluster.items);
@@ -219,6 +240,144 @@ impl Connectivity {
     /// The copper layers of conditional pads and vias.
     pub fn flashing(&self) -> &Flashing {
         &self.flashing
+    }
+
+    /// The missing connections, in order of net and then in the order of `RN_NET::GetEdges`.
+    pub fn unconnected(&self) -> impl Iterator<Item = &Unconnected> {
+        self.unconnected.iter()
+    }
+
+    /// The missing connections of one net.
+    pub fn unconnected_on(&self, net: &str) -> &[Unconnected] {
+        let Some(net) = self.net_codes.get(net) else {
+            return &[];
+        };
+        let start = self.unconnected.partition_point(|l| l.net < *net);
+        let end = self.unconnected.partition_point(|l| l.net <= *net);
+        &self.unconnected[start..end]
+    }
+
+    /// `GetUnconnectedCount`.
+    pub fn unconnected_count(&self) -> usize {
+        self.unconnected.len()
+    }
+
+    /// The name of a net. Empty for no net, and for a number that isn't a net's.
+    pub fn net_name(&self, net: NetCode) -> &str {
+        let place = (net.0 as usize).checked_sub(1);
+        place
+            .and_then(|place| self.net_names.get(place))
+            .map_or("", String::as_str)
+    }
+
+    /// Where a track, arc or via dangles, if it does (`TestTrackEndpointDangling`): the end of a
+    /// track that nothing is at, or a via that joins nothing or only items of one layer.
+    pub fn dangling(&self, board: &Board, id: &ItemId) -> Option<Vector2I> {
+        let node = &self.nodes[*self.nodes_of(id).first()? as usize];
+        if !node.valid {
+            return None;
+        }
+        match board.item(id)? {
+            BoardItem::Track(track) => self.dangling_end(board, node, track),
+            BoardItem::Arc(arc) => self.dangling_end(board, node, &arc.track),
+            BoardItem::Via(via) => {
+                let layer = |n: &u32| self.nodes[*n as usize].start_layer;
+                let dangles = match node.contacts.split_first() {
+                    // A via with no net may stand alone.
+                    None => node.net != NetCode(0),
+                    Some((first, rest)) => rest.iter().all(|n| layer(n) == layer(first)),
+                };
+                dangles.then_some(via.position)
+            }
+            _ => None,
+        }
+    }
+
+    fn dangling_end(&self, board: &Board, node: &Node, track: &Track) -> Option<Vector2I> {
+        let reach = ki_round(f64::from(track.width) / 2.0);
+        let (mut at_start, mut at_end) = (false, false);
+        for n in &node.contacts {
+            let contact = &self.nodes[*n as usize];
+            let is_zone = matches!(contact.kind, NodeKind::Zone { .. });
+            let Some(item) = board.item(&contact.id) else {
+                continue;
+            };
+            let (hit_start, hit_end) = if is_zone {
+                let hit = |p| self.zone_reaches(&contact.id, track.layer, p, reach);
+                (hit(track.start), hit(track.end))
+            } else {
+                // Only a plated hole can stand in for the copper around it.
+                let plated = match item {
+                    BoardItem::Pad(pad) => pad.attribute() == PadAttrib::Pth,
+                    _ => matches!(item, BoardItem::Via(_)),
+                };
+                let on = || self.flashing.copper_layers(board, &contact.id);
+                let flash = if plated && !on().contains(track.layer) {
+                    Flash::Never
+                } else {
+                    Flash::Always
+                };
+                let fp = footprint_of(board, contact);
+                let shape = effective_shape(board, item, fp, track.layer, flash);
+                let hit = |p| {
+                    let end = Shape::Segment {
+                        seg: Seg::new(p, p),
+                        width: reach.saturating_mul(2),
+                    };
+                    shape.as_ref().is_some_and(|shape| shape.collides(&end))
+                };
+                (hit(track.start), hit(track.end))
+            };
+            if hit_start && hit_end {
+                // A track inside a zone, pad or via may do nothing, but it doesn't dangle.
+                if is_zone || matches!(item, BoardItem::Pad(_) | BoardItem::Via(_)) {
+                    return None;
+                }
+                // A short track can be on one other item at both ends. That counts once.
+                if min_dist(board, item, track.start) < min_dist(board, item, track.end) {
+                    at_start = true;
+                } else {
+                    at_end = true;
+                }
+            } else {
+                at_start |= hit_start;
+                at_end |= hit_end;
+            }
+            if at_start && at_end {
+                return None;
+            }
+        }
+        Some(if at_start { track.end } else { track.start })
+    }
+
+    /// Whether any island of a zone on `layer` is within `reach` of `p`.
+    fn zone_reaches(&self, zone: &ItemId, layer: PcbLayerId, p: Vector2I, reach: i32) -> bool {
+        let near = Shape::Circle(Circle::new(p, reach));
+        self.nodes_of(zone)
+            .iter()
+            .any(|n| match &self.nodes[*n as usize].kind {
+                NodeKind::Zone { layer: on, fill } => *on == layer && fill.collides(&near),
+                _ => false,
+            })
+    }
+}
+
+/// `getMinDist`, for an item that isn't a zone, a pad or a via: they never need it.
+fn min_dist(board: &Board, item: &BoardItem, p: Vector2I) -> i32 {
+    let max_error = board.design_settings.legacy.max_error;
+    // Cut to whole units, as KiCad does.
+    let to = |q: Vector2I| {
+        let (dx, dy) = (
+            f64::from(q.x) - f64::from(p.x),
+            f64::from(q.y) - f64::from(p.y),
+        );
+        dx.hypot(dy) as i32
+    };
+    match item {
+        BoardItem::Track(track) => to(track.start).min(to(track.end)),
+        BoardItem::Arc(arc) => to(arc.track.start).min(to(arc.track.end)),
+        BoardItem::Shape(shape) => to(shape_position(shape, max_error)),
+        _ => 0,
     }
 }
 
@@ -404,7 +563,12 @@ mod tests {
         let contacts: Vec<&[u32]> = c.nodes[3..].iter().map(|n| &*n.contacts).collect();
         assert_eq!(contacts, [&[4, 5][..], &[3, 4, 5], &[3, 4, 5]]);
         // Clusters go by net, then by their first items.
-        let clusters = search_clusters(&c.nodes, true);
+        let clusters = search_clusters(
+            &c.nodes,
+            Follow::Copper {
+                exclude_zones: true,
+            },
+        );
         let items: Vec<&[u32]> = clusters.iter().map(|c| &*c.items).collect();
         assert_eq!(items, [&[2][..], &[1], &[0], &[3, 4, 5]]);
     }
