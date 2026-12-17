@@ -52,7 +52,8 @@ describe('zoomSweep', () => {
   });
 
   it('counts frame gaps over 33 ms', async () => {
-    const gaps = [...Array(8).fill(16.7), 40, ...Array(7).fill(16.7)];
+    // A gap of exactly 33 ms is not over 33.
+    const gaps = [...Array(7).fill(16.7), 33, 40, ...Array(7).fill(16.7)];
     const { env } = setup(gaps);
     const r = await zoomSweep(opts, env);
     expect(r.frames).toBe(16);
@@ -61,6 +62,7 @@ describe('zoomSweep', () => {
     expect(r.gapMedianMs).toBe(16.7);
     expect(r.stepMaxMs).toBe(0);
     expect(r.settleMs).toBe(0);
+    expect(r.stepMeasured).toBe(false);
   });
 
   it('reports the slowest zoom_at and restores the viewer', async () => {
@@ -70,6 +72,41 @@ describe('zoomSweep', () => {
     expect(r.zoomAtMaxMs).toBe(0.9);
     expect(r.zoomAtP95Ms).toBe(0.9);
     expect(viewer.zoom_at).toBe(own);
+  });
+
+  it('takes p95 from many zoom_at calls, not the maximum', async () => {
+    const costs = [...Array(38).fill(0.1), 0.5, 2];
+    const { env } = setup([16.7], costs);
+    const r = await zoomSweep({ ...opts, notches: 20 }, env);
+    expect(r.zoomAtP95Ms).toBe(0.5);
+    expect(r.zoomAtMaxMs).toBe(2);
+  });
+
+  it('refuses a hidden page and a second sweep at once', async () => {
+    const hidden = setup([16.7]);
+    hidden.env.assertVisible = () => {
+      throw new Error('hidden');
+    };
+    await expect(zoomSweep(opts, hidden.env)).rejects.toThrow('hidden');
+    const { env } = setup([16.7]);
+    const first = zoomSweep(opts, env);
+    await expect(zoomSweep(opts, env)).rejects.toThrow('already running');
+    await first;
+    await zoomSweep(opts, setup([16.7]).env);
+  });
+
+  it('reads stepMeasured false when step is called around the wrapper', async () => {
+    const { env, viewer } = setup([16.7]);
+    const v = viewer as unknown as { step: () => boolean };
+    v.step = () => true;
+    const bound = v.step; // taken before the sweep, as a pre-bound caller does
+    const wheel = env.wheel;
+    env.wheel = (x, y, d) => {
+      wheel(x, y, d);
+      bound();
+    };
+    const r = await zoomSweep(opts, env);
+    expect(r.stepMeasured).toBe(false);
   });
 
   it('times step and how long it keeps working after the last notch', async () => {
@@ -98,6 +135,7 @@ describe('zoomSweep', () => {
       (viewer as unknown as { step: () => boolean }).step();
     };
     const r = await zoomSweep({ ...opts, points: [[0.5, 0.5]] }, env);
+    expect(r.stepMeasured).toBe(true);
     expect(r.stepMaxMs).toBe(2);
     expect(r.settleMs).toBeGreaterThan(0);
     expect(r.settleMs).toBeLessThanOrEqual(120);

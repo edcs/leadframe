@@ -24,6 +24,9 @@ export interface SweepResult {
   zoomAtMaxMs: number;
   /** The slowest `step`, 0 when the viewer has none. */
   stepMaxMs: number;
+  /** True only if the sweep saw at least one `step` call; false means `stepMaxMs` and
+   * `settleMs` are not measurements, whatever they read. */
+  stepMeasured: boolean;
   /** From the last notch until `step` last did any work, 0 when the viewer has none. */
   settleMs: number;
 }
@@ -39,6 +42,8 @@ export interface SweepEnv {
   movePointer(clientX: number, clientY: number): void;
   wheel(clientX: number, clientY: number, deltaY: number): void;
   now(): number;
+  /** Throws unless the page is visible, where animation frames run at full rate. */
+  assertVisible?(): void;
   /** Calls back on each animation frame with its timestamp; returns a way to stop. */
   frames(onFrame: (t: number) => void): () => void;
   sleep(ms: number): Promise<void>;
@@ -67,6 +72,11 @@ export function browserEnv(canvas: HTMLCanvasElement, viewer: SweepEnv['viewer']
         new WheelEvent('wheel', { clientX: x, clientY: y, deltaY, bubbles: true, cancelable: true }),
       ),
     now: () => performance.now(),
+    assertVisible: () => {
+      if (document.visibilityState !== 'visible') {
+        throw new Error(`zoomSweep needs a visible page, but it is ${document.visibilityState}`);
+      }
+    },
     frames: (onFrame) => {
       let raf = 0;
       const tick = (t: number) => {
@@ -87,8 +97,22 @@ function quantile(sorted: number[], p: number): number {
 
 const round = (x: number) => Math.round(x * 100) / 100;
 
+let running = false;
+
 export async function zoomSweep(opts: SweepOptions, env: SweepEnv): Promise<SweepResult> {
+  if (running) throw new Error('zoomSweep is already running');
+  env.assertVisible?.();
+  running = true;
+  try {
+    return await sweep(opts, env);
+  } finally {
+    running = false;
+  }
+}
+
+async function sweep(opts: SweepOptions, env: SweepEnv): Promise<SweepResult> {
   const { viewer } = env;
+  let stepCalls = 0;
   const zoomTimes: number[] = [];
   let stepMax = 0;
   let lastWork = 0;
@@ -104,6 +128,7 @@ export async function zoomSweep(opts: SweepOptions, env: SweepEnv): Promise<Swee
   };
   if (step) {
     viewer.step = function (...a: unknown[]) {
+      stepCalls++;
       const t = env.now();
       const r = step.apply(viewer, a);
       const end = env.now();
@@ -151,6 +176,7 @@ export async function zoomSweep(opts: SweepOptions, env: SweepEnv): Promise<Swee
     zoomAtP95Ms: round(quantile(zooms, 0.95)),
     zoomAtMaxMs: round(zooms.at(-1) ?? 0),
     stepMaxMs: round(stepMax),
+    stepMeasured: stepCalls > 0,
     settleMs: round(step && lastWork > lastNotch ? lastWork - lastNotch : 0),
   };
 }

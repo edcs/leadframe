@@ -217,6 +217,12 @@ try {
       out.large = { zoom: summary(gaps.zoom), pan: summary(gaps.pan) };
       // The wheel sweep, with the viewer's own timings.
       out.large.sweep = await big.evaluate((opts) => window.__leadframe.zoomSweep(opts), SWEEP);
+      const hasStep = await big.evaluate(() => typeof window.__leadframe.viewer.step === 'function');
+      if (hasStep && !out.large.sweep.stepMeasured) {
+        out.large.sweep.warning = 'viewer.step exists but the sweep never saw it called: stepMaxMs and settleMs are not measurements';
+        console.error(`WARNING: ${renderer}: ${out.large.sweep.warning}`);
+        overruns.push(`${renderer}: step was not measured`);
+      }
       if (out.large.sweep.over33 > 0) overruns.push(`${renderer}: ${out.large.sweep.over33} frame gaps over 33 ms in the zoom sweep`);
       await big.context().close();
     }
