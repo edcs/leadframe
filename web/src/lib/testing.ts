@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Stand-ins for the tests: a viewer that records what it is asked, and a link to the server
 // that records what it is sent.
-import type { Frame, ItemDetail } from './api';
+import type { FoundItem, FoundItems, Frame, ItemDetail, NetInfo, NetList } from './api';
 import type { HitSummary } from './selection';
 import type { SocketLike } from './ws';
 
@@ -41,9 +41,21 @@ export class FakeViewer {
   previews: [string, number, number][] = [];
   loaded: { text: string; revision: number; netSettings: string }[] = [];
   rev = 0;
+  /** The nets `nets` lists, and what each item of `others` or each footprint is on. */
+  netList: NetInfo[] = [
+    { name: 'GND', classes: ['Default'], pads: 2, tracks: 1, vias: 0 },
+    { name: 'VCC', classes: ['Default'], pads: 1, tracks: 0, vias: 0 },
+  ];
+  itemNets: Record<string, string> = { p: 'GND', t: 'VCC' };
+  /** Free texts on the board, by id, for `find`. */
+  texts: Record<string, string> = { x1: 'Hello board' };
+  /** Every query `find` was given. */
+  queries: Record<string, unknown>[] = [];
   /** Makes `apply_change_set` and `preview_move` throw, as the wasm viewer does on bad input. */
   throwOnApply = false;
   throwOnPreview = false;
+  /** Makes `set_highlight` throw, as the wasm viewer does for an id it lacks. */
+  throwOnHighlight = false;
 
   footprints() {
     return this.footprintList;
@@ -78,14 +90,44 @@ export class FakeViewer {
         ],
       };
     }
+    const text = this.texts[id];
+    if (text !== undefined) {
+      return { id, kind: 'text', properties: [{ name: 'Text', value: text }] };
+    }
     const other = this.others[id];
     if (!other) throw new Error(`no item ${id}`);
-    return { id, kind: other.kind, owner: other.owner ?? null, properties: [] };
+    return {
+      id,
+      kind: other.kind,
+      owner: other.owner ?? null,
+      properties: this.itemNets[id] ? [{ name: 'Net', value: this.itemNets[id] }] : [],
+    };
+  }
+  find(query: string, _frame: string): FoundItems {
+    const q = JSON.parse(query) as { text?: string; limit?: number };
+    this.queries.push(q);
+    const needle = (q.text ?? '').toLowerCase();
+    const items: FoundItem[] = [];
+    for (const f of this.footprintList) {
+      if (`${f.reference} ${f.value}`.toLowerCase().includes(needle)) {
+        items.push({ id: f.id, kind: 'footprint', layers: [f.layer], owner: null });
+      }
+    }
+    for (const [id, text] of Object.entries(this.texts)) {
+      if (text.toLowerCase().includes(needle)) items.push({ id, kind: 'text', layers: [], owner: null });
+    }
+    return { frame: { origin: 'page', y_up: false }, items, revision: this.rev, truncated: false };
+  }
+  nets(filter?: string | null): NetList {
+    const nets = this.netList.filter((n) => !filter || n.name === filter);
+    if (filter && !nets.length) throw new Error(`no net is called ${filter}`);
+    return { nets };
   }
   set_selection(json: string) {
     this.selected = JSON.parse(json) as string[];
   }
   set_highlight(json: string) {
+    if (this.throwOnHighlight && json !== 'null') throw new Error('no such item');
     this.highlights.push(json);
   }
   to_screen(x: number, y: number) {

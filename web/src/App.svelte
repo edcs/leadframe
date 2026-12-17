@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
 
   import BoardCanvas from './components/BoardCanvas.svelte';
-  import FootprintList from './components/FootprintList.svelte';
+  import ItemBrowser from './components/ItemBrowser.svelte';
   import LayerList from './components/LayerList.svelte';
   import Properties from './components/Properties.svelte';
   import StatusBar from './components/StatusBar.svelte';
@@ -188,7 +188,7 @@
 
   <aside class="right">
     {#if store}
-      <div class="top"><FootprintList {store} /></div>
+      <div class="top"><ItemBrowser {store} /></div>
       <div class="bottom"><Properties {store} /></div>
     {/if}
   </aside>

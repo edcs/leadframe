@@ -3,7 +3,7 @@
 // Properties panel, on the pic_programmer demo board in WebGL2.
 import type { Page } from '@playwright/test';
 
-import { expect, openApp, test } from './support';
+import { expect, openApp, REF, test } from './support';
 
 interface Spot {
   /** The page point to click. */
@@ -223,4 +223,104 @@ test('dragging a pad moves its footprint and keeps the pad selected', async ({ p
   expect(after.position_mm.x).not.toBeCloseTo(before.position_mm.x, 1);
   expect(await selected(page)).toBe(spot.ids[0]);
   await expect(properties(page).getByRole('heading', { level: 3 })).toHaveText(new RegExp(`^Pad ${owner}\\.`));
+});
+
+/** The net highlighted, from the store. */
+function highlighted(page: Page): Promise<string | null> {
+  return page.evaluate(() => {
+    let net: string | null = null;
+    (window as any).__leadframe.store.highlight.subscribe((v: { net: string } | null) => (net = v?.net ?? null))();
+    return net;
+  });
+}
+
+/** A net with pads, and a footprint reference, from the board itself. */
+function someNet(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const nets = (window as any).__leadframe.viewer.nets().nets as { name: string; pads: number }[];
+    const net = nets.find((n) => n.pads > 1 && /^[A-Za-z]/.test(n.name));
+    if (!net) throw new Error('no net with pads');
+    return net.name;
+  });
+}
+
+const search = (page: Page) => page.getByRole('searchbox', { name: 'Search the board' });
+const results = (page: Page) => page.getByRole('region', { name: 'Search results' });
+
+test('search_finds_net_and_reference', async ({ page, served }) => {
+  await openApp(page, served);
+  const net = await someNet(page);
+
+  // A reference: the footprint is listed, and choosing it selects it.
+  await search(page).fill(REF);
+  await results(page).getByRole('button', { name: new RegExp(`^Footprint ${REF}\\b`) }).click();
+  const id = await selected(page);
+  expect(id).not.toBeNull();
+  await expect(properties(page).getByRole('heading', { level: 3 })).toHaveText(`Footprint ${REF}`);
+
+  // A net name, in any case: the net is listed, and choosing it lights it.
+  await search(page).fill(net.toLowerCase());
+  await results(page).getByRole('button', { name: new RegExp(`^${net.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i') }).first().click();
+  expect(await highlighted(page)).toBe(net);
+
+  // Esc in the box empties it and brings the tabs back.
+  await search(page).press('Escape');
+  await expect(search(page)).toHaveValue('');
+  await expect(page.getByRole('tab', { name: /^Footprints/ })).toBeVisible();
+});
+
+test('choose_net_highlights', async ({ page, served }) => {
+  await openApp(page, served);
+  const net = await someNet(page);
+  await page.getByRole('tab', { name: /^Nets/ }).click();
+  const before = await page.locator('canvas').screenshot();
+  const button = page.getByRole('list', { name: 'Nets' }).getByRole('button', { name: new RegExp(`^${net.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`) });
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  expect(await highlighted(page)).toBe(net);
+  // The picture changes: the net's copper is brightened and the rest dimmed.
+  await expect
+    .poll(async () => !(await page.locator('canvas').screenshot()).equals(before))
+    .toBe(true);
+
+  // Esc clears it.
+  await page.keyboard.press('Escape');
+  expect(await highlighted(page)).toBeNull();
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await expect
+    .poll(async () => (await page.locator('canvas').screenshot()).equals(before))
+    .toBe(true);
+});
+
+test('backtick_highlights_the_net_of_the_selected_track', async ({ page, served }) => {
+  await openApp(page, served);
+  const track = await lonelyTrack(page);
+  await page.mouse.click(track.x, track.y);
+  await page.keyboard.press('`');
+  expect(await highlighted(page)).toBe(track.net);
+  // The first Esc clears the selection, as KiCad's does; the second, the highlight.
+  await page.keyboard.press('Escape');
+  expect(await selected(page)).toBeNull();
+  expect(await highlighted(page)).toBe(track.net);
+  await page.keyboard.press('Escape');
+  expect(await highlighted(page)).toBeNull();
+});
+
+test('footprint_tab_still_lists_and_selects', async ({ page, served }) => {
+  await openApp(page, served);
+  const tab = page.getByRole('tab', { name: /^Footprints/ });
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  const list = page.getByRole('list', { name: 'Footprints' });
+  const count = await page.evaluate(() => (window as any).__leadframe.viewer.footprints().length);
+  expect(count).toBeGreaterThan(5);
+  await expect(list.getByRole('button').first()).toBeVisible();
+  await list.getByRole('button', { name: new RegExp(`^${REF}\\b`) }).click();
+  expect(await selected(page)).not.toBeNull();
+  await expect(properties(page).getByRole('heading', { level: 3 })).toHaveText(`Footprint ${REF}`);
+
+  // Arrow keys move between the tabs.
+  await tab.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('tab', { name: /^Nets/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('tab', { name: /^Nets/ })).toBeFocused();
 });

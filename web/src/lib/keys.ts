@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keyboard shortcuts.
+import { get } from 'svelte/store';
+
 import type { BoardStore } from './stores';
 
 export interface KeyLike {
@@ -48,8 +50,22 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
     store.fit();
     return true;
   }
+  if (key === '`') {
+    e.preventDefault();
+    store.highlightKey();
+    return true;
+  }
+  if (key === '~') {
+    e.preventDefault();
+    store.clearHighlight();
+    return true;
+  }
   if (key === 'escape') {
-    store.select(null);
+    // KiCad's order: an open pick list closes; else the selection clears; else, with
+    // nothing selected, the net highlight does.
+    if (get(store.pickChoices) !== null) store.closeChoices();
+    else if (get(store.selection) !== null) store.select(null);
+    else store.clearHighlight();
     return true;
   }
   return false;
