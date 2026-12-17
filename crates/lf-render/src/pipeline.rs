@@ -35,6 +35,9 @@
 //! mesh (and its emphasised copies after the layer's emphasised items), at its depth, so a
 //! preview frame draws what the committed move would. A mesh cut into chunks, or a zone
 //! layer's fill outlines, can't be written into and is built again whole.
+//! A preview shifted from where its copies were drawn ([`crate::Preview::shift`]) draws them
+//! through a second view uniform, the camera moved back by the shift, so a drag frame of the
+//! same items uploads nothing.
 //!
 //! Reference images draw on their bitmap layers as textured quads, with a pipeline of their
 //! own that WebGL2 can run: an RGBA8 texture per image, sampled nearest as KiCad's OpenGL GAL
@@ -422,6 +425,10 @@ pub struct Renderer {
     zeros_needed: std::cell::Cell<u64>,
     view_buffer: wgpu::Buffer,
     view_group: wgpu::BindGroup,
+    /// The view for a drag preview's copies: the camera moved back by the preview's shift, so
+    /// the copies draw shifted without being drawn again. The same as the view when unshifted.
+    preview_view_buffer: wgpu::Buffer,
+    preview_view_group: wgpu::BindGroup,
     layer_layout: wgpu::BindGroupLayout,
     layer_buffer: wgpu::Buffer,
     layer_group: wgpu::BindGroup,
@@ -678,6 +685,20 @@ impl Renderer {
                 resource: view_buffer.as_entire_binding(),
             }],
         });
+        let preview_view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("preview view"),
+            size: std::mem::size_of::<ViewUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let preview_view_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("preview view"),
+            layout: &view_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: preview_view_buffer.as_entire_binding(),
+            }],
+        });
         let align = u64::from(device.limits().min_uniform_buffer_offset_alignment);
         let layer_stride = (std::mem::size_of::<LayerUniform>() as u64).div_ceil(align) * align;
         let (layer_buffer, layer_group) = layer_uniforms(&device, &layer_layout, 1, layer_stride);
@@ -729,6 +750,8 @@ impl Renderer {
             zeros_needed: std::cell::Cell::new(1),
             view_buffer,
             view_group,
+            preview_view_buffer,
+            preview_view_group,
             layer_layout,
             layer_buffer,
             layer_group,
@@ -914,6 +937,18 @@ impl Renderer {
             );
         }
         self.write_view_uniform(&camera);
+        // A drag preview's copies, drawn where the preview last drew them, shift on the GPU.
+        let shift = scene.preview().map(|p| p.shift()).unwrap_or_default();
+        let shifted = Camera {
+            center_iu: (
+                camera.center_iu.0 - f64::from(shift.x),
+                camera.center_iu.1 - f64::from(shift.y),
+            ),
+            ..camera
+        };
+        let view = self.view_uniform(&shifted);
+        self.queue
+            .write_buffer(&self.preview_view_buffer, 0, bytemuck::bytes_of(&view));
         let scale = camera.view_scale();
         if self.zeros.size() < self.zeros_needed.get() * OFFSET_BYTES {
             self.zeros = zero_offsets(&self.device, self.zeros_needed.get());
@@ -1009,14 +1044,25 @@ impl Renderer {
                             .into_iter()
                             .flatten()
                             .filter(|stamp| !self.hidden_images.contains(stamp))
-                            .filter_map(|stamp| self.images.get(stamp));
-                        let moved = self.preview_images.iter().filter(|i| i.layer == layer);
-                        for image in images.chain(moved) {
+                            .filter_map(|stamp| self.images.get(stamp))
+                            .map(|i| (i, false));
+                        let moved = self
+                            .preview_images
+                            .iter()
+                            .filter(|i| i.layer == layer)
+                            .map(|i| (i, true));
+                        for (image, previewed) in images.chain(moved) {
                             pass.set_pipeline(&self.image_pipeline);
                             bound = false;
+                            if previewed {
+                                pass.set_bind_group(0, &self.preview_view_group, &[]);
+                            }
                             pass.set_bind_group(2, &image.group, &[]);
                             pass.set_vertex_buffer(0, image.vertices.slice(..));
                             pass.draw(0..6, 0..1);
+                            if previewed {
+                                pass.set_bind_group(0, &self.view_group, &[]);
+                            }
                         }
                     }
                     What::Mesh(_) => {
@@ -1025,7 +1071,9 @@ impl Renderer {
                         }
                         // A preview's copies, after the layer's own and at its depth.
                         if let Some(chunks) = previewed {
+                            pass.set_bind_group(0, &self.preview_view_group, &[]);
                             draw_chunks(&mut pass, chunks, scale, &mut bound, pipelines);
+                            pass.set_bind_group(0, &self.view_group, &[]);
                         }
                     }
                 }
@@ -2084,11 +2132,18 @@ impl Renderer {
     }
 
     fn write_view_uniform(&mut self, camera: &Camera) {
+        let view = self.view_uniform(camera);
+        self.queue
+            .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
+    }
+
+    /// The view uniform for `camera` at the frame's size.
+    fn view_uniform(&self, camera: &Camera) -> ViewUniform {
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
         let per_px = camera.iu_per_px.max(f64::MIN_POSITIVE);
         // Seen from the back, board X runs leftwards.
         let sx = if camera.mirrored { -1.0 } else { 1.0 };
-        let view = ViewUniform {
+        ViewUniform {
             center: [camera.center_iu.0 as f32, camera.center_iu.1 as f32],
             scale: [
                 (sx * 2.0 / (w * per_px)) as f32,
@@ -2096,9 +2151,7 @@ impl Renderer {
             ],
             half_px: (per_px / 2.0) as f32,
             _pad: [0.0; 3],
-        };
-        self.queue
-            .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
+        }
     }
 
     /// Room for `needed` draws' uniforms.

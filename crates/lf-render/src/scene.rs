@@ -27,7 +27,7 @@ mod preview;
 pub use netname::StepResult;
 pub(crate) use netname::printable_char_count;
 pub(crate) use preview::IndexOrder;
-pub use preview::Preview;
+pub use preview::{PREVIEW_SETTLE_MS, Preview};
 mod table;
 #[cfg(test)]
 mod tests;
@@ -378,6 +378,8 @@ pub struct Scene {
     options: SceneOptions,
     /// The drag preview, if one is set.
     preview: Option<Preview>,
+    /// How many times preview copies have been drawn.
+    preview_draws: u64,
 }
 
 /// Ways a scene may draw other than as KiCad's view does.
@@ -445,6 +447,7 @@ impl Scene {
             nets: HashMap::new(),
             options,
             preview: None,
+            preview_draws: 0,
         };
         let vars = scene.text_variables.clone();
         let drill = scene.drill.clone();
@@ -662,12 +665,22 @@ impl Scene {
     /// Works on the pending net-name layout for about `budget`, doing at least a little, and
     /// swaps it in whole once it is done: until then the names drawn stay as they were.
     /// [`StepResult::Swapped`] says the names changed, and so did [`Scene::generation`].
+    ///
+    /// A drag preview shifted from where it was drawn counts as work pending: once its drag
+    /// has rested [`PREVIEW_SETTLE_MS`], it is drawn again where it is (see
+    /// [`Scene::set_preview`]), which reports [`StepResult::Swapped`].
     pub fn step(&mut self, board: &Board, budget: std::time::Duration) -> StepResult {
+        let preview = self.step_preview(board);
         if !self.names.pending() {
-            return StepResult::Idle;
+            return preview;
         }
         let deadline = crate::clock::now_ms() + budget.as_secs_f64() * 1e3;
-        self.step_until(board, &crate::clock::now_ms, deadline)
+        let names = self.step_until(board, &crate::clock::now_ms, deadline);
+        match (names, preview) {
+            (StepResult::Swapped, _) | (_, StepResult::Swapped) => StepResult::Swapped,
+            (StepResult::Working, _) | (_, StepResult::Working) => StepResult::Working,
+            _ => StepResult::Idle,
+        }
     }
 
     /// [`Scene::set_view`] and the layout done at once, as a picture of one view wants. Gives
@@ -942,12 +955,17 @@ impl Scene {
         let moved =
             |span: &Span| preview.is_some_and(|p| p.moves(&span.owner) || p.moves(&span.item));
         let shown = self.layers.values().map(|m| (m, true));
+        let shift = preview.map_or((0.0, 0.0), |p| {
+            let s = p.shift();
+            (f64::from(s.x), f64::from(s.y))
+        });
         let previewed = preview
             .into_iter()
             .flat_map(|p| p.layers().iter())
             .filter(|(l, _)| !l.is_netname())
             .map(|(_, m)| (m, false));
         for (mesh, scene) in shown.chain(previewed) {
+            let (dx, dy) = if scene { (0.0, 0.0) } else { shift };
             for span in &mesh.spans {
                 if span.dead
                     || (scene && moved(span))
@@ -959,6 +977,7 @@ impl Scene {
                 if let Some([x0, y0, x1, y1]) =
                     crate::tessellate::bounds_of(&mesh.mesh.vertices, &mesh.mesh.indices[i0..i1])
                 {
+                    let (x0, y0, x1, y1) = (x0 + dx, y0 + dy, x1 + dx, y1 + dy);
                     out = Some(match out {
                         None => [x0, y0, x1, y1],
                         Some(b) => [b[0].min(x0), b[1].min(y0), b[2].max(x1), b[3].max(y1)],

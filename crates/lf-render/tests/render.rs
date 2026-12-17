@@ -1227,9 +1227,11 @@ fn preview_follows_a_name_relayout() {
 }
 
 /// Times drag frames on the largest board, for its footprint with the most pads and for one of
-/// median pad count: `Board::moved_copies` alone, `Scene::set_preview` at a new offset, and the
-/// frame drawn and read back after it, the footprint selected, against a frame with nothing
-/// changed. Run it in release with `--ignored`; it only prints.
+/// median pad count: `Board::moved_copies` alone, the first `Scene::set_preview` (which draws
+/// the copies), later ones at new offsets (which only shift them), the frame drawn and read back
+/// after each, the footprint selected, against a frame with nothing changed, and settling the
+/// preview where it is. Run it in release with `--ignored`. With `LEADFRAME_PERF` set it fails
+/// when a shifting `set_preview` of the largest footprint takes 1 ms or more at the median.
 #[test]
 #[ignore = "a timing run on a 48 MB board; run in release with --ignored"]
 fn vcu118_preview_frame_time() {
@@ -1262,6 +1264,8 @@ fn vcu118_preview_frame_time() {
         v.sort_by(f64::total_cmp);
         v[v.len() / 2]
     };
+    let ms = |start: Instant| start.elapsed().as_secs_f64() * 1e3;
+    let mut largest_shift = None;
     for (pads, id) in picks {
         let bounds = scene.items_bounds(&[id]).expect("the footprint draws");
         let camera = Camera::fit(bounds, size);
@@ -1277,31 +1281,99 @@ fn vcu118_preview_frame_time() {
             r.read_pixels().expect("the frame's pixels");
         };
         frame(&scene);
-        let (mut plain, mut copies, mut previews, mut frames) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for k in 1..=21 {
-            let offset = Vector2I::new(mm_to_iu(0.1) * k, mm_to_iu(0.05) * k);
+        let offset = |k: i32| Vector2I::new(mm_to_iu(0.1) * k, mm_to_iu(0.05) * k);
+        let start = Instant::now();
+        let _ = board.moved_copies(&[id], offset(1)).expect("the move fits");
+        let copies = ms(start);
+        let start = Instant::now();
+        scene.set_preview(&board, &[id], offset(1));
+        let first = ms(start);
+        frame(&scene);
+        let first_frame = ms(start);
+        let draws = scene.preview_draws();
+        let (mut plain, mut shifts, mut frames) = (Vec::new(), Vec::new(), Vec::new());
+        for k in 2..=22 {
             let start = Instant::now();
             frame(&scene);
-            plain.push(start.elapsed().as_secs_f64() * 1e3);
+            plain.push(ms(start));
             let start = Instant::now();
-            let _ = board.moved_copies(&[id], offset).expect("the move fits");
-            copies.push(start.elapsed().as_secs_f64() * 1e3);
-            let start = Instant::now();
-            scene.set_preview(&board, &[id], offset);
-            previews.push(start.elapsed().as_secs_f64() * 1e3);
+            scene.set_preview(&board, &[id], offset(k));
+            shifts.push(ms(start));
             frame(&scene);
-            frames.push(start.elapsed().as_secs_f64() * 1e3);
+            frames.push(ms(start));
         }
+        assert_eq!(scene.preview_draws(), draws, "a shift draws nothing");
+        let start = Instant::now();
+        assert!(scene.settle_preview(&board));
+        let settle = ms(start);
         scene.clear_preview();
+        let shift = median(&mut shifts);
         println!(
-            "drag of a {pads}-pad footprint on VCU118 (medians): moved_copies {:.3} ms, \
-             set_preview {:.3} ms, set_preview and its frame {:.3} ms, a frame with nothing \
-             changed {:.3} ms",
-            median(&mut copies),
-            median(&mut previews),
+            "drag of a {pads}-pad footprint on VCU118: moved_copies {copies:.3} ms, first \
+             set_preview {first:.3} ms ({first_frame:.3} ms with its frame), then (medians) \
+             set_preview {shift:.3} ms, with its frame {:.3} ms, a frame with nothing changed \
+             {:.3} ms; settling {settle:.3} ms",
             median(&mut frames),
             median(&mut plain)
         );
+        largest_shift.get_or_insert(shift);
     }
+    let shift = largest_shift.expect("the largest footprint was timed");
+    assert!(
+        !perf_enforced() || shift < 1.0,
+        "a shifting set_preview took {shift:.3} ms, over the 1 ms ceiling"
+    );
+}
+
+/// A second preview of the same items at a new offset draws nothing (the copies shift on the
+/// GPU) and keeps a step pending; once the drag has rested, a step draws them where they are,
+/// and the frame is the committed move's.
+#[test]
+fn a_shifted_preview_settles_to_the_commit() {
+    const SIZE: u32 = 192;
+    let Some((mut board, mut scene, id, offset, camera)) = previewed_board(SIZE) else {
+        return;
+    };
+    let Some(renderer) = renderer("preview frames") else {
+        return;
+    };
+    let mut r = Sized::new(renderer, SIZE);
+    let (opts, emphasis) = (Default::default(), Default::default());
+    let budget = std::time::Duration::from_millis(4);
+    let before = r.frame(&scene, &camera, &opts, &emphasis);
+    scene.set_preview(&board, &[id], Vector2I::new(mm_to_iu(0.5), 0));
+    r.frame(&scene, &camera, &opts, &emphasis);
+    let draws = scene.preview_draws();
+    scene.set_preview(&board, &[id], offset);
+    assert_eq!(scene.preview_draws(), draws, "a shift draws nothing");
+    let preview = scene.preview().expect("a preview");
+    assert_eq!(
+        preview.shift(),
+        Vector2I::new(offset.x - mm_to_iu(0.5), offset.y)
+    );
+    let shifted = r.frame(&scene, &camera, &opts, &emphasis);
+    assert_ne!(pixels_differing(&before, &shifted), 0, "the preview shows");
+    assert_eq!(scene.step(&board, budget), lf_render::StepResult::Working);
+    std::thread::sleep(std::time::Duration::from_secs_f64(
+        lf_render::PREVIEW_SETTLE_MS * 1.2 / 1e3,
+    ));
+    assert_eq!(scene.step(&board, budget), lf_render::StepResult::Swapped);
+    assert_eq!(scene.preview_draws(), draws + 1);
+    assert_eq!(
+        scene.preview().expect("a preview").shift(),
+        Vector2I::default()
+    );
+    assert_eq!(scene.step(&board, budget), lf_render::StepResult::Idle);
+    let settled = r.frame(&scene, &camera, &opts, &emphasis);
+    // The shifted copies were already where the settled ones are, but for rounding.
+    let off = pixels_differing(&shifted, &settled);
+    assert!(
+        off * 100 < (SIZE * SIZE) as usize,
+        "{off} pixels off once settled"
+    );
+    board.move_items(&[id], offset).expect("the move fits");
+    scene.update_items(&board, &[id]);
+    scene.clear_preview();
+    let committed = r.frame(&scene, &camera, &opts, &emphasis);
+    assert_eq!(pixels_differing(&settled, &committed), 0);
 }

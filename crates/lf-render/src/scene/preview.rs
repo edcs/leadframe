@@ -5,7 +5,8 @@
 //! A drag preview: copies of the dragged items, moved and drawn through the scene's own draw
 //! functions into meshes of their own, and the runs of the scene's indices the items drew,
 //! which the renderer blanks on the GPU while the preview lasts. The board and the scene's
-//! meshes stay as they are, so a drag frame uploads only what the dragged items draw.
+//! meshes stay as they are. A drag of the same items only shifts the copies, which the renderer
+//! does on the GPU, until it rests, when they are drawn again where they are.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -14,11 +15,15 @@ use lf_board::{Board, BoardItem, ItemId};
 use lf_geom::Vector2I;
 
 use super::{
-    Context, LayerMesh, Scene, SceneImage, Sink, copy_span, draw_footprint, draw_item, marker,
-    netname, next_stamp,
+    Context, LayerMesh, Scene, SceneImage, Sink, StepResult, copy_span, draw_footprint, draw_item,
+    marker, netname, next_stamp,
 };
 use crate::layers::RenderLayer;
 use crate::tessellate::Mesh;
+
+/// How long a drag must rest before its shifted preview is drawn again where it is, in
+/// milliseconds.
+pub const PREVIEW_SETTLE_MS: f64 = 100.0;
 
 /// The dragged items drawn where a move would put them, over a scene that still has them where
 /// they are: see [`Scene::set_preview`].
@@ -34,6 +39,10 @@ pub struct Preview {
     /// The items asked for.
     ids: Vec<ItemId>,
     offset: Vector2I,
+    /// The offset the copies were drawn at: they draw shifted by the difference.
+    drawn_offset: Vector2I,
+    /// When the offset was last set, in [`crate::clock::now_ms`] milliseconds.
+    set_at: f64,
     /// Every item the move changes, moved: groups' members and footprints' children too.
     copies: HashMap<ItemId, BoardItem>,
     /// The copies that are top-level items, which draw the rest, in the move's order.
@@ -75,6 +84,16 @@ impl Preview {
     /// The offset the items are moved by.
     pub fn offset(&self) -> Vector2I {
         self.offset
+    }
+
+    /// How far the copies are to be shifted from where they were drawn: a drag of the same
+    /// items moves them without drawing them again until it settles (see
+    /// [`Scene::set_preview`]). Zero once settled.
+    pub fn shift(&self) -> Vector2I {
+        Vector2I::new(
+            self.offset.x.wrapping_sub(self.drawn_offset.x),
+            self.offset.y.wrapping_sub(self.drawn_offset.y),
+        )
     }
 
     /// Changes whenever the copies are drawn again.
@@ -268,49 +287,102 @@ impl Scene {
     /// zones unfilled) are drawn moved, through the scene's draw functions, into meshes of their
     /// own, with their net names and pad numbers for the view the names shown were laid out
     /// for and their drill marks. The board and the scene's meshes don't change: the runs of
-    /// the scene's indices the items drew are listed for the renderer to leave out, and are
-    /// worked out again only when the items asked for change.
+    /// the scene's indices the items drew are listed for the renderer to leave out.
+    ///
+    /// A call with the items of the preview set draws nothing: the copies drawn last are
+    /// shifted to the new offset ([`Preview::shift`]), which the renderer does on the GPU, and
+    /// the move isn't checked. Once no call has come for [`PREVIEW_SETTLE_MS`], the next
+    /// [`Scene::step`] draws them again at the offset itself (as [`Scene::settle_preview`]
+    /// does), so a drag that has stopped draws what the committed move would; until then
+    /// `step` reports work pending.
     ///
     /// A zero offset clears the preview. A move the board would refuse (an item that isn't
-    /// there or is a footprint's child, or a point out of range) leaves the preview as it was.
+    /// there or is a footprint's child, or a point out of range) leaves a new preview unset,
+    /// and a settling one at the offset it was drawn at.
     pub fn set_preview(&mut self, board: &Board, ids: &[ItemId], offset: Vector2I) {
-        let Ok(moved) = board.moved_copies(ids, offset) else {
-            return;
-        };
-        if moved.is_empty() {
+        if offset == Vector2I::default() {
             self.clear_preview();
             return;
         }
+        if let Some(p) = &mut self.preview
+            && p.ids == ids
+        {
+            if p.offset != offset {
+                p.offset = offset;
+                self.generation = next_stamp();
+            }
+            p.set_at = crate::clock::now_ms();
+            return;
+        }
+        let Ok(moved) = board.moved_copies(ids, offset) else {
+            return;
+        };
         let owners: Vec<ItemId> = moved
             .iter()
             .map(|(id, _)| *id)
             .filter(|id| !self.parents.contains_key(id))
             .collect();
-        let copies: HashMap<ItemId, BoardItem> = moved.into_iter().collect();
-        let same = self
-            .preview
-            .as_ref()
-            .is_some_and(|p| p.ids == ids && p.copies.len() == copies.len());
-        let (hidden, hidden_stamp) = match self.preview.take() {
-            Some(p) if same => (p.hidden, p.hidden_stamp),
-            _ => (Vec::new(), 0),
-        };
         self.preview = Some(Preview {
             layers: BTreeMap::new(),
-            hidden,
+            hidden: Vec::new(),
             images: Vec::new(),
             ids: ids.to_vec(),
             offset,
-            copies,
+            drawn_offset: offset,
+            set_at: crate::clock::now_ms(),
+            copies: moved.into_iter().collect(),
             owners,
             names: Vec::new(),
             stamp: 0,
-            hidden_stamp,
+            hidden_stamp: 0,
         });
         self.draw_preview(board);
-        if !same {
-            self.hide_preview();
+        self.hide_preview();
+    }
+
+    /// Draws a shifted preview's copies again at its offset, so it draws exactly what the
+    /// committed move would. Gives whether it drew. A move the board now refuses puts the
+    /// preview back at the offset it was drawn at.
+    pub fn settle_preview(&mut self, board: &Board) -> bool {
+        let Some(p) = &mut self.preview else {
+            return false;
+        };
+        if p.shift() == Vector2I::default() {
+            return false;
         }
+        match board.moved_copies(&p.ids, p.offset) {
+            Ok(moved) if !moved.is_empty() => {
+                p.copies = moved.into_iter().collect();
+                p.drawn_offset = p.offset;
+                self.draw_preview(board);
+            }
+            _ => {
+                p.offset = p.drawn_offset;
+                self.generation = next_stamp();
+            }
+        }
+        true
+    }
+
+    /// Settles the preview once no offset has come for [`PREVIEW_SETTLE_MS`]: `Working` while
+    /// it waits, `Swapped` when it drew, `Idle` when there is nothing to settle.
+    pub(super) fn step_preview(&mut self, board: &Board) -> StepResult {
+        let Some(p) = &self.preview else {
+            return StepResult::Idle;
+        };
+        if p.shift() == Vector2I::default() {
+            return StepResult::Idle;
+        }
+        if crate::clock::now_ms() - p.set_at < PREVIEW_SETTLE_MS {
+            return StepResult::Working;
+        }
+        self.settle_preview(board);
+        StepResult::Swapped
+    }
+
+    /// How many times preview copies have been drawn (tessellated): a test counter.
+    pub fn preview_draws(&self) -> u64 {
+        self.preview_draws
     }
 
     /// Ends the preview: the scene draws as it is.
@@ -339,6 +411,7 @@ impl Scene {
         let Some(mut p) = self.preview.take() else {
             return;
         };
+        self.preview_draws += 1;
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
         let mut ctx = Context::new(board, &vars, &drill, self.options);
