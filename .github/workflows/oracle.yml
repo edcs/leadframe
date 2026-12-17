@@ -73,6 +73,7 @@ jobs:
       # The nightly moves daily and isn't pinned: a different build fails here with how to
       # re-baseline, rather than as a scatter of conformance diffs.
       - name: Check the oracle is the build the baselines were made with
+        id: oracle-check
         run: cargo xtask oracle-check
 
       - name: Restore oracle output
@@ -88,7 +89,8 @@ jobs:
         env:
           LEADFRAME_KICAD_CLI: kicad-cli-nightly
 
-      # The render check's SVG plots stay in the cache only: they are large.
+      # The render check's SVG plots stay in the cache only: they are large. So do the connectivity
+      # check's reports, which it makes again in seconds.
       - name: Upload oracle output
         uses: actions/upload-artifact@v4
         with:
@@ -96,6 +98,7 @@ jobs:
           path: |
             target/oracle/
             !target/oracle/svg/
+            !target/oracle/drc/
           retention-days: 14
           if-no-files-found: error
 
@@ -131,8 +134,10 @@ jobs:
 
       # The missing connections and dangling ends of the CI set (corpus/connectivity.toml), or of
       # all of tier 1 on the weekly run, against kicad-cli's DRC report. Reports missing from the
-      # cache are made here and saved with it.
+      # cache are made here and saved with it. It needs only the steps up to the oracle check, so it
+      # runs even when a conformance test or the render check fails.
       - name: Run the connectivity check
+        if: ${{ !cancelled() && steps.oracle-check.outcome == 'success' }}
         run: cargo run --release -p xtask -- connectivity-check --set ${{ github.event_name == 'schedule' && 'tier1' || 'ci' }}
         env:
           LEADFRAME_REQUIRE_ORACLE: "1"

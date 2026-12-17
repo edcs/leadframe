@@ -10,9 +10,11 @@
 //! - Both sides work from the board alone. KiCad checks a copy with settings of the check's own.
 //! - `corpus/allowlist.toml`'s `[connectivity_exceptions]` lists the nets allowed to differ, by
 //!   board, each with why. One that isn't needed fails, so the list stays honest.
-//! - The boards that pass only as ties, or only as far as a full report goes, are printed, so a
-//!   board that slides from one to the other is seen.
+//! - `corpus/connectivity.toml`'s `[ties]` lists the nets that pass only as ties in the same way. A
+//!   tie it doesn't list fails, and so does a listed one that is a tie no longer.
+//! - The boards that pass only as ties, or only as far as a full report goes, are printed.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
@@ -22,9 +24,9 @@ use lf_conformance::drc::{self, Comparison, Judged};
 use lf_conformance::{Allowlist, Manifest, oracle};
 use lf_connectivity::Connectivity;
 
-use crate::sets::{Set, boards, parse_args, stale_boards};
+use crate::sets::{Set, Ties, boards, parse_args, stale_boards, ties};
 
-/// The list of the CI set.
+/// The list of the CI set, and of the ties.
 const CI_SET: &str = "corpus/connectivity.toml";
 
 /// How many boards are checked at once, each with a kicad-cli of its own.
@@ -150,16 +152,25 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         println!("connectivity-check: tier 2 isn't built; `cargo xtask corpus` builds it");
     }
     let cli = oracle::find_cli_from_env();
-    let mut tally = check(root, &boards(root, &set, CI_SET)?, &allow, cli.as_deref());
-    let listed = allow.connectivity_exceptions.keys();
-    let listed = listed.map(|board| ("connectivity_exceptions", board.as_str()));
+    let ties = ties(root, CI_SET)?;
+    let boards = boards(root, &set, CI_SET)?;
+    let mut tally = check(root, &boards, &allow, &ties, cli.as_deref());
+    let excepted = allow.connectivity_exceptions.keys();
+    let excepted = excepted.map(|board| ("connectivity_exceptions", board.as_str()));
+    let listed = excepted.chain(ties.keys().map(|board| ("ties", board.as_str())));
     tally.failures.extend(stale_boards(root, CI_SET, listed)?);
     tally.print();
     tally.result(oracle::require_oracle_from_env())
 }
 
 /// Checks the boards, [`WORKERS`] at a time.
-fn check(root: &Path, boards: &[String], allow: &Allowlist, cli: Option<&Path>) -> Tally {
+fn check(
+    root: &Path,
+    boards: &[String],
+    allow: &Allowlist,
+    ties: &Ties,
+    cli: Option<&Path>,
+) -> Tally {
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, Outcome)>> = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
@@ -170,7 +181,7 @@ fn check(root: &Path, boards: &[String], allow: &Allowlist, cli: Option<&Path>) 
                     boards.get(i).map(|rel| (i, rel))
                 } {
                     let outcome =
-                        check_board(root, rel, allow, cli).unwrap_or_else(Outcome::Failed);
+                        check_board(root, rel, allow, ties, cli).unwrap_or_else(Outcome::Failed);
                     done.lock().expect("no worker panicked").push((i, outcome));
                 }
             });
@@ -189,6 +200,7 @@ fn check_board(
     root: &Path,
     rel: &str,
     allow: &Allowlist,
+    ties: &Ties,
     cli: Option<&Path>,
 ) -> Result<Outcome, String> {
     let path = root.join(rel);
@@ -207,12 +219,34 @@ fn check_board(
     let report = drc::drc_report(root, &path, cli)?;
     let (connectivity, _) = Connectivity::load(&mut board);
     let comparison = drc::compare_by_net(&board, &connectivity, &report);
-    let judged = comparison.judge(&board, allow.connectivity_exceptions.get(rel));
+    let mut judged = comparison.judge(&board, allow.connectivity_exceptions.get(rel));
+    judged
+        .failures
+        .extend(wrong_ties(&comparison.tied, ties.get(rel)));
     Ok(Outcome::Compared {
         comparison,
         judged,
         full: report.is_full(),
     })
+}
+
+/// The ties of a board that aren't listed, and the listed ones that aren't ties or give no reason.
+fn wrong_ties(tied: &[String], listed: Option<&BTreeMap<String, String>>) -> Vec<String> {
+    let is_listed = |net: &String| listed.is_some_and(|l| l.contains_key(net));
+    let unlisted = tied.iter().filter(|net| !is_listed(net)).map(|net| {
+        format!("net {net:?}: passes only as a tie, which [ties] in {CI_SET} doesn't list")
+    });
+    let wrong = listed.into_iter().flatten().filter_map(|(net, why)| {
+        let fault = if !tied.contains(net) {
+            "is no longer a tie, so it should go"
+        } else if why.trim().is_empty() {
+            "gives no reason"
+        } else {
+            return None;
+        };
+        Some(format!("net {net:?}: its [ties] entry in {CI_SET} {fault}"))
+    });
+    unlisted.chain(wrong).collect()
 }
 
 #[cfg(test)]
@@ -249,33 +283,60 @@ mod tests {
 
     /// A kicad-cli that reports the line between the pads `from` and `to`.
     fn cli(root: &Path, from: u32, to: u32) -> PathBuf {
-        let item = |n: u32| {
+        cli_of(root, &[[from, to].map(|n| (n, n, 0))])
+    }
+
+    /// A kicad-cli that reports lines between pads, each given by its number and place.
+    fn cli_of(root: &Path, lines: &[[(u32, u32, u32); 2]]) -> PathBuf {
+        let pos = |x: u32, y: u32| format!("\"pos\": {{\"x\": {x}.0, \"y\": {y}.0}}");
+        let item = |(n, x, y): (u32, u32, u32)| {
             format!(
-                "{{\"description\": \"Pad 1 [A] of R1 on F.Cu\", \"pos\": {{\"x\": {n}.0, \
-                 \"y\": 0.0}}, \"uuid\": \"00000000-0000-4000-8000-00000000000{n}\"}}"
+                "{{\"description\": \"Pad 1 [A] of R1 on F.Cu\", {}, \"uuid\": \
+                 \"00000000-0000-4000-8000-00000000000{n}\"}}",
+                pos(x, y)
             )
         };
+        let shown: Vec<String> = lines
+            .iter()
+            .map(|[a, b]| {
+                let (start, a, b) = (pos(a.1, a.2), item(*a), item(*b));
+                format!("{{\"type\": \"unconnected_items\", {start}, \"items\": [{a}, {b}]}}")
+            })
+            .collect();
         let report = format!(
             "{{\"coordinate_units\": \"mm\", \"ignored_checks\": [], \"violations\": [], \
-             \"unconnected_items\": [{{\"type\": \"unconnected_items\", \"pos\": {{\"x\": \
-             {from}.0, \"y\": 0.0}}, \"items\": [{}, {}]}}]}}",
-            item(from),
-            item(to)
+             \"unconnected_items\": [{}]}}",
+            shown.join(",")
         );
-        let dir = root.join(format!("cli-{from}-{to}"));
+        let name: Vec<String> = lines
+            .iter()
+            .map(|[a, b]| format!("{}-{}", a.0, b.0))
+            .collect();
+        let name = name.join("-");
+        let dir = root.join(format!("cli-{name}"));
         fs::create_dir_all(&dir).unwrap();
         let script = "crates/lf-conformance/tests/fixtures/fake-kicad-drc.sh";
         let cli = dir.join("kicad-cli");
         std::os::unix::fs::symlink(workspace_root().join(script), &cli).unwrap();
-        fs::write(dir.join("version"), format!("Version: {from}-{to}")).unwrap();
+        fs::write(dir.join("version"), format!("Version: {name}")).unwrap();
         fs::write(dir.join("status"), "0").unwrap();
         fs::write(dir.join("report.json"), report).unwrap();
         cli
     }
 
     fn checked(root: &Path, boards: &[&str], allow: &Allowlist, cli: Option<&Path>) -> Tally {
+        checked_with(root, boards, allow, &Ties::default(), cli)
+    }
+
+    fn checked_with(
+        root: &Path,
+        boards: &[&str],
+        allow: &Allowlist,
+        ties: &Ties,
+        cli: Option<&Path>,
+    ) -> Tally {
         let boards: Vec<String> = boards.iter().map(|b| b.to_string()).collect();
-        check(root, &boards, allow, cli)
+        check(root, &boards, allow, ties, cli)
     }
 
     #[track_caller]
@@ -307,6 +368,54 @@ mod tests {
         let tally = checked(&root, &["two.kicad_pcb"], &allow, Some(&cli));
         assert_eq!(tally.result(true), Ok(()));
         assert_eq!((tally.compared, tally.excepted), (1, 1));
+    }
+
+    #[test]
+    fn a_tie_must_be_listed_and_a_listed_tie_must_be_one() {
+        let root = root("connectivity-ties");
+        // The third pad is as far from the first as from the second.
+        let pads = [(1, 0, 0), (2, 4, 0), (3, 2, 5)];
+        let pad = |(n, x, y): (u32, u32, u32)| {
+            format!(
+                "(footprint \"lib:part\" (layer \"F.Cu\") (at 0 0)
+                   (uuid \"00000000-0000-4000-8000-00000000001{n}\")
+                   (pad \"1\" smd rect (at {x} {y}) (size 0.5 0.5) (layers \"F.Cu\") (net \"A\")
+                     (uuid \"00000000-0000-4000-8000-00000000000{n}\")))"
+            )
+        };
+        let tie = format!(
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\")
+               (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)) {})",
+            pads.map(pad).join(" ")
+        );
+        fs::write(root.join("tie.kicad_pcb"), tie).unwrap();
+        let [a, b, c] = pads;
+        let clis = [[[a, b], [a, c]], [[a, b], [b, c]]].map(|lines| cli_of(&root, &lines));
+        let tallies = |why: Option<&str>| {
+            let mut ties = Ties::default();
+            if let Some(why) = why {
+                let nets = [("A".to_string(), why.to_string())].into();
+                ties.insert("tie.kicad_pcb".to_string(), nets);
+            }
+            let check = |cli: &PathBuf| {
+                let allow = Allowlist::default();
+                checked_with(&root, &["tie.kicad_pcb"], &allow, &ties, Some(cli))
+            };
+            // Leadframe draws one of the two.
+            let mut tallies = clis.each_ref().map(check);
+            tallies.sort_by_key(|t| t.ties.len());
+            assert_eq!(tallies.each_ref().map(|t| t.ties.len()), [0, 1]);
+            tallies
+        };
+        let [same, tied] = tallies(None);
+        assert_eq!(same.result(true), Ok(()));
+        fails(&tied, "doesn't list");
+        assert_eq!(tied.failed, 1);
+        let [same, tied] = tallies(Some("why"));
+        fails(&same, "no longer a tie");
+        assert_eq!(tied.result(true), Ok(()));
+        assert_eq!((tied.compared, tied.tied), (1, 1));
+        fails(&tallies(Some(" "))[1], "no reason");
     }
 
     #[test]

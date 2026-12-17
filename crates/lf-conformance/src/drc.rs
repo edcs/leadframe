@@ -10,17 +10,19 @@
 //!   switch a check off.
 //! - A report names the two items of a missing connection and the place it starts. It doesn't say
 //!   where the line ends, how long it is, or which of a zone's islands it means.
+//! - KiCad stops at a limit, but its lines go net by net and its dangling ends in the order of the
+//!   file, so a full list is still compared up to where it stops.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
 use lf_board::text_vars::unescape_string;
-use lf_board::{Board, BoardItem, ItemId, Kiid, ShapeKind};
-use lf_connectivity::{Connectivity, Unconnected};
+use lf_board::{Board, BoardChild, BoardItem, ItemId, Kiid, PadAttrib, ShapeKind};
+use lf_connectivity::{Connectivity, NetCode, Unconnected};
 use lf_geom::arc::calc_arc_center;
 use lf_geom::units::rounded_hypot;
 use lf_geom::{Vector2I, ki_round};
@@ -116,6 +118,8 @@ const IGNORED: [&str; 75] = [
     "track_not_centered_on_via",
 ];
 
+const NO_ANCHOR: &str = "a line starts where its item has no anchor";
+
 const ARGS: [&str; 5] = ["pcb", "drc", "--format", "json", "--severity-all"];
 
 /// An item in a report.
@@ -137,7 +141,7 @@ pub struct DrcReport {
 }
 
 impl DrcReport {
-    /// Whether KiCad stopped at a limit, so that a list may lack some.
+    /// Whether KiCad stopped at a limit, so that the end of a list may be missing.
     pub fn is_full(&self) -> bool {
         self.unconnected.len() >= LINE_LIMIT
             || self.dangling_tracks.len() >= DANGLING_LIMIT
@@ -157,8 +161,17 @@ fn project() -> String {
     .to_string()
 }
 
+/// The file that running `cli` runs: a name alone is looked up in `PATH`.
+fn program(cli: &Path) -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs = std::env::split_paths(&path).filter(|_| cli.components().count() == 1);
+    let found = dirs.find_map(|dir| Some(dir.join(cli)).filter(|p| p.is_file()));
+    found.unwrap_or_else(|| cli.to_path_buf())
+}
+
 /// Which KiCad `cli` is: its version with the build's, as `kicad-cli version` alone gives every
-/// nightly the same one. Asked once a run.
+/// nightly the same one, and the hash of the program, as a script round kicad-cli can change what
+/// it reports. Asked once a run.
 fn identity(cli: &Path) -> Result<String, String> {
     static KNOWN: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -181,7 +194,9 @@ fn identity(cli: &Path) -> Result<String, String> {
     if build.is_empty() {
         return Err(format!("{cli:?} version gives no version: {about:?}"));
     }
-    let identity = build.join("\n");
+    let program = program(cli);
+    let program = fs::read(&program).map_err(|e| format!("reading {program:?}: {e}"))?;
+    let identity = format!("{}\n{}", build.join("\n"), sha256_hex(&program));
     known.insert(cli.to_path_buf(), identity.clone());
     Ok(identity)
 }
@@ -502,12 +517,13 @@ fn described_net(board: &Board, description: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The clusters of the board, as far as a line can end on them.
+/// The clusters of the board that a line can end on: those with an anchor. The fill of a zone that
+/// touches nothing has none.
 struct Clusters {
     /// The clusters each item is in, by number. A zone can be in several.
     of: HashMap<ItemId, Vec<usize>>,
     /// Those of each net.
-    on: HashMap<String, Vec<usize>>,
+    on: HashMap<String, HashSet<usize>>,
 }
 
 type Line = (DrcEnd, DrcEnd, Vector2I);
@@ -596,8 +612,18 @@ impl Check<'_> {
     }
 
     /// The missing connections.
+    ///
+    /// KiCad looks for them one net at a time, in order of net code (`RunOnUnconnectedEdges`), and
+    /// asks whether it has reached the limit before each. So in a full report only the last net
+    /// listed can lack lines, and those before it must be whole.
     fn lines(&mut self, lines: &[Line]) {
-        let mut nets: BTreeMap<String, Vec<Found>> = BTreeMap::new();
+        let c = self.c;
+        let mut nets: BTreeMap<(NetCode, String), Vec<Found>> = BTreeMap::new();
+        let codes: HashMap<&str, NetCode> = c
+            .clusters()
+            .into_iter()
+            .map(|(code, _)| (c.net_name(code), code))
+            .collect();
         for line in lines {
             let (from, to) = (self.items(&line.0), self.items(&line.1));
             let (Some(a), Some(b)) = (from.first(), to.first()) else {
@@ -615,21 +641,15 @@ impl Check<'_> {
                 self.differs(&net, what);
                 continue;
             }
-            let found = Found { line, from, to };
-            nets.entry(net).or_default().push(found);
-        }
-        if lines.len() >= LINE_LIMIT {
-            for (net, lines) in &nets {
-                for line in lines {
-                    if !self.joins_clusters(line) {
-                        let what = format!("{} are joined here", self.show(line.line));
-                        self.differs(net, what);
-                    }
+            for (id, end) in [(a, &line.0), (b, &line.1)] {
+                if !self.is_described(id, &end.description) {
+                    self.names_another_net(id, end);
                 }
             }
-            return;
+            let code = codes.get(&*net).copied().unwrap_or_default();
+            let found = Found { line, from, to };
+            nets.entry((code, net)).or_default().push(found);
         }
-        let c = self.c;
         for line in c.unconnected() {
             // The report can't show this: it says only where a line starts.
             for end in [line.from, line.to] {
@@ -638,10 +658,44 @@ impl Check<'_> {
                     self.differs(c.net_name(line.net), what);
                 }
             }
-            nets.entry(c.net_name(line.net).to_string()).or_default();
         }
-        for (net, lines) in &nets {
-            self.lines_of(net, lines);
+        let full = lines.len() >= LINE_LIMIT;
+        let last = nets.keys().next_back().map(|(code, _)| *code);
+        for line in c.unconnected() {
+            if !full || Some(line.net) < last {
+                let net = (line.net, c.net_name(line.net).to_string());
+                nets.entry(net).or_default();
+            }
+        }
+        for ((code, net), lines) in &nets {
+            if full && Some(*code) == last && lines.len() < c.unconnected_on(net).len() {
+                self.first_lines_of(net, lines);
+            } else {
+                self.lines_of(net, lines);
+            }
+        }
+    }
+
+    /// The missing connections of the net KiCad stopped in. KiCad lists the first of them in order
+    /// of where they start, but lines can swap their ends where the engine's order is level, so
+    /// which ones it gets to can't be told exactly. Those that aren't Leadframe's make the net a
+    /// tie.
+    fn first_lines_of(&mut self, net: &str, lines: &[Found]) {
+        if let Err(line) = self.join(lines) {
+            let what = format!(
+                "KiCad's {} is between groups joined already",
+                self.show(line.line)
+            );
+            return self.differs(net, what);
+        }
+        let mut theirs: Vec<&Found> = lines.iter().collect();
+        let mut ours: Vec<&Unconnected> = self.c.unconnected_on(net).iter().collect();
+        take_matches(&mut theirs, &mut ours, true);
+        if let Some(fault) = self.wrong_start(&mut theirs, &mut ours) {
+            let only = list(theirs.iter().map(|l| self.show(l.line)));
+            self.differs(net, format!("{fault} (only KiCad: {only})"));
+        } else if !theirs.is_empty() {
+            self.found.tied.push(net.to_string());
         }
     }
 
@@ -676,22 +730,13 @@ impl Check<'_> {
                 .iter()
                 .any(|l| self.is_zone(&l.from.id) || self.is_zone(&l.to.id));
         if zone_here {
-            // KiCad moves the ends to places it doesn't give, so the lengths can't be told. Lines
-            // between the same items must still start at the same places.
-            take_matches(&mut theirs, &mut ours, false);
-            if theirs.is_empty() {
-                let what = format!("a line starts at another place ({only})");
-                return self.differs(net, what);
+            // KiCad moves the ends to places it doesn't give, so the lengths can't be told.
+            if let Some(fault) = self.wrong_start(&mut theirs, &mut ours) {
+                return self.differs(net, format!("{fault} ({only})"));
             }
         } else {
-            let is_anchor = |l: &&Found| {
-                l.from
-                    .iter()
-                    .any(|id| self.c.anchors(id).contains(&l.start()))
-            };
-            if !theirs.iter().all(is_anchor) {
-                let what = format!("a line starts where its item has no anchor ({only})");
-                return self.differs(net, what);
+            if !theirs.iter().all(|l| self.starts_at_anchor(l)) {
+                return self.differs(net, format!("{NO_ANCHOR} ({only})"));
             }
             let kicad: i64 = lines.iter().map(|l| self.length(l)).sum();
             let leadframe: i64 = all.iter().map(Unconnected::length).sum();
@@ -703,6 +748,30 @@ impl Check<'_> {
             }
         }
         self.found.tied.push(net.to_string());
+    }
+
+    /// What is wrong with where a line of `theirs` starts, if anything is. The lines that match
+    /// are out of both lists, so any that still run between the same items start at different
+    /// places.
+    fn wrong_start(
+        &self,
+        theirs: &mut Vec<&Found>,
+        ours: &mut Vec<&Unconnected>,
+    ) -> Option<&'static str> {
+        if !theirs.iter().all(|l| self.starts_at_anchor(l)) {
+            return Some(NO_ANCHOR);
+        }
+        let left = theirs.len();
+        take_matches(theirs, ours, false);
+        (theirs.len() < left).then_some("a line starts at another place")
+    }
+
+    /// Whether a line starts at an anchor of its first item. On a zone it can start anywhere, as a
+    /// zone has none.
+    fn starts_at_anchor(&self, line: &Found) -> bool {
+        let start = line.start();
+        let mut items = line.from.iter();
+        items.any(|id| self.is_zone(id) || self.c.anchors(id).contains(&start))
     }
 
     /// The length of a line of the report: from where it starts to the nearest anchor of its other
@@ -721,13 +790,12 @@ impl Check<'_> {
             };
             let has_anchor = |id: &ItemId| !self.c.anchors(id).is_empty();
             for (i, (net, items)) in self.c.clusters().into_iter().enumerate() {
-                // A fill that touches nothing has no line to it.
                 if items.iter().any(has_anchor) {
                     let net = self.c.net_name(net).to_string();
-                    clusters.on.entry(net).or_default().push(i);
-                }
-                for id in items {
-                    clusters.of.entry(id).or_default().push(i);
+                    clusters.on.entry(net).or_default().insert(i);
+                    for id in items {
+                        clusters.of.entry(id).or_default().push(i);
+                    }
                 }
             }
             clusters
@@ -750,45 +818,56 @@ impl Check<'_> {
         })
     }
 
-    fn joins_clusters(&self, line: &Found) -> bool {
-        let [from, to] = self.ends_in(line);
-        from.iter().any(|a| to.iter().any(|b| a != b))
-    }
-
-    /// Whether the lines join all the clusters of their net. The lines whose ends can only be in
-    /// one cluster each go first, and the others then join what is still apart.
-    fn join_all(&self, net: &str, lines: &[Found]) -> bool {
+    /// Joins the clusters that the lines run between, and gives the group each is then in. A line
+    /// whose ends are joined already, as they are when a line comes twice or the lines make a loop,
+    /// is an error.
+    ///
+    /// The lines whose ends can only be in one cluster each go first. Each of the others, on zones
+    /// with several islands, takes the first two clusters that are still apart. Those may not be
+    /// the ones KiCad means, so this errs towards failing: lines that join the net can be refused,
+    /// but none pass that can't.
+    fn join<'a, 'b>(&self, lines: &'a [Found<'b>]) -> Result<HashMap<usize, usize>, &'a Found<'b>> {
         let mut group: HashMap<usize, usize> = HashMap::new();
-        let mut ends: Vec<[Vec<usize>; 2]> = lines.iter().map(|l| self.ends_in(l)).collect();
-        ends.sort_by_key(|[from, to]| from.len() * to.len());
-        for [from, to] in &ends {
-            let group_of = |c: &usize| group.get(c).copied().unwrap_or(*c);
+        let mut ends: Vec<_> = lines.iter().map(|l| (self.ends_in(l), l)).collect();
+        ends.sort_by_key(|([from, to], _)| from.len() * to.len());
+        for ([from, to], line) in ends {
+            for c in from.iter().chain(&to) {
+                group.entry(*c).or_insert(*c);
+            }
             let pairs = from.iter().flat_map(|a| to.iter().map(move |b| (a, b)));
-            let apart = pairs.map(|(a, b)| (group_of(a), group_of(b)));
-            let Some((a, b)) = apart.into_iter().find(|(a, b)| a != b) else {
-                return false;
-            };
-            for c in self.clusters().on.get(net).into_iter().flatten() {
-                let of = group.entry(*c).or_insert(*c);
-                if *of == b {
-                    *of = a;
-                }
+            let mut groups = pairs.map(|(a, b)| (group[a], group[b]));
+            let (a, b) = groups.find(|(a, b)| a != b).ok_or(line)?;
+            for g in group.values_mut().filter(|g| **g == b) {
+                *g = a;
             }
         }
-        let clusters = self.clusters().on.get(net).map_or(&[][..], Vec::as_slice);
-        let mut groups = clusters.iter().map(|c| group.get(c).unwrap_or(c));
-        let first = groups.next();
-        groups.all(|g| Some(g) == first)
+        Ok(group)
+    }
+
+    /// Whether the lines join all the clusters of their net.
+    fn join_all(&self, net: &str, lines: &[Found]) -> bool {
+        let Ok(group) = self.join(lines) else {
+            return false;
+        };
+        let clusters = self.clusters().on.get(net).into_iter().flatten();
+        let groups: HashSet<usize> = clusters.map(|c| *group.get(c).unwrap_or(c)).collect();
+        groups.len() <= 1
     }
 
     /// The dangling tracks or vias.
+    ///
+    /// KiCad goes through them in the order of the file (`BOARD::Tracks`), and asks whether it has
+    /// reached the limit before each. So a full list has all those before the last in it.
     fn dangling(&mut self, theirs: &[DrcEnd], what: &str, limit: usize) {
         let vias = what == "via";
         let mut ours: Vec<(ItemId, Vector2I)> = Vec::new();
-        for (id, item) in self.board.items() {
-            let wanted = match item {
-                BoardItem::Via(_) => vias,
-                BoardItem::Track(_) | BoardItem::Arc(_) => !vias,
+        for child in &self.board.children {
+            let BoardChild::Item(id) = child else {
+                continue;
+            };
+            let wanted = match self.board.item(id) {
+                Some(BoardItem::Via(_)) => vias,
+                Some(BoardItem::Track(_) | BoardItem::Arc(_)) => !vias,
                 _ => false,
             };
             if wanted && let Some(pos) = self.c.dangling(self.board, id) {
@@ -799,6 +878,7 @@ impl Check<'_> {
         let mut theirs: Vec<&DrcEnd> = theirs.iter().collect();
         let full = theirs.len() >= limit;
         theirs.sort_by_key(|end| self.board.item(&end.uuid).is_none());
+        let mut found = vec![false; ours.len()];
         for end in theirs {
             let known = self.board.item(&end.uuid).is_some();
             let is = |(id, pos): &(ItemId, Vector2I)| {
@@ -807,11 +887,14 @@ impl Check<'_> {
                         *id == end.uuid
                     } else {
                         self.kind(id) == Some(Kind::described(&end.description))
-                            && names_net(&end.description, self.net(id))
+                            && self.is_described(id, &end.description)
                     }
             };
-            if let Some(i) = ours.iter().position(is) {
-                ours.swap_remove(i);
+            if let Some(i) = (0..ours.len()).find(|i| !found[*i] && is(&ours[*i])) {
+                found[i] = true;
+                if !self.is_described(&ours[i].0, &end.description) {
+                    self.names_another_net(&ours[i].0, end);
+                }
                 continue;
             }
             let net = match known {
@@ -822,18 +905,35 @@ impl Check<'_> {
             let what = format!("only KiCad has the dangling {what} {item} at {at}");
             self.differs(&net, what);
         }
-        if full {
-            return;
-        }
-        ours.sort_by_key(|(id, _)| *id);
-        for (id, pos) in ours {
-            let net = self.net(&id).to_string();
-            let what = format!(
-                "only Leadframe has the dangling {what} {id} at {}",
-                place(pos)
-            );
+        let compared = match full {
+            true => found.iter().rposition(|f| *f).unwrap_or_default(),
+            false => ours.len(),
+        };
+        let missing = ours[..compared].iter().zip(found).filter(|(_, f)| !f);
+        for ((id, pos), _) in missing {
+            let net = self.net(id).to_string();
+            let at = place(*pos);
+            let what = format!("only Leadframe has the dangling {what} {id} at {at}");
             self.differs(&net, what);
         }
+    }
+
+    /// Whether `description` is of this item, as far as its net goes. That of an NPTH pad gives
+    /// none (`PAD::GetItemDescription`).
+    fn is_described(&self, id: &ItemId, description: &str) -> bool {
+        match self.board.item(id) {
+            Some(BoardItem::Pad(pad)) if pad.attribute() == PadAttrib::Npth => true,
+            _ => names_net(description, self.net(id)),
+        }
+    }
+
+    fn names_another_net(&mut self, id: &ItemId, end: &DrcEnd) {
+        let net = self.net(id).to_string();
+        let what = format!(
+            "KiCad's {} ({}) names another net",
+            end.description, end.uuid
+        );
+        self.differs(&net, what);
     }
 
     /// The items that an end in the report can be.
@@ -856,7 +956,7 @@ impl Check<'_> {
         let kind = Kind::described(&end.description);
         let there = places.get(&(kind, end.pos)).into_iter().flatten();
         there
-            .filter(|id| names_net(&end.description, self.net(id)))
+            .filter(|id| self.is_described(id, &end.description))
             .copied()
             .collect()
     }

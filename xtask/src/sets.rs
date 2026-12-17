@@ -4,7 +4,7 @@
 
 //! The sets of boards the checks against KiCad run on.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -112,17 +112,32 @@ pub fn stale_boards<'a>(
     Ok(unknown_boards(listed, &known, tier2_built))
 }
 
+/// A check's list of boards for CI, with what else the check keeps there.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CiSet {
+    boards: Vec<String>,
+    #[serde(default)]
+    ties: Ties,
+}
+
+/// The nets on which a board passes only as a tie, by board and then by net, each with why.
+pub type Ties = BTreeMap<String, BTreeMap<String, String>>;
+
 /// The boards in the list `file`, a path from the workspace root.
 pub fn ci_set(root: &Path, file: &str) -> Result<Vec<String>, String> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct CiSet {
-        boards: Vec<String>,
-    }
+    Ok(read_ci_set(root, file)?.boards)
+}
+
+/// The ties in the list `file`.
+pub fn ties(root: &Path, file: &str) -> Result<Ties, String> {
+    Ok(read_ci_set(root, file)?.ties)
+}
+
+fn read_ci_set(root: &Path, file: &str) -> Result<CiSet, String> {
     let path = root.join(file);
     let text = fs::read_to_string(&path).map_err(|e| format!("reading {path:?}: {e}"))?;
-    let set: CiSet = toml::from_str(&text).map_err(|e| format!("parsing {path:?}: {e}"))?;
-    Ok(set.boards)
+    toml::from_str(&text).map_err(|e| format!("parsing {path:?}: {e}"))
 }
 
 #[cfg(test)]

@@ -38,3 +38,9 @@ boards = [
   # Arcs.
   "vendor/kicad/qa/data/pcbnew/tracks_arcs_vias.kicad_pcb",
 ]
+
+# The nets on which a board passes only as a tie: KiCad draws other lines than Leadframe, as short and
+# as good. By board and then by net, for boards of any set, each with what differs. A tie that isn't
+# here fails the check, and so does an entry for a net that isn't one.
+[ties."vendor/kicad/qa/data/pcbnew/pns_regressions/boards/ultrasound.kicad_pcb"]
+"+HV" = "several track ends share a spot at (207.75, 118.75) and another at (209.75, 126), and the line of no length at each names other tracks in KiCad"

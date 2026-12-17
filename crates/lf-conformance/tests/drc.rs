@@ -5,7 +5,7 @@
 //! The comparison of missing connections and dangling ends with KiCad's DRC report, on small
 //! boards and reports, and the runner that asks kicad-cli for one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -70,25 +70,24 @@ fn via(n: u32, at: Mm, net: &str) -> String {
     )
 }
 
-/// A zone filled with a 2 mm square round `at`.
-fn zone(n: u32, at: Mm, net: &str) -> String {
-    let (x, y) = at;
-    let square = format!(
-        "(pts (xy {} {}) (xy {} {}) (xy {} {}) (xy {} {}))",
-        x - 1.0,
-        y - 1.0,
-        x + 1.0,
-        y - 1.0,
-        x + 1.0,
-        y + 1.0,
-        x - 1.0,
-        y + 1.0
-    );
+/// A zone filled with a 2 mm square round each of `fills`.
+fn zone(n: u32, fills: &[Mm], net: &str) -> String {
+    let square = |(x, y): &Mm| {
+        let (left, right, top, bottom) = (x - 1.0, x + 1.0, y - 1.0, y + 1.0);
+        format!(
+            "(pts (xy {left} {top}) (xy {right} {top}) (xy {right} {bottom}) (xy {left} {bottom}))"
+        )
+    };
+    let islands: Vec<String> = fills
+        .iter()
+        .map(|at| format!("(filled_polygon (layer \"F.Cu\") {})", square(at)))
+        .collect();
+    let (outline, islands) = (square(&fills[0]), islands.join(" "));
     format!(
         "(zone (net \"{net}\") (layer \"F.Cu\") (uuid \"{}\") (hatch edge 0.5)
            (connect_pads (clearance 0.5)) (min_thickness 0.25)
            (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))
-           (polygon {square}) (filled_polygon (layer \"F.Cu\") {square}))",
+           (polygon {outline}) {islands})",
         uuid(n)
     )
 }
@@ -289,7 +288,7 @@ fn a_line_that_starts_elsewhere_differs() {
 #[test]
 fn a_net_with_a_zone_skips_only_the_length_test() {
     let items = [
-        zone(1, (2.0, 2.0), "A"),
+        zone(1, &[(2.0, 2.0)], "A"),
         pad(2, (2.0, 2.0), "A"),
         pad(3, (8.0, 2.0), "A"),
         pad(4, (12.0, 2.0), "A"),
@@ -306,37 +305,233 @@ fn a_net_with_a_zone_skips_only_the_length_test() {
     assert_differs(verdict(&items, &twice), "join");
     assert_differs(verdict(&items, &right[..1]), "1 missing connection");
     // With the same pairs, a line from another place isn't a tie.
-    let moved = violation("unconnected_items", Some((3.0, 2.5)), &[&z, &near]);
+    let from = |at: Mm, a: &Item, b: &Item| violation("unconnected_items", Some(at), &[a, b]);
+    let moved = from((3.0, 2.5), &z, &near);
     assert_differs(
         verdict(&items, &[moved, line(&near, &far)]),
         "another place",
     );
+    // Nor is it when another line of the net is one.
+    let nowhere = (77.0, 99.0);
+    let both = [from(nowhere, &near, &z), from(nowhere, &far, &z)];
+    assert_differs(verdict(&items, &both), "no anchor");
+    let other = [line(&near, &z), from(nowhere, &far, &z)];
+    assert_differs(verdict(&items, &other), "no anchor");
 }
 
 #[test]
-fn a_full_report_checks_only_what_it_lists() {
-    let at = |n: u32| (f64::from(n % 40) * 3.0, f64::from(n / 40) * 3.0);
-    let mut items: Vec<String> = (1..=600).map(|n| pad(n, at(n), "A")).collect();
-    items.push(track(700, at(1), at(2), "A"));
-    let pair = |a: u32, b: u32| line(&pad_item(a, at(a), "A"), &pad_item(b, at(b), "A"));
-    // Not Leadframe's lines, but each joins two clusters.
-    let mut lines: Vec<String> = (3..502).map(|n| pair(n, n + 50)).collect();
-    assert_eq!(lines.len(), 499);
-    assert!(report(&[], &lines).is_full());
+fn a_fill_that_no_line_can_end_on_does_not_spoil_a_tie() {
+    // Nothing touches the zone's first island.
+    let items = [
+        zone(1, &[(2.0, 50.0), (2.0, 2.0)], "A"),
+        pad(2, (2.0, 2.0), "A"),
+        pad(3, (8.0, 2.0), "A"),
+        pad(4, (12.0, 2.0), "A"),
+    ];
+    let z = item(1, "Zone [A] on F.Cu, priority 0", (1.0, 49.0));
+    let (near, far) = (pad_item(3, (8.0, 2.0), "A"), pad_item(4, (12.0, 2.0), "A"));
+    let longer = [line(&near, &z), line(&far, &z)];
+    let nets = vec!["A".to_string()];
+    assert_eq!(verdict(&items, &longer), Verdict::Tied { nets });
+}
+
+#[test]
+fn an_item_on_another_net_differs() {
+    let items = [
+        pad(1, (2.0, 2.0), "A"),
+        pad(2, (8.0, 2.0), "A"),
+        via(3, (20.0, 2.0), "B"),
+        track(4, (30.0, 2.0), (30.0, 6.0), "C"),
+    ];
+    let check = |nets: [&str; 4]| {
+        let p = pad_item(1, (2.0, 2.0), nets[0]);
+        let q = pad_item(2, (8.0, 2.0), nets[1]);
+        let v = item(3, &format!("Via [{}] on F.Cu - B.Cu", nets[2]), (20.0, 2.0));
+        let t = format!("Track [{}] on F.Cu, length 4.0000 mm", nets[3]);
+        let t = item(4, &t, (30.0, 2.0));
+        let ends = [
+            violation("via_dangling", Some((20.0, 2.0)), &[&v]),
+            violation("track_dangling", Some((30.0, 2.0)), &[&t]),
+        ];
+        verdict_of(&items, &report(&ends, &[line(&p, &q)]))
+    };
+    assert_eq!(check(["A", "A", "B", "C"]), Verdict::Same);
+    for nets in [
+        ["X", "A", "B", "C"],
+        ["A", "X", "B", "C"],
+        ["A", "A", "X", "C"],
+        ["A", "A", "B", "X"],
+        ["A", "A", "<no net>", "C"],
+    ] {
+        assert_differs(check(nets), "names another net");
+    }
+}
+
+#[test]
+fn an_npth_pad_is_described_without_its_net() {
+    let hole = |n: u32, x: f64| {
+        pad(n, (x, 2.0), "A")
+            .replace("smd rect", "np_thru_hole circle")
+            .replace("(size 1 1)", "(size 2 2) (drill 1)")
+    };
+    let items = [hole(1, 2.0), hole(2, 8.0)];
+    let described = |n: u32, x: f64| item(n, "NPTH pad of R1", (x, 2.0));
+    let lines = [line(&described(1, 2.0), &described(2, 8.0))];
     assert_eq!(verdict(&items, &lines), Verdict::Same);
-    // The track joins these two.
-    lines[7] = pair(1, 2);
-    assert_differs(verdict(&items, &lines), "joined");
-    // One fewer isn't full.
-    assert!(!report(&[], &lines[1..]).is_full());
-    assert_differs(verdict(&items, &lines[1..]), "Leadframe 598");
+}
+
+/// A board with more missing connections than a report lists, and Leadframe's lines on it in
+/// order, as a report has them.
+struct Long {
+    items: Vec<String>,
+    lines: Vec<String>,
+    /// The pads each line joins.
+    pairs: Vec<(u32, u32)>,
+}
+
+const LONG_A: u32 = 10;
+const LONG_B: u32 = 600;
+
+/// Where pad `n` of a long board is. The pads of a net are 3 mm apart, in rows.
+fn long_at(n: u32) -> Mm {
+    (f64::from(n % 40) * 3.0, f64::from(n / 40) * 3.0)
+}
+
+fn long_net(n: u32) -> &'static str {
+    match n {
+        0..=LONG_A => "A",
+        n if n <= LONG_A + LONG_B => "B",
+        _ => "C",
+    }
+}
+
+fn long_pair(a: u32, b: u32) -> String {
+    let item = |n: u32| pad_item(n, long_at(n), long_net(n));
+    line(&item(a), &item(b))
+}
+
+/// 10 pads on net A, 600 on B and 30 on C: 9, 599 and 29 lines.
+fn long() -> Long {
+    let all = 1..=LONG_A + LONG_B + 30;
+    let items: Vec<String> = all
+        .clone()
+        .map(|n| pad(n, long_at(n), long_net(n)))
+        .collect();
+    let numbers: HashMap<ItemId, u32> = all.map(|n| (id(n), n)).collect();
+    let c = Connectivity::build(&board(&items));
+    let pairs: Vec<(u32, u32)> = c
+        .unconnected()
+        .map(|l| (numbers[&l.from.id], numbers[&l.to.id]))
+        .collect();
+    let lines: Vec<String> = pairs.iter().map(|(a, b)| long_pair(*a, *b)).collect();
+    assert_eq!(lines.len(), 9 + 599 + 29);
+    Long {
+        items,
+        lines,
+        pairs,
+    }
 }
 
 #[test]
-fn a_full_list_of_dangling_ends_checks_only_what_it_lists() {
+fn a_full_report_is_compared_up_to_the_net_it_stops_in() {
+    let Long {
+        items,
+        lines,
+        pairs,
+    } = long();
+    let listed = &lines[..499];
+    assert!(report(&[], listed).is_full());
+    assert_eq!(verdict(&items, listed), Verdict::Same);
+    // A line of the last net that isn't Leadframe's passes only as a tie, as the order there
+    // can't be told from the report.
+    // The line is as long as Leadframe's, from a pad no other listed line touches.
+    let touched = |n: u32| pairs[..498].iter().any(|(a, b)| *a == n || *b == n);
+    let ours = |a: u32, b: u32| pairs.contains(&(a, b)) || pairs.contains(&(b, a));
+    let mut later = listed.to_vec();
+    later[300] = lines[600].clone();
+    assert_eq!(verdict(&items, &later), Verdict::Same);
+    let free = (LONG_A + 1..LONG_A + LONG_B).find(|n| !touched(*n) && !ours(*n, n + 40));
+    let free = free.expect("a pad no listed line touches");
+    later[498] = long_pair(free, free + 40);
+    let nets = vec!["B".to_string()];
+    assert_eq!(verdict(&items, &later), Verdict::Tied { nets });
+    // One fewer isn't full, so every net is compared.
+    assert!(!report(&[], &listed[1..]).is_full());
+    assert_differs(verdict(&items, &lines[..498]), "Leadframe 599");
+    assert_differs(verdict(&items, &lines[..498]), "Leadframe 29");
+
+    // A line or a whole net missing before the last one.
+    assert_differs(
+        verdict(&items, &lines[1..500]),
+        "8 missing connections, Leadframe 9",
+    );
+    assert_differs(
+        verdict(&items, &lines[9..508]),
+        "0 missing connections, Leadframe 9",
+    );
+    // A line of a later net makes that the last.
+    let mut skips = listed.to_vec();
+    skips[498] = lines[608].clone();
+    assert_differs(
+        verdict(&items, &skips),
+        "489 missing connections, Leadframe 599",
+    );
+}
+
+#[test]
+fn a_full_report_must_not_repeat_a_line_or_go_round() {
+    let Long { items, lines, .. } = long();
+    let copies = |of: &String| vec![of.clone(); 499];
+    assert_differs(verdict(&items, &copies(&lines[0])), "Leadframe 9");
+    assert_differs(verdict(&items, &copies(&lines[200])), "joined already");
+    // Three pads next to each other, and a line back from the last to the first.
+    let mut round = lines[..499].to_vec();
+    for (i, (a, b)) in [(81, 82), (82, 83), (83, 81)].into_iter().enumerate() {
+        let pair = long_pair(a, b);
+        round.retain(|l| *l != pair && *l != long_pair(b, a));
+        round.insert(9 + i, pair);
+    }
+    round.truncate(499);
+    assert!(report(&[], &round).is_full());
+    assert_differs(verdict(&items, &round), "joined already");
+}
+
+#[test]
+fn a_full_report_must_start_its_lines_at_anchors() {
+    let Long { items, lines, .. } = long();
+    let mut listed = lines[..499].to_vec();
+    let text = &lines[200];
+    let start = text.rfind("\"pos\"").expect("where it starts");
+    let end = start + text[start..].find('}').expect("its end");
+    let moved = pos_json((77.0, 99.5));
+    listed[200] = format!("{}\"pos\": {moved}{}", &text[..start], &text[end + 1..]);
+    assert_differs(verdict(&items, &listed), "no anchor");
+}
+
+#[test]
+fn a_full_report_needs_as_many_of_our_lines() {
+    let Long {
+        mut items, lines, ..
+    } = long();
+    // Tracks that join pairs of B's pads, where both are in one row.
+    let firsts = (LONG_A + 1..LONG_A + LONG_B).step_by(2);
+    for n in firsts.filter(|n| n % 40 != 39) {
+        items.push(track(1000 + n, long_at(n), long_at(n + 1), "B"));
+    }
+    assert_differs(
+        verdict(&items, &lines[..499]),
+        "490 missing connections, Leadframe 314",
+    );
+}
+
+#[test]
+fn a_full_list_of_dangling_ends_is_compared_up_to_its_last() {
     let at = |n: u32| (f64::from(n % 40) * 3.0, f64::from(n / 40) * 3.0);
-    let items: Vec<String> = (1..=250)
-        .map(|n| via(n, at(n), "A"))
+    // KiCad goes by the order of the file, which isn't that of the IDs here.
+    let order: Vec<u32> = (1..=250).rev().collect();
+    let items: Vec<String> = order
+        .iter()
+        .map(|n| via(*n, at(*n), "A"))
         .chain([track(700, (0.0, 90.0), (5.0, 90.0), "B")])
         .collect();
     let mut b = board(&items);
@@ -346,22 +541,32 @@ fn a_full_list_of_dangling_ends_checks_only_what_it_lists() {
         violation("via_dangling", Some(at), &[&i])
     };
     let t = item(700, "Track [B] on F.Cu, length 5.0000 mm", (0.0, 90.0));
-    let mut ends: Vec<String> = (30..229).map(|n| dangling(n, at(n))).collect();
-    ends.push(violation("track_dangling", Some((0.0, 90.0)), &[&t]));
-    let check = |ends: &[String]| {
-        let mut full = report(ends, &[]);
+    let t = violation("track_dangling", Some((0.0, 90.0)), &[&t]);
+    let all: Vec<String> = order.iter().map(|n| dangling(*n, at(*n))).collect();
+    let check = |vias: &[String], tracks: &[String]| {
+        let mut full = report(&[vias, tracks].concat(), &[]);
         // Only the ends matter here.
         full.unconnected.clear();
         let comparison = compare_by_net(&b, &c, &full);
         let whats = comparison.differences.into_iter().map(|d| d.what);
         whats.filter(|w| w.contains("dangling")).collect::<Vec<_>>()
     };
-    assert_eq!(check(&ends), [] as [&str; 0]);
+    let t = [t];
+    assert_eq!(check(&all[..199], &t), [] as [&str; 0]);
     // The other kind isn't full, so it is compared in full.
-    assert_eq!(check(&ends[..199]).len(), 1);
-    assert_eq!(check(&ends[1..]).len(), 52);
-    ends[0] = dangling(30, at(31));
-    assert_eq!(check(&ends).len(), 1);
+    assert_eq!(check(&all[..199], &[]).len(), 1);
+    assert_eq!(check(&all[..198], &t).len(), 52);
+    // One that comes before the last listed is missing.
+    let missing = check(&all[1..200], &t);
+    assert_eq!(missing.len(), 1);
+    assert!(missing[0].contains("only Leadframe"), "{missing:?}");
+    assert!(missing[0].contains(&uuid(250)), "{missing:?}");
+    // One is in another place, so ours there is missing too.
+    let mut moved = all[..199].to_vec();
+    moved[0] = dangling(250, at(249));
+    assert_eq!(check(&moved, &t).len(), 2);
+    let same = vec![all[0].clone(); 199];
+    assert_eq!(check(&same, &t).len(), 198);
 }
 
 #[test]
@@ -604,6 +809,23 @@ fn a_report_is_kept_for_the_same_board_and_kicad() {
     assert_eq!(fake.cached().len(), 2);
     fake.run(&a).unwrap();
     assert_eq!(fake.calls("a"), 2);
+}
+
+#[test]
+fn another_program_has_reports_of_its_own() {
+    // A script round kicad-cli gives its version, but can give another report.
+    let fake = Fake::new("drc-program");
+    let good = report_json(&[], &[]);
+    let real = fake.cli("k", "Version: 1", 0, Some(&good));
+    let wrapper = fake.cli("w", "Version: 1", 0, Some(&good));
+    let script = fs::read_to_string(&real).unwrap();
+    fs::remove_file(&wrapper).unwrap();
+    fs::copy(&real, &wrapper).unwrap();
+    fs::write(&wrapper, script + "\n# changed\n").unwrap();
+    fake.run(&real).unwrap();
+    fake.run(&wrapper).unwrap();
+    assert_eq!((fake.calls("k"), fake.calls("w")), (1, 1));
+    assert_eq!(fake.cached().len(), 2);
 }
 
 #[test]

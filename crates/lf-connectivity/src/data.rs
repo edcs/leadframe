@@ -262,8 +262,13 @@ impl Connectivity {
         self.unconnected.len()
     }
 
-    /// `SearchClusters` as the missing connections need it: the items that copper joins on each net,
-    /// in order of net. A zone whose islands are in several clusters is in each of them.
+    /// `SearchClusters` as the missing connections need it: the items that copper joins on each net.
+    /// Items with no net are left out. A zone whose islands are in several clusters is in each of
+    /// them.
+    ///
+    /// The clusters are in order of net, and within a net in the order of their first items. The
+    /// items of each are in the engine's order: zones, then tracks, arcs and vias, then pads, then
+    /// drawings, each in the order of the file.
     pub fn clusters(&self) -> Vec<(NetCode, Vec<ItemId>)> {
         search_clusters(&self.nodes, Follow::Ratsnest)
             .into_iter()
