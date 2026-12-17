@@ -61,15 +61,15 @@ These figures come from a release build of `leadframe` on a Fedora machine with 
 
 | Action | Time |
 | --- | --- |
-| Open the board, with the lossy-save check | 3.0 s |
+| Open the board, with the lossy-save check | 3.9 s |
 | Move one footprint | under 1 ms |
-| A batch of 20 moves | 6 ms |
-| Undo that batch | 5 ms |
+| A batch of 20 moves | 8 ms |
+| Undo that batch | 6 ms |
 | `find_items` over the whole board, 10,000 items | 26 ms |
 
 The server used about 870 MiB once the board was open, and peaked at about 1,310 MiB while three `render_png` calls ran at once.
 
-The `find_items` figure is the query core's own, from `cargo test --release -p lf-inspect --test perf -- --ignored`.
+The command times are round trips over MCP to a local server. The `find_items` figure is the query core's own, from `cargo test --release -p lf-inspect --test perf -- --ignored`. `cargo test --release -p lf-render --test render -- --ignored vcu118_footprint_move_time` times what a move costs the scene and the query index; with `LEADFRAME_PERF=1` it fails when the median passes 1.5 ms.
 
 In the browser, `pnpm -C web browser:perf` times the viewer's calls on VCU118, on the same machine, in headless Chromium. Chromium there draws through a software rasteriser, so the figures cover the CPU side of each call and say nothing about frame rates on a real GPU.
 
@@ -78,10 +78,10 @@ In the browser, `pnpm -C web browser:perf` times the viewer's calls on VCU118, o
 | `render()`, a frame while panning and zooming | 0.6 ms | 1.0 ms |
 | `selection_candidates()`, what a click selects | 0.7 ms | 2.2 ms |
 | `hits()`, the items under the pointer | 0.4 ms | 1.2 ms |
-| `preview_move()`, one update of a footprint drag | 140 ms | 158 ms |
-| `render()`, the frame after a drag update | 96 ms | 177 ms |
+| `preview_move()`, one update of a footprint drag | 3.8 ms | 4.6 ms |
+| `render()`, the frame after a drag update | 110 ms | 182 ms |
 
-The picks time a grid of points over the fitted board, and the median stays under the 2 ms target. Dragging a footprint on a board this size is slow: each pointer move costs about a quarter of a second, so the footprint follows the pointer four times a second.
+The picks time a grid of points over the fitted board, and the median stays under the 2 ms target. The frame after a drag update sends each layer the footprint draws on to the GPU again, whole, so in the software rasteriser it takes about 110 ms. Uploading only the part of a layer that changed would cut that; a hardware GPU wasn't measured.
 
 ## Not there yet
 
