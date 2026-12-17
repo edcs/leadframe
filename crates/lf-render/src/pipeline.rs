@@ -43,6 +43,7 @@ use crate::colors::{Color, ColorTheme};
 use crate::emphasis::{Class, Emphasis, Resolved, emphasis_color, group_text_size, selected_color};
 use crate::layers::{LayerMask, RenderLayer, draw_order};
 use crate::mesh_split;
+use crate::overlay::Overlay;
 use crate::scene::{LodRuns, Scene, SceneImage};
 use crate::tessellate::{NO_OFFSET, Offset};
 use crate::view_options::{ViewOptions, ZoneDisplay, fill_borders, layer_color};
@@ -80,6 +81,14 @@ struct Draw {
     group: u32,
     color: Color,
     what: What,
+}
+
+/// The depth of the overlay's run `k` of `runs`, over a draw list spanning `groups` layers:
+/// nearer than the groups' boxes (see [`Renderer::layer_uniform`]), and each run nearer than
+/// the one before, so later shapes cover earlier ones.
+fn overlay_depth(k: usize, runs: usize, groups: u32) -> f32 {
+    let top = 1.0 / (groups as f32 + 3.0);
+    top * (1.0 - (k as f32 + 1.0) / (runs as f32 + 1.0))
 }
 
 /// A buffer of `count` zero offsets (wgpu clears a new buffer), for the chunks of fills alone.
@@ -412,8 +421,19 @@ pub struct Renderer {
     images: HashMap<u64, GpuImage>,
     /// How many images have been uploaded, for tests.
     image_uploads: u64,
+    /// The shapes drawn over the board, above every layer.
+    overlay: Overlay,
+    /// The overlay's runs on the GPU, and the zoom and side they were built for.
+    overlay_runs: Option<OverlayRuns>,
     /// The colours layers draw in. Change it to restyle the board.
     pub theme: ColorTheme,
+}
+
+/// The overlay's runs of one colour on the GPU, in drawing order, and the board units a
+/// pixel and the side they were built for.
+struct OverlayRuns {
+    key: (u64, bool),
+    runs: Vec<(Color, Vec<GpuChunk>)>,
 }
 
 impl Renderer {
@@ -674,7 +694,18 @@ impl Renderer {
             image_sampler,
             images: HashMap::new(),
             image_uploads: 0,
+            overlay: Overlay::default(),
+            overlay_runs: None,
             theme: ColorTheme::kicad_default(),
+        }
+    }
+
+    /// Sets the shapes drawn over the board, above every layer, from the next frame on. An
+    /// empty overlay draws nothing.
+    pub fn set_overlay(&mut self, overlay: Overlay) {
+        if overlay != self.overlay {
+            self.overlay = overlay;
+            self.overlay_runs = None;
         }
     }
 
@@ -742,6 +773,12 @@ impl Renderer {
             }
             self.scene_seen = Some(seen);
         }
+        self.update_overlay(&camera);
+        // Room for the overlay's uniforms after the draw list's and the groups' boxes'.
+        let overlay_slots = self.overlay_runs.as_ref().map_or(0, |o| o.runs.len());
+        if let Some(d) = &self.draws {
+            self.reserve_layer_uniforms(d.list.len() + 1 + overlay_slots);
+        }
         self.orders
             .entry(opts.active())
             .or_insert_with(|| draw_order(opts.active()));
@@ -774,6 +811,28 @@ impl Renderer {
                 .map_or((0, 0), |d| (d.list.len(), d.groups));
             let color = selected_color(self.theme.anchor, false);
             self.write_layer_uniform(slot, color, groups, groups);
+        }
+        // The overlay's runs, above the boxes, each nearer than the one before.
+        let (overlay_base, groups) = self
+            .draws
+            .as_ref()
+            .map_or((1, 0), |d| (d.list.len() + 1, d.groups));
+        let colors: Vec<Color> = self
+            .overlay_runs
+            .as_ref()
+            .map(|o| o.runs.iter().map(|(c, _)| *c).collect())
+            .unwrap_or_default();
+        for (k, color) in colors.iter().enumerate() {
+            let uniform = LayerUniform {
+                color: self.surface_color(*color),
+                depth: overlay_depth(k, colors.len(), groups),
+                _pad: [0.0; 3],
+            };
+            self.queue.write_buffer(
+                &self.layer_buffer,
+                (overlay_base + k) as u64 * self.layer_stride,
+                bytemuck::bytes_of(&uniform),
+            );
         }
         self.write_view_uniform(&camera);
         let scale = camera.view_scale();
@@ -885,6 +944,16 @@ impl Renderer {
                 .filter(|c| !c.is_empty())
             {
                 let offset = (list.len() as u64 * self.layer_stride) as u32;
+                pass.set_bind_group(1, &self.layer_group, &[offset]);
+                draw_chunks(&mut pass, chunks, scale, &mut bound, pipelines);
+            }
+            for (k, (_, chunks)) in self
+                .overlay_runs
+                .iter()
+                .flat_map(|o| o.runs.iter())
+                .enumerate()
+            {
+                let offset = ((list.len() + 1 + k) as u64 * self.layer_stride) as u32;
                 pass.set_bind_group(1, &self.layer_group, &[offset]);
                 draw_chunks(&mut pass, chunks, scale, &mut bound, pipelines);
             }
@@ -1214,6 +1283,30 @@ impl Renderer {
         };
         self.group_boxes = Some(GroupBoxes { key, chunks });
         self.group_box_builds += 1;
+    }
+
+    /// Keeps the overlay's meshes built for the camera's zoom and side.
+    fn update_overlay(&mut self, camera: &Camera) {
+        if self.overlay.is_empty() {
+            self.overlay_runs = None;
+            return;
+        }
+        let key = (camera.iu_per_px.to_bits(), camera.mirrored);
+        if self.overlay_runs.as_ref().is_some_and(|o| o.key == key) {
+            return;
+        }
+        let limit = self.device.limits().max_buffer_size;
+        let runs = self
+            .overlay
+            .runs(camera.iu_per_px, camera.mirrored)
+            .into_iter()
+            .map(|(color, mesh)| {
+                let chunks =
+                    self.upload_chunks(&mesh.vertices, &mesh.offsets, &mesh.indices, limit);
+                (color, chunks)
+            })
+            .collect();
+        self.overlay_runs = Some(OverlayRuns { key, runs });
     }
 
     /// The offscreen frame as RGBA bytes, row by row. `None` for a surface renderer, or when the
@@ -1590,9 +1683,10 @@ impl Renderer {
     }
 
     /// Writes the uniforms of a draw list spanning `groups` layers, with a slot to spare
-    /// after it for the groups' boxes.
+    /// after it for the groups' boxes and one for each of the overlay's runs.
     fn write_layer_uniforms(&mut self, list: &[Draw], groups: u32) {
-        self.reserve_layer_uniforms(list.len() + 1);
+        let overlay = self.overlay_runs.as_ref().map_or(0, |o| o.runs.len());
+        self.reserve_layer_uniforms(list.len() + 1 + overlay);
         let stride = self.layer_stride as usize;
         let mut bytes = vec![0u8; stride * list.len()];
         for (k, draw) in list.iter().enumerate() {

@@ -17,7 +17,10 @@ pub mod result;
 pub mod schema;
 pub mod view;
 
-pub use command::{BatchStep, Command, Envelope, FRAME_COMMANDS, MAX_BATCH_STEPS, MeasureEnd};
+pub use command::{
+    BatchStep, Command, Envelope, FRAME_COMMANDS, Highlight, MAX_BATCH_STEPS, MAX_OVERLAY_SHAPES,
+    MeasureEnd, OverlayColor, OverlayShape, ZoneDisplay,
+};
 pub use dispatch::{Outcome, Workspace, board_info, locate_board, resolve, resolve_footprint};
 pub use document::Document;
 pub use error::{ApiError, ErrorCode};
@@ -25,5 +28,5 @@ pub use result::{
     BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangedItem, FieldInfo, FootprintDetail,
     FootprintList, FootprintSummary, FoundItems, Frame, ItemDetail, ItemSummary, LayerInfo,
     Measured, Mutation, NetInfo, NetList, OpenBoards, OutlineResult, PadInfo, PointMm, ReadWarning,
-    RenderedPng, Saved,
+    RenderedPng, ResolvedFrame, Saved,
 };

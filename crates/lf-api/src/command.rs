@@ -148,10 +148,28 @@ pub enum Command {
     /// a large board takes a few seconds. It doesn't block other commands. It shows the board
     /// as it is now, including unsaved edits.
     ///
+    /// `focus` fits the view to items instead of the board: the box around what they draw, with
+    /// a margin. `center` and `width_mm`, when given, still win over it, as over the default
+    /// fit. `highlight` emphasises items (`{"ids": [...]}`, drawn as KiCad draws a selection)
+    /// or a net (`{"net": "GND"}`, brightened with everything else dimmed). `active_layer`,
+    /// `high_contrast`, `zone_display` (`filled`, `outline` or `hidden`) and `from_back` (the
+    /// board seen from below, mirrored left to right) are KiCad's view options; `net_names:
+    /// false` hides pad numbers and net names.
+    ///
+    /// `overlay` draws up to 2000 shapes over the board, above every layer: `polyline`,
+    /// `polygon` (a closed outline), `circle` and `point` (a small cross), in the envelope's
+    /// `frame`, each 2 pixels wide whatever the zoom, with an optional `label` and a `color`
+    /// from `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `magenta` (the default) and
+    /// `white`.
+    ///
     /// Errors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at
-    /// most 2000, a `center` out of range, or a layer the board doesn't have, which the message
-    /// names), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not
-    /// even a software one.
+    /// most 2000, a `center` out of range, a layer the board doesn't have, which the message
+    /// names, an unknown net, an empty `focus`, `focus` or `highlight` naming over 1000 items,
+    /// focus items that draw nothing, more than 2000 overlay shapes or 100000 points between
+    /// them, an overlay point off the board's range, a polyline under 2 points, a polygon under
+    /// 3, a `radius` that isn't above 0, a label over 200 characters, or an unknown colour),
+    /// `not_found` and `ambiguous_ref` (for `focus` and `highlight` ids), `revision_mismatch`,
+    /// `unsupported` when the server has no graphics adapter, not even a software one.
     RenderPng {
         /// The board point at the middle of the picture, as `[x, y]` in millimetres in the
         /// envelope's `frame`. Left out, the middle of the board.
@@ -168,6 +186,32 @@ pub enum Command {
         /// The length in pixels of the picture's longer side, 1 to 4096. Default 1024.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         px: Option<u32>,
+        /// Items to fit the view to, by UUID or footprint reference: the box around what they
+        /// draw, with a margin. `center` and `width_mm` win over it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<Vec<String>>,
+        /// Items (`{"ids": [...]}`) or a net (`{"net": "GND"}`) to emphasise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        highlight: Option<Highlight>,
+        /// The layer being worked on, by name: drawn on top, and kept bright by
+        /// `high_contrast`. Default `F.Cu`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_layer: Option<String>,
+        /// Dim every layer but the active one. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        high_contrast: Option<bool>,
+        /// See the board from the back, mirrored left to right. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_back: Option<bool>,
+        /// How zone fills draw. Default `filled`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone_display: Option<ZoneDisplay>,
+        /// Show pad numbers and net names where they fit. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net_names: Option<bool>,
+        /// Shapes to draw over the board, in the envelope's `frame`: at most 2000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        overlay: Option<Vec<OverlayShape>>,
     },
     /// Find items by kind, layer, net, footprint, text and area. Every filter given must
     /// match; one left out matches everything. Items come in the order KiCad visits the board
@@ -292,6 +336,146 @@ pub enum MeasureEnd {
     Point([f64; 2]),
     /// An item's UUID, or a footprint's reference designator.
     Item(String),
+}
+
+/// What `render_png` emphasises: items or a net.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Highlight {
+    /// Items by UUID or footprint reference, drawn as KiCad draws a selection.
+    Ids {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+    },
+    /// A net by its exact name: its copper brightened, everything else dimmed.
+    Net {
+        /// The net's exact name.
+        net: String,
+    },
+}
+
+/// How `render_png` draws zone fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneDisplay {
+    /// The fills, and each zone's outline.
+    Filled,
+    /// The fills' outlines only, and each zone's outline.
+    Outline,
+    /// Each zone's outline only.
+    Hidden,
+}
+
+/// The most shapes one `render_png` overlay holds.
+pub const MAX_OVERLAY_SHAPES: usize = 2000;
+
+/// An overlay shape's colour, from a small fixed palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayColor {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Cyan,
+    Blue,
+    Magenta,
+    White,
+}
+
+impl OverlayColor {
+    /// Every colour, in the palette's order.
+    pub const ALL: [OverlayColor; 8] = [
+        OverlayColor::Red,
+        OverlayColor::Orange,
+        OverlayColor::Yellow,
+        OverlayColor::Green,
+        OverlayColor::Cyan,
+        OverlayColor::Blue,
+        OverlayColor::Magenta,
+        OverlayColor::White,
+    ];
+
+    /// The colour's name, as the wire spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            OverlayColor::Red => "red",
+            OverlayColor::Orange => "orange",
+            OverlayColor::Yellow => "yellow",
+            OverlayColor::Green => "green",
+            OverlayColor::Cyan => "cyan",
+            OverlayColor::Blue => "blue",
+            OverlayColor::Magenta => "magenta",
+            OverlayColor::White => "white",
+        }
+    }
+}
+
+/// A shape `render_png` draws over the board, tagged by `type`. Points are `[x, y]` in
+/// millimetres in the envelope's frame. Each takes an optional `label`, drawn beside it, and
+/// `color`, magenta when left out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OverlayShape {
+    /// An open line through `points`: at least 2.
+    Polyline {
+        points: Vec<[f64; 2]>,
+        /// Text drawn beside the first point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<OverlayColor>,
+    },
+    /// A closed outline through `points`, not filled: at least 3.
+    Polygon {
+        points: Vec<[f64; 2]>,
+        /// Text drawn beside the first point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<OverlayColor>,
+    },
+    /// A circle's outline: its `center` and its `radius` in millimetres, above 0.
+    Circle {
+        center: [f64; 2],
+        radius: f64,
+        /// Text drawn beside the circle, up and to the right.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<OverlayColor>,
+    },
+    /// A point, marked with a small cross whatever the zoom.
+    Point {
+        at: [f64; 2],
+        /// Text drawn beside the point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<OverlayColor>,
+    },
+}
+
+impl OverlayShape {
+    /// The shape's label, if it has one.
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            OverlayShape::Polyline { label, .. }
+            | OverlayShape::Polygon { label, .. }
+            | OverlayShape::Circle { label, .. }
+            | OverlayShape::Point { label, .. } => label.as_deref(),
+        }
+    }
+
+    /// The shape's colour: magenta when it gives none.
+    pub fn color(&self) -> OverlayColor {
+        match self {
+            OverlayShape::Polyline { color, .. }
+            | OverlayShape::Polygon { color, .. }
+            | OverlayShape::Circle { color, .. }
+            | OverlayShape::Point { color, .. } => color.unwrap_or(OverlayColor::Magenta),
+        }
+    }
 }
 
 impl Command {

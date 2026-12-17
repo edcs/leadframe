@@ -7,6 +7,7 @@ mod emphasis;
 pub use lf_board::font;
 mod layers;
 mod mesh_split;
+mod overlay;
 mod pick;
 mod pipeline;
 mod scene;
@@ -18,6 +19,9 @@ pub use camera::Camera;
 pub use colors::{Color, ColorTheme, Opacity};
 pub use emphasis::Emphasis;
 pub use layers::{LayerMask, RenderLayer, draw_order};
+pub use overlay::{
+    OVERLAY_LABEL_PX, OVERLAY_LINE_PX, OVERLAY_MARKER_PX, Overlay, OverlayGeometry, OverlayShape,
+};
 pub use pick::pick_footprint;
 #[cfg(any(test, feature = "fault-injection"))]
 #[doc(hidden)]

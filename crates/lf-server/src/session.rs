@@ -128,22 +128,16 @@ impl SessionHandle {
 
     /// Runs one command on the board. Change sets go to every subscriber.
     pub async fn execute(&self, envelope: Envelope, origin: Origin) -> Result<Value, ApiError> {
-        if let Command::RenderPng {
-            center,
-            width_mm,
-            layers,
-            px,
-        } = envelope.command
-        {
-            let request = RenderRequest {
-                center,
-                width_mm,
-                layers,
-                px,
-            };
-            return self
-                .render(request, envelope.expected_revision, envelope.frame)
-                .await;
+        if matches!(envelope.command, Command::RenderPng { .. }) {
+            let Envelope {
+                expected_revision,
+                frame,
+                command,
+                ..
+            } = envelope;
+            let request = RenderRequest::from_command(command, frame)
+                .expect("a render_png command makes a render request");
+            return self.render(request, expected_revision).await;
         }
         let (reply, answer) = oneshot::channel();
         self.ask(Request::Execute {
@@ -160,18 +154,16 @@ impl SessionHandle {
         &self,
         request: RenderRequest,
         expected_revision: Option<u64>,
-        frame: Option<lf_api::Frame>,
     ) -> Result<Value, ApiError> {
-        self.render_with(request, expected_revision, frame, render::render)
+        self.render_with(request, expected_revision, render::render)
             .await
     }
 
     /// [`SessionHandle::render`], with the drawing given.
     async fn render_with<D>(
         &self,
-        mut request: RenderRequest,
+        request: RenderRequest,
         expected_revision: Option<u64>,
-        frame: Option<lf_api::Frame>,
         draw: D,
     ) -> Result<Value, ApiError>
     where
@@ -193,17 +185,6 @@ impl SessionHandle {
             reply,
         })?;
         let input = answer.await.map_err(|_| gone())??;
-        // `center` comes in the frame and goes back in it; the drawing works on the page.
-        if let Some(frame) = &frame {
-            lf_api::dispatch::frame_check(frame)?;
-        }
-        let resolved = frame.map(|f| f.resolve(&input.board));
-        if let (Some(resolved), Some((x, y))) = (&resolved, request.center) {
-            let page = resolved
-                .from_frame(lf_api::PointMm { x, y })
-                .map_err(|e| ApiError::invalid(format!("center in the frame: {e}")))?;
-            request.center = Some((lf_geom::iu_to_mm(page.x), lf_geom::iu_to_mm(page.y)));
-        }
         // The turn goes with the drawing: a caller that gives up, and drops this future, mustn't
         // free it while the blocking pool is still drawing.
         let picture = tokio::task::spawn_blocking(move || {
@@ -212,13 +193,6 @@ impl SessionHandle {
         })
         .await
         .map_err(|e| ApiError::internal(format!("rendering failed: {e}")))??;
-        let mut picture = picture;
-        if let Some(resolved) = &resolved {
-            let [x, y] = picture.center;
-            let c = resolved.to_frame_f64(x * lf_geom::IU_PER_MM, y * lf_geom::IU_PER_MM);
-            picture.center = [c.x, c.y];
-            picture.frame = Some(*resolved.frame());
-        }
         serde_json::to_value(picture)
             .map_err(|e| ApiError::internal(format!("the picture can't be sent: {e}")))
     }
@@ -656,16 +630,14 @@ mod tests {
         let (started_tx, started) = std::sync::mpsc::channel();
         let (finish, finished) = std::sync::mpsc::channel::<()>();
         let request = RenderRequest {
-            center: None,
-            width_mm: None,
-            layers: None,
             px: Some(16),
+            ..RenderRequest::default()
         };
         let caller = {
             let handle = handle.clone();
             tokio::spawn(async move {
                 handle
-                    .render_with(request, None, None, move |_, _| {
+                    .render_with(request, None, move |_, _| {
                         started_tx.send(()).unwrap();
                         let _ = finished.recv();
                         Err(ApiError::internal("test draw"))

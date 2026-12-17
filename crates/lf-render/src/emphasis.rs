@@ -103,7 +103,7 @@ pub(crate) fn emphasis_color(class: Class, layer: RenderLayer, c: Color) -> Colo
 }
 
 /// The deepest groups nest that a selection follows, as `item_layers` caps it.
-const MAX_GROUP_DEPTH: usize = 50;
+pub(crate) const MAX_GROUP_DEPTH: usize = 50;
 
 /// An [`Emphasis`] resolved against a scene: groups expanded to their members.
 pub(crate) struct Resolved<'a> {

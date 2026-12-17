@@ -373,14 +373,42 @@ export type Envelope = ({
   force?: boolean;
 } | {
   /**
+   * The layer being worked on, by name: drawn on top, and kept bright by `high_contrast`. Default `F.Cu`.
+   */
+  active_layer?: string | null;
+  /**
    * The board point at the middle of the picture, as `[x, y]` in millimetres in the envelope's `frame`. Left out, the middle of the board.
    */
   center?: [number, number] | null;
   command: "render_png";
   /**
+   * Items to fit the view to, by UUID or footprint reference: the box around what they draw, with a margin. `center` and `width_mm` win over it.
+   */
+  focus?: string[] | null;
+  /**
+   * See the board from the back, mirrored left to right. Default false.
+   */
+  from_back?: boolean | null;
+  /**
+   * Dim every layer but the active one. Default false.
+   */
+  high_contrast?: boolean | null;
+  /**
+   * Items (`{"ids": [...]}`) or a net (`{"net": "GND"}`) to emphasise.
+   */
+  highlight?: Highlight | null;
+  /**
    * The layers to draw, by name (such as `F.Cu` or `Edge.Cuts`); the layers the board shows by default when left out.
    */
   layers?: string[] | null;
+  /**
+   * Show pad numbers and net names where they fit. Default true.
+   */
+  net_names?: boolean | null;
+  /**
+   * Shapes to draw over the board, in the envelope's `frame`: at most 2000.
+   */
+  overlay?: OverlayShape[] | null;
   /**
    * The length in pixels of the picture's longer side, 1 to 4096. Default 1024.
    */
@@ -389,6 +417,10 @@ export type Envelope = ({
    * How many millimetres the picture's width covers, up to 2000. Left out, the whole board fits.
    */
   width_mm?: number | null;
+  /**
+   * How zone fills draw. Default `filled`.
+   */
+  zone_display?: ZoneDisplay | null;
 } | {
   /**
    * Items whose shape touches this area, in the envelope's `frame`: a box `{x_min, y_min, x_max, y_max}` or a circle `{center: {x, y}, radius}`, in millimetres.
@@ -787,6 +819,21 @@ export type GetItemCommand = {
    * Include a zone's filled areas, layer by layer, in its geometry. Default false.
    */
   include_fill?: boolean | null;
+};
+
+/**
+ * What `render_png` emphasises: items or a net.
+ */
+export type Highlight = {
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+} | {
+  /**
+   * The net's exact name.
+   */
+  net: string;
 };
 
 /**
@@ -1220,6 +1267,49 @@ export type OutlineResult = {
 };
 
 /**
+ * An overlay shape's colour, from a small fixed palette.
+ */
+export type OverlayColor = "red" | "orange" | "yellow" | "green" | "cyan" | "blue" | "magenta" | "white";
+
+/**
+ * A shape `render_png` draws over the board, tagged by `type`. Points are `[x, y]` in millimetres in the envelope's frame. Each takes an optional `label`, drawn beside it, and `color`, magenta when left out.
+ */
+export type OverlayShape = {
+  color?: OverlayColor | null;
+  /**
+   * Text drawn beside the first point.
+   */
+  label?: string | null;
+  points: number[][];
+  type: "polyline";
+} | {
+  color?: OverlayColor | null;
+  /**
+   * Text drawn beside the first point.
+   */
+  label?: string | null;
+  points: number[][];
+  type: "polygon";
+} | {
+  center: number[];
+  color?: OverlayColor | null;
+  /**
+   * Text drawn beside the circle, up and to the right.
+   */
+  label?: string | null;
+  radius: number;
+  type: "circle";
+} | {
+  at: number[];
+  color?: OverlayColor | null;
+  /**
+   * Text drawn beside the point.
+   */
+  label?: string | null;
+  type: "point";
+};
+
+/**
  * A pad with its board position.
  */
 export type PadInfo = {
@@ -1325,9 +1415,17 @@ export type RedoCommand = {
  *
  * Rendering is slow compared with other commands: the first one starts the renderer, and a large board takes a few seconds. It doesn't block other commands. It shows the board as it is now, including unsaved edits.
  *
- * Errors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at most 2000, a `center` out of range, or a layer the board doesn't have, which the message names), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not even a software one.
+ * `focus` fits the view to items instead of the board: the box around what they draw, with a margin. `center` and `width_mm`, when given, still win over it, as over the default fit. `highlight` emphasises items (`{"ids": [...]}`, drawn as KiCad draws a selection) or a net (`{"net": "GND"}`, brightened with everything else dimmed). `active_layer`, `high_contrast`, `zone_display` (`filled`, `outline` or `hidden`) and `from_back` (the board seen from below, mirrored left to right) are KiCad's view options; `net_names: false` hides pad numbers and net names.
+ *
+ * `overlay` draws up to 2000 shapes over the board, above every layer: `polyline`, `polygon` (a closed outline), `circle` and `point` (a small cross), in the envelope's `frame`, each 2 pixels wide whatever the zoom, with an optional `label` and a `color` from `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `magenta` (the default) and `white`.
+ *
+ * Errors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at most 2000, a `center` out of range, a layer the board doesn't have, which the message names, an unknown net, an empty `focus`, `focus` or `highlight` naming over 1000 items, focus items that draw nothing, more than 2000 overlay shapes or 100000 points between them, an overlay point off the board's range, a polyline under 2 points, a polygon under 3, a `radius` that isn't above 0, a label over 200 characters, or an unknown colour), `not_found` and `ambiguous_ref` (for `focus` and `highlight` ids), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not even a software one.
  */
 export type RenderPngCommand = {
+  /**
+   * The layer being worked on, by name: drawn on top, and kept bright by `high_contrast`. Default `F.Cu`.
+   */
+  active_layer?: string | null;
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
    */
@@ -1342,13 +1440,37 @@ export type RenderPngCommand = {
    */
   expected_revision?: number | null;
   /**
+   * Items to fit the view to, by UUID or footprint reference: the box around what they draw, with a margin. `center` and `width_mm` win over it.
+   */
+  focus?: string[] | null;
+  /**
    * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
    */
   frame?: Frame | null;
   /**
+   * See the board from the back, mirrored left to right. Default false.
+   */
+  from_back?: boolean | null;
+  /**
+   * Dim every layer but the active one. Default false.
+   */
+  high_contrast?: boolean | null;
+  /**
+   * Items (`{"ids": [...]}`) or a net (`{"net": "GND"}`) to emphasise.
+   */
+  highlight?: Highlight | null;
+  /**
    * The layers to draw, by name (such as `F.Cu` or `Edge.Cuts`); the layers the board shows by default when left out.
    */
   layers?: string[] | null;
+  /**
+   * Show pad numbers and net names where they fit. Default true.
+   */
+  net_names?: boolean | null;
+  /**
+   * Shapes to draw over the board, in the envelope's `frame`: at most 2000.
+   */
+  overlay?: OverlayShape[] | null;
   /**
    * The length in pixels of the picture's longer side, 1 to 4096. Default 1024.
    */
@@ -1357,6 +1479,10 @@ export type RenderPngCommand = {
    * How many millimetres the picture's width covers, up to 2000. Left out, the whole board fits.
    */
   width_mm?: number | null;
+  /**
+   * How zone fills draw. Default `filled`.
+   */
+  zone_display?: ZoneDisplay | null;
 };
 
 /**
@@ -1479,3 +1605,8 @@ export type UndoCommand = {
    */
   expected_revision?: number | null;
 };
+
+/**
+ * How `render_png` draws zone fills.
+ */
+export type ZoneDisplay = "filled" | "outline" | "hidden";

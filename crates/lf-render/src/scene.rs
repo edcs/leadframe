@@ -767,6 +767,23 @@ impl Scene {
         Some(out)
     }
 
+    /// The box around what the items `ids` draw, on every layer but the net-name ones, as
+    /// `[x_min, y_min, x_max, y_max]` in board units: a footprint with its children, a group
+    /// or generator with its members. `None` when they draw nothing.
+    pub fn items_bounds(&self, ids: &[ItemId]) -> Option<[f64; 4]> {
+        let mut all = std::collections::HashSet::new();
+        let mut stack: Vec<(ItemId, usize)> = ids.iter().map(|id| (*id, 0)).collect();
+        while let Some((id, depth)) = stack.pop() {
+            if all.insert(id)
+                && depth < crate::emphasis::MAX_GROUP_DEPTH
+                && let Some(group) = self.group(&id)
+            {
+                stack.extend(group.members.iter().map(|m| (*m, depth + 1)));
+            }
+        }
+        self.bounds_of(&all)
+    }
+
     /// The box around what `ids` drew (as owners or as the footprint children drawing), on
     /// every layer but the net-name ones: `[x_min, y_min, x_max, y_max]` in board units.
     pub(crate) fn bounds_of(&self, ids: &std::collections::HashSet<ItemId>) -> Option<[f64; 4]> {

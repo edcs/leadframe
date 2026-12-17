@@ -56,6 +56,14 @@ fn render_command(layers: Option<&[&str]>, px: Option<u32>) -> Envelope {
         width_mm: None,
         layers: layers.map(|l| l.iter().map(|n| n.to_string()).collect()),
         px,
+        focus: None,
+        highlight: None,
+        active_layer: None,
+        high_contrast: None,
+        from_back: None,
+        zone_display: None,
+        net_names: None,
+        overlay: None,
     })
 }
 
@@ -207,6 +215,14 @@ async fn bad_views_are_refused() {
                     width_mm,
                     layers: None,
                     px: None,
+                    focus: None,
+                    highlight: None,
+                    active_layer: None,
+                    high_contrast: None,
+                    from_back: None,
+                    zone_display: None,
+                    net_names: None,
+                    overlay: None,
                 }),
                 Origin::Server,
             )
@@ -268,6 +284,14 @@ async fn zooming_in_follows_the_view() {
                 width_mm: Some(20.0),
                 layers: None,
                 px: Some(256),
+                focus: None,
+                highlight: None,
+                active_layer: None,
+                high_contrast: None,
+                from_back: None,
+                zone_display: None,
+                net_names: None,
+                overlay: None,
             }),
             Origin::Server,
         )
@@ -455,5 +479,418 @@ async fn render_png_works_over_the_websocket() {
         assert_eq!(decode(reply["result"]["png"].as_str().unwrap()).width, 240);
         assert_eq!(reply["result"]["layers"], json!(["Edge.Cuts"]));
     }
+    server.shutdown().await;
+}
+
+// --- focus, highlight, view options and overlays ---
+
+/// A `render_png` envelope read from JSON, as a client sends it.
+fn envelope(value: Value) -> Envelope {
+    serde_json::from_value(value).expect("an envelope")
+}
+
+async fn run(project: &Project, value: Value) -> Result<Value, ApiError> {
+    project.execute(envelope(value), Origin::Server).await
+}
+
+/// How far apart two pictures of one size are: the sum of their channel differences.
+fn difference(a: &Picture, b: &Picture) -> u64 {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    a.rgba
+        .iter()
+        .zip(&b.rgba)
+        .map(|(x, y)| u64::from(x.abs_diff(*y)))
+        .sum()
+}
+
+/// The picture turned left to right.
+fn mirrored(p: &Picture) -> Picture {
+    let mut rgba = Vec::with_capacity(p.rgba.len());
+    for row in p.rgba.chunks(4 * p.width as usize) {
+        for px in row.chunks(4).rev() {
+            rgba.extend_from_slice(px);
+        }
+    }
+    Picture {
+        width: p.width,
+        height: p.height,
+        rgba,
+    }
+}
+
+fn pixel(p: &Picture, x: i64, y: i64) -> Option<[u8; 3]> {
+    if x < 0 || y < 0 || x >= i64::from(p.width) || y >= i64::from(p.height) {
+        return None;
+    }
+    let i = 4 * (y as usize * p.width as usize + x as usize);
+    Some([p.rgba[i], p.rgba[i + 1], p.rgba[i + 2]])
+}
+
+#[tokio::test]
+async fn focus_fits_items() {
+    let project = project("focus_fits_items").await;
+    let Some(whole) = rendered(run(&project, json!({"command": "render_png", "px": 256})).await)
+    else {
+        return;
+    };
+    let u1 = run(&project, json!({"command": "get_item", "id": "U1"}))
+        .await
+        .unwrap();
+    let bbox = &u1["footprint"]["bbox_mm"];
+    let (x0, y0, x1, y1) = (
+        bbox["x_min"].as_f64().unwrap(),
+        bbox["y_min"].as_f64().unwrap(),
+        bbox["x_max"].as_f64().unwrap(),
+        bbox["y_max"].as_f64().unwrap(),
+    );
+    let focused = run(
+        &project,
+        json!({"command": "render_png", "px": 256, "focus": ["U1"]}),
+    )
+    .await
+    .unwrap();
+    let width = focused["width_mm"].as_f64().unwrap();
+    let height = focused["height_mm"].as_f64().unwrap();
+    assert!(
+        width < whole["width_mm"].as_f64().unwrap() / 3.0,
+        "zoomed in on U1: {focused}"
+    );
+    assert!(width >= x1 - x0 && height >= y1 - y0, "U1 fits: {focused}");
+    let [cx, cy] = [0, 1].map(|i| focused["center"][i].as_f64().unwrap());
+    assert!(
+        cx > x0 && cx < x1 && cy > y0 && cy < y1,
+        "centred on U1: {focused}"
+    );
+
+    // A footprint and a pad: the view covers both.
+    let pad = u1["footprint"]["pads"][0]["id"].as_str().unwrap();
+    let both = run(
+        &project,
+        json!({"command": "render_png", "px": 256, "focus": ["U1", "U2"]}),
+    )
+    .await
+    .unwrap();
+    assert!(both["width_mm"].as_f64().unwrap() > width);
+    let one_pad = run(
+        &project,
+        json!({"command": "render_png", "px": 256, "focus": [pad]}),
+    )
+    .await
+    .unwrap();
+    assert!(one_pad["width_mm"].as_f64().unwrap() < width);
+
+    // `width_mm` given with `focus` wins; `center` stays on the focus.
+    let wide = run(
+        &project,
+        json!({"command": "render_png", "px": 256, "focus": ["U1"], "width_mm": 40}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(wide["width_mm"], 40.0);
+    assert_eq!(wide["center"], focused["center"]);
+
+    for (id, code) in [
+        ("NOPE99", ErrorCode::NotFound),
+        ("00000000-0000-0000-0000-000000000001", ErrorCode::NotFound),
+    ] {
+        let error = run(
+            &project,
+            json!({"command": "render_png", "px": 64, "focus": [id]}),
+        )
+        .await
+        .expect_err("refused");
+        assert_eq!(error.code, code, "{error}");
+    }
+    let empty = run(
+        &project,
+        json!({"command": "render_png", "px": 64, "focus": []}),
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(empty.code, ErrorCode::InvalidArgument, "{empty}");
+}
+
+#[tokio::test]
+async fn highlight_net_render() {
+    let project = project("highlight_net_render").await;
+    let Some(plain) = rendered(run(&project, json!({"command": "render_png", "px": 256})).await)
+    else {
+        return;
+    };
+    let plain = decode(plain["png"].as_str().unwrap());
+    let gnd = run(
+        &project,
+        json!({"command": "render_png", "px": 256, "highlight": {"net": "GND"}}),
+    )
+    .await
+    .unwrap();
+    let gnd = decode(gnd["png"].as_str().unwrap());
+    let ids = run(
+        &project,
+        json!({"command": "render_png", "px": 256, "highlight": {"ids": ["U1"]}}),
+    )
+    .await
+    .unwrap();
+    let ids = decode(ids["png"].as_str().unwrap());
+    assert!(plain.rgba != gnd.rgba, "the net highlight shows");
+    assert!(plain.rgba != ids.rgba, "the item highlight shows");
+    assert!(gnd.rgba != ids.rgba, "the pictures differ");
+    // Everything off the net is darkened: the picture gets darker overall.
+    let sum = |p: &Picture| p.rgba.iter().map(|v| u64::from(*v)).sum::<u64>();
+    assert!(sum(&gnd) < sum(&plain));
+
+    let unknown = run(
+        &project,
+        json!({"command": "render_png", "px": 64, "highlight": {"net": "NO_SUCH_NET"}}),
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(unknown.code, ErrorCode::InvalidArgument, "{unknown}");
+    assert!(unknown.message.contains("NO_SUCH_NET"), "{unknown}");
+    let missing = run(
+        &project,
+        json!({"command": "render_png", "px": 64, "highlight": {"ids": ["NOPE99"]}}),
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(missing.code, ErrorCode::NotFound, "{missing}");
+}
+
+#[tokio::test]
+async fn view_options_change_the_picture() {
+    let project = project("view_options_change_the_picture").await;
+    let Some(plain) = rendered(run(&project, json!({"command": "render_png", "px": 256})).await)
+    else {
+        return;
+    };
+    let plain = decode(plain["png"].as_str().unwrap());
+    for options in [
+        json!({"high_contrast": true, "active_layer": "B.Cu"}),
+        json!({"zone_display": "hidden"}),
+        json!({"zone_display": "outline"}),
+    ] {
+        let mut command = json!({"command": "render_png", "px": 256});
+        command
+            .as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        let result = run(&project, command).await.unwrap();
+        assert!(
+            decode(result["png"].as_str().unwrap()).rgba != plain.rgba,
+            "{options} changes the picture"
+        );
+    }
+    // Net names show only zoomed in: compare close views of U1.
+    let close = |names: bool| json!({"command": "render_png", "px": 512, "focus": ["U1"], "net_names": names});
+    let on = run(&project, close(true)).await.unwrap();
+    let off = run(&project, close(false)).await.unwrap();
+    assert!(on["png"] != off["png"], "net_names hides the names");
+
+    let bad = run(
+        &project,
+        json!({"command": "render_png", "px": 64, "active_layer": "Nope.Cu"}),
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(bad.code, ErrorCode::InvalidArgument);
+    assert!(bad.message.contains("Nope.Cu"), "{bad}");
+}
+
+#[tokio::test]
+async fn from_back_render() {
+    let project = project("from_back_render").await;
+    let view = |back: bool| {
+        json!({"command": "render_png", "px": 256, "layers": ["Edge.Cuts", "F.Cu", "B.Cu"],
+            "from_back": back})
+    };
+    let Some(front) = rendered(run(&project, view(false)).await) else {
+        return;
+    };
+    let back = run(&project, view(true)).await.unwrap();
+    assert_eq!(
+        back["center"], front["center"],
+        "the same view, turned over"
+    );
+    assert_eq!(back["width_mm"], front["width_mm"]);
+    let front = decode(front["png"].as_str().unwrap());
+    let back = decode(back["png"].as_str().unwrap());
+    assert!(front.rgba != back.rgba, "the pictures differ");
+    // Seen from the back, the board is the front's mirror image (B.Cu now drawn on top).
+    assert!(
+        difference(&back, &mirrored(&front)) < difference(&back, &front),
+        "the back view is mirrored"
+    );
+}
+
+#[tokio::test]
+async fn overlay_circle_lands_on_pad() {
+    let project = project("overlay_circle_lands_on_pad").await;
+    let aux = json!({"origin": "aux", "y_up": true});
+    let u1 = run(
+        &project,
+        json!({"command": "get_item", "id": "U1", "frame": aux}),
+    )
+    .await
+    .unwrap();
+    let pad = &u1["footprint"]["pads"][0]["position_mm"];
+    let (px, py) = (pad["x"].as_f64().unwrap(), pad["y"].as_f64().unwrap());
+    let radius = 0.5;
+    let view = |overlay: Value| {
+        json!({"command": "render_png", "px": 512, "focus": ["U1"], "frame": aux,
+            "overlay": overlay})
+    };
+    let Some(plain) = rendered(run(&project, view(json!([]))).await) else {
+        return;
+    };
+    let ringed = run(
+        &project,
+        view(
+            json!([{"type": "circle", "center": [px, py], "radius": radius,
+            "color": "cyan", "label": "pad 1"}]),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ringed["frame"], aux, "the frame is echoed");
+    assert_eq!(ringed["center"], plain["center"]);
+    let picture = decode(ringed["png"].as_str().unwrap());
+    let plain = decode(plain["png"].as_str().unwrap());
+    // Where a frame point lands in the picture, Y up.
+    let [cx, cy] = [0, 1].map(|i| ringed["center"][i].as_f64().unwrap());
+    let per_px = ringed["width_mm"].as_f64().unwrap() / f64::from(picture.width);
+    let to_px = |x: f64, y: f64| {
+        (
+            (x - cx) / per_px + f64::from(picture.width) / 2.0,
+            -(y - cy) / per_px + f64::from(picture.height) / 2.0,
+        )
+    };
+    let cyan = |p: [u8; 3]| p[0] < 60 && p[1] > 200 && p[2] > 200;
+    // The ring passes through the four points a radius from the pad's centre, each of which
+    // turns cyan; the pad's centre stays as it was.
+    for (dx, dy) in [(radius, 0.0), (-radius, 0.0), (0.0, radius), (0.0, -radius)] {
+        let (x, y) = to_px(px + dx, py + dy);
+        let near: Vec<[u8; 3]> = (-1..=1)
+            .flat_map(|i| (-1..=1).map(move |j| (i, j)))
+            .filter_map(|(i, j)| pixel(&picture, x.round() as i64 + i, y.round() as i64 + j))
+            .collect();
+        assert!(
+            near.iter().any(|p| cyan(*p)),
+            "the ring at ({dx}, {dy}) mm from the pad: {near:?}"
+        );
+    }
+    let (x, y) = to_px(px, py);
+    assert_eq!(
+        pixel(&picture, x.round() as i64, y.round() as i64),
+        pixel(&plain, x.round() as i64, y.round() as i64),
+        "the pad's centre is untouched"
+    );
+
+    // Every kind of shape draws, in the default colour too.
+    let all = run(
+        &project,
+        view(json!([
+            {"type": "polyline", "points": [[px, py], [px + 2.0, py + 1.0]]},
+            {"type": "polygon", "points": [[px, py], [px + 1.0, py], [px, py + 1.0]], "color": "yellow"},
+            {"type": "point", "at": [px, py], "label": "here", "color": "white"}
+        ])),
+    )
+    .await
+    .unwrap();
+    assert!(
+        decode(all["png"].as_str().unwrap()).rgba != plain.rgba,
+        "the pictures differ"
+    );
+
+    // A shape that can't be drawn is refused.
+    for bad in [
+        json!([{"type": "circle", "center": [px, py], "radius": 0.0}]),
+        json!([{"type": "circle", "center": [px, py], "radius": -1.0}]),
+        json!([{"type": "polyline", "points": [[px, py]]}]),
+        json!([{"type": "polygon", "points": [[px, py], [px, py + 1.0]]}]),
+        json!([{"type": "point", "at": [1e7, 0.0]}]),
+    ] {
+        let error = run(&project, view(bad.clone())).await.expect_err("refused");
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{bad}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn overlay_over_2000_is_invalid() {
+    let project = project("overlay_over_2000_is_invalid").await;
+    let points = |n: usize| -> Value {
+        (0..n)
+            .map(|i| json!({"type": "point", "at": [100.0 + (i % 50) as f64, 80.0 + (i / 50) as f64]}))
+            .collect()
+    };
+    let error = run(
+        &project,
+        json!({"command": "render_png", "px": 64, "overlay": points(2001)}),
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(error.code, ErrorCode::InvalidArgument, "{error}");
+    assert!(error.message.contains("2000"), "{error}");
+    rendered(
+        run(
+            &project,
+            json!({"command": "render_png", "px": 64, "overlay": points(2000)}),
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn unknown_overlay_color_is_invalid() {
+    let dir = scratch("unknown_overlay_color_is_invalid");
+    let server: Server = lf_server::start(Config {
+        root: dir.join("project"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        web_dist: dir.join("dist"),
+        allow_hosts: Vec::new(),
+    })
+    .await
+    .unwrap();
+    let addr = server.local_addr();
+    let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "t", "version": "1"}}});
+    let (session, _) = http(addr, None, &init).await;
+    let session = session.expect("a session id");
+    http(
+        addr,
+        Some(&session),
+        &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
+    let call = |id: u64, tool: &str, arguments: Value| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments}})
+    };
+    http(
+        addr,
+        Some(&session),
+        &call(1, "open_board", json!({"path": BOARD})),
+    )
+    .await;
+    let (_, reply) = http(
+        addr,
+        Some(&session),
+        &call(
+            2,
+            "render_png",
+            json!({"px": 64, "overlay": [{"type": "point", "at": [100, 80], "color": "pink"}]}),
+        ),
+    )
+    .await;
+    let result = &reply["result"];
+    assert_eq!(result["isError"], true, "{reply}");
+    let error: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(error["code"], "invalid_argument", "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("pink") && message.contains("magenta"),
+        "the message names the colours: {message}"
+    );
     server.shutdown().await;
 }

@@ -620,7 +620,15 @@ fn render_png_needs_the_server() {
                 center: None,
                 width_mm: None,
                 layers: None,
-                px: None
+                px: None,
+                focus: None,
+                highlight: None,
+                active_layer: None,
+                high_contrast: None,
+                from_back: None,
+                zone_display: None,
+                net_names: None,
+                overlay: None,
             }
         )),
         ErrorCode::Unsupported
