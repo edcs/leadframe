@@ -401,6 +401,47 @@ fn f(p: Vector2I) -> Point {
 /// shape placed on the board and flattened to `max_error`, with its exact bounding box. A
 /// polygon shape gives a closed piece for each of its polygons.
 fn piece(id: ItemId, shape: &Shape, t: Option<&TransformTrs>, max_error: i32) -> Vec<Piece> {
+    flatten_shape(shape, t, max_error)
+        .into_iter()
+        .map(|flat| {
+            // An arc or circle's box is its true extent, not its flattened points'.
+            let bbox = if flat.exact.is_empty() {
+                bounds(flat.points.iter())
+            } else {
+                bounds(
+                    flat.exact
+                        .iter()
+                        .chain(flat.points.first())
+                        .chain(flat.points.last()),
+                )
+            };
+            Piece {
+                id,
+                points: flat.points,
+                closed: flat.closed,
+                bbox,
+            }
+        })
+        .collect()
+}
+
+/// A shape flattened onto the board: its points, whether they close, and for an arc or a
+/// circle the corners of its true extent.
+pub(crate) struct FlatShape {
+    pub points: Vec<Point>,
+    pub closed: bool,
+    pub exact: Vec<Point>,
+}
+
+/// A drawn shape placed on the board through `t` and flattened to `max_error`: the one
+/// flattening the board outline and the courtyards share, so the same curve gives the same
+/// points in both. Arcs and circles are cut on the board, after the footprint's transform, so
+/// no chord strays past `max_error` (`flatten_within`); a polygon gives each of its outlines.
+pub(crate) fn flatten_shape(
+    shape: &Shape,
+    t: Option<&TransformTrs>,
+    max_error: i32,
+) -> Vec<FlatShape> {
     let place = |p: Point| match t {
         Some(t) => t.apply_f64(p.0, p.1),
         None => p,
@@ -486,15 +527,10 @@ fn piece(id: ItemId, shape: &Shape, t: Option<&TransformTrs>, max_error: i32) ->
                 .polys
                 .iter()
                 .filter_map(|p| p.first())
-                .map(|c| {
-                    let points: Vec<Point> =
-                        chain_points(c, max_error).into_iter().map(place).collect();
-                    Piece {
-                        id,
-                        bbox: bounds(points.iter()),
-                        points,
-                        closed: true,
-                    }
+                .map(|c| FlatShape {
+                    points: chain_points(c, max_error).into_iter().map(place).collect(),
+                    closed: true,
+                    exact: Vec::new(),
                 })
                 .collect();
         }
@@ -524,17 +560,10 @@ fn piece(id: ItemId, shape: &Shape, t: Option<&TransformTrs>, max_error: i32) ->
             false,
         ),
     };
-    // An arc or circle's box is its true extent, not its flattened points'.
-    let bbox = if exact.is_empty() {
-        bounds(points.iter())
-    } else {
-        bounds(exact.iter().chain(points.first()).chain(points.last()))
-    };
-    vec![Piece {
-        id,
+    vec![FlatShape {
         points,
         closed,
-        bbox,
+        exact,
     }]
 }
 

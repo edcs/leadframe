@@ -880,3 +880,40 @@ fn limit_truncates() {
     let _: BTreeMap<String, serde_json::Value> =
         serde_json::from_value(serde_json::to_value(&got).unwrap()).unwrap();
 }
+
+/// The board outline and a courtyard share one flattening: the same curve, once on Edge.Cuts
+/// and once on a turned footprint's courtyard, comes back as the same points.
+#[test]
+fn a_courtyard_and_the_outline_agree_on_the_same_arc() {
+    let board = read(
+        r#"(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user) (31 "F.CrtYd" user "F.Courtyard"))
+  (gr_arc (start 15 10) (mid 20 5) (end 25 10) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-000000000001"))
+  (gr_arc (start 25 10) (mid 20 15) (end 15 10) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-000000000002"))
+  (footprint "Test:Round" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000003") (at 20 10 90)
+    (fp_arc (start 0 5) (mid 5 0) (end 0 -5) (stroke (width 0.05) (type solid)) (layer "F.CrtYd") (uuid "00000000-0000-0000-0000-000000000004"))
+    (fp_arc (start 0 -5) (mid -5 0) (end 0 5) (stroke (width 0.05) (type solid)) (layer "F.CrtYd") (uuid "00000000-0000-0000-0000-000000000005"))))"#,
+    );
+    let edge = outline(&board, &OutlineOptions::default());
+    assert_eq!(edge.outlines.len(), 1, "{edge:?}");
+    let fp = board
+        .items()
+        .find_map(|(id, item)| matches!(item, lf_board::BoardItem::Footprint(_)).then_some(*id))
+        .unwrap();
+    let Some(Geometry::Footprint { courtyard, .. }) = lf_inspect::geometry::item_geometry(
+        &board,
+        &fp,
+        &page(&board),
+        &lf_inspect::GeometryOptions::default(),
+    ) else {
+        panic!("a footprint's geometry");
+    };
+    assert_eq!(courtyard.front.len(), 1, "{courtyard:?}");
+    let points = |ring: &[PointMm]| ring.iter().map(|p| key(*p)).collect::<BTreeSet<_>>();
+    let (a, b) = (
+        points(&edge.outlines[0].outer),
+        points(&courtyard.front[0].outline),
+    );
+    assert!(a.len() > 16, "{} points", a.len());
+    assert_eq!(a, b);
+}
