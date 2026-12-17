@@ -1950,6 +1950,45 @@ fn layer_uniforms(
 mod tests {
     use super::*;
 
+    /// A renderer whose test holds the GPU until it drops it. A device per test, made and
+    /// dropped on parallel test threads, crashed Mesa's lavapipe on CI now and then (SIGSEGV),
+    /// so the tests that draw take turns. The tests read the renderer's own state (its meshes,
+    /// uploads and readback), so each still has a renderer of its own.
+    #[cfg(not(target_arch = "wasm32"))]
+    struct GpuRenderer {
+        // Dropped before the turn ends: fields drop in order.
+        renderer: Renderer,
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl std::ops::Deref for GpuRenderer {
+        type Target = Renderer;
+        fn deref(&self) -> &Renderer {
+            &self.renderer
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl std::ops::DerefMut for GpuRenderer {
+        fn deref_mut(&mut self) -> &mut Renderer {
+            &mut self.renderer
+        }
+    }
+
+    /// [`Renderer::new_offscreen`], once no other test holds the GPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offscreen(size: (u32, u32)) -> Result<GpuRenderer, RenderError> {
+        static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let turn = GPU
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pollster::block_on(Renderer::new_offscreen(size)).map(|renderer| GpuRenderer {
+            renderer,
+            _turn: turn,
+        })
+    }
+
     /// WebGL2 lacks `BUFFER_BINDINGS_NOT_16_BYTE_ALIGNED`: a uniform's size must be a multiple
     /// of 16 bytes, in Rust and in the shader, or the pipeline won't build in the browser.
     #[test]
@@ -1971,7 +2010,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_readback_that_times_out_returns_none() {
-        let renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
+        let renderer = match offscreen((64, 64)) {
             Ok(renderer) => renderer,
             Err(why) => {
                 let required = std::env::var("LEADFRAME_REQUIRE_RENDER")
@@ -1996,7 +2035,7 @@ mod tests {
     #[test]
     fn an_image_uploads_once_per_stamp() {
         use lf_board::{Board, BoardItem, Header, Kiid, ReferenceImage, Track};
-        let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen((16, 16))) else {
+        let Ok(mut renderer) = offscreen((16, 16)) else {
             println!("skipping the image uploads: no adapter");
             return;
         };
@@ -2109,7 +2148,7 @@ mod tests {
                 .unwrap();
         }
         let mut scene = Scene::build(&board);
-        let mut renderer = match pollster::block_on(Renderer::new_offscreen((256, 64))) {
+        let mut renderer = match offscreen((256, 64)) {
             Ok(renderer) => renderer,
             Err(why) => {
                 let required = std::env::var("LEADFRAME_REQUIRE_RENDER")
@@ -2167,8 +2206,8 @@ mod tests {
         );
     }
 
-    fn test_renderer() -> Option<Renderer> {
-        match pollster::block_on(Renderer::new_offscreen((128, 128))) {
+    fn test_renderer() -> Option<GpuRenderer> {
+        match offscreen((128, 128)) {
             Ok(renderer) => Some(renderer),
             Err(why) => {
                 let required = std::env::var("LEADFRAME_REQUIRE_RENDER")
@@ -2396,7 +2435,8 @@ mod tests {
         let (mut board, gid) = grouped_tracks(&[-1.0, 1.0]);
         let mut scene = Scene::build(&board);
         let Some(mut r) = test_renderer() else { return };
-        let Some(mut fresh) = test_renderer() else {
+        // A second renderer in the same turn, which this test holds already.
+        let Ok(mut fresh) = pollster::block_on(Renderer::new_offscreen((128, 128))) else {
             return;
         };
         let selected = Emphasis {
@@ -2479,7 +2519,7 @@ mod tests {
         // `LEADFRAME_REQUIRE_RENDER` is set.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let mut renderer = match pollster::block_on(Renderer::new_offscreen((256, 64))) {
+            let mut renderer = match offscreen((256, 64)) {
                 Ok(renderer) => renderer,
                 Err(why) => {
                     let required = std::env::var("LEADFRAME_REQUIRE_RENDER")
