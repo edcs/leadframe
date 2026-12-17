@@ -1,5 +1,5 @@
-// Ported from KiCad: libs/kimath/include/geometry/seg.h, libs/kimath/src/geometry/seg.cpp (Intersect, intersects, checkCollinearOverlap, Contains, SquaredDistance, LineProject) @ 2608f6001b
-// Deliberate differences: only the queries a dimension's knockout needs, and `Intersect` only for segments, not lines, with their end points counted. Cross and dot products are worked in 128 bits, where the C++ works in 64 and could overflow on coordinates near the ends of the `int` range; the sum in the middle of a collinear overlap is worked in 64 bits for the same reason. A point past the `int` range is clamped back into it.
+// Ported from KiCad: libs/kimath/include/geometry/seg.h, libs/kimath/src/geometry/seg.cpp (Intersect, intersects, checkCollinearOverlap, Contains, SquaredDistance, LineProject, NearestPoint, Collide, ApproxCollinear, mutualDistanceSquared) @ 2608f6001b
+// Deliberate differences: only the queries a dimension's knockout needs, and `Intersect` only for segments, not lines, with their end points counted. Cross and dot products are worked in 128 bits, where the C++ works in 64 and could overflow on coordinates near the ends of the `int` range; the sum in the middle of a collinear overlap is worked in 64 bits for the same reason. A point past the `int` range is clamped back into it. `NearestPoint` and the mutual distances are worked in 128 bits too, so a segment spanning the `int` range keeps its answer where the C++ wraps; `Collide` leaves out the distance it reports.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `SEG`: a line segment between two points.
@@ -25,6 +25,20 @@ fn cross(a: (i128, i128), b: (i128, i128)) -> i128 {
 /// A 64-bit coordinate narrowed to an `int`.
 fn narrow(v: i64) -> i32 {
     v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+/// `rescale` on 128-bit values, rounded half away from zero and exact while the product
+/// fits in 128 bits.
+fn rescale_exact(n: i128, v: i128, d: i128) -> i128 {
+    if d == 0 {
+        return 0;
+    }
+    let product = n * v;
+    if (product < 0) ^ (d < 0) {
+        (product - d / 2) / d
+    } else {
+        (product + d / 2) / d
+    }
 }
 
 /// `rescale` on 128-bit values that fit in 64.
@@ -165,6 +179,133 @@ impl Seg {
             return 0;
         }
         g.round() as i64
+    }
+
+    /// `SquaredLength`.
+    fn squared_length(&self) -> i128 {
+        let d = (
+            wide(self.b).0 - wide(self.a).0,
+            wide(self.b).1 - wide(self.a).1,
+        );
+        d.0 * d.0 + d.1 * d.1
+    }
+
+    /// `NearestPoint( const VECTOR2I& )`: the point of the segment nearest to `p`.
+    pub fn nearest_point(&self, p: Vector2I) -> Vector2I {
+        let d = (
+            wide(self.b).0 - wide(self.a).0,
+            wide(self.b).1 - wide(self.a).1,
+        );
+        let l_squared = d.0 * d.0 + d.1 * d.1;
+        if l_squared == 0 {
+            return self.a;
+        }
+        let pa = (wide(p).0 - wide(self.a).0, wide(p).1 - wide(self.a).1);
+        let t = d.0 * pa.0 + d.1 * pa.1;
+        if t < 0 {
+            self.a
+        } else if t > l_squared {
+            self.b
+        } else {
+            let xp = rescale_exact(t, d.0, l_squared);
+            let yp = rescale_exact(t, d.1, l_squared);
+            Vector2I::new(
+                narrow(
+                    (i128::from(self.a.x) + xp).clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+                        as i64,
+                ),
+                narrow(
+                    (i128::from(self.a.y) + yp).clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+                        as i64,
+                ),
+            )
+        }
+    }
+
+    /// `SquaredDistance( const SEG& )`: the squared distance between the two segments, as the
+    /// nearest of the four end-point pairs. A pair that crosses is 0.
+    pub fn squared_distance_to(&self, other: &Seg) -> i64 {
+        if self.a == self.b {
+            return other.squared_distance(self.a);
+        }
+        if other.a == other.b {
+            return self.squared_distance(other.a);
+        }
+        if self.intersect(other).is_some() {
+            return 0;
+        }
+        let gap = |p: Vector2I, q: Vector2I| {
+            let (p, q) = (wide(p), wide(q));
+            let (dx, dy) = (p.0 - q.0, p.1 - q.1);
+            (dx * dx + dy * dy).min(i128::from(i64::MAX)) as i64
+        };
+        [
+            gap(other.nearest_point(self.a), self.a),
+            gap(other.nearest_point(self.b), self.b),
+            gap(self.nearest_point(other.a), other.a),
+            gap(self.nearest_point(other.b), other.b),
+        ]
+        .into_iter()
+        .min()
+        .unwrap_or(i64::MAX)
+    }
+
+    /// `Collide( aSeg, aClearance )`: whether the segments touch or lie closer than
+    /// `clearance`. A negative clearance never collides.
+    pub fn collide(&self, other: &Seg, clearance: i32) -> bool {
+        if clearance < 0 {
+            return false;
+        }
+        let clearance_sq = i64::from(clearance) * i64::from(clearance);
+        if self.a == self.b {
+            let d = other.squared_distance(self.a);
+            return d == 0 || d < clearance_sq;
+        }
+        if other.a == other.b {
+            let d = self.squared_distance(other.a);
+            return d == 0 || d < clearance_sq;
+        }
+        if self.intersect(other).is_some() {
+            return true;
+        }
+        let dists = [
+            self.squared_distance(other.a),
+            self.squared_distance(other.b),
+            other.squared_distance(self.a),
+            other.squared_distance(self.b),
+        ];
+        dists.contains(&0) || dists.into_iter().min().is_some_and(|d| d < clearance_sq)
+    }
+
+    /// `mutualDistanceSquared`: the signed squared distances of the shorter segment's end
+    /// points from the line through the longer one. `None` when the longer one is a point.
+    fn mutual_distance_squared(&self, other: &Seg) -> Option<(i128, i128)> {
+        let (a, b) = if self.squared_length() < other.squared_length() {
+            (other, self)
+        } else {
+            (self, other)
+        };
+        let (aa, ab) = (wide(a.a), wide(a.b));
+        let p = aa.1 - ab.1;
+        let q = ab.0 - aa.0;
+        let r = -p * aa.0 - q * aa.1;
+        let l = p * p + q * q;
+        if l == 0 {
+            return None;
+        }
+        let det1 = p * wide(b.a).0 + q * wide(b.a).1 + r;
+        let det2 = p * wide(b.b).0 + q * wide(b.b).1 + r;
+        Some((
+            det1.signum() * rescale_exact(det1, det1, l),
+            det2.signum() * rescale_exact(det2, det2, l),
+        ))
+    }
+
+    /// `ApproxCollinear( aSeg, aDistanceThreshold )`.
+    pub fn approx_collinear(&self, other: &Seg, threshold: i32) -> bool {
+        let threshold_sq = i128::from(threshold) * i128::from(threshold);
+        self.mutual_distance_squared(other)
+            .is_some_and(|(d1, d2)| d1.abs() <= threshold_sq && d2.abs() <= threshold_sq)
     }
 
     /// `Contains( aP, 3 )`: whether `p` is within the square root of 3 of the segment.

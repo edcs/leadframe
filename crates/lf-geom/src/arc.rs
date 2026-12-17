@@ -49,7 +49,7 @@ pub fn angle_of_vector(x: f64, y: f64) -> EdaAngle {
 }
 
 /// `VECTOR2D::Resize` for doubles.
-fn resize(v: V2D, new_length: f64) -> V2D {
+pub(crate) fn resize(v: V2D, new_length: f64) -> V2D {
     let (x, y) = v;
     if x == 0.0 && y == 0.0 {
         return (0.0, 0.0);
