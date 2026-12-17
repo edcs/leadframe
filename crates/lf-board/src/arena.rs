@@ -14,7 +14,7 @@ use crate::{BoardItem, ItemId};
 pub struct Arena {
     items: BTreeMap<ItemId, BoardItem>,
     /// The IDs of the drill charts, so finding the generated tables doesn't search every item.
-    /// `get_mut` doesn't change an item's kind, so it leaves this alone.
+    /// Callers must not change an item's kind through `get_mut` (or `Board::item_mut`): use `replace`, which keeps this set right.
     charts: BTreeSet<ItemId>,
 }
 
@@ -49,12 +49,9 @@ impl Arena {
     /// the arena is left absent and gives `None`.
     pub fn replace(&mut self, id: &ItemId, item: BoardItem) -> Option<BoardItem> {
         let slot = self.items.get_mut(id)?;
+        let is_chart = matches!(item, BoardItem::DrillChart(_));
         let old = std::mem::replace(slot, item);
-        let new = self
-            .items
-            .get(id)
-            .map(|i| matches!(i, BoardItem::DrillChart(_)));
-        if new == Some(true) {
+        if is_chart {
             self.charts.insert(*id);
         } else {
             self.charts.remove(id);
