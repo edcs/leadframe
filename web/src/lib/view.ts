@@ -14,7 +14,7 @@ export interface ViewOptions {
   /** Pad numbers (KiCad's "Show pad numbers"). */
   padNumbers: boolean;
   /** Net names on pads, vias and tracks: KiCad's off / pads / tracks / both choice, where
-   * tracks covers the tracks' and the vias' names. */
+   * every choice but off shows the vias' names (pcb_painter.cpp, `draw( const PCB_VIA* )`). */
   padNames: boolean;
   viaNames: boolean;
   trackNames: boolean;
@@ -45,20 +45,31 @@ export const NET_LAYERS = {
   trackNames: 'Track net names',
 } as const;
 
-/** KiCad's layer presets. Only the back one shows the board from the back. */
-/** KiCad's net name display choice, as the switches it comes to. */
+/** KiCad's net name display choice (`m_NetNames`), as the switches it comes to. Vias show
+ * their names whenever it isn't off. */
 export const NET_NAME_MODES = [
-  { id: 'off', label: 'Off', pads: false, tracks: false },
-  { id: 'pads', label: 'Pads', pads: true, tracks: false },
-  { id: 'tracks', label: 'Tracks', pads: false, tracks: true },
-  { id: 'both', label: 'Pads and tracks', pads: true, tracks: true },
+  { id: 'off', label: 'Off', pads: false, vias: false, tracks: false },
+  { id: 'pads', label: 'Pads', pads: true, vias: true, tracks: false },
+  { id: 'tracks', label: 'Tracks', pads: false, vias: true, tracks: true },
+  { id: 'both', label: 'Pads and tracks', pads: true, vias: true, tracks: true },
 ] as const;
 export type NetNameMode = (typeof NET_NAME_MODES)[number]['id'];
 
+/** The choice the switches come to. Vias alone, which only the layer list can leave, reads as
+ * off. */
 export function netNameMode(o: ViewOptions): NetNameMode {
-  const tracks = o.trackNames || o.viaNames;
-  return o.padNames ? (tracks ? 'both' : 'pads') : tracks ? 'tracks' : 'off';
+  return o.padNames ? (o.trackNames ? 'both' : 'pads') : o.trackNames ? 'tracks' : 'off';
 }
+
+/** The switches a net-name choice sets. */
+export function netNameSwitches(
+  id: NetNameMode,
+): Pick<ViewOptions, 'padNames' | 'viaNames' | 'trackNames'> {
+  const m = NET_NAME_MODES.find((x) => x.id === id)!;
+  return { padNames: m.pads, viaNames: m.vias, trackNames: m.tracks };
+}
+
+/** KiCad's layer presets. Only the back one shows the board from the back. */
 
 export const PRESETS = [
   { id: 'all', label: 'All layers' },

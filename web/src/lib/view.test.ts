@@ -5,7 +5,14 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { handleKey, type KeyLike } from './keys';
 import { BoardStore } from './stores';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
-import { DEFAULT_VIEW, loadViewOptions, netNameMode, saveViewOptions, VIEW_KEY } from './view';
+import {
+  DEFAULT_VIEW,
+  loadViewOptions,
+  netNameMode,
+  netNameSwitches,
+  saveViewOptions,
+  VIEW_KEY,
+} from './view';
 
 let viewer: FakeViewer;
 let storage: MemoryStorage;
@@ -98,6 +105,16 @@ describe('view options', () => {
     expect(netNameMode({ ...o, padNames: false })).toBe('tracks');
     expect(netNameMode({ ...o, viaNames: false, trackNames: false })).toBe('pads');
     expect(netNameMode({ ...o, padNames: false, viaNames: false, trackNames: false })).toBe('off');
+  });
+
+  it('every net-name choice but Off keeps the vias’ names, as KiCad does', () => {
+    expect(netNameSwitches('off')).toEqual({ padNames: false, viaNames: false, trackNames: false });
+    expect(netNameSwitches('pads')).toEqual({ padNames: true, viaNames: true, trackNames: false });
+    expect(netNameSwitches('tracks')).toEqual({ padNames: false, viaNames: true, trackNames: true });
+    expect(netNameSwitches('both')).toEqual({ padNames: true, viaNames: true, trackNames: true });
+    for (const id of ['off', 'pads', 'tracks', 'both'] as const) {
+      expect(netNameMode({ ...DEFAULT_VIEW, ...netNameSwitches(id) })).toBe(id);
+    }
   });
 
   it('H and Ctrl+H toggle high contrast; Cmd+H, text fields and other modifiers do not', () => {
