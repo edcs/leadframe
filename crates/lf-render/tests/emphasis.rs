@@ -9,6 +9,7 @@
 //! tests say so and pass, unless `LEADFRAME_REQUIRE_RENDER` is set (as on CI).
 
 use std::collections::BTreeSet;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use lf_board::{Board, BoardItem, Group, Header, ItemId, Kiid, LayerDef, PcbLayerId, Track, Zone};
 use lf_geom::{ShapeLineChain, ShapePolySet, Vector2I, mm_to_iu};
@@ -47,9 +48,19 @@ fn track(board: &mut Board, n: u8, from: (f64, f64), to: (f64, f64), layer: PcbL
     board.add_item(id(n), BoardItem::Track(track)).unwrap();
 }
 
-fn renderer() -> Option<Renderer> {
-    match pollster::block_on(Renderer::new_offscreen((SIZE, SIZE))) {
-        Ok(r) => Some(r),
+/// The one renderer the tests share, each holding it while it draws. A device per test, made
+/// and dropped on parallel test threads, crashed Mesa's lavapipe on CI now and then (SIGSEGV).
+/// The tests only read the theme, so sharing it leaves each frame as it would be alone.
+fn renderer() -> Option<MutexGuard<'static, Renderer>> {
+    static SHARED: OnceLock<Result<Mutex<Renderer>, String>> = OnceLock::new();
+    let shared = SHARED.get_or_init(|| {
+        pollster::block_on(Renderer::new_offscreen((SIZE, SIZE)))
+            .map(Mutex::new)
+            .map_err(|why| why.to_string())
+    });
+    match shared {
+        // A test that failed while drawing leaves nothing half done that the next one reads.
+        Ok(r) => Some(r.lock().unwrap_or_else(PoisonError::into_inner)),
         Err(why) => {
             let required =
                 std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
