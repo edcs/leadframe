@@ -11,6 +11,7 @@
   import { BoardStore, type ViewerLike } from './lib/stores';
   import type { Envelope } from './lib/api';
   import { LiveConnection } from './lib/ws';
+  import { browserEnv, zoomSweep, type SweepEnv, type SweepOptions } from './lib/sweep';
 
   let store = $state<BoardStore | null>(null);
   let viewer = $state<ViewerLike | null>(null);
@@ -102,7 +103,13 @@
       start(s);
       // The test hook: dev builds, or a page opened with `?debug`.
       if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
-        (window as unknown as Record<string, unknown>).__leadframe = { store: s, viewer };
+        const zoom = (opts: SweepOptions) =>
+          zoomSweep(opts, browserEnv(document.querySelector('canvas')!, viewer as unknown as SweepEnv['viewer']));
+        (window as unknown as Record<string, unknown>).__leadframe = {
+          store: s,
+          viewer,
+          zoomSweep: zoom,
+        };
       }
     }
   });
