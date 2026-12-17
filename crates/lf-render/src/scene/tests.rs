@@ -1884,6 +1884,37 @@ fn adding_a_backdrill_matches_rebuild() {
     b.changed(&[VIA_A]);
 }
 
+/// A preview of a footprint and a via draws their holes' drill-map marks where the committed
+/// move puts them, at the offset the copies were drawn at and again once a shifted drag
+/// settles.
+#[test]
+fn a_preview_draws_its_holes_marks_moved() {
+    let HoleBoard { board, mut scene } = hole_board();
+    let layer = RenderLayer::DrillSymbol(PcbLayerId::DWGS_USER);
+    let ids = [id(FP), id(VIA_A)];
+    let committed = |offset: Vector2I| {
+        let mut moved = board.clone();
+        moved.move_items(&ids, offset).unwrap();
+        Scene::build(&moved)
+    };
+    let check = |scene: &Scene, offset: Vector2I| {
+        let committed = committed(offset);
+        let preview = scene.preview().expect("a preview");
+        let moved = preview.mesh(layer).expect("the holes draw marks");
+        for owner in ids {
+            let want = triangles_of(committed.mesh(layer).unwrap(), owner);
+            assert!(!want.is_empty());
+            assert_eq!(triangles_of(moved, owner), want, "{owner:?}");
+        }
+    };
+    let offset = pt(1.0, 0.5);
+    scene.set_preview(&board, &ids, offset);
+    check(&scene, offset);
+    scene.set_preview(&board, &ids, pt(2.0, -1.0));
+    assert!(scene.settle_preview(&board));
+    check(&scene, pt(2.0, -1.0));
+}
+
 #[test]
 fn resizing_a_pad_hole_matches_rebuild() {
     let mut b = hole_board();

@@ -1192,7 +1192,27 @@ fn pixels_differing(a: &[u8], b: &[u8]) -> usize {
 /// pic_programmer, its footprint with the most pads, and a camera on it and where a move by
 /// (2 mm, 1 mm) takes it, with the scene's names laid out for that view.
 fn previewed_board(size: u32) -> Option<(Board, Scene, lf_board::ItemId, Vector2I, Camera)> {
-    let board = corpus_board("pns_regressions/boards/pic_programmer.kicad_pcb")?;
+    previewed_board_with(size, false)
+}
+
+/// [`previewed_board`], with a drill map on Dwgs.User added when `drill_map` is set, so the
+/// footprint's plated holes draw marks.
+fn previewed_board_with(
+    size: u32,
+    drill_map: bool,
+) -> Option<(Board, Scene, lf_board::ItemId, Vector2I, Camera)> {
+    let mut board = corpus_board("pns_regressions/boards/pic_programmer.kicad_pcb")?;
+    if drill_map {
+        board
+            .add_item(
+                Kiid::from_bytes([0xd7; 16]),
+                BoardItem::DrillMap(Box::new(lf_board::DrillMap {
+                    layer: PcbLayerId::DWGS_USER,
+                    ..lf_board::DrillMap::default()
+                })),
+            )
+            .expect("the map is new");
+    }
     let mut scene = Scene::build(&board);
     let id = board
         .items()
@@ -1218,8 +1238,14 @@ fn previewed_board(size: u32) -> Option<(Board, Scene, lf_board::ItemId, Vector2
 /// `Board::move_items` and `Scene::update_items` of the same move, with the footprint plain and
 /// selected, its names and pad numbers in view.
 fn preview_matches_commit_from(from_back: bool) {
+    preview_matches_commit_with(from_back, false);
+}
+
+/// [`preview_matches_commit_from`], on the board with a drill map when `drill_map` is set.
+fn preview_matches_commit_with(from_back: bool, drill_map: bool) {
     const SIZE: u32 = 192;
-    let Some((mut board, mut scene, id, offset, camera)) = previewed_board(SIZE) else {
+    let Some((mut board, mut scene, id, offset, camera)) = previewed_board_with(SIZE, drill_map)
+    else {
         return;
     };
     let Some(renderer) = renderer("preview frames") else {
@@ -1244,6 +1270,14 @@ fn preview_matches_commit_from(from_back: bool) {
     let preview = scene.preview().expect("a preview");
     assert!(!preview.hidden().is_empty());
     assert!(preview.layers().keys().any(|l| l.is_netname()));
+    assert_eq!(
+        preview
+            .layers()
+            .keys()
+            .any(|l| matches!(l, RenderLayer::DrillSymbol(_))),
+        drill_map,
+        "the holes draw marks"
+    );
     let previewed: Vec<Vec<u8>> = [&plain, &selected]
         .map(|e| r.frame(&scene, &camera, &opts, e))
         .into();
@@ -1270,6 +1304,13 @@ fn preview_matches_commit() {
 #[test]
 fn preview_on_back_view() {
     preview_matches_commit_from(true);
+}
+
+/// A footprint's holes draw their drill-map marks moved in the preview, as the committed move
+/// draws them.
+#[test]
+fn preview_matches_commit_with_a_drill_map() {
+    preview_matches_commit_with(false, true);
 }
 
 /// Clearing a preview puts the picture back as it was before it, plain and selected.

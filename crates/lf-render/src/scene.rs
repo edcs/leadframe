@@ -1180,6 +1180,9 @@ struct Context<'a> {
     options: SceneOptions,
     /// Items drawn in place of the board's: a drag preview's moved copies.
     moved: Option<&'a HashMap<ItemId, BoardItem>>,
+    /// The offset the moved copies are drawn at, which their holes' drill marks, resolved on
+    /// the board where it stands, are moved by.
+    moved_by: Vector2I,
 }
 
 impl<'a> Context<'a> {
@@ -1203,6 +1206,7 @@ impl<'a> Context<'a> {
             display_names: std::cell::OnceCell::new(),
             options,
             moved: None,
+            moved_by: Vector2I::default(),
         }
     }
 
