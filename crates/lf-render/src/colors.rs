@@ -93,6 +93,8 @@ pub struct ColorTheme {
     pub anchor: Color,
     /// `LAYER_POINTS`: the cross of a point.
     pub points: Color,
+    /// `LAYER_VIA_STITCHING`: the outline and ticks of a via-stitching area.
+    pub via_stitching: Color,
     /// `LAYER_SELECT_OVERLAY`: the selection outline.
     pub select_overlay: Color,
     /// `LAYER_LOCKED_ITEM_SHADOW`.
@@ -228,6 +230,7 @@ impl ColorTheme {
             aux_items: css(255, 255, 255, 1.0),
             anchor: css(255, 38, 226, 1.0),
             points: css(255, 38, 226, 1.0),
+            via_stitching: css(77, 204, 178, 1.0),
             select_overlay: css(4, 255, 67, 1.0),
             locked_item_shadow: css(255, 38, 226, 0.5),
             ratsnest: css(0, 248, 255, 0.35),
@@ -296,6 +299,7 @@ impl ColorTheme {
             // `GetColor` maps every point layer to `LAYER_POINTS`; the ring takes the point's
             // board layer colour.
             RenderLayer::Point(_) => self.points,
+            RenderLayer::ViaStitching => self.via_stitching,
             RenderLayer::PointRing(l) => self.board_layer(l),
             // `LoadColors` gives each drill symbol layer its board layer's colour.
             RenderLayer::DrillSymbol(l) => self.board_layer(l),

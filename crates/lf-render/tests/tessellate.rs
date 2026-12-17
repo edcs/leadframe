@@ -10,7 +10,9 @@ use lf_board::{
     PadAttrib, PcbLayerId, Shape, ShapeKind, Text, Track, Via, ViaType, Zone,
 };
 use lf_geom::{EdaAngle, ShapeLineChain, ShapePolySet, Vector2I, mm_to_iu};
-use lf_render::{Camera, Color, ColorTheme, LayerMask, RenderLayer, Scene, pick_footprint};
+use lf_render::{
+    Camera, Color, ColorTheme, LayerMask, RenderLayer, Scene, SceneOptions, pick_footprint,
+};
 
 fn header() -> Header {
     Header {
@@ -175,6 +177,7 @@ fn a_footprint_on_hidden_layers_is_not_picked() {
         pad_netnames: false,
         via_netnames: false,
         track_netnames: false,
+        plotted_only: false,
     };
     assert_eq!(
         pick_footprint(&scene, &board, pt(10.2, 10.0), &nothing),
@@ -527,6 +530,34 @@ fn vias_draw_copper_on_each_layer_and_a_hole() {
     );
 }
 
+/// `draw( const PCB_VIA* )` on a mask layer: an untented side opens the mask, a circle out to
+/// the via's edge and the board's mask expansion; a tented side draws nothing there.
+#[test]
+fn an_untented_via_opens_the_mask() {
+    let mut board = Board::new(header());
+    board.design_settings.solder_mask_expansion = mm(0.05);
+    let mut via = Via::default();
+    via.position = pt(1.0, 1.0);
+    via.set_width(PcbLayerId::F_CU, mm(0.6));
+    via.set_drill(mm(0.3));
+    via.padstack.front_outer.has_solder_mask = Some(false);
+    board
+        .add_item(id(1), BoardItem::Via(Box::new(via)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::Board(PcbLayerId::F_MASK)),
+        [0.65, 0.65, 1.35, 1.35]
+    );
+    // The back follows the board's setting, which tents vias.
+    assert!(
+        scene
+            .mesh(RenderLayer::Board(PcbLayerId::B_MASK))
+            .and_then(|m| m.bounds())
+            .is_none()
+    );
+}
+
 #[test]
 fn camera_maps_pixels_to_board_units() {
     let camera = Camera {
@@ -870,4 +901,317 @@ fn a_value_change_redraws_only_the_text_that_reads_it() {
     scene.update_items(&board, &[]);
     assert_ne!(stamp(&scene, PcbLayerId::USER_1), title);
     assert_eq!(stamp(&scene, PcbLayerId::ECO1_USER), own, "self readers");
+}
+
+/// `draw( const PCB_TEXT* )` for a knockout text fills `GetKnockoutCache`: the box round the
+/// text's shape, grown by `GetKnockoutTextMargin`, with the text cut out of it.
+#[test]
+fn a_knockout_text_draws_its_box_with_the_text_cut_out() {
+    let scene_of = |knockout: bool| {
+        let mut board = Board::new(header());
+        let mut text = Text::default();
+        text.text.text = "HI".into();
+        text.text.pos = pt(10.0, 10.0);
+        text.text.attributes.size = pt(1.8, 1.8);
+        text.text.attributes.stroke_width = mm(0.3);
+        text.layer = PcbLayerId::F_SILKS;
+        text.knockout = knockout;
+        board
+            .add_item(id(1), BoardItem::Text(Box::new(text)))
+            .unwrap();
+        Scene::build(&board)
+    };
+    let layer = RenderLayer::Board(PcbLayerId::F_SILKS);
+    let plain = scene_of(false);
+    let knockout = scene_of(true);
+    let [x0, y0, x1, y1] = bounds_mm(&plain, layer);
+    let [kx0, ky0, kx1, ky1] = bounds_mm(&knockout, layer);
+    // `max( thickness / 2, size.y / 9 )`: 0.2 mm round the text's shape.
+    for (got, want) in [
+        (kx0, x0 - 0.2),
+        (ky0, y0 - 0.2),
+        (kx1, x1 + 0.2),
+        (ky1, y1 + 0.2),
+    ] {
+        assert!(
+            (got - want).abs() < 0.01,
+            "knockout box {got} against {want}"
+        );
+    }
+    // The box with the text cut out: its area less the text's. The plain strokes overlap at
+    // their joins, which a mesh's area counts twice, so the cut is a little less.
+    let area = |s: &Scene| s.mesh(layer).unwrap().area() / 1e12;
+    let boxed = (kx1 - kx0) * (ky1 - ky0);
+    let cut = boxed - area(&knockout);
+    assert!(
+        cut > 0.8 * area(&plain) && cut <= 1.01 * area(&plain),
+        "cut out {cut} mm², the text {} mm²",
+        area(&plain)
+    );
+}
+
+/// `PCB_PAINTER::strokeText` shifts a left-aligned text left by 0.16 pen widths; the plotter
+/// (`PLOTTER::Text`) and a knockout's shape (`TransformTextToPolySet`) call `FONT::Draw`
+/// without the shift.
+#[test]
+fn only_the_view_shifts_a_left_aligned_text() {
+    let scene_of = |knockout: bool, options: SceneOptions| {
+        let mut board = Board::new(header());
+        let mut text = Text::default();
+        text.text.text = "HI".into();
+        text.text.pos = pt(10.0, 10.0);
+        text.text.attributes.size = pt(2.0, 2.0);
+        text.text.attributes.stroke_width = mm(0.5);
+        text.text.attributes.h_align = lf_board::HorizAlign::Left;
+        text.layer = PcbLayerId::F_SILKS;
+        text.knockout = knockout;
+        board
+            .add_item(id(1), BoardItem::Text(Box::new(text)))
+            .unwrap();
+        Scene::build_with_options(&board, &Default::default(), options)
+    };
+    let layer = RenderLayer::Board(PcbLayerId::F_SILKS);
+    let plotted = SceneOptions { as_plotted: true };
+    let view = bounds_mm(&scene_of(false, SceneOptions::default()), layer)[0];
+    let plot = bounds_mm(&scene_of(false, plotted), layer)[0];
+    // 0.16 of a 0.5 mm pen.
+    assert!(
+        (plot - view - 0.08).abs() < 0.002,
+        "view {view}, plot {plot}"
+    );
+    // A knockout's box is 0.25 mm round the unshifted text, in the view and the plot alike.
+    for options in [SceneOptions::default(), plotted] {
+        let knockout = bounds_mm(&scene_of(true, options), layer)[0];
+        assert!(
+            (knockout - (plot - 0.25)).abs() < 0.002,
+            "knockout {knockout}, plot {plot}"
+        );
+    }
+}
+
+/// `draw( const PCB_SHAPE* )` with line endings: the body stops short of an arrow by its
+/// length, five line widths, and the arrow's tip sits on the end, five line widths across.
+#[test]
+fn a_segment_draws_its_arrow_ending() {
+    let mut board = Board::new(header());
+    let segment = Shape {
+        kind: ShapeKind::Segment,
+        start: pt(0.0, 0.0),
+        end: pt(10.0, 0.0),
+        layer: PcbLayerId::F_SILKS,
+        stroke: lf_board::Stroke {
+            width: mm(0.2),
+            ..lf_board::Stroke::default()
+        },
+        end_ending: lf_board::stroke_params::LineEnding {
+            style: lf_board::stroke_params::LineEndingStyle::Arrow,
+            ..Default::default()
+        },
+        ..Shape::default()
+    };
+    board
+        .add_item(id(1), BoardItem::Shape(Box::new(segment)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::Board(PcbLayerId::F_SILKS)),
+        [-0.1, -0.5, 10.0, 0.5]
+    );
+}
+
+/// A knockout's text is laid out by `FONT::Draw` with the text's own thickness
+/// (`TransformTextToPolySet` passes `GetAttributes()`), which moves the anchor by a part of
+/// it, and stroked at the effective pen width; a plain text is laid out at the pen width.
+#[test]
+fn a_knockout_is_laid_out_by_its_own_thickness() {
+    let scene_of = |knockout: bool| {
+        let mut board = Board::new(header());
+        let mut text = Text::default();
+        text.text.text = "HI".into();
+        text.text.pos = pt(10.0, 10.0);
+        text.text.attributes.size = pt(4.0, 4.0);
+        text.text.attributes.stroke_width = mm(0.5);
+        text.text.attributes.bold = true;
+        text.text.attributes.h_align = lf_board::HorizAlign::Left;
+        text.layer = PcbLayerId::F_SILKS;
+        text.knockout = knockout;
+        board
+            .add_item(id(1), BoardItem::Text(Box::new(text)))
+            .unwrap();
+        Scene::build_with_options(
+            &board,
+            &Default::default(),
+            SceneOptions { as_plotted: true },
+        )
+    };
+    let layer = RenderLayer::Board(PcbLayerId::F_SILKS);
+    let plain = bounds_mm(&scene_of(false), layer)[0];
+    let knockout = bounds_mm(&scene_of(true), layer)[0];
+    // Bold makes the pen 0.8 mm: the knockout's anchor is (0.8 - 0.5) / 1.52 to the left, and
+    // its box 4 / 9 mm round the text.
+    let want = plain - 0.3 / 1.52 - 4.0 / 9.0;
+    assert!(
+        (knockout - want).abs() < 0.003,
+        "knockout {knockout}, want {want}"
+    );
+}
+
+/// `draw( const PCB_SHAPE* )` with a dashed line: `STROKE_PARAMS::Stroke` cuts it into dashes
+/// of 11 widths and gaps of 4 (ISO 128-2 with KiCad's correction); on the mask a shape's
+/// opening stays solid.
+#[test]
+fn a_dashed_segment_draws_dashes_and_its_mask_solid() {
+    let scene_of = |style: lf_board::stroke_params::LineStyle| {
+        let mut board = Board::new(header());
+        let segment = Shape {
+            kind: ShapeKind::Segment,
+            start: pt(0.0, 0.0),
+            end: pt(10.0, 0.0),
+            layer: PcbLayerId::F_CU,
+            has_solder_mask: true,
+            stroke: lf_board::Stroke {
+                width: mm(0.2),
+                style,
+                ..lf_board::Stroke::default()
+            },
+            ..Shape::default()
+        };
+        board
+            .add_item(id(1), BoardItem::Shape(Box::new(segment)))
+            .unwrap();
+        Scene::build(&board)
+    };
+    use lf_board::stroke_params::LineStyle;
+    let area = |s: &Scene, l: PcbLayerId| s.mesh(RenderLayer::Board(l)).unwrap().area() / 1e12;
+    let solid = scene_of(LineStyle::Solid);
+    let dashed = scene_of(LineStyle::Dash);
+    // Dashes over 0..2.2, 3..5.2, 6..8.2, 9..10: 7.6 mm of 10, each with round ends.
+    let caps = std::f64::consts::PI * 0.1 * 0.1;
+    let want = 7.6 * 0.2 + 4.0 * caps;
+    let got = area(&dashed, PcbLayerId::F_CU);
+    assert!((got - want).abs() < 0.01, "dashed {got} mm², want {want}");
+    assert!(area(&solid, PcbLayerId::F_CU) > got + 0.3);
+    assert!(
+        (area(&dashed, PcbLayerId::F_MASK) - area(&solid, PcbLayerId::F_MASK)).abs() < 1e-6,
+        "the mask opening is solid"
+    );
+}
+
+/// `PCB_VIA_STITCH::ViewDraw`: a via-stitching area strokes its outline on
+/// `LAYER_VIA_STITCHING`, vias or no vias.
+#[test]
+fn a_via_stitching_area_draws_its_outline() {
+    use lf_board::pcb_generator::{Generator, GeneratorKind, GeneratorValue};
+    let mut board = Board::new(header());
+    let mut outline = ShapeLineChain::new();
+    for p in [pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 6.0), pt(0.0, 6.0)] {
+        outline.append(p);
+    }
+    outline.set_closed(true);
+    let g = Generator {
+        uuid: None,
+        kind: GeneratorKind::ViaStitch,
+        layer: PcbLayerId::F_CU,
+        locked: false,
+        members: Vec::new(),
+        properties: [("outline".to_string(), GeneratorValue::Chain(outline))].into(),
+        templates: Vec::new(),
+        custom_properties: Default::default(),
+    };
+    board
+        .add_item(id(1), BoardItem::Generator(Box::new(g)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    // The outline, 0.1 mm wide.
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::ViaStitching),
+        [-0.05, -0.05, 10.05, 6.05]
+    );
+    assert!(scene.drawn_items().contains(&id(1)));
+}
+
+/// `BOARD::ResolveTextVar`: `${<uuid>:TOKEN}` finds the footprint by its id before trying it as
+/// a reference designator.
+#[test]
+fn text_reads_a_footprint_field_by_its_id() {
+    let layer = RenderLayer::SidelessText(PcbLayerId::DWGS_USER);
+    let bounds = |source: &str| {
+        let mut board = Board::new(header());
+        add_u1(&mut board, "1");
+        add_note(&mut board, 20, source, PcbLayerId::DWGS_USER);
+        Scene::build(&board).mesh(layer).unwrap().bounds()
+    };
+    let by_id = format!("${{{}:VALUE}}", id(10));
+    assert_eq!(bounds(&by_id), bounds("${U1:VALUE}"));
+}
+
+/// `draw( const PCB_VIA* )` strokes a via's ring as a circle `annular_width` wide, so it gets
+/// the view's least line width: a ring thinner than a pixel still shows.
+#[test]
+fn a_via_ring_is_a_stroke() {
+    let mut board = Board::new(header());
+    let mut via = Via::default();
+    via.position = pt(1.0, 1.0);
+    via.set_width(PcbLayerId::F_CU, mm(0.2));
+    via.set_drill(mm(0.1));
+    board
+        .add_item(id(1), BoardItem::Via(Box::new(via)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let mesh = scene
+        .mesh(RenderLayer::ViaCopper(PcbLayerId::F_CU))
+        .unwrap();
+    assert!(
+        !mesh.offsets().is_empty() && mesh.offsets().iter().all(|o| *o != [0, 0]),
+        "every vertex is a stroke's"
+    );
+    assert_eq!(
+        bounds_mm(&scene, RenderLayer::ViaCopper(PcbLayerId::F_CU)),
+        [0.9, 0.9, 1.1, 1.1]
+    );
+}
+
+/// `PCB_ARC::GetAngle` adds the two halves of the arc each normalised to half a turn, so a
+/// middle point past the end (as some files hold) still draws the short arc from start to
+/// end, not the circle round through the middle point.
+#[test]
+fn a_track_arc_whose_middle_is_past_its_end_draws_the_short_arc() {
+    let mut board = Board::new(header());
+    // On a circle of radius 10 about the origin: start at 90°, middle at 80°, end at 84°.
+    let on = |deg: f64| {
+        let r = deg.to_radians();
+        pt(10.0 * r.cos(), 10.0 * r.sin())
+    };
+    let arc = Arc {
+        track: Track {
+            start: on(90.0),
+            end: on(84.0),
+            width: mm(0.2),
+            layer: PcbLayerId::F_CU,
+            ..Track::default()
+        },
+        mid: on(80.0),
+    };
+    board.add_item(id(1), BoardItem::Arc(arc)).unwrap();
+    let scene = Scene::build(&board);
+    let [x0, y0, x1, y1] = bounds_mm(&scene, RenderLayer::Board(PcbLayerId::F_CU));
+    assert!(x1 - x0 < 2.0 && y1 - y0 < 1.0, "{:?}", [x0, y0, x1, y1]);
+}
+
+/// The view draws a pad's mask opening at the pad's size; drawn as plotted, it opens by the
+/// pad's mask margin (`GetSolderMaskExpansion`), here the board's.
+#[test]
+fn a_pad_opens_the_mask_by_its_margin_only_when_drawn_as_plotted() {
+    let mut board = Board::new(header());
+    board.design_settings.solder_mask_expansion = mm(0.1);
+    add_footprint(&mut board, id(1), id(2), pt(5.0, 5.0), 1.0, false);
+    let mask = RenderLayer::PadTech(PcbLayerId::F_MASK);
+    let view = Scene::build(&board);
+    assert_eq!(bounds_mm(&view, mask), [4.5, 4.5, 5.5, 5.5]);
+    let plotted = Scene::build_with_options(
+        &board,
+        &Default::default(),
+        SceneOptions { as_plotted: true },
+    );
+    assert_eq!(bounds_mm(&plotted, mask), [4.4, 4.4, 5.6, 5.6]);
 }

@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pad.cpp (PAD::TransformShapeToPolygon, PAD::ShapePos, PAD::IsRound, PAD::IsRoundDrill, PAD::BuildEffectiveShapes for the hole, PAD::MergePrimitivesAsPolygon for the anchor, PAD::GetSolderPasteMargin), pcbnew/padstack.cpp (PADSTACK::RoundRectRadius) @ 2608f6001b
-// Deliberate differences: a pad reads its board-frame values through its footprint's transform, as the board model gives them. Only ERROR_INSIDE is ported. A custom pad isn't merged into one polygon: its anchor comes back as a polygon and its primitives are drawn one by one (they share a colour and a depth, so the overlap doesn't show), and a margin on a custom pad isn't applied. GetSolderPasteMargin doesn't evaluate DRC rules, which a board file alone doesn't carry.
+// Ported from KiCad: pcbnew/pad.cpp (PAD::TransformShapeToPolygon, PAD::ShapePos, PAD::IsRound, PAD::IsRoundDrill, PAD::BuildEffectiveShapes for the hole, PAD::MergePrimitivesAsPolygon for the anchor, PAD::GetSolderPasteMargin, PAD::GetSolderMaskExpansion), pcbnew/padstack.cpp (PADSTACK::RoundRectRadius) @ 2608f6001b
+// Deliberate differences: a pad reads its board-frame values through its footprint's transform, as the board model gives them. Only ERROR_INSIDE is ported. A custom pad isn't merged into one polygon: its anchor comes back as a polygon and its primitives are drawn one by one (they share a colour and a depth, so the overlap doesn't show), and a margin on a custom pad isn't applied. GetSolderPasteMargin and GetSolderMaskExpansion don't evaluate DRC rules, which a board file alone doesn't carry.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The polygon of a pad's shape on a layer, its hole, and its paste margin.
@@ -182,6 +182,38 @@ pub fn effective_hole_shape(
     let half_len = half_len.rotate(pad.orientation(fp));
     let pos = pad.position(fp);
     Some((pos - half_len, pos + half_len, half_width.wrapping_mul(2)))
+}
+
+/// `PAD::GetSolderMaskExpansion( layer )`, without DRC rules: the pad's own margin, else its
+/// footprint's, else the board's, no less than minus half the pad's smaller side.
+pub fn solder_mask_expansion(
+    pad: &Pad,
+    layer: PcbLayerId,
+    fp: Option<(&Footprint, &TransformTrs)>,
+    board: &Board,
+) -> i32 {
+    // Pads defined only on mask layers (and perhaps on other tech layers) use the shape
+    // defined by the pad settings only.
+    if pad.layer_set().0 & LayerSet::all_cu_mask().0 == 0 {
+        return 0;
+    }
+    let (outer, cu_layer) = if is_front_layer(layer) {
+        (&pad.padstack.front_outer, PcbLayerId::F_CU)
+    } else if is_back_layer(layer) {
+        (&pad.padstack.back_outer, PcbLayerId::B_CU)
+    } else {
+        return 0;
+    };
+    let mut margin = outer
+        .solder_mask_margin
+        .or_else(|| fp.and_then(|(f, _)| f.local_solder_mask_margin))
+        .unwrap_or(board.design_settings.solder_mask_expansion);
+    // Ensure the mask has a size always >= 0.
+    if margin < 0 {
+        let size = pad.padstack.size(cu_layer);
+        margin = margin.max(-size.x.min(size.y) / 2);
+    }
+    margin
 }
 
 /// `PAD::GetSolderPasteMargin( layer )`, without DRC rules.

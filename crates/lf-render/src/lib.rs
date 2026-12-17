@@ -7,6 +7,8 @@ mod emphasis;
 pub use lf_board::font;
 mod layers;
 mod mesh_split;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod offscreen;
 mod overlay;
 mod pick;
 mod pipeline;
@@ -27,5 +29,5 @@ pub use pick::pick_footprint;
 #[doc(hidden)]
 pub use pipeline::time_out_next_readback;
 pub use pipeline::{RenderError, Renderer};
-pub use scene::{LayerMesh, LodRuns, Scene, SceneImage};
+pub use scene::{LayerMesh, LodRuns, Scene, SceneImage, SceneOptions};
 pub use view_options::{LayerPreset, ViewOptions, ZoneDisplay, preset_layers};

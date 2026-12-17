@@ -1,0 +1,39 @@
+# The boards `cargo xtask render-check --set ci` compares with kicad-cli's plots, as the Oracle
+# workflow runs it: KiCad's demo boards, and tier 1 boards that bring the item types the demos
+# lack, so every type is drawn. The check fails when the set stops holding one of them.
+
+boards = [
+  # KiCad's demos.
+  "vendor/kicad/demos/cm5_minima/CM5_MINIMA_3.kicad_pcb",
+  "vendor/kicad/demos/complex_hierarchy/complex_hierarchy.kicad_pcb",
+  "vendor/kicad/demos/constraints/constraints.kicad_pcb",
+  "vendor/kicad/demos/ecc83/ecc83-pp.kicad_pcb",
+  "vendor/kicad/demos/ecc83/ecc83-pp_v2.kicad_pcb",
+  "vendor/kicad/demos/interf_u/interf_u.kicad_pcb",
+  "vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+  "vendor/kicad/demos/kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+  "vendor/kicad/demos/microwave/microwave.kicad_pcb",
+  "vendor/kicad/demos/multichannel/multichannel_mixer-unrouted.kicad_pcb",
+  "vendor/kicad/demos/multichannel/multichannel_mixer.kicad_pcb",
+  "vendor/kicad/demos/openair-max/One-Air-Max.kicad_pcb",
+  "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb",
+  "vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+  "vendor/kicad/demos/royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb",
+  "vendor/kicad/demos/sonde xilinx/sonde xilinx.kicad_pcb",
+  "vendor/kicad/demos/stickhub/StickHub.kicad_pcb",
+  "vendor/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pcb",
+  "vendor/kicad/demos/video/video.kicad_pcb",
+  "vendor/kicad/demos/vme-wren/vme-wren.kicad_pcb",
+  # Barcodes, drill charts and maps, points, tables, text boxes, and every dimension kind, the center one included.
+  "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
+  # A reference image in a group.
+  "vendor/kicad/qa/data/pcbnew/prettifier/group_and_image.kicad_pcb",
+  # Knockout text boxes.
+  "vendor/kicad/qa/data/pcbnew/issue25074/knockout_textbox.kicad_pcb",
+  # Tuning-pattern generators.
+  "vendor/kicad/qa/data/pcbnew/tuning_generators_load_save.kicad_pcb",
+  # A barcode and a table outside the kitchen sink.
+  "vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb",
+  # A target.
+  "vendor/kicad/qa/data/pcbnew/issue7567.kicad_pcb",
+]

@@ -25,7 +25,8 @@ pub struct Document {
     /// The handle clients name the board by: the path relative to the workspace directory.
     pub key: String,
     pub board: Board,
-    /// The sibling `.kicad_pro`, when there is one. It is read once and never written.
+    /// The sibling `.kicad_pro`, or failing that a legacy `.pro` (its text variables only), when
+    /// there is one. It is read once and never written.
     pub project: Option<ProjectSettings>,
     pub history: History,
     /// True when the board has changes that aren't saved.
@@ -83,7 +84,12 @@ impl Document {
                     ApiError::io(format!("can't read {}: {e}", project_path.display()))
                 })?)
             } else {
-                None
+                // A legacy `.pro`, whose text variables KiCad migrates when it opens the board.
+                let legacy = path.with_extension("pro");
+                match std::fs::read_to_string(&legacy) {
+                    Ok(text) => Some(lf_pcb_io::parse_legacy_project(&text)),
+                    Err(_) => None,
+                }
             };
         let lossy = lossy_reason(&board);
         let inspector = Inspector::with_text_variables(

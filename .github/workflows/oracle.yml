@@ -13,6 +13,9 @@ on:
       - "interface/**"
       - "schemas/**"
   workflow_dispatch:
+  # Weekly, the render check sweeps all of tier 1 rather than the CI set.
+  schedule:
+    - cron: "23 3 * * 1"
 
 permissions:
   contents: read
@@ -37,9 +40,11 @@ jobs:
       # to re-baseline.
       #
       # KiCad lays out outline-font text again on load, so its output depends on the fonts
-      # installed. These are the ones a Fedora workstation has for the faces the corpus names
-      # (Liberation Mono, and Noto Sans and Noto Sans Mono, which fontconfig picks in place of
-      # Ubuntu Sans, Lato, Calibri and FreeMono), so CI and a local run lay text out the same.
+      # installed. These are the faces the corpus names that Fedora packages (Liberation Mono,
+      # Lato and FreeMono), and Noto Sans and Noto Sans Mono, which fontconfig picks in place of
+      # Ubuntu Sans and Calibri. The render check masks text in a face that isn't installed and
+      # keys its cached plots by which faces are, so a machine with fewer fonts checks less but
+      # never reuses a plot made with others.
       - name: Install KiCad nightly and the corpus fonts
         run: |
           dnf copr enable -y @kicad/kicad
@@ -48,7 +53,9 @@ jobs:
             echo "::warning::$package is no longer in COPR; installing the newest kicad-nightly"
             dnf install -y kicad-nightly
           fi
-          dnf install -y liberation-mono-fonts google-noto-sans-vf-fonts google-noto-sans-mono-vf-fonts
+          dnf install -y liberation-mono-fonts lato-fonts gnu-free-mono-fonts google-noto-sans-vf-fonts google-noto-sans-mono-vf-fonts
+          # Mesa's software Vulkan driver (lavapipe), so the render check finds an adapter.
+          dnf install -y mesa-vulkan-drivers vulkan-loader
           fc-match "Liberation Mono"; fc-match FreeMono; fc-match "Ubuntu Sans"
 
       - name: Read the oracle version
@@ -73,7 +80,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/oracle
-          key: oracle-${{ hashFiles('corpus/manifest.toml') }}-${{ steps.kicad.outputs.rpm }}
+          key: oracle-${{ hashFiles('corpus/manifest.toml', 'corpus/render.toml') }}-${{ steps.kicad.outputs.rpm }}
 
       - name: Generate oracle output
         if: steps.oracle-cache.outputs.cache-hit != 'true'
@@ -81,11 +88,14 @@ jobs:
         env:
           LEADFRAME_KICAD_CLI: kicad-cli-nightly
 
+      # The render check's SVG plots stay in the cache only: they are large.
       - name: Upload oracle output
         uses: actions/upload-artifact@v4
         with:
           name: kicad-oracle
-          path: target/oracle/
+          path: |
+            target/oracle/
+            !target/oracle/svg/
           retention-days: 14
           if-no-files-found: error
 
@@ -100,3 +110,21 @@ jobs:
         env:
           LEADFRAME_REQUIRE_ORACLE: "1"
           LEADFRAME_KICAD_CLI: kicad-cli-nightly
+
+      # Each layer of the CI set (corpus/render.toml), or of all of tier 1 on the weekly run, as
+      # Leadframe draws it against kicad-cli's SVG plot. Plots missing from the cache are made
+      # here and saved with it.
+      - name: Run the render check
+        run: cargo run --release -p xtask -- render-check --set ${{ github.event_name == 'schedule' && 'tier1' || 'ci' }}
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"
+          LEADFRAME_KICAD_CLI: kicad-cli-nightly
+
+      - name: Upload the render check's differences
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-check
+          path: target/tmp/render-check/
+          retention-days: 14
+          if-no-files-found: ignore

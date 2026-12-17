@@ -5,11 +5,43 @@
 //! Drawing a frame offscreen, and building scenes of real boards.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
 use lf_board::{Board, BoardItem, Header, Kiid, PcbLayerId, Track};
 use lf_geom::{Vector2I, mm_to_iu};
-use lf_render::{Camera, LayerMask, RenderLayer, Renderer, Scene};
+use lf_render::{Camera, ColorTheme, LayerMask, RenderLayer, Renderer, Scene};
+
+/// The one 64-pixel renderer the frame tests share, each holding it while it draws, with the
+/// theme it was made with. A device per test, made and dropped on parallel test threads,
+/// crashed Mesa's lavapipe on CI now and then (SIGSEGV). Without an adapter it says so and
+/// returns `None`, unless `LEADFRAME_REQUIRE_RENDER` is set (as on CI).
+fn renderer(what: &str) -> Option<MutexGuard<'static, Renderer>> {
+    static SHARED: OnceLock<Result<(Mutex<Renderer>, ColorTheme), String>> = OnceLock::new();
+    let shared = SHARED.get_or_init(|| {
+        pollster::block_on(Renderer::new_offscreen((64, 64)))
+            .map(|r| {
+                let theme = r.theme.clone();
+                (Mutex::new(r), theme)
+            })
+            .map_err(|why| why.to_string())
+    });
+    match shared {
+        Ok((r, theme)) => {
+            let mut r = r.lock().unwrap_or_else(PoisonError::into_inner);
+            // A test may change the theme; the next one starts from the one it was made with.
+            r.theme = theme.clone();
+            Some(r)
+        }
+        Err(why) => {
+            let required =
+                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
+            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+            println!("skipping the {what}: {why}");
+            None
+        }
+    }
+}
 
 /// Draws a wide F.Cu track across a small board and checks the frame's middle pixel is the
 /// F.Cu colour and its corner the background. Without a GPU adapter it says so and passes,
@@ -33,15 +65,8 @@ fn offscreen_frame_draws_a_track() {
         .unwrap();
     let scene = Scene::build(&board);
 
-    let mut renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
-        Ok(r) => r,
-        Err(why) => {
-            let required =
-                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
-            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
-            println!("skipping the offscreen frame: {why}");
-            return;
-        }
+    let Some(mut renderer) = renderer("offscreen frame") else {
+        return;
     };
     let camera = Camera {
         center_iu: (0.0, 0.0),
@@ -110,15 +135,8 @@ fn a_hairline_and_a_point_are_visible() {
         .add_item(Kiid::from_bytes([2; 16]), BoardItem::Point(Box::new(point)))
         .unwrap();
     let scene = Scene::build(&board);
-    let mut renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
-        Ok(r) => r,
-        Err(why) => {
-            let required =
-                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
-            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
-            println!("skipping the hairline frame: {why}");
-            return;
-        }
+    let Some(mut renderer) = renderer("hairline frame") else {
+        return;
     };
     let camera = Camera {
         center_iu: (0.0, 0.0),
@@ -320,9 +338,9 @@ fn assert_bounds(got: [f64; 4], want: [f64; 4], tol: f64) {
     );
 }
 
-/// `draw( PCB_TEXTBOX* )` on the kitchen-sink board's knockout box: its border is segments of
-/// 0.15 mm with round ends round the 140,58 to 160,68 box, and knockout fills the box with the
-/// text cut out of it.
+/// `draw( PCB_TEXTBOX* )` on the kitchen-sink board's knockout box: its border is dashed, 0.15
+/// mm with round ends round the 140,58 to 160,68 box, and knockout fills the box with the text
+/// cut out of it.
 #[test]
 fn textbox_border_and_fill() {
     let Some(mut board) = corpus_board("api_kitchen_sink.kicad_pcb") else {
@@ -343,9 +361,11 @@ fn textbox_border_and_fill() {
     };
     tb.text.text.clear();
     let without = layer_area_mm2(&Scene::build(&board), PcbLayerId::F_CU);
-    // The fill, plus the border's outer half and its round corners, plus the inner half that
-    // overlaps the fill.
-    let border = 60.0 * 0.15 + 4.0 * std::f64::consts::PI * 0.075 * 0.075;
+    // The fill, plus the border's dashes, whose inner half overlaps the fill. Dashes of 1.65
+    // mm every 2.25 mm, each side afresh: nine on a 20 mm side (14.85 mm), five on a 10 mm side
+    // (7.6 mm, the last cut to 1 mm), each with round ends.
+    let dashes = 2.0 * (14.85 + 7.6) * 0.15;
+    let border = dashes + 28.0 * std::f64::consts::PI * 0.075 * 0.075;
     assert!((without - (200.0 + border)).abs() < 0.05, "{without}");
     assert!(with_text < without - 1.0, "{with_text} vs {without}");
 }
@@ -628,15 +648,8 @@ fn reference_image_pixels_reach_the_frame() {
     let scene = Scene::build(&board);
     assert_eq!(scene.images().len(), 1);
 
-    let mut renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
-        Ok(r) => r,
-        Err(why) => {
-            let required =
-                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
-            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
-            println!("skipping the image frame: {why}");
-            return;
-        }
+    let Some(mut renderer) = renderer("image frame") else {
+        return;
     };
     // `BOARD_OPACITY_DEFAULTS` draws images at 60%; at full opacity the pixels are exact.
     renderer.theme.opacity.images = 1.0;
@@ -681,4 +694,182 @@ fn reference_image_pixels_reach_the_frame() {
         &pixels[4 * (32 * 64 + 24)..4 * (32 * 64 + 24) + 3],
         &[255, 0, 0]
     );
+}
+
+/// The corpus boards, tier 1 from `corpus/manifest.toml` and tier 2 from what `cargo xtask
+/// corpus` built on this machine, as paths from the workspace root.
+fn corpus_paths(root: &Path) -> Vec<String> {
+    let mut paths = Vec::new();
+    for manifest in ["corpus/manifest.toml", "target/corpus/tier2.toml"] {
+        let Ok(text) = std::fs::read_to_string(root.join(manifest)) else {
+            continue;
+        };
+        paths.extend(text.lines().filter_map(|line| {
+            line.trim()
+                .strip_prefix("path = ")
+                .map(|p| p.trim_matches('"').to_string())
+        }));
+    }
+    paths
+}
+
+/// For each corpus board, each item type it holds draws at least one mesh owned by an item of
+/// that type (exit criterion 1). Barcodes draw their labelled stand-in, which the query core
+/// marks approximate. Groups and generators, which KiCad draws only when selected, are checked
+/// selected: their boxes change the picture. Constraints hold no geometry and KiCad's view never
+/// holds one (`PCB_DRAW_PANEL_GAL::DisplayBoard` skips them), so there is nothing to draw.
+#[test]
+fn every_item_type_draws() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use lf_board::{ItemId, KicadT};
+    use lf_render::offscreen::{self, Options, View};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut failures = Vec::new();
+    let mut kinds_seen = BTreeSet::new();
+    let mut boards = 0;
+    // Whether a renderer could be made, for the selected checks: `None` until asked.
+    let mut gpu: Option<bool> = None;
+    for path in corpus_paths(&root) {
+        let Ok(text) = std::fs::read_to_string(root.join(&path)) else {
+            continue;
+        };
+        boards += 1;
+        let board = lf_pcb_io::read_board(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let scene = Scene::build(&board);
+        let drawn = scene.drawn_items();
+        // Each footprint child's footprint.
+        let mut fps: BTreeMap<ItemId, ItemId> = BTreeMap::new();
+        for (id, item) in board.items() {
+            if let BoardItem::Footprint(fp) = item {
+                for child in fp.fields.iter().chain(&fp.drawings) {
+                    fps.insert(*child, *id);
+                }
+            }
+        }
+        let mut held: BTreeMap<KicadT, Vec<ItemId>> = BTreeMap::new();
+        for (id, item) in board.items() {
+            if shown(&board, &fps, id, item) {
+                held.entry(item.type_()).or_default().push(*id);
+            }
+        }
+        for (kind, ids) in &held {
+            kinds_seen.insert(*kind);
+            match kind {
+                KicadT::PcbConstraintT => {}
+                KicadT::PcbGroupT | KicadT::PcbGeneratorT => {
+                    let selected: BTreeSet<ItemId> = ids.iter().copied().collect();
+                    if selected_changes_picture(&board, &selected, &mut gpu) == Some(false) {
+                        failures.push(format!(
+                            "{path}: {kind:?} ({} held) draws nothing selected",
+                            ids.len()
+                        ));
+                    }
+                }
+                _ => {
+                    if !ids.iter().any(|id| drawn.contains(id)) {
+                        failures.push(format!(
+                            "{path}: {kind:?} ({} held) draws nothing",
+                            ids.len()
+                        ));
+                    }
+                    if *kind == KicadT::PcbBarcodeT
+                        && !ids.iter().all(|id| lf_inspect::is_approximate(&board, id))
+                    {
+                        failures.push(format!("{path}: a barcode isn't drawn as a stand-in"));
+                    }
+                }
+            }
+        }
+    }
+    if boards == 0 {
+        println!("skipping: no corpus board is checked out");
+        return;
+    }
+    assert!(
+        failures.is_empty(),
+        "{} item type(s) draw nothing:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    // The corpus holds every type but the dimension kinds the demos lack; make sure the walk saw
+    // the ones the selected and stand-in checks are for.
+    for kind in [
+        KicadT::PcbGroupT,
+        KicadT::PcbGeneratorT,
+        KicadT::PcbBarcodeT,
+        KicadT::PcbFootprintT,
+        KicadT::PcbPadT,
+    ] {
+        assert!(kinds_seen.contains(&kind), "no corpus board holds {kind:?}");
+    }
+
+    /// Whether KiCad's view draws the item at all: a hidden field, or a text that shows as
+    /// blank (white space, or a variable that resolves to nothing), draws nothing.
+    fn shown(board: &Board, fps: &BTreeMap<ItemId, ItemId>, id: &ItemId, item: &BoardItem) -> bool {
+        let text = match item {
+            BoardItem::Text(t) => &t.text,
+            BoardItem::Field(f) => &f.text.text,
+            _ => return true,
+        };
+        let layer = match item {
+            BoardItem::Text(t) => t.layer,
+            BoardItem::Field(f) => f.text.layer,
+            _ => unreachable!(),
+        };
+        let fp = fps.get(id).and_then(|fp| match board.item(fp) {
+            Some(BoardItem::Footprint(fp)) => Some(&**fp),
+            _ => None,
+        });
+        let env = lf_board::text_vars::TextEnv {
+            board,
+            variables: &BTreeMap::new(),
+        };
+        text.visible
+            && !lf_board::text_vars::shown_text(&env, &text.text, layer, fp)
+                .trim()
+                .is_empty()
+    }
+
+    /// Whether drawing `selected` changes a small picture of the board, or `None` without a GPU
+    /// adapter (when `LEADFRAME_REQUIRE_RENDER` isn't set).
+    fn selected_changes_picture(
+        board: &Board,
+        selected: &BTreeSet<ItemId>,
+        gpu: &mut Option<bool>,
+    ) -> Option<bool> {
+        if *gpu == Some(false) {
+            return None;
+        }
+        // Fitted to the selection: a group may lie off the board.
+        let view = View {
+            focus: selected.iter().copied().collect(),
+            ..View::default()
+        };
+        let plain = Options::default();
+        let picked = Options {
+            emphasis: lf_render::Emphasis {
+                selected: selected.clone(),
+                ..Default::default()
+            },
+            ..Options::default()
+        };
+        let layers = LayerMask::enabled(board);
+        let before = match offscreen::render(board, &view, &layers, 256, &plain) {
+            Ok(image) => image,
+            Err(offscreen::OffscreenError::NoAdapter(why)) => {
+                let required = std::env::var("LEADFRAME_REQUIRE_RENDER")
+                    .is_ok_and(|v| !v.is_empty() && v != "0");
+                assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+                println!("skipping the selected checks: {why}");
+                *gpu = Some(false);
+                return None;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        *gpu = Some(true);
+        let after = offscreen::render(board, &view, &layers, 256, &picked).expect("a picture");
+        Some(before.pixels != after.pixels)
+    }
 }

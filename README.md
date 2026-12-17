@@ -252,10 +252,10 @@ Conformance tests compare Leadframe's output with `kicad-cli pcb upgrade --force
 
 ```sh
 sudo dnf copr enable @kicad/kicad
-sudo dnf install kicad-nightly liberation-mono-fonts google-noto-sans-vf-fonts google-noto-sans-mono-vf-fonts
+sudo dnf install kicad-nightly liberation-mono-fonts lato-fonts gnu-free-mono-fonts google-noto-sans-vf-fonts google-noto-sans-mono-vf-fonts
 ```
 
-KiCad lays outline-font text out again when it loads a board, so its output depends on the fonts installed. The corpus names Liberation Mono, which those packages install, and Ubuntu Sans, Lato, Calibri and FreeMono, which fontconfig then replaces with Noto Sans or Noto Sans Mono. CI installs the same packages. With other fonts installed, such as `gnu-free-mono-fonts`, fontconfig can pick another face, and the boards with outline-font text stop matching their `corpus/allowlist.toml` entries. Run `fc-match FreeMono` to check: it should print Noto Sans Mono.
+KiCad lays outline-font text out again when it loads a board, so its output depends on the fonts installed. The corpus names Liberation Mono, Lato and FreeMono, which those packages install, and Ubuntu Sans and Calibri, which fontconfig then replaces with Noto Sans. CI installs the same packages. With fewer or other fonts installed, fontconfig picks another face, and the boards with outline-font text stop matching their `corpus/allowlist.toml` entries. Run `fc-match FreeMono` and `fc-match Lato` to check: they should print FreeMono and Lato.
 
 Set `LEADFRAME_KICAD_CLI` to the `kicad-cli` path, or leave `kicad-cli-nightly` or `kicad-cli` on your `PATH`. Then:
 
@@ -277,6 +277,37 @@ The oracle output is cached by input hash, with the `kicad-cli version` and the 
 - Boards older than the current format are written, and KiCad's re-save of that output must equal it. Differences are listed under `[resave_pending]` in the same way. KiCad is not always a fixed point of its own output: it writes `F.Adhes` without a user name, then adds `F.Adhesive` when it reads that back, so the boards with that layer are listed.
 
 The lossy-save check runs over the corpus too. The boards it refuses must be the ones under `[lossy_refused]`, no more and no fewer.
+
+The render check compares each layer as Leadframe draws it with KiCad's plot of it:
+
+```sh
+cargo xtask render-check                 # the CI set in corpus/render.toml
+cargo xtask render-check --set all       # tiers 1 and 2 (also: tier1, tier2)
+cargo xtask render-check --board <path>  # one board
+```
+
+For each board it has `kicad-cli pcb export svg` plot every enabled layer in black and white on the full page, without the drawing sheet or drill marks. The plots are cached under `target/oracle/svg/`, keyed by the board's bytes and its project's, so a run without KiCad reuses them. It rasterises each plot with `resvg` at 0.05 mm a pixel, over the box either side draws in on that layer with a millimetre round it, and draws the same box and layer offscreen with only what KiCad plots: no holes, points, images, zone outlines or net names. At that scale a line a pixel too wide on each side, a dash drawn solid or a gap filled in shows. A box more than 4094 pixels along a side is cut into tiles, each drawn and compared in turn with a pixel of the next one round it, so a run holds one tile's pictures at a time (about 200 MB). The largest boards (the 48 MB VCU118) take the run to about 2 GB, most of it the board and its scene. It compares coverage, not colour, since KiCad's plot colours aren't its editor's. Leadframe draws KiCad's view, not its plotter, so the metric is looser than pixel equality in a few ways, each for a reason:
+
+- **Hairlines.** Lines in the plot thinner than a pixel are widened to one. The view draws every line at least a pixel wide (`GAL`'s minimum line width), where the plot antialiases a thin line too faint to count.
+- **Thresholds.** A pixel is covered at about 6% ink. A pixel that one side covers is a difference only if the other side has no ink at all (about 1%) there. A plot's antialiased edge or faint hairline is not enough to count as covered, but it is enough to show the view drew something there.
+- **Neighbourhood.** A pixel differs only when the other side has no ink within a pixel (0.05 mm) of it. Two rasterisers place an edge up to a pixel apart: with no neighbourhood, two thirds of the CI set's layers fail on edges alone. A missing or extra shape, a dash drawn solid, or a line more than a pixel too wide on a side is still a difference.
+- **Masks.** Some boxes are left out of the comparison:
+  - *Barcodes and outline-font text without a matching cache.* Leadframe draws these as stand-ins or approximately.
+  - *Text in a font fontconfig doesn't have.* kicad-cli sets it in a substitute, where Leadframe draws the file's render cache. The box grows by half a text height across the lines and, along them, by a text height or a quarter of the run, whichever is more (a substitute for a narrow face runs longer, all to one side when the text is anchored at an end). The check prints the share of each layer this mask hides, and a layer fails when it hides more than 10% of what either side draws (unless `[font_cap]` raises the cap for it, below): past that the layer is barely checked, and an `fc-list` that fails would mask every outline-font text. The plot cache is keyed by which of the board's faces are installed, and CI installs the faces Fedora packages, so text in those fonts is checked there.
+  - *A drill chart, on every layer but its own.* KiCad's plotter draws a chart's symbols on every layer it plots (`PlotChartSymbols` doesn't check the layer), and the view only on the chart's.
+  - *A via's hole, on the copper layers it spans.* The view draws a via's copper as a ring with the hole on a layer of its own, and the plot with no drill marks fills the disc.
+  - *An unfilled circle narrower than its line, whole, grown by half its line.* `SVG_PLOTTER::Circle` fills such a circle out to its radius and half its line after it has written a style that strokes it a line wide as well, so the SVG draws it half a line wider all round than KiCad means. Such a circle is a dot, all of it inside that difference, so the whole of it is masked rather than a ring round it; a missing or misplaced dot isn't caught.
+
+  The boxes of the first two kinds also get a margin, because a stand-in, an approximation or a substitute font can sit a little outside the box.
+- **Tolerance.** A layer fails when the pixels that differ are more than 0.5% of those KiCad covers.
+
+Two lists in `corpus/allowlist.toml` let a layer fail, and a third lets a layer mask more text, each entry with its board, layer and a reason:
+
+- `[render_exceptions]` holds the places where KiCad's plot and view differ that the check can't draw around. The plot joins mask openings closer than the board's minimum web width and leaves out an NPTH pad as big as its hole. One Allegro import's mask layers hold only pads of negative size, which the plot draws as specks a micrometre across that the rasteriser now and then counts. Two differences it draws around, with the offscreen renderer's `as_plotted` option: the view draws a pad's mask opening at the pad's size (`PCB_PAINTER::draw( const PAD* )` zeroes the margin on mask layers), where the plot opens it by the mask margin; and the view shifts left- and right-aligned text by 0.16 of its pen width (`PCB_PAINTER::strokeText`), where the plot places it where `FONT::Draw` does.
+- `[font_cap]` raises the 10% cap on the missing-font mask for a layer that is mostly text in a face no Fedora machine has and the board doesn't embed (Ubuntu Sans, Calibri), with the cap and why. The rest of the layer is still compared at the usual tolerance, and an entry whose layer stays within 10% fails the check.
+- `[render_gaps]` holds what Leadframe doesn't draw as KiCad does yet. Pads and vias that remove unused layers need the connectivity engine to know which layers to keep. A drill chart's cells are stale until generated tables are rebuilt on load. A custom pad isn't grown or shrunk by a margin. A zone filled before KiCad 6 with a stroked fill isn't grown by half its minimum width on load, which needs polygon offsetting.
+
+The summary line counts the two lists apart. An entry for a layer that passes, or that has nothing to compare, fails the check, so the lists stay current. Only the boards being checked are held to that; an entry for a board no set names fails on any run, except a tier-2 board on a machine that hasn't built tier 2. A plot past the million elements `resvg` reads is reported and left out. Pictures of each failing layer go to `target/tmp/render-check/`, one for each tile with differences: grey where both cover, bright red or cyan where a pixel differs (only KiCad or only Leadframe covers it), dull red or cyan where one side covers a pixel and the other has ink within a pixel of it, and dark blue where masked. The CI set is KiCad's demos plus tier 1 boards that hold the item types the demos lack, and the check fails when the set stops holding one. The `Oracle` workflow runs it on each change and sweeps all of tier 1 weekly. Tier 2 is checked locally only, as CI doesn't build it.
 
 The corpus has tiers. Tier 1 is KiCad's demos and test boards, and tier 3 is any other board in the manifest. Tier 2 is the boards that kicad-yaml builds from its examples. `cargo xtask corpus` builds them into `target/corpus/kicad-yaml/` and lists them in `target/corpus/tier2.toml`, so the checked-in manifest is the same with or without kicad-yaml. It looks for kicad-yaml at `../kicad-yaml`, or at `LEADFRAME_KICAD_YAML`, runs it with `uv`, and takes `KICAD_SHARE` from the `kicad-cli` install unless you set it. With any of those missing, it prints that tier 2 is skipped. A board that won't parse stops the scan, unless it is listed under `[malformed]`.
 

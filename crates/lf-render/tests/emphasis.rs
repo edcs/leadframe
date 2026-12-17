@@ -9,6 +9,7 @@
 //! tests say so and pass, unless `LEADFRAME_REQUIRE_RENDER` is set (as on CI).
 
 use std::collections::BTreeSet;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use lf_board::{Board, BoardItem, Group, Header, ItemId, Kiid, LayerDef, PcbLayerId, Track, Zone};
 use lf_geom::{ShapeLineChain, ShapePolySet, Vector2I, mm_to_iu};
@@ -47,9 +48,19 @@ fn track(board: &mut Board, n: u8, from: (f64, f64), to: (f64, f64), layer: PcbL
     board.add_item(id(n), BoardItem::Track(track)).unwrap();
 }
 
-fn renderer() -> Option<Renderer> {
-    match pollster::block_on(Renderer::new_offscreen((SIZE, SIZE))) {
-        Ok(r) => Some(r),
+/// The one renderer the tests share, each holding it while it draws. A device per test, made
+/// and dropped on parallel test threads, crashed Mesa's lavapipe on CI now and then (SIGSEGV).
+/// The tests only read the theme, so sharing it leaves each frame as it would be alone.
+fn renderer() -> Option<MutexGuard<'static, Renderer>> {
+    static SHARED: OnceLock<Result<Mutex<Renderer>, String>> = OnceLock::new();
+    let shared = SHARED.get_or_init(|| {
+        pollster::block_on(Renderer::new_offscreen((SIZE, SIZE)))
+            .map(Mutex::new)
+            .map_err(|why| why.to_string())
+    });
+    match shared {
+        // A test that failed while drawing leaves nothing half done that the next one reads.
+        Ok(r) => Some(r.lock().unwrap_or_else(PoisonError::into_inner)),
         Err(why) => {
             let required =
                 std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
@@ -598,6 +609,62 @@ fn selected_group_draws_bbox() {
     assert_close(frame.at(0.05, 0.55), bg, "inside the box");
     // Selecting a group selects its members.
     assert_close(frame.at(0.0, -1.95), rgb(selected(fcu(&r))), "a member");
+}
+
+/// A group inside a footprint draws its box when it is selected on its own, as
+/// `draw( const PCB_GROUP* )` does for any group whose parent isn't selected too; a selected
+/// footprint doesn't draw its groups' boxes.
+#[test]
+fn a_footprint_group_selected_draws_its_box() {
+    let mut board = board();
+    // Two 1 mm lines, as in `selected_group_draws_bbox`: the box runs from x -4.45 mm.
+    for (n, y) in [(2, -1.95), (4, 3.0)] {
+        let mut line = lf_board::Shape {
+            start: pt(-3.95, y),
+            end: pt(3.95, y),
+            layer: PcbLayerId::F_SILKS,
+            ..lf_board::Shape::default()
+        };
+        line.stroke.width = mm_to_iu(1.0);
+        board
+            .add_owned_item(id(n), BoardItem::Shape(Box::new(line)))
+            .unwrap();
+    }
+    let group = Group {
+        members: vec![id(2), id(4)],
+        ..Group::default()
+    };
+    board
+        .add_owned_item(id(3), BoardItem::Group(Box::new(group)))
+        .unwrap();
+    let fp = lf_board::Footprint {
+        drawings: vec![id(2), id(4)],
+        groups: vec![id(3)],
+        ..lf_board::Footprint::default()
+    };
+    board
+        .add_item(id(1), BoardItem::Footprint(Box::new(fp)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let Some(mut r) = renderer() else { return };
+    let opts = ViewOptions::default();
+    let select = |ids: &[u8]| Emphasis {
+        selected: ids.iter().map(|n| id(*n)).collect(),
+        ..Emphasis::default()
+    };
+    let footprint = Frame::draw(&mut r, &scene, &opts, &select(&[1]));
+    let grouped = Frame::draw(&mut r, &scene, &opts, &select(&[3]));
+    let anchor = rgb(selected(r.theme.anchor));
+    let side = grouped.at(-4.45, 0.55);
+    assert!(
+        side.iter().zip(anchor).all(|(g, w)| (g - w).abs() <= 8),
+        "the box in the selected anchor colour: {side:?} against {anchor:?}"
+    );
+    assert_close(
+        footprint.at(-4.45, 0.55),
+        rgb(r.theme.background),
+        "no box with the footprint selected",
+    );
 }
 
 #[test]

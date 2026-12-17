@@ -23,6 +23,9 @@ pub enum RenderLayer {
     ViaCopper(PcbLayerId),
     /// `LAYER_VIA_HOLES`.
     ViaHoles,
+    /// `LAYER_VIA_STITCHING`: the outlines `PCB_VIA_STITCH::ViewDraw` draws for via-stitching
+    /// generators.
+    ViaStitching,
     /// `LAYER_VIA_HOLEWALLS`.
     ViaHoleWalls,
     /// `LAYER_PAD_PLATEDHOLES`.
@@ -121,6 +124,7 @@ impl RenderLayer {
                     | RenderLayer::Bitmap(_)
                     | RenderLayer::ZoneOutline(_)
                     | RenderLayer::RuleAreaOutline(_)
+                    | RenderLayer::ViaStitching
             )
     }
 }
@@ -222,6 +226,8 @@ fn gal_layer_order() -> Vec<GalEntry> {
     }
     // POINT_LAYER_FOR( F_Cu ).
     order.extend(point_entries(PcbLayerId::F_CU));
+    // LAYER_POINTS and LAYER_VIA_STITCHING.
+    order.push(Drawn(R::ViaStitching));
     // LAYER_VIA_HOLES, LAYER_VIA_HOLEWALLS, LAYER_PAD_PLATEDHOLES, LAYER_PAD_HOLEWALLS,
     // LAYER_NON_PLATEDHOLES.
     order.extend(
@@ -470,6 +476,11 @@ pub struct LayerMask {
     pub via_netnames: bool,
     /// Track net names (the `NETNAMES_LAYER_INDEX` layers).
     pub track_netnames: bool,
+    /// Draw only what KiCad's plotter puts on the shown board layers, plotting with no drill
+    /// marks: the layers [`RenderLayer::plotted`] accepts that belong to a board layer. Holes,
+    /// points, images, zone outlines and names are left out. The render check compares this
+    /// with `kicad-cli pcb export svg --drill-shape-opt 0`.
+    pub plotted_only: bool,
 }
 
 impl LayerMask {
@@ -483,6 +494,20 @@ impl LayerMask {
             pad_netnames: true,
             via_netnames: true,
             track_netnames: true,
+            plotted_only: false,
+        }
+    }
+
+    /// What a plot of one board layer with no drill marks shows (see
+    /// [`LayerMask::plotted_only`]).
+    pub fn plotted(layer: PcbLayerId) -> LayerMask {
+        LayerMask {
+            layers: LayerSet::from_layers(&[layer]),
+            pad_netnames: false,
+            via_netnames: false,
+            track_netnames: false,
+            plotted_only: true,
+            ..LayerMask::all()
         }
     }
 
@@ -505,6 +530,9 @@ impl LayerMask {
     /// layer, a whole layer is asked here: front and back pad names need F.Cu or B.Cu, and the
     /// others any copper layer.
     pub fn shows(&self, layer: RenderLayer) -> bool {
+        if self.plotted_only && !(layer.plotted() && layer.board_layer().is_some()) {
+            return false;
+        }
         let on = |l: PcbLayerId| l.0 >= 0 && self.layers.contains(l);
         let any_copper = self.layers.0 & LayerSet::all_cu_mask().0 != 0;
         match layer {
@@ -517,6 +545,8 @@ impl LayerMask {
             RenderLayer::PadCopper(l) => self.pads && on(l),
             RenderLayer::ViaCopper(l) => self.vias && on(l),
             RenderLayer::ViaHoles | RenderLayer::ViaHoleWalls => self.vias,
+            // Its own switch in KiCad, on by default; there is none here.
+            RenderLayer::ViaStitching => true,
             RenderLayer::PadPlatedHoles
             | RenderLayer::PadHoleWalls
             | RenderLayer::NonPlatedHoles => self.pads,
@@ -561,11 +591,19 @@ mod tests {
         // with a zone layer; pad and via copper on 32 copper layers; five hole layers; and a
         // pad layer for each of the eleven technical layers pads draw on; and a drill symbol
         // layer, two point layers (cross and ring) and a bitmap layer for every board layer;
-        // and four pad and via net-name layers and one for each copper layer's tracks.
+        // and four pad and via net-name layers and one for each copper layer's tracks; and the
+        // via-stitching layer.
         let board_layers = 6 + 45 + 14 + 30;
         assert_eq!(
             order.len(),
-            (6 + 45 + 14 + 30) * 2 + 32 * 2 + 5 + PAD_TECH_LAYERS.len() + board_layers * 4 + 4 + 32
+            (6 + 45 + 14 + 30) * 2
+                + 32 * 2
+                + 5
+                + PAD_TECH_LAYERS.len()
+                + board_layers * 4
+                + 4
+                + 32
+                + 1
         );
     }
 

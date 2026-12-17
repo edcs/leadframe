@@ -1,5 +1,5 @@
 // Ported from KiCad: common/common.cpp (ExpandTextVars, ResolveTextVars, FinalizeTextVarExpansion), common/string_utils.cpp (UnescapeString, wxStringSplit), common/title_block.cpp (TITLE_BLOCK::TextVarResolver), common/project.cpp (PROJECT::TextVarResolver), pcbnew/footprint.cpp (FOOTPRINT::ResolveTextVar), pcbnew/board.cpp (BOARD::ResolveTextVar), pcbnew/pcb_text.cpp and pcbnew/pcb_field.cpp (GetShownText) @ 2608f6001b
-// Deliberate differences: `@{ ... }` math expressions stay as written, with the variables inside them expanded, because there is no expression evaluator. Variants are not resolved (the board's current variant is the default one). Tokens that need the world outside the board stay as `${NAME}`: `CURRENT_DATE`, `CURRENT_TIME_*`, `VCSHASH`, `VCSSHORTHASH`, `FILENAME`, `FILEPATH`, `PROJECTNAME`, `VARIANT`, `VARIANT_DESC`, the `DRILL_*` totals, `NET_CLASS(n)` and `PROPERTY.name`. A `${UUID:TOKEN}` reference is not looked up by item id; `${REF:TOKEN}` is looked up by reference designator. The project's variables come in as a map, in place of a PROJECT, and are applied wherever KiCad asks the project (as the project file's `text_variables`).
+// Deliberate differences: `@{ ... }` math expressions stay as written, with the variables inside them expanded, because there is no expression evaluator. Variants are not resolved (the board's current variant is the default one). Tokens that need the world outside the board stay as `${NAME}`: `CURRENT_DATE`, `CURRENT_TIME_*`, `VCSHASH`, `VCSSHORTHASH`, `FILENAME`, `FILEPATH`, `PROJECTNAME`, `VARIANT`, `VARIANT_DESC`, the `DRILL_*` totals, `NET_CLASS(n)` and `PROPERTY.name`. A `${UUID:TOKEN}` reference is looked up by arena key or file UUID, then `${REF:TOKEN}` by reference designator. The project's variables come in as a map, in place of a PROJECT, and are applied wherever KiCad asks the project (as the project file's `text_variables`).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Text variables: what a text item shows once its `${...}` references are resolved.
@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use crate::{Board, BoardItem, Footprint, PcbLayerId};
+use crate::{Board, BoardItem, Footprint, Kiid, PcbLayerId};
 
 /// `ADVANCED_CFG::m_ResolveTextRecursionDepth`.
 const MAX_DEPTH: i32 = 6;
@@ -298,7 +298,9 @@ fn expand_text_vars(source: &str, resolver: &dyn Fn(&mut String) -> bool, depth:
                 let user_diag = ["ERC_WARNING", "ERC_ERROR", "DRC_WARNING", "DRC_ERROR"]
                     .iter()
                     .any(|p| token.starts_with(p));
-                if !user_diag && resolver(&mut token) {
+                if user_diag {
+                    // Shown only during ERC and DRC, which aren't ported: nothing here.
+                } else if resolver(&mut token) {
                     out.push_str(&token);
                 } else {
                     // Not resolved: the reference stays as written.
@@ -569,20 +571,46 @@ fn resolve_project(env: &TextEnv, token: &mut String) -> bool {
 fn resolve_board(env: &TextEnv, token: &mut String, depth: i32) -> bool {
     if let Some((reference_name, remainder)) = token.split_once(':') {
         let (reference_name, remainder) = (reference_name.to_string(), remainder.to_string());
-        let target = env.board.items().find_map(|(_, item)| match item {
-            BoardItem::Footprint(f)
-                if reference(env.board, f).to_lowercase() == reference_name.to_lowercase() =>
-            {
-                Some(&**f)
-            }
-            _ => None,
+        // `ResolveItem( KIID( ref ), true )`: the item by its id (the arena key, or the UUID
+        // the file gave it).
+        let by_id = Kiid::parse(&reference_name).and_then(|kiid| {
+            env.board.item(&kiid).or_else(|| {
+                env.board
+                    .items()
+                    .find(|(_, item)| item.file_uuid() == Some(kiid))
+                    .map(|(_, item)| item)
+            })
         });
         let mut inner = remainder.clone();
-        *token = match target {
-            Some(fp) if resolve_footprint(env, fp, &mut inner, depth + 1) => inner,
-            _ => format!("<Unresolved: {reference_name}:{remainder}>"),
-        };
-        return true;
+        match by_id {
+            Some(BoardItem::Footprint(fp)) => {
+                *token = if resolve_footprint(env, fp, &mut inner, depth + 1) {
+                    inner
+                } else {
+                    format!("<Unresolved: {}:{remainder}>", reference(env.board, fp))
+                };
+                return true;
+            }
+            // Another kind of item: neither a footprint nor a reference designator.
+            Some(_) => {}
+            None => {
+                // Then by reference designator, as typing `${U1:VALUE}` does.
+                let target = env.board.items().find_map(|(_, item)| match item {
+                    BoardItem::Footprint(f)
+                        if reference(env.board, f).to_lowercase()
+                            == reference_name.to_lowercase() =>
+                    {
+                        Some(&**f)
+                    }
+                    _ => None,
+                });
+                *token = match target {
+                    Some(fp) if resolve_footprint(env, fp, &mut inner, depth + 1) => inner,
+                    _ => format!("<Unresolved: {reference_name}:{remainder}>"),
+                };
+                return true;
+            }
+        }
     }
     if resolve_title_block(env, token) {
         return true;
@@ -626,6 +654,22 @@ mod tests {
         assert_eq!(
             expand_text_vars("\\${A}", &resolver, 0),
             format!("{ESC_DOLLAR}A}}")
+        );
+    }
+
+    /// `ExpandTextVars` outside ERC and DRC: a user's `${DRC_ERROR ...}` and its kin show
+    /// nothing, resolved or not.
+    #[test]
+    fn user_diagnostics_show_nothing() {
+        let resolver = |_: &mut String| true;
+        assert_eq!(expand_text_vars("a${DRC_ERROR oops}b", &resolver, 0), "ab");
+        assert_eq!(
+            expand_text_vars(
+                "${ERC_WARNING x}${DRC_WARNING y}${ERC_ERROR z}",
+                &resolver,
+                0
+            ),
+            ""
         );
     }
 

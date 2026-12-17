@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/src/geometry/geometry_utils.cpp (GetArcToSegmentCount, through shape_polygon) @ 2608f6001b
+// Ported from KiCad: libs/kimath/src/geometry/geometry_utils.cpp (GetArcToSegmentCount, through shape_polygon), pcbnew/pcb_track.cpp (PCB_ARC::GetAngle) @ 2608f6001b
 // Deliberate differences: KiCad cuts arcs, beziers and ellipses where it builds each shape (SHAPE_ARC::ConvertToPolyline, BEZIER_POLY, the ellipse's polyline); here one module cuts them for the renderer and the query core alike, in floating point. An arc is cut into equal pieces at KiCad's segment count for the maximum error; a bezier into even steps of the parameter, as many as the square root of its hull length over the maximum error (2 to 512); an ellipse into equal steps of its parameter, at least eight.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -69,6 +69,23 @@ impl ArcGeom {
             + sq(end) * (mid.0 - start.0))
             / d;
         ArcGeom::around((cx, cy), start, mid, end)
+    }
+
+    /// A track arc (`PCB_ARC`) from `start` to `end` through `mid`, as `PCB_ARC::GetAngle`
+    /// sweeps it: the turn from start to middle and from middle to end, each normalised to
+    /// half a turn either way. That is [`ArcGeom::through`] unless the middle point isn't
+    /// between the ends, when it is the short way round from start to end.
+    pub fn track(start: Point, mid: Point, end: Point) -> Option<ArcGeom> {
+        let arc = ArcGeom::through(start, mid, end)?;
+        let angle = |p: Point| (p.1 - arc.center.1).atan2(p.0 - arc.center.0);
+        // `EDA_ANGLE::Normalize180`: into (-180°, 180°].
+        let half = |a: f64| {
+            let pi = std::f64::consts::PI;
+            let a = a.rem_euclid(2.0 * pi);
+            if a > pi { a - 2.0 * pi } else { a }
+        };
+        let sweep = half(angle(mid) - angle(start)) + half(angle(end) - angle(mid));
+        Some(ArcGeom { sweep, ..arc })
     }
 
     /// The arc about a known `center` from `start` through `mid` to `end`. Equal ends make a

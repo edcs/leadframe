@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; generators aren't drawn. A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Line styles other than solid draw solid; hatch fills and line endings aren't drawn. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and via solder-mask openings aren't drawn. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; of the generators, only a via-stitching area draws anything of its own (its outline). A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Dashed and dotted lines are cut by the `dashes` module, hatch fills aren't drawn, and line endings are drawn by the `line_ending` module. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -17,8 +17,10 @@ use lf_board::{
     PcbLayerId, Shape, ShapeKind, TitleBlock, Track, Via, Zone, ZoneBorderDisplayStyle,
 };
 mod barcode;
+mod dashes;
 mod dimension;
 mod image;
+mod line_ending;
 mod marker;
 mod netname;
 pub(crate) use netname::printable_char_count;
@@ -35,8 +37,8 @@ use lf_inspect::image_decode::Decoded;
 use crate::layers::{PAD_TECH_LAYERS, RenderLayer, draw_order};
 use crate::tessellate::{ArcGeom, Mesh, NO_OFFSET, Offset, Point, pack_offset, unpack_offset};
 use lf_board::pad_shape::{
-    PadPolygon, effective_hole_shape, round_rect_radius, solder_paste_margin,
-    transform_shape_to_polygon,
+    PadPolygon, effective_hole_shape, round_rect_radius, solder_mask_expansion,
+    solder_paste_margin, transform_shape_to_polygon,
 };
 use lf_board::text_vars::TextReads;
 use lf_geom::flatten::{bezier_points, poly_contours};
@@ -343,6 +345,8 @@ pub struct Scene {
     owners: HashMap<ItemId, OwnerInfo>,
     /// Each footprint child's footprint.
     parents: HashMap<ItemId, ItemId>,
+    /// The groups and generators inside footprints, which a selection of their own draws.
+    fp_groups: HashMap<ItemId, GroupInfo>,
     order: Vec<RenderLayer>,
     /// The project's text variables, which `${NAME}` in a text resolves against.
     text_variables: BTreeMap<String, String>,
@@ -361,6 +365,19 @@ pub struct Scene {
     /// A stamp taken whenever the scene may have changed, from the same counter as the mesh
     /// stamps, so no two scenes or states share one.
     generation: u64,
+    options: SceneOptions,
+}
+
+/// Ways a scene may draw other than as KiCad's view does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SceneOptions {
+    /// Draw as KiCad's plotter does where it differs from the view, for comparing with a plot;
+    /// the editor never sets it. The plot opens the solder mask over a pad by its mask margin
+    /// (`PlotStandardLayer`'s `GetSolderMaskExpansion`), where the view draws the opening at
+    /// the pad's size; and it places text where `FONT::Draw` does (`PLOTTER::Text`), where the
+    /// view shifts left- and right-aligned text by 0.16 pen widths
+    /// (`PCB_PAINTER::strokeText`).
+    pub as_plotted: bool,
 }
 
 impl Scene {
@@ -373,7 +390,17 @@ impl Scene {
     /// [`Scene::build`] with the project's `text_variables` (from its `.kicad_pro`, as the
     /// server's snapshot carries them), so `${REVISION}` and the like resolve in text.
     pub fn build_with_variables(board: &Board, text_variables: &BTreeMap<String, String>) -> Scene {
-        Scene::build_with_cache(board, text_variables, HashMap::new())
+        Scene::build_with_options(board, text_variables, SceneOptions::default())
+    }
+
+    /// [`Scene::build_with_variables`] with `options`, which change what is drawn from what
+    /// the view draws (see [`SceneOptions`]).
+    pub fn build_with_options(
+        board: &Board,
+        text_variables: &BTreeMap<String, String>,
+        options: SceneOptions,
+    ) -> Scene {
+        Scene::build_with_cache(board, text_variables, HashMap::new(), options)
     }
 
     /// Builds the scene, reusing the decoded images in `decoded`; those no image on the board
@@ -382,6 +409,7 @@ impl Scene {
         board: &Board,
         text_variables: &BTreeMap<String, String>,
         decoded: HashMap<u64, Arc<Decoded>>,
+        options: SceneOptions,
     ) -> Scene {
         let mut scene = Scene {
             generation: next_stamp(),
@@ -390,6 +418,7 @@ impl Scene {
             decoded,
             owners: HashMap::new(),
             parents: HashMap::new(),
+            fp_groups: HashMap::new(),
             order: draw_order(PcbLayerId::F_CU),
             text_variables: text_variables.clone(),
             board_vars: (board.title_block.clone(), board.properties.clone()),
@@ -397,10 +426,11 @@ impl Scene {
             drill: Arc::new(marker::DrillMarks::of(board)),
             names: netname::Names::default(),
             nets: HashMap::new(),
+            options,
         };
         let vars = scene.text_variables.clone();
         let drill = scene.drill.clone();
-        let ctx = Context::new(board, &vars, &drill);
+        let ctx = Context::new(board, &vars, &drill, scene.options);
         for child in &board.children {
             if let BoardChild::Item(id) = child {
                 scene.add_owner(&ctx, *id);
@@ -436,7 +466,7 @@ impl Scene {
             let inspector = self.inspector.take();
             let decoded = std::mem::take(&mut self.decoded);
             let view = self.names.view();
-            *self = Scene::build_with_cache(board, text_variables, decoded);
+            *self = Scene::build_with_cache(board, text_variables, decoded, self.options);
             if let Some(mut inspector) = inspector {
                 inspector.set_text_variables(board, text_variables.clone());
                 let _ = self.inspector.set(inspector);
@@ -573,7 +603,8 @@ impl Scene {
         // The names of what changed, if the view shows them.
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
-        self.names.refresh(&Context::new(board, &vars, &drill));
+        self.names
+            .refresh(&Context::new(board, &vars, &drill, self.options));
     }
 
     /// Lays out the pad numbers and net names for a view of `viewport`
@@ -591,7 +622,7 @@ impl Scene {
         }
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
-        let ctx = Context::new(board, &vars, &drill);
+        let ctx = Context::new(board, &vars, &drill, self.options);
         let changed = self.names.lay_out(&ctx, viewport, scale, false);
         if changed {
             self.generation = next_stamp();
@@ -621,6 +652,9 @@ impl Scene {
                 top_level.insert(*owner);
             }
         }
+        let parents = &self.parents;
+        self.fp_groups
+            .retain(|id, _| !parents.get(id).is_some_and(|p| owners.contains(p)));
         self.parents.retain(|_, parent| !owners.contains(parent));
         self.names.forget(owners);
         self.images.retain(|image| !owners.contains(&image.owner));
@@ -640,7 +674,7 @@ impl Scene {
         }
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
-        let ctx = Context::new(board, &vars, &drill);
+        let ctx = Context::new(board, &vars, &drill, self.options);
         for owner in top_level {
             let drawn = self.add_owner(&ctx, owner);
             touched.extend(drawn);
@@ -698,6 +732,24 @@ impl Scene {
         self.layers.keys().chain(self.names.layers.keys()).copied()
     }
 
+    /// Every item with triangles in the scene, net-name layers included: the top-level items
+    /// that drew, the footprint children that drew for them, and the owners of the images.
+    pub fn drawn_items(&self) -> std::collections::HashSet<ItemId> {
+        let mut out = std::collections::HashSet::new();
+        for mesh in self.layers.values().chain(self.names.layers.values()) {
+            for span in mesh
+                .spans
+                .iter()
+                .filter(|s| !s.dead && s.indices.1 > s.indices.0)
+            {
+                out.insert(span.owner);
+                out.insert(span.item);
+            }
+        }
+        out.extend(self.images.iter().map(|i| i.owner));
+        out
+    }
+
     /// The footprint a footprint child belongs to.
     pub(crate) fn parent(&self, id: &ItemId) -> Option<ItemId> {
         self.parents.get(id).copied()
@@ -710,7 +762,10 @@ impl Scene {
 
     /// A group or generator the scene drew.
     pub(crate) fn group(&self, id: &ItemId) -> Option<&GroupInfo> {
-        self.owners.get(id).and_then(|o| o.group.as_ref())
+        self.owners
+            .get(id)
+            .and_then(|o| o.group.as_ref())
+            .or_else(|| self.fp_groups.get(id))
     }
 
     /// The triangles of `layer` drawn by the items `class` picks out, a mesh per class, each
@@ -821,6 +876,12 @@ impl Scene {
                 for child in fp.fields.iter().chain(&fp.points) {
                     self.parents.insert(*child, owner);
                 }
+                for child in &fp.groups {
+                    if let Some(group) = ctx.board.item(child).and_then(group_info) {
+                        self.parents.insert(*child, owner);
+                        self.fp_groups.insert(*child, group);
+                    }
+                }
                 draw_footprint(ctx, &mut sink, fp);
             }
             other => {
@@ -855,17 +916,7 @@ impl Scene {
                 net_items.push(id);
             }
         }
-        let group = match item {
-            BoardItem::Group(g) => Some(GroupInfo {
-                name: g.name.clone(),
-                members: g.members.clone(),
-            }),
-            BoardItem::Generator(g) => Some(GroupInfo {
-                name: String::new(),
-                members: g.members.clone(),
-            }),
-            _ => None,
-        };
+        let group = group_info(item);
         self.owners.insert(
             owner,
             OwnerInfo {
@@ -879,6 +930,21 @@ impl Scene {
             },
         );
         drawn
+    }
+}
+
+/// What selecting a group or generator draws; `None` for any other item.
+fn group_info(item: &BoardItem) -> Option<GroupInfo> {
+    match item {
+        BoardItem::Group(g) => Some(GroupInfo {
+            name: g.name.clone(),
+            members: g.members.clone(),
+        }),
+        BoardItem::Generator(g) => Some(GroupInfo {
+            name: String::new(),
+            members: g.members.clone(),
+        }),
+        _ => None,
     }
 }
 
@@ -963,6 +1029,7 @@ struct Context<'a> {
     drill: &'a marker::DrillMarks,
     /// The nets' display names, worked out the first time a net name is drawn.
     display_names: std::cell::OnceCell<netname::DisplayNames>,
+    options: SceneOptions,
 }
 
 impl<'a> Context<'a> {
@@ -970,6 +1037,7 @@ impl<'a> Context<'a> {
         board: &'a Board,
         variables: &'a BTreeMap<String, String>,
         drill: &'a marker::DrillMarks,
+        options: SceneOptions,
     ) -> Context<'a> {
         let mut enabled = LayerSet::new();
         for (layer, _) in board.layers.iter() {
@@ -983,6 +1051,7 @@ impl<'a> Context<'a> {
             copper_count: board.layers.copper_layer_count().max(2),
             drill,
             display_names: std::cell::OnceCell::new(),
+            options,
         }
     }
 
@@ -1153,8 +1222,63 @@ fn draw_item(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Option<&Footp
         BoardItem::DrillMap(map) => marker::draw_drill_map(ctx, sink, map),
         BoardItem::Barcode(b) => barcode::draw_barcode(ctx, sink, b, fp),
         BoardItem::ReferenceImage(i) => image::draw_image(ctx, sink, i),
-        BoardItem::Group(_) | BoardItem::Generator(_) | BoardItem::Constraint(_) => {}
+        BoardItem::Generator(g) => draw_via_stitch(ctx, sink, g),
+        BoardItem::Group(_) | BoardItem::Constraint(_) => {}
     }
+}
+
+/// `PCB_VIA_STITCH::ViewDraw`: the area's outline, 0.1 mm wide, with hairline ticks every
+/// 2 mm along each edge, 0.5 mm long and pointing towards the outline's centroid. Other
+/// generators draw nothing of their own.
+fn draw_via_stitch(ctx: &Context, sink: &mut Sink, g: &lf_board::Generator) {
+    if g.kind != lf_board::pcb_generator::GeneratorKind::ViaStitch {
+        return;
+    }
+    let Some(lf_board::pcb_generator::GeneratorValue::Chain(outline)) = g.properties.get("outline")
+    else {
+        return;
+    };
+    let pts: Vec<Point> = outline.points.iter().map(|p| point(*p)).collect();
+    let n = pts.len();
+    if n == 0 {
+        return;
+    }
+    let err = ctx.max_error;
+    let (tick_spacing, tick_length) = (2_000_000.0, 500_000.0);
+    let centroid = (
+        pts.iter().map(|p| p.0).sum::<f64>() / n as f64,
+        pts.iter().map(|p| p.1).sum::<f64>() / n as f64,
+    );
+    sink.draw(RenderLayer::ViaStitching, |m| {
+        m.add_polyline(&pts, outline.is_closed(), 100_000.0, err);
+        for i in 0..n {
+            let (p1, p2) = (pts[i], pts[(i + 1) % n]);
+            let edge = (p2.0 - p1.0, p2.1 - p1.1);
+            let len = edge.0.hypot(edge.1);
+            if len < 1.0 {
+                continue;
+            }
+            let dir = (edge.0 / len, edge.1 / len);
+            let mid = ((p1.0 + p2.0) / 2.0, (p1.1 + p2.1) / 2.0);
+            let perp = (-dir.1, dir.0);
+            let to_centre = (centroid.0 - mid.0, centroid.1 - mid.1);
+            let inward = if perp.0 * to_centre.0 + perp.1 * to_centre.1 >= 0.0 {
+                perp
+            } else {
+                (-perp.0, -perp.1)
+            };
+            let mut t = tick_spacing;
+            while t < len {
+                let base = (p1.0 + dir.0 * t, p1.1 + dir.1 * t);
+                let tip = (
+                    base.0 + inward.0 * tick_length,
+                    base.1 + inward.1 * tick_length,
+                );
+                m.add_segment(base, tip, f64::from(OUTLINE_WIDTH), err);
+                t += tick_spacing;
+            }
+        }
+    });
 }
 
 /// Draws a footprint's children, each filed under its own id as well as the footprint's, so
@@ -1206,7 +1330,7 @@ fn draw_track(ctx: &Context, sink: &mut Sink, track: &Track, mid: Option<Vector2
     let width = f64::from(track.width);
     let shape = |m: &mut Mesh, w: f64| {
         let (s, e) = (point(track.start), point(track.end));
-        match mid.and_then(|mid| ArcGeom::through(s, point(mid), e)) {
+        match mid.and_then(|mid| ArcGeom::track(s, point(mid), e)) {
             Some(arc) => m.add_arc(&arc, w, ctx.max_error),
             None => m.add_segment(s, e, w, ctx.max_error),
         }
@@ -1243,8 +1367,8 @@ fn via_flashes(via: &Via, layer: PcbLayerId) -> bool {
     }
 }
 
-/// `draw( const PCB_VIA* )`: the annular ring on each copper layer it flashes, the hole wall
-/// and the hole.
+/// `draw( const PCB_VIA* )`: the annular ring on each copper layer it flashes, the mask
+/// opening on each side it isn't tented, the hole wall and the hole.
 fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
     let center = point(via.position);
     // As `PCB_VIA::GetDrillValue` reads it, the net class is the board's default one: the
@@ -1256,12 +1380,48 @@ fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
             continue;
         }
         let width = f64::from(via.width(layer));
-        // `annular_width = KiROUND( ( width - drill ) / 2.0 )`, drawn as a ring out to the
-        // via's edge.
+        // `annular_width = KiROUND( ( width - drill ) / 2.0 )`, stroked as a circle that
+        // wide out to the via's edge, so a ring thinner than a pixel is drawn a pixel wide.
         let annular = ((width - drill) / 2.0).round();
         let outer = width / 2.0;
         sink.draw(RenderLayer::ViaCopper(layer), |m| {
-            m.add_ring(center, outer - annular, outer, ctx.max_error)
+            m.add_stroke_ring(center, outer - annular / 2.0, annular, ctx.max_error)
+        });
+    }
+    // On a mask layer it is on, `PCB_VIA::IsOnLayer`: reaching that side's copper and not
+    // tented there. The opening is the via's width and `GetSolderMaskExpansion`, the board's.
+    let ds = &ctx.board.design_settings;
+    let sides = [
+        (
+            PcbLayerId::F_MASK,
+            PcbLayerId::F_CU,
+            via.padstack.drill.start == PcbLayerId::F_CU,
+            via.padstack
+                .front_outer
+                .has_solder_mask
+                .unwrap_or(ds.tent_vias_front),
+        ),
+        (
+            PcbLayerId::B_MASK,
+            PcbLayerId::B_CU,
+            via.padstack.drill.end == PcbLayerId::B_CU,
+            via.padstack
+                .back_outer
+                .has_solder_mask
+                .unwrap_or(ds.tent_vias_back),
+        ),
+    ];
+    for (mask, copper, reaches, tented) in sides {
+        if !reaches || tented {
+            continue;
+        }
+        let width = via.width(copper);
+        let margin = ds
+            .solder_mask_expansion
+            .max(-via.width(via.layer_pair().0) / 2);
+        let radius = f64::from(width) / 2.0 + f64::from(margin);
+        sink.draw(RenderLayer::Board(mask), |m| {
+            m.add_circle(center, radius, ctx.max_error)
         });
     }
     netname::note_via(sink, via);
@@ -1392,10 +1552,16 @@ fn draw_pad(ctx: &Context, sink: &mut Sink, pad: &Pad, fp: Option<&Footprint>) {
         {
             continue;
         }
-        // The mask opening draws at the pad's size in filled mode; paste shrinks or grows.
+        // The mask opening draws at the pad's size in filled mode (unless drawn as plotted);
+        // paste shrinks or grows.
         let margin = if layer == PcbLayerId::F_PASTE || layer == PcbLayerId::B_PASTE {
             let m = solder_paste_margin(pad, layer, fp.map(|f| (f, &f.transform)), ctx.board);
             (m.x, m.y)
+        } else if ctx.options.as_plotted
+            && (layer == PcbLayerId::F_MASK || layer == PcbLayerId::B_MASK)
+        {
+            let m = solder_mask_expansion(pad, layer, fp.map(|f| (f, &f.transform)), ctx.board);
+            (m, m)
         } else {
             (0, 0)
         };
@@ -1513,6 +1679,8 @@ fn draw_shape(ctx: &Context, sink: &mut Sink, shape: &Shape, t: Option<Transform
     draw_shape_on(ctx, sink, shape, RenderLayer::Board(shape.layer));
     if let Some(mask) = mask_layer(shape.layer, shape.has_solder_mask) {
         let mut grown = shape.clone();
+        // A mask opening is solid whatever the line's style.
+        grown.stroke.style = lf_board::stroke_params::LineStyle::Solid;
         grown.stroke.width = grown
             .stroke
             .width
@@ -1525,40 +1693,106 @@ fn draw_shape(ctx: &Context, sink: &mut Sink, shape: &Shape, t: Option<Transform
 /// Draws a shape's outline and fill on `target`, through the sink's transform.
 fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLayer) {
     let err = ctx.max_error;
-    let width = f64::from(line_thickness(shape.stroke.width).max(0));
+    let thickness = line_thickness(shape.stroke.width).max(0);
+    let width = f64::from(thickness);
     let filled = shape.fill == FillMode::FilledShape;
     let (s, e) = (point(shape.start), point(shape.end));
+    let plot = &ctx.board.design_settings.plot_params;
+    let pattern = dashes::Pattern::new(
+        shape.stroke.style,
+        width,
+        plot.dashed_line_dash_ratio,
+        plot.dashed_line_gap_ratio,
+    );
+    if line_ending::has_endings(shape) {
+        use line_ending::{Body, ShapePoints};
+        let pts = match shape.kind {
+            ShapeKind::Segment => Some(ShapePoints::Two(s, e)),
+            ShapeKind::Arc => Some(ShapePoints::Three(s, point(shape.arc_mid), e)),
+            ShapeKind::Bezier => Some(ShapePoints::Four([
+                s,
+                point(shape.bezier_c1),
+                point(shape.bezier_c2),
+                e,
+            ])),
+            ShapeKind::Poly if shape.poly.outline_count() > 0 => {
+                let chain = shape.poly.outline(0);
+                let closed = chain.is_closed();
+                poly_contours(&shape.poly, err)
+                    .into_iter()
+                    .next()
+                    .map(|c| ShapePoints::Chain(c, closed))
+            }
+            _ => None,
+        };
+        if let Some(ended) = pts.and_then(|p| line_ending::ended(shape, p, thickness, err)) {
+            let rest = if shape.kind == ShapeKind::Poly {
+                poly_contours(&shape.poly, err)
+                    .into_iter()
+                    .skip(1)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let closed = shape.kind == ShapeKind::Poly && shape.is_closed();
+            sink.draw(target, |m| {
+                if filled && shape.kind == ShapeKind::Poly {
+                    m.add_polygons(&poly_contours(&shape.poly, err));
+                }
+                if let Some(p) = &pattern {
+                    // `makeShortenedBodyShapes`: a segment, an arc, a bezier's chain, or a
+                    // polygon's sides.
+                    let mut pieces = Vec::new();
+                    match &ended.body {
+                        Some(Body::Line(pts)) => match shape.kind {
+                            ShapeKind::Bezier => p.chain(pts, false, &mut pieces),
+                            ShapeKind::Poly => {
+                                for w in pts.windows(2) {
+                                    p.segment(w[0], w[1], &mut pieces);
+                                }
+                                if let (true, Some(a), Some(b)) = (closed, pts.last(), pts.first())
+                                {
+                                    p.segment(*a, *b, &mut pieces);
+                                }
+                            }
+                            _ => {
+                                if let (Some(a), Some(b)) = (pts.first(), pts.last()) {
+                                    p.segment(*a, *b, &mut pieces);
+                                }
+                            }
+                        },
+                        Some(Body::Arc(arc)) => p.arc(arc, &mut pieces),
+                        None => {}
+                    }
+                    for c in &rest {
+                        p.sides(c, &mut pieces);
+                    }
+                    for (a, b) in pieces {
+                        m.add_segment(a, b, width, err);
+                    }
+                } else {
+                    match &ended.body {
+                        Some(Body::Line(pts)) => m.add_polyline(pts, closed, width, err),
+                        Some(Body::Arc(arc)) => m.add_arc(arc, width, err),
+                        None => {}
+                    }
+                    for c in &rest {
+                        m.add_polyline(c, true, width, err);
+                    }
+                }
+                line_ending::draw_ends(m, &ended, thickness, err);
+            });
+            return;
+        }
+    }
+    if let Some(p) = &pattern {
+        draw_dashed(ctx, sink, shape, target, p, width);
+        return;
+    }
     match shape.kind {
         ShapeKind::Segment => sink.draw(target, |m| m.add_segment(s, e, width, err)),
         ShapeKind::Rectangle => {
-            let corners: Vec<Point> = if shape.corner_radius > 0 {
-                let (x0, x1) = (
-                    shape.start.x.min(shape.end.x),
-                    shape.start.x.max(shape.end.x),
-                );
-                let (y0, y1) = (
-                    shape.start.y.min(shape.end.y),
-                    shape.start.y.max(shape.end.y),
-                );
-                let size = Vector2I::new(x1.wrapping_sub(x0), y1.wrapping_sub(y0));
-                let centre = Vector2I::new(x0 + size.x / 2, y0 + size.y / 2);
-                transform_round_chamfered_rect_to_polygon(
-                    RectPlacement {
-                        position: centre,
-                        size,
-                        rotation: lf_geom::EdaAngle(0.0),
-                    },
-                    shape.corner_radius.min(size.x.min(size.y) / 2),
-                    (0.0, 0),
-                    0,
-                    err,
-                )
-                .into_iter()
-                .map(point)
-                .collect()
-            } else {
-                vec![s, (e.0, s.1), e, (s.0, e.1)]
-            };
+            let corners = rect_corners(shape, err);
             sink.draw(target, |m| {
                 if filled {
                     m.add_polygons(std::slice::from_ref(&corners));
@@ -1608,6 +1842,136 @@ fn draw_shape_on(ctx: &Context, sink: &mut Sink, shape: &Shape, target: RenderLa
             });
         }
     }
+}
+
+/// A rectangle's outline: its corners, or the points round its rounded corners.
+fn rect_corners(shape: &Shape, err: i32) -> Vec<Point> {
+    let (s, e) = (point(shape.start), point(shape.end));
+    if shape.corner_radius > 0 {
+        let (x0, x1) = (
+            shape.start.x.min(shape.end.x),
+            shape.start.x.max(shape.end.x),
+        );
+        let (y0, y1) = (
+            shape.start.y.min(shape.end.y),
+            shape.start.y.max(shape.end.y),
+        );
+        let size = Vector2I::new(x1.wrapping_sub(x0), y1.wrapping_sub(y0));
+        let centre = Vector2I::new(x0 + size.x / 2, y0 + size.y / 2);
+        transform_round_chamfered_rect_to_polygon(
+            RectPlacement {
+                position: centre,
+                size,
+                rotation: lf_geom::EdaAngle(0.0),
+            },
+            shape.corner_radius.min(size.x.min(size.y) / 2),
+            (0.0, 0),
+            0,
+            err,
+        )
+        .into_iter()
+        .map(point)
+        .collect()
+    } else {
+        vec![s, (e.0, s.1), e, (s.0, e.1)]
+    }
+}
+
+/// `draw( const PCB_SHAPE* )` for a dashed or dotted line: the fill if the shape has one, and
+/// the pattern along each of `MakeEffectiveShapesForStroking`'s edges, each piece a segment
+/// the line's width.
+fn draw_dashed(
+    ctx: &Context,
+    sink: &mut Sink,
+    shape: &Shape,
+    target: RenderLayer,
+    p: &dashes::Pattern,
+    width: f64,
+) {
+    let err = ctx.max_error;
+    let filled = shape.fill == FillMode::FilledShape;
+    let (s, e) = (point(shape.start), point(shape.end));
+    let mut pieces = Vec::new();
+    let mut fill: Vec<Vec<Point>> = Vec::new();
+    match shape.kind {
+        ShapeKind::Segment => p.segment(s, e, &mut pieces),
+        ShapeKind::Rectangle => {
+            let corners = rect_corners(shape, err);
+            if filled {
+                fill.push(corners.clone());
+            }
+            if shape.corner_radius > 0 {
+                // `ROUNDRECT`'s outline: its sides and its corners' arcs, each starting afresh.
+                let (x0, x1) = (s.0.min(e.0), s.0.max(e.0));
+                let (y0, y1) = (s.1.min(e.1), s.1.max(e.1));
+                let r = f64::from(shape.corner_radius).min((x1 - x0).min(y1 - y0) / 2.0);
+                use std::f64::consts::FRAC_PI_2;
+                let corner = |cx: f64, cy: f64, start: f64| ArcGeom {
+                    center: (cx, cy),
+                    radius: r,
+                    start,
+                    sweep: FRAC_PI_2,
+                };
+                p.segment((x0 + r, y0), (x1 - r, y0), &mut pieces);
+                p.arc(&corner(x1 - r, y0 + r, -FRAC_PI_2), &mut pieces);
+                p.segment((x1, y0 + r), (x1, y1 - r), &mut pieces);
+                p.arc(&corner(x1 - r, y1 - r, 0.0), &mut pieces);
+                p.segment((x1 - r, y1), (x0 + r, y1), &mut pieces);
+                p.arc(&corner(x0 + r, y1 - r, FRAC_PI_2), &mut pieces);
+                p.segment((x0, y1 - r), (x0, y0 + r), &mut pieces);
+                p.arc(&corner(x0 + r, y0 + r, std::f64::consts::PI), &mut pieces);
+            } else {
+                p.sides(&corners, &mut pieces);
+            }
+        }
+        ShapeKind::Arc => match ArcGeom::through(s, point(shape.arc_mid), e) {
+            Some(arc) => p.arc(&arc, &mut pieces),
+            None => p.segment(s, e, &mut pieces),
+        },
+        ShapeKind::Circle => {
+            let r = (e.0 - s.0).hypot(e.1 - s.1);
+            if filled {
+                sink.draw(target, |m| m.add_circle(s, r, err));
+            }
+            // `SHAPE_ARC( centre, GetEnd(), ANGLE_360 )`: a ring from the end point.
+            let ring = ArcGeom {
+                center: s,
+                radius: r,
+                start: (e.1 - s.1).atan2(e.0 - s.0),
+                sweep: std::f64::consts::TAU,
+            };
+            p.arc(&ring, &mut pieces);
+        }
+        ShapeKind::Poly => {
+            let contours = poly_contours(&shape.poly, err);
+            for c in &contours {
+                p.sides(c, &mut pieces);
+            }
+            if filled {
+                fill = contours;
+            }
+        }
+        ShapeKind::Bezier => {
+            let pts = bezier_points([s, point(shape.bezier_c1), point(shape.bezier_c2), e], err);
+            p.chain(&pts, false, &mut pieces);
+        }
+        ShapeKind::Ellipse | ShapeKind::EllipseArc => {
+            let arc = shape.kind == ShapeKind::EllipseArc;
+            let pts = shape.ellipse.points(arc, err);
+            if filled && !arc {
+                fill.push(pts.clone());
+            }
+            p.chain(&pts, !arc, &mut pieces);
+        }
+    }
+    sink.draw(target, |m| {
+        if !fill.is_empty() {
+            m.add_polygons(&fill);
+        }
+        for (a, b) in pieces {
+            m.add_segment(a, b, width, err);
+        }
+    });
 }
 
 /// `draw( const ZONE* )`: the stored fill of each layer, on that layer's zone layer (a

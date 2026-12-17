@@ -77,10 +77,10 @@
 # from our output. Classes and heads are as for [conversion_pending], and the resave test fails
 # in the same cases.
 [resave_pending]
-"vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb" = { class = "other", head = "kicad_pcb > footprint > dimension > gr_text > at", lines = 21446, digest = "43e6e66136e11af9", order = "06e70e7c9f0b68bd", reason = "KiCad writes a footprint dimension's text in the board frame but reads it back as the library frame (it formats the text as a gr_text, and reads one in a footprint with SetLibTextPos), so a dimension whose text position Update does not work out again (an aligned dimension in manual text mode, text_position_mode 2, or a radial dimension) moves when KiCad loads the file Leadframe wrote" }
+"vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb" = { class = "other", head = "kicad_pcb > footprint > dimension > gr_text > at", lines = 11824, digest = "60fe82659c88d7c1", order = "d4789335a2726a94", reason = "KiCad writes a footprint dimension's text in the board frame but reads it back as the library frame (it formats the text as a gr_text, and reads one in a footprint with SetLibTextPos), so a dimension whose text position Update does not work out again (an aligned dimension in manual text mode, text_position_mode 2, or a radial dimension) moves when KiCad loads the file Leadframe wrote. KiCad's resave also caches outline-font glyphs when the board's font (Lato) is installed, as it is on the oracle machines" }
 "vendor/kicad/demos/royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb" = { class = "other", head = "kicad_pcb > footprint > dimension > gr_text > at", lines = 2, digest = "e85564ef12c71586", order = "9bd3580e40311291", reason = "KiCad writes a footprint dimension's text in the board frame but reads it back as the library frame (it formats the text as a gr_text, and reads one in a footprint with SetLibTextPos), so a dimension whose text position Update does not work out again (an aligned dimension in manual text mode, text_position_mode 2, or a radial dimension) moves when KiCad loads the file Leadframe wrote" }
 "vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", lines = 4953, digest = "1da546284fe3742e", order = "740e22eb165cf04a", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported" }
-"vendor/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", lines = 7211, digest = "58308d4c49c0d8f2", order = "064c682b0a2a9e85", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported" }
+"vendor/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", lines = 8599, digest = "099bf28ae9765ff3", order = "3593b9696c59baf9", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported. KiCad's resave caches outline-font glyphs when the board's font (FreeMono) is installed, as it is on the oracle machines" }
 "vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb" = { class = "other", head = "kicad_pcb > segment > start", lines = 2176, digest = "af809457877c0b60", order = "5e0505dc54629cfa", reason = "KiCad gives some tracks another net on load: BOARD::BuildConnectivity runs CONNECTIVITY_DATA::Build, which calls CN_CONNECTIVITY_ALGO::PropagateNets, and propagateConnections sets every track in a cluster to the net of the cluster's pad (for segment 3cfcce3c the file says GND and KiCad says 17N1576). Leadframe keeps the file's net" }
 "vendor/kicad/qa/data/pcbnew/issue12609.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue12831.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
@@ -148,3 +148,102 @@
 "vendor/kicad/qa/data/pcbnew/line_ending_zone_flood/line_ending_zone_flood.kicad_pcb" = "legacy net classes, which KiCad moves to the project file"
 "vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb" = "legacy design rules in the setup, which KiCad moves to the project file"
 "vendor/kicad/qa/data/pcbnew/stonehenge.kicad_pcb" = "footprint field position drifts by 1 nm through the footprint rotation"
+
+# Layers `cargo xtask render-check` lets differ from KiCad's plot, by board and then by layer (its
+# standard name), each with why. Only genuine differences between KiCad's plot and its view go
+# here; a layer listed that passes fails the check.
+[render_exceptions]
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/issue14412.kicad_pcb"]
+"F.Mask" = "the board's solder mask minimum web width (0.5 mm): the plot joins mask openings closer than it (PlotSolderMaskLayer), the view draws each opening alone"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb"]
+"F.Mask" = "pads of negative size from an Allegro import, the layer's only items: the plot draws each as a square or circle a micrometre across, and the rasteriser counts the odd one that covers a sample of a pixel"
+"B.Mask" = "pads of negative size from an Allegro import, the layer's only items: the plot draws each as a square or circle a micrometre across, and the rasteriser counts the odd one that covers a sample of a pixel"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/soldermask_bridge_all_tracks.kicad_pcb"]
+"F.Cu" = "an NPTH pad as big as its hole: the plot leaves out copper of a round or oval NPTH pad whose size is its drill's (PlotLayer's SkipPlotNPTH_Pads), whatever the drill's shape; the view draws it, as PAD::FlashLayer only drops one with a matching drill shape"
+"B.Cu" = "an NPTH pad as big as its hole: the plot leaves out copper of a round or oval NPTH pad whose size is its drill's (PlotLayer's SkipPlotNPTH_Pads), whatever the drill's shape; the view draws it, as PAD::FlashLayer only drops one with a matching drill shape"
+
+[render_exceptions."vendor/kicad/qa/data/pcbnew/zone_filler.kicad_pcb"]
+"F.Mask" = "the board's solder mask minimum web width (1 mm): the plot joins mask openings closer than it (PlotSolderMaskLayer), the view draws each opening alone"
+"B.Mask" = "the board's solder mask minimum web width (1 mm): the plot joins mask openings closer than it (PlotSolderMaskLayer), the view draws each opening alone"
+
+# Layers `cargo xtask render-check` lets differ because of a known gap in Leadframe, by board and
+# then by layer, each with why. Each entry goes when the gap is closed: one for a layer that
+# passes fails the check.
+[render_gaps."vendor/kicad/demos/vme-wren/vme-wren.kicad_pcb"]
+"In2.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In4.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In7.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb"]
+"User.Drawings" = "the drill chart's cells are stale: KiCad rebuilds a generated table when it loads a board (RefreshGeneratedTables), which isn't ported, so Leadframe draws the cells the file holds"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/courtyard_via_layers/courtyard_via_layers.kicad_pcb"]
+"In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In2.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In3.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In4.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/ipc2581/round_unequal_drill.kicad_pcb"]
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/issue10697.kicad_pcb"]
+"In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/issue12964/issue12964.kicad_pcb"]
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/issue22010/issue22010.kicad_pcb"]
+"In2.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/issue24835/issue24835-min.kicad_pcb"]
+"In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In2.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/issue24865/issue24865.kicad_pcb"]
+"In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/odbpp/custom_pad_mask_split.kicad_pcb"]
+"F.Mask" = "a custom pad's mask margin: Leadframe draws a custom pad's primitives one by one and doesn't grow or shrink them by a margin, where KiCad merges and inflates them (PAD::TransformShapeToPolygon with a clearance)"
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/odbpp/pad_margin_shapes.kicad_pcb"]
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/padstacks.kicad_pcb"]
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb"]
+"F.Cu" = "a zone filled before KiCad 6, with a stroked fill: KiCad grows the stored fill by half the zone's minimum width when it reads it (InflateWithLinkedHoles), which needs polygon offsetting Leadframe doesn't have, so draws the fill as stored"
+"B.Cu" = "a zone filled before KiCad 6, with a stroked fill: KiCad grows the stored fill by half the zone's minimum width when it reads it (InflateWithLinkedHoles), which needs polygon offsetting Leadframe doesn't have, so draws the fill as stored"
+
+[render_gaps."vendor/kicad/qa/data/pcbnew/vme-wren.kicad_pcb"]
+"In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In2.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In3.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In4.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In5.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In6.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In7.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In8.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In9.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"In10.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+[render_gaps."target/corpus/kicad-yaml/neopixel_grid/neopixel_grid.kicad_pcb"]
+"F.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+"B.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
+
+# Layers on which `cargo xtask render-check` lets the mask for text in a font the oracle's
+# machine lacks hide more than 10% of what is drawn, by board and then by layer: the raised cap
+# and why. The rest of the layer is still compared at the usual tolerance. An entry whose layer
+# stays within 10% fails the check.
+[font_cap."vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb"]
+"F.Silkscreen" = { cap = 0.65, reason = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed (60% masked)" }
+"B.Silkscreen" = { cap = 0.80, reason = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed (73% masked)" }
+
+[font_cap."vendor/kicad/qa/data/pcbnew/issue14549.kicad_pcb"]
+"F.Silkscreen" = { cap = 0.55, reason = "text in Calibri, a proprietary font the board doesn't embed (49% masked)" }
+"B.Silkscreen" = { cap = 0.95, reason = "text in Calibri, a proprietary font the board doesn't embed (88% masked)" }
+"B.Mask" = { cap = 0.15, reason = "text in Calibri, a proprietary font the board doesn't embed (11% masked)" }
