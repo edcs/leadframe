@@ -133,11 +133,27 @@ describe('the measure tool', () => {
     const r = get(store.measure.ruler)!;
     expect(r.from.x).toBeCloseTo(raw.x, 6);
     expect(Math.hypot(r.from.x - a.x, r.from.y - a.y)).toBeGreaterThan(1e-4);
+    // The end too: with Shift held it is the raw point, without it the anchor.
+    const [qx, qy] = near(pads.at(-1)!.x, pads.at(-1)!.y);
+    const rawEnd = viewer.cursor(qx, qy, '') as { x: number; y: number };
+    store.setShift(false);
+    store.measure.leave();
+    store.measure.start();
+    store.setShift(true);
+    store.measure.click(px, py);
+    store.measure.move(qx, qy);
+    expect(get(store.measure.ruler)!.to.x - get(store.measure.ruler)!.from.x).not.toBeCloseTo(
+      pads.at(-1)!.x - a.x,
+      4,
+    );
     store.setShift(false);
     store.measure.leave();
     store.measure.start();
     store.measure.click(px, py);
     expect(get(store.measure.ruler)!.from.x).toBeCloseTo(a.x, 6);
+    store.measure.move(qx, qy);
+    expect(get(store.measure.ruler)!.to.x).toBeCloseTo(pads.at(-1)!.x, 6);
+    expect(Math.abs(rawEnd.x - pads.at(-1)!.x)).toBeGreaterThan(1e-4);
   });
 
   it('space_sets_origin_at_press_at_snapped_point: pressed, not released, and snapped', () => {
@@ -151,12 +167,18 @@ describe('the measure tool', () => {
     store.pointerAt({ x: near(b.x, b.y)[0], y: near(b.x, b.y)[1] });
     store.spaceReleased();
     expect(get(store.localOrigin)!.x).toBeCloseTo(a.x, 5);
-    // Pressed again with Shift held, it takes the point under the pointer unsnapped.
+    // KiCad binds only plain Space to the reset, so Shift matters only while the measure
+    // tool is on: then the origin takes the point under the pointer unsnapped.
     store.setShift(true);
+    store.spacePressed();
+    expect(get(store.localOrigin)!.x).toBeCloseTo(b.x, 5);
+    store.spaceReleased();
+    store.measure.start();
     store.spacePressed();
     const raw = viewer.cursor(...near(b.x, b.y), '') as { x: number; y: number };
     expect(get(store.localOrigin)!.x).toBeCloseTo(raw.x, 5);
     store.spaceReleased();
+    store.measure.leave();
     // A press that turns into a pan puts the earlier origin back.
     store.setShift(false);
     store.spacePressed();
@@ -176,6 +198,9 @@ describe('the measure tool', () => {
     expect(rel.dx).toBeCloseTo(abs.x - a.x, 4);
     expect(rel.dy).toBeCloseTo(abs.y - a.y, 4);
     expect(rel.dist).toBeCloseTo(Math.hypot(rel.dx, rel.dy), 6);
+    // The offset is the pointer's own distance from the anchor Space snapped to.
+    expect(Math.abs(rel.dx)).toBeGreaterThan(0.1);
+    expect(rel.dx).toBeCloseTo(abs.x - get(store.localOrigin)!.x, 4);
     // Y up flips the offset's Y, as the absolute one.
     store.setYUp(true);
     expect(get(store.localCursor)!.dy).toBeCloseTo(-rel.dy, 6);

@@ -61,6 +61,16 @@ test('status_bar_frame_switch', async ({ page, served }) => {
     'Local origin',
   ]);
   await origin(page).selectOption({ label: 'Local origin' });
+  // With the pointer on the origin itself, the cursor reads zero (to the pixel).
+  const at = await page.evaluate((o) => {
+    const s = (window as any).__leadframe.viewer.to_screen(o.x, o.y);
+    const r = document.querySelector('canvas')!.getBoundingClientRect();
+    return { px: r.left + s[0], py: r.top + s[1] };
+  }, there);
+  await page.mouse.move(at.px, at.py);
+  const zero = await cursor(page);
+  expect(Math.abs(zero.x)).toBeLessThan(0.1);
+  expect(Math.abs(zero.y)).toBeLessThan(0.1);
   await page.mouse.move(u.px, u.py);
   const back = await cursor(page);
   expect(back.x).toBeCloseTo(onPage.x - there.x, 2);

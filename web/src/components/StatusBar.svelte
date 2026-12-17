@@ -1,3 +1,8 @@
+<!--
+  Ported from KiCad: pcbnew/pcb_base_frame.cpp (PCB_BASE_FRAME::UpdateStatusBar)
+  Deliberate differences: the relative `dx dy dist` shows only while a local origin is set
+  (KiCad always shows it, from 0,0); the absolute x y is in the chosen frame.
+-->
 <script lang="ts">
   import { choiceOf, FRAME_NAMES, type FrameChoice } from '../lib/frame';
   import type { BoardStore } from '../lib/stores';

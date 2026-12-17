@@ -112,9 +112,7 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
  * Reset Local Coordinates does; the release only ends the press, which a pan may have taken. */
 export function handleKeyUp(e: KeyLike, store: BoardStore): void {
   if (e.key !== ' ') return;
-  if (spaceIsTheElements(e.target)) {
-    store.spacePanned();
-    return;
-  }
+  // Whatever has the focus, the release only ends the press. A pan says so itself
+  // (`spacePanned`, from the drag), so a release in a field doesn't undo the origin.
   store.spaceReleased();
 }

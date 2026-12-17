@@ -100,6 +100,10 @@
     }
     if (store) handleKey(e, store);
   }
+  function onwindowblur() {
+    space = false;
+    store?.windowBlurred();
+  }
   function onkeyup(e: KeyboardEvent) {
     store?.setShift(e.shiftKey);
     if (e.code === 'Space') space = false;
@@ -164,7 +168,7 @@
   });
 </script>
 
-<svelte:window {onkeydown} {onkeyup} />
+<svelte:window {onkeydown} {onkeyup} onblur={onwindowblur} />
 
 <div
   class="host"

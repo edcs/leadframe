@@ -578,10 +578,14 @@ export class BoardStore {
    * KiCad's Reset Local Coordinates puts it at the cursor position. If the press turns out to
    * pan, `spacePanned` puts the origin back. */
   spacePressed(): void {
-    if (this.spaceUndo) return;
+    // A press is a new press: a release that never came (window blur) leaves nothing behind.
+    this.spaceUndo = null;
     const p = this.hoverAt;
     if (!p) return;
-    const at = this.measure.snappedAt(p.x, p.y, this.shift);
+    // KiCad binds only plain Space to the reset; Shift matters only through the measure
+    // tool's forced cursor, so the origin goes unsnapped only while measuring.
+    const unsnapped = this.shift && get(this.measure.active);
+    const at = this.measure.snappedAt(p.x, p.y, unsnapped);
     if (!at) return;
     this.spaceUndo = { previous: get(this.localOrigin) };
     this.setLocalOrigin(at);
@@ -601,6 +605,12 @@ export class BoardStore {
       if (choiceOf(get(this.frame)) === 'local') this.setFrameChoice('page');
     }
     this.invalidate();
+  }
+
+  /** The window lost focus: key releases will not arrive, so no key is held. */
+  windowBlurred(): void {
+    this.spaceUndo = null;
+    this.setShift(false);
   }
 
   /** Space came up: the origin set at its press stays. */

@@ -208,6 +208,40 @@ describe('the local origin and the measure tool', () => {
     expect(get(store.localOrigin)).toBeNull();
   });
 
+  it('a missed Space release does not stick: a press after a blur, or a fresh press, sets the origin', () => {
+    store.pointerAt({ x: 100, y: 100 });
+    handleKey(key(' '), store);
+    // The release never came (window blur, alt-tab); the window says it lost focus.
+    store.windowBlurred();
+    store.pointerAt({ x: 200, y: 100 });
+    handleKey(key(' '), store);
+    expect(get(store.localOrigin)).toEqual({ x: 20, y: 10 });
+    // Even with no blur, a new press (not an auto-repeat) is a new press.
+    store.pointerAt({ x: 300, y: 100 });
+    handleKey(key(' '), store);
+    expect(get(store.localOrigin)).toEqual({ x: 30, y: 10 });
+    // An auto-repeat is not.
+    store.pointerAt({ x: 400, y: 100 });
+    handleKey(key(' ', { repeat: true }), store);
+    expect(get(store.localOrigin)).toEqual({ x: 30, y: 10 });
+  });
+
+  it('a Space release with focus in a field leaves the origin Space set', () => {
+    store.pointerAt({ x: 100, y: 100 });
+    handleKey(key(' '), store);
+    handleKeyUp(key(' ', { target: { tagName: 'INPUT', type: 'search' } }), store);
+    expect(get(store.localOrigin)).toEqual({ x: 10, y: 10 });
+  });
+
+  it('a pan that took the press puts back no origin, and a local frame with it', () => {
+    store.pointerAt({ x: 100, y: 100 });
+    handleKey(key(' '), store);
+    store.setFrameChoice('local');
+    store.spacePanned();
+    expect(get(store.localOrigin)).toBeNull();
+    expect(get(store.frame).origin).toBe('page');
+  });
+
   it('Space while typing or on a button is the field’s', () => {
     store.pointerAt({ x: 10, y: 10 });
     for (const tagName of ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON']) {
