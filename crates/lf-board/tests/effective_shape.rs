@@ -288,6 +288,113 @@ fn a_polygon_shape_is_filled_and_stroked() {
     assert!(!shape.collides_point(v(200_000, 800_000)));
 }
 
+fn round_rect(size: Vector2I, ratio: f64, turn: f64) -> Pad {
+    let mut pad = smd_pad(PadShape::RoundRect, size);
+    pad.padstack.set_round_rect_radius_ratio(ratio, F_CU);
+    pad.lib_orientation = lf_geom::EdaAngle(turn);
+    pad
+}
+
+#[test]
+fn a_round_rect_as_round_as_it_can_be_reaches_the_middle_of_its_ends() {
+    for (size, end) in [
+        (v(3 * MM, MM), v(1_499_000, 0)),
+        (v(MM, 3 * MM), v(0, 1_499_000)),
+    ] {
+        for turn in [0.0, 45.0, 90.0] {
+            let pad = BoardItem::Pad(Box::new(round_rect(size, 0.5, turn)));
+            let shape = shape_of(pad, F_CU, Flash::Always);
+            let end = end.rotate(lf_geom::EdaAngle(turn));
+            assert!(shape.collides_point(end), "{size:?} turned {turn}");
+            assert!(shape.collides_point(-end), "{size:?} turned {turn}");
+        }
+    }
+}
+
+#[test]
+fn a_round_rect_agrees_with_its_polygon_up_to_the_largest_radius() {
+    let none = |_: Vector2I| false;
+    for size in [
+        v(3 * MM, MM),
+        v(MM, 3 * MM),
+        v(3 * MM, 2 * MM),
+        v(2 * MM, 2 * MM),
+    ] {
+        for ratio in [0.1, 0.49, 0.499_999_9, 0.5] {
+            for turn in [0.0, 45.0, 90.0] {
+                let name = format!("{size:?}, {ratio}, turned {turn}");
+                check_agrees(&name, &round_rect(size, ratio, turn), &none);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_round_rect_whose_corners_meet_keeps_four_strokes() {
+    let shape = |size, ratio| {
+        let pad = BoardItem::Pad(Box::new(round_rect(size, ratio, 0.0)));
+        let mut all = parts(shape_of(pad, F_CU, Flash::Always));
+        (all.remove(0), all)
+    };
+    let ends = |strokes: Vec<Shape>, r: i32| -> Vec<(Vector2I, Vector2I)> {
+        let mut ends = Vec::new();
+        for stroke in strokes {
+            match stroke {
+                Shape::Segment { seg, width } => {
+                    assert_eq!(width, 2 * r);
+                    ends.push((seg.a, seg.b));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        ends
+    };
+    // Three points are left of a wide pad's corners, and two of a tall one's. KiCad's `CPoint`
+    // starts again after the last.
+    let (a, b) = (v(-MM, 0), v(MM, 0));
+    let (body, strokes) = shape(v(3 * MM, MM), 0.5);
+    assert!(matches!(body, Shape::Simple(_)));
+    assert_eq!(ends(strokes, MM / 2), [(a, b), (b, a), (a, a), (a, a)]);
+    let (a, b) = (v(0, MM), v(0, -MM));
+    let (body, strokes) = shape(v(MM, 3 * MM), 0.5);
+    assert!(matches!(body, Shape::Simple(_)));
+    assert_eq!(ends(strokes, MM / 2), [(a, b), (b, a), (a, b), (b, a)]);
+
+    // The radius of an odd side rounds up, past the middle.
+    let (body, strokes) = shape(v(3 * MM, MM + 1), 0.5);
+    assert!(matches!(body, Shape::Rect(_)));
+    let (x, r) = (999_999, 500_001);
+    let corners = [v(-x, -1), v(x, -1), v(x, 1), v(-x, 1)];
+    let sides: Vec<_> = (0..4).map(|i| (corners[i], corners[(i + 1) % 4])).collect();
+    assert_eq!(ends(strokes, r), sides);
+
+    // Near enough a circle is one.
+    for size in [v(MM, MM), v(MM + 198, MM)] {
+        let (body, strokes) = shape(size, 0.5);
+        assert!(matches!(body, Shape::Circle(c) if c.radius == MM / 2));
+        assert!(strokes.is_empty());
+    }
+    assert!(matches!(shape(v(MM + 200, MM), 0.5).0, Shape::Simple(_)));
+}
+
+#[test]
+fn a_pad_of_no_size_has_a_shape() {
+    use PadShape::{ChamferedRect, Circle, Oval, Rectangle, RoundRect, Trapezoid};
+    for kind in [Circle, Oval, Rectangle, Trapezoid, RoundRect, ChamferedRect] {
+        for size in [v(0, 0), v(MM, 0), v(0, MM), v(1, 1)] {
+            for ratio in [0.0, 0.25, 0.5] {
+                let mut pad = round_rect(size, ratio, 30.0);
+                pad.padstack.set_shape(kind, F_CU);
+                let shape = shape_of(BoardItem::Pad(Box::new(pad)), F_CU, Flash::Always);
+                assert!(
+                    !shape.collides_point(v(MM, MM)),
+                    "{kind:?}, {size:?}, {ratio}"
+                );
+            }
+        }
+    }
+}
+
 /// The distance from `p` to the nearest edge of a closed polygon, squared.
 fn edge_distance_sq(poly: &[Vector2I], p: Vector2I) -> i64 {
     (0..poly.len())
@@ -362,6 +469,16 @@ fn each_pad_shape_agrees_with_its_polygon() {
         .set_chamfer_positions(lf_geom::shape_polygon::RECT_CHAMFER_TOP_LEFT, F_CU);
     chamfered.padstack.set_round_rect_radius_ratio(0.0, F_CU);
     check_agrees("chamfered", &chamfered, &none);
+    // With the other corners as round as they can be.
+    for size in [v(3 * MM, 2 * MM), v(2 * MM, 3 * MM)] {
+        for turn in [0.0, 45.0] {
+            let mut rounded = chamfered.clone();
+            rounded.padstack.set_size(size, F_CU);
+            rounded.padstack.set_round_rect_radius_ratio(0.5, F_CU);
+            rounded.lib_orientation = lf_geom::EdaAngle(turn);
+            check_agrees("rounded and chamfered", &rounded, &none);
+        }
+    }
 
     // A rectangular anchor and a filled rectangle beside it.
     let mut custom = smd_pad(PadShape::Custom, v(MM, MM));
