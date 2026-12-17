@@ -43,12 +43,17 @@ test('status_bar_frame_switch', async ({ page, served }) => {
   expect(parseFloat((await posX.textContent())!)).toBeCloseTo(u.x - 62.23, 4);
 
   // Space sets the local origin under the pointer; the picker offers it, and the cursor
-  // there reads zero.
+  // reads from it.
   // A click on the board takes the keys back from the Y up box.
   await page.mouse.click(u.px + 40, u.py + 30);
   await page.keyboard.press('Escape');
-  const there = await cursor(page);
   await page.keyboard.press('Space');
+  // The press snaps to an anchor near the pointer, so the origin is read back.
+  const there = await page.evaluate(() => {
+    let o: { x: number; y: number } | null = null;
+    (window as any).__leadframe.store.localOrigin.subscribe((v: any) => (o = v))();
+    return o!;
+  });
   await expect(origin(page).locator('option')).toHaveText([
     'Page',
     'Drill/place origin',
@@ -56,11 +61,9 @@ test('status_bar_frame_switch', async ({ page, served }) => {
     'Local origin',
   ]);
   await origin(page).selectOption({ label: 'Local origin' });
-  await expect(page.locator('footer .cursor-x')).toHaveText(/^x -?0\.000$/);
-  await expect(page.locator('footer .cursor-y')).toHaveText(/^y -?0\.000$/);
   await page.mouse.move(u.px, u.py);
   const back = await cursor(page);
-  expect(back.x).toBeCloseTo(onPage.x - 62.23 - there.x, 2);
+  expect(back.x).toBeCloseTo(onPage.x - there.x, 2);
 
   // Space while typing in the search box types a space, and leaves the origin alone.
   const search = page.getByRole('searchbox', { name: 'Search the board' });
@@ -106,4 +109,42 @@ test('measure_pad_to_pad_matches_api', async ({ page, served, agent }) => {
   await expect(page.getByRole('region', { name: 'Measurement' })).toHaveCount(0);
   await page.mouse.click(a.x, a.y);
   await expect(page.getByRole('region', { name: 'Properties' }).locator('h3')).toHaveCount(1);
+});
+
+test('shift_measure_angle_is_a_multiple_of_45', async ({ page, served }) => {
+  await openApp(page, served);
+  const [a, b] = await twoPads(page);
+  await page.locator('canvas').hover();
+  await page.keyboard.press('Control+Shift+M');
+  await expect(page.getByRole('region', { name: 'Measurement' })).toBeVisible();
+  // Across the board: from one pad to a far, off-axis point, with Shift held.
+  await page.mouse.click(a.x, a.y);
+  await page.keyboard.down('Shift');
+  await page.mouse.move(b.x + 37, b.y + 11, { steps: 4 });
+  await page.mouse.click(b.x + 37, b.y + 11);
+  await page.keyboard.up('Shift');
+  const angle = parseFloat((await readout(page, 'Angle').textContent())!);
+  expect(Math.abs(angle) % 45).toBeCloseTo(0, 1);
+  // Distance is not the pointer's: the 45 degree line keeps a coordinate's size, not the length.
+  const dx = parseFloat((await readout(page, 'dx').textContent())!);
+  const dy = parseFloat((await readout(page, 'dy').textContent())!);
+  expect(Math.abs(dx) === 0 || Math.abs(dy) === 0 || Math.abs(Math.abs(dx) - Math.abs(dy)) < 1e-3).toBe(true);
+});
+
+test('status_bar_shows_both_coordinates', async ({ page, served }) => {
+  await openApp(page, served);
+  const u = await spot(page, REF);
+  await page.mouse.move(u.px, u.py);
+  await expect(page.locator('footer .cursor-x')).toBeVisible();
+  await expect(page.locator('footer .local-dx')).toHaveCount(0);
+  await page.mouse.click(u.px + 40, u.py + 30);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Space');
+  await page.mouse.move(u.px + 100, u.py + 60);
+  const x = (await cursor(page)).x;
+  const dx = parseFloat((await page.locator('footer .local-dx').textContent())!.replace('dx ', ''));
+  const dist = parseFloat((await page.locator('footer .local-dist').textContent())!.replace('dist ', ''));
+  expect(dx).toBeGreaterThan(0);
+  expect(dist).toBeGreaterThan(dx - 0.001);
+  expect(x).toBeGreaterThan(0);
 });

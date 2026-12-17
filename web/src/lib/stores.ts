@@ -233,6 +233,9 @@ export class BoardStore {
   readonly selectedAt = writable<{ x: number; y: number } | null>(null);
   /** The pointer over the board, in mm in `frame`. */
   readonly cursor = writable<{ x: number; y: number } | null>(null);
+  /** The pointer's offset from the local origin, with the distance, in mm: KiCad's status bar
+   * `dx dy dist`. Null until a local origin is set. Y follows the frame's Y up. */
+  readonly localCursor = writable<{ dx: number; dy: number; dist: number } | null>(null);
   /** Bumped whenever the picture changes, so overlays redraw. */
   readonly redraw = writable(0);
 
@@ -261,8 +264,10 @@ export class BoardStore {
   private pickMore: HitSummary[] = [];
   /** The board point the pointer was last over, in page mm. */
   private pointerPage: Point | null = null;
-  /** Space is down, and has not panned: its release sets the local origin. */
-  private spaceArmed = false;
+  /** Space set the local origin and is still down: what it replaced, to put back if it pans. */
+  private spaceUndo: { previous: Point | null } | null = null;
+  /** Shift is held. */
+  private shift = false;
   /** For a selected group, the item the click landed on, such as a grouped footprint: what
    * `R` turns. */
   private selectedFrom: string | null = null;
@@ -526,6 +531,15 @@ export class BoardStore {
   /** Reads the cursor in the frame: after the pointer moves or the frame changes. */
   private readCursor(): void {
     const p = this.pointerPage;
+    const o = get(this.localOrigin);
+    if (p && o) {
+      const flip = get(this.frame).y_up ? -1 : 1;
+      const dx = toNm(p.x - o.x);
+      const dy = toNm((p.y - o.y) * flip);
+      this.localCursor.set({ dx, dy, dist: Math.hypot(dx, dy) });
+    } else {
+      this.localCursor.set(null);
+    }
     try {
       this.cursor.set(p ? this.viewer.to_frame(p.x, p.y, frameJson(get(this.frame))) : null);
     } catch {
@@ -548,32 +562,50 @@ export class BoardStore {
   setLocalOrigin(at: Point): void {
     const p = { x: toNm(at.x), y: toNm(at.y) };
     this.localOrigin.set(p);
+    this.readCursor();
     const f = get(this.frame);
     if (choiceOf(f) === 'local') this.frame.set(frameFor('local', f.y_up ?? false, p));
   }
 
-  /** Space went down. Its release sets the local origin, unless it panned meanwhile. */
+  /** Shift went down or up: the measure tool constrains and stops snapping, and Space sets
+   * the origin unsnapped. */
+  setShift(shift: boolean): void {
+    this.shift = shift;
+    this.measure.setShift(shift);
+  }
+
+  /** Space went down: the local origin goes at the snapped point under the pointer now, as
+   * KiCad's Reset Local Coordinates puts it at the cursor position. If the press turns out to
+   * pan, `spacePanned` puts the origin back. */
   spacePressed(): void {
-    this.spaceArmed = true;
+    if (this.spaceUndo) return;
+    const p = this.hoverAt;
+    if (!p) return;
+    const at = this.measure.snappedAt(p.x, p.y, this.shift);
+    if (!at) return;
+    this.spaceUndo = { previous: get(this.localOrigin) };
+    this.setLocalOrigin(at);
+    this.invalidate();
   }
 
   /** Space and a drag panned: this press is the pan's, not the local origin's. */
   spacePanned(): void {
-    this.spaceArmed = false;
-  }
-
-  /** Space came up: the local origin goes under the pointer, as KiCad's Space puts it. */
-  spaceReleased(): void {
-    const armed = this.spaceArmed;
-    this.spaceArmed = false;
-    const p = this.hoverAt;
-    if (!armed || !p) return;
-    try {
-      this.setLocalOrigin(this.viewer.cursor(p.x, p.y, ''));
-    } catch {
-      // No board point under the pointer: nothing to set.
+    const undo = this.spaceUndo;
+    this.spaceUndo = null;
+    if (!undo) return;
+    if (undo.previous) {
+      this.setLocalOrigin(undo.previous);
+    } else {
+      this.localOrigin.set(null);
+      this.readCursor();
+      if (choiceOf(get(this.frame)) === 'local') this.setFrameChoice('page');
     }
     this.invalidate();
+  }
+
+  /** Space came up: the origin set at its press stays. */
+  spaceReleased(): void {
+    this.spaceUndo = null;
   }
 
   // The pick list.

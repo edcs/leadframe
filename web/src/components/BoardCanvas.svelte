@@ -51,6 +51,7 @@
       document.activeElement.blur();
     }
     canvas.setPointerCapture(e.pointerId);
+    store?.setShift(e.shiftKey);
     panning = e.button === 1 || (e.button === 0 && space);
     pointer.down({ ...local(e), button: e.button, space });
     e.preventDefault();
@@ -58,6 +59,7 @@
   function onpointermove(e: PointerEvent) {
     if (!pointer || !store || !viewer) return;
     const p = local(e);
+    store.setShift(e.shiftKey);
     pointer.move(p);
     store.pointerAt(p);
   }
@@ -80,6 +82,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
+    store?.setShift(e.shiftKey);
     // Esc during a drag abandons it and does nothing else.
     if (e.key === 'Escape' && pointer?.escape()) {
       e.preventDefault();
@@ -98,6 +101,7 @@
     if (store) handleKey(e, store);
   }
   function onkeyup(e: KeyboardEvent) {
+    store?.setShift(e.shiftKey);
     if (e.code === 'Space') space = false;
     if (store) handleKeyUp(e, store);
   }
