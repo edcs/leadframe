@@ -38,10 +38,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use lf_board::{Board, KicadT, PcbLayerId};
+use lf_conformance::Allowlist;
 use lf_conformance::oracle;
-use lf_conformance::{Allowlist, Manifest};
 use lf_render::LayerMask;
 use lf_render::offscreen::{self, Options, RgbaImage, View};
+
+use crate::sets::{Set, boards, parse_args, stale_boards};
+
+/// The list of the CI set.
+const CI_SET: &str = "corpus/render.toml";
 
 /// The most pixels that may differ in coverage, over the pixels KiCad covers (exit criterion 2).
 pub const TOLERANCE: f64 = 0.005;
@@ -127,108 +132,6 @@ pub fn missing_types(held: &BTreeSet<KicadT>) -> Vec<KicadT> {
         .filter(|t| !held.contains(t))
         .copied()
         .collect()
-}
-
-/// Which boards to check.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Set {
-    /// `corpus/render.toml`: the CI set.
-    Ci,
-    Tier1,
-    Tier2,
-    /// Tiers 1 and 2.
-    All,
-    /// One board, by its path.
-    Board(String),
-}
-
-/// The arguments: `[--set ci|tier1|tier2|all] [--board <path>]`.
-pub fn parse_args(args: &[String]) -> Result<Set, String> {
-    let mut set = Set::Ci;
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--set" => {
-                set = match it.next().map(String::as_str) {
-                    Some("ci") => Set::Ci,
-                    Some("tier1") => Set::Tier1,
-                    Some("tier2") => Set::Tier2,
-                    Some("all") => Set::All,
-                    other => {
-                        return Err(format!(
-                            "--set takes ci, tier1, tier2 or all, not {other:?}"
-                        ));
-                    }
-                }
-            }
-            "--board" => {
-                let path = it.next().ok_or("--board takes a board's path")?;
-                set = Set::Board(path.clone());
-            }
-            other => return Err(format!("unknown argument {other:?}")),
-        }
-    }
-    Ok(set)
-}
-
-/// The boards a set holds, as paths from the workspace root.
-fn boards(root: &Path, set: &Set) -> Result<Vec<String>, String> {
-    let tier = |n: u8| -> Result<Vec<String>, String> {
-        let manifest = match n {
-            1 => Manifest::load(root)?,
-            _ => Manifest::load_tier2(root)?,
-        };
-        Ok(manifest
-            .boards
-            .into_iter()
-            .filter(|b| b.tier == n)
-            .map(|b| b.path)
-            .collect())
-    };
-    Ok(match set {
-        Set::Ci => ci_set(root)?,
-        Set::Tier1 => tier(1)?,
-        Set::Tier2 => tier(2)?,
-        Set::All => {
-            let mut all = tier(1)?;
-            all.extend(tier(2)?);
-            all
-        }
-        Set::Board(path) => vec![path.clone()],
-    })
-}
-
-/// Where `cargo xtask corpus` builds the tier-2 boards, as a prefix of their paths.
-const TIER2_DIR: &str = "target/corpus/";
-
-/// The allowlist entries, as `(table, board)`, for a board that no set names. Entries for a
-/// board outside the set being checked are otherwise left alone: [`check_board`] finds the
-/// stale ones of the boards it checks. Without the tier-2 list (kicad-yaml not built here)
-/// a tier-2 board can't be told from one that was dropped, so it passes.
-fn unknown_boards<'a>(
-    listed: impl IntoIterator<Item = (&'a str, &'a str)>,
-    known: &BTreeSet<String>,
-    tier2_built: bool,
-) -> Vec<String> {
-    listed
-        .into_iter()
-        .filter(|(_, board)| !known.contains(*board))
-        .filter(|(_, board)| tier2_built || !board.starts_with(TIER2_DIR))
-        .map(|(table, board)| format!("{board}: [{table}] lists a board no set holds"))
-        .collect()
-}
-
-/// `corpus/render.toml`'s boards.
-pub fn ci_set(root: &Path) -> Result<Vec<String>, String> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct RenderSet {
-        boards: Vec<String>,
-    }
-    let path = root.join("corpus/render.toml");
-    let text = fs::read_to_string(&path).map_err(|e| format!("reading {path:?}: {e}"))?;
-    let set: RenderSet = toml::from_str(&text).map_err(|e| format!("parsing {path:?}: {e}"))?;
-    Ok(set.boards)
 }
 
 /// How one layer compares: the pixels each side covers, and those covered on one side only,
@@ -985,16 +888,13 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let out_dir = root.join("target/tmp/render-check");
     fs::remove_dir_all(&out_dir).ok();
     let mut tally = Tally::default();
-    for rel in &boards(root, &set)? {
+    for rel in &boards(root, &set, CI_SET)? {
         if let Err(e) = check_board(root, rel, &allow, oracle.as_ref(), &out_dir, &mut tally) {
             tally.failures.push(format!("{rel}: {e}"));
         }
     }
     // `check_board` reports the exceptions of the boards it checks that are no longer needed;
     // one for a board no set names is stale too.
-    let mut known: BTreeSet<String> = boards(root, &Set::All)?.into_iter().collect();
-    known.extend(ci_set(root)?);
-    let tier2_built = Manifest::tier2_path(root).exists();
     let mut listed: Vec<(&str, &str)> = Vec::new();
     listed.extend(
         allow
@@ -1009,9 +909,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
             .map(|b| ("render_gaps", b.as_str())),
     );
     listed.extend(allow.font_cap.keys().map(|b| ("font_cap", b.as_str())));
-    tally
-        .failures
-        .extend(unknown_boards(listed, &known, tier2_built));
+    tally.failures.extend(stale_boards(root, CI_SET, listed)?);
     // The CI set stands in for the corpus in the Oracle workflow: it must hold every type.
     let missing = missing_types(&tally.types);
     if set == Set::Ci && tally.skipped == 0 && !missing.is_empty() {
@@ -1421,27 +1319,6 @@ mod tests {
         assert!(font_cap_check(0.89, Some(0.95)).is_err());
     }
 
-    /// An entry for a board outside the set checked is left alone, even a tier-2 board that
-    /// isn't built here; one for a board no set names fails.
-    #[test]
-    fn only_entries_for_boards_no_set_names_are_stale() {
-        let tier2 = "target/corpus/kicad-yaml/neopixel_grid/neopixel_grid.kicad_pcb";
-        let tier1 = "vendor/kicad/demos/flat_hierarchy/flat_hierarchy.kicad_pcb";
-        let gone = "vendor/kicad/demos/gone/gone.kicad_pcb";
-        // `--set ci` on a machine without kicad-yaml: the corpus is tier 1 and render.toml.
-        let known: BTreeSet<String> = [tier1.to_string()].into();
-        assert!(unknown_boards([("render_gaps", tier2)], &known, false).is_empty());
-        assert!(unknown_boards([("render_gaps", tier1)], &known, false).is_empty());
-        assert_eq!(
-            unknown_boards([("render_exceptions", gone)], &known, false),
-            [format!(
-                "{gone}: [render_exceptions] lists a board no set holds"
-            )]
-        );
-        // With the tier-2 list built, a tier-2 board it doesn't hold is stale too.
-        assert_eq!(unknown_boards([("font_cap", tier2)], &known, true).len(), 1);
-    }
-
     /// A circle narrower than its line is masked half a line beyond what Leadframe draws; a
     /// wider one isn't.
     #[test]
@@ -1572,17 +1449,5 @@ mod tests {
     fn plot_file_names_follow_kicad() {
         assert_eq!(file_suffix(" F.Silkscreen "), "F_Silkscreen");
         assert_eq!(file_suffix("top/layer: 50%"), "top_layer_ 50_");
-    }
-
-    #[test]
-    fn args_pick_a_set() {
-        let args = |a: &[&str]| parse_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(args(&[]).unwrap(), Set::Ci);
-        assert_eq!(args(&["--set", "all"]).unwrap(), Set::All);
-        assert_eq!(
-            args(&["--board", "a.kicad_pcb"]).unwrap(),
-            Set::Board("a.kicad_pcb".into())
-        );
-        assert!(args(&["--set", "every"]).is_err());
     }
 }
