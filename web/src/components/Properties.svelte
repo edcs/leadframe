@@ -1,39 +1,52 @@
 <script lang="ts">
+  import { itemTitle, propertyRows } from '../lib/selection';
   import type { BoardStore } from '../lib/stores';
 
   let { store }: { store: BoardStore } = $props();
+  const detail = store.detail;
   const footprints = store.footprints;
-  const selection = store.selection;
   const selectedAt = store.selectedAt;
+  const positionFrame = store.positionFrame;
 
-  const fp = $derived($footprints.find((f) => f.id === $selection) ?? null);
-  const fmt = (v: number) => v.toFixed(3);
+  // A dragged footprint shows where it is drawn until the move lands; the preview is in page
+  // millimetres, so only in the page frame.
+  const rows = $derived(
+    $detail ? propertyRows($detail, $positionFrame === null ? $selectedAt : null) : [],
+  );
+  const title = $derived($detail ? itemTitle($detail, $footprints) : '');
+  /** The footprint that moves and turns with the selection: itself, or its owner. */
+  const footprint = $derived.by(() => {
+    const d = $detail;
+    if (!d) return null;
+    const id = d.kind === 'footprint' ? d.id : d.owner;
+    return $footprints.find((f) => f.id === id) ?? null;
+  });
 </script>
 
 <section aria-label="Properties">
   <h2>Properties</h2>
-  {#if fp}
-    <dl>
-      <dt>Reference</dt>
-      <dd class="mono">{fp.reference}</dd>
-      <dt>Value</dt>
-      <dd>{fp.value}</dd>
-      <dt>Layer</dt>
-      <dd class="mono">{fp.layer}</dd>
-      <dt>X</dt>
-      <dd class="mono">{fmt($selectedAt?.x ?? fp.x)} mm</dd>
-      <dt>Y</dt>
-      <dd class="mono">{fmt($selectedAt?.y ?? fp.y)} mm</dd>
-      <dt>Angle</dt>
-      <dd class="mono">{fp.angle.toFixed(1)}&deg;</dd>
-      <dt>Pads</dt>
-      <dd class="mono">{fp.pad_count}</dd>
-    </dl>
-    <div class="actions">
-      <button onclick={() => store.rotateSelected()}>Rotate 90&deg; <kbd>R</kbd></button>
+  {#if $detail}
+    <h3>{title}</h3>
+    <div class="scroll">
+      <dl>
+        {#each rows as row, i (i)}
+          <dt>{row.name}</dt>
+          <dd class="mono" data-property={row.name}>{row.value}</dd>
+        {/each}
+      </dl>
     </div>
+    {#if footprint}
+      <div class="actions">
+        <button onclick={() => store.rotateSelected()}>
+          Rotate {$detail.kind === 'footprint' ? '' : `${footprint.reference} `}90&deg; <kbd>R</kbd>
+        </button>
+      </div>
+    {/if}
   {:else}
-    <p>Select a footprint on the board or in the list. Drag it to move it.</p>
+    <p>
+      Select an item on the board, or a footprint in the list. Where items overlap, choose one
+      from the list that opens. Drag a footprint, or one of its pads, to move it.
+    </p>
   {/if}
 </section>
 
@@ -46,21 +59,32 @@
     color: var(--text-dim);
     border-bottom: 1px solid var(--line);
   }
+  h3 {
+    margin: 0;
+    padding: var(--sp-3) var(--sp-5) 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .scroll {
+    max-height: 40vh;
+    overflow-y: auto;
+  }
   dl {
     display: grid;
-    grid-template-columns: 72px 1fr;
+    grid-template-columns: minmax(0, 11fr) minmax(0, 14fr);
+    column-gap: var(--sp-4);
     margin: 0;
     padding: var(--sp-3) var(--sp-5);
     row-gap: var(--sp-2);
   }
   dt {
     color: var(--text-dim);
+    overflow-wrap: anywhere;
   }
   dd {
     margin: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .actions {
     padding: var(--sp-3) var(--sp-5) var(--sp-5);

@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { readFileSync } from 'node:fs';
+import { get } from 'svelte/store';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+import type { FoundItems, Geometry, ItemDetail } from './api';
+import {
+  choiceNote,
+  footprintOf,
+  hitTitle,
+  itemTitle,
+  menuKey,
+  propertyRows,
+  trackLength,
+  type PropertyRow,
+} from './selection';
+import { BoardStore, type ViewerLike } from './stores';
+import { FakeLink } from './testing';
+import init, { Viewer } from './wasm/lf_wasm.js';
+
+const DIR = new URL('./wasm/', import.meta.url);
+const BOARD = new URL(
+  '../../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb',
+  import.meta.url,
+);
+
+/** The footprint block with this UUID, as the server sends it in a change set. */
+function footprintBlock(text: string, uuid: string): string {
+  const block = [...text.matchAll(/^\t\(footprint [\s\S]*?^\t\)$/gm)]
+    .map((m) => m[0])
+    .find((b) => b.includes(`(uuid "${uuid}")`));
+  if (!block) throw new Error(`no footprint ${uuid}`);
+  return block;
+}
+
+/** The block with its anchor moved `dx` mm along X. */
+function shifted(block: string, dx: number): string {
+  return block.replace(
+    /^\t\t\(at ([-\d.]+) ([-\d.]+)( [-\d.]+)?\)$/m,
+    (_, x: string, y: string, a?: string) => `\t\t(at ${Number(x) + dx} ${y}${a ?? ''})`,
+  );
+}
+
+const value = (rows: PropertyRow[], name: string) => rows.find((r) => r.name === name)?.value;
+
+let text: string;
+
+beforeAll(async () => {
+  await init({ module_or_path: readFileSync(new URL('lf_wasm_bg.wasm', DIR)) });
+  text = readFileSync(BOARD, 'utf8');
+});
+
+describe('the selection on a live board', () => {
+  let viewer: Viewer;
+  let store: BoardStore;
+  let u1: string;
+  let pad: string;
+
+  beforeEach(() => {
+    viewer = Viewer.headless(800, 600);
+    store = new BoardStore({ viewer: viewer as unknown as ViewerLike, link: new FakeLink() });
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 0, text, text_variables: {} });
+    u1 = (viewer.footprints() as { id: string; reference: string }[]).find((f) => f.reference === 'U1')!.id;
+    const pads = viewer.find(JSON.stringify({ kinds: ['pad'], footprint: 'U1', limit: 1 }), '') as FoundItems;
+    pad = pads.items[0].id;
+  });
+
+  it('selection_follows_change_set', () => {
+    store.select(pad);
+    const before = get(store.detail)!;
+    expect(before.kind).toBe('pad');
+    const x0 = Number(value(propertyRows(before), 'Position X')?.replace(' mm', ''));
+
+    store.handleFrame({
+      type: 'change_set',
+      board: 'b',
+      revision: 1,
+      origin: { kind: 'agent', client: 'claude' },
+      items: [{ id: u1, deleted: false, sexpr: shifted(footprintBlock(text, u1), 10) }],
+    });
+
+    expect(get(store.selection)).toBe(pad);
+    const after = get(store.detail)!;
+    expect(after.id).toBe(pad);
+    expect(value(propertyRows(after), 'Position X')).toBe(`${(x0 + 10).toFixed(4).replace(/\.?0+$/, '')} mm`);
+  });
+
+  it('selection_clears_on_removal', () => {
+    store.select(pad);
+    expect(get(store.detail)).not.toBeNull();
+    // A resync whose board no longer has U1, nor so its pad.
+    const without = text.replace(footprintBlock(text, u1), '');
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 3, text: without, text_variables: {} });
+    expect(get(store.selection)).toBeNull();
+    expect(get(store.detail)).toBeNull();
+  });
+
+  it('describes any item in the frame the store holds, the page frame by default', () => {
+    store.select(pad);
+    const page = Number(value(propertyRows(get(store.detail)!), 'Position X')?.replace(' mm', ''));
+    store.positionFrame.set({ origin: [100, 0] });
+    const moved = Number(value(propertyRows(get(store.detail)!), 'Position X')?.replace(' mm', ''));
+    expect(moved).toBeCloseTo(page - 100, 6);
+  });
+
+  it('drags and rotates a pad’s footprint', () => {
+    expect(footprintOf(viewer as unknown as ViewerLike, pad)).toBe(u1);
+    expect(footprintOf(viewer as unknown as ViewerLike, u1)).toBe(u1);
+    const track = (viewer.find(JSON.stringify({ kinds: ['track'], limit: 1 }), '') as FoundItems).items[0].id;
+    expect(footprintOf(viewer as unknown as ViewerLike, track)).toBeNull();
+  });
+
+  it('names the selected item', () => {
+    store.select(pad);
+    expect(itemTitle(get(store.detail)!, get(store.footprints))).toBe('Pad U1.1');
+    store.select(u1);
+    expect(itemTitle(get(store.detail)!, get(store.footprints))).toBe('Footprint U1');
+  });
+});
+
+describe('properties', () => {
+  const track: ItemDetail = {
+    id: 't',
+    kind: 'track',
+    properties: [
+      { name: 'Layer', value: 'F.Cu' },
+      { name: 'Net', value: 'VCC' },
+      { name: 'Width', unit: 'mm', value: '0.8' },
+      { name: 'End X', unit: 'mm', value: '110.49' },
+    ],
+    geometry: { type: 'segment', start: { x: 0, y: 0 }, end: { x: 3, y: 4 }, width_mm: 0.8 },
+  };
+
+  it('shows each property with its unit, and a track’s length after its width', () => {
+    expect(propertyRows(track)).toEqual([
+      { name: 'Layer', value: 'F.Cu' },
+      { name: 'Net', value: 'VCC' },
+      { name: 'Width', value: '0.8 mm' },
+      { name: 'Length', value: '5 mm' },
+      { name: 'End X', value: '110.49 mm' },
+    ]);
+  });
+
+  it('measures an arc along its curve', () => {
+    const arc: Geometry = {
+      type: 'arc',
+      start: { x: 1, y: 0 },
+      mid: { x: 0, y: -1 },
+      end: { x: -1, y: 0 },
+      center: { x: 0, y: 0 },
+      radius_mm: 1,
+      width_mm: 0.2,
+    };
+    expect(trackLength(arc)).toBeCloseTo(Math.PI, 9);
+    expect(trackLength({ type: 'segment', start: { x: 0, y: 0 }, end: { x: 0, y: 2 }, width_mm: 1 })).toBe(2);
+    expect(trackLength(null)).toBeNull();
+  });
+
+  it('names a pad with no number by its footprint alone', () => {
+    const fp = { id: 'f', reference: 'P101', value: '', x: 0, y: 0, angle: 0, layer: 'F.Cu', pad_count: 1 };
+    const pad: ItemDetail = { id: 'p', kind: 'pad', owner: 'f', properties: [{ name: 'Pad Number', value: '' }] };
+    expect(itemTitle(pad, [fp])).toBe('Pad P101');
+    expect(itemTitle({ id: 'z', kind: 'zone', properties: [{ name: 'Net', value: 'GND' }] }, [])).toBe('Zone GND');
+  });
+
+  it('shows degrees with a degree sign', () => {
+    expect(propertyRows({ id: 'p', kind: 'pad', properties: [{ name: 'Orientation', unit: 'deg', value: '90' }] }))
+      .toEqual([{ name: 'Orientation', value: '90°' }]);
+  });
+
+  it('shows a dragged footprint where the preview has it, in the page frame', () => {
+    const fp: ItemDetail = {
+      id: 'f',
+      kind: 'footprint',
+      properties: [
+        { name: 'Position X', unit: 'mm', value: '10' },
+        { name: 'Position Y', unit: 'mm', value: '20' },
+      ],
+    };
+    expect(propertyRows(fp, { x: 12.5, y: 21 })).toEqual([
+      { name: 'Position X', value: '12.5 mm' },
+      { name: 'Position Y', value: '21 mm' },
+    ]);
+  });
+});
+
+describe('the pick list', () => {
+  it('names a hit by its kind and label', () => {
+    expect(hitTitle({ id: '1', kind: 'pad', label: 'U1.1' })).toBe('Pad U1.1');
+    expect(hitTitle({ id: '2', kind: 'zone', label: 'zone' })).toBe('Zone');
+    expect(hitTitle({ id: '3', kind: 'track', label: 'VCC' })).toBe('Track VCC');
+  });
+
+  it('notes where each entry is, so two tracks of one net tell apart', () => {
+    const track: ItemDetail = {
+      id: 't',
+      kind: 'track',
+      properties: [{ name: 'Layer', value: 'F.Cu' }],
+      geometry: { type: 'segment', start: { x: 0, y: 0 }, end: { x: 3, y: 4 }, width_mm: 0.8 },
+    };
+    expect(choiceNote(track)).toBe('F.Cu, length 5 mm');
+    const via: ItemDetail = {
+      id: 'v',
+      kind: 'via',
+      properties: [
+        { name: 'Layer Top', value: 'F.Cu' },
+        { name: 'Layer Bottom', value: 'B.Cu' },
+      ],
+    };
+    expect(choiceNote(via)).toBe('F.Cu to B.Cu');
+    const fp: ItemDetail = {
+      id: 'f',
+      kind: 'footprint',
+      properties: [
+        { name: 'Layer', value: 'F.Cu' },
+        { name: 'Value', value: '100nF' },
+      ],
+    };
+    expect(choiceNote(fp)).toBe('100nF, F.Cu');
+    expect(choiceNote({ id: 'g', kind: 'group', properties: [] })).toBe('');
+  });
+
+  it('moves with the arrows, wraps, chooses with Enter or a digit, and closes with Esc', () => {
+    expect(menuKey('ArrowDown', 0, 3)).toEqual({ kind: 'move', index: 1 });
+    expect(menuKey('ArrowDown', 2, 3)).toEqual({ kind: 'move', index: 0 });
+    expect(menuKey('ArrowUp', 0, 3)).toEqual({ kind: 'move', index: 2 });
+    expect(menuKey('Home', 2, 3)).toEqual({ kind: 'move', index: 0 });
+    expect(menuKey('End', 0, 3)).toEqual({ kind: 'move', index: 2 });
+    expect(menuKey('Enter', 1, 3)).toEqual({ kind: 'choose', index: 1 });
+    expect(menuKey(' ', 1, 3)).toEqual({ kind: 'choose', index: 1 });
+    expect(menuKey('2', 0, 3)).toEqual({ kind: 'choose', index: 1 });
+    expect(menuKey('9', 0, 3)).toBeNull();
+    expect(menuKey('Escape', 1, 3)).toEqual({ kind: 'close' });
+    expect(menuKey('x', 1, 3)).toBeNull();
+  });
+});

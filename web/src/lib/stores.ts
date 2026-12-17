@@ -2,7 +2,8 @@
 // The app's state, and what the server's frames and the user's actions do to it.
 import { get, writable, type Readable } from 'svelte/store';
 
-import type { Command, Envelope, Origin } from './api';
+import type { Command, Envelope, Frame, ItemDetail, Origin } from './api';
+import { choiceNote, footprintOf, PICK_LIMIT, type Candidates, type HitSummary } from './selection';
 import { CommandError, type ConnectionState, type ServerFrame } from './ws';
 
 export interface LayerInfo {
@@ -35,6 +36,15 @@ export interface ViewerLike {
   footprints(): FootprintInfo[];
   set_layer_visible(name: string, visible: boolean): void;
   pick(px: number, py: number): string | undefined;
+  /** What a click at a pixel selects, narrowed as KiCad narrows it. */
+  selection_candidates(px: number, py: number): Candidates;
+  /** Every item under a pixel. */
+  hits(px: number, py: number): HitSummary[];
+  /** `get_item`'s fields for an item, in a frame (`''` for the page frame). Throws for an
+   * item the board doesn't have. */
+  describe(id: string, frameJson: string): ItemDetail;
+  set_selection(idsJson: string): void;
+  set_highlight(json: string): void;
   to_screen(x: number, y: number): Float64Array | number[];
   preview_move(id: string, x: number, y: number): void;
   end_preview(): void;
@@ -96,7 +106,20 @@ export class BoardStore {
   readonly notice = writable<Notice | null>(null);
   readonly layers = writable<LayerInfo[]>([]);
   readonly footprints = writable<FootprintInfo[]>([]);
+  /** The selected item: any item's ID. */
   readonly selection = writable<string | null>(null);
+  /** The selected item as `get_item` describes it, in `positionFrame`. */
+  readonly detail = writable<ItemDetail | null>(null);
+  /** The frame positions are shown in; null is the page frame. */
+  readonly positionFrame = writable<Frame | null>(null);
+  /** The items a click left to choose from, while the pick list is open. */
+  readonly pickChoices = writable<HitSummary[] | null>(null);
+  /** Each pick list entry's second line: its layer, and a track's length. */
+  readonly pickNotes = writable<string[]>([]);
+  /** Where the pick list opens: the canvas pixel of the click. */
+  readonly pickAt = writable<{ x: number; y: number } | null>(null);
+  /** Whether the pick list can show more choices: the items the narrowing set aside. */
+  readonly pickHasMore = writable(false);
   /** The anchor the selected footprint is drawn at, in mm: its preview position while dragged. */
   readonly selectedAt = writable<{ x: number; y: number } | null>(null);
   /** The pointer over the board, in mm. */
@@ -122,6 +145,8 @@ export class BoardStore {
   private previous: string | null = null;
   /** The end of the queue of conditional commands. */
   private tail: Promise<unknown> = Promise.resolve();
+  /** The items the narrowing set aside, for Show More Choices. */
+  private pickMore: HitSummary[] = [];
 
   constructor(options: { viewer: ViewerLike; link: Link }) {
     this.viewer = options.viewer;
@@ -135,6 +160,8 @@ export class BoardStore {
         });
       },
     };
+    // Positions follow the frame chosen.
+    this.positionFrame.subscribe(() => this.describeSelection());
   }
 
   /** Redraws, and tells overlays to follow the camera. */
@@ -244,11 +271,43 @@ export class BoardStore {
     this.footprints.set(footprints);
     const id = get(this.selection);
     if (id !== null) {
-      const fp = footprints.find((f) => f.id === id);
-      if (fp) this.selectedAt.set({ x: fp.x, y: fp.y });
-      else this.select(null);
+      // The selected item follows the board: described again where it is now, and dropped
+      // when the board no longer has it.
+      if (this.describeSelection()) {
+        const fp = footprints.find((f) => f.id === id);
+        this.selectedAt.set(fp ? { x: fp.x, y: fp.y } : null);
+        this.showSelection([id]);
+      } else {
+        this.select(null);
+      }
     }
     this.invalidate();
+  }
+
+  /** Describes the selected item again. False when the board has no such item. */
+  private describeSelection(): boolean {
+    const id = get(this.selection);
+    if (id === null) {
+      this.detail.set(null);
+      return true;
+    }
+    const frame = get(this.positionFrame);
+    try {
+      this.detail.set(this.viewer.describe(id, frame ? JSON.stringify(frame) : ''));
+      return true;
+    } catch {
+      this.detail.set(null);
+      return false;
+    }
+  }
+
+  /** Draws the selection through the renderer's emphasis. */
+  private showSelection(ids: string[]): void {
+    try {
+      this.viewer.set_selection(JSON.stringify(ids));
+    } catch {
+      // An item the replica no longer has: nothing to draw.
+    }
   }
 
   // Choosing a board.
@@ -262,8 +321,11 @@ export class BoardStore {
     this.generation++;
     this.revision.set(0);
     this.board.set(name);
+    this.closeChoices();
     this.selection.set(null);
+    this.detail.set(null);
     this.selectedAt.set(null);
+    this.showSelection([]);
     this.link.subscribe(name);
   }
 
@@ -277,11 +339,78 @@ export class BoardStore {
 
   // Selection and the view.
 
+  /** Selects any item by ID, or nothing. */
   select(id: string | null): void {
     this.selection.set(id);
+    if (id !== null && !this.describeSelection()) {
+      this.selection.set(null);
+      id = null;
+    }
+    if (id === null) this.detail.set(null);
     const fp = id === null ? undefined : this.viewer.footprints().find((f) => f.id === id);
     this.selectedAt.set(fp ? { x: fp.x, y: fp.y } : null);
+    this.showSelection(id === null ? [] : [id]);
     this.invalidate();
+  }
+
+  // The pick list.
+
+  /** Opens the pick list at a canvas pixel: KiCad's menu when a click leaves several items. */
+  offerChoices(candidates: Candidates, at: { x: number; y: number }): void {
+    this.setChoices(candidates.items);
+    this.pickMore = candidates.more;
+    this.pickHasMore.set(candidates.more.length > 0);
+    this.pickAt.set(at);
+  }
+
+  /** Brightens the entry the user points at, as KiCad's menu does; null for none. */
+  previewChoice(id: string | null): void {
+    try {
+      this.viewer.set_highlight(id === null ? 'null' : JSON.stringify({ ids: [id] }));
+    } catch {
+      // The item went away while the list was open.
+    }
+    this.invalidate();
+  }
+
+  /** Lists the items the narrowing set aside too. */
+  showMoreChoices(): void {
+    const shown = get(this.pickChoices);
+    if (!shown) return;
+    this.setChoices([...shown, ...this.pickMore]);
+    this.pickMore = [];
+    this.pickHasMore.set(false);
+  }
+
+  private setChoices(items: HitSummary[]): void {
+    const shown = items.slice(0, PICK_LIMIT);
+    this.pickNotes.set(
+      shown.map((item) => {
+        try {
+          return choiceNote(this.viewer.describe(item.id, ''));
+        } catch {
+          return '';
+        }
+      }),
+    );
+    this.pickChoices.set(shown);
+  }
+
+  /** Selects an entry of the pick list and closes it. */
+  choose(id: string): void {
+    this.closeChoices();
+    this.select(id);
+  }
+
+  /** Closes the pick list, leaving the selection as it was. */
+  closeChoices(): void {
+    if (get(this.pickChoices) === null) return;
+    this.pickChoices.set(null);
+    this.pickNotes.set([]);
+    this.pickAt.set(null);
+    this.pickMore = [];
+    this.pickHasMore.set(false);
+    this.previewChoice(null);
   }
 
   setPreview(x: number, y: number): void {
@@ -397,9 +526,11 @@ export class BoardStore {
     return this.attempt(() => this.send({ command: 'redo' }, false));
   }
 
-  /** Turns the selected footprint 90 degrees counter-clockwise, as an absolute angle. */
+  /** Turns the selected footprint, or the footprint of the selected pad or other child, 90
+   * degrees counter-clockwise, as an absolute angle. */
   async rotateSelected(): Promise<boolean> {
-    const id = get(this.selection);
+    const selected = get(this.selection);
+    const id = selected === null ? null : footprintOf(this.viewer, selected);
     if (id === null) return false;
     const generation = this.generation;
     return this.attempt(() =>

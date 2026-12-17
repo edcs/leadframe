@@ -3,6 +3,7 @@
 
   import { PointerController } from '../lib/drag';
   import { handleKey } from '../lib/keys';
+  import PickList from './PickList.svelte';
   import SelectionMarker from './SelectionMarker.svelte';
   import type { BoardStore, ViewerLike } from '../lib/stores';
 
@@ -128,22 +129,25 @@
 
 <svelte:window {onkeydown} {onkeyup} />
 
-<div
-  class="host"
-  role="img"
-  aria-label="Board view. Drag a footprint to move it."
-  bind:this={host} class:grab={space} class:grabbing={panning}>
-  <canvas
-    bind:this={canvas}
-    {onpointerdown}
-    {onpointermove}
-    {onpointerup}
-    {onpointercancel}
-    {onwheel}
-    oncontextmenu={(e) => e.preventDefault()}
-  ></canvas>
+<div class="host" bind:this={host} class:grab={space} class:grabbing={panning}>
+  <div
+    class="surface"
+    role="img"
+    aria-label="Board view. Click an item to select it; drag a footprint or one of its pads to move the footprint."
+  >
+    <canvas
+      bind:this={canvas}
+      {onpointerdown}
+      {onpointermove}
+      {onpointerup}
+      {onpointercancel}
+      {onwheel}
+      oncontextmenu={(e) => e.preventDefault()}
+    ></canvas>
+  </div>
   {#if store && viewer}
     <SelectionMarker {store} {viewer} {width} {height} {dpr} />
+    <PickList {store} {dpr} {width} {height} />
   {/if}
 </div>
 
@@ -154,6 +158,10 @@
     height: 100%;
     overflow: hidden;
     background: var(--canvas-bg);
+  }
+  .surface {
+    width: 100%;
+    height: 100%;
   }
   canvas {
     display: block;

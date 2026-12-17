@@ -181,6 +181,16 @@ impl Viewer {
             .and_then(|v| to_js(&v))
     }
 
+    /// `{items, more}`: what a click at a canvas pixel selects, narrowed as KiCad's selection
+    /// tool narrows the hits. One item is selected outright; several are a choice to offer the
+    /// user, as KiCad's menu does. `more` lists the items the narrowing set aside. Entries are
+    /// `{id, kind, label}`, as `hits` gives them.
+    pub fn selection_candidates(&self, px_x: f64, px_y: f64) -> Result<JsValue, JsValue> {
+        inspect::selection_candidates(&self.replica, px_x, px_y)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
     /// What the server's `get_item` carries for an item (a UUID, or a footprint's reference):
     /// `{id, kind, owner, net, net_classes, properties, geometry, approximate}`, with
     /// coordinates in the frame (`""` for the page frame, else the interface's frame JSON

@@ -20,6 +20,7 @@ pub mod nets;
 pub mod outline;
 pub mod properties;
 pub mod query;
+pub mod select;
 
 pub use frame::{BoxMm, Frame, FrameError, Origin, PointMm, ResolvedFrame};
 pub use geometry::{
@@ -37,3 +38,4 @@ pub use outline::{
 };
 pub use properties::{Property, item_properties};
 pub use query::{Area, Found, FoundItem, KINDS, Query, QueryError, item_net, kind_name};
+pub use select::{Candidates, SelectOptions};
