@@ -52,6 +52,16 @@ function find(viewer: Viewer, id: string): Footprint {
   return fp;
 }
 
+/** Whether the footprint is among the items under a canvas pixel. */
+function under(px: number, py: number, id: string): boolean {
+  return (viewer.hits(px, py) as { id: string }[]).some((h) => h.id === id);
+}
+
+/** Whether any footprint is under a canvas pixel. */
+function anyFootprint(px: number, py: number): boolean {
+  return (viewer.hits(px, py) as { kind: string }[]).some((h) => h.kind === 'footprint');
+}
+
 let text: string;
 let blocks: string[];
 let viewer: Viewer;
@@ -156,14 +166,14 @@ describe('previews', () => {
     viewer.fit();
     const fp = (viewer.footprints() as Footprint[])[0];
     const [px, py] = viewer.to_screen(fp.x, fp.y);
-    expect(viewer.pick(px, py)).toBe(fp.id);
+    expect(under(px, py, fp.id)).toBe(true);
     viewer.preview_move(fp.id, fp.x + 20, fp.y);
     expect(viewer.revision()).toBe(0);
     expect(find(viewer, fp.id).x).toBeCloseTo(fp.x, 6);
     const [qx, qy] = viewer.to_screen(fp.x + 20, fp.y);
-    expect(viewer.pick(qx, qy)).toBe(fp.id);
+    expect(under(qx, qy, fp.id)).toBe(true);
     viewer.end_preview();
-    expect(viewer.pick(px, py)).toBe(fp.id);
+    expect(under(px, py, fp.id)).toBe(true);
   });
 
   it('end when a change set for the item arrives', () => {
@@ -176,7 +186,7 @@ describe('previews', () => {
     expect(fp.x).toBeCloseTo(250, 6);
     viewer.fit();
     const [px, py] = viewer.to_screen(250, fp.y);
-    expect(viewer.pick(px, py)).toBe(id);
+    expect(under(px, py, id)).toBe(true);
   });
 });
 
@@ -187,10 +197,10 @@ describe('the view', () => {
     let hits = 0;
     for (const fp of fps) {
       const [px, py] = viewer.to_screen(fp.x, fp.y);
-      if (viewer.pick(px, py) === fp.id) hits++;
+      if (under(px, py, fp.id)) hits++;
     }
     expect(hits).toBeGreaterThan(fps.length / 2);
-    expect(viewer.pick(0, 0)).toBeUndefined();
+    expect(anyFootprint(0, 0)).toBe(false);
   });
 
   it('pans and zooms about a point', () => {

@@ -10,9 +10,29 @@ use lf_board::{
     PadAttrib, PcbLayerId, Shape, ShapeKind, Text, Track, Via, ViaType, Zone,
 };
 use lf_geom::{EdaAngle, ShapeLineChain, ShapePolySet, Vector2I, mm_to_iu};
-use lf_render::{
-    Camera, Color, ColorTheme, LayerMask, RenderLayer, Scene, SceneOptions, pick_footprint,
-};
+use lf_render::{Camera, Color, ColorTheme, LayerMask, RenderLayer, Scene, SceneOptions};
+
+/// The footprint the scene's hit test finds under `at` with F.Cu active and no tolerance:
+/// those on F.Cu before the rest, and among them the one drawn last.
+fn pick_footprint(scene: &Scene, board: &Board, at: Vector2I, mask: &LayerMask) -> Option<ItemId> {
+    let opts = lf_inspect::HitOptions {
+        visible: mask.layers.seq().into_iter().collect(),
+        active_layer: PcbLayerId::F_CU,
+        tolerance_iu: 0,
+    };
+    scene
+        .inspector(board)
+        .hits_of_kinds(board, at, &opts, Some(&["footprint"]))
+        .into_iter()
+        .reduce(|top, hit| {
+            if top.on_active_layer && !hit.on_active_layer {
+                top
+            } else {
+                hit
+            }
+        })
+        .map(|hit| hit.id)
+}
 
 fn header() -> Header {
     Header {

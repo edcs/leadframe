@@ -13,7 +13,7 @@ use lf_geom::{Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
 use lf_render::{
     Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, RenderLayer, Scene, ViewOptions,
-    pick_footprint, preset_layers,
+    preset_layers,
 };
 use serde::{Deserialize, Serialize};
 
@@ -571,17 +571,6 @@ impl Replica {
             self.camera = camera;
             self.sync_view();
         }
-    }
-
-    /// The footprint under a canvas pixel.
-    pub fn pick(&self, px_x: f64, px_y: f64) -> Option<String> {
-        if !px_x.is_finite() || !px_y.is_finite() {
-            return None;
-        }
-        let at = self
-            .view_camera()
-            .viewport_to_board((px_x, px_y), self.viewport);
-        pick_footprint(&self.scene, &self.board, at, &self.mask).map(|id| id.to_string())
     }
 
     /// The canvas pixel a board point (millimetres) is at.

@@ -86,9 +86,6 @@ export class FakeViewer {
   view_options() {
     return this.viewState;
   }
-  pick(_x: number, _y: number) {
-    return this.hit;
-  }
   selection_candidates(_x: number, _y: number) {
     if (this.candidates) return this.candidates;
     const fp = this.footprintList.find((f) => f.id === this.hit);

@@ -154,11 +154,6 @@ impl Viewer {
         self.replica.set_pixel_ratio(ratio);
     }
 
-    /// The ID of the footprint under the pixel, or `undefined`.
-    pub fn pick(&self, px_x: f64, px_y: f64) -> Option<String> {
-        self.replica.pick(px_x, px_y)
-    }
-
     /// `[px_x, px_y]`: where a board point, in mm, is on the canvas now.
     pub fn to_screen(&self, x_mm: f64, y_mm: f64) -> Result<Vec<f64>, JsValue> {
         self.replica
