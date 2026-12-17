@@ -46,6 +46,21 @@ impl EdaAngle {
         (value % period) + period.copysign(value)
     }
 
+    /// `EDA_ANGLE::IsCardinal`: a whole multiple of 90 degrees.
+    pub fn is_cardinal(&self) -> bool {
+        if !self.0.is_finite() {
+            return false;
+        }
+        let mut test = Self::fold_to_two_periods(self.0, 90.0);
+        while test < 0.0 {
+            test += 90.0;
+        }
+        while test >= 90.0 {
+            test -= 90.0;
+        }
+        test == 0.0
+    }
+
     /// Into `[0, 360)`; returns the new value like the C++ does.
     pub fn normalize(&mut self) -> EdaAngle {
         self.0 = Self::fold_to_two_periods(self.0, 360.0);
