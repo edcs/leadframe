@@ -55,7 +55,7 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
     return true;
   }
   // KiCad 11's default key for Inactive Layer View Mode is H, which cycles normal, dimmed and
-  // hidden; Leadframe has two states (normal, dimmed), so H toggles them. Ctrl+H is an alias.
+  // hidden. Ctrl+H is an alias.
   // Cmd+H hides the window on a Mac, so it is left alone.
   if (key === 'h' && !e.metaKey && !e.shiftKey && !(e.altKey ?? false)) {
     e.preventDefault();

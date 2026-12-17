@@ -611,6 +611,27 @@ describe('inspection', () => {
     expect(layers().every((l) => l.visible)).toBe(true);
     const [ax] = viewer.to_screen(u3.x, u3.y);
     expect(ax).toBeCloseTo(fx, 3);
+    // Front Assembly View: silk, mask, fab and courtyard, and F.Silkscreen active.
+    viewer.apply_preset('front_assembly');
+    expect(layers().find((l) => l.name === 'top_layer')?.visible).toBe(false);
+    expect(layers().find((l) => l.name === 'F.Silkscreen')?.visible).toBe(true);
+    expect((viewer.view_options() as { active_layer: string }).active_layer).toBe('F.Silkscreen');
+    viewer.apply_preset('back_assembly');
+    expect((viewer.view_options() as { from_back: boolean }).from_back).toBe(true);
+    viewer.apply_preset('no_layers');
+    expect(layers().some((l) => l.visible && l.name === 'F.Silkscreen')).toBe(false);
+    viewer.apply_preset('all');
     expect(() => viewer.apply_preset('sideways')).toThrow();
+    // high_contrast takes a mode, and true and false mean dimmed and normal.
+    for (const [given, reported] of [
+      [true, 'dimmed'],
+      [false, 'normal'],
+      ['hidden', 'hidden'],
+      ['dimmed', 'dimmed'],
+    ] as const) {
+      viewer.set_view_options(JSON.stringify({ high_contrast: given }));
+      expect((viewer.view_options() as { high_contrast: string }).high_contrast).toBe(reported);
+    }
+    expect(() => viewer.set_view_options('{"high_contrast": "bright"}')).toThrow();
   });
 });

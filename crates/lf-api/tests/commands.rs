@@ -1958,3 +1958,28 @@ fn move_group_timing_on_a_large_board() {
     }
     println!("{} footprints, move_group: {times:?}", uuids.len());
 }
+
+/// `high_contrast` takes a mode, and `true` and `false` as older clients send them.
+#[test]
+fn high_contrast_true_means_dimmed() {
+    use lf_api::HighContrast::{Dimmed, Hidden, Normal};
+    let parse = |v: serde_json::Value| -> lf_api::HighContrast {
+        let cmd: Command =
+            serde_json::from_value(json!({"command": "render_png", "high_contrast": v})).unwrap();
+        match cmd {
+            Command::RenderPng { high_contrast, .. } => high_contrast.unwrap(),
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(parse(json!(true)), Dimmed);
+    assert_eq!(parse(json!(false)), Normal);
+    assert_eq!(parse(json!("normal")), Normal);
+    assert_eq!(parse(json!("dimmed")), Dimmed);
+    assert_eq!(parse(json!("hidden")), Hidden);
+    assert!(
+        serde_json::from_value::<Command>(
+            json!({"command": "render_png", "high_contrast": "bright"})
+        )
+        .is_err()
+    );
+}

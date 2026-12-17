@@ -18,8 +18,8 @@ pub mod schema;
 pub mod view;
 
 pub use command::{
-    BatchStep, Command, Envelope, FRAME_COMMANDS, Highlight, MAX_BATCH_STEPS, MAX_OVERLAY_SHAPES,
-    MeasureEnd, OverlayColor, OverlayShape, ZoneDisplay,
+    BatchStep, Command, Envelope, FRAME_COMMANDS, HighContrast, Highlight, MAX_BATCH_STEPS,
+    MAX_OVERLAY_SHAPES, MeasureEnd, OverlayColor, OverlayShape, ZoneDisplay,
 };
 pub use dispatch::{Outcome, Workspace, board_info, locate_board, resolve, resolve_footprint};
 pub use document::Document;

@@ -77,7 +77,8 @@ export class FakeViewer {
   layers() {
     return this.layerNames.map((name) => ({ name, color: '#ff0000', visible: true }));
   }
-  viewState: { active_layer: string | null; from_back: boolean } = {
+  viewState: { high_contrast: string; active_layer: string | null; from_back: boolean } = {
+    high_contrast: 'normal',
     active_layer: null,
     from_back: false,
   };
@@ -228,7 +229,7 @@ export class FakeViewer {
   }
   apply_preset(name: string) {
     this.presets.push(name);
-    this.viewState.from_back = name === 'back';
+    this.viewState.from_back = name === 'back' || name === 'back_assembly';
     if (this.presetActive[name]) this.viewState.active_layer = this.presetActive[name];
   }
   resize(_w: number, _h: number) {}

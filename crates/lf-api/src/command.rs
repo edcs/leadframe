@@ -215,9 +215,10 @@ pub enum Command {
         /// `high_contrast`. Default `F.Cu`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active_layer: Option<String>,
-        /// Dim every layer but the active one. Default false.
+        /// How layers other than the active one draw: `normal`, `dimmed` or `hidden`. `true`
+        /// means `dimmed` and `false` means `normal`. Default `normal`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        high_contrast: Option<bool>,
+        high_contrast: Option<HighContrast>,
         /// See the board from the back, mirrored left to right. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_back: Option<bool>,
@@ -376,6 +377,49 @@ pub enum Highlight {
         /// The net's exact name.
         net: String,
     },
+}
+
+/// How `render_png` draws the layers other than the active one. JSON takes `"normal"`,
+/// `"dimmed"` or `"hidden"`, and `true` (dimmed) or `false` (normal) as older clients send it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(from = "HighContrastInput", rename_all = "snake_case")]
+pub enum HighContrast {
+    /// Every layer in its own colour.
+    Normal,
+    /// Inactive layers fade towards the background.
+    Dimmed,
+    /// Inactive layers don't draw.
+    Hidden,
+}
+
+/// What `high_contrast` accepts: a mode, or the older true and false.
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum HighContrastInput {
+    Flag(bool),
+    Mode(HighContrastMode),
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum HighContrastMode {
+    Normal,
+    Dimmed,
+    Hidden,
+}
+
+impl From<HighContrastInput> for HighContrast {
+    fn from(input: HighContrastInput) -> Self {
+        match input {
+            HighContrastInput::Flag(true) | HighContrastInput::Mode(HighContrastMode::Dimmed) => {
+                HighContrast::Dimmed
+            }
+            HighContrastInput::Flag(false) | HighContrastInput::Mode(HighContrastMode::Normal) => {
+                HighContrast::Normal
+            }
+            HighContrastInput::Mode(HighContrastMode::Hidden) => HighContrast::Hidden,
+        }
+    }
 }
 
 /// How `render_png` draws zone fills.

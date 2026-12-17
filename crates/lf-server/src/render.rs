@@ -49,7 +49,7 @@ pub struct RenderRequest {
     pub focus: Option<Vec<String>>,
     pub highlight: Option<Highlight>,
     pub active_layer: Option<String>,
-    pub high_contrast: Option<bool>,
+    pub high_contrast: Option<lf_api::HighContrast>,
     pub from_back: Option<bool>,
     pub zone_display: Option<lf_api::ZoneDisplay>,
     pub net_names: Option<bool>,
@@ -322,7 +322,11 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
         mask.track_netnames = false;
     }
     let opts = ViewOptions {
-        high_contrast: request.high_contrast.unwrap_or(false),
+        high_contrast: match request.high_contrast {
+            None | Some(lf_api::HighContrast::Normal) => lf_render::HighContrast::Normal,
+            Some(lf_api::HighContrast::Dimmed) => lf_render::HighContrast::Dimmed,
+            Some(lf_api::HighContrast::Hidden) => lf_render::HighContrast::Hidden,
+        },
         active_layer: request
             .active_layer
             .as_deref()

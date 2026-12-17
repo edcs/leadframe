@@ -25,6 +25,7 @@ import {
 } from './selection';
 import {
   loadViewOptions,
+  nextHighContrast,
   NET_LAYERS,
   saveViewOptions,
   type PresetId,
@@ -72,7 +73,7 @@ export interface ViewerLike {
   apply_preset(name: string): void;
   /** The view options as `set_view_options` takes them; `active_layer` is the layer's name in
    * the layer list, null when none is set. */
-  view_options(): { active_layer: string | null; from_back: boolean };
+  view_options(): { high_contrast: string; active_layer: string | null; from_back: boolean };
   /** What a click at a pixel selects, narrowed as KiCad narrows it. */
   selection_candidates(px: number, py: number): Candidates;
   /** Every item under a pixel. */
@@ -781,8 +782,9 @@ export class BoardStore {
     this.pushView();
   }
 
+  /** Moves to the next inactive layer view mode: normal, dimmed, hidden. */
   toggleHighContrast(): void {
-    this.setViewOptions({ highContrast: !get(this.viewOptions).highContrast });
+    this.setViewOptions({ highContrast: nextHighContrast(get(this.viewOptions).highContrast) });
   }
 
   /** Shows one of KiCad's layer presets. The viewer says what that did to the back view and

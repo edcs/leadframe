@@ -176,6 +176,25 @@
       ],
       "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
     },
+    "HighContrast": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/HighContrastMode"
+        }
+      ],
+      "description": "How `render_png` draws the layers other than the active one. JSON takes `\"normal\"`, `\"dimmed\"` or `\"hidden\"`, and `true` (dimmed) or `false` (normal) as older clients send it."
+    },
+    "HighContrastMode": {
+      "enum": [
+        "normal",
+        "dimmed",
+        "hidden"
+      ],
+      "type": "string"
+    },
     "Highlight": {
       "anyOf": [
         {
@@ -767,11 +786,15 @@
           ]
         },
         "high_contrast": {
-          "description": "Dim every layer but the active one. Default false.",
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HighContrast"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How layers other than the active one draw: `normal`, `dimmed` or `hidden`. `true` means `dimmed` and `false` means `normal`. Default `normal`."
         },
         "highlight": {
           "anyOf": [

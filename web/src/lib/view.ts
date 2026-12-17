@@ -3,9 +3,24 @@
 
 export type ZoneDisplay = 'filled' | 'outline' | 'hidden';
 
+/** KiCad's inactive layer view mode: other layers as they are, faded, or not drawn. */
+export type HighContrast = 'normal' | 'dimmed' | 'hidden';
+
+export const HIGH_CONTRASTS: { id: HighContrast; label: string }[] = [
+  { id: 'normal', label: 'Normal' },
+  { id: 'dimmed', label: 'Dimmed' },
+  { id: 'hidden', label: 'Hidden' },
+];
+
+/** The mode H switches to: normal, then dimmed, then hidden, then normal again. */
+export function nextHighContrast(mode: HighContrast): HighContrast {
+  const i = HIGH_CONTRASTS.findIndex((m) => m.id === mode);
+  return HIGH_CONTRASTS[(i + 1) % HIGH_CONTRASTS.length].id;
+}
+
 export interface ViewOptions {
-  /** Dim every layer but the active one. */
-  highContrast: boolean;
+  /** How the layers but the active one draw. */
+  highContrast: HighContrast;
   zoneDisplay: ZoneDisplay;
   /** The board seen from the back. */
   fromBack: boolean;
@@ -21,7 +36,7 @@ export interface ViewOptions {
 }
 
 export const DEFAULT_VIEW: ViewOptions = {
-  highContrast: false,
+  highContrast: 'normal',
   zoneDisplay: 'filled',
   fromBack: false,
   activeLayer: null,
@@ -77,6 +92,9 @@ export const PRESETS = [
   { id: 'back', label: 'Back layers' },
   { id: 'copper', label: 'All copper layers' },
   { id: 'inner_copper', label: 'Inner copper layers' },
+  { id: 'front_assembly', label: 'Front assembly view' },
+  { id: 'back_assembly', label: 'Back assembly view' },
+  { id: 'no_layers', label: 'No layers' },
 ] as const;
 export type PresetId = (typeof PRESETS)[number]['id'];
 
@@ -106,9 +124,12 @@ export function loadViewOptions(storage: StorageLike | null = browserStorage()):
   }
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return out;
   const r = raw as Record<string, unknown>;
-  for (const k of ['highContrast', 'fromBack', 'padNumbers', 'padNames', 'viaNames', 'trackNames'] as const) {
+  for (const k of ['fromBack', 'padNumbers', 'padNames', 'viaNames', 'trackNames'] as const) {
     if (typeof r[k] === 'boolean') out[k] = r[k];
   }
+  // Saved as on or off before the hidden mode: on was dimmed.
+  if (r.highContrast === true) out.highContrast = 'dimmed';
+  else if (HIGH_CONTRASTS.some((m) => m.id === r.highContrast)) out.highContrast = r.highContrast as HighContrast;
   if (ZONE_DISPLAYS.some((z) => z.id === r.zoneDisplay)) out.zoneDisplay = r.zoneDisplay as ZoneDisplay;
   if (typeof r.activeLayer === 'string' && r.activeLayer) out.activeLayer = r.activeLayer;
   return out;

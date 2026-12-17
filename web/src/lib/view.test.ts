@@ -31,10 +31,10 @@ beforeEach(() => {
 describe('view options', () => {
   it('view_options_persist', () => {
     const store = open();
-    store.setViewOptions({ zoneDisplay: 'outline', highContrast: true, fromBack: true, padNames: false });
+    store.setViewOptions({ zoneDisplay: 'outline', highContrast: 'dimmed', fromBack: true, padNames: false });
     expect(JSON.parse(storage.getItem(VIEW_KEY)!)).toMatchObject({
       zoneDisplay: 'outline',
-      highContrast: true,
+      highContrast: 'dimmed',
       fromBack: true,
       padNames: false,
     });
@@ -42,15 +42,35 @@ describe('view options', () => {
     const next = new FakeViewer();
     viewer = next;
     const again = open();
-    expect(get(again.viewOptions)).toMatchObject({ zoneDisplay: 'outline', highContrast: true, fromBack: true });
+    expect(get(again.viewOptions)).toMatchObject({ zoneDisplay: 'outline', highContrast: 'dimmed', fromBack: true });
     expect(next.viewOptions.at(-1)).toEqual({
-      high_contrast: true,
+      high_contrast: 'dimmed',
       zone_display: 'outline',
       from_back: true,
       active_layer: null,
     });
     expect(next.calls).toContain('set_layer_visible Pad net names false');
     expect(next.calls).toContain('set_layer_visible Via net names true');
+  });
+
+  it('reads a high contrast saved as on or off before the hidden mode', () => {
+    storage.setItem(VIEW_KEY, JSON.stringify({ highContrast: true }));
+    expect(loadViewOptions(storage).highContrast).toBe('dimmed');
+    storage.setItem(VIEW_KEY, JSON.stringify({ highContrast: false }));
+    expect(loadViewOptions(storage).highContrast).toBe('normal');
+    storage.setItem(VIEW_KEY, JSON.stringify({ highContrast: 'hidden' }));
+    expect(loadViewOptions(storage).highContrast).toBe('hidden');
+  });
+
+  it('the assembly presets go to the viewer, and only the back one shows the back', () => {
+    const store = open();
+    store.applyPreset('back_assembly');
+    expect(viewer.presets).toEqual(['back_assembly']);
+    expect(get(store.viewOptions).fromBack).toBe(true);
+    store.applyPreset('front_assembly');
+    expect(get(store.viewOptions).fromBack).toBe(false);
+    store.applyPreset('no_layers');
+    expect(viewer.presets.at(-1)).toBe('no_layers');
   });
 
   it('falls back to the defaults for corrupt, old or odd saved values', () => {
@@ -88,10 +108,10 @@ describe('view options', () => {
     viewer.layerNames = ['F.Cu', 'B.Cu'];
     viewer.presetActive = { back: 'B.Cu' };
     const store = open();
-    store.setViewOptions({ highContrast: true });
+    store.setViewOptions({ highContrast: 'hidden' });
     store.applyPreset('back');
-    expect(get(store.viewOptions)).toMatchObject({ activeLayer: 'B.Cu', highContrast: true });
-    expect(viewer.viewOptions.at(-1)).toMatchObject({ high_contrast: true, active_layer: 'B.Cu' });
+    expect(get(store.viewOptions)).toMatchObject({ activeLayer: 'B.Cu', highContrast: 'hidden' });
+    expect(viewer.viewOptions.at(-1)).toMatchObject({ high_contrast: 'hidden', active_layer: 'B.Cu' });
     expect(JSON.parse(storage.getItem(VIEW_KEY)!).activeLayer).toBe('B.Cu');
   });
 
@@ -117,7 +137,7 @@ describe('view options', () => {
     }
   });
 
-  it('H and Ctrl+H toggle high contrast; Cmd+H, text fields and other modifiers do not', () => {
+  it('H and Ctrl+H cycle high contrast through normal, dimmed and hidden; Cmd+H, text fields and other modifiers do not', () => {
     const store = open();
     const key = (k: string, extra: Partial<KeyLike> = {}): KeyLike => ({
       key: k,
@@ -129,12 +149,14 @@ describe('view options', () => {
       ...extra,
     });
     expect(handleKey(key('h', { ctrlKey: true }), store)).toBe(true);
-    expect(get(store.viewOptions).highContrast).toBe(true);
+    expect(get(store.viewOptions).highContrast).toBe('dimmed');
     expect(handleKey(key('h'), store)).toBe(true);
-    expect(get(store.viewOptions).highContrast).toBe(false);
+    expect(get(store.viewOptions).highContrast).toBe('hidden');
+    expect(handleKey(key('h'), store)).toBe(true);
+    expect(get(store.viewOptions).highContrast).toBe('normal');
     expect(handleKey(key('h', { metaKey: true }), store)).toBe(false);
     expect(handleKey(key('h', { shiftKey: true }), store)).toBe(false);
-    expect(get(store.viewOptions).highContrast).toBe(false);
+    expect(get(store.viewOptions).highContrast).toBe('normal');
     expect(handleKey(key('h', { target: { tagName: 'INPUT', type: 'text' } }), store)).toBe(false);
     expect(handleKey(key('h', { target: { tagName: 'INPUT', type: 'checkbox' } }), store)).toBe(true);
   });

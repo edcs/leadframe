@@ -5,8 +5,10 @@
     NET_NAME_MODES,
     netNameMode,
     netNameSwitches,
+    HIGH_CONTRASTS,
     PRESETS,
     ZONE_DISPLAYS,
+    type HighContrast,
     type NetNameMode,
     type ViewOptions,
   } from '../lib/view';
@@ -30,7 +32,7 @@
     store.setViewOptions(netNameSwitches(id));
   }
 
-  function toggle(key: 'highContrast' | 'fromBack' | 'padNumbers') {
+  function toggle(key: 'fromBack' | 'padNumbers') {
     return (e: Event & { currentTarget: HTMLInputElement }) =>
       store.setViewOptions({ [key]: e.currentTarget.checked } as Partial<ViewOptions>);
   }
@@ -69,14 +71,16 @@
         {#each boardLayers as l (l.name)}<option value={l.name}>{l.name}</option>{/each}
       </select>
     </label>
-    <label class="check">
-      <input
-        type="checkbox"
+    <label class="field">
+      <span>High contrast <kbd aria-hidden="true">H</kbd></span>
+      <select
+        aria-label="High contrast"
         aria-keyshortcuts="H"
-        checked={$options.highContrast}
-        onchange={toggle('highContrast')}
-      />
-      High contrast <kbd aria-hidden="true">H</kbd>
+        value={$options.highContrast}
+        onchange={(e) => store.setViewOptions({ highContrast: e.currentTarget.value as HighContrast })}
+      >
+        {#each HIGH_CONTRASTS as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
+      </select>
     </label>
     <label class="check">
       <input type="checkbox" checked={$options.fromBack} onchange={toggle('fromBack')} />

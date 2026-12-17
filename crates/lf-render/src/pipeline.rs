@@ -59,7 +59,7 @@ use crate::mesh_split;
 use crate::overlay::Overlay;
 use crate::scene::{IndexOrder, LayerMesh, LodRuns, Scene, SceneImage};
 use crate::tessellate::{NO_OFFSET, Offset};
-use crate::view_options::{ViewOptions, ZoneDisplay, fill_borders, layer_color};
+use crate::view_options::{ViewOptions, ZoneDisplay, fill_borders, is_hidden, layer_color};
 
 /// Bytes a vertex's offset takes: two half floats.
 const OFFSET_BYTES: u64 = std::mem::size_of::<Offset>() as u64;
@@ -1200,7 +1200,7 @@ impl Renderer {
             let parts = layer_parts(layer, opts.zone_display, opts.from_back);
             let parts = parts.iter().filter(|(part, _)| key.visible.shows(*part));
             if key.emphasised {
-                for (part, _) in parts.clone() {
+                for (part, _) in parts.clone().filter(|(part, _)| !is_hidden(*part, opts)) {
                     let base = theme.render_color(*part);
                     for class in [Class::Brightened, Class::Selected, Class::NetHighlight] {
                         let what = GpuKey::Emphasis(*part, class);

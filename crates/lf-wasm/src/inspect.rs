@@ -13,7 +13,7 @@ use lf_inspect::{
     Frame, GeometryOptions, HitOptions, MeasureError, MeasureTarget, PointMm, Query, QueryError,
     ResolvedFrame, SelectOptions, item_net, item_properties, kind_name, net_list_with,
 };
-use lf_render::{Emphasis, LayerPreset, ViewOptions, ZoneDisplay};
+use lf_render::{Emphasis, HighContrast, LayerPreset, ViewOptions, ZoneDisplay};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -185,7 +185,7 @@ pub fn selection_candidates(replica: &Replica, px: f64, py: f64) -> Result<Value
         hit: hit_options(replica, hit_tolerance(replica)),
         one_pixel_iu: camera.iu_per_px,
         viewport: Some((width * camera.iu_per_px, height * camera.iu_per_px)),
-        high_contrast: replica.view().high_contrast,
+        high_contrast: replica.view().high_contrast != HighContrast::Normal,
     };
     let found = replica
         .scene()
@@ -559,6 +559,36 @@ pub fn set_highlight(replica: &mut Replica, json: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `high_contrast` as JSON gives it: a mode, or the older true (dimmed) and false (normal).
+#[derive(Deserialize, Clone, Copy)]
+#[serde(untagged)]
+enum HighContrastJson {
+    Flag(bool),
+    Mode(HighContrastMode),
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum HighContrastMode {
+    Normal,
+    Dimmed,
+    Hidden,
+}
+
+impl From<HighContrastJson> for HighContrast {
+    fn from(json: HighContrastJson) -> Self {
+        match json {
+            HighContrastJson::Flag(true) | HighContrastJson::Mode(HighContrastMode::Dimmed) => {
+                HighContrast::Dimmed
+            }
+            HighContrastJson::Flag(false) | HighContrastJson::Mode(HighContrastMode::Normal) => {
+                HighContrast::Normal
+            }
+            HighContrastJson::Mode(HighContrastMode::Hidden) => HighContrast::Hidden,
+        }
+    }
+}
+
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum Zones {
@@ -578,7 +608,7 @@ fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct ViewJson {
-    high_contrast: Option<bool>,
+    high_contrast: Option<HighContrastJson>,
     #[serde(deserialize_with = "given")]
     active_layer: Option<Option<String>>,
     zone_display: Option<Zones>,
@@ -591,8 +621,8 @@ struct ViewJson {
 pub fn set_view_options(replica: &mut Replica, json: &str) -> Result<(), String> {
     let v: ViewJson = serde_json::from_str(json).map_err(|e| format!("not view options: {e}"))?;
     let mut view = *replica.view();
-    if let Some(on) = v.high_contrast {
-        view.high_contrast = on;
+    if let Some(mode) = v.high_contrast {
+        view.high_contrast = mode.into();
     }
     match v.active_layer {
         None => {}
@@ -627,7 +657,11 @@ fn layer_named(board: &Board, name: &str) -> Result<PcbLayerId, String> {
 pub fn view_options(replica: &Replica) -> Value {
     let view = replica.view();
     json!({
-        "high_contrast": view.high_contrast,
+        "high_contrast": match view.high_contrast {
+            HighContrast::Normal => "normal",
+            HighContrast::Dimmed => "dimmed",
+            HighContrast::Hidden => "hidden",
+        },
         "active_layer": view.active_layer.map(|id| replica.display_name(id)),
         "zone_display": match view.zone_display {
             ZoneDisplay::Filled => "filled",
@@ -638,7 +672,7 @@ pub fn view_options(replica: &Replica) -> Value {
     })
 }
 
-/// Shows one of KiCad's layer presets: `all`, `front`, `back`, `copper` or `inner_copper`.
+/// Shows one of KiCad's layer presets: `all`, `front`, `back`, `copper`, `inner_copper`, `no_layers`, `front_assembly` or `back_assembly`.
 pub fn apply_preset(replica: &mut Replica, name: &str) -> Result<(), String> {
     let preset = match name {
         "all" => LayerPreset::All,
@@ -646,9 +680,12 @@ pub fn apply_preset(replica: &mut Replica, name: &str) -> Result<(), String> {
         "back" => LayerPreset::Back,
         "copper" => LayerPreset::Copper,
         "inner_copper" => LayerPreset::InnerCopper,
+        "no_layers" => LayerPreset::NoLayers,
+        "front_assembly" => LayerPreset::FrontAssembly,
+        "back_assembly" => LayerPreset::BackAssembly,
         other => {
             return Err(format!(
-                "no layer preset is called {other:?}; the presets are all, front, back, copper and inner_copper"
+                "no layer preset is called {other:?}; the presets are all, front, back, copper, inner_copper, no_layers, front_assembly and back_assembly"
             ));
         }
     };
@@ -777,8 +814,12 @@ mod tests {
         set_view_options(&mut r, r#"{"zone_display":"outline","high_contrast":true}"#).unwrap();
         let v = view_options(&r);
         assert_eq!(
-            (v["zone_display"].as_str(), v["high_contrast"].as_bool()),
-            (Some("outline"), Some(true))
+            (v["zone_display"].as_str(), v["high_contrast"].as_str()),
+            (Some("outline"), Some("dimmed"))
         );
+        set_view_options(&mut r, r#"{"high_contrast":"hidden"}"#).unwrap();
+        assert_eq!(view_options(&r)["high_contrast"], "hidden");
+        set_view_options(&mut r, r#"{"high_contrast":false}"#).unwrap();
+        assert_eq!(view_options(&r)["high_contrast"], "normal");
     }
 }
