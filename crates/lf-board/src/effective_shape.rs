@@ -1,14 +1,15 @@
-// Ported from KiCad: pcbnew/pad.cpp (PAD::GetEffectiveShape, PAD::BuildEffectiveShapes, PAD::buildEffectiveShape), pcbnew/pcb_track.cpp (PCB_TRACK::GetEffectiveShape, PCB_VIA::GetEffectiveShape, PCB_ARC::GetEffectiveShape), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetEffectiveShape), common/eda_shape.cpp (EDA_SHAPE::makeEffectiveShapes), libs/kimath/src/geometry/roundrect.cpp (ROUNDRECT::TransformToPolygon), libs/kimath/src/geometry/shape_arc.cpp (SHAPE_ARC( center, start, angle )) @ 2608f6001b
-// Deliberate differences: only copper layers are built. A solder mask layer would need the mask expansion, and a pad on `Edge_Cuts` gives its hole, which the connectivity engine never asks for; both answer `None`, as does `UNDEFINED_LAYER`, whose via diameter needs the board's copper count. `Flash::Default` is not ported: a caller asks `pad_flashes` or `via_flashes` and passes `Always` or `Never`. A pad is given the layer it is asked about, where KiCad builds one shape per unique layer of the padstack and maps the layer to it; `PADSTACK::CopperLayer` does the same mapping inside every accessor. A via with no drill of its own takes the built-in class drill, since the board's default net class isn't an argument. A pad's size and `IsRound` read the board frame through the footprint's transform, and its corner radius the library frame, as `PAD::GetSize` and `PADSTACK::RoundRectRadius` do. A shape's width isn't scaled by a footprint (`fpScaleLinear`), a custom pad's primitives included, and its line endings aren't built: a copper shape has none. A polygon with arcs is stroked along the polyline `flatten::chain_points` cuts, where KiCad strokes the polyline `Append( SHAPE_ARC )` makes. A bezier and an ellipse are cut by `lf_geom::flatten`, not by `BEZIER_POLY` and `SHAPE_ELLIPSE::ConvertToPolyline`. An arc shape keeps the three points the model keeps, where KiCad rebuilds the middle and end from the centre and the angle, which can move them by a nanometre.
+// Ported from KiCad: pcbnew/pad.cpp (PAD::GetEffectiveShape, PAD::BuildEffectiveShapes, PAD::buildEffectiveShape), pcbnew/pcb_track.cpp (PCB_TRACK::GetEffectiveShape, PCB_VIA::GetEffectiveShape, PCB_ARC::GetEffectiveShape, PCB_VIA::GetDrillValue), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetEffectiveShape), common/eda_shape.cpp (EDA_SHAPE::makeEffectiveShapes, GetRadius, CalcArcAngles, GetArcAngle, buildBezierToSegmentsPointsList, buildShapeEllipse), libs/kimath/src/geometry/roundrect.cpp (ROUNDRECT::TransformToPolygon) @ 2608f6001b
+// Deliberate differences: only copper layers are built. A solder mask layer would need the mask expansion, and a pad on `Edge_Cuts` gives its hole, which the connectivity engine never asks for; both answer `None`, as does `UNDEFINED_LAYER`, whose via diameter needs the board's copper count. `Flash::Default` is not ported: a caller asks `pad_flashes` or `via_flashes` and passes `Always` or `Never`. A pad is given the layer it is asked about, where KiCad builds one shape per unique layer of the padstack and maps the layer to it; `PADSTACK::CopperLayer` does the same mapping inside every accessor. A via with no drill of its own takes the drill of the board's default net class, where `GetDrillValue` takes the class of the via's net: the board model holds no net's class assignment, so a via on a net with a class of its own, in a board that gives that class another via drill, gives a different hole. The maximum error is the board's own (`legacy.max_error`). A pad's size and `IsRound` read the board frame through the footprint's transform, and its corner radius the library frame, as `PAD::GetSize` and `PADSTACK::RoundRectRadius` do. A shape's width isn't scaled by a footprint (`fpScaleLinear`), a custom pad's primitives included, and those primitives get no line endings, as `MakeEffectiveShapes` has none. The fill of a rounded rectangle shape is cut at the error a chain cuts its arcs to, where `ROUNDRECT::TransformToPolygon` cuts it at a fifth of the board's error. A shape's arc centre is worked out from its three points where KiCad keeps the one it computed at load.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The copper of a pad, track, arc, via or copper shape, as the shapes KiCad's connectivity
 //! tests for contact.
 
-use lf_geom::flatten::{bezier_points, chain_points};
+use lf_geom::arc::{angle_of_vector, calc_arc_center};
 use lf_geom::{
-    Box2I, Circle, EdaAngle, Seg, Shape, ShapeArc, ShapeLineChain, TransformTrs, Vector2I,
-    ki_round, mm_to_iu, rotate_point_f64,
+    BezierPoly, Box2I, Circle, EdaAngle, Seg, Shape, ShapeArc, ShapeEllipse, ShapeLineChain,
+    TransformTrs, Vector2I, arc_from_center, arc_is_effective_line, ki_round, mm_to_iu,
+    polyline_of,
 };
 
 use crate::Shape as PcbShape;
@@ -16,7 +17,8 @@ use crate::pad_shape::{effective_hole_segment, is_round, round_rect_radius, shap
 use crate::padstack::PadShape;
 use crate::pcb_shape::FillMode;
 use crate::pcb_track::is_copper_layer;
-use crate::{BoardItem, Footprint, Pad, PadAttrib, PcbLayerId, ShapeKind, Via};
+use crate::shape_line_endings::shapes_with_line_endings;
+use crate::{Board, BoardItem, Footprint, Pad, PadAttrib, PcbLayerId, ShapeKind, Via};
 
 /// `FLASHING`, without the `DEFAULT` that asks `FlashLayer`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,17 +28,23 @@ pub enum Flash {
 }
 
 /// The copper of a pad, track, arc, via or copper shape on `layer`; `None` for anything else.
-/// `fp` is a pad's footprint. With `Flash::Never`, a plated pad or a via gives its hole.
+///
+/// `fp` is a pad's footprint, whose transform moves the pad; it is not read for any other
+/// item. A footprint's own copper graphic is built from its library-frame geometry and is not
+/// moved by the footprint's transform. With `Flash::Never`, a plated pad or a via gives its
+/// hole. The maximum error is the board's, and a via with no drill of its own takes the
+/// default net class's.
 pub fn effective_shape(
+    board: &Board,
     item: &BoardItem,
     fp: Option<&Footprint>,
     layer: PcbLayerId,
     flash: Flash,
-    max_error: i32,
 ) -> Option<Shape> {
     if !is_copper_layer(layer) {
         return None;
     }
+    let max_error = board.design_settings.legacy.max_error;
     match item {
         BoardItem::Pad(pad) => Some(pad_effective_shape(
             pad,
@@ -55,12 +63,9 @@ pub fn effective_shape(
             a.track.end,
             a.track.width,
         )),
-        BoardItem::Via(via) => Some(via_effective_shape(via, layer, flash)),
+        BoardItem::Via(via) => Some(via_effective_shape(board, via, layer, flash)),
         BoardItem::Shape(s) if is_copper_layer(s.layer) => Some(Shape::Compound(
-            shape_parts(s, max_error)
-                .into_iter()
-                .map(Part::into_shape)
-                .collect(),
+            shapes_with_line_endings(s, s.width(None), max_error),
         )),
         _ => None,
     }
@@ -84,29 +89,15 @@ fn arc_effective_shape(start: Vector2I, mid: Vector2I, end: Vector2I, width: i32
     }
 }
 
-/// `SHAPE_ARC::IsEffectiveLine`.
-fn arc_is_effective_line(arc: &ShapeArc) -> bool {
-    let v1 = Seg::new(arc.start, arc.mid);
-    let v2 = Seg::new(arc.mid, arc.end);
-    // `(v1.B - v1.A).Dot( v2.B - v2.A )`.
-    let d1 = (
-        i64::from(arc.mid.x) - i64::from(arc.start.x),
-        i64::from(arc.mid.y) - i64::from(arc.start.y),
-    );
-    let d2 = (
-        i64::from(arc.end.x) - i64::from(arc.mid.x),
-        i64::from(arc.end.y) - i64::from(arc.mid.y),
-    );
-    let product = i128::from(d1.0) * i128::from(d2.0) + i128::from(d1.1) * i128::from(d2.1);
-    v1.approx_collinear(&v2, 1) && product > 0
-}
-
 /// `PCB_VIA::GetEffectiveShape` on a copper layer: the ring's circle, or the hole's.
-fn via_effective_shape(via: &Via, layer: PcbLayerId, flash: Flash) -> Shape {
+fn via_effective_shape(board: &Board, via: &Via, layer: PcbLayerId, flash: Flash) -> Shape {
     let diameter = match flash {
         Flash::Always => via.width(layer),
-        // As `GetDrillValue` reads it, with the built-in default class.
-        Flash::Never => via.drill_value((None, None)),
+        // As `GetDrillValue` reads it, with the board's default net class.
+        Flash::Never => {
+            let class = &board.design_settings.net_settings.default_netclass;
+            via.drill_value((class.via_drill, class.microvia_drill))
+        }
     };
     Shape::Circle(Circle::new(via.position, diameter / 2))
 }
@@ -150,7 +141,8 @@ fn build_effective_shape(
             if is_round(pad, layer, size) {
                 out.push(Shape::Circle(Circle::new(pos, size.x / 2)));
             } else {
-                let half_size = Vector2I::new(size.x / 2, size.y / 2);
+                // `VECTOR2I half_size = size / 2`, which rounds.
+                let half_size = size.div_round(2.0);
                 let half_width = half_size.x.min(half_size.y);
                 let half_len = Vector2I::new(
                     half_size.x.wrapping_sub(half_width),
@@ -230,7 +222,8 @@ fn rect_like_shapes(
         }
     } else if effective == PadShape::Trapezoid {
         let delta = pad.padstack.trapezoid_delta_size(layer);
-        trap_delta = Vector2I::new(delta.x / 2, delta.y / 2);
+        // `TrapezoidDeltaSize( aLayer ) / 2`, which rounds.
+        trap_delta = delta.div_round(2.0);
     }
 
     let (hx, hy) = (half_size.x, half_size.y);
@@ -288,7 +281,7 @@ fn rect_like_shapes(
 
 /// A piece of a shape before it is moved: the geometry types `makeEffectiveShapes` makes,
 /// which can still be turned and shifted (`SHAPE::Rotate` and `SHAPE::Move`).
-enum Part {
+pub(crate) enum Part {
     Circle(Vector2I, i32),
     Segment(Seg, i32),
     Arc(ShapeArc, i32),
@@ -331,7 +324,7 @@ impl Part {
         }
     }
 
-    fn into_shape(self) -> Shape {
+    pub(crate) fn into_shape(self) -> Shape {
         match self {
             Part::Circle(center, radius) => Shape::Circle(Circle::new(center, radius)),
             Part::Segment(seg, width) => Shape::Segment { seg, width },
@@ -341,28 +334,6 @@ impl Part {
             },
             Part::Simple(chain) => Shape::simple(chain),
         }
-    }
-}
-
-/// `SHAPE_ARC( center, start, angle, width )`: the middle and end come from turning the start
-/// about the centre, rounded.
-fn arc_from_center(center: Vector2I, start: Vector2I, angle: EdaAngle, width: i32) -> ShapeArc {
-    let turn = |by: EdaAngle| {
-        let (x, y) = rotate_point_f64(
-            f64::from(start.x) - f64::from(center.x),
-            f64::from(start.y) - f64::from(center.y),
-            by,
-        );
-        Vector2I::new(
-            ki_round(x + f64::from(center.x)),
-            ki_round(y + f64::from(center.y)),
-        )
-    };
-    ShapeArc {
-        start,
-        mid: turn(EdaAngle(-angle.0 / 2.0)),
-        end: turn(EdaAngle(-angle.0)),
-        width,
     }
 }
 
@@ -376,8 +347,63 @@ fn chain_of(points: &[Vector2I]) -> ShapeLineChain {
     chain
 }
 
+/// `EDA_SHAPE::getCenter` of an arc: the centre of the circle through its three points.
+pub(crate) fn arc_center(s: &PcbShape) -> Vector2I {
+    calc_arc_center(s.start, s.arc_mid, s.end)
+}
+
+/// `EDA_SHAPE::CalcArcAngles`: the start and end angles about the centre, the end after the
+/// start, a ring when they are the same.
+pub(crate) fn calc_arc_angles(s: &PcbShape) -> (EdaAngle, EdaAngle) {
+    let center = arc_center(s);
+    let start_radial = (
+        f64::from(s.start.x) - f64::from(center.x),
+        f64::from(s.start.y) - f64::from(center.y),
+    );
+    let end_radial = (
+        f64::from(s.end.x) - f64::from(center.x),
+        f64::from(s.end.y) - f64::from(center.y),
+    );
+    let start_angle = angle_of_vector(start_radial.0, start_radial.1);
+    let mut end_angle = angle_of_vector(end_radial.0, end_radial.1);
+    if end_angle == start_angle {
+        end_angle = start_angle + EdaAngle::ANGLE_360;
+    }
+    while end_angle < start_angle {
+        end_angle = end_angle + EdaAngle::ANGLE_360;
+    }
+    (start_angle, end_angle)
+}
+
+/// `EDA_SHAPE::GetArcAngle`.
+pub(crate) fn arc_angle(s: &PcbShape) -> EdaAngle {
+    let (start, end) = calc_arc_angles(s);
+    end - start
+}
+
+/// `EDA_SHAPE::GetRadius` of an arc or a circle: at least 1, and no more than half the `int`
+/// range, so a shape is never degenerate.
+pub(crate) fn radius(s: &PcbShape) -> i32 {
+    // `VECTOR2::Distance`: the difference in 64 bits, then the length in doubles.
+    let distance = |a: Vector2I, b: Vector2I| {
+        let dx = (i64::from(b.x) - i64::from(a.x)) as f64;
+        let dy = (i64::from(b.y) - i64::from(a.y)) as f64;
+        (dx * dx + dy * dy).sqrt()
+    };
+    let mut radius = match s.kind {
+        ShapeKind::Arc => distance(arc_center(s), s.start),
+        ShapeKind::Circle => distance(s.start, s.end),
+        _ => 0.0,
+    };
+    // Don't allow degenerate circles or arcs.
+    if radius > f64::from(i32::MAX) / 2.0 {
+        radius = f64::from(i32::MAX) / 2.0;
+    }
+    ki_round(radius).max(1)
+}
+
 /// `EDA_SHAPE::makeEffectiveShapes( false )` for a shape's stroke width and fill.
-fn shape_parts(s: &PcbShape, max_error: i32) -> Vec<Part> {
+pub(crate) fn shape_parts(s: &PcbShape, max_error: i32) -> Vec<Part> {
     let width = s.width(None);
     let is_solid = s.fill == FillMode::FilledShape;
     let hatched = matches!(
@@ -390,15 +416,12 @@ fn shape_parts(s: &PcbShape, max_error: i32) -> Vec<Part> {
     let mut out = Vec::new();
 
     match s.kind {
-        ShapeKind::Arc => out.push(Part::Arc(
-            ShapeArc {
-                start: s.start,
-                mid: s.arc_mid,
-                end: s.end,
-                width,
-            },
-            width,
-        )),
+        ShapeKind::Arc => {
+            // `SHAPE_ARC( m_arcCenter, m_start, GetArcAngle(), width )`: the middle and end are
+            // rebuilt from the centre, not kept from the file.
+            let arc = arc_from_center(arc_center(s), s.start, arc_angle(s), width);
+            out.push(Part::Arc(arc, width));
+        }
         ShapeKind::Segment => out.push(Part::Segment(Seg::new(s.start, s.end), width)),
         ShapeKind::Rectangle => {
             if s.corner_radius > 0 {
@@ -419,7 +442,7 @@ fn shape_parts(s: &PcbShape, max_error: i32) -> Vec<Part> {
         ShapeKind::Circle => {
             let center = s.start;
             if solid_fill {
-                out.push(Part::Circle(center, (s.end - center).euclidean_norm()));
+                out.push(Part::Circle(center, radius(s)));
             }
             if stroke {
                 out.push(Part::Arc(
@@ -429,56 +452,48 @@ fn shape_parts(s: &PcbShape, max_error: i32) -> Vec<Part> {
             }
         }
         ShapeKind::Bezier => {
-            let pts = bezier_points(
-                [
-                    point(s.start),
-                    point(s.bezier_c1),
-                    point(s.bezier_c2),
-                    point(s.end),
-                ],
-                max_error,
-            );
-            let pts: Vec<Vector2I> = pts.into_iter().map(round_point).collect();
+            let pts =
+                BezierPoly::cubic(s.start, s.bezier_c1, s.bezier_c2, s.end).get_poly(max_error);
             for pair in pts.windows(2) {
                 out.push(Part::Segment(Seg::new(pair[0], pair[1]), width));
             }
         }
         ShapeKind::Poly => {
             for i in 0..s.poly.outline_count() {
-                let outline = s.poly.outline(i);
+                // The chain as KiCad holds it, each arc cut into the points its fill and its
+                // stroke both use.
+                let outline = polyline_of(s.poly.outline(i));
                 if solid_fill {
                     out.push(Part::Simple(outline.clone()));
                 }
                 // `width > 0 || !IsSolidFill()`.
                 if width > 0 || !is_solid {
-                    let polyline = if outline.arcs.is_empty() {
-                        outline.clone()
-                    } else {
-                        let pts: Vec<Vector2I> = chain_points(outline, max_error)
-                            .into_iter()
-                            .map(round_point)
-                            .collect();
-                        ShapeLineChain::from_points(pts, outline.closed)
-                    };
-                    for j in 0..polyline.segment_count() {
-                        out.push(Part::Segment(polyline.segment(j), width));
+                    for j in 0..outline.segment_count() {
+                        out.push(Part::Segment(outline.segment(j), width));
                     }
                 }
             }
         }
         ShapeKind::Ellipse | ShapeKind::EllipseArc => {
+            let e = &s.ellipse;
             let is_arc = s.kind == ShapeKind::EllipseArc;
-            let pts: Vec<Vector2I> = s
-                .ellipse
-                .points(is_arc, max_error)
-                .into_iter()
-                .map(round_point)
-                .collect();
+            let chain = if is_arc {
+                ShapeEllipse::new_arc(
+                    e.center,
+                    e.major_radius,
+                    e.minor_radius,
+                    e.rotation,
+                    e.start_angle,
+                    e.end_angle,
+                )
+            } else {
+                ShapeEllipse::new(e.center, e.major_radius, e.minor_radius, e.rotation)
+            }
+            .convert_to_polyline(max_error);
             if solid_fill && !is_arc {
-                out.push(Part::Simple(chain_of(&pts)));
+                out.push(Part::Simple(chain_of(&chain.points)));
             }
             if stroke {
-                let chain = ShapeLineChain::from_points(pts, !is_arc);
                 for j in 0..chain.segment_count() {
                     out.push(Part::Segment(chain.segment(j), width));
                 }
@@ -486,14 +501,6 @@ fn shape_parts(s: &PcbShape, max_error: i32) -> Vec<Part> {
         }
     }
     out
-}
-
-fn point(p: Vector2I) -> (f64, f64) {
-    (f64::from(p.x), f64::from(p.y))
-}
-
-fn round_point(p: (f64, f64)) -> Vector2I {
-    Vector2I::new(ki_round(p.0), ki_round(p.1))
 }
 
 /// A rectangle shape with rounded corners: `ROUNDRECT( SHAPE_RECT( start, w, h ), r )` and its

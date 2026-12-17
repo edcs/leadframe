@@ -164,7 +164,8 @@ pub(crate) fn effective_hole_segment(
     fp: Option<&TransformTrs>,
 ) -> (Vector2I, Vector2I, i32) {
     let drill = pad.drill_size(fp);
-    let half_size = Vector2I::new(drill.x / 2, drill.y / 2);
+    // `GetDrillSize() / 2`, which rounds.
+    let half_size = drill.div_round(2.0);
     let round = pad.padstack.drill.shape == DrillShape::Circle
         || (pad.padstack.drill.shape == DrillShape::Oblong && drill.x == drill.y);
     let (half_width, half_len) = if round {

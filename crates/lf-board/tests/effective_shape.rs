@@ -48,7 +48,7 @@ fn via(width: i32, drill: i32) -> Via {
 }
 
 fn shape_of(item: BoardItem, layer: PcbLayerId, flash: Flash) -> Shape {
-    effective_shape(&item, None, layer, flash, MAX_ERROR).expect("the item has copper")
+    effective_shape(&board(), &item, None, layer, flash).expect("the item has copper")
 }
 
 /// The parts of a pad's shape, which is always a compound.
@@ -93,11 +93,11 @@ fn rotated_pad_shape_follows_the_footprint() {
         scale_y: 1.0,
     };
     let shape = effective_shape(
+        &board(),
         &BoardItem::Pad(Box::new(pad)),
         Some(&fp),
         F_CU,
         Flash::Always,
-        MAX_ERROR,
     )
     .unwrap();
     let centre = v(10 * MM, 10 * MM);
@@ -215,17 +215,17 @@ fn a_track_and_an_arc_are_a_segment_and_an_arc() {
 #[test]
 fn only_copper_items_on_copper_layers_have_a_shape() {
     let track = BoardItem::Track(Track::default());
-    assert!(effective_shape(&track, None, PcbLayerId::F_MASK, Flash::Always, MAX_ERROR).is_none());
-    assert!(effective_shape(&track, None, F_CU, Flash::Always, MAX_ERROR).is_some());
+    assert!(effective_shape(&board(), &track, None, PcbLayerId::F_MASK, Flash::Always).is_none());
+    assert!(effective_shape(&board(), &track, None, F_CU, Flash::Always).is_some());
     let zone = BoardItem::Zone(Box::default());
-    assert!(effective_shape(&zone, None, F_CU, Flash::Always, MAX_ERROR).is_none());
+    assert!(effective_shape(&board(), &zone, None, F_CU, Flash::Always).is_none());
     let mut shape = PcbShape::default();
     shape.layer = PcbLayerId::F_SILKS;
     let silk = BoardItem::Shape(Box::new(shape.clone()));
-    assert!(effective_shape(&silk, None, F_CU, Flash::Always, MAX_ERROR).is_none());
+    assert!(effective_shape(&board(), &silk, None, F_CU, Flash::Always).is_none());
     shape.layer = F_CU;
     let copper = BoardItem::Shape(Box::new(shape));
-    assert!(effective_shape(&copper, None, F_CU, Flash::Always, MAX_ERROR).is_some());
+    assert!(effective_shape(&board(), &copper, None, F_CU, Flash::Always).is_some());
 }
 
 #[test]

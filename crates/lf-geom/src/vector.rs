@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/include/math/vector2d.h (with Resize, EuclideanNorm, SquaredEuclideanNorm, SquaredDistance), libs/kimath/src/trigo.cpp (RotatePoint) @ 2608f6001b
+// Ported from KiCad: libs/kimath/include/math/vector2d.h (with operator/( double ), Resize, EuclideanNorm, SquaredEuclideanNorm, SquaredDistance), libs/kimath/src/trigo.cpp (RotatePoint) @ 2608f6001b
 // Deliberate differences: Only VECTOR2I, with the operators needed by board code; i32 arithmetic wraps explicitly where C++ ints would overflow.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -31,6 +31,15 @@ pub struct Vector2I {
 impl Vector2I {
     pub const fn new(x: i32, y: i32) -> Self {
         Vector2I { x, y }
+    }
+
+    /// `VECTOR2I::operator/( double )`: each axis divided and rounded by `KiROUND`, so
+    /// `size / 2` of an odd size rounds away from zero.
+    pub fn div_round(&self, factor: f64) -> Vector2I {
+        Vector2I::new(
+            ki_round(f64::from(self.x) / factor),
+            ki_round(f64::from(self.y) / factor),
+        )
     }
 
     /// Port of `RotatePoint( int*, int*, const EDA_ANGLE& )`: rotates about the origin,

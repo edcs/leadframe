@@ -101,6 +101,13 @@ impl Outline {
     }
 }
 
+/// The chain as `SHAPE_LINE_CHAIN` holds it once each arc is appended: the points of each arc
+/// cut into a polyline at the error a chain uses, the arcs kept beside them. A caller that
+/// fills or strokes a chain's points reads them from here.
+pub fn polyline_of(chain: &ShapeLineChain) -> ShapeLineChain {
+    Outline::new(chain, false).chain
+}
+
 /// `SHAPE_LINE_CHAIN::Append( VECTOR2I )`: a point that repeats the last is dropped.
 fn append_point(chain: &mut ShapeLineChain, p: Vector2I) {
     if chain.points.last() != Some(&p) {
