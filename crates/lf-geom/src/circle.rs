@@ -131,4 +131,43 @@ mod tests {
         assert!(c.contains(Vector2I::new(99, 0)));
         assert!(!c.contains(Vector2I::new(100, 0)));
     }
+
+    #[test]
+    fn two_circles_cross_at_the_two_points_between_them() {
+        let a = Circle::new(Vector2I::new(0, 0), 5);
+        let b = Circle::new(Vector2I::new(8, 0), 5);
+        assert_eq!(
+            a.intersect_circle(&b),
+            vec![Vector2I::new(4, 3), Vector2I::new(4, -3)]
+        );
+        let up = Circle::new(Vector2I::new(0, 8), 5);
+        let mut points = a.intersect_circle(&up);
+        points.sort_by_key(|p| p.x);
+        assert_eq!(points, vec![Vector2I::new(-3, 4), Vector2I::new(3, 4)]);
+        // Circles that do not meet, or share a centre, cross nowhere.
+        assert!(
+            a.intersect_circle(&Circle::new(Vector2I::new(20, 0), 5))
+                .is_empty()
+        );
+        assert!(
+            a.intersect_circle(&Circle::new(Vector2I::new(0, 0), 3))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn circles_whose_squares_pass_64_bits_still_cross() {
+        // Centres 4e9 apart, radii i32::MAX: the squares add up past i64. Halfway between them
+        // the chord is sqrt( r^2 - 2e9^2 ) = 782103583 either side of the axis.
+        let r = i32::MAX;
+        let a = Circle::new(Vector2I::new(-2_000_000_000, 0), r);
+        let b = Circle::new(Vector2I::new(2_000_000_000, 0), r);
+        assert_eq!(
+            a.intersect_circle(&b),
+            vec![
+                Vector2I::new(0, 782_103_583),
+                Vector2I::new(0, -782_103_583)
+            ]
+        );
+    }
 }

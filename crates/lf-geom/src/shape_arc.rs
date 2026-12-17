@@ -9,10 +9,13 @@ use crate::arc::{calc_arc_center, resize, vec_angle};
 use crate::box2::Box2I;
 use crate::circle::Circle;
 use crate::poly::ShapeArc;
-use crate::seg::{Seg, int_sq, narrow};
+use crate::seg::{Seg, int_sq};
 use crate::shape_polygon::{circle_to_end_segment_delta_radius, get_arc_to_segment_count};
 use crate::units::{isqrt, ki_round};
 use crate::vector::{Vector2I, diff_i64, pt_dist_sq};
+
+/// A box as left, top, right and bottom.
+pub(crate) type Edges = (i64, i64, i64, i64);
 
 /// A `double` cast to `int`, truncating; a value past the range saturates, as on ARM.
 pub(crate) fn c_int(v: f64) -> i32 {
@@ -137,7 +140,7 @@ impl ArcShape {
     }
 
     /// `m_bbox` from `update_values`: the three points and the quadrant points the arc covers.
-    pub(crate) fn raw_bbox(&self) -> Box2I {
+    pub(crate) fn raw_bbox(&self) -> Edges {
         let mut points = vec![self.start, self.mid, self.end];
         let mut start_angle = self.start_angle().0;
         let mut end_angle = start_angle + self.central_angle();
@@ -163,24 +166,23 @@ impl ArcShape {
             let (x, y) = (i64::from(p.x), i64::from(p.y));
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
         }
-        let c = |v: i64| narrow(v);
-        Box2I::new(
-            Vector2I::new(c(x0), c(y0)),
-            Vector2I::new(c(x1 - x0), c(y1 - y0)),
-        )
+        (x0, y0, x1, y1)
     }
 
-    /// `BBox( aClearance )`.
-    pub(crate) fn bbox(&self, clearance: i32) -> Box2I {
-        let mut b = self.raw_bbox();
+    /// `BBox( aClearance )`, as left, top, right and bottom. KiCad's box holds a size wider
+    /// than the `int` range, which `Box2I` cannot.
+    pub(crate) fn bbox(&self, clearance: i32) -> Edges {
+        let (mut x0, mut y0, mut x1, mut y1) = self.raw_bbox();
+        let mut inflate = |d: i64| {
+            (x0, y0, x1, y1) = (x0 - d, y0 - d, x1 + d, y1 + d);
+        };
         if self.width != 0 {
-            let i = ki_round(f64::from(self.width) / 2.0).saturating_add(1);
-            b.inflate(i, i);
+            inflate(i64::from(ki_round(f64::from(self.width) / 2.0)) + 1);
         }
         if clearance != 0 {
-            b.inflate(clearance, clearance);
+            inflate(i64::from(clearance));
         }
-        b
+        (x0, y0, x1, y1)
     }
 
     /// `CollisionUsesFullCircle`.
@@ -193,7 +195,9 @@ impl ArcShape {
     /// `Collide( VECTOR2I, aClearance )`.
     pub(crate) fn collide_point(&self, p: Vector2I, clearance: i32) -> bool {
         let min_dist = clearance.wrapping_add(self.width / 2);
-        if !self.bbox(min_dist).contains(p) {
+        let (x0, y0, x1, y1) = self.bbox(min_dist);
+        let (x, y) = (i64::from(p.x), i64::from(p.y));
+        if x < x0 || x > x1 || y < y0 || y > y1 {
             return false;
         }
         let to_start = diff_i64(self.center, self.start);

@@ -422,10 +422,15 @@ fn a_huge_arc_meets_a_circle_on_its_start_point() {
     let far = 2_147_000_000;
     let big = arc3((far, 0), (0, far), (-far, 0), 0);
     assert!(both_ways(&big, &circle(far, 0, 1000)));
+    assert!(both_ways(&big, &circle(-far, 0, 1000)));
+    assert!(!both_ways(&big, &circle(0, 0, 1000)));
 }
 
 #[test]
-fn arcs_whose_products_pass_64_bits_do_not_panic() {
+fn arcs_whose_products_pass_64_bits_are_measured() {
+    // About 6.2 million apart at their nearest, with strokes reaching 1.5 million each way.
+    // Both radii pass the `int` range, which the C++ casts without defining the result, so only
+    // the answer that distance fixes is pinned.
     let a = arc3(
         (2_798_822, -8_622_036),
         (-3_423_633, -1_314_266),
@@ -438,11 +443,39 @@ fn arcs_whose_products_pass_64_bits_do_not_panic() {
         (5_868_117, 6_237_080),
         1_407_682,
     );
-    both_ways(&a, &b);
+    assert!(!both_ways(&a, &b));
+}
+
+#[test]
+fn a_straight_arc_of_the_whole_range_is_measured_by_its_chords() {
     let far = 2_147_000_000;
-    let straight = arc3((-far, -far), (far, -far), (far, far), 0);
-    both_ways(&straight, &circle(0, 0, 1000));
-    both_ways(&straight, &circle(far, far, 1000));
+    // A right angle on a circle of radius far * sqrt( 2 ): past half the `int` range, so KiCad
+    // measures the two chords.
+    let corner = arc3((-far, -far), (far, -far), (far, far), 0);
+    assert!(corner.collides_point(v(far, -far)));
+    assert!(corner.collides_point(v(0, -far)));
+    assert!(!corner.collides_point(v(0, 0)));
+    assert!(!corner.collides_point(v(-far, far)));
+    let other = arc3((far, -far), (far, far), (-far, far), 0);
+    assert!(other.collides_point(v(far, far)));
+    assert!(!other.collides_point(v(-far, -far)));
+}
+
+#[test]
+fn an_outline_with_an_arc_over_the_whole_range_is_built() {
+    // The polyline of an arc this large needs a square root of a saturated square.
+    let far = 2_147_000_000;
+    let mut chain = ShapeLineChain::new();
+    chain.append_arc(ShapeArc {
+        start: v(-far, -far),
+        mid: v(far, far),
+        end: v(-far + 1000, -far),
+        width: 0,
+    });
+    chain.set_closed(true);
+    let disc = Shape::simple(chain);
+    assert!(disc.bbox().is_some());
+    assert!(disc.collides_point(v(-far, -far)));
 }
 
 #[test]

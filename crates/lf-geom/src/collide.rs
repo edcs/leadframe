@@ -8,7 +8,7 @@ use crate::box2::Box2I;
 use crate::circle::Circle;
 use crate::poly::{ShapeArc, ShapeLineChain};
 use crate::seg::{Seg, int_sq, narrow};
-use crate::shape_arc::ArcShape;
+use crate::shape_arc::{ArcShape, Edges};
 use crate::vector::{Vector2I, pt_dist_sq};
 
 /// `SHAPE_ARC::DefaultAccuracyForPCB() / 5`: the error an arc in a chain is cut to.
@@ -222,11 +222,11 @@ impl Shape {
             }
             Shape::Rect(r) => Some(box_edges(r)),
             Shape::Simple(o) => points_edges(o.chain.points.iter().copied()),
-            Shape::Arc { arc, width } => Some(box_edges(&ArcShape::new(arc, *width).bbox(0))),
+            Shape::Arc { arc, width } => Some(ArcShape::new(arc, *width).bbox(0)),
             Shape::Chain { chain, width } => {
                 let mut e = points_edges(chain.chain.points.iter().copied());
                 for arc in &chain.arcs {
-                    e = union(e, Some(box_edges(&arc.bbox(0))));
+                    e = union(e, Some(arc.bbox(0)));
                 }
                 let i = if *width > 0 {
                     i64::from(width.saturating_add(1) / 2 + 1)
@@ -239,8 +239,6 @@ impl Shape {
         }
     }
 }
-
-type Edges = (i64, i64, i64, i64);
 
 // ---------------------------------------------------------------------------------------
 // Boxes and small helpers
@@ -570,14 +568,13 @@ fn arc_simple(arc: &ArcShape, poly: &Poly) -> bool {
         return true;
     }
     let bbox = arc.bbox(0);
-    let (left, top) = (bbox.origin.x, bbox.origin.y);
-    let (right, bottom) = (bbox.right(), bbox.bottom());
+    let (left, top, right, bottom) = bbox;
     let near_full_circle = arc.collision_uses_full_circle(0);
     poly.segments().any(|s| {
-        let outside = s.a.x.max(s.b.x) < left
-            || s.a.x.min(s.b.x) > right
-            || s.a.y.max(s.b.y) < top
-            || s.a.y.min(s.b.y) > bottom;
+        let outside = i64::from(s.a.x.max(s.b.x)) < left
+            || i64::from(s.a.x.min(s.b.x)) > right
+            || i64::from(s.a.y.max(s.b.y)) < top
+            || i64::from(s.a.y.min(s.b.y)) > bottom;
         (near_full_circle || !outside) && arc.collide_seg(&s, 0)
     })
 }

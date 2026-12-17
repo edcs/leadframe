@@ -39,6 +39,22 @@ fn rescale_exact(n: i128, v: i128, d: i128) -> i128 {
     if d == 0 {
         return 0;
     }
+    if let Some(product) = n.checked_mul(v) {
+        // Half away from zero, without adding to a product that may sit at the limit.
+        let q = product / d;
+        let r = product % d;
+        let up = r.unsigned_abs() >= d.unsigned_abs() - d.unsigned_abs() / 2;
+        return match (up, (product < 0) ^ (d < 0)) {
+            (false, _) => q,
+            (true, false) => q + 1,
+            (true, true) => q - 1,
+        };
+    }
+    rescale_wide_product(n, v, d)
+}
+
+/// The 256-bit path of [`rescale_exact`].
+fn rescale_wide_product(n: i128, v: i128, d: i128) -> i128 {
     let negative = (n < 0) ^ (v < 0) ^ (d < 0);
     let (a, b, c) = (n.unsigned_abs(), v.unsigned_abs(), d.unsigned_abs());
     let (hi, lo) = mul_wide(a, b);
@@ -399,6 +415,51 @@ mod tests {
         let a = Seg::new(v(0, 0), v(10, 0));
         assert_eq!(a.intersect(&Seg::new(v(4, 0), v(20, 0))), Some(v(7, 0)));
         assert_eq!(a.intersect(&Seg::new(v(0, 1), v(10, 1))), None);
+    }
+
+    #[test]
+    fn the_wide_rescale_agrees_with_the_narrow_one() {
+        // Products just under the 128-bit limit take the narrow path; both paths agree.
+        let big = i128::MAX / 3;
+        for (n, vv, d) in [
+            (big, 3, 7),
+            (-big, 3, 7),
+            (big, -3, -11),
+            (1 << 60, 1 << 66, 12_345_678_901),
+            (-(1 << 62), (1 << 64) + 5, 987_654_321_987),
+            (999, 1001, 2),
+            (-5, 1, 2),
+        ] {
+            assert_eq!(
+                rescale_exact(n, vv, d),
+                rescale_wide_product(n, vv, d),
+                "{n} {vv} {d}"
+            );
+        }
+        assert_eq!(rescale_exact(7, 3, 2), 11);
+        assert_eq!(rescale_exact(-7, 3, 2), -11);
+    }
+
+    #[test]
+    fn a_product_past_128_bits_is_worked_exactly() {
+        // 2^100 * 2^100 / 2^100 = 2^100; a product of 2^200 does not fit in 128 bits.
+        assert_eq!(rescale_exact(1 << 100, 1 << 100, 1 << 100), 1 << 100);
+        // (2^127 - 1)^2 / (2^127 - 1) = 2^127 - 1.
+        assert_eq!(rescale_exact(i128::MAX, i128::MAX, i128::MAX), i128::MAX);
+        // 10^30 * 10^30 / 10^25, rounded: exactly 10^35.
+        let e30: i128 = 10_i128.pow(30);
+        assert_eq!(rescale_exact(e30, e30, 10_i128.pow(25)), 10_i128.pow(35));
+        // (2^100 + 1)^2 = 2^200 + 2^101 + 1; over 2^101 that is 2^99 + 1 + a half, rounded up.
+        assert_eq!(
+            rescale_exact((1 << 100) + 1, (1 << 100) + 1, 1 << 101),
+            (1 << 99) + 1
+        );
+        assert_eq!(
+            rescale_exact(-((1 << 100) + 1), (1 << 100) + 1, 1 << 101),
+            -((1 << 99) + 1)
+        );
+        // A quotient past 128 bits is held at the top.
+        assert_eq!(rescale_exact(i128::MAX, i128::MAX, 3), i128::MAX);
     }
 
     #[test]
