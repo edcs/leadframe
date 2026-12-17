@@ -1,21 +1,76 @@
-// Ported from KiCad: pcbnew/ratsnest/ratsnest_data.cpp (RN_NET: AddCluster, compute, TRIANGULATOR_STATE::Triangulate, areNodesColinear, kruskalMST, OptimizeRNEdges), pcbnew/ratsnest/ratsnest_data.h (RN_NET::GetEdges), pcbnew/connectivity/connectivity_data.cpp (internalRecalculateRatsnest, updateRatsnest), pcbnew/connectivity/connectivity_items.cpp (CN_ANCHOR::ConnectedItemsCount) @ 2608f6001b
-// Deliberate differences: (1) The anchors of a cluster are joined in the forest at the start, where KiCad makes edges of no weight for it. (2) KiCad's `std::sort` breaks ties as the C++ library happens to; here what is level keeps its order, both among the clusters of a net and in the triangulation. The lines are the same, but the two ends of one can be swapped. Which of several anchors on one spot a line names can differ too. (3) Distances are worked out in 64 bits and the test for points on one line in 128, where KiCad's overflow for points more than 2.1 m apart. (4) Where the triangulation finds no triangle at all, points that aren't on one line are joined in a chain; KiCad throws. (5) Every net is worked out, as there are no dirty flags, and every line is visible. `NearestBicoloredPair`, for an item being dragged, isn't here. Kept from KiCad: the triangulation can drop a point when the points are nearly on one line, and that point's cluster then gets no line, so a net can have fewer lines than it has gaps.
+// Ported from KiCad: pcbnew/ratsnest/ratsnest_data.cpp (RN_NET: AddCluster, UpdateNet, compute, TRIANGULATOR_STATE::Triangulate, areNodesColinear, kruskalMST, OptimizeRNEdges), pcbnew/ratsnest/ratsnest_data.h (RN_NET::GetEdges), pcbnew/connectivity/connectivity_data.cpp (internalRecalculateRatsnest, updateRatsnest), pcbnew/connectivity/connectivity_items.cpp (CN_ANCHOR::ConnectedItemsCount) @ 2608f6001b
+// Deliberate differences: (1) The anchors of a cluster are joined in the forest at the start, where KiCad makes edges of no weight for it. (2) KiCad's `std::sort` breaks ties as the C++ library happens to; here what is level keeps its order, both among the clusters of a net and in the triangulation. The lines are the same, but the two ends of one can be swapped. Which of several anchors on one spot a line names can differ too. (3) Distances are worked out in 64 bits and the test for points on one line in 128, where KiCad's overflow for points more than 2.1 m apart. (4) Where the triangulation finds no triangle at all, points that aren't on one line are joined in a chain; KiCad throws. (5) A build works out every net, and an edit those `data.rs` chooses, where KiCad keeps a dirty flag on each. Every line is visible. `NearestBicoloredPair`, for an item being dragged, isn't here. Kept from KiCad: the triangulation can drop a point when the points are nearly on one line, and that point's cluster then gets no line, so a net can have fewer lines than it has gaps.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The ratsnest: for each net, the shortest lines that would join what copper leaves apart.
 
 use lf_board::hit_test::hit_test;
 use lf_board::solder_mask::with_mask_over;
-use lf_board::{Board, BoardItem, ItemId, Kiid, LayerSet};
+use lf_board::{Board, BoardItem, Footprint, ItemId, Kiid, LayerSet};
 use lf_geom::units::rounded_hypot;
 use lf_geom::{Vector2I, closest_segments, pt_dist_sq};
 
-use crate::algo::{Build, Cluster, Follow, in_blocks, search_clusters};
+use crate::algo::{Build, Cluster, Follow, clusters_among, in_blocks, search_clusters};
 use crate::delaunator::{INVALID_INDEX, Point, triangulate};
 use crate::filter_kruskal::filter_kruskal;
-use crate::items::{NetCode, NodeKind};
+use crate::items::{NetCode, Node, NodeKind};
 use crate::union_find::UnionFind;
 use crate::zone_fill::ZoneFill;
+
+/// The nodes, and the board items they stand for.
+pub(crate) trait Lookup: Sync {
+    fn board(&self) -> &Board;
+    fn nodes(&self) -> &[Node];
+    /// The item of a node. `None` when the board no longer has it.
+    fn item(&self, n: u32) -> Option<&BoardItem>;
+    /// The footprint of a pad's node.
+    fn footprint(&self, n: u32) -> Option<&Footprint>;
+}
+
+impl Lookup for Build<'_> {
+    fn board(&self) -> &Board {
+        self.board
+    }
+
+    fn nodes(&self) -> &[Node] {
+        &self.nodes
+    }
+
+    fn item(&self, n: u32) -> Option<&BoardItem> {
+        Some(self.sources[n as usize].item)
+    }
+
+    fn footprint(&self, n: u32) -> Option<&Footprint> {
+        self.sources[n as usize].footprint.map(|(_, fp)| fp)
+    }
+}
+
+/// The nodes of an engine, with the board they were found on.
+pub(crate) struct OnBoard<'a> {
+    pub board: &'a Board,
+    pub nodes: &'a [Node],
+}
+
+impl Lookup for OnBoard<'_> {
+    fn board(&self) -> &Board {
+        self.board
+    }
+
+    fn nodes(&self) -> &[Node] {
+        self.nodes
+    }
+
+    fn item(&self, n: u32) -> Option<&BoardItem> {
+        self.board.item(&self.nodes[n as usize].id)
+    }
+
+    fn footprint(&self, n: u32) -> Option<&Footprint> {
+        match self.board.item(&self.nodes[n as usize].footprint?) {
+            Some(BoardItem::Footprint(fp)) => Some(fp),
+            _ => None,
+        }
+    }
+}
 
 /// One end of a missing connection: a place on an item. On a zone it is on the edge of a fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,14 +128,25 @@ pub(crate) fn unconnected(build: &Build, threads: usize) -> Vec<Unconnected> {
     })
 }
 
+/// `RN_NET::UpdateNet` for a net whose nodes are `members`, which are in order of rank: its
+/// missing connections, as `GetEdges` gives them.
+pub(crate) fn net_unconnected(at: &impl Lookup, members: &[u32]) -> Vec<Unconnected> {
+    let clusters = clusters_among(at.nodes(), members, Follow::Ratsnest);
+    let mut out = Vec::new();
+    if clusters.len() > 1 {
+        net_lines(at, &clusters, &mut out);
+    }
+    out
+}
+
 /// `UpdateNet` and `OptimizeRNEdges` for one net, then `GetEdges`.
-fn net_lines(build: &Build, clusters: &[Cluster], out: &mut Vec<Unconnected>) {
-    let anchors = anchors_of(build, clusters);
-    let mut lines: Vec<(i64, Unconnected)> = compute(build, &anchors)
+fn net_lines(at: &impl Lookup, clusters: &[Cluster], out: &mut Vec<Unconnected>) {
+    let anchors = anchors_of(at, clusters);
+    let mut lines: Vec<(i64, Unconnected)> = compute(at, &anchors)
         .into_iter()
         .map(|edge| {
             let ends = [edge.from, edge.to].map(|a| anchors[a as usize]);
-            let (from, to) = optimize(build, ends[0], ends[1]);
+            let (from, to) = optimize(at, ends[0], ends[1]);
             let net = clusters[0].origin_net;
             (edge.weight, Unconnected { net, from, to })
         })
@@ -91,14 +157,14 @@ fn net_lines(build: &Build, clusters: &[Cluster], out: &mut Vec<Unconnected>) {
 }
 
 /// `AddCluster` for each of a net's clusters: their anchors, in order of position.
-fn anchors_of(build: &Build, clusters: &[Cluster]) -> Vec<Anchor> {
+fn anchors_of(at: &impl Lookup, clusters: &[Cluster]) -> Vec<Anchor> {
     let mut anchors = Vec::new();
-    for (at, cluster) in clusters.iter().enumerate() {
+    for (place, cluster) in clusters.iter().enumerate() {
         for n in &cluster.items {
-            anchors.extend(build.nodes[*n as usize].anchors.iter().map(|pos| Anchor {
+            anchors.extend(at.nodes()[*n as usize].anchors.iter().map(|pos| Anchor {
                 pos: *pos,
                 node: *n,
-                cluster: at as u32,
+                cluster: place as u32,
             }));
         }
     }
@@ -107,7 +173,7 @@ fn anchors_of(build: &Build, clusters: &[Cluster]) -> Vec<Anchor> {
 }
 
 /// `RN_NET::compute`.
-fn compute(build: &Build, anchors: &[Anchor]) -> Vec<Edge> {
+fn compute(at: &impl Lookup, anchors: &[Anchor]) -> Vec<Edge> {
     if let [a, b] = anchors {
         let missing = a.cluster != b.cluster;
         let edge = Edge {
@@ -118,12 +184,12 @@ fn compute(build: &Build, anchors: &[Anchor]) -> Vec<Edge> {
         return missing.then_some(edge).into_iter().collect();
     }
     let mut edges = Vec::with_capacity(3 * anchors.len());
-    candidates(build, anchors, &mut edges);
+    candidates(at, anchors, &mut edges);
     spanning_tree(anchors, &mut edges)
 }
 
 /// `Triangulate`: the edges that the shortest lines are among.
-fn candidates(build: &Build, anchors: &[Anchor], edges: &mut Vec<Edge>) {
+fn candidates(at: &impl Lookup, anchors: &[Anchor], edges: &mut Vec<Edge>) {
     // The first anchor on each spot, and where the spots end.
     let mut spots: Vec<u32> = Vec::with_capacity(anchors.len() + 1);
     for (i, a) in anchors.iter().enumerate() {
@@ -138,7 +204,7 @@ fn candidates(build: &Build, anchors: &[Anchor], edges: &mut Vec<Edge>) {
     }
     if count == 1 {
         // All on one spot, but maybe not on one layer.
-        let layers = |a: &Anchor| layer_set(build.board, build.sources[a.node as usize].item);
+        let layers = |a: &Anchor| layer_set(at.board(), at.item(a.node));
         for (i, pair) in anchors.windows(2).enumerate() {
             if layers(&pair[0]).0 & layers(&pair[1]).0 == 0 {
                 edges.push(Edge {
@@ -250,59 +316,60 @@ fn spanning_tree(anchors: &[Anchor], edges: &mut [Edge]) -> Vec<Edge> {
 
 /// `OptimizeRNEdges` for one edge: its ends, moved to the zones they are joined to where that
 /// makes it shorter.
-fn optimize(build: &Build, from: Anchor, to: Anchor) -> (End, End) {
+fn optimize(at: &impl Lookup, from: Anchor, to: Anchor) -> (End, End) {
     let end = |a: Anchor| End {
-        id: build.nodes[a.node as usize].id,
+        id: at.nodes()[a.node as usize].id,
         pos: a.pos,
     };
-    if !is_covered(build, from) {
-        let moved = nearest_zone_corner(build, from, to);
+    if !is_covered(at, from) {
+        let moved = nearest_zone_corner(at, from, to);
         (end(from), moved.unwrap_or(end(to)))
-    } else if !is_covered(build, to) {
-        let moved = nearest_zone_corner(build, to, from);
+    } else if !is_covered(at, to) {
+        let moved = nearest_zone_corner(at, to, from);
         (moved.unwrap_or(end(from)), end(to))
     } else {
-        zone_to_zone(build, from, to).unwrap_or((end(from), end(to)))
+        zone_to_zone(at, from, to).unwrap_or((end(from), end(to)))
     }
 }
 
 /// `ConnectedItemsCount() != 0`: whether something that touches the anchor's item covers the
 /// anchor.
-fn is_covered(build: &Build, anchor: Anchor) -> bool {
-    build.nodes[anchor.node as usize].contacts.iter().any(|n| {
-        match &build.nodes[*n as usize].kind {
+fn is_covered(at: &impl Lookup, anchor: Anchor) -> bool {
+    let nodes = at.nodes();
+    nodes[anchor.node as usize]
+        .contacts
+        .iter()
+        .any(|n| match &nodes[*n as usize].kind {
             NodeKind::Zone { fill, .. } => fill.contains_point(anchor.pos),
-            _ => {
-                let source = &build.sources[*n as usize];
-                let fp = source.footprint.map(|(_, fp)| fp);
-                hit_test(build.board, source.item, fp, anchor.pos)
-            }
-        }
-    })
+            _ => at
+                .item(*n)
+                .is_some_and(|item| hit_test(at.board(), item, at.footprint(*n), anchor.pos)),
+        })
 }
 
 /// `Parent()->GetLayerSet()`, with the layers the board has turned off.
-fn layer_set(board: &Board, item: &BoardItem) -> LayerSet {
+fn layer_set(board: &Board, item: Option<&BoardItem>) -> LayerSet {
     match item {
-        BoardItem::Pad(pad) => pad.layer_set(),
-        BoardItem::Via(via) => via.layer_set(board),
-        BoardItem::Track(t) => with_mask_over(t.layer, t.has_solder_mask),
-        BoardItem::Arc(a) => with_mask_over(a.track.layer, a.track.has_solder_mask),
-        BoardItem::Shape(s) => with_mask_over(s.layer, s.has_solder_mask),
+        Some(BoardItem::Pad(pad)) => pad.layer_set(),
+        Some(BoardItem::Via(via)) => via.layer_set(board),
+        Some(BoardItem::Track(t)) => with_mask_over(t.layer, t.has_solder_mask),
+        Some(BoardItem::Arc(a)) => with_mask_over(a.track.layer, a.track.has_solder_mask),
+        Some(BoardItem::Shape(s)) => with_mask_over(s.layer, s.has_solder_mask),
         _ => LayerSet::new(),
     }
 }
 
 /// `optimizeZoneAnchor`: the corner nearest `from` of the zones that `to` is joined to, on a
 /// layer `from` is on, if it is nearer than `to`.
-fn nearest_zone_corner(build: &Build, from: Anchor, to: Anchor) -> Option<End> {
-    let layers = build.nodes[from.node as usize].layers;
-    let item = &build.nodes[to.node as usize];
+fn nearest_zone_corner(at: &impl Lookup, from: Anchor, to: Anchor) -> Option<End> {
+    let nodes = at.nodes();
+    let layers = nodes[from.node as usize].layers;
+    let item = &nodes[to.node as usize];
     let mut nearest = pt_dist_sq(to.pos, from.pos);
     let mut found: Option<End> = None;
     for n in &item.contacts {
-        let contact = &build.nodes[*n as usize];
-        let NodeKind::Zone { layer, fill } = &contact.kind else {
+        let contact = &nodes[*n as usize];
+        let NodeKind::Zone { layer, fill, .. } = &contact.kind else {
             continue;
         };
         if contact.net != item.net || !layers.contains(*layer) {
@@ -325,7 +392,7 @@ fn nearest_zone_corner(build: &Build, from: Anchor, to: Anchor) -> Option<End> {
 
 /// `optimizeZoneToZoneAnchors`: where a zone that `a` is joined to and one that `b` is come
 /// closest.
-fn zone_to_zone(build: &Build, a: Anchor, b: Anchor) -> Option<(End, End)> {
+fn zone_to_zone(at: &impl Lookup, a: Anchor, b: Anchor) -> Option<(End, End)> {
     /// `c_polyPairsLimit`.
     const PAIRS: usize = 3;
     struct Island<'a> {
@@ -337,14 +404,15 @@ fn zone_to_zone(build: &Build, a: Anchor, b: Anchor) -> Option<(End, End)> {
         key: (Kiid, u8, usize),
     }
     let islands = |anchor: Anchor| -> Vec<Island> {
-        let contacts = build.nodes[anchor.node as usize].contacts.iter();
+        let nodes = at.nodes();
+        let contacts = nodes[anchor.node as usize].contacts.iter();
         contacts
             .filter_map(|n| {
-                let node = &build.nodes[*n as usize];
-                let NodeKind::Zone { fill, .. } = &node.kind else {
+                let node = &nodes[*n as usize];
+                let NodeKind::Zone { fill, island, .. } = &node.kind else {
                     return None;
                 };
-                let place = build.sources[*n as usize].island.map_or(0, |(_, i)| i);
+                let place = *island as usize;
                 Some(Island {
                     node: *n,
                     id: node.id,

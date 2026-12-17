@@ -1,10 +1,12 @@
-// Ported from KiCad: pcbnew/connectivity/connectivity_data.cpp (CONNECTIVITY_DATA::Build, IsConnectedOnLayer, GetConnectedItems, GetUnconnectedCount, RunOnUnconnectedEdges, TestTrackEndpointDangling, getMinDist) @ 2608f6001b
-// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. As in KiCad, `load` finds the contacts before it spreads nets and doesn't look again, so a via that takes its drill from its net class keeps those of its old drill. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`). It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first. (5) `TestTrackEndpointDangling` always ignores tracks inside a pad (`aIgnoreTracksInPads`), as the DRC asks it to. It tests an end against an item as a track of no length, which can differ by a nanometre from the test of a point.
+// Ported from KiCad: pcbnew/connectivity/connectivity_data.cpp (CONNECTIVITY_DATA::Build, Update, RecalculateRatsnest, internalRecalculateRatsnest, updateRatsnest, IsConnectedOnLayer, GetConnectedItems, GetUnconnectedCount, RunOnUnconnectedEdges, TestTrackEndpointDangling, getMinDist), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, its connectivity steps) @ 2608f6001b
+// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. As in KiCad, `load` finds the contacts before it spreads nets and doesn't look again, so a via that takes its drill from its net class keeps those of its old drill. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`). It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first. (5) `TestTrackEndpointDangling` always ignores tracks inside a pad (`aIgnoreTracksInPads`), as the DRC asks it to. It tests an end against an item as a track of no length, which can differ by a nanometre from the test of a point. (6) `commit` is the connectivity part of `BOARD_COMMIT::Push`: it follows the named items, spreads nets, puts the changes on the board and gives them to the caller, where KiCad adds them to the commit. `update` follows a change without spreading nets: undo, redo and a change set, which restore the nets they recorded. KiCad's undo builds the whole engine again when a pad changes. (7) After an edit the missing connections are worked out again for the nets KiCad marks dirty and also for the nets of everything the edited items touched before or after it. Something of another net can cover the end of a line, which decides where a line to a zone ends, and KiCad would leave that net's lines as they were. So the engine always equals one built from the board. (8) After an edit the copper layers are worked out again for the pads and vias it may have changed, and those that changed are reported for drawing again (`take_flash_changes`). (9) Two engines compare equal by item ID (`PartialEq`, `difference`).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What KiCad's connectivity answers about a board.
 
-use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
+
+use rustc_hash::FxHashSet;
 
 use lf_board::{
     Board, BoardItem, Flash, Flashing, Footprint, ItemId, LayerSet, PadAttrib, PcbLayerId, Track,
@@ -13,10 +15,13 @@ use lf_board::{
 use lf_geom::{Circle, Seg, Shape, Vector2I, ki_round};
 
 use crate::algo::{
-    Build, Follow, flashes_conditionally, in_blocks, propagate_nets, search_clusters,
+    Algo, Build, Follow, Followed, flashes_conditionally, in_blocks, propagate_nets,
+    search_clusters,
 };
-use crate::items::{NetCode, Node, NodeKind, flashing_for, layers_of, ordinal, shape_position};
-use crate::ratsnest::{Unconnected, unconnected};
+use crate::items::{
+    NetCode, Node, NodeKind, Rank, flashing_for, layers_of, ordinal, shape_position,
+};
+use crate::ratsnest::{End, OnBoard, Unconnected, net_unconnected, unconnected};
 
 /// An item whose net changed, and the net it has now. `None` is no net.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,15 +80,14 @@ fn default_threads() -> usize {
 /// and holds no part of the board.
 #[derive(Debug, Clone)]
 pub struct Connectivity {
-    nodes: Vec<Node>,
-    /// `m_itemMap`: the nodes of each item, in order of rank. A zone has one for each island.
-    index: FxHashMap<ItemId, Vec<u32>>,
+    algo: Algo,
     flashing: Flashing,
-    net_names: Vec<String>,
-    /// The first net with each name.
-    net_codes: FxHashMap<String, NetCode>,
-    /// In order of net.
-    unconnected: Vec<Unconnected>,
+    /// The missing connections of each net.
+    unconnected: BTreeMap<NetCode, Vec<Unconnected>>,
+    unconnected_count: usize,
+    threads: usize,
+    /// The pads and vias whose copper layers changed since they were last asked for.
+    flash_changes: FxHashSet<ItemId>,
 }
 
 impl Connectivity {
@@ -104,7 +108,8 @@ impl Connectivity {
         Connectivity::load_on(board, default_threads())
     }
 
-    /// [`Connectivity::load`] on up to `threads` threads, as [`Connectivity::build_on`].
+    /// [`Connectivity::load`] on up to `threads` threads, as [`Connectivity::build_on`]. The
+    /// engine keeps to that number when it follows edits.
     pub fn load_on(board: &mut Board, threads: usize) -> (Connectivity, Vec<NetChange>) {
         let mut build = Build::new(board, threads);
         let changes = spread(&mut build);
@@ -121,24 +126,166 @@ impl Connectivity {
     /// The engine for the nodes and their nets as they are now.
     fn of(build: Build, threads: usize) -> Connectivity {
         let flashing = flashing(&build, threads);
-        let mut index: FxHashMap<ItemId, Vec<u32>> = FxHashMap::default();
-        index.reserve(build.nodes.len());
-        for (i, node) in build.nodes.iter().enumerate() {
-            index.entry(node.id).or_default().push(i as u32);
-        }
-        let unconnected = unconnected(&build, threads);
-        let net_names: Vec<String> = build.nets.names().map(str::to_string).collect();
-        let mut net_codes = FxHashMap::default();
-        for (code, name) in (1..).zip(&net_names) {
-            net_codes.entry(name.clone()).or_insert(NetCode(code));
+        let lines = unconnected(&build, threads);
+        let unconnected_count = lines.len();
+        let mut unconnected: BTreeMap<NetCode, Vec<Unconnected>> = BTreeMap::new();
+        for net in lines.chunk_by(|a, b| a.net == b.net) {
+            unconnected.insert(net[0].net, net.to_vec());
         }
         Connectivity {
-            nodes: build.nodes,
-            index,
+            algo: Algo::of(build),
             flashing,
-            net_names,
-            net_codes,
             unconnected,
+            unconnected_count,
+            threads,
+            flash_changes: FxHashSet::default(),
+        }
+    }
+
+    /// Follows an edit that has been made to the items `ids`, spreads nets onto `board`, and
+    /// gives the net changes, for the edit to record. `BOARD_COMMIT::Push`.
+    ///
+    /// `ids` names every item the edit added, changed or removed; a footprint stands for its
+    /// pads. It may name a footprint's children, items that are gone and items that carry no
+    /// copper, and an ID more than once. The changes are in the engine's order.
+    pub fn commit(&mut self, board: &mut Board, ids: &[ItemId]) -> Vec<NetChange> {
+        let mut followed = self.algo.follow(board, ids, self.threads);
+        self.algo.propagate(board, &mut followed);
+        let nodes = &self.algo.nodes;
+        let mut changed: Vec<(u32, NetCode)> = followed
+            .changed
+            .iter()
+            .copied()
+            .filter(|(n, net)| self.algo.live[*n as usize] && nodes[*n as usize].net != *net)
+            .collect();
+        changed.sort_by_key(|(n, _)| nodes[*n as usize].rank);
+        let mut changes: Vec<NetChange> = changed
+            .iter()
+            .map(|(n, _)| {
+                let node = &nodes[*n as usize];
+                NetChange {
+                    id: node.id,
+                    net: Some(self.net_name(node.net))
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string),
+                }
+            })
+            .collect();
+        changes.dedup_by_key(|c| c.id);
+        set_nets(board, &changes);
+        self.finish(board, &followed);
+        changes
+    }
+
+    /// Follows a change that already holds its net changes: undo, redo, or a change set. Nets
+    /// don't spread. `ids` is as for [`Connectivity::commit`].
+    pub fn update(&mut self, board: &Board, ids: &[ItemId]) {
+        let followed = self.algo.follow(board, ids, self.threads);
+        self.finish(board, &followed);
+    }
+
+    /// The pads and vias whose copper layers changed since this was last asked, in the engine's
+    /// order.
+    pub fn take_flash_changes(&mut self) -> Vec<ItemId> {
+        let nodes = &self.algo.nodes;
+        let mut changed: Vec<(Rank, ItemId)> = self
+            .flash_changes
+            .drain()
+            .filter_map(|id| {
+                let n = self.algo.index.get(&id)?.first()?;
+                Some((nodes[*n as usize].rank, id))
+            })
+            .collect();
+        changed.sort_unstable();
+        changed.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// The end of `RecalculateRatsnest` after an edit: the missing connections of the nets it
+    /// may have changed, and the copper layers of the pads and vias it may have changed.
+    fn finish(&mut self, board: &Board, followed: &Followed) {
+        if let Some(remap) = &followed.renumbered {
+            let old = std::mem::take(&mut self.unconnected);
+            for (net, mut lines) in old {
+                let net = remap[net.0 as usize];
+                if net == NetCode(0) {
+                    self.unconnected_count -= lines.len();
+                    continue;
+                }
+                lines.iter_mut().for_each(|l| l.net = net);
+                self.unconnected.insert(net, lines);
+            }
+        }
+        let algo = &self.algo;
+        let live = |n: &&u32| algo.live[**n as usize];
+        let touched: Vec<u32> = followed
+            .added
+            .iter()
+            .chain(&followed.neighbours)
+            .chain(followed.changed.iter().map(|(n, _)| n))
+            .filter(live)
+            .copied()
+            .collect();
+
+        // The nets of what changed, and of what it touched, which can cover the end of a line.
+        let mut nets: Vec<NetCode> = followed.old_nets.clone();
+        nets.extend(touched.iter().map(|n| algo.nodes[*n as usize].net));
+        nets.extend(followed.changed.iter().map(|(_, net)| *net));
+        nets.sort_unstable();
+        nets.dedup();
+        nets.retain(|net| *net != NetCode(0));
+        let at = OnBoard {
+            board,
+            nodes: &algo.nodes,
+        };
+        let lines = in_blocks(self.threads, nets.len(), |range, out| {
+            for net in &nets[range] {
+                out.push((*net, net_unconnected(&at, &algo.members(*net))));
+            }
+        });
+        for (net, lines) in lines {
+            self.unconnected_count += lines.len();
+            let old = if lines.is_empty() {
+                self.unconnected.remove(&net)
+            } else {
+                self.unconnected.insert(net, lines)
+            };
+            self.unconnected_count -= old.map_or(0, |l| l.len());
+        }
+
+        // A pad or via has copper where something of its net touches it, so its layers follow
+        // its contacts and their nets.
+        let mut flash = touched.clone();
+        for (n, _) in &followed.changed {
+            flash.extend(&algo.nodes[*n as usize].contacts);
+        }
+        flash.sort_unstable();
+        flash.dedup();
+        for n in flash {
+            let node = &algo.nodes[n as usize];
+            if !algo.live[n as usize] {
+                continue;
+            }
+            let on = board
+                .item(&node.id)
+                .filter(|item| flashes_conditionally(item))
+                .map(|item| {
+                    let fp = footprint_of(board, node);
+                    copper_layers(board, &algo.nodes, n, item, fp, |a, b, layer| {
+                        let node = |n: u32| &algo.nodes[n as usize];
+                        touch_on_layer(board, node(a), node(b), layer)
+                    })
+                });
+            if on != self.flashing.get(&node.id) {
+                match on {
+                    Some(on) => self.flashing.set(node.id, on),
+                    None => self.flashing.remove(&node.id),
+                }
+                self.flash_changes.insert(node.id);
+            }
+        }
+        for id in &followed.gone {
+            self.flashing.remove(id);
+            self.flash_changes.remove(id);
         }
     }
 
@@ -150,20 +297,20 @@ impl Connectivity {
             if matches!(board.item(&change.id), Some(BoardItem::Via(via)) if via.drill() <= 0) {
                 for n in self.nodes_of(&change.id) {
                     stale.push(*n);
-                    stale.extend(&self.nodes[*n as usize].contacts);
+                    stale.extend(&self.algo.nodes[*n as usize].contacts);
                 }
             }
         }
         stale.sort_unstable();
         stale.dedup();
         for n in stale {
-            let node = &self.nodes[n as usize];
+            let node = &self.algo.nodes[n as usize];
             let Some(item) = board.item(&node.id).filter(|i| flashes_conditionally(i)) else {
                 continue;
             };
             let fp = footprint_of(board, node);
-            let on = copper_layers(board, &self.nodes, n, item, fp, |a, b, layer| {
-                let node = |n: u32| &self.nodes[n as usize];
+            let on = copper_layers(board, &self.algo.nodes, n, item, fp, |a, b, layer| {
+                let node = |n: u32| &self.algo.nodes[n as usize];
                 touch_on_layer(board, node(a), node(b), layer)
             });
             self.flashing.set(node.id, on);
@@ -171,13 +318,13 @@ impl Connectivity {
     }
 
     fn nodes_of(&self, id: &ItemId) -> &[u32] {
-        self.index.get(id).map_or(&[], Vec::as_slice)
+        self.algo.index.get(id).map_or(&[], Vec::as_slice)
     }
 
     /// The items whose copper touches the item's, and the pads a jumper joins it to, each once,
     /// in the engine's order.
     pub fn touching(&self, id: &ItemId) -> Vec<ItemId> {
-        let contacts = |n: &u32| self.nodes[*n as usize].contacts.iter().copied();
+        let contacts = |n: &u32| self.algo.nodes[*n as usize].contacts.iter().copied();
         self.others(id, self.nodes_of(id).iter().flat_map(contacts))
     }
 
@@ -185,7 +332,8 @@ impl Connectivity {
     /// in the engine's order. With `direct`, only what touches it.
     pub fn connected(&self, id: &ItemId, opts: ConnectedOptions) -> Vec<ItemId> {
         let takes_part = |n: &u32| {
-            !opts.exclude_zones || !matches!(self.nodes[*n as usize].kind, NodeKind::Zone { .. })
+            !opts.exclude_zones
+                || !matches!(self.algo.nodes[*n as usize].kind, NodeKind::Zone { .. })
         };
         let own: Vec<u32> = self
             .nodes_of(id)
@@ -194,7 +342,7 @@ impl Connectivity {
             .filter(takes_part)
             .collect();
         if opts.direct {
-            let contacts = |n: &u32| self.nodes[*n as usize].contacts.iter().copied();
+            let contacts = |n: &u32| self.algo.nodes[*n as usize].contacts.iter().copied();
             return self.others(id, own.iter().flat_map(contacts).filter(takes_part));
         }
         if own.is_empty() {
@@ -203,7 +351,7 @@ impl Connectivity {
         let follow = Follow::Copper {
             exclude_zones: opts.exclude_zones,
         };
-        let joined = search_clusters(&self.nodes, follow)
+        let joined = search_clusters(&self.algo.nodes, follow)
             .into_iter()
             .filter(|cluster| own.iter().any(|n| cluster.items.contains(n)))
             .flat_map(|cluster| cluster.items);
@@ -213,7 +361,7 @@ impl Connectivity {
     /// The items of `nodes` but `id`, each once, in the engine's order.
     fn others(&self, id: &ItemId, nodes: impl Iterator<Item = u32>) -> Vec<ItemId> {
         let mut found: Vec<&Node> = nodes
-            .map(|n| &self.nodes[n as usize])
+            .map(|n| &self.algo.nodes[n as usize])
             .filter(|n| n.id != *id)
             .collect();
         // The islands of one zone come together, so one pass drops the repeats.
@@ -226,11 +374,11 @@ impl Connectivity {
     /// `IsConnectedOnLayer` with KiCad's non-zone types.
     pub fn is_connected_on_layer(&self, board: &Board, id: &ItemId, layer: PcbLayerId) -> bool {
         self.nodes_of(id).iter().any(|n| {
-            connected_on_layer(board, &self.nodes, *n, layer, |a, b| {
+            connected_on_layer(board, &self.algo.nodes, *n, layer, |a, b| {
                 touch_on_layer(
                     board,
-                    &self.nodes[a as usize],
-                    &self.nodes[b as usize],
+                    &self.algo.nodes[a as usize],
+                    &self.algo.nodes[b as usize],
                     layer,
                 )
             })
@@ -244,22 +392,20 @@ impl Connectivity {
 
     /// The missing connections, in order of net and then in the order of `RN_NET::GetEdges`.
     pub fn unconnected(&self) -> impl Iterator<Item = &Unconnected> {
-        self.unconnected.iter()
+        self.unconnected.values().flatten()
     }
 
     /// The missing connections of one net.
     pub fn unconnected_on(&self, net: &str) -> &[Unconnected] {
-        let Some(net) = self.net_codes.get(net) else {
+        let Some(net) = self.algo.net_codes.get(net) else {
             return &[];
         };
-        let start = self.unconnected.partition_point(|l| l.net < *net);
-        let end = self.unconnected.partition_point(|l| l.net <= *net);
-        &self.unconnected[start..end]
+        self.unconnected.get(net).map_or(&[], Vec::as_slice)
     }
 
     /// `GetUnconnectedCount`.
     pub fn unconnected_count(&self) -> usize {
-        self.unconnected.len()
+        self.unconnected_count
     }
 
     /// `SearchClusters` as the missing connections need it: the items that copper joins on each net.
@@ -270,10 +416,10 @@ impl Connectivity {
     /// items of each are in the engine's order: zones, then tracks, arcs and vias, then pads, then
     /// drawings, each in the order of the file.
     pub fn clusters(&self) -> Vec<(NetCode, Vec<ItemId>)> {
-        search_clusters(&self.nodes, Follow::Ratsnest)
+        search_clusters(&self.algo.nodes, Follow::Ratsnest)
             .into_iter()
             .map(|cluster| {
-                let nodes = cluster.items.iter().map(|n| &self.nodes[*n as usize]);
+                let nodes = cluster.items.iter().map(|n| &self.algo.nodes[*n as usize]);
                 let mut items: Vec<ItemId> = nodes.map(|node| node.id).collect();
                 items.dedup();
                 (cluster.origin_net, items)
@@ -286,21 +432,21 @@ impl Connectivity {
     pub fn anchors(&self, id: &ItemId) -> &[Vector2I] {
         self.nodes_of(id)
             .first()
-            .map_or(&[], |n| &self.nodes[*n as usize].anchors)
+            .map_or(&[], |n| &self.algo.nodes[*n as usize].anchors)
     }
 
     /// The name of a net. Empty for no net, and for a number that isn't a net's.
     pub fn net_name(&self, net: NetCode) -> &str {
         let place = (net.0 as usize).checked_sub(1);
         place
-            .and_then(|place| self.net_names.get(place))
+            .and_then(|place| self.algo.net_names.get(place))
             .map_or("", String::as_str)
     }
 
     /// Where a track, arc or via dangles, if it does (`TestTrackEndpointDangling`): the end of a
     /// track that nothing is at, or a via that joins nothing or only items of one layer.
     pub fn dangling(&self, board: &Board, id: &ItemId) -> Option<Vector2I> {
-        let node = &self.nodes[*self.nodes_of(id).first()? as usize];
+        let node = &self.algo.nodes[*self.nodes_of(id).first()? as usize];
         if !node.valid {
             return None;
         }
@@ -308,7 +454,7 @@ impl Connectivity {
             BoardItem::Track(track) => self.dangling_end(board, node, track),
             BoardItem::Arc(arc) => self.dangling_end(board, node, &arc.track),
             BoardItem::Via(via) => {
-                let layer = |n: &u32| self.nodes[*n as usize].start_layer;
+                let layer = |n: &u32| self.algo.nodes[*n as usize].start_layer;
                 let dangles = match node.contacts.split_first() {
                     // A via with no net may stand alone.
                     None => node.net != NetCode(0),
@@ -324,7 +470,7 @@ impl Connectivity {
         let reach = ki_round(f64::from(track.width) / 2.0);
         let (mut at_start, mut at_end) = (false, false);
         for n in &node.contacts {
-            let contact = &self.nodes[*n as usize];
+            let contact = &self.algo.nodes[*n as usize];
             let is_zone = matches!(contact.kind, NodeKind::Zone { .. });
             let Some(item) = board.item(&contact.id) else {
                 continue;
@@ -382,10 +528,168 @@ impl Connectivity {
         let near = Shape::Circle(Circle::new(p, reach));
         self.nodes_of(zone)
             .iter()
-            .any(|n| match &self.nodes[*n as usize].kind {
-                NodeKind::Zone { layer: on, fill } => *on == layer && fill.collides(&near),
+            .any(|n| match &self.algo.nodes[*n as usize].kind {
+                NodeKind::Zone {
+                    layer: on, fill, ..
+                } => *on == layer && fill.collides(&near),
                 _ => false,
             })
+    }
+}
+
+impl PartialEq for Connectivity {
+    /// The items, their nodes, contacts in order and nets, the missing connections in order and
+    /// the copper layers of pads and vias, compared by item ID.
+    fn eq(&self, other: &Connectivity) -> bool {
+        self.differ(other, None).is_none()
+    }
+}
+
+impl Connectivity {
+    /// The first way in which two engines differ, if they do, said plainly: what
+    /// [`PartialEq`] compares, and then where each track, arc and via of `board` dangles.
+    pub fn difference(&self, other: &Connectivity, board: &Board) -> Option<String> {
+        self.differ(other, Some(board))
+    }
+
+    /// The items that have nodes, in the engine's order.
+    fn items_in_order(&self) -> Vec<ItemId> {
+        let mut items: Vec<(Rank, ItemId)> = self
+            .algo
+            .index
+            .iter()
+            .map(|(id, nodes)| (self.algo.nodes[nodes[0] as usize].rank, *id))
+            .collect();
+        items.sort_unstable();
+        items.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// A node as its item and its place among the item's nodes.
+    fn name_node(&self, n: u32) -> (ItemId, usize) {
+        let id = self.algo.nodes[n as usize].id;
+        let part = self.nodes_of(&id).iter().position(|x| *x == n);
+        (id, part.unwrap_or(usize::MAX))
+    }
+
+    fn differ(&self, other: &Connectivity, board: Option<&Board>) -> Option<String> {
+        let (mine, theirs) = (self.items_in_order(), other.items_in_order());
+        let named = |id: Option<&ItemId>| id.map_or("nothing".to_string(), ItemId::to_string);
+        if mine != theirs {
+            let at = mine.iter().zip(&theirs).take_while(|(a, b)| a == b).count();
+            return Some(format!(
+                "the items with nodes differ from place {at}: {} against {}",
+                named(mine.get(at)),
+                named(theirs.get(at))
+            ));
+        }
+        for id in &mine {
+            let (a, b) = (self.nodes_of(id), other.nodes_of(id));
+            if a.len() != b.len() {
+                return Some(format!(
+                    "item {id} has {} nodes against {}",
+                    a.len(),
+                    b.len()
+                ));
+            }
+            for (part, (x, y)) in a.iter().zip(b).enumerate() {
+                if let Some(what) = self.node_difference(*x, other, *y) {
+                    return Some(format!("item {id}, node {part}: {what}"));
+                }
+            }
+        }
+        let (a, b): (Vec<_>, Vec<_>) =
+            (self.unconnected().collect(), other.unconnected().collect());
+        let line = |c: &Connectivity, l: Option<&&Unconnected>| {
+            l.map_or("none".to_string(), |l| {
+                let end = |e: &End| format!("{} at {:?}", e.id, (e.pos.x, e.pos.y));
+                let net = c.net_name(l.net);
+                format!("{net:?} from {} to {}", end(&l.from), end(&l.to))
+            })
+        };
+        for i in 0..a.len().max(b.len()) {
+            let (x, y) = (line(self, a.get(i)), line(other, b.get(i)));
+            if x != y {
+                return Some(format!("missing connection {i}: {x} against {y}"));
+            }
+        }
+        for id in &mine {
+            let (x, y) = (self.flashing.get(id), other.flashing.get(id));
+            if x != y {
+                let layers = |l: Option<LayerSet>| l.map(|l| l.seq());
+                return Some(format!(
+                    "item {id} has copper on {:?} against {:?}",
+                    layers(x),
+                    layers(y)
+                ));
+            }
+        }
+        if self.flashing != other.flashing {
+            return Some("the copper layers of an item with no nodes differ".to_string());
+        }
+        for id in mine.iter().filter(|_| board.is_some()) {
+            let board = board?;
+            let (x, y) = (self.dangling(board, id), other.dangling(board, id));
+            if x != y {
+                return Some(format!("item {id} dangles at {x:?} against {y:?}"));
+            }
+        }
+        None
+    }
+
+    /// How node `x` of this engine differs from node `y` of `other`.
+    fn node_difference(&self, x: u32, other: &Connectivity, y: u32) -> Option<String> {
+        let (a, b) = (&self.algo.nodes[x as usize], &other.algo.nodes[y as usize]);
+        let (net_a, net_b) = (self.net_name(a.net), other.net_name(b.net));
+        if net_a != net_b {
+            return Some(format!("net {net_a:?} against {net_b:?}"));
+        }
+        let contacts = |c: &Connectivity, n: &Node| -> Vec<String> {
+            let name = |m: &u32| {
+                let (id, part) = c.name_node(*m);
+                format!("{id} node {part}")
+            };
+            n.contacts.iter().map(name).collect()
+        };
+        let (ca, cb) = (contacts(self, a), contacts(other, b));
+        if ca != cb {
+            return Some(format!("contacts {ca:?} against {cb:?}"));
+        }
+        let kind = |n: &Node| match &n.kind {
+            NodeKind::Zone {
+                layer,
+                fill,
+                island,
+            } => format!(
+                "zone island {island} on {layer:?} of {} points",
+                fill.outline.len()
+            ),
+            other => format!("{other:?}"),
+        };
+        let fill = |n: &Node| match &n.kind {
+            NodeKind::Zone { fill, .. } => Some(fill.outline.clone()),
+            _ => None,
+        };
+        let shape = |n: &Node| {
+            (
+                kind(n),
+                n.footprint.map(|f| f.to_string()),
+                n.valid,
+                n.can_change_net,
+                n.free_pad,
+                (n.start_layer, n.end_layer),
+                n.layers,
+                n.bounds,
+                n.anchors.clone(),
+            )
+        };
+        let (sa, sb) = (shape(a), shape(b));
+        if sa != sb {
+            return Some(format!("{sa:?} against {sb:?}"));
+        }
+        if fill(a) != fill(b) {
+            return Some("the outlines of the fills differ".to_string());
+        }
+        None
     }
 }
 
@@ -552,10 +856,10 @@ mod tests {
         let text = std::fs::read_to_string(path).expect("the board is in vendor/kicad");
         let board = lf_pcb_io::read_board(&text).expect("the board reads");
         let c = Connectivity::build_on(&board, 4);
-        let rank = |n: &u32| c.nodes[*n as usize].rank;
-        assert!(c.nodes.len() > 500);
-        assert!(c.nodes.is_sorted_by(|a, b| a.rank < b.rank));
-        for node in &c.nodes {
+        let rank = |n: &u32| c.algo.nodes[*n as usize].rank;
+        assert!(c.algo.nodes.len() > 500);
+        assert!(c.algo.nodes.is_sorted_by(|a, b| a.rank < b.rank));
+        for node in &c.algo.nodes {
             assert!(node.contacts.is_sorted_by(|a, b| rank(a) < rank(b)));
         }
     }
@@ -587,11 +891,11 @@ mod tests {
         let c = Connectivity::build_on(&board, 1);
         // The pads touch as well, and each but the first joins itself: every contact is there
         // once.
-        let contacts: Vec<&[u32]> = c.nodes[3..].iter().map(|n| &*n.contacts).collect();
+        let contacts: Vec<&[u32]> = c.algo.nodes[3..].iter().map(|n| &*n.contacts).collect();
         assert_eq!(contacts, [&[4, 5][..], &[3, 4, 5], &[3, 4, 5]]);
         // Clusters go by net, then by their first items.
         let clusters = search_clusters(
-            &c.nodes,
+            &c.algo.nodes,
             Follow::Copper {
                 exclude_zones: true,
             },
