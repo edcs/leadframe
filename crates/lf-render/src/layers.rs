@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_draw_panel_gal.cpp (GAL_LAYER_ORDER, ApplyPcbGalLayerOrder, PCB_DRAW_PANEL_GAL::SetTopLayer), common/view/view.cpp (VIEW::SetTopLayer, TOP_LAYER_MODIFIER), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::ViewGetLOD), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLOD), pcbnew/pcb_draw_panel_gal.cpp (ApplyPcbGalLayerDeps, the net-name layers' SetRequired), include/layer_ids.h (NETNAMES_LAYER_INDEX, LAYER_PAD_NETNAMES and its front and back twins, LAYER_VIA_NETNAMES, ZONE_LAYER_FOR, PAD_COPPER_LAYER_FOR, VIA_COPPER_LAYER_FOR, POINT_LAYER_FOR, DRILL_SYMBOL_LAYER_FOR, BITMAP_LAYER_FOR, the hole layers), pcbnew/pcb_reference_image.cpp (PCB_REFERENCE_IMAGE::ViewGetLayers), pcbnew/plot_brditems_plotter.cpp (images never plot) @ 2608f6001b
-// Deliberate differences: a pad's shape on a technical layer is a view layer of its own, listed just under that layer's graphics, where KiCad draws both on the one layer and hides the pad by level of detail. Only the view layers this renderer draws are listed, in KiCad's relative order; the clearance, overlay and UI layers are left out, which doesn't change the order of the rest. Net-name layers show by a switch of their own for pads, vias and tracks, and where `PAD::ViewGetLOD` and `PCB_VIA::ViewGetLOD` hide an item's name unless it flashes on a shown layer, a pad or via name layer here shows while F.Cu, B.Cu or any copper layer (as fits the layer) does; `LAYER_TRACKS` and the footprint side switches aren't modelled. A point draws on two view layers at its point layer's place, the cross and then the ring, because a mesh has one colour and KiCad draws the two in different ones. A point layer `GAL_LAYER_ORDER` doesn't list (the front and back technical layers) keeps its GAL id as its order, as KiCad's view does; any number past the listed ones gives the same order, and 1000 plus the board layer is used. A drill symbol layer takes its board layer's order before the active layer is brought forward, as `ApplyPcbGalLayerOrder` sets it, and is drawn just in front of that layer where KiCad leaves the tie to `std::sort`. Points have no `LAYER_POINTS` switch: they show while their board layer does. LAYER_MARKER_SHADOWS stays in the list as a marker, because SetTopLayer places an active non-copper layer next to it. Via copper is drawn per copper layer, as KiCad 11 does, so LAYER_VIA_THROUGH and its blind, buried and micro siblings have nothing to draw and are left out.
+// Deliberate differences: a pad's shape on a technical layer is a view layer of its own, listed just under that layer's graphics, where KiCad draws both on the one layer and hides the pad by level of detail. Only the view layers this renderer draws are listed, in KiCad's relative order; the clearance, overlay and UI layers are left out, which doesn't change the order of the rest. Net-name layers show by a switch of their own for pads, vias and tracks, and where `PAD::ViewGetLOD` and `PCB_VIA::ViewGetLOD` hide an item's name unless it flashes on a shown layer, a pad or via name layer here shows while F.Cu, B.Cu or any copper layer (as fits the layer) does; `LAYER_TRACKS` and the footprint side switches aren't modelled. A point draws on two view layers at its point layer's place, the cross and then the ring, because a mesh has one colour and KiCad draws the two in different ones. A point layer `GAL_LAYER_ORDER` doesn't list (the front and back technical layers) keeps its GAL id as its order, as KiCad's view does; any number past the listed ones gives the same order, and 1000 plus the board layer is used. A drill symbol layer takes its board layer's order before the active layer is brought forward, as `ApplyPcbGalLayerOrder` sets it, and is drawn just in front of that layer where KiCad leaves the tie to `std::sort`. Points have no `LAYER_POINTS` switch: they show while their board layer does. LAYER_MARKER_SHADOWS stays in the list as a marker, because SetTopLayer places an active non-copper layer next to it. Zone outlines, rule-area outlines and teardrop fills are layers of their own that the order doesn't list: the renderer draws them with the board or zone layer the zone display mode puts them on. Via copper is drawn per copper layer, as KiCad 11 does, so LAYER_VIA_THROUGH and its blind, buried and micro siblings have nothing to draw and are left out.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The layers the renderer draws, and the order KiCad's GAL draws them in.
@@ -55,6 +55,21 @@ pub enum RenderLayer {
     /// `NETNAMES_LAYER_INDEX( layer )`: the net names along the tracks and arcs on a copper
     /// layer.
     TrackNetnames(PcbLayerId),
+    /// The outlines `draw( const ZONE* )` strokes for the zones on a board layer, other than
+    /// rule areas. They aren't in [`draw_order`]: the renderer draws them with the board layer,
+    /// or with the zone layer when fills are hidden, as `zoneOutlineOnly` moves them there.
+    ZoneOutline(PcbLayerId),
+    /// The outlines of the rule areas on a board layer, which KiCad always draws on the zone
+    /// layer. Not in [`draw_order`]: the renderer draws them with the zone layer.
+    RuleAreaOutline(PcbLayerId),
+    /// The fills of the teardrops on a board layer, which KiCad fills whatever the zone display
+    /// mode. Not in [`draw_order`]: the renderer draws them with the zone layer.
+    TeardropFill(PcbLayerId),
+    /// Text, text box text and dimension text on a board layer of neither side (User, Dwgs,
+    /// Cmts, Eco, Edge.Cuts, Margin and the like). Not in [`draw_order`]: the renderer draws
+    /// it with the board layer, and seen from the back reflects each text to read as `draw`
+    /// strokes it on a flipped view (see [`crate::Scene`]'s flip axes).
+    SidelessText(PcbLayerId),
 }
 
 impl RenderLayer {
@@ -70,7 +85,11 @@ impl RenderLayer {
             | RenderLayer::PointRing(l)
             | RenderLayer::DrillSymbol(l)
             | RenderLayer::Bitmap(l)
-            | RenderLayer::TrackNetnames(l) => Some(l),
+            | RenderLayer::TrackNetnames(l)
+            | RenderLayer::ZoneOutline(l)
+            | RenderLayer::RuleAreaOutline(l)
+            | RenderLayer::TeardropFill(l)
+            | RenderLayer::SidelessText(l) => Some(l),
             _ => None,
         }
     }
@@ -91,12 +110,17 @@ impl RenderLayer {
     /// `PCB_POINT`, so a render check against its output (Task 14's `render-check`) must leave
     /// the point layers out; drill symbols are plotted on their map's layer. Reference images
     /// never plot (`PlotFootprintGraphicItems` and `PlotStandardLayer` skip them), and nor do
-    /// net names and pad numbers, which only the canvas draws.
+    /// net names and pad numbers, which only the canvas draws. Zone outlines are left out of
+    /// plots (`m_isPrinting` in `draw( const ZONE* )`).
     pub fn plotted(self) -> bool {
         !self.is_netname()
             && !matches!(
                 self,
-                RenderLayer::Point(_) | RenderLayer::PointRing(_) | RenderLayer::Bitmap(_)
+                RenderLayer::Point(_)
+                    | RenderLayer::PointRing(_)
+                    | RenderLayer::Bitmap(_)
+                    | RenderLayer::ZoneOutline(_)
+                    | RenderLayer::RuleAreaOutline(_)
             )
     }
 }
@@ -484,9 +508,12 @@ impl LayerMask {
         let on = |l: PcbLayerId| l.0 >= 0 && self.layers.contains(l);
         let any_copper = self.layers.0 & LayerSet::all_cu_mask().0 != 0;
         match layer {
-            RenderLayer::Board(l) => on(l),
+            RenderLayer::Board(l) | RenderLayer::SidelessText(l) => on(l),
             RenderLayer::PadTech(l) => self.pads && on(l),
-            RenderLayer::Zone(l) => self.zones && on(l),
+            RenderLayer::Zone(l)
+            | RenderLayer::ZoneOutline(l)
+            | RenderLayer::RuleAreaOutline(l)
+            | RenderLayer::TeardropFill(l) => self.zones && on(l),
             RenderLayer::PadCopper(l) => self.pads && on(l),
             RenderLayer::ViaCopper(l) => self.vias && on(l),
             RenderLayer::ViaHoles | RenderLayer::ViaHoleWalls => self.vias,

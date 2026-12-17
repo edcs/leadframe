@@ -1,5 +1,5 @@
-// Ported from KiCad: none (Leadframe's triangle meshes; KiCad's OpenGL GAL draws segments, circles and arcs with shaders, and triangulates polygons with its own code)
-// Deliberate differences: none
+// Ported from KiCad: none (Leadframe's triangle meshes; KiCad's OpenGL GAL draws segments, circles and arcs with shaders, and triangulates polygons with its own code); the least stroke width from common/gal/graphics_abstraction_layer.cpp (GAL::SetMinLineWidth) and common/gal/shaders/kicad_vert.glsl (u_minLinePixelWidth, a zero line width drawn a pixel wide) @ 2608f6001b
+// Deliberate differences: a stroke vertex carries its offset from the centre line and the shader pushes it out to half a pixel, where the GAL's shaders rebuild each line from its centre, width and pixel size and round it to whole pixels. A zero-width stroke is tessellated one nanometre wide and widened from there.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Triangle meshes in board units, and the primitives the painter draws with.
@@ -9,6 +9,14 @@
 //! Round caps and circles use a multiple of four pieces, so their extreme points are vertices
 //! and a mesh's bounds match the true shape's. Polygons with holes are filled with `lyon`,
 //! even-odd; convex outlines are fanned.
+//!
+//! KiCad's GAL draws every stroke at least a pixel wide (`GAL::SetMinLineWidth( 1.0f )` in
+//! common/gal/graphics_abstraction_layer.cpp, `u_minLinePixelWidth` in its vertex shader), and
+//! a stroke of zero width one pixel wide. A mesh is in board units and can't know the pixel,
+//! so each stroke vertex also records its offset from the stroke's centre line, and the vertex
+//! shader pushes a vertex out to half a pixel from the centre when its offset is shorter.
+//! Fills have no offset and keep their size. A width of zero strokes at one nanometre, which
+//! the shader widens.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -30,14 +38,71 @@ pub use lf_geom::flatten::{ArcGeom, Point};
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mesh {
     pub vertices: Vec<[f32; 2]>,
+    /// For each vertex, its offset from the centre line of the stroke it belongs to, packed
+    /// (see [`pack_offset`]); zero for a fill. The vertex shader widens strokes thinner than a
+    /// pixel with it. A scene layer of fills alone keeps none; otherwise there is one per
+    /// vertex. Each drawing call pushes one per vertex it adds.
+    pub offsets: Vec<Offset>,
     pub indices: Vec<u32>,
     /// How many polygon fills the tessellator refused, which draw nothing.
     pub dropped_polygons: u32,
 }
 
+/// A stroke vertex's offset from its centre line: two half-precision floats in micrometres
+/// (the shader's `Float16x2`), 4 bytes where two `f32`s would take 8.
+pub type Offset = [u16; 2];
+
+/// A fill vertex's offset: none.
+pub const NO_OFFSET: Offset = [0, 0];
+
+/// Board units in a packed offset's unit: a micrometre, so a hairline's half nanometre and a
+/// 65 mm half width both fit a half float.
+pub const OFFSET_UNIT: f64 = 1_000.0;
+
+/// The longest offset packed, in packed units: beyond it a stroke is wider than any pixel and
+/// needs no widening, so it packs as [`NO_OFFSET`].
+const MAX_PACKED_REACH: f64 = 60_000.0;
+
+/// Packs an offset in board units.
+pub fn pack_offset(off: (f64, f64)) -> Offset {
+    let (x, y) = (off.0 / OFFSET_UNIT, off.1 / OFFSET_UNIT);
+    let reach = x.hypot(y);
+    if reach.is_nan() || reach >= MAX_PACKED_REACH {
+        return NO_OFFSET;
+    }
+    [
+        half::f16::from_f64(x).to_bits(),
+        half::f16::from_f64(y).to_bits(),
+    ]
+}
+
+/// A packed offset in board units.
+pub fn unpack_offset(o: Offset) -> (f64, f64) {
+    (
+        half::f16::from_bits(o[0]).to_f64() * OFFSET_UNIT,
+        half::f16::from_bits(o[1]).to_f64() * OFFSET_UNIT,
+    )
+}
+
 /// A finite number above zero.
 fn positive(v: f64) -> bool {
     v > 0.0 && v.is_finite()
+}
+
+/// The width a zero-width stroke is drawn at: one nanometre, `m_outlineWidth`, which the
+/// shader widens to a pixel as the GAL draws a line of no width.
+pub const HAIRLINE_WIDTH: f64 = 1.0;
+
+/// The width a stroke of `width` is drawn at: itself, or [`HAIRLINE_WIDTH`] for zero; `None`
+/// for a negative or non-finite width, which draws nothing.
+fn stroke_width(width: f64) -> Option<f64> {
+    if positive(width) {
+        Some(width)
+    } else if width == 0.0 {
+        Some(HAIRLINE_WIDTH)
+    } else {
+        None
+    }
 }
 
 fn finite(p: Point) -> bool {
@@ -109,7 +174,61 @@ impl Mesh {
     fn push_vertex(&mut self, p: Point) -> u32 {
         let index = self.vertices.len() as u32;
         self.vertices.push([p.0 as f32, p.1 as f32]);
+        self.offsets.push(NO_OFFSET);
         index
+    }
+
+    /// A stroke vertex `off` from the point `centre` on the stroke's centre line.
+    fn push_offset(&mut self, centre: Point, off: (f64, f64)) -> u32 {
+        let index = self.vertices.len() as u32;
+        self.vertices
+            .push([(centre.0 + off.0) as f32, (centre.1 + off.1) as f32]);
+        self.offsets.push(pack_offset(off));
+        index
+    }
+
+    /// A stroke's round dot of radius `r` at `centre`: a filled circle whose rim is stroke.
+    fn add_dot(&mut self, centre: Point, r: f64, max_error: i32) {
+        let n = circle_segments(r, max_error);
+        let unit = unit_circle(n);
+        let first = self.vertices.len() as u32;
+        for &(c, s) in unit.iter() {
+            self.push_offset(centre, (r * c, r * s));
+        }
+        for k in 1..n as u32 - 1 {
+            self.indices.extend([first, first + k, first + k + 1]);
+        }
+    }
+
+    /// A circle stroked along `radius` with a pen of `width`, as `DrawCircle` strokes one. A
+    /// pen at least as wide as the circle fills it.
+    pub fn add_stroke_ring(&mut self, center: Point, radius: f64, width: f64, max_error: i32) {
+        let Some(width) = stroke_width(width) else {
+            return;
+        };
+        if !finite(center) || !radius.is_finite() || radius < 0.0 {
+            return;
+        }
+        let hw = width / 2.0;
+        if radius - hw <= 0.0 {
+            self.add_dot(center, radius + hw, max_error);
+            return;
+        }
+        let n = circle_segments(radius + hw, max_error);
+        let base = self.vertices.len() as u32;
+        let unit = unit_circle(n);
+        for &(c, s) in unit.iter() {
+            let on = (center.0 + radius * c, center.1 + radius * s);
+            self.push_offset(on, (hw * c, hw * s));
+            self.push_offset(on, (-hw * c, -hw * s));
+        }
+        let n = n as u32;
+        for k in 0..n {
+            let (o0, i0) = (base + 2 * k, base + 2 * k + 1);
+            let next = (k + 1) % n;
+            let (o1, i1) = (base + 2 * next, base + 2 * next + 1);
+            self.indices.extend([o0, o1, i0, i0, o1, i1]);
+        }
     }
 
     /// A convex polygon, as a fan from its first vertex. Fewer than three points, or a point
@@ -172,16 +291,20 @@ impl Mesh {
     }
 
     /// A segment of `width` with round caps, as `DrawSegment` and `DrawTrack` draw it. A
-    /// zero-length segment is a dot; a width of zero or less draws nothing.
+    /// zero-length segment is a dot; a width of zero is a hairline, and a negative one draws
+    /// nothing.
     pub fn add_segment(&mut self, a: Point, b: Point, width: f64, max_error: i32) {
-        if !positive(width) || !finite(a) || !finite(b) {
+        let Some(width) = stroke_width(width) else {
+            return;
+        };
+        if !finite(a) || !finite(b) {
             return;
         }
         let r = width / 2.0;
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let len = dx.hypot(dy);
         if len == 0.0 {
-            self.add_circle(a, r, max_error);
+            self.add_dot(a, r, max_error);
             return;
         }
         let u = (dx / len, dy / len);
@@ -195,10 +318,7 @@ impl Mesh {
         for (c, start) in [(b, 3 * count / 4), (a, count / 4)] {
             for k in 0..=half {
                 let (ct, st) = unit[(start + k) % count];
-                self.push_vertex((
-                    c.0 + r * (ct * u.0 + st * n.0),
-                    c.1 + r * (ct * u.1 + st * n.1),
-                ));
+                self.push_offset(c, (r * (ct * u.0 + st * n.0), r * (ct * u.1 + st * n.1)));
             }
         }
         for k in 1..(2 * half + 1) as u32 {
@@ -208,8 +328,8 @@ impl Mesh {
 
     /// One glyph stroke of text: a strip along the points with joins shared between pieces and
     /// a round cap at each end. A turn sharper than 45 degrees cuts the stroke in two there, and
-    /// the two caps round the corner. A single point is a dot, and a width of zero or less
-    /// draws nothing. `max_error` sets the cap's roughness, so a caller can pass a coarse one.
+    /// the two caps round the corner. A single point is a dot, a width of zero a hairline, and
+    /// a negative width draws nothing. `max_error` sets the cap's roughness, so a caller can pass a coarse one.
     pub fn add_stroke(&mut self, points: &[Point], width: f64, max_error: i32) {
         self.add_capped_stroke(points, width, Some(max_error));
     }
@@ -223,9 +343,9 @@ impl Mesh {
 
     /// A stroke with round caps cut at `round` maximum error, or square caps for `None`.
     fn add_capped_stroke(&mut self, points: &[Point], width: f64, round: Option<i32>) {
-        if !positive(width) {
+        let Some(width) = stroke_width(width) else {
             return;
-        }
+        };
         let mut pts: Vec<Point> = Vec::with_capacity(points.len());
         for &p in points {
             if finite(p) && pts.last() != Some(&p) {
@@ -234,15 +354,16 @@ impl Mesh {
         }
         match (pts.len(), round) {
             (0, _) => return,
-            (1, Some(max_error)) => return self.add_circle(pts[0], width / 2.0, max_error),
+            (1, Some(max_error)) => return self.add_dot(pts[0], width / 2.0, max_error),
             (1, None) => {
                 let (c, r) = (pts[0], width / 2.0);
-                return self.add_convex(&[
-                    (c.0 - r, c.1 - r),
-                    (c.0 + r, c.1 - r),
-                    (c.0 + r, c.1 + r),
-                    (c.0 - r, c.1 + r),
-                ]);
+                let first = self.vertices.len() as u32;
+                for off in [(-r, -r), (r, -r), (r, r), (-r, r)] {
+                    self.push_offset(c, off);
+                }
+                self.indices
+                    .extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+                return;
             }
             _ => {}
         }
@@ -285,10 +406,11 @@ impl Mesh {
         // Square caps move the end points out by half the width.
         let end_u = dir(pts[k - 2], pts[k - 1]);
         for (i, &p) in pts.iter().enumerate() {
-            let p = match (round, i) {
-                (None, 0) => (p.0 - first_u.0 * r, p.1 - first_u.1 * r),
-                (None, i) if i == k - 1 => (p.0 + end_u.0 * r, p.1 + end_u.1 * r),
-                _ => p,
+            // Square caps run on along the stroke, which is offset from the end point too.
+            let run = match (round, i) {
+                (None, 0) => (-first_u.0 * r, -first_u.1 * r),
+                (None, i) if i == k - 1 => (end_u.0 * r, end_u.1 * r),
+                _ => (0.0, 0.0),
             };
             // The offset to the left edge: the segment's normal, or at a join the miter.
             let off = if i == 0 {
@@ -303,8 +425,8 @@ impl Mesh {
                 prev = next;
                 ((n0.0 + n1.0) * scale, (n0.1 + n1.1) * scale)
             };
-            self.push_vertex((p.0 + off.0, p.1 + off.1));
-            self.push_vertex((p.0 - off.0, p.1 - off.1));
+            self.push_offset(p, (run.0 + off.0, run.1 + off.1));
+            self.push_offset(p, (run.0 - off.0, run.1 - off.1));
         }
         for i in 0..k as u32 - 1 {
             let (l0, r0, l1, r1) = (
@@ -327,10 +449,8 @@ impl Mesh {
             |this: &mut Mesh, c: Point, u: (f64, f64), from: usize, polygon: &mut Vec<u32>| {
                 for j in 1..half {
                     let (ct, st) = unit[(from + j) % count];
-                    let index = this.push_vertex((
-                        c.0 + r * (ct * u.0 - st * u.1),
-                        c.1 + r * (ct * u.1 + st * u.0),
-                    ));
+                    let index =
+                        this.push_offset(c, (r * (ct * u.0 - st * u.1), r * (ct * u.1 + st * u.0)));
                     polygon.push(index);
                 }
             };
@@ -373,7 +493,10 @@ impl Mesh {
     /// A thick arc with round caps, as `DrawArcSegment` draws it. `start` and `sweep` are in
     /// radians, measured as `atan2` measures them in board coordinates.
     pub fn add_arc(&mut self, arc: &ArcGeom, width: f64, max_error: i32) {
-        if !positive(width) || !finite(arc.center) || !arc.radius.is_finite() {
+        let Some(width) = stroke_width(width) else {
+            return;
+        };
+        if !finite(arc.center) || !arc.radius.is_finite() {
             return;
         }
         let hw = width / 2.0;
@@ -385,8 +508,10 @@ impl Mesh {
         for k in 0..=segs {
             let t = arc.start + arc.sweep * k as f64 / segs as f64;
             let (c, s) = (t.cos(), t.sin());
-            self.push_vertex((arc.center.0 + outer * c, arc.center.1 + outer * s));
-            self.push_vertex((arc.center.0 + inner * c, arc.center.1 + inner * s));
+            let on = (arc.center.0 + arc.radius * c, arc.center.1 + arc.radius * s);
+            let (o, i) = (outer - arc.radius, inner - arc.radius);
+            self.push_offset(on, (o * c, o * s));
+            self.push_offset(on, (i * c, i * s));
         }
         for k in 0..segs as u32 {
             let (o0, i0, o1, i1) = (
@@ -421,10 +546,13 @@ impl Mesh {
         // From -90 to +90 degrees about `facing`, tip included.
         for k in 0..=half {
             let (ct, st) = unit[(3 * count / 4 + k) % count];
-            self.push_vertex((
-                c.0 + r * (ct * facing.0 + st * n.0),
-                c.1 + r * (ct * facing.1 + st * n.1),
-            ));
+            self.push_offset(
+                c,
+                (
+                    r * (ct * facing.0 + st * n.0),
+                    r * (ct * facing.1 + st * n.1),
+                ),
+            );
         }
         for k in 1..half as u32 {
             self.indices.extend([first, first + k, first + k + 1]);
@@ -432,9 +560,12 @@ impl Mesh {
     }
 
     /// A line of `width` with square ends at its points, as `DrawLine` draws it. A line of no
-    /// length, or a width of zero or less, draws nothing.
+    /// length, or a negative width, draws nothing; a width of zero is a hairline.
     pub fn add_line(&mut self, a: Point, b: Point, width: f64) {
-        if !positive(width) || !finite(a) || !finite(b) {
+        let Some(width) = stroke_width(width) else {
+            return;
+        };
+        if !finite(a) || !finite(b) {
             return;
         }
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -444,12 +575,13 @@ impl Mesh {
         }
         let r = width / 2.0;
         let n = (-dy / len * r, dx / len * r);
-        self.add_convex(&[
-            (a.0 + n.0, a.1 + n.1),
-            (b.0 + n.0, b.1 + n.1),
-            (b.0 - n.0, b.1 - n.1),
-            (a.0 - n.0, a.1 - n.1),
-        ]);
+        let first = self.vertices.len() as u32;
+        self.push_offset(a, n);
+        self.push_offset(b, n);
+        self.push_offset(b, (-n.0, -n.1));
+        self.push_offset(a, (-n.0, -n.1));
+        self.indices
+            .extend([first, first + 1, first + 2, first, first + 2, first + 3]);
     }
 
     /// `outer`, a convex ring, filled with the union of `cuts` taken out of it, however the
@@ -509,6 +641,8 @@ impl Mesh {
         let base = self.vertices.len() as u32;
         self.vertices
             .extend(points.iter().map(|p| [p.0 as f32, p.1 as f32]));
+        self.offsets
+            .extend(std::iter::repeat_n(NO_OFFSET, points.len()));
         self.indices.extend(indices.iter().map(|i| base + *i));
     }
 }
@@ -714,14 +848,66 @@ mod tests {
         assert!(ArcGeom::through((1.0, 1.0), (1.0, 1.0), (1.0, 1.0)).is_none());
     }
 
+    /// Every stroke vertex leads back to the centre line by its offset, half the pen away;
+    /// fills have no offset.
+    #[test]
+    fn stroke_offsets_lead_back_to_the_centre_line() {
+        let mut m = Mesh::default();
+        m.add_segment((0.0, 0.0), (1_000.0, 0.0), 200.0, 1);
+        m.add_line((0.0, 500.0), (1_000.0, 500.0), 200.0);
+        m.add_stroke(&[(0.0, 900.0), (1_000.0, 900.0)], 200.0, 1);
+        let arc = ArcGeom::through((0.0, 3_000.0), (1_000.0, 2_000.0), (2_000.0, 3_000.0)).unwrap();
+        m.add_arc(&arc, 200.0, 1);
+        m.add_stroke_ring((5_000.0, 0.0), 1_000.0, 200.0, 1);
+        assert_eq!(m.offsets.len(), m.vertices.len());
+        for (v, o) in m.vertices.iter().zip(&m.offsets) {
+            let o = unpack_offset(*o);
+            let reach = o.0.hypot(o.1);
+            // A half float keeps 11 bits: a tenth of a nanometre on 100 nm.
+            assert!(
+                (reach - 100.0).abs() < 0.1 || (reach - 100.0 * 2f64.sqrt()).abs() < 0.1,
+                "{v:?} {o:?}"
+            );
+            let c = (f64::from(v[0]) - o.0, f64::from(v[1]) - o.1);
+            let on_line = [0.0, 500.0, 900.0].iter().any(|y| (c.1 - y).abs() < 0.1)
+                || ((c.0 - 1_000.0).hypot(c.1 - 3_000.0) - 1_000.0).abs() < 0.5
+                || ((c.0 - 5_000.0).hypot(c.1) - 1_000.0).abs() < 0.5;
+            assert!(on_line, "{c:?} off every centre line");
+        }
+        let mut fill = Mesh::default();
+        fill.add_circle((0.0, 0.0), 100.0, 1);
+        fill.add_polygons(&[vec![(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)]]);
+        assert_eq!(fill.offsets.len(), fill.vertices.len());
+        assert!(fill.offsets.iter().all(|o| *o == NO_OFFSET));
+    }
+
+    /// Offsets pack into half floats of micrometres: a hairline's half nanometre and a wide
+    /// stroke's millimetres both survive to a part in a thousand, and a reach no pixel could
+    /// need packs as none.
+    #[test]
+    fn offsets_pack_into_half_floats() {
+        for off in [(0.5, 0.0), (0.0, -0.5), (300.0, -400.0), (-2.5e7, 1e6)] {
+            let back = unpack_offset(pack_offset(off));
+            let reach = off.0.hypot(off.1);
+            assert!(
+                (back.0 - off.0).abs() <= reach * 1e-3 && (back.1 - off.1).abs() <= reach * 1e-3,
+                "{off:?} -> {back:?}"
+            );
+        }
+        assert_eq!(pack_offset((7e7, 0.0)), NO_OFFSET);
+        assert_eq!(pack_offset((f64::NAN, 0.0)), NO_OFFSET);
+    }
+
     #[test]
     fn bad_input_draws_nothing() {
         let mut m = Mesh::default();
         m.add_convex(&[(0.0, 0.0), (f64::NAN, 1.0), (1.0, 1.0)]);
         m.add_polygons(&[vec![(0.0, 0.0), (1.0, 1.0)]]);
-        m.add_segment((0.0, 0.0), (1.0, 0.0), 0.0, 1);
+        m.add_segment((0.0, 0.0), (1.0, 0.0), -1.0, 1);
         m.add_circle((0.0, 0.0), -1.0, 1);
+        m.add_stroke_ring((0.0, 0.0), 1.0, f64::NAN, 1);
         assert!(m.indices.is_empty());
+        assert_eq!(m.offsets.len(), m.vertices.len());
     }
 
     /// The signed areas of a mesh's triangles.
@@ -752,12 +938,16 @@ mod tests {
         let [x0, y0, x1, y1] = m.bounds().unwrap();
         assert!(x0 >= -100.0 && x1 <= 2_100.0, "x {x0}..{x1}");
         assert!(y0 >= -100.0 && y1 <= 200.0, "y {y0}..{y1}");
-        // A single point is a dot, and a pen of no width draws nothing.
+        // A single point is a dot; a pen of no width is a one-nanometre hairline, and a
+        // negative one draws nothing.
         let mut dot = Mesh::default();
         dot.add_stroke(&[(5.0, 5.0), (5.0, 5.0)], 2.0, 1);
         assert_eq!(dot.bounds(), Some([4.0, 4.0, 6.0, 6.0]));
+        let mut hair = Mesh::default();
+        hair.add_stroke(&[(0.0, 0.0), (1_000.0, 0.0)], 0.0, 1);
+        assert_eq!(hair.bounds(), Some([-0.5, -0.5, 1_000.5, 0.5]));
         let mut none = Mesh::default();
-        none.add_stroke(&[(0.0, 0.0), (1.0, 0.0)], 0.0, 1);
+        none.add_stroke(&[(0.0, 0.0), (1.0, 0.0)], -1.0, 1);
         assert!(none.indices.is_empty());
     }
 

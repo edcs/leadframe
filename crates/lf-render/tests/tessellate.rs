@@ -532,6 +532,7 @@ fn camera_maps_pixels_to_board_units() {
     let camera = Camera {
         center_iu: (1_000_000.0, 2_000_000.0),
         iu_per_px: 1_000.0,
+        mirrored: false,
     };
     // Pixels count from the viewport centre, and Y points down on both.
     assert_eq!(camera.screen_to_board((0.0, 0.0)), pt(1.0, 2.0));
@@ -685,7 +686,7 @@ fn text_that_reads_a_footprint_field_follows_it() {
     add_note(&mut board, 20, "${U1:VALUE}", PcbLayerId::DWGS_USER);
     add_note(&mut board, 21, "plain", PcbLayerId::DWGS_USER);
     let mut scene = Scene::build(&board);
-    let layer = RenderLayer::Board(PcbLayerId::DWGS_USER);
+    let layer = RenderLayer::SidelessText(PcbLayerId::DWGS_USER);
     let before = scene.mesh(layer).unwrap().bounds().unwrap();
 
     if let Some(BoardItem::Field(f)) = board.item_mut(&id(12)) {
@@ -703,7 +704,7 @@ fn text_that_reads_the_title_block_follows_it() {
     let mut board = Board::new(header());
     add_note(&mut board, 20, "${TITLE}", PcbLayerId::DWGS_USER);
     let mut scene = Scene::build(&board);
-    let layer = RenderLayer::Board(PcbLayerId::DWGS_USER);
+    let layer = RenderLayer::SidelessText(PcbLayerId::DWGS_USER);
     assert!(scene.mesh(layer).is_none_or(|m| m.indices().is_empty()));
 
     board.title_block.title = "Power board".into();
@@ -849,7 +850,8 @@ fn a_value_change_redraws_only_the_text_that_reads_it() {
     add_note(&mut board, 22, "${TITLE}", PcbLayerId::USER_1);
     board.title_block.title = "Old".into();
     let mut scene = Scene::build(&board);
-    let stamp = |scene: &Scene, l: PcbLayerId| scene.mesh(RenderLayer::Board(l)).unwrap().stamp();
+    let stamp =
+        |scene: &Scene, l: PcbLayerId| scene.mesh(RenderLayer::SidelessText(l)).unwrap().stamp();
     let own = stamp(&scene, PcbLayerId::ECO1_USER);
     let u2 = stamp(&scene, PcbLayerId::CMTS_USER);
     let title = stamp(&scene, PcbLayerId::USER_1);

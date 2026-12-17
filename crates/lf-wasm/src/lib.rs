@@ -181,6 +181,8 @@ impl Viewer {
                 self.replica.scene(),
                 self.replica.camera(),
                 self.replica.mask(),
+                &lf_render::ViewOptions::default(),
+                &lf_render::Emphasis::default(),
             )
             .map_err(|e| JsValue::from_str(&format!("can't draw: {e}")))
     }

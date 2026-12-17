@@ -1,5 +1,5 @@
-// Ported from KiCad: none (Leadframe's view: a centre and a zoom, where KiCad's VIEW keeps a centre, a scale and a world-to-screen matrix); the scale conversion from include/gal/graphics_abstraction_layer.h (GAL::computeWorldScale), include/base_units.h (PCB_WORLD_UNIT), common/advanced_config.cpp (m_ScreenDPI) and common/view/view.cpp (VIEW::GetViewport) @ 2608f6001b
-// Deliberate differences: one Leadframe pixel counts as one of KiCad's screen pixels, whatever the display's pixel ratio, and the zoom correction factor is its default of 1.
+// Ported from KiCad: none (Leadframe's view: a centre and a zoom, where KiCad's VIEW keeps a centre, a scale and a world-to-screen matrix); the scale conversion from include/gal/graphics_abstraction_layer.h (GAL::computeWorldScale), include/base_units.h (PCB_WORLD_UNIT), common/advanced_config.cpp (m_ScreenDPI) and common/view/view.cpp (VIEW::GetViewport, VIEW::SetMirror) @ 2608f6001b
+// Deliberate differences: a mirrored camera flips X about the viewport's centre, which is what `VIEW::SetMirror( true, false )` does with the view's centre kept. One Leadframe pixel counts as one of KiCad's screen pixels, whatever the display's pixel ratio, and the zoom correction factor is its default of 1.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The view onto the board.
@@ -7,11 +7,14 @@
 use lf_geom::{Vector2I, ki_round};
 
 /// What the viewport shows: the board point at its centre and how many board units one pixel
-/// covers. Board and screen both have Y pointing down.
+/// covers. Board and screen both have Y pointing down. A mirrored camera sees the board from
+/// the back, as `VIEW::SetMirror( true, false )` flips KiCad's view: board X runs leftwards on
+/// screen, about the viewport's centre.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
     pub center_iu: (f64, f64),
     pub iu_per_px: f64,
+    pub mirrored: bool,
 }
 
 /// `ADVANCED_CFG::m_ScreenDPI`: the dots per inch KiCad's GAL assumes.
@@ -42,10 +45,15 @@ impl Camera {
         [cx - hw, cy - hh, cx + hw, cy + hh]
     }
 
+    /// The sign screen X takes from board X: -1 when mirrored.
+    fn x_sign(&self) -> f64 {
+        if self.mirrored { -1.0 } else { 1.0 }
+    }
+
     /// The board point at `px` pixels from the viewport centre (X right, Y down).
     pub fn screen_to_board(&self, px: (f64, f64)) -> Vector2I {
         Vector2I::new(
-            ki_round(self.center_iu.0 + px.0 * self.iu_per_px),
+            ki_round(self.center_iu.0 + self.x_sign() * px.0 * self.iu_per_px),
             ki_round(self.center_iu.1 + px.1 * self.iu_per_px),
         )
     }
@@ -53,7 +61,7 @@ impl Camera {
     /// Where a board point is, in pixels from the viewport centre.
     pub fn board_to_screen(&self, at: Vector2I) -> (f64, f64) {
         (
-            (f64::from(at.x) - self.center_iu.0) / self.iu_per_px,
+            self.x_sign() * (f64::from(at.x) - self.center_iu.0) / self.iu_per_px,
             (f64::from(at.y) - self.center_iu.1) / self.iu_per_px,
         )
     }
@@ -74,6 +82,7 @@ impl Camera {
         Camera {
             center_iu: ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
             iu_per_px,
+            mirrored: false,
         }
     }
 }
@@ -84,6 +93,7 @@ impl Default for Camera {
         Camera {
             center_iu: (0.0, 0.0),
             iu_per_px: 10_000.0,
+            mirrored: false,
         }
     }
 }

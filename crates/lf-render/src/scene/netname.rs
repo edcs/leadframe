@@ -113,7 +113,7 @@ fn display_netname(ctx: &Context, net: Option<&str>) -> String {
 
 /// `PrintableCharCount`: the characters a text shows, leaving out tabs and the markup of
 /// overbars, superscripts and subscripts.
-fn printable_char_count(text: &str) -> usize {
+pub(crate) fn printable_char_count(text: &str) -> usize {
     let chars: Vec<char> = text.chars().collect();
     let mut count = 0;
     let mut overbar_depth: i32 = -1;

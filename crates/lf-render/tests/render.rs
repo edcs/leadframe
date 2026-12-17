@@ -46,9 +46,16 @@ fn offscreen_frame_draws_a_track() {
     let camera = Camera {
         center_iu: (0.0, 0.0),
         iu_per_px: mm_to_iu(0.25).into(),
+        mirrored: false,
     };
     renderer
-        .draw(&scene, &camera, &LayerMask::all())
+        .draw(
+            &scene,
+            &camera,
+            &LayerMask::all(),
+            &Default::default(),
+            &Default::default(),
+        )
         .expect("a frame");
     let pixels = renderer.read_pixels().expect("the frame's pixels");
     let at = |x: usize, y: usize| &pixels[4 * (y * 64 + x)..4 * (y * 64 + x) + 3];
@@ -71,6 +78,79 @@ fn offscreen_frame_draws_a_track() {
         "corner {:?} not background {bg:?}",
         at(1, 1)
     );
+}
+
+/// KiCad's GAL draws every stroke at least a pixel wide (`GAL::SetMinLineWidth( 1.0f )`), so a
+/// line of zero width, which `getLineThickness` draws at `m_outlineWidth` (1 nm), and a point's
+/// 1 nm cross both show at a zoom where a nanometre is far below a pixel.
+#[test]
+fn a_hairline_and_a_point_are_visible() {
+    let mut board = Board::new(Header {
+        version: 20261031,
+        generator: "pcbnew".into(),
+        generator_version: None,
+    });
+    // Rows and columns are 0.25 mm; 0.125 mm off the origin is a pixel centre.
+    let mut line = lf_board::Shape {
+        start: Vector2I::new(mm_to_iu(-5.0), mm_to_iu(0.125)),
+        end: Vector2I::new(mm_to_iu(5.0), mm_to_iu(0.125)),
+        layer: PcbLayerId::F_SILKS,
+        ..lf_board::Shape::default()
+    };
+    line.stroke.width = 0;
+    board
+        .add_item(Kiid::from_bytes([1; 16]), BoardItem::Shape(Box::new(line)))
+        .unwrap();
+    let point = lf_board::Point {
+        lib_pos: Vector2I::new(mm_to_iu(0.125), mm_to_iu(4.125)),
+        layer: PcbLayerId::F_CU,
+        ..lf_board::Point::default()
+    };
+    board
+        .add_item(Kiid::from_bytes([2; 16]), BoardItem::Point(Box::new(point)))
+        .unwrap();
+    let scene = Scene::build(&board);
+    let mut renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
+        Ok(r) => r,
+        Err(why) => {
+            let required =
+                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
+            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+            println!("skipping the hairline frame: {why}");
+            return;
+        }
+    };
+    let camera = Camera {
+        center_iu: (0.0, 0.0),
+        iu_per_px: mm_to_iu(0.25).into(),
+        mirrored: false,
+    };
+    renderer
+        .draw(
+            &scene,
+            &camera,
+            &LayerMask::all(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .expect("a frame");
+    let pixels = renderer.read_pixels().expect("the frame's pixels");
+    let bg = renderer.theme.background;
+    let bg = [bg.r, bg.g, bg.b].map(|v| (v * 255.0).round() as i32);
+    let lit = |x: usize, y: usize| {
+        let p = &pixels[4 * (y * 64 + x)..4 * (y * 64 + x) + 3];
+        p.iter().zip(bg).any(|(g, b)| (i32::from(*g) - b).abs() > 8)
+    };
+    // The line runs from column 12 to 52 on row 32.
+    let row = (14..50).filter(|x| lit(*x, 32)).count();
+    assert_eq!(row, 36, "the hairline's pixels on its row");
+    assert!(!lit(32, 28), "the line is a pixel thin");
+    // The point at column 32, row 48.
+    let around = (44..53)
+        .flat_map(|y| (28..37).map(move |x| (x, y)))
+        .filter(|(x, y)| lit(*x, *y))
+        .count();
+    assert!(around >= 5, "the point's pixels: {around}");
 }
 
 /// Times a scene build of the largest board in KiCad's test data: run it in release with
@@ -108,6 +188,30 @@ fn vcu118_scene_build_time() {
     println!(
         "Scene::build on VCU118: {:.3} s, {vertices} vertices, {triangles} triangles",
         elapsed.as_secs_f64()
+    );
+    // What the vertices take: positions, and the stroke offsets the layers of fills alone
+    // don't keep.
+    let (mut all, mut offsets, mut uploaded, mut zeros) = (0usize, 0usize, 0usize, 0usize);
+    for layer in scene.mesh_layers() {
+        if let Some(mesh) = scene.mesh(layer) {
+            all += mesh.vertices().len();
+            offsets += mesh.offsets().len();
+            // The renderer uploads no offsets for a mesh of fills alone.
+            // It binds one shared buffer of zeros, as long as the largest such mesh, instead.
+            if mesh.offsets().iter().any(|o| *o != [0, 0]) {
+                uploaded += mesh.offsets().len();
+            } else {
+                zeros = zeros.max(mesh.vertices().len());
+            }
+        }
+    }
+    println!(
+        "vertex memory: {all} vertices, {} MB of positions, {} MB of offsets for {offsets} \
+         of them on the CPU, {} MB on the GPU, and {:.1} MB of shared zero offsets",
+        all * 8 / 1_000_000,
+        offsets * 4 / 1_000_000,
+        uploaded * 4 / 1_000_000,
+        zeros as f64 * 4.0 / 1e6
     );
     let enforce = perf_enforced();
     assert!(
@@ -539,10 +643,17 @@ fn reference_image_pixels_reach_the_frame() {
     let camera = Camera {
         center_iu: (0.0, 0.0),
         iu_per_px: mm_to_iu(0.25).into(),
+        mirrored: false,
     };
     for _ in 0..2 {
         renderer
-            .draw(&scene, &camera, &LayerMask::all())
+            .draw(
+                &scene,
+                &camera,
+                &LayerMask::all(),
+                &Default::default(),
+                &Default::default(),
+            )
             .expect("a frame");
         let pixels = renderer.read_pixels().expect("the frame's pixels");
         let at = |x: usize, y: usize| &pixels[4 * (y * 64 + x)..4 * (y * 64 + x) + 3];
@@ -556,7 +667,15 @@ fn reference_image_pixels_reach_the_frame() {
     // Hiding Dwgs.User hides the image.
     let mut mask = LayerMask::all();
     mask.layers = lf_board::LayerSet::new();
-    renderer.draw(&scene, &camera, &mask).expect("a frame");
+    renderer
+        .draw(
+            &scene,
+            &camera,
+            &mask,
+            &Default::default(),
+            &Default::default(),
+        )
+        .expect("a frame");
     let pixels = renderer.read_pixels().expect("the frame's pixels");
     assert_ne!(
         &pixels[4 * (32 * 64 + 24)..4 * (32 * 64 + 24) + 3],

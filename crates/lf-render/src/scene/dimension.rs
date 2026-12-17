@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_DIMENSION_BASE* ): the shapes) @ 2608f6001b
-// Deliberate differences: the shapes come from `lf_board::pcb_dimension_update::dimension_drawing`, worked out each time the dimension is drawn rather than stored on it. The text is the `text` module's, as stored in the file. A segment draws as a stroke with round ends and a circle as a ring, both of the dimension's line thickness; a thickness of zero draws nothing, where KiCad draws a hairline, and the outline display mode isn't ported. The locked and constraint shadows aren't drawn.
+// Deliberate differences: the shapes come from `lf_board::pcb_dimension_update::dimension_drawing`, worked out each time the dimension is drawn rather than stored on it. The text is the `text` module's, as stored in the file. A segment draws as a stroke with round ends and a circle as a ring, both of the dimension's line thickness; a thickness of zero draws a one-pixel hairline, as the GAL does, and the outline display mode isn't ported. The locked and constraint shadows aren't drawn.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Drawing a dimension: its shapes, then its text.
@@ -30,12 +30,7 @@ pub(super) fn draw_dimension(
                 }
                 DimShape::Circle { center, radius } => {
                     let r = f64::from(radius);
-                    m.add_ring(
-                        point(center),
-                        r - width / 2.0,
-                        r + width / 2.0,
-                        ctx.max_error,
-                    );
+                    m.add_stroke_ring(point(center), r, width, ctx.max_error);
                 }
             }
         }

@@ -61,6 +61,8 @@ fn an_arc_in_a_zone_fill_follows_the_boards_maximum_error() {
         // The flattened arc runs from its start to its end, and the fill is its outline.
         let segments = get_arc_to_segment_count(ki_round(5_000_000.0), max_error, 180.0);
         assert_eq!(mesh.vertices().len(), segments as usize + 1);
+        // A zone fill layer keeps no stroke offsets: it binds the shared zero offsets.
+        assert!(mesh.offsets().is_empty());
         counts.push(segments);
     }
     assert!(counts[1] > 4 * counts[0], "{counts:?}");
@@ -195,6 +197,7 @@ fn a_drill_map_follows_the_board_outline() {
         .add_item(id(2), BoardItem::DrillMap(Box::new(map)))
         .unwrap();
     let mut scene = Scene::build(&board);
+    let built = scene.generation();
     let right = |scene: &Scene| {
         scene
             .mesh(RenderLayer::Board(PcbLayerId::DWGS_USER))
@@ -206,6 +209,8 @@ fn a_drill_map_follows_the_board_outline() {
     board.replace_item(&id(1), edge_rect(30.0)).unwrap();
     scene.update_items(&board, &[id(1)]);
     assert!((right(&scene).unwrap() - 130.1).abs() < 1e-4);
+    // A renderer reads the change from the scene's generation.
+    assert_ne!(scene.generation(), built);
     // With no closed outline the map draws nothing.
     board.remove_item(&id(1));
     scene.update_items(&board, &[id(1)]);
@@ -857,6 +862,7 @@ fn track_names_follow_the_viewport() {
         let camera = Camera {
             center_iu: (50e6, 30e6),
             iu_per_px: Camera::iu_per_px_at_scale(scale),
+            mirrored: false,
         };
         let viewport = camera.viewport((1920.0, 1080.0));
         let screen_mm = (viewport[2] - viewport[0]) / 1e6;
@@ -884,6 +890,7 @@ fn track_names_follow_the_viewport() {
     let camera = Camera {
         center_iu: (50e6, 30e6),
         iu_per_px: Camera::iu_per_px_at_scale(64.0),
+        mirrored: false,
     };
     let viewport = camera.viewport((1920.0, 1080.0));
     let shift = |dx: f64| [viewport[0] + dx, viewport[1], viewport[2] + dx, viewport[3]];
@@ -920,4 +927,169 @@ fn names_follow_edits_and_zoom() {
     // Below a pad's level (0.5 mm over 1 mm is 0.5) the band leaves its names out.
     scene.set_view(&board, mm_box(0.0, 0.0, 20.0, 20.0), 0.25);
     assert!(scene.mesh(RenderLayer::PadFrNetnames).is_none());
+}
+
+/// A footprint child is drawn under its own id as well as the footprint's: selecting one pad
+/// emphasises that pad alone, selecting the footprint every child, and a net highlight the
+/// pads on that net. Selection reads the scene as it is; nothing is rebuilt.
+#[test]
+fn a_selected_pad_emphasises_itself_and_a_footprint_its_children() {
+    use crate::emphasis::{Class, Emphasis, Resolved};
+    use std::collections::BTreeSet;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return;
+    };
+    let board = lf_pcb_io::read_board(&text).expect("the board reads");
+    // A footprint with two or more pads that flash on F.Cu, one of them on a net.
+    let (fp_id, pads) = board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) => {
+                let pads: Vec<Kiid> = fp
+                    .pads
+                    .iter()
+                    .copied()
+                    .filter(|p| matches!(board.item(p), Some(BoardItem::Pad(pad)) if pad.layer_set().contains(PcbLayerId::F_CU)))
+                    .collect();
+                (pads.len() >= 2).then_some((*id, pads))
+            }
+            _ => None,
+        })
+        .expect("a footprint with pads on F.Cu");
+    let scene = Scene::build(&board);
+    let layer = RenderLayer::PadCopper(PcbLayerId::F_CU);
+    let picked = |emphasis: &Emphasis| -> usize {
+        let resolved = Resolved::new(&scene, emphasis);
+        scene
+            .emphasised(layer, &|o, i| resolved.class(o, i), false)
+            .iter()
+            .map(|(_, m, _)| m.indices.len())
+            .sum()
+    };
+    let select = |ids: &[Kiid]| Emphasis {
+        selected: ids.iter().copied().collect::<BTreeSet<_>>(),
+        ..Emphasis::default()
+    };
+    let one = picked(&select(&pads[..1]));
+    let two = picked(&select(&pads[..2]));
+    let all = picked(&select(&[fp_id]));
+    assert!(one > 0 && one < two && two <= all, "{one} {two} {all}");
+    assert_eq!(picked(&Emphasis::default()), 0);
+    // The classes: a brightened item wins over a selected one.
+    let both = Emphasis {
+        selected: BTreeSet::from([fp_id]),
+        highlighted: BTreeSet::from([pads[0]]),
+        ..Emphasis::default()
+    };
+    let resolved = Resolved::new(&scene, &both);
+    assert_eq!(resolved.class(&fp_id, &pads[0]), Some(Class::Brightened));
+    assert_eq!(resolved.class(&fp_id, &pads[1]), Some(Class::Selected));
+    // A net highlight picks the pads on the net.
+    if let Some(net) = pads.iter().find_map(|p| scene.net(p).map(str::to_string)) {
+        let on_net = Emphasis {
+            highlight_net: Some(net),
+            ..Emphasis::default()
+        };
+        assert!(picked(&on_net) > 0);
+    }
+}
+
+/// Text on a layer of neither side reflects, on a flipped view, onto the place it covers:
+/// `draw( const PCB_TEXT* )` draws it mirrored at its anchor moved by its width, so a
+/// left-justified text and a right-justified one both stay over their own span. Text on a
+/// side's layer stays on the board layer, with no reflection.
+#[test]
+fn sideless_text_reflects_onto_its_own_place() {
+    use lf_board::{HorizAlign, Text};
+    for h_align in [HorizAlign::Left, HorizAlign::Center, HorizAlign::Right] {
+        for angle in [0.0, 90.0, 30.0] {
+            let mut b = board(1000);
+            let mut text = Text::default();
+            text.text.text = "Leadframe".into();
+            text.text.pos = pt(10.0, 5.0);
+            text.text.attributes.size = Vector2I::new(mm_to_iu(1.5), mm_to_iu(1.5));
+            text.text.attributes.stroke_width = mm_to_iu(0.2);
+            text.text.attributes.h_align = h_align;
+            text.text.attributes.angle = lf_geom::EdaAngle(angle);
+            text.layer = PcbLayerId::CMTS_USER;
+            b.add_item(id(1), BoardItem::Text(Box::new(text))).unwrap();
+            let scene = Scene::build(&b);
+            let layer = RenderLayer::SidelessText(PcbLayerId::CMTS_USER);
+            // The extents along the text and across it.
+            let (c, sn) = (angle.to_radians().cos(), angle.to_radians().sin());
+            let extents = |v: &[[f32; 2]]| {
+                let mut e = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+                for p in v {
+                    let (x, y) = (f64::from(p[0]), f64::from(p[1]));
+                    // Board Y points down: a text at `angle` runs along (cos, -sin).
+                    let (u, w) = (x * c - y * sn, x * sn + y * c);
+                    e = [e[0].min(u), e[1].min(w), e[2].max(u), e[3].max(w)];
+                }
+                e
+            };
+            let plain = extents(scene.mesh(layer).expect("the text").vertices());
+            let flipped = extents(&scene.flipped(layer).unwrap().vertices);
+            // The stroke font's half-pen fudge and the box's width leave a pen or so.
+            let slack = f64::from(mm_to_iu(0.3));
+            for k in 0..4 {
+                assert!(
+                    (plain[k] - flipped[k]).abs() < slack,
+                    "{h_align:?} at {angle}°: {plain:?} against {flipped:?}"
+                );
+            }
+            // And it is reflected, not the same strokes.
+            let m = scene.mesh(layer).unwrap();
+            let f = scene.flipped(layer).unwrap();
+            assert_ne!(m.vertices(), &f.vertices[..]);
+            assert!(
+                scene
+                    .mesh(RenderLayer::Board(PcbLayerId::CMTS_USER))
+                    .is_none()
+            );
+        }
+    }
+    let mut b = board(1000);
+    let mut text = Text::default();
+    text.text.text = "F".into();
+    text.layer = PcbLayerId::F_SILKS;
+    b.add_item(id(1), BoardItem::Text(Box::new(text))).unwrap();
+    let scene = Scene::build(&b);
+    assert!(
+        scene
+            .mesh(RenderLayer::Board(PcbLayerId::F_SILKS))
+            .is_some()
+    );
+    assert!(
+        scene
+            .mesh(RenderLayer::SidelessText(PcbLayerId::F_SILKS))
+            .is_none()
+    );
+}
+
+/// A layer keeps no stroke offsets while it holds fills alone; the first stroke on it gives
+/// every earlier vertex a zero offset, so offsets and vertices stay in step.
+#[test]
+fn a_layer_keeps_offsets_from_its_first_stroke() {
+    use super::{LayerMesh, Sink};
+    use crate::tessellate::NO_OFFSET;
+    use std::collections::{BTreeMap, HashMap};
+    let mut layers: BTreeMap<RenderLayer, LayerMesh> = BTreeMap::new();
+    let mut images = Vec::new();
+    let mut decoded = HashMap::new();
+    let layer = RenderLayer::Board(PcbLayerId::F_SILKS);
+    let mut sink = Sink::new(&mut layers, &mut images, &mut decoded, id(1));
+    sink.draw(layer, |m| m.add_circle((0.0, 0.0), 1_000.0, 10));
+    sink.draw(layer, |m| m.add_circle((5_000.0, 0.0), 1_000.0, 10));
+    let fills = layers[&layer].vertices().len();
+    assert!(layers[&layer].offsets().is_empty(), "fills keep no offsets");
+    let mut sink = Sink::new(&mut layers, &mut images, &mut decoded, id(2));
+    sink.draw(layer, |m| m.add_segment((0.0, 0.0), (1e4, 0.0), 0.0, 10));
+    sink.draw(layer, |m| m.add_circle((0.0, 9_000.0), 1_000.0, 10));
+    let mesh = &layers[&layer];
+    assert_eq!(mesh.offsets().len(), mesh.vertices().len());
+    assert!(mesh.offsets()[..fills].iter().all(|o| *o == NO_OFFSET));
+    assert!(mesh.offsets()[fills..].iter().any(|o| *o != NO_OFFSET));
 }

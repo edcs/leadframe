@@ -995,6 +995,7 @@ name = "lf-render"
 version = "0.0.0"
 dependencies = [
  "bytemuck",
+ "half",
  "image",
  "lf-board",
  "lf-geom",

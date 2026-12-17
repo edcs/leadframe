@@ -1,5 +1,5 @@
 // Ported from KiCad: common/settings/builtin_color_themes.h (s_defaultTheme, the board entries), pcbnew/pcb_painter.cpp (PCB_RENDER_SETTINGS::LoadColors with the net-name colours, the normal path of PCB_RENDER_SETTINGS::GetColor), include/project/board_opacity_defaults.h (BOARD_OPACITY_DEFAULTS), include/gal/color4d.h (COLOR4D::FromCSSRGBA, GetBrightness, Inverted) @ 2608f6001b
-// Deliberate differences: only the board-editor colours are kept, as named fields and a table of board-layer colours, so a future skinnable UI can override any of them. GetColor's selection, highlight, high-contrast, net-colour and group-edit paths aren't ported. Opacity overrides apply per render layer rather than per item type: pads, vias and zones have layers of their own, and the board layers that mix tracks and graphics take no override (both default to 1). Drill symbol layers take their board layer's colour without the pad or via opacity the hole drawing them would scale it by (both default to 1).
+// Deliberate differences: only the board-editor colours are kept, as named fields and a table of board-layer colours, so a future skinnable UI can override any of them. GetColor's selection, highlight and high-contrast paths are in the `emphasis` and `view_options` modules; its net-colour and group-edit paths aren't ported. A zone outline takes the zone colour at full alpha, as `draw( const ZONE* )` strokes it. Opacity overrides apply per render layer rather than per item type: pads, vias and zones have layers of their own, and the board layers that mix tracks and graphics take no override (both default to 1). Drill symbol layers take their board layer's colour without the pad or via opacity the hole drawing them would scale it by (both default to 1).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! KiCad's default board colours, and the colour each render layer draws in.
@@ -275,10 +275,17 @@ impl ColorTheme {
         let o = &self.opacity;
         let scaled = |c: Color, k: f64| c.with_alpha(c.a * k);
         match layer {
-            RenderLayer::Board(l) => self.board_layer(l),
+            RenderLayer::Board(l) | RenderLayer::SidelessText(l) => self.board_layer(l),
             // `GetColor` scales a pad's alpha by the pad opacity on every layer it draws on.
             RenderLayer::PadTech(l) => scaled(self.board_layer(l), o.pads),
-            RenderLayer::Zone(l) => scaled(self.board_layer(l), o.zones),
+            RenderLayer::Zone(l) | RenderLayer::TeardropFill(l) => {
+                scaled(self.board_layer(l), o.zones)
+            }
+            // `draw( const ZONE* )` strokes the outline in the zone's colour at full alpha.
+            RenderLayer::ZoneOutline(l) | RenderLayer::RuleAreaOutline(l) => {
+                let c = scaled(self.board_layer(l), o.zones);
+                if c.a > 0.0 { c.with_alpha(1.0) } else { c }
+            }
             RenderLayer::PadCopper(l) => scaled(self.board_layer(l), o.pads),
             RenderLayer::ViaCopper(l) => scaled(self.board_layer(l), o.vias),
             RenderLayer::ViaHoles => scaled(self.via_holes, o.vias),

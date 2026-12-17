@@ -1,5 +1,5 @@
-// Ported from KiCad: none (Leadframe's wgpu renderer; KiCad's OpenGL GAL plays this part)
-// Deliberate differences: none
+// Ported from KiCad: none (Leadframe's wgpu renderer; KiCad's OpenGL GAL plays this part); the least line width from common/gal/graphics_abstraction_layer.cpp (GAL::SetMinLineWidth) and common/gal/shaders/kicad_vert.glsl (u_minLinePixelWidth) @ 2608f6001b
+// Deliberate differences: strokes are widened to a pixel from each vertex's offset to its centre line, without the GAL's rounding of line widths to whole pixels.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Drawing a scene with wgpu: WebGPU where there is one, WebGL2 in browsers without it, and
@@ -15,6 +15,19 @@
 //! view's (`VIEW::IsShownAtScale`), and skips the draw call when none is. The view's scale
 //! is [`Camera::view_scale`], for a window and for a picture alike.
 //!
+//! Strokes are at least a pixel wide, as KiCad's GAL draws them: each vertex of a mesh with
+//! strokes carries its offset from its stroke's centre line (zero for a fill) as two half
+//! floats, in a buffer beside its positions, and the vertex shader pushes a vertex nearer than
+//! half a pixel out to half a pixel. A mesh of fills alone keeps no offsets: it binds one
+//! buffer of zeros, shared by every such mesh, in their place, so every layer draws with the
+//! one pipeline.
+//!
+//! Selection, highlighting and the view options don't touch the scene: emphasised items are
+//! copied from its meshes into meshes of their own per layer, rebuilt for a layer when its
+//! mesh changes; zone fill outlines and text reflected for a view from the back are built
+//! from the scene's meshes as they are first needed. A frame's draw list is kept until the
+//! options, the layers shown, the meshes or the theme change.
+//!
 //! Reference images draw on their bitmap layers as textured quads, with a pipeline of their
 //! own that WebGL2 can run: an RGBA8 texture per image, sampled nearest as KiCad's OpenGL GAL
 //! does, with no mipmaps, uploaded once per image stamp.
@@ -23,11 +36,190 @@ use std::collections::{HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
 
+use lf_board::PcbLayerId;
+
 use crate::camera::Camera;
 use crate::colors::{Color, ColorTheme};
-use crate::layers::{LayerMask, RenderLayer};
+use crate::emphasis::{Class, Emphasis, Resolved, emphasis_color, group_text_size, selected_color};
+use crate::layers::{LayerMask, RenderLayer, draw_order};
 use crate::mesh_split;
 use crate::scene::{LodRuns, Scene, SceneImage};
+use crate::tessellate::{NO_OFFSET, Offset};
+use crate::view_options::{ViewOptions, ZoneDisplay, fill_borders, layer_color};
+
+/// Bytes a vertex's offset takes: two half floats.
+const OFFSET_BYTES: u64 = std::mem::size_of::<Offset>() as u64;
+
+/// The maximum error a selected group's name is cut to.
+const GROUP_TEXT_ERROR: i32 = 5_000;
+
+/// A mesh on the GPU: a scene layer's, the fill outlines drawn in its place, or the triangles
+/// of its emphasised items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum GpuKey {
+    Layer(RenderLayer),
+    /// The outlines of a zone layer's fills, for [`ZoneDisplay::Outline`].
+    Borders(RenderLayer),
+    /// A layer with each text reflected to read on a flipped view.
+    Flipped(RenderLayer),
+    Emphasis(RenderLayer, Class),
+}
+
+/// What a draw draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum What {
+    /// The reference images on a bitmap layer.
+    Images(RenderLayer),
+    Mesh(GpuKey),
+}
+
+/// One draw call (or a layer's images), in a colour, at its layer's depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Draw {
+    /// The layer it belongs to, counting from the back: its depth.
+    group: u32,
+    color: Color,
+    what: What,
+}
+
+/// A buffer of `count` zero offsets (wgpu clears a new buffer), for the chunks of fills alone.
+fn zero_offsets(device: &wgpu::Device, count: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("zero offsets"),
+        size: count.max(1) * OFFSET_BYTES,
+        usage: wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: false,
+    })
+}
+
+/// The selected groups' boxes on the GPU, and the emphasis generation, scene generation and
+/// name size they were built for.
+struct GroupBoxes {
+    key: (u64, u64, i32),
+    chunks: Vec<GpuChunk>,
+}
+
+/// What a frame's draw list depends on, other than the theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DrawKey {
+    opts: ViewOptions,
+    visible: LayerMask,
+    /// Whether a net is highlighted, which dims every layer.
+    net: bool,
+    /// Whether anything is emphasised.
+    emphasised: bool,
+    /// The renderer's [`Renderer::mesh_generation`]: which meshes it has.
+    meshes: u64,
+}
+
+/// A frame's draws, back to front, how many layers (depths) they span, and what they were
+/// worked out for. They are kept until that changes.
+struct Draws {
+    key: DrawKey,
+    theme: ColorTheme,
+    list: Vec<Draw>,
+    groups: u32,
+}
+
+/// How a part of a layer draws: its mesh, the outlines of its fill triangles, or with its
+/// texts reflected.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Form {
+    Plain,
+    Borders,
+    Flipped,
+}
+
+/// The scene layers drawn at a layer's place in the order: at most four.
+struct Parts {
+    parts: [(RenderLayer, Form); 4],
+    len: usize,
+}
+
+impl Parts {
+    fn new() -> Parts {
+        Parts {
+            parts: [(RenderLayer::ViaHoles, Form::Plain); 4],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, layer: RenderLayer, form: Form) {
+        self.parts[self.len] = (layer, form);
+        self.len += 1;
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, (RenderLayer, Form)> {
+        self.parts[..self.len].iter()
+    }
+}
+
+/// The scene layers drawn at `layer`'s place in the order, for the zone display mode and the
+/// side the board is seen from. `draw( const ZONE* )` strokes a zone's outline on the board
+/// layer, or on the zone layer when the fills are hidden (`zoneOutlineOnly`), and always for a
+/// rule area; teardrops are always filled. Text on a layer of neither side draws as it reads
+/// from the side the board is seen from.
+fn layer_parts(layer: RenderLayer, zones: ZoneDisplay, from_back: bool) -> Parts {
+    let mut parts = Parts::new();
+    match layer {
+        RenderLayer::Board(l) => {
+            parts.push(layer, Form::Plain);
+            if zones != ZoneDisplay::Hidden {
+                parts.push(RenderLayer::ZoneOutline(l), Form::Plain);
+            }
+            let form = if from_back {
+                Form::Flipped
+            } else {
+                Form::Plain
+            };
+            parts.push(RenderLayer::SidelessText(l), form);
+        }
+        RenderLayer::Zone(l) => {
+            match zones {
+                ZoneDisplay::Filled => parts.push(layer, Form::Plain),
+                ZoneDisplay::Outline => parts.push(layer, Form::Borders),
+                ZoneDisplay::Hidden => {}
+            }
+            parts.push(RenderLayer::TeardropFill(l), Form::Plain);
+            parts.push(RenderLayer::RuleAreaOutline(l), Form::Plain);
+            if zones == ZoneDisplay::Hidden {
+                parts.push(RenderLayer::ZoneOutline(l), Form::Plain);
+            }
+        }
+        _ => parts.push(layer, Form::Plain),
+    }
+    parts
+}
+
+/// Draws a mesh's chunks with as many of their indices as show at view scale `scale`, with
+/// the board pipeline, which `bound` says whether is set. A chunk of fills alone binds
+/// `zeros` for its offsets.
+fn draw_chunks(
+    pass: &mut wgpu::RenderPass,
+    chunks: &[GpuChunk],
+    scale: f64,
+    bound: &mut bool,
+    (pipeline, zeros): (&wgpu::RenderPipeline, &wgpu::Buffer),
+) {
+    for chunk in chunks {
+        let count = chunk.drawn(scale);
+        if count == 0 {
+            continue;
+        }
+        if !*bound {
+            pass.set_pipeline(pipeline);
+            *bound = true;
+        }
+        pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+        let offsets = chunk.offsets.as_ref().unwrap_or(zeros);
+        pass.set_vertex_buffer(
+            1,
+            offsets.slice(..u64::from(chunk.vertex_count) * OFFSET_BYTES),
+        );
+        pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..count, 0, 0..1);
+    }
+}
 
 /// How long `read_pixels` waits for the GPU before giving up.
 #[cfg(not(target_arch = "wasm32"))]
@@ -74,6 +266,9 @@ impl std::error::Error for RenderError {}
 struct ViewUniform {
     center: [f32; 2],
     scale: [f32; 2],
+    /// Half a pixel in board units: strokes are widened to at least a pixel.
+    half_px: f32,
+    _pad: [f32; 3],
 }
 
 #[repr(C)]
@@ -94,6 +289,10 @@ struct GpuMesh {
 /// One vertex buffer and index buffer of a layer mesh.
 struct GpuChunk {
     vertices: wgpu::Buffer,
+    /// Each vertex's offset from its stroke's centre line, for a chunk with strokes; a chunk
+    /// of fills alone has none and binds the renderer's shared zeros.
+    offsets: Option<wgpu::Buffer>,
+    vertex_count: u32,
     indices: wgpu::Buffer,
     count: u32,
     /// For a mesh with levels of detail: each level, lowest first, with the number of indices
@@ -157,6 +356,12 @@ pub struct Renderer {
     size: (u32, u32),
     samples: u32,
     pipeline: wgpu::RenderPipeline,
+    /// For meshes without offsets: fills alone.
+    /// Zero offsets for the chunks of fills alone, at least as many as the largest has
+    /// vertices.
+    zeros: wgpu::Buffer,
+    /// How many zero offsets the chunks uploaded so far need.
+    zeros_needed: std::cell::Cell<u64>,
     view_buffer: wgpu::Buffer,
     view_group: wgpu::BindGroup,
     layer_layout: wgpu::BindGroupLayout,
@@ -166,7 +371,40 @@ pub struct Renderer {
     layer_stride: u64,
     msaa: Option<wgpu::TextureView>,
     depth: wgpu::TextureView,
-    meshes: HashMap<RenderLayer, GpuMesh>,
+    meshes: HashMap<GpuKey, GpuMesh>,
+    /// Changes whenever a mesh or image is added or dropped, so the draw list is worked out
+    /// again.
+    mesh_generation: u64,
+    /// `draw_order` by active layer.
+    orders: HashMap<PcbLayerId, Vec<RenderLayer>>,
+    /// The last frame's draws, while what they depend on stays the same.
+    draws: Option<Draws>,
+    /// The emphasis last drawn, and a count of its changes.
+    emphasis: Option<Emphasis>,
+    emphasis_generation: u64,
+    /// What the emphasis meshes are for: the emphasis generation, the zone display mode and
+    /// whether the board is seen from the back.
+    emphasis_for: Option<(u64, ZoneDisplay, bool)>,
+    /// The scene stamp each layer's emphasis meshes were built at.
+    emphasis_built: HashMap<RenderLayer, u64>,
+    /// The layers whose emphasis meshes the last frame built again, for tests.
+    emphasis_rebuilt: Vec<RenderLayer>,
+    /// The scene generation, zone display and side the meshes were last brought up to date for.
+    scene_seen: Option<(u64, ZoneDisplay, bool)>,
+    /// The scene generation the emphasis meshes were last brought up to date for.
+    emphasis_scene: Option<u64>,
+    /// The items, groups expanded, the emphasis meshes were built for.
+    emphasis_members: Option<(Vec<lf_board::ItemId>, Vec<lf_board::ItemId>)>,
+    /// How many zone border and reflected text meshes are kept.
+    view_meshes: usize,
+    /// The selected groups' boxes, and what they were built for.
+    group_boxes: Option<GroupBoxes>,
+    /// How many times the boxes were built, for tests.
+    group_box_builds: u64,
+    /// The stamps of the scene's images, in its order, as last uploaded.
+    image_stamps: Vec<u64>,
+    /// Each bitmap layer's images, in the scene's order.
+    image_layers: HashMap<RenderLayer, Vec<u64>>,
     image_pipeline: wgpu::RenderPipeline,
     image_layout: wgpu::BindGroupLayout,
     image_sampler: wgpu::Sampler,
@@ -290,44 +528,58 @@ impl Renderer {
             bind_group_layouts: &[Some(&view_layout), Some(&layer_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("board"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 8,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2],
-                })],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
+        // A vertex's position, and in a buffer of their own its offset, which a chunk of fills
+        // alone takes from the shared zeros.
+        let buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2],
             }),
-            multisample: wgpu::MultisampleState {
-                count: samples,
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+            Some(wgpu::VertexBufferLayout {
+                array_stride: OFFSET_BYTES,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![1 => Float16x2],
             }),
-            multiview_mask: None,
-            cache: None,
-        });
+        ];
+        let board_pipeline = |entry: &str, buffers: &[Option<wgpu::VertexBufferLayout>]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("board"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = board_pipeline("vs_main", &buffers);
+        let zeros = zero_offsets(&device, 1);
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
             size: std::mem::size_of::<ViewUniform>() as u64,
@@ -389,6 +641,8 @@ impl Renderer {
             size,
             samples,
             pipeline,
+            zeros,
+            zeros_needed: std::cell::Cell::new(1),
             view_buffer,
             view_group,
             layer_layout,
@@ -399,6 +653,22 @@ impl Renderer {
             msaa,
             depth,
             meshes: HashMap::new(),
+            mesh_generation: 0,
+            orders: HashMap::new(),
+            draws: None,
+            emphasis: None,
+            emphasis_generation: 0,
+            emphasis_for: None,
+            emphasis_built: HashMap::new(),
+            emphasis_rebuilt: Vec::new(),
+            scene_seen: None,
+            emphasis_scene: None,
+            emphasis_members: None,
+            view_meshes: 0,
+            group_boxes: None,
+            group_box_builds: 0,
+            image_stamps: Vec::new(),
+            image_layers: HashMap::new(),
             image_pipeline,
             image_layout,
             image_sampler,
@@ -433,37 +703,83 @@ impl Renderer {
         self.depth = depth;
     }
 
-    /// Draws the layers of `scene` that `visible` shows, as `camera` sees them.
+    /// Draws the layers of `scene` that `visible` shows, as `camera` sees them with the view
+    /// options `opts`, and `emphasis` over it. The camera is mirrored when `opts` sees the board
+    /// from the back (see [`ViewOptions::camera`]). Changing the emphasis or the options
+    /// leaves the scene be: emphasised items are drawn again from its meshes.
     pub fn draw(
         &mut self,
         scene: &Scene,
         camera: &Camera,
         visible: &LayerMask,
+        opts: &ViewOptions,
+        emphasis: &Emphasis,
     ) -> Result<(), RenderError> {
-        self.upload(scene);
-        self.upload_images(scene);
-        // Each layer's images, in the order the scene drew them.
-        let mut images: HashMap<RenderLayer, Vec<u64>> = HashMap::new();
-        for image in scene.images() {
-            if let Some(gpu) = self.images.get(&image.stamp) {
-                images.entry(gpu.layer).or_default().push(image.stamp);
-            }
+        let camera = opts.camera(camera);
+        // The scene, zone display and side as last seen: unchanged, there is nothing to upload.
+        let seen = (scene.generation(), opts.zone_display, opts.from_back);
+        let fresh = self.scene_seen != Some(seen);
+        if fresh {
+            self.upload(scene);
+            self.upload_images(scene);
         }
+        if self.emphasis.as_ref() != Some(emphasis) {
+            self.emphasis = Some(emphasis.clone());
+            self.emphasis_generation += 1;
+        }
+        self.update_emphasis(scene, emphasis, opts.zone_display, opts.from_back);
+        if fresh {
+            if opts.zone_display == ZoneDisplay::Outline {
+                self.update_borders(scene);
+            } else {
+                self.drop_view_meshes(|k| matches!(k, GpuKey::Borders(_)));
+            }
+            if opts.from_back {
+                self.update_flipped(scene);
+            } else {
+                // Back to the front: the reflections go until the board is turned over again.
+                self.drop_view_meshes(|k| matches!(k, GpuKey::Flipped(_)));
+            }
+            self.scene_seen = Some(seen);
+        }
+        self.orders
+            .entry(opts.active())
+            .or_insert_with(|| draw_order(opts.active()));
+        let key = DrawKey {
+            opts: *opts,
+            visible: *visible,
+            net: emphasis.net().is_some(),
+            emphasised: !emphasis.is_empty(),
+            meshes: self.mesh_generation,
+        };
+        if self
+            .draws
+            .as_ref()
+            .is_none_or(|d| d.key != key || d.theme != self.theme)
+        {
+            let draws = self.draw_list(&key);
+            self.write_layer_uniforms(&draws.list, draws.groups);
+            self.draws = Some(draws);
+        }
+        // The selected groups' boxes, drawn for this zoom above everything.
+        self.update_group_boxes(scene, emphasis, &camera);
+        if self
+            .group_boxes
+            .as_ref()
+            .is_some_and(|b| !b.chunks.is_empty())
+        {
+            let (slot, groups) = self
+                .draws
+                .as_ref()
+                .map_or((0, 0), |d| (d.list.len(), d.groups));
+            let color = selected_color(self.theme.anchor, false);
+            self.write_layer_uniform(slot, color, groups, groups);
+        }
+        self.write_view_uniform(&camera);
         let scale = camera.view_scale();
-        let layers: Vec<RenderLayer> = scene
-            .draw_order()
-            .iter()
-            .copied()
-            .filter(|l| {
-                visible.shows(*l)
-                    && (self
-                        .meshes
-                        .get(l)
-                        .is_some_and(|m| m.chunks.iter().any(|c| c.drawn(scale) > 0))
-                        || images.contains_key(l))
-            })
-            .collect();
-        self.write_uniforms(scene, camera, &layers);
+        if self.zeros.size() < self.zeros_needed.get() * OFFSET_BYTES {
+            self.zeros = zero_offsets(&self.device, self.zeros_needed.get());
+        }
 
         let frame = match &self.target {
             Target::Surface { surface, config } => match surface.get_current_texture() {
@@ -526,32 +842,51 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.view_group, &[]);
-            for (k, layer) in layers.iter().enumerate() {
+            // Which board pipeline is set: the stroke one (true) or the fill one.
+            let mut bound = false;
+            let pipelines = (&self.pipeline, &self.zeros);
+            let list = self.draws.as_ref().map_or(&[][..], |d| &d.list[..]);
+            for (k, draw) in list.iter().enumerate() {
+                // A mesh with nothing to show at this zoom (net names zoomed out) is skipped
+                // before anything is bound for it.
+                let mesh = match draw.what {
+                    What::Mesh(key) => match self.meshes.get(&key) {
+                        Some(m) if m.chunks.iter().any(|c| c.drawn(scale) > 0) => Some(m),
+                        _ => continue,
+                    },
+                    What::Images(_) => None,
+                };
                 let offset = (k as u64 * self.layer_stride) as u32;
                 pass.set_bind_group(1, &self.layer_group, &[offset]);
-                // A bitmap layer's images first, then any outlines standing in for others.
-                for stamp in images.get(layer).into_iter().flatten() {
-                    let Some(image) = self.images.get(stamp) else {
-                        continue;
-                    };
-                    pass.set_pipeline(&self.image_pipeline);
-                    pass.set_bind_group(2, &image.group, &[]);
-                    pass.set_vertex_buffer(0, image.vertices.slice(..));
-                    pass.draw(0..6, 0..1);
-                }
-                let Some(mesh) = self.meshes.get(layer) else {
-                    continue;
-                };
-                pass.set_pipeline(&self.pipeline);
-                for chunk in &mesh.chunks {
-                    let count = chunk.drawn(scale);
-                    if count == 0 {
-                        continue;
+                match draw.what {
+                    What::Images(layer) => {
+                        for stamp in self.image_layers.get(&layer).into_iter().flatten() {
+                            let Some(image) = self.images.get(stamp) else {
+                                continue;
+                            };
+                            pass.set_pipeline(&self.image_pipeline);
+                            bound = false;
+                            pass.set_bind_group(2, &image.group, &[]);
+                            pass.set_vertex_buffer(0, image.vertices.slice(..));
+                            pass.draw(0..6, 0..1);
+                        }
                     }
-                    pass.set_vertex_buffer(0, chunk.vertices.slice(..));
-                    pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..count, 0, 0..1);
+                    What::Mesh(_) => {
+                        if let Some(mesh) = mesh {
+                            draw_chunks(&mut pass, &mesh.chunks, scale, &mut bound, pipelines);
+                        }
+                    }
                 }
+            }
+            if let Some(chunks) = self
+                .group_boxes
+                .as_ref()
+                .map(|b| &b.chunks[..])
+                .filter(|c| !c.is_empty())
+            {
+                let offset = (list.len() as u64 * self.layer_stride) as u32;
+                pass.set_bind_group(1, &self.layer_group, &[offset]);
+                draw_chunks(&mut pass, chunks, scale, &mut bound, pipelines);
             }
         }
         self.queue.submit([encoder.finish()]);
@@ -559,6 +894,326 @@ impl Renderer {
             self.queue.present(frame);
         }
         Ok(())
+    }
+
+    /// What a frame draws, back to front, for `key`. Each shown layer is one depth: its
+    /// emphasised items first, in their emphasis colours, then the rest in the layer's colour
+    /// faded for a net highlight or high contrast, which the emphasised items' triangles keep
+    /// out by the depth test. Zone layers draw what the zone display mode asks for, and zone
+    /// outlines draw with the board layer or, with fills hidden, the zone layer. A draw whose
+    /// mesh shows nothing at the frame's zoom stays in the list and draws nothing.
+    fn draw_list(&self, key: &DrawKey) -> Draws {
+        let theme = &self.theme;
+        let opts = &key.opts;
+        let background = theme.background;
+        let order = self.orders.get(&opts.active()).map_or(&[][..], |o| &o[..]);
+        let mut list = Vec::new();
+        let mut group = 0u32;
+        for &layer in order {
+            let start = list.len();
+            if self.image_layers.contains_key(&layer)
+                && key.visible.shows(layer)
+                && let Some(c) =
+                    layer_color(layer, theme.render_color(layer), opts, key.net, background)
+            {
+                list.push(Draw {
+                    group,
+                    color: c,
+                    what: What::Images(layer),
+                });
+            }
+            let parts = layer_parts(layer, opts.zone_display, opts.from_back);
+            let parts = parts.iter().filter(|(part, _)| key.visible.shows(*part));
+            if key.emphasised {
+                for (part, _) in parts.clone() {
+                    let base = theme.render_color(*part);
+                    for class in [Class::Brightened, Class::Selected, Class::NetHighlight] {
+                        let what = GpuKey::Emphasis(*part, class);
+                        if self.meshes.contains_key(&what) {
+                            list.push(Draw {
+                                group,
+                                color: emphasis_color(class, *part, base),
+                                what: What::Mesh(what),
+                            });
+                        }
+                    }
+                }
+            }
+            for (part, form) in parts {
+                let what = match form {
+                    Form::Plain => GpuKey::Layer(*part),
+                    Form::Borders => GpuKey::Borders(*part),
+                    Form::Flipped => GpuKey::Flipped(*part),
+                };
+                if !self.meshes.contains_key(&what) {
+                    continue;
+                }
+                let base = theme.render_color(*part);
+                if let Some(c) = layer_color(*part, base, opts, key.net, background) {
+                    list.push(Draw {
+                        group,
+                        color: c,
+                        what: What::Mesh(what),
+                    });
+                }
+            }
+            if list.len() > start {
+                group += 1;
+            }
+        }
+        Draws {
+            key: *key,
+            theme: theme.clone(),
+            list,
+            groups: group,
+        }
+    }
+
+    /// Keeps the emphasised items' meshes up to date: all of them again when the emphasis or
+    /// the zone display mode changes, and a layer's alone when its scene mesh changes (as a
+    /// net-name relayout changes the net-name layers and no others).
+    fn update_emphasis(
+        &mut self,
+        scene: &Scene,
+        emphasis: &Emphasis,
+        zones: ZoneDisplay,
+        from_back: bool,
+    ) {
+        self.emphasis_rebuilt.clear();
+        if emphasis.is_empty() {
+            if !self.emphasis_built.is_empty() {
+                self.meshes
+                    .retain(|k, _| !matches!(k, GpuKey::Emphasis(..)));
+                self.emphasis_built.clear();
+                self.mesh_generation += 1;
+            }
+            self.emphasis_scene = None;
+            return;
+        }
+        let state = (self.emphasis_generation, zones, from_back);
+        if self.emphasis_for != Some(state) {
+            self.meshes
+                .retain(|k, _| !matches!(k, GpuKey::Emphasis(..)));
+            self.emphasis_built.clear();
+            self.emphasis_for = Some(state);
+            self.emphasis_scene = None;
+            self.mesh_generation += 1;
+        } else if self.emphasis_scene == Some(scene.generation()) {
+            return;
+        }
+        self.emphasis_scene = Some(scene.generation());
+        // A group's members changed: what is emphasised changed with no mesh of theirs.
+        let resolved = Resolved::new(scene, emphasis);
+        let members = resolved.members();
+        if self.emphasis_members.as_ref() != Some(&members) {
+            if !self.emphasis_built.is_empty() {
+                self.meshes
+                    .retain(|k, _| !matches!(k, GpuKey::Emphasis(..)));
+                self.emphasis_built.clear();
+                self.mesh_generation += 1;
+            }
+            self.emphasis_members = Some(members);
+        }
+        // Layers the scene no longer has.
+        let gone: Vec<RenderLayer> = self
+            .emphasis_built
+            .keys()
+            .filter(|l| scene.mesh(**l).is_none())
+            .copied()
+            .collect();
+        for layer in gone {
+            self.emphasis_built.remove(&layer);
+            self.drop_emphasis(layer);
+        }
+        let limit = self.device.limits().max_buffer_size;
+        let layers: Vec<(RenderLayer, u64)> = scene
+            .mesh_layers()
+            .filter_map(|l| scene.mesh(l).map(|m| (l, m.stamp())))
+            .filter(|(l, stamp)| self.emphasis_built.get(l) != Some(stamp))
+            .collect();
+        for (layer, stamp) in layers {
+            self.drop_emphasis(layer);
+            self.emphasis_built.insert(layer, stamp);
+            self.emphasis_rebuilt.push(layer);
+            for (class, mesh, runs) in
+                scene.emphasised(layer, &|o, i| resolved.class(o, i), from_back)
+            {
+                // A zone layer's emphasis takes the form its fill draws in.
+                let mesh = match (layer, zones) {
+                    (RenderLayer::Zone(_), ZoneDisplay::Hidden) => continue,
+                    (RenderLayer::Zone(_), ZoneDisplay::Outline) => {
+                        fill_borders(&mesh.vertices, &mesh.indices)
+                    }
+                    _ => mesh,
+                };
+                if mesh.indices.is_empty() {
+                    continue;
+                }
+                let chunks = if runs.is_empty() {
+                    self.upload_chunks(&mesh.vertices, &mesh.offsets, &mesh.indices, limit)
+                } else {
+                    self.upload_lod_chunks(
+                        &mesh.vertices,
+                        &mesh.offsets,
+                        &mesh.indices,
+                        runs,
+                        limit,
+                    )
+                };
+                self.meshes
+                    .insert(GpuKey::Emphasis(layer, class), GpuMesh { stamp, chunks });
+                self.mesh_generation += 1;
+            }
+        }
+    }
+
+    /// Drops a layer's emphasis meshes.
+    fn drop_emphasis(&mut self, layer: RenderLayer) {
+        for class in [Class::Brightened, Class::Selected, Class::NetHighlight] {
+            if self
+                .meshes
+                .remove(&GpuKey::Emphasis(layer, class))
+                .is_some()
+            {
+                self.mesh_generation += 1;
+            }
+        }
+    }
+
+    /// Builds the text layers' reflections for a view from the back, again whenever a text
+    /// layer's mesh changes.
+    fn update_flipped(&mut self, scene: &Scene) {
+        let limit = self.device.limits().max_buffer_size;
+        let before = self.meshes.len();
+        self.meshes.retain(|k, _| match k {
+            GpuKey::Flipped(l) => scene.mesh(*l).is_some(),
+            _ => true,
+        });
+        if self.meshes.len() != before {
+            self.mesh_generation += 1;
+        }
+        let texts: Vec<RenderLayer> = scene
+            .mesh_layers()
+            .filter(|l| matches!(l, RenderLayer::SidelessText(_)))
+            .collect();
+        for layer in texts {
+            let Some(stamp) = scene.mesh(layer).map(|m| m.stamp()) else {
+                continue;
+            };
+            let key = GpuKey::Flipped(layer);
+            if self.meshes.get(&key).is_some_and(|m| m.stamp == stamp) {
+                continue;
+            }
+            // A layer whose texts are all gone keeps an empty mesh at its stamp, which draws
+            // nothing and isn't reflected again every frame.
+            let chunks = match scene.flipped(layer) {
+                Some(mesh) if !mesh.indices.is_empty() => {
+                    self.upload_chunks(&mesh.vertices, &mesh.offsets, &mesh.indices, limit)
+                }
+                _ => Vec::new(),
+            };
+            if self.meshes.insert(key, GpuMesh { stamp, chunks }).is_none() {
+                self.mesh_generation += 1;
+                self.view_meshes += 1;
+            }
+        }
+    }
+
+    /// Builds the zone layers' fill outlines for [`ZoneDisplay::Outline`], again whenever a
+    /// zone layer's mesh changes.
+    fn update_borders(&mut self, scene: &Scene) {
+        let limit = self.device.limits().max_buffer_size;
+        let before = self.meshes.len();
+        self.meshes.retain(|k, _| match k {
+            GpuKey::Borders(l) => scene.mesh(*l).is_some(),
+            _ => true,
+        });
+        if self.meshes.len() != before {
+            self.mesh_generation += 1;
+        }
+        let zones: Vec<RenderLayer> = scene
+            .mesh_layers()
+            .filter(|l| matches!(l, RenderLayer::Zone(_)))
+            .collect();
+        for layer in zones {
+            let Some(mesh) = scene.mesh(layer) else {
+                continue;
+            };
+            let key = GpuKey::Borders(layer);
+            if self
+                .meshes
+                .get(&key)
+                .is_some_and(|m| m.stamp == mesh.stamp())
+            {
+                continue;
+            }
+            let borders = fill_borders(mesh.vertices(), mesh.indices());
+            let chunks = if borders.indices.is_empty() {
+                Vec::new()
+            } else {
+                self.upload_chunks(&borders.vertices, &borders.offsets, &borders.indices, limit)
+            };
+            if self
+                .meshes
+                .insert(
+                    key,
+                    GpuMesh {
+                        stamp: mesh.stamp(),
+                        chunks,
+                    },
+                )
+                .is_none()
+            {
+                self.mesh_generation += 1;
+                self.view_meshes += 1;
+            }
+        }
+    }
+
+    /// Drops the meshes `which` picks, which a view option no longer asks for.
+    fn drop_view_meshes(&mut self, which: impl Fn(&GpuKey) -> bool) {
+        let before = self.meshes.len();
+        if self.view_meshes == 0 {
+            return;
+        }
+        self.meshes.retain(|k, _| !which(k));
+        self.view_meshes = self
+            .meshes
+            .keys()
+            .filter(|k| matches!(k, GpuKey::Borders(_) | GpuKey::Flipped(_)))
+            .count();
+        if self.meshes.len() != before {
+            self.mesh_generation += 1;
+        }
+    }
+
+    /// Keeps the selected groups' boxes for the emphasis, the scene's meshes and the size the
+    /// view gives their names, built again only when one of them changes.
+    fn update_group_boxes(&mut self, scene: &Scene, emphasis: &Emphasis, camera: &Camera) {
+        if emphasis.selected.is_empty() {
+            self.group_boxes = None;
+            return;
+        }
+        // The scene's generation covers a renamed group and a changed membership, which
+        // change no mesh.
+        let key = (
+            self.emphasis_generation,
+            scene.generation(),
+            group_text_size(camera.iu_per_px),
+        );
+        if self.group_boxes.as_ref().is_some_and(|b| b.key == key) {
+            return;
+        }
+        let resolved = Resolved::new(scene, emphasis);
+        let mesh = resolved.group_boxes(camera.iu_per_px, GROUP_TEXT_ERROR);
+        let chunks = if mesh.indices.is_empty() {
+            Vec::new()
+        } else {
+            let limit = self.device.limits().max_buffer_size;
+            self.upload_chunks(&mesh.vertices, &mesh.offsets, &mesh.indices, limit)
+        };
+        self.group_boxes = Some(GroupBoxes { key, chunks });
+        self.group_box_builds += 1;
     }
 
     /// The offscreen frame as RGBA bytes, row by row. `None` for a surface renderer, or when the
@@ -632,60 +1287,98 @@ impl Renderer {
 
     /// Uploads layer meshes whose stamp has changed and drops layers the scene no longer has.
     fn upload(&mut self, scene: &Scene) {
-        self.meshes.retain(|layer, _| scene.mesh(*layer).is_some());
+        let before = self.meshes.len();
+        self.meshes.retain(|key, _| match key {
+            GpuKey::Layer(layer) => scene.mesh(*layer).is_some(),
+            _ => true,
+        });
+        if self.meshes.len() != before {
+            self.mesh_generation += 1;
+        }
         let limit = self.device.limits().max_buffer_size;
-        for layer in scene.draw_order() {
-            let Some(mesh) = scene.mesh(*layer) else {
+        for layer in scene.mesh_layers() {
+            let Some(mesh) = scene.mesh(layer) else {
                 continue;
             };
+            let key = GpuKey::Layer(layer);
             if self
                 .meshes
-                .get(layer)
+                .get(&key)
                 .is_some_and(|m| m.stamp == mesh.stamp())
             {
                 continue;
             }
             if mesh.indices().is_empty() {
-                self.meshes.remove(layer);
+                if self.meshes.remove(&key).is_some() {
+                    self.mesh_generation += 1;
+                }
                 continue;
             }
             let chunks = match mesh.lod_runs() {
-                None => self.upload_chunks(mesh.vertices(), mesh.indices(), limit),
+                None => self.upload_chunks(mesh.vertices(), mesh.offsets(), mesh.indices(), limit),
                 Some(LodRuns { indices, runs }) => {
-                    if mesh_split::fits(mesh.vertices().len(), indices.len(), limit) {
-                        let mut chunk = self.upload_chunk(mesh.vertices(), &indices);
-                        chunk.lods = runs;
-                        vec![chunk]
-                    } else {
-                        // Too big for one buffer: each level's run on its own.
-                        let mut chunks = Vec::new();
-                        let mut first = 0;
-                        for (lod, end) in runs {
-                            let run = &indices[first as usize..end as usize];
-                            first = end;
-                            for mut chunk in self.upload_chunks(mesh.vertices(), run, limit) {
-                                chunk.lods = vec![(lod, chunk.count)];
-                                chunks.push(chunk);
-                            }
-                        }
-                        chunks
-                    }
+                    self.upload_lod_chunks(mesh.vertices(), mesh.offsets(), &indices, runs, limit)
                 }
             };
-            self.meshes.insert(
-                *layer,
-                GpuMesh {
-                    stamp: mesh.stamp(),
-                    chunks,
-                },
-            );
+            if self
+                .meshes
+                .insert(
+                    key,
+                    GpuMesh {
+                        stamp: mesh.stamp(),
+                        chunks,
+                    },
+                )
+                .is_none()
+            {
+                self.mesh_generation += 1;
+            }
         }
+    }
+
+    /// A mesh whose indices are in level-of-detail runs (see [`LodRuns`]), as one chunk with
+    /// its levels, or a chunk per run when it is too big for one buffer.
+    fn upload_lod_chunks(
+        &self,
+        vertices: &[[f32; 2]],
+        offsets: &[Offset],
+        indices: &[u32],
+        runs: Vec<(f64, u32)>,
+        limit: u64,
+    ) -> Vec<GpuChunk> {
+        if mesh_split::fits(vertices.len(), indices.len(), limit) {
+            let mut chunk = self.upload_chunk(vertices, offsets, indices);
+            chunk.lods = runs;
+            return vec![chunk];
+        }
+        // Too big for one buffer: each level's run on its own.
+        let mut chunks = Vec::new();
+        let mut first = 0;
+        for (lod, end) in runs {
+            let run = &indices[first as usize..end as usize];
+            first = end;
+            for mut chunk in self.upload_chunks(vertices, offsets, run, limit) {
+                chunk.lods = vec![(lod, chunk.count)];
+                chunks.push(chunk);
+            }
+        }
+        chunks
     }
 
     /// Uploads the scene's images it hasn't seen at their stamp, and drops those it no longer
     /// has.
     fn upload_images(&mut self, scene: &Scene) {
-        let live: HashSet<u64> = scene.images().iter().map(|i| i.stamp).collect();
+        if scene
+            .images()
+            .iter()
+            .map(|i| i.stamp)
+            .eq(self.image_stamps.iter().copied())
+        {
+            return;
+        }
+        self.image_stamps = scene.images().iter().map(|i| i.stamp).collect();
+        self.mesh_generation += 1;
+        let live: HashSet<u64> = self.image_stamps.iter().copied().collect();
         self.images.retain(|stamp, _| live.contains(stamp));
         for image in scene.images() {
             if self.images.contains_key(&image.stamp) {
@@ -694,6 +1387,15 @@ impl Renderer {
             if let Some(gpu) = self.upload_image(image) {
                 self.images.insert(image.stamp, gpu);
                 self.image_uploads += 1;
+            }
+        }
+        self.image_layers.clear();
+        for image in scene.images() {
+            if let Some(gpu) = self.images.get(&image.stamp) {
+                self.image_layers
+                    .entry(gpu.layer)
+                    .or_default()
+                    .push(image.stamp);
             }
         }
     }
@@ -785,18 +1487,39 @@ impl Renderer {
     }
 
     /// A mesh as one chunk, or as several when it is too big for a buffer of `limit` bytes.
-    fn upload_chunks(&self, vertices: &[[f32; 2]], indices: &[u32], limit: u64) -> Vec<GpuChunk> {
+    fn upload_chunks(
+        &self,
+        vertices: &[[f32; 2]],
+        offsets: &[Offset],
+        indices: &[u32],
+        limit: u64,
+    ) -> Vec<GpuChunk> {
         if mesh_split::fits(vertices.len(), indices.len(), limit) {
-            vec![self.upload_chunk(vertices, indices)]
+            vec![self.upload_chunk(vertices, offsets, indices)]
         } else {
-            mesh_split::split_mesh(vertices, indices, limit)
+            mesh_split::split_mesh(vertices, offsets, indices, limit)
                 .iter()
-                .map(|c| self.upload_chunk(&c.vertices, &c.indices))
+                .map(|c| self.upload_chunk(&c.vertices, &c.offsets, &c.indices))
                 .collect()
         }
     }
 
-    fn upload_chunk(&self, vertices: &[[f32; 2]], indices: &[u32]) -> GpuChunk {
+    fn upload_chunk(&self, vertices: &[[f32; 2]], offsets: &[Offset], indices: &[u32]) -> GpuChunk {
+        // A chunk of fills alone keeps no offsets: it draws with the shared zeros.
+        let strokes = offsets.len() == vertices.len() && offsets.iter().any(|o| *o != NO_OFFSET);
+        let offsets = if strokes {
+            Some(upload_buffer(
+                &self.device,
+                &self.queue,
+                "layer offsets",
+                bytemuck::cast_slice(offsets),
+                wgpu::BufferUsages::VERTEX,
+            ))
+        } else {
+            let needed = self.zeros_needed.get().max(vertices.len() as u64);
+            self.zeros_needed.set(needed);
+            None
+        };
         GpuChunk {
             vertices: upload_buffer(
                 &self.device,
@@ -805,6 +1528,8 @@ impl Renderer {
                 bytemuck::cast_slice(vertices),
                 wgpu::BufferUsages::VERTEX,
             ),
+            offsets,
+            vertex_count: vertices.len() as u32,
             indices: upload_buffer(
                 &self.device,
                 &self.queue,
@@ -817,19 +1542,28 @@ impl Renderer {
         }
     }
 
-    fn write_uniforms(&mut self, scene: &Scene, camera: &Camera, layers: &[RenderLayer]) {
+    fn write_view_uniform(&mut self, camera: &Camera) {
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
         let per_px = camera.iu_per_px.max(f64::MIN_POSITIVE);
+        // Seen from the back, board X runs leftwards.
+        let sx = if camera.mirrored { -1.0 } else { 1.0 };
         let view = ViewUniform {
             center: [camera.center_iu.0 as f32, camera.center_iu.1 as f32],
-            scale: [(2.0 / (w * per_px)) as f32, (-2.0 / (h * per_px)) as f32],
+            scale: [
+                (sx * 2.0 / (w * per_px)) as f32,
+                (-2.0 / (h * per_px)) as f32,
+            ],
+            half_px: (per_px / 2.0) as f32,
+            _pad: [0.0; 3],
         };
         self.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
+    }
 
-        let needed = layers.len().max(1);
+    /// Room for `needed` draws' uniforms.
+    fn reserve_layer_uniforms(&mut self, needed: usize) {
         if needed > self.layer_capacity {
-            let capacity = needed.max(scene.draw_order().len());
+            let capacity = needed.next_power_of_two();
             let (buffer, group) = layer_uniforms(
                 &self.device,
                 &self.layer_layout,
@@ -839,21 +1573,46 @@ impl Renderer {
             self.layer_buffer = buffer;
             self.layer_group = group;
             self.layer_capacity = capacity;
+            // The old buffer's uniforms are gone with it.
+            self.draws = None;
         }
+    }
+
+    /// `LayerUniform` for a draw in `color` on layer `group` of `groups`. One more depth is
+    /// kept above the last layer, for the selected groups' boxes.
+    fn layer_uniform(&self, color: Color, group: u32, groups: u32) -> LayerUniform {
+        LayerUniform {
+            color: self.surface_color(color),
+            // Later layers are nearer; a layer's draws share its depth.
+            depth: 1.0 - (group as f32 + 1.0) / (groups as f32 + 3.0),
+            _pad: [0.0; 3],
+        }
+    }
+
+    /// Writes the uniforms of a draw list spanning `groups` layers, with a slot to spare
+    /// after it for the groups' boxes.
+    fn write_layer_uniforms(&mut self, list: &[Draw], groups: u32) {
+        self.reserve_layer_uniforms(list.len() + 1);
         let stride = self.layer_stride as usize;
-        let mut bytes = vec![0u8; stride * needed];
-        let n = layers.len() as f32;
-        for (k, layer) in layers.iter().enumerate() {
-            let uniform = LayerUniform {
-                color: self.surface_color(self.theme.render_color(*layer)),
-                // Later layers are nearer.
-                depth: 1.0 - (k as f32 + 1.0) / (n + 2.0),
-                _pad: [0.0; 3],
-            };
+        let mut bytes = vec![0u8; stride * list.len()];
+        for (k, draw) in list.iter().enumerate() {
+            let uniform = self.layer_uniform(draw.color, draw.group, groups);
             bytes[k * stride..k * stride + std::mem::size_of::<LayerUniform>()]
                 .copy_from_slice(bytemuck::bytes_of(&uniform));
         }
-        self.queue.write_buffer(&self.layer_buffer, 0, &bytes);
+        if !bytes.is_empty() {
+            self.queue.write_buffer(&self.layer_buffer, 0, &bytes);
+        }
+    }
+
+    /// Writes one draw's uniform, in slot `slot`.
+    fn write_layer_uniform(&mut self, slot: usize, color: Color, group: u32, groups: u32) {
+        let uniform = self.layer_uniform(color, group, groups);
+        self.queue.write_buffer(
+            &self.layer_buffer,
+            slot as u64 * self.layer_stride,
+            bytemuck::bytes_of(&uniform),
+        );
     }
 
     /// A theme colour as the target format wants it: as it is, or made linear for an sRGB
@@ -1097,6 +1856,22 @@ fn layer_uniforms(
 mod tests {
     use super::*;
 
+    /// WebGL2 lacks `BUFFER_BINDINGS_NOT_16_BYTE_ALIGNED`: a uniform's size must be a multiple
+    /// of 16 bytes, in Rust and in the shader, or the pipeline won't build in the browser.
+    #[test]
+    fn uniforms_are_whole_16_byte_blocks() {
+        assert_eq!(std::mem::size_of::<ViewUniform>() % 16, 0);
+        assert_eq!(std::mem::size_of::<LayerUniform>() % 16, 0);
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!("shader.wgsl")).unwrap();
+        for (_, ty) in module.types.iter() {
+            if let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner
+                && matches!(ty.name.as_deref(), Some("View" | "Layer"))
+            {
+                assert_eq!(span % 16, 0, "{:?} is {span} bytes", ty.name);
+            }
+        }
+    }
+
     /// A readback the GPU doesn't finish in time gives up and says so with `None`. Without a
     /// GPU adapter it says so and passes, unless `LEADFRAME_REQUIRE_RENDER` is set.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1155,21 +1930,405 @@ mod tests {
         let camera = Camera {
             center_iu: (0.0, 0.0),
             iu_per_px: 1e5,
+            mirrored: false,
         };
         let all = LayerMask::all();
-        renderer.draw(&scene, &camera, &all).unwrap();
-        renderer.draw(&scene, &camera, &all).unwrap();
+        renderer
+            .draw(
+                &scene,
+                &camera,
+                &all,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
+        renderer
+            .draw(
+                &scene,
+                &camera,
+                &all,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
         assert_eq!(renderer.image_uploads, 1);
         scene.update_items(&board, &[track]);
-        renderer.draw(&scene, &camera, &all).unwrap();
+        renderer
+            .draw(
+                &scene,
+                &camera,
+                &all,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
         assert_eq!(renderer.image_uploads, 1);
         scene.update_items(&board, &[img]);
-        renderer.draw(&scene, &camera, &all).unwrap();
+        renderer
+            .draw(
+                &scene,
+                &camera,
+                &all,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
         assert_eq!((renderer.image_uploads, renderer.images.len()), (2, 1));
         board.remove_item(&img);
         scene.update_items(&board, &[img]);
-        renderer.draw(&scene, &camera, &all).unwrap();
+        renderer
+            .draw(
+                &scene,
+                &camera,
+                &all,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
         assert!(renderer.images.is_empty());
+    }
+
+    /// With a net highlighted, a net-name relayout (`set_view`) rebuilds the emphasis meshes
+    /// of the name layers alone; the copper's stay as they were. A frame that changes
+    /// nothing rebuilds none, and works out no new draw list.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_relayout_rebuilds_only_the_name_layers_emphasis() {
+        use lf_board::{Board, BoardItem, Header, Kiid, PcbLayerId, Track};
+        use lf_geom::{Vector2I, mm_to_iu};
+        let mut board = Board::new(Header {
+            version: 20261031,
+            generator: "pcbnew".into(),
+            generator_version: None,
+        });
+        for (k, y) in [(1u8, 0.0), (2, 40.0)] {
+            let track = Track {
+                start: Vector2I::new(mm_to_iu(-15.0), mm_to_iu(y)),
+                end: Vector2I::new(mm_to_iu(15.0), mm_to_iu(y)),
+                width: mm_to_iu(2.0),
+                layer: PcbLayerId::F_CU,
+                net: Some("GND".into()),
+                ..Track::default()
+            };
+            board
+                .add_item(Kiid::from_bytes([k; 16]), BoardItem::Track(track))
+                .unwrap();
+        }
+        let mut scene = Scene::build(&board);
+        let mut renderer = match pollster::block_on(Renderer::new_offscreen((256, 64))) {
+            Ok(renderer) => renderer,
+            Err(why) => {
+                let required = std::env::var("LEADFRAME_REQUIRE_RENDER")
+                    .is_ok_and(|v| !v.is_empty() && v != "0");
+                assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+                return;
+            }
+        };
+        let camera = |y: f64| Camera {
+            center_iu: (0.0, mm_to_iu(y) as f64),
+            iu_per_px: Camera::iu_per_px_at_scale(2.1),
+            mirrored: false,
+        };
+        let gnd = Emphasis {
+            highlight_net: Some("GND".into()),
+            ..Emphasis::default()
+        };
+        let names = RenderLayer::TrackNetnames(PcbLayerId::F_CU);
+        let copper = RenderLayer::Board(PcbLayerId::F_CU);
+        let frame = |scene: &mut Scene, y: f64, renderer: &mut Renderer| {
+            let c = camera(y);
+            scene.set_view(&board, c.viewport((256.0, 64.0)), 2.1);
+            renderer
+                .draw(scene, &c, &LayerMask::all(), &ViewOptions::default(), &gnd)
+                .unwrap();
+            renderer.emphasis_rebuilt.clone()
+        };
+        let first = frame(&mut scene, 0.0, &mut renderer);
+        assert!(
+            first.contains(&copper) && first.contains(&names),
+            "{first:?}"
+        );
+        let copper_mesh = |r: &Renderer| {
+            r.meshes
+                .get(&GpuKey::Emphasis(copper, Class::NetHighlight))
+                .map(|m| m.chunks[0].vertices.clone())
+        };
+        let before = copper_mesh(&renderer);
+        assert!(before.is_some());
+
+        // The same frame again: nothing to build.
+        let generation = renderer.mesh_generation;
+        assert!(frame(&mut scene, 0.0, &mut renderer).is_empty());
+        assert_eq!(renderer.mesh_generation, generation);
+
+        // A pan to the other track lays the names out again.
+        let stamp = scene.mesh(names).map(|m| m.stamp());
+        let moved = frame(&mut scene, 40.0, &mut renderer);
+        assert_ne!(scene.mesh(names).map(|m| m.stamp()), stamp, "a relayout");
+        assert_eq!(moved, vec![names]);
+        assert_eq!(
+            copper_mesh(&renderer),
+            before,
+            "the copper's emphasis is kept"
+        );
+    }
+
+    fn test_renderer() -> Option<Renderer> {
+        match pollster::block_on(Renderer::new_offscreen((128, 128))) {
+            Ok(renderer) => Some(renderer),
+            Err(why) => {
+                let required = std::env::var("LEADFRAME_REQUIRE_RENDER")
+                    .is_ok_and(|v| !v.is_empty() && v != "0");
+                assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+                None
+            }
+        }
+    }
+
+    fn test_board() -> lf_board::Board {
+        lf_board::Board::new(lf_board::Header {
+            version: 20261031,
+            generator: "pcbnew".into(),
+            generator_version: None,
+        })
+    }
+
+    /// Seen from the back, a text layer's reflection follows the layer: when its last text is
+    /// deleted it draws nothing more, and back on the front view the reflections are let go.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_deleted_text_leaves_no_reflection() {
+        use lf_board::{BoardItem, Kiid, PcbLayerId, Text};
+        let mut board = test_board();
+        let mut text = Text::default();
+        text.text.text = "GONE".into();
+        text.text.attributes.size = lf_geom::Vector2I::new(1_000_000, 1_000_000);
+        text.layer = PcbLayerId::CMTS_USER;
+        let id = Kiid::from_bytes([1; 16]);
+        board.add_item(id, BoardItem::Text(Box::new(text))).unwrap();
+        let mut scene = Scene::build(&board);
+        let Some(mut r) = test_renderer() else { return };
+        let camera = Camera {
+            center_iu: (0.0, 0.0),
+            iu_per_px: 50_000.0,
+            mirrored: false,
+        };
+        let back = ViewOptions {
+            from_back: true,
+            ..ViewOptions::default()
+        };
+        let none = Emphasis::default();
+        let key = GpuKey::Flipped(RenderLayer::SidelessText(PcbLayerId::CMTS_USER));
+        let drawn = |r: &Renderer| r.meshes.get(&key).is_some_and(|m| !m.chunks.is_empty());
+        r.draw(&scene, &camera, &LayerMask::all(), &back, &none)
+            .unwrap();
+        assert!(drawn(&r), "the text is reflected");
+        board.remove_item(&id);
+        scene.update_items(&board, &[id]);
+        r.draw(&scene, &camera, &LayerMask::all(), &back, &none)
+            .unwrap();
+        assert!(!drawn(&r), "the deleted text's reflection still draws");
+        let pixels = r.read_pixels().unwrap();
+        let bg = r
+            .surface_color(r.theme.background)
+            .map(|c| (c * 255.0).round() as u8);
+        assert!(
+            pixels.as_chunks::<4>().0.iter().all(|p| p[..3] == bg[..3]),
+            "nothing is left on the frame"
+        );
+        r.draw(
+            &scene,
+            &camera,
+            &LayerMask::all(),
+            &ViewOptions::default(),
+            &none,
+        )
+        .unwrap();
+        assert!(!r.meshes.keys().any(|k| matches!(k, GpuKey::Flipped(_))));
+    }
+
+    /// A selected group's box is built once for a selection and zoom, not every frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn group_boxes_are_built_once() {
+        use lf_board::{BoardItem, Group, Kiid, PcbLayerId, Track};
+        use lf_geom::Vector2I;
+        let mut board = test_board();
+        let track = Track {
+            start: Vector2I::new(-2_000_000, 0),
+            end: Vector2I::new(2_000_000, 0),
+            width: 200_000,
+            layer: PcbLayerId::F_CU,
+            ..Track::default()
+        };
+        let member = Kiid::from_bytes([1; 16]);
+        board.add_item(member, BoardItem::Track(track)).unwrap();
+        let group = Group {
+            members: vec![member],
+            ..Group::default()
+        };
+        let gid = Kiid::from_bytes([2; 16]);
+        board
+            .add_item(gid, BoardItem::Group(Box::new(group)))
+            .unwrap();
+        let scene = Scene::build(&board);
+        let Some(mut r) = test_renderer() else { return };
+        let camera = Camera {
+            center_iu: (0.0, 0.0),
+            iu_per_px: 50_000.0,
+            mirrored: false,
+        };
+        let selected = Emphasis {
+            selected: [gid].into_iter().collect(),
+            ..Emphasis::default()
+        };
+        for _ in 0..3 {
+            r.draw(
+                &scene,
+                &camera,
+                &LayerMask::all(),
+                &ViewOptions::default(),
+                &selected,
+            )
+            .unwrap();
+        }
+        assert_eq!(r.group_box_builds, 1);
+        assert!(r.group_boxes.as_ref().is_some_and(|b| !b.chunks.is_empty()));
+        // A zoom that changes the name's size builds them again.
+        let zoomed = Camera {
+            iu_per_px: 5_000.0,
+            ..camera
+        };
+        r.draw(
+            &scene,
+            &zoomed,
+            &LayerMask::all(),
+            &ViewOptions::default(),
+            &selected,
+        )
+        .unwrap();
+        assert_eq!(r.group_box_builds, 2);
+        r.draw(
+            &scene,
+            &zoomed,
+            &LayerMask::all(),
+            &ViewOptions::default(),
+            &Emphasis::default(),
+        )
+        .unwrap();
+        assert!(r.group_boxes.is_none());
+    }
+
+    /// A board of tracks across the view at `ys` (mm), all in one group, and the group's id.
+    fn grouped_tracks(ys: &[f64]) -> (lf_board::Board, lf_board::Kiid) {
+        use lf_board::{BoardItem, Group, Kiid, PcbLayerId, Track};
+        use lf_geom::Vector2I;
+        let mut board = test_board();
+        let mut members = Vec::new();
+        for (k, y) in ys.iter().enumerate() {
+            let y = (y * 1e6) as i32;
+            let track = Track {
+                start: Vector2I::new(-2_000_000, y),
+                end: Vector2I::new(2_000_000, y),
+                width: 200_000,
+                layer: PcbLayerId::F_CU,
+                ..Track::default()
+            };
+            let id = Kiid::from_bytes([k as u8 + 1; 16]);
+            board.add_item(id, BoardItem::Track(track)).unwrap();
+            members.push(id);
+        }
+        let group = Group {
+            name: "G".into(),
+            members,
+            ..Group::default()
+        };
+        let gid = Kiid::from_bytes([0xee; 16]);
+        board
+            .add_item(gid, BoardItem::Group(Box::new(group)))
+            .unwrap();
+        (board, gid)
+    }
+
+    fn edit_group(
+        board: &mut lf_board::Board,
+        gid: lf_board::Kiid,
+        edit: impl Fn(&mut lf_board::Group),
+    ) {
+        let Some(lf_board::BoardItem::Group(g)) = board.item(&gid) else {
+            panic!("no group");
+        };
+        let mut g = g.clone();
+        edit(&mut g);
+        board
+            .replace_item(&gid, lf_board::BoardItem::Group(g))
+            .unwrap();
+    }
+
+    const TEST_CAMERA: Camera = Camera {
+        center_iu: (0.0, 0.0),
+        iu_per_px: 50_000.0,
+        mirrored: false,
+    };
+
+    /// Renaming a selected group changes no mesh, but its name tab is drawn again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_renamed_group_builds_its_box_again() {
+        let (mut board, gid) = grouped_tracks(&[0.0]);
+        let mut scene = Scene::build(&board);
+        let Some(mut r) = test_renderer() else { return };
+        let selected = Emphasis {
+            selected: [gid].into_iter().collect(),
+            ..Emphasis::default()
+        };
+        let all = LayerMask::all();
+        let opts = ViewOptions::default();
+        r.draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
+            .unwrap();
+        assert_eq!(r.group_box_builds, 1);
+        edit_group(&mut board, gid, |g| g.name = "A much longer name".into());
+        scene.update_items(&board, &[gid]);
+        r.draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
+            .unwrap();
+        assert_eq!(r.group_box_builds, 2, "the renamed group's box is stale");
+    }
+
+    /// A track taken out of a selected group is no longer drawn selected, though no mesh
+    /// changed: the frame matches a fresh renderer's.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_track_leaving_a_selected_group_loses_its_emphasis() {
+        let (mut board, gid) = grouped_tracks(&[-1.0, 1.0]);
+        let mut scene = Scene::build(&board);
+        let Some(mut r) = test_renderer() else { return };
+        let Some(mut fresh) = test_renderer() else {
+            return;
+        };
+        let selected = Emphasis {
+            selected: [gid].into_iter().collect(),
+            ..Emphasis::default()
+        };
+        let all = LayerMask::all();
+        let opts = ViewOptions::default();
+        r.draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
+            .unwrap();
+        let before = r.read_pixels().unwrap();
+        let second = lf_board::Kiid::from_bytes([2; 16]);
+        edit_group(&mut board, gid, |g| g.members.retain(|m| *m != second));
+        scene.update_items(&board, &[gid]);
+        r.draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
+            .unwrap();
+        let after = r.read_pixels().unwrap();
+        fresh
+            .draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
+            .unwrap();
+        let expected = fresh.read_pixels().unwrap();
+        assert_ne!(before, expected, "the edit changes the frame");
+        assert!(
+            after == expected,
+            "the track left the group but still draws selected"
+        );
     }
 
     /// Net names carry their `ViewGetLOD` scale: a frame below it leaves them out, a frame
@@ -1198,6 +2357,7 @@ mod tests {
         let at = |scale: f64| Camera {
             center_iu: (0.0, 0.0),
             iu_per_px: Camera::iu_per_px_at_scale(scale),
+            mirrored: false,
         };
         // Laid out for the view above the threshold; the frame below it draws the same scene.
         scene.set_view(&board, at(2.1).viewport((256.0, 64.0)), 2.1);
@@ -1237,7 +2397,13 @@ mod tests {
             };
             let mut light = |scale: f64| {
                 renderer
-                    .draw(&scene, &at(scale), &LayerMask::all())
+                    .draw(
+                        &scene,
+                        &at(scale),
+                        &LayerMask::all(),
+                        &Default::default(),
+                        &Default::default(),
+                    )
                     .unwrap();
                 let pixels = renderer.read_pixels().unwrap();
                 pixels
