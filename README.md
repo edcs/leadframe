@@ -149,7 +149,7 @@ In the app:
 - The item browser lists footprints and nets, and searches references, values, net names and text. Choosing a net, or pressing `` ` `` over copper or with an item selected, highlights the net, as in KiCad; Escape with nothing selected, or `~`, clears it.
 - The status bar shows the cursor position in the frame you choose next to it: from the page, the drill/place origin, the grid origin, or a local origin, with Y down or up. Space sets the local origin at the pointer, as in KiCad, and the picker offers it from then on. Properties shows positions in the same frame.
 - Ctrl+Shift+M (Cmd+Shift+M on a Mac) starts the measure tool, KiCad's key. Click the start, then the end; both snap to pad centres and other item anchors within 25 pixels. It shows `dx`, `dy`, the distance and the angle in the chosen frame, the numbers the `measure` command gives. A drag measures too. Hold Shift to snap the end to a multiple of 45 degrees from the start, which also turns off the snap to anchors, and press Space to set the local origin at the pointer. Escape drops a measurement in progress, and otherwise leaves the tool.
-- The wheel zooms at the cursor. The middle button, or Space with a drag, pans; Space released without a drag sets the local origin.
+- The wheel zooms at the cursor. The middle button, or Space with a drag, pans. Space sets the local origin at the pointer when you press it; if you then drag with it held, the drag pans and the origin goes back to what it was.
 
 If another program changes the file while you have unsaved edits, a banner offers to reload the file, or to keep your edits and save over it.
 
