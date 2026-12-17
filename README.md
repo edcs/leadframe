@@ -358,6 +358,24 @@ Two lists in `corpus/allowlist.toml` let a layer fail, and a third lets a layer 
 
 The summary line counts the two lists apart. An entry for a layer that passes, or that has nothing to compare, fails the check, so the lists stay current. Only the boards being checked are held to that; an entry for a board no set names fails on any run, except a tier-2 board on a machine that hasn't built tier 2. A plot past the million elements `resvg` reads is reported and left out. Pictures of each failing layer go to `target/tmp/render-check/`, one for each tile with differences: grey where both cover, bright red or cyan where a pixel differs (only KiCad or only Leadframe covers it), dull red or cyan where one side covers a pixel and the other has ink within a pixel of it, and dark blue where masked. The CI set is KiCad's demos plus tier 1 boards that hold the item types the demos lack, and the check fails when the set stops holding one. The `Oracle` workflow runs it on each change and sweeps all of tier 1 weekly. Tier 2 is checked locally only, as CI doesn't build it.
 
+The connectivity check compares the missing connections, and the tracks and vias that dangle, with KiCad's DRC report:
+
+```sh
+cargo xtask connectivity-check                 # the CI set in corpus/connectivity.toml
+cargo xtask connectivity-check --set all       # tiers 1 and 2 (also: tier1, tier2)
+cargo xtask connectivity-check --board <path>  # one board
+```
+
+For each board it runs `kicad-cli pcb drc` on a copy, with a project that turns on only the three checks it compares. The board's own project and rules file are left out, because either can switch a check off. Zones aren't refilled. The reports are cached under `target/oracle/drc/` by the board's bytes, the build of `kicad-cli` and the settings, and `cargo xtask oracle` clears those that another build made. The check needs `kicad-cli` even when the reports are cached.
+
+- **Missing connections** must join the same items and start at the same places. The two ends can be in either order, because KiCad's sort doesn't keep the order of equal distances. The report gives only the place a line starts, so for the other end the check makes sure that Leadframe's line ends on an anchor of its item.
+- **Dangling tracks and vias** must be the same items at the same places.
+- **Items without a usable UUID** get a random one from KiCad, so they go by kind, position and net.
+- **Ties.** Two lines of the same length can be swapped without either being wrong. A net whose lines differ passes if it has as many as KiCad's, KiCad's join all of its groups of joined items, and the total lengths are the same. A net with a line to a zone skips the length, because the report doesn't say where on the zone the line ends. The check prints each board that passes only as a tie, with its nets.
+- **Limits.** KiCad stops at 499 missing connections, 199 dangling tracks and 199 dangling vias. In a full list, each line must join two groups that are apart in Leadframe too, and each dangling item must dangle in Leadframe too. What KiCad left out isn't compared. The check prints these boards.
+
+`[connectivity_exceptions]` in `corpus/allowlist.toml` lists the nets allowed to differ, by board, each with a reason. An entry that isn't needed, or that names an unknown board or net, fails the check. So does a board that is missing, that Leadframe can't read (unless `[malformed]` lists it) or that KiCad gives no report on, and a run that compares nothing. Without `kicad-cli` the boards are skipped, or fail with `LEADFRAME_REQUIRE_ORACLE=1`. The `Oracle` workflow runs the CI set on each change and all of tier 1 weekly.
+
 The corpus has tiers. Tier 1 is KiCad's demos and test boards, and tier 3 is any other board in the manifest. Tier 2 is the boards that kicad-yaml builds from its examples. `cargo xtask corpus` builds them into `target/corpus/kicad-yaml/` and lists them in `target/corpus/tier2.toml`, so the checked-in manifest is the same with or without kicad-yaml. It looks for kicad-yaml at `../kicad-yaml`, or at `LEADFRAME_KICAD_YAML`, runs it with `uv`, and takes `KICAD_SHARE` from the `kicad-cli` install unless you set it. With any of those missing, it prints that tier 2 is skipped. A board that won't parse stops the scan, unless it is listed under `[malformed]`.
 
 `cargo xtask census` prints, for each board, the heads of the raw nodes left, then totals per head and tier. Every tier 1 and tier 2 board now reads with none left, and `demos_fully_typed` holds that. A raw node can still appear in a file the corpus doesn't hold: a dimension in the format before 6.0, or a stackup table.

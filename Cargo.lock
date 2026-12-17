@@ -1037,6 +1037,7 @@ dependencies = [
  "lf-pcb-io",
  "lf-sexpr",
  "serde",
+ "serde_json",
  "sha2",
  "toml",
 ]
@@ -3115,6 +3116,7 @@ dependencies = [
  "lf-api",
  "lf-board",
  "lf-conformance",
+ "lf-connectivity",
  "lf-geom",
  "lf-inspect",
  "lf-pcb-io",

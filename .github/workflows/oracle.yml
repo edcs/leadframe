@@ -13,7 +13,7 @@ on:
       - "interface/**"
       - "schemas/**"
   workflow_dispatch:
-  # Weekly, the render check sweeps all of tier 1 rather than the CI set.
+  # Weekly, the render and connectivity checks sweep all of tier 1 rather than their CI sets.
   schedule:
     - cron: "23 3 * * 1"
 
@@ -80,7 +80,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/oracle
-          key: oracle-${{ hashFiles('corpus/manifest.toml', 'corpus/render.toml', '.github/workflows/oracle.yml') }}-${{ steps.kicad.outputs.rpm }}
+          key: oracle-${{ hashFiles('corpus/manifest.toml', 'corpus/render.toml', 'corpus/connectivity.toml', '.github/workflows/oracle.yml') }}-${{ steps.kicad.outputs.rpm }}
 
       - name: Generate oracle output
         if: steps.oracle-cache.outputs.cache-hit != 'true'
@@ -128,3 +128,12 @@ jobs:
           path: target/tmp/render-check/
           retention-days: 14
           if-no-files-found: ignore
+
+      # The missing connections and dangling ends of the CI set (corpus/connectivity.toml), or of
+      # all of tier 1 on the weekly run, against kicad-cli's DRC report. Reports missing from the
+      # cache are made here and saved with it.
+      - name: Run the connectivity check
+        run: cargo run --release -p xtask -- connectivity-check --set ${{ github.event_name == 'schedule' && 'tier1' || 'ci' }}
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"
+          LEADFRAME_KICAD_CLI: kicad-cli-nightly

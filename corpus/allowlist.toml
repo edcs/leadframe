@@ -249,3 +249,8 @@
 "F.Silkscreen" = { cap = 0.53, reason = "text in Calibri, a proprietary font the board doesn't embed (49% masked)" }
 "B.Silkscreen" = { cap = 0.90, reason = "text in Calibri, a proprietary font the board doesn't embed (88% masked)" }
 "B.Mask" = { cap = 0.15, reason = "text in Calibri, a proprietary font the board doesn't embed (11% masked)" }
+
+# Nets on which `cargo xtask connectivity-check` lets a board differ from KiCad's DRC report, by board
+# and then by net (empty for items without one), each with the cause in KiCad's source. An entry for a
+# net that doesn't differ fails the check.
+[connectivity_exceptions]
