@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use lf_geom::shape_polygon::transform_oval_to_polygon;
-use lf_geom::{EdaAngle, FlipDirection, TransformTrs, Vector2I, ki_round};
+use lf_geom::{EdaAngle, FlipDirection, TransformTrs, Vector2I};
 
 use crate::pcb_textbox::TextBox;
 use crate::stroke_params::{LineStyle, Stroke};
@@ -95,7 +95,9 @@ impl TableCell {
         let pen = self.pen_width();
         let mut attrs = tb.text.attributes.clone();
         attrs.stroke_width = pen;
-        let round = |p: (f64, f64)| Vector2I::new(ki_round(p.0), ki_round(p.1));
+        // The stroke callback takes `VECTOR2I`, which a `VECTOR2D` converts to by truncation,
+        // clamped to the int range: what `as` does.
+        let round = |p: (f64, f64)| Vector2I::new(p.0 as i32, p.1 as i32);
         let mut b: Option<[i32; 4]> = None;
         for line in crate::font::draw_polylines(&shown, &attrs, anchor, angle) {
             for w in line.windows(2) {

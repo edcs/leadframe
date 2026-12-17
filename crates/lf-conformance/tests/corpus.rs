@@ -44,8 +44,16 @@ fn raw_self_roundtrip_current_format() {
     assert_all(results);
 }
 
-/// The board reader and writer, as a writer function for the checks.
+/// The board reader and a save, as a writer function for the checks: an open and a save, as
+/// the oracle's upgrade job does, generated tables brought up to date.
 fn board_writer(text: &str) -> Result<String, String> {
+    let board = lf_pcb_io::read_board(text).map_err(|e| e.to_string())?;
+    lf_pcb_io::save_board(&board).map_err(|e| e.to_string())
+}
+
+/// The board reader and writer alone, the file format without a save's refresh: a KiCad-saved
+/// board may hold a generated table its save didn't rebuild.
+fn format_writer(text: &str) -> Result<String, String> {
     let board = lf_pcb_io::read_board(text).map_err(|e| e.to_string())?;
     lf_pcb_io::write_board(&board).map_err(|e| e.to_string())
 }
@@ -616,7 +624,7 @@ fn board_writer_keeps_kicad_saved_boards_apart_from_the_header() {
         };
         let kept = normalize_footprint_angles(&sort_zones(&sort_tracks(&kept)));
         checked += 1;
-        match board_writer(&input) {
+        match format_writer(&input) {
             Ok(out) => {
                 let mut expected = from_first_item(&kept);
                 let mut actual = from_first_item(&out);

@@ -1,10 +1,34 @@
-// Ported from KiCad: common/commit.cpp, pcbnew/board_commit.cpp @ 2608f6001b
-// Deliberate differences: KiCad keeps undo and redo lists of PICKED_ITEMS_LIST per frame; this History keeps whole commits, shared by every client of one board, and counts a revision for each step.
+// Ported from KiCad: common/commit.cpp, pcbnew/board_commit.cpp (Push, Revert), pcbnew/pcb_edit_frame.cpp (OnModify's RefreshGeneratedTables), pcbnew/api/headless_pcb_context.cpp (SetContentModified) @ 2608f6001b
+// Deliberate differences: KiCad keeps undo and redo lists of PICKED_ITEMS_LIST per frame; this History keeps whole commits, shared by every client of one board, and counts a revision for each step. KiCad rebuilds generated tables after a commit, an undo or a redo outside the undo list; here the rebuilt tables join the commit, so its undo restores them, every client is sent them with the rest of the step, and a redo still finds the board its commit expects. The drill symbols a rebuild assigns into the board's profile are board settings, which no commit holds, as in KiCad.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lf_board::Board;
 
-use crate::commit::{Commit, CommitError, apply};
+use crate::commit::{Change, Commit, CommitError, apply};
+
+/// `RefreshGeneratedTables` after a step, as the changes it made.
+fn refresh_tables(board: &mut Board) -> Vec<Change> {
+    board
+        .refresh_generated_tables_reporting()
+        .into_iter()
+        .map(|(id, before)| Change {
+            id,
+            after: board.item(&id).cloned(),
+            before: Some(before),
+        })
+        .collect()
+}
+
+/// Folds tables rebuilt after `changes` were applied into them: a table the step changed ends
+/// in its rebuilt state, and any other rebuilt table is a change of its own.
+fn fold_after(changes: &mut Vec<Change>, rebuilt: Vec<Change>) {
+    for extra in rebuilt {
+        match changes.iter_mut().find(|c| c.id == extra.id) {
+            Some(change) => change.after = extra.after,
+            None => changes.push(extra),
+        }
+    }
+}
 
 /// The commits applied to a board, with undo and redo.
 #[derive(Debug, Clone, Default)]
@@ -37,20 +61,33 @@ impl History {
             return Ok(());
         }
         apply(board, &commit)?;
+        let mut commit = commit;
+        // `OnModify`: a generated table reports the board, so any edit may have made it wrong.
+        fold_after(&mut commit.changes, refresh_tables(board));
         self.push(commit);
         Ok(())
     }
 
-    /// Reverts the latest commit and gives the inverse commit that was applied. `None` when
-    /// there is nothing to undo, or when the board no longer matches the commit (something
-    /// changed it outside the history): then the board and the history are left as they were.
+    /// Reverts the latest commit and gives the inverse commit that was applied, with the
+    /// generated tables rebuilt after it. `None` when there is nothing to undo, or when the
+    /// board no longer matches the commit (something changed it outside the history): then the
+    /// board and the history are left as they were.
     pub fn undo(&mut self, board: &mut Board) -> Option<Commit> {
-        let commit = self.undo.pop()?;
-        let inverse = commit.inverse();
+        let mut commit = self.undo.pop()?;
+        let mut inverse = commit.inverse();
         if apply(board, &inverse).is_err() {
             self.undo.push(commit);
             return None;
         }
+        // `BOARD_COMMIT::Revert`. A table the commit changed now starts its redo from its
+        // rebuilt state; one it didn't is left for the redo's own refresh.
+        let rebuilt = refresh_tables(board);
+        for extra in &rebuilt {
+            if let Some(change) = commit.changes.iter_mut().find(|c| c.id == extra.id) {
+                change.before = extra.after.clone();
+            }
+        }
+        fold_after(&mut inverse.changes, rebuilt);
         self.redo.push(commit);
         self.revision += 1;
         Some(inverse)
@@ -60,13 +97,14 @@ impl History {
     /// true when a commit was redone, and false when there is nothing to redo or the board no
     /// longer matches the commit: then nothing changes.
     pub fn redo(&mut self, board: &mut Board) -> bool {
-        let Some(commit) = self.redo.pop() else {
+        let Some(mut commit) = self.redo.pop() else {
             return false;
         };
         if apply(board, &commit).is_err() {
             self.redo.push(commit);
             return false;
         }
+        fold_after(&mut commit.changes, refresh_tables(board));
         self.undo.push(commit);
         self.revision += 1;
         true

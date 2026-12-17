@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/board.cpp (BOARD::Visit), pcbnew/footprint.cpp (FOOTPRINT::Visit, FOOTPRINT::GetBoundingBox, FOOTPRINT::GetBoundingHull, FOOTPRINT::IsOnLayer), pcbnew/collectors.cpp (GENERAL_COLLECTOR::AllBoardItems) @ 2608f6001b
-// Deliberate differences: KiCad walks the whole board for every hit test; here an `Inspector` keeps each item's bounding box in a uniform grid, and the order `BOARD::Visit` reaches items in with `AllBoardItems`, and both are updated by the IDs a change touched. Constraints, which `AllBoardItems` doesn't scan, come last in their footprint's and the board's lists, for `find`. A footprint's bounding box includes every visible field, since the viewer's layer visibility isn't known here. Its hull is built from each child's shape points, a stroke's width added as eight points around each point and a circle as sixteen, rather than from `TransformShapeToPolygon` at `ARC_LOW_DEF`; text contributes its box. A child edit rebuilds its whole footprint. Text that reads another footprint (`${REF:TOKEN}`) or the board's title block keeps its old box until it, or its footprint, changes. Groups and generators have no box of their own here: `find` takes the box around their members when it reports them.
+// Ported from KiCad: pcbnew/board.cpp (BOARD::Visit), pcbnew/footprint.cpp (FOOTPRINT::Visit, FOOTPRINT::GetBoundingBox, FOOTPRINT::GetBoundingHull, FOOTPRINT::IsOnLayer), pcbnew/collectors.cpp (GENERAL_COLLECTOR::AllBoardItems), pcbnew/pcb_drill_map.cpp (PCB_DRILL_MAP::GetBoundingBox, for the grid), pcbnew/pcb_track.cpp and pcbnew/pad.cpp (ViewBBox's drill symbols) @ 2608f6001b
+// Deliberate differences: KiCad walks the whole board for every hit test; here an `Inspector` keeps each item's bounding box in a uniform grid, and the order `BOARD::Visit` reaches items in with `AllBoardItems`, and both are updated by the IDs a change touched. Constraints, which `AllBoardItems` doesn't scan, come last in their footprint's and the board's lists, for `find`. A footprint's bounding box includes every visible field, since the viewer's layer visibility isn't known here. Its hull is built from each child's shape points, a stroke's width added as eight points around each point and a circle as sixteen, rather than from `TransformShapeToPolygon` at `ARC_LOW_DEF`; text contributes its box. A child edit rebuilds its whole footprint. Text that reads another footprint (`${REF:TOKEN}`) or the board's title block keeps its old box until it, or its footprint, changes. Groups and generators have no box of their own here: `find` takes the box around their members when it reports them. A drill map is held in the grid over its outline and its marks, and placed again when a via or a footprint changes rather than when the board's drill generation does. A view box is a via's or pad's box grown over its drill marks, without the clearance KiCad adds.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The `Inspector`: the query core's index of a board. It keeps each item's bounding box in a
@@ -405,8 +405,14 @@ impl Inspector {
         }
 
         // A drill map's shape is the board outline, so it is measured again when Edge.Cuts
-        // change: when what changed was or is on Edge.Cuts.
-        let mut edges = self.touches_edge_cuts(&footprints, &top_level);
+        // change: when what changed was or is on Edge.Cuts. Its marks sit on the holes, so it
+        // is placed again when a hole may have changed: a footprint's pads, or a via.
+        let mut edges = self.touches_edge_cuts(&footprints, &top_level)
+            || !footprints.is_empty()
+            || top_level.iter().any(|id| {
+                matches!(board.item(id), Some(BoardItem::Via(_)))
+                    || self.entries.get(id).is_some_and(|e| e.kind == "via")
+            });
 
         let page = page_frame(board);
         for fp_id in &footprints {
@@ -549,6 +555,28 @@ impl Inspector {
 
     pub(crate) fn entry(&self, id: &ItemId) -> Option<&Entry> {
         self.entries.get(id)
+    }
+
+    /// The drill-symbol part of `PCB_TRACK::ViewBBox` and `PAD::ViewBBox`: a via's or a
+    /// drilled pad's box, `[x_min, y_min, x_max, y_max]` in board units, grown over the marks
+    /// every drill map draws for it (`ExpandBoundingBoxForDrillSymbols`), so they aren't culled
+    /// where they are drawn. Any other item's box is its own. The clearance KiCad adds is left
+    /// out: this index has no view to cull with it.
+    pub fn view_bbox(&self, board: &Board, id: &ItemId) -> Option<[f64; 4]> {
+        let bbox = self.entries.get(id)?.bbox?;
+        let has_hole = match board.item(id)? {
+            BoardItem::Via(_) => true,
+            BoardItem::Pad(pad) => {
+                let drill = pad.padstack.drill.size;
+                drill.x > 0 && drill.y > 0
+            }
+            _ => false,
+        };
+        if !has_hole {
+            return Some(bbox);
+        }
+        let b = board.expand_bounding_box_for_drill_symbols(bbox.map(|v| v as i32));
+        Some(b.map(f64::from))
     }
 
     pub(crate) fn footprint_cache(&self, id: &ItemId) -> Option<&FootprintCache> {
@@ -710,11 +738,17 @@ impl Inspector {
             );
         }
         let bbox = bbox.map(round_out);
+        // `PCB_DRILL_MAP::GetBoundingBox`: a map answers for its marks too, which sit at every
+        // hole displaced by its offset, so the grid holds it over them as well as its outline.
+        let reach = match board.item(id) {
+            Some(BoardItem::DrillMap(map)) => bbox_union(bbox, drill_map_marks_box(board, map)),
+            _ => bbox,
+        };
         self.entries.insert(
             *id,
             Entry {
                 bbox,
-                reach: bbox,
+                reach,
                 layers: board.item_layer_set(id),
                 kind: board.item(id).map_or("", kind_name),
                 net: board.item(id).and_then(item_net).map(str::to_string),
@@ -1019,6 +1053,21 @@ pub(crate) fn convex_hull(mut points: Vec<P>) -> Vec<P> {
         hull.pop();
     }
     hull
+}
+
+/// Where a drill map's marks can reach: every marked hole, grown by the map's symbol extent and
+/// moved by its offset (`PCB_DRILL_MAP::GetBoundingBox` without the board edges, which its
+/// outline already covers).
+fn drill_map_marks_box(board: &Board, map: &lf_board::DrillMap) -> Option<Bbox> {
+    let [x0, y0, x1, y1] = lf_board::drill_symbol_assigner::drill_symbol_cache(board).hole_extent?;
+    let extent = f64::from(map.symbol_extent(Some(board)));
+    let (dx, dy) = (f64::from(map.offset.x), f64::from(map.offset.y));
+    Some([
+        f64::from(x0) - extent + dx,
+        f64::from(y0) - extent + dy,
+        f64::from(x1) + extent + dx,
+        f64::from(y1) + extent + dy,
+    ])
 }
 
 #[cfg(test)]

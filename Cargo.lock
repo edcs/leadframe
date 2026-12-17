@@ -1006,6 +1006,7 @@ name = "lf-board"
 version = "0.0.0"
 dependencies = [
  "lf-geom",
+ "lf-inspect",
  "lf-pcb-io",
  "lf-sexpr",
  "regex",

@@ -563,12 +563,9 @@ impl GeneratedLayout<'_> {
 }
 
 impl Board {
-    /// `RefreshGeneratedTables`: brings every generated table on the board up to date and
-    /// says how many were rebuilt. The symbols the tables assign reach the board's profile
-    /// only once every table has rebuilt.
-    pub fn refresh_generated_tables(&mut self) -> i32 {
-        let ids: Vec<ItemId> = self
-            .children
+    /// The generated tables on the board, in board order.
+    fn generated_table_ids(&self) -> Vec<ItemId> {
+        self.children
             .iter()
             .filter_map(|c| match c {
                 BoardChild::Item(id) => {
@@ -576,10 +573,29 @@ impl Board {
                 }
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// Whether a refresh would rebuild any table.
+    pub fn has_stale_generated_tables(&self) -> bool {
+        self.generated_table_ids().iter().any(|id| {
+            matches!(self.item(id), Some(BoardItem::DrillChart(chart)) if chart.is_stale(self))
+        })
+    }
+
+    /// `RefreshGeneratedTables`: brings every generated table on the board up to date and
+    /// says how many were rebuilt. The symbols the tables assign reach the board's profile
+    /// only once every table has rebuilt.
+    pub fn refresh_generated_tables(&mut self) -> i32 {
+        self.refresh_generated_tables_reporting().len() as i32
+    }
+
+    /// [`Board::refresh_generated_tables`], giving each rebuilt table's ID and the item as it
+    /// was before, so a caller can record the rebuild as changes.
+    pub fn refresh_generated_tables_reporting(&mut self) -> Vec<(ItemId, BoardItem)> {
         let mut refresh = GeneratedTableRefresh::default();
         let mut rebuilt = Vec::new();
-        for id in ids {
+        for id in self.generated_table_ids() {
             let Some(BoardItem::DrillChart(chart)) = self.item(&id) else {
                 continue;
             };
@@ -591,15 +607,18 @@ impl Board {
             rebuilt.push((id, chart));
         }
         if rebuilt.is_empty() {
-            return 0;
+            return Vec::new();
         }
         refresh.commit(self);
-        let count = rebuilt.len() as i32;
+        let mut before = Vec::with_capacity(rebuilt.len());
         for (id, chart) in rebuilt {
+            if let Some(item) = self.item(&id) {
+                before.push((id, item.clone()));
+            }
             if let Some(BoardItem::DrillChart(c)) = self.item_mut(&id) {
                 **c = chart;
             }
         }
-        count
+        before
     }
 }

@@ -1,10 +1,12 @@
-// Ported from KiCad: pcbnew/pcb_drill_chart.h, pcbnew/pcb_drill_chart.cpp (PCB_DRILL_CHART, buildGroups, IsStale, IsDataRow, operator==, generate, spanText, operationText, protectionText, symbolText, onRebuilt), pcbnew/pcb_generated_table.h (PCB_GENERATED_TABLE), pcbnew/board_tables/generated_table_schema.cpp (GENERATED_TABLE_SCHEMA, Validate, tokens, FormatGeneratedTableLength), pcbnew/drill/drill_chart_template.cpp (DrillChartSchema, DRILL_CHART_FILTER) @ 2608f6001b
-// Deliberate differences: the board keeps no drill generation, so a chart is stale when it hasn't been built since it was read, or when what it would show differs from its cells (`PCB_GENERATED_TABLE::IsStale`), where KiCad compares the generation it was built at with the board's; `built` stands for `m_builtGeneration` and isn't compared. Nothing changes the totals setting between rebuilds, so the setting a keyless chart was laid out with (`m_laidOutShowTotals`) is the one it has. Hidden columns stay in the one column list with their flag, where KiCad keeps them apart with the position they came from. A backdrill's stub length isn't worked out (see `drill_enumerator`), so that column shows an em dash.
+// Ported from KiCad: pcbnew/pcb_drill_chart.h, pcbnew/pcb_drill_chart.cpp (PCB_DRILL_CHART, buildGroups, IsStale, IsDataRow, operator==, generate, spanText, operationText, protectionText, symbolText, onRebuilt), pcbnew/pcb_generated_table.h (PCB_GENERATED_TABLE), pcbnew/board_tables/generated_table_schema.cpp (GENERATED_TABLE_SCHEMA, Validate, tokens, FormatGeneratedTableLength), pcbnew/drill/drill_chart_template.cpp (DrillChartSchema, DRILL_CHART_FILTER), pcbnew/tools/pcb_selection_tool.cpp (selectGeneratedTableRow, the row it picks) @ 2608f6001b
+// Deliberate differences: the board keeps no drill generation, so a chart is stale when it hasn't been built since it was read, or when what it would show differs from its cells and row shapes (`PCB_GENERATED_TABLE::IsStale`, with the shapes, which have no text, compared too), where KiCad compares the generation it was built at with the board's; `built` stands for `m_builtGeneration` and isn't compared. Nothing changes the totals setting between rebuilds, so the setting a keyless chart was laid out with (`m_laidOutShowTotals`) is the one it has. Hidden columns stay in the one column list with their flag, where KiCad keeps them apart with the position they came from. A backdrill's stub length isn't worked out (see `drill_enumerator`), so that column shows an em dash.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Board;
+use lf_geom::Vector2I;
+
 use crate::design_settings::{DrillMarkMode, DrillSymbolProfile};
 use crate::drill_chart_model::{DrillChartGroup, build_drill_chart};
 use crate::drill_enumerator::enumerate_drill_spans;
@@ -349,6 +351,24 @@ impl DrillChart {
         self.columns.iter().filter(|c| c.visible).cloned().collect()
     }
 
+    /// The row `selectGeneratedTableRow` selects on a double click at `p`: the cell under it
+    /// (`PCB_TABLECELL::HitTest` with no accuracy, its box) and every cell of its row, as
+    /// `(row, col)`, when that row is a data row. The heading and trailer rows are configured
+    /// from the table's own dialog, so a click there selects nothing here.
+    pub fn row_cells_at(&self, p: Vector2I) -> Option<Vec<(i32, i32)>> {
+        let cols = self.table.col_count.max(1);
+        let clicked = self.table.cells.iter().position(|cell| {
+            cell.text_box
+                .bounding_box(None)
+                .is_some_and(|[x0, y0, x1, y1]| x0 <= p.x && p.x <= x1 && y0 <= p.y && p.y <= y1)
+        })? as i32;
+        let row = clicked / cols;
+        if !self.is_data_row(row) {
+            return None;
+        }
+        Some((0..self.table.col_count).map(|col| (row, col)).collect())
+    }
+
     /// `PCB_DRILL_CHART::IsDataRow`: a row that reports a drill group. A chart without row keys
     /// is laid out as a rebuild lays it out, the totals last when it shows them.
     pub fn is_data_row(&self, row: i32) -> bool {
@@ -502,12 +522,24 @@ impl DrillChart {
             return true;
         }
         let content = self.generate(board, None);
+        // A shape mark has no text, so a row whose mark changes shape only shows it here.
         is_stale(
             &self.table,
             &self.row_keys,
             &self.shown_columns(),
             &content.content,
-        )
+        ) || self.symbol_column != content.symbol_column
+            || self.row_shapes != Self::shapes_by_row(&content)
+    }
+
+    /// `onRebuilt`'s row shapes: each data row's shape, by table row.
+    fn shapes_by_row(content: &DrillChartContent) -> BTreeMap<i32, i32> {
+        content
+            .row_shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(ii, shape)| shape.map(|s| (1 + ii as i32, s)))
+            .collect()
     }
 
     /// `RebuildCells( aBoard )`: the cells regenerated from the board, the symbols resolved
@@ -543,12 +575,7 @@ impl DrillChart {
         .rebuild(&env, &content.content, mirrored);
 
         // `onRebuilt`.
-        self.row_shapes = content
-            .row_shapes
-            .iter()
-            .enumerate()
-            .filter_map(|(ii, shape)| shape.map(|s| (1 + ii as i32, s)))
-            .collect();
+        self.row_shapes = Self::shapes_by_row(&content);
         self.symbol_column = content.symbol_column;
         self.built = true;
     }
