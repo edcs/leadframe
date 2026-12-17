@@ -176,9 +176,6 @@
 "In4.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
 "In7.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
 
-[render_gaps."vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb"]
-"User.Drawings" = "a table's dashed and dash-dot-dot borders: Leadframe draws a table's lines solid whatever their style, where KiCad dashes them (PCB_TABLE::DrawBorders through STROKE_PARAMS::Stroke)"
-
 [render_gaps."vendor/kicad/qa/data/pcbnew/courtyard_via_layers/courtyard_via_layers.kicad_pcb"]
 "In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
 "In2.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
