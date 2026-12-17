@@ -1019,11 +1019,12 @@ struct Job {
     pending: NameSet,
     /// The view is the previous band's, whose names are swapped back in whole.
     reuse: bool,
-    /// How many of the items below the band's top have been scanned.
-    scanned: usize,
+    /// The order key ([`order_key`]) of the last item scanned. It stands through edits,
+    /// which move the items' places but not their order, so the scan goes on from there.
+    cursor: Option<(f64, ItemId)>,
     scan_done: bool,
-    /// The items the region holds, in level order as the scan found them; an edit after the
-    /// scan takes its items out and puts those the region holds now at the end.
+    /// The items the region holds, in level order as the scan found them; an edit takes its
+    /// items out, and puts at the end those the scan has gone past that the region holds now.
     wanted: Vec<NameItem>,
     /// How many of `wanted` have been placed in `pending`.
     next: usize,
@@ -1031,6 +1032,18 @@ struct Job {
     /// hold.
     salvage: Vec<NameSet>,
 }
+
+/// Where an item comes in the items' order: by level, then by item.
+fn order_key(item: &NameItem) -> (f64, ItemId) {
+    (item.lod, item.item)
+}
+
+fn order(a: (f64, ItemId), b: (f64, ItemId)) -> std::cmp::Ordering {
+    a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+}
+
+/// How many items a scan goes through between looks at the clock.
+const SCAN_CHUNK: usize = 4096;
 
 /// How many superseded layouts a job keeps to copy from.
 const SALVAGE: usize = 2;
@@ -1040,7 +1053,7 @@ impl Job {
         Job {
             pending: NameSet::new(laid),
             reuse: false,
-            scanned: 0,
+            cursor: None,
             scan_done: false,
             wanted: Vec::new(),
             next: 0,
@@ -1048,13 +1061,12 @@ impl Job {
         }
     }
 
-    /// The items an unfinished scan went through moved in `items`: it starts again. Nothing
-    /// has been placed before the scan is done.
-    fn rescan(&mut self) {
-        if !self.scan_done {
-            self.scanned = 0;
-            self.wanted.clear();
-        }
+    /// Whether the scan has gone past `item`'s place in the order.
+    fn scanned(&self, item: &NameItem) -> bool {
+        self.scan_done
+            || self
+                .cursor
+                .is_some_and(|c| order(order_key(item), c).is_le())
     }
 
     /// Keeps a superseded layout to copy from, the fullest ones when there are too many.
@@ -1134,6 +1146,14 @@ impl Names {
         self.drawn
     }
 
+    /// How many items are below the top of `scale`'s band, and the scan's chunk.
+    #[cfg(test)]
+    pub(super) fn items_below(&mut self, scale: f64) -> (usize, usize) {
+        self.sort();
+        let top = band_top(band_of(scale));
+        (self.items.partition_point(|i| i.lod < top), SCAN_CHUNK)
+    }
+
     /// Every set of names, drawn or not.
     fn sets_mut(&mut self) -> impl Iterator<Item = &mut NameSet> {
         let job = self.job.as_mut();
@@ -1149,8 +1169,7 @@ impl Names {
 
     fn sort(&mut self) {
         if !self.sorted {
-            self.items
-                .sort_by(|a, b| a.lod.total_cmp(&b.lod).then_with(|| a.item.cmp(&b.item)));
+            self.items.sort_by(|a, b| order(order_key(a), order_key(b)));
             self.sorted = true;
         }
     }
@@ -1169,13 +1188,14 @@ impl Names {
             set.dirty |= items.iter().any(|i| set.wants(i));
         }
         if let Some(job) = &mut self.job {
-            if job.scan_done {
-                // What the pending layout would draw of them, placed after the rest.
-                let wanted = items.iter().filter(|i| job.pending.wants(i)).cloned();
-                job.wanted.extend(wanted);
-            } else {
-                job.rescan();
-            }
+            // What the pending layout would draw of those the scan has gone past, placed after
+            // the rest; the scan finds the others.
+            let wanted: Vec<NameItem> = items
+                .iter()
+                .filter(|i| job.scanned(i) && job.pending.wants(i))
+                .cloned()
+                .collect();
+            job.wanted.extend(wanted);
         }
         self.items.extend(items);
         self.sorted = false;
@@ -1203,9 +1223,17 @@ impl Names {
                 any = true;
             }
         }
-        // Whatever the pending layout placed goes through again, drawing the pads it lost.
+        // The pads the pending layout placed and lost go after the rest, to be placed again.
         if any && let Some(job) = &mut self.job {
-            job.next = 0;
+            let (kept, lost): (Vec<NameItem>, Vec<NameItem>) = job
+                .wanted
+                .drain(..job.next)
+                .partition(|i| job.pending.built.contains_key(&i.item));
+            job.next = kept.len();
+            let rest = std::mem::take(&mut job.wanted);
+            job.wanted = kept;
+            job.wanted.extend(rest);
+            job.wanted.extend(lost);
         }
     }
 
@@ -1216,16 +1244,12 @@ impl Names {
         if self.items.len() != before
             && let Some(job) = &mut self.job
         {
-            if job.scan_done {
-                let placed = job.wanted[..job.next]
-                    .iter()
-                    .filter(|i| owners.contains(&i.owner))
-                    .count();
-                job.wanted.retain(|i| !owners.contains(&i.owner));
-                job.next -= placed;
-            } else {
-                job.rescan();
-            }
+            let placed = job.wanted[..job.next]
+                .iter()
+                .filter(|i| owners.contains(&i.owner))
+                .count();
+            job.wanted.retain(|i| !owners.contains(&i.owner));
+            job.next -= placed;
         }
         for set in self.sets_mut() {
             let gone: BTreeSet<ItemId> = set
@@ -1370,16 +1394,24 @@ impl Names {
         if !job.scan_done {
             let top = band_top(laid.band);
             let shown = self.items.partition_point(|i| i.lod < top);
-            while job.scanned < shown {
-                let end = (job.scanned + 4096).min(shown);
+            // On from the last item scanned, wherever edits have moved it.
+            let mut from = match job.cursor {
+                Some(c) => self
+                    .items
+                    .partition_point(|i| order(order_key(i), c).is_le()),
+                None => 0,
+            };
+            while from < shown {
+                let end = (from + SCAN_CHUNK).min(shown);
                 job.wanted.extend(
-                    self.items[job.scanned..end]
+                    self.items[from..end]
                         .iter()
                         .filter(|i| intersects(i.bbox, laid.region))
                         .cloned(),
                 );
-                job.scanned = end;
-                if job.scanned < shown && now() >= deadline {
+                job.cursor = Some(order_key(&self.items[end - 1]));
+                from = end;
+                if from < shown && now() >= deadline {
                     return StepResult::Working;
                 }
             }

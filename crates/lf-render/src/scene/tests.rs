@@ -1418,7 +1418,9 @@ fn live_names(scene: &Scene) -> LiveNames {
 }
 
 /// A track edited before every step of a pending layout, as a drag does, doesn't keep the
-/// layout from finishing, and what it swaps in is the final board's names.
+/// layout from finishing, and what it swaps in is the final board's names. Each step gets
+/// fewer pieces of work than the scan of the band's items takes, so a layout an edit sends
+/// back to the start of its scan never finishes, on any machine.
 #[test]
 fn repeated_edits_during_job_still_finish() {
     let Some((board, base)) = vcu118() else {
@@ -1446,9 +1448,17 @@ fn repeated_edits_during_job_still_finish() {
             _ => None,
         })
         .expect("a track in view");
+    let (below, chunk) = scene.name_items_below(scale);
+    let chunks = below.div_ceil(chunk);
+    assert!(chunks >= 2, "the scan fits one piece: {below} items");
+    // One piece short of the whole scan.
+    let pieces = chunks - 1;
+    // The scan takes two steps; each later step places at least `pieces` of the at most
+    // `below` items the view wants, the edited track among them again.
+    let limit = 4 + below / pieces;
     assert!(scene.set_view(&board, viewport, scale));
-    let mut swapped = false;
-    for i in 0..200 {
+    let mut steps = None;
+    for i in 0..limit {
         let dy = if i % 2 == 0 { mm_to_iu(0.5) } else { 0 };
         let Some(BoardItem::Track(t)) = board.item_mut(&track) else {
             panic!("the track");
@@ -1456,13 +1466,13 @@ fn repeated_edits_during_job_still_finish() {
         t.start = Vector2I::new(start.x, start.y + dy);
         t.end = Vector2I::new(end.x, end.y + dy);
         scene.update_items(&board, &[track]);
-        if scene.step(&board, std::time::Duration::from_millis(4)) == super::StepResult::Swapped {
-            println!("swapped after {} edited steps", i + 1);
-            swapped = true;
+        if scene.step_pieces(&board, pieces) == super::StepResult::Swapped {
+            steps = Some(i + 1);
             break;
         }
     }
-    assert!(swapped, "the layout never finished");
+    let steps = steps.unwrap_or_else(|| panic!("the layout never finished in {limit} steps"));
+    println!("swapped after {steps} edited steps of {pieces} pieces");
     let mut fresh = base.clone();
     fresh.update_items(&board, &[track]);
     fresh.lay_out_now(&board, viewport, scale);

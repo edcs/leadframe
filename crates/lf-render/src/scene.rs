@@ -697,6 +697,26 @@ impl Scene {
         self.names.drawn()
     }
 
+    /// [`Scene::step`] with a clock that runs out after `pieces` pieces of work (a scan chunk,
+    /// a drawn item or sixteen copied ones), whatever the machine's speed.
+    #[cfg(test)]
+    pub(crate) fn step_pieces(&mut self, board: &Board, pieces: usize) -> StepResult {
+        // The clock is read after each piece: it reads how many have been done.
+        let done = std::cell::Cell::new(0.0);
+        let now = || {
+            done.set(done.get() + 1.0);
+            done.get()
+        };
+        self.step_until(board, &now, pieces as f64)
+    }
+
+    /// How many of the items that draw names are below the top of `scale`'s band, and how many
+    /// of them a scan goes through in one piece.
+    #[cfg(test)]
+    pub(crate) fn name_items_below(&mut self, scale: f64) -> (usize, usize) {
+        self.names.items_below(scale)
+    }
+
     /// Shows or hides the pad numbers and the net names the pads carry, which KiCad switches
     /// apart (`m_DisplayPadNumbers`, `m_NetNames`). The pads' names are laid out again for the
     /// last view, so what is left of them takes the room of both. Gives whether anything
