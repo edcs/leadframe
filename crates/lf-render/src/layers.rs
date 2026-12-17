@@ -73,15 +73,6 @@ pub enum RenderLayer {
     /// it with the board layer, and seen from the back reflects each text to read as `draw`
     /// strokes it on a flipped view (see [`crate::Scene`]'s flip axes).
     SidelessText(PcbLayerId),
-    /// Outline-font text on a board layer of neither side, drawn from its cached glyphs, as
-    /// the front view shows it. Not in [`draw_order`]: the renderer draws it with the board
-    /// layer, seen from the front only, because `draw` strokes such a text again on a flipped
-    /// view rather than reflect it ([`RenderLayer::BackViewText`]).
-    FrontViewText(PcbLayerId),
-    /// The texts of [`RenderLayer::FrontViewText`] as `draw` strokes them again on a flipped
-    /// view: in the stroke font, mirrored at a moved anchor. Not in [`draw_order`]: the
-    /// renderer draws it with the board layer, seen from the back only.
-    BackViewText(PcbLayerId),
 }
 
 impl RenderLayer {
@@ -101,9 +92,7 @@ impl RenderLayer {
             | RenderLayer::ZoneOutline(l)
             | RenderLayer::RuleAreaOutline(l)
             | RenderLayer::TeardropFill(l)
-            | RenderLayer::SidelessText(l)
-            | RenderLayer::FrontViewText(l)
-            | RenderLayer::BackViewText(l) => Some(l),
+            | RenderLayer::SidelessText(l) => Some(l),
             _ => None,
         }
     }
@@ -547,10 +536,7 @@ impl LayerMask {
         let on = |l: PcbLayerId| l.0 >= 0 && self.layers.contains(l);
         let any_copper = self.layers.0 & LayerSet::all_cu_mask().0 != 0;
         match layer {
-            RenderLayer::Board(l)
-            | RenderLayer::SidelessText(l)
-            | RenderLayer::FrontViewText(l)
-            | RenderLayer::BackViewText(l) => on(l),
+            RenderLayer::Board(l) | RenderLayer::SidelessText(l) => on(l),
             RenderLayer::PadTech(l) => self.pads && on(l),
             RenderLayer::Zone(l)
             | RenderLayer::ZoneOutline(l)

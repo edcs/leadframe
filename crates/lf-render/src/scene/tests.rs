@@ -1949,91 +1949,6 @@ fn outline_text(
     t
 }
 
-/// Seen from the back, an outline-font text on a layer of neither side isn't its glyphs
-/// reflected: `draw( const PCB_TEXT* )` strokes it again with `m_Mirrored` toggled, at its
-/// anchor moved along the text by its width. Leadframe has no outline font, so the restroke
-/// is in the stroke font, as KiCad's is when it can't load the font. From the front the
-/// glyphs draw, on a layer of their own.
-#[test]
-fn back_view_outline_text_restroked() {
-    use lf_board::HorizAlign;
-    let layer = PcbLayerId::CMTS_USER;
-    for h_align in [HorizAlign::Left, HorizAlign::Center, HorizAlign::Right] {
-        for angle in [0.0, 30.0] {
-            for mirrored in [false, true] {
-                let case = format!("{h_align:?} at {angle}°, mirrored {mirrored}");
-                let text = outline_text(layer, h_align, angle, mirrored);
-                let mut b = board(mm_to_iu(0.005));
-                b.add_item(id(1), BoardItem::Text(Box::new(text.clone())))
-                    .unwrap();
-                let scene = Scene::build(&b);
-                let front = scene
-                    .mesh(RenderLayer::FrontViewText(layer))
-                    .expect("the glyphs, from the front");
-                let fb = front.bounds().unwrap().map(|v| v / 1e6);
-                assert!((fb[2] - fb[0] - 1.0).abs() < 0.01, "{case}: {fb:?}");
-                assert!(
-                    scene.mesh(RenderLayer::SidelessText(layer)).is_none(),
-                    "{case}: no reflected copy"
-                );
-
-                // `GetTextBox( ... ).GetWidth()`, by the justification, turned by the angle.
-                let (size, thickness) = (text.text.attributes.size, mm_to_iu(0.2));
-                let pen = text.text.effective_pen_width(size, thickness).max(1);
-                let width = text
-                    .text
-                    .text_box("Leadframe", text.text.pos, size, pen, true)
-                    .size
-                    .x;
-                let w = match h_align {
-                    HorizAlign::Right => -width,
-                    HorizAlign::Center => 0,
-                    HorizAlign::Left => width,
-                };
-                let shift = Vector2I::new(w, 0).rotate(lf_geom::EdaAngle(angle));
-                let at = if mirrored {
-                    text.text.pos - shift
-                } else {
-                    text.text.pos + shift
-                };
-                // The same text in the stroke font, mirrored the other way at that anchor.
-                let mut restroke = text.clone();
-                restroke.text.attributes.font_name = String::new();
-                restroke.text.render_cache = None;
-                restroke.text.attributes.mirrored = !mirrored;
-                restroke.text.pos = at;
-                let mut rb = board(mm_to_iu(0.005));
-                rb.add_item(id(1), BoardItem::Text(Box::new(restroke)))
-                    .unwrap();
-                let want = Scene::build(&rb);
-                let want = want.mesh(RenderLayer::SidelessText(layer)).unwrap();
-                let back = scene
-                    .mesh(RenderLayer::BackViewText(layer))
-                    .expect("the restroke, from the back");
-                assert_eq!(back.vertices(), want.vertices(), "{case}");
-                assert_eq!(back.indices(), want.indices(), "{case}");
-                assert_eq!(back.offsets(), want.offsets(), "{case}");
-            }
-        }
-    }
-
-    // On a layer of one side the glyphs draw from either side, on the board layer.
-    let mut b = board(mm_to_iu(0.005));
-    let text = outline_text(PcbLayerId::F_SILKS, HorizAlign::Left, 0.0, false);
-    b.add_item(id(1), BoardItem::Text(Box::new(text))).unwrap();
-    let scene = Scene::build(&b);
-    assert!(
-        scene
-            .mesh(RenderLayer::Board(PcbLayerId::F_SILKS))
-            .is_some()
-    );
-    assert!(
-        scene
-            .mesh(RenderLayer::BackViewText(PcbLayerId::F_SILKS))
-            .is_none()
-    );
-}
-
 /// A knockout text on a layer of neither side is its polygon on its board layer, as
 /// `draw( const PCB_TEXT* )` draws it before it looks at the view: the back view's mirror
 /// reflects the front one, so it reads mirrored.
@@ -2055,13 +1970,7 @@ fn back_view_knockout_text_mirrored() {
         Scene::build(&b)
     };
     let scene = knockout(layer);
-    for l in [
-        RenderLayer::SidelessText(layer),
-        RenderLayer::FrontViewText(layer),
-        RenderLayer::BackViewText(layer),
-    ] {
-        assert!(scene.mesh(l).is_none(), "{l:?}");
-    }
+    assert!(scene.mesh(RenderLayer::SidelessText(layer)).is_none());
     // The polygon a text on a layer of one side draws, which the back view mirrors.
     let polygon = scene.mesh(RenderLayer::Board(layer)).expect("the polygon");
     let silk = knockout(PcbLayerId::F_SILKS);
@@ -2094,11 +2003,282 @@ fn back_view_dimension_glyphs_stay() {
         (gb[2] - 11.0).abs() < 0.01 && (gb[3] - 5.0).abs() < 0.01,
         "{gb:?}"
     );
-    for l in [
-        RenderLayer::SidelessText(layer),
-        RenderLayer::FrontViewText(layer),
-        RenderLayer::BackViewText(layer),
+    assert!(scene.mesh(RenderLayer::SidelessText(layer)).is_none());
+}
+
+/// `RotatePoint`'s turn of the text direction: a text at `angle` runs along (cos, −sin) in
+/// board units (Y down), and its "down" is (sin, cos).
+fn text_frame(angle: f64) -> ((f64, f64), (f64, f64)) {
+    let (s, c) = angle.to_radians().sin_cos();
+    ((c, -s), (s, c))
+}
+
+/// An asymmetric pair of glyphs off the anchor, as an outline font lays out a text at `pos`:
+/// a square from 0 to 0.5 mm along the text and a triangle reaching 2 mm, both above the
+/// baseline. They are moved for the justification, mirrored about the anchor when `mirrored`
+/// (`pt.x = aOrigin.x - ( pt.x - aOrigin.x )`, outline_font.cpp 581-582) and turned about it
+/// (584-585). The text is 2 mm wide.
+fn asymmetric_glyphs(
+    pos: Vector2I,
+    h_align: lf_board::HorizAlign,
+    angle: f64,
+    mirrored: bool,
+) -> Vec<ShapePolySet> {
+    use lf_board::HorizAlign;
+    let shift = match h_align {
+        HorizAlign::Left => 0.0,
+        HorizAlign::Center => -1.0,
+        HorizAlign::Right => -2.0,
+    };
+    let s = if mirrored { -1.0 } else { 1.0 };
+    let (dir, down) = text_frame(angle);
+    let place = |(u, v): (f64, f64)| {
+        let u = s * (u + shift) * 1e6;
+        let v = v * 1e6;
+        Vector2I::new(
+            ki_round(f64::from(pos.x) + u * dir.0 + v * down.0),
+            ki_round(f64::from(pos.y) + u * dir.1 + v * down.1),
+        )
+    };
+    let glyph = |pts: &[(f64, f64)]| {
+        let mut chain = ShapeLineChain::new();
+        for p in pts {
+            chain.append(place(*p));
+        }
+        chain.set_closed(true);
+        let mut set = ShapePolySet::default();
+        set.add_outline(chain);
+        set
+    };
+    vec![
+        glyph(&[(0.0, 0.0), (0.5, 0.0), (0.5, -1.0), (0.0, -1.0)]),
+        glyph(&[(1.0, 0.0), (2.0, 0.0), (1.0, -0.8)]),
+    ]
+}
+
+/// Where KiCad's restroke puts a point `p` of a cached glyph drawn at `pos`, on a flipped view.
+/// `draw` moves the anchor to `restroke_at` (pcb_painter.cpp 3441-3456 for a text,
+/// `GetDrawPos( true )` for a text box), toggles `m_Mirrored` (3458), and `strokeText` moves
+/// it by its fudge, 0.16 of the pen along the text, by the justification and the toggled
+/// mirroring (3304-3318). The font lays the glyphs out from the new anchor mirrored the other
+/// way (outline_font.cpp 581-585): along the text, `u′ = anchor′ − u`; across it, the same.
+fn restroked(
+    p: (f64, f64),
+    pos: Vector2I,
+    restroke_at: Vector2I,
+    h_align: lf_board::HorizAlign,
+    angle: f64,
+    mirrored: bool,
+    pen: i32,
+) -> (f64, f64) {
+    use lf_board::HorizAlign;
+    let (dir, down) = text_frame(angle);
+    let toggled = !mirrored;
+    let fudge = f64::from(ki_round(0.16 * f64::from(pen)));
+    let fudge = match (h_align, toggled) {
+        (HorizAlign::Left, false) | (HorizAlign::Right, true) => -fudge,
+        (HorizAlign::Right, false) | (HorizAlign::Left, true) => fudge,
+        _ => 0.0,
+    };
+    let rel = |q: (f64, f64)| {
+        let (dx, dy) = (q.0 - f64::from(pos.x), q.1 - f64::from(pos.y));
+        (dx * dir.0 + dy * dir.1, dx * down.0 + dy * down.1)
+    };
+    let (anchor, _) = rel((f64::from(restroke_at.x), f64::from(restroke_at.y)));
+    let anchor = anchor + fudge;
+    let (u, v) = rel(p);
+    let u = anchor - u;
+    (
+        f64::from(pos.x) + u * dir.0 + v * down.0,
+        f64::from(pos.y) + u * dir.1 + v * down.1,
+    )
+}
+
+/// Seen from the back, an outline-font text on a layer of neither side draws its cached
+/// glyphs where KiCad's restroke puts the font's: reflected across the line through the
+/// midpoint of the anchor and the restroke's anchor, fudge included. The anchor moves by the
+/// text's width, here the cache's 2 mm along the text.
+#[test]
+fn back_view_outline_text_reflects_its_glyphs() {
+    use lf_board::HorizAlign;
+    let layer = PcbLayerId::CMTS_USER;
+    let pos = pt(10.0, 5.0);
+    for h_align in [HorizAlign::Left, HorizAlign::Center, HorizAlign::Right] {
+        for angle in [0.0, 30.0] {
+            for mirrored in [false, true] {
+                let case = format!("{h_align:?} at {angle}°, mirrored {mirrored}");
+                let mut t = lf_board::Text {
+                    layer,
+                    ..lf_board::Text::default()
+                };
+                t.text.text = "Lead".into();
+                t.text.pos = pos;
+                let attrs = &mut t.text.attributes;
+                attrs.size = Vector2I::new(mm_to_iu(1.5), mm_to_iu(1.5));
+                attrs.stroke_width = mm_to_iu(0.2);
+                attrs.h_align = h_align;
+                attrs.angle = lf_geom::EdaAngle(angle);
+                attrs.mirrored = mirrored;
+                attrs.font_name = "Arial".into();
+                t.text.render_cache = Some(lf_board::RenderCache {
+                    text: "Lead".into(),
+                    angle: lf_geom::EdaAngle(angle),
+                    glyphs: asymmetric_glyphs(pos, h_align, angle, mirrored),
+                });
+                let pen = t
+                    .text
+                    .effective_pen_width(t.text.attributes.size, mm_to_iu(0.2));
+                assert_eq!(pen, mm_to_iu(0.2));
+                let mut b = board(mm_to_iu(0.005));
+                b.add_item(id(1), BoardItem::Text(Box::new(t))).unwrap();
+                let scene = Scene::build(&b);
+                let sideless = RenderLayer::SidelessText(layer);
+                let front = scene.mesh(sideless).expect("the glyphs");
+                let flipped = scene.flipped(sideless).expect("their reflection");
+                // `textWidth`: the width, by the justification, turned, and taken off a
+                // mirrored text's anchor.
+                let w = match h_align {
+                    HorizAlign::Left => 2.0,
+                    HorizAlign::Center => 0.0,
+                    HorizAlign::Right => -2.0,
+                };
+                let s = if mirrored { -1.0 } else { 1.0 };
+                let (dir, _) = text_frame(angle);
+                let restroke_at = Vector2I::new(
+                    pos.x + ki_round(s * w * 1e6 * dir.0),
+                    pos.y + ki_round(s * w * 1e6 * dir.1),
+                );
+                assert_eq!(front.vertices().len(), flipped.vertices.len(), "{case}");
+                assert!(!front.vertices().is_empty(), "{case}");
+                for (f, g) in front.vertices().iter().zip(&flipped.vertices) {
+                    let want = restroked(
+                        (f64::from(f[0]), f64::from(f[1])),
+                        pos,
+                        restroke_at,
+                        h_align,
+                        angle,
+                        mirrored,
+                        pen,
+                    );
+                    let (dx, dy) = (f64::from(g[0]) - want.0, f64::from(g[1]) - want.1);
+                    assert!(
+                        dx.hypot(dy) < 4.0,
+                        "{case}: {f:?} went to {g:?}, not {want:?}"
+                    );
+                }
+                // Drawn once: nothing else for the view to show.
+                assert!(scene.mesh(RenderLayer::Board(layer)).is_none(), "{case}");
+            }
+        }
+    }
+}
+
+/// The reflection worked by hand for a left-aligned text at 0°, 2 mm wide, its anchor at
+/// x = 10 mm, with a 0.2 mm pen: the restroke's anchor is 12 mm plus the fudge of 0.032 mm
+/// (mirrored now, so it moves forward), and x goes to 10 + 12.032 − x.
+#[test]
+fn back_view_outline_text_by_hand() {
+    let layer = PcbLayerId::CMTS_USER;
+    let pos = pt(10.0, 5.0);
+    let mut t = lf_board::Text {
+        layer,
+        ..lf_board::Text::default()
+    };
+    t.text.text = "Lead".into();
+    t.text.pos = pos;
+    t.text.attributes.size = Vector2I::new(mm_to_iu(1.5), mm_to_iu(1.5));
+    t.text.attributes.stroke_width = mm_to_iu(0.2);
+    t.text.attributes.font_name = "Arial".into();
+    t.text.attributes.h_align = lf_board::HorizAlign::Left;
+    t.text.render_cache = Some(lf_board::RenderCache {
+        text: "Lead".into(),
+        angle: lf_geom::EdaAngle(0.0),
+        glyphs: asymmetric_glyphs(pos, lf_board::HorizAlign::Left, 0.0, false),
+    });
+    let mut b = board(mm_to_iu(0.005));
+    b.add_item(id(1), BoardItem::Text(Box::new(t))).unwrap();
+    let scene = Scene::build(&b);
+    let flipped = scene
+        .flipped(RenderLayer::SidelessText(layer))
+        .expect("the reflection");
+    let mut xs: Vec<i64> = flipped
+        .vertices
+        .iter()
+        .map(|v| f64::from(v[0]).round() as i64)
+        .collect();
+    xs.sort_unstable();
+    xs.dedup();
+    // The square's 10 and 10.5 mm, the triangle's 11 and 12 mm, reflected.
+    assert_eq!(xs, vec![10_032_000, 11_032_000, 11_532_000, 12_032_000]);
+    let mut ys: Vec<i64> = flipped
+        .vertices
+        .iter()
+        .map(|v| f64::from(v[1]).round() as i64)
+        .collect();
+    ys.sort_unstable();
+    ys.dedup();
+    assert_eq!(ys, vec![4_000_000, 4_200_000, 5_000_000]);
+}
+
+/// A text box's outline-font text reflects about the midpoint of `GetDrawPos()` and the
+/// restroke's anchor, `GetDrawPos( true )` with its fudge (pcb_painter.cpp 3607-3611).
+#[test]
+fn back_view_outline_text_box_reflects_its_glyphs() {
+    use lf_board::HorizAlign;
+    let layer = PcbLayerId::CMTS_USER;
+    for (h_align, mirrored) in [
+        (HorizAlign::Left, false),
+        (HorizAlign::Right, false),
+        (HorizAlign::Center, true),
     ] {
-        assert!(scene.mesh(l).is_none(), "{l:?}");
+        let case = format!("{h_align:?}, mirrored {mirrored}");
+        let mut tb = lf_board::TextBox::default();
+        tb.shape.start = pt(2.0, 1.0);
+        tb.shape.end = pt(22.0, 7.0);
+        tb.shape.layer = layer;
+        tb.margins = [mm_to_iu(0.5); 4];
+        tb.text.text = "Hi".into();
+        let attrs = &mut tb.text.attributes;
+        attrs.size = Vector2I::new(mm_to_iu(1.5), mm_to_iu(1.5));
+        attrs.stroke_width = mm_to_iu(0.2);
+        attrs.h_align = h_align;
+        attrs.mirrored = mirrored;
+        attrs.font_name = "Arial".into();
+        let angle = tb.text_angle(None);
+        let corners = tb.corners_in_sequence(None, angle);
+        let at = tb.draw_pos_in(&corners, angle, false);
+        let restroke_at = tb.draw_pos_in(&corners, angle, true);
+        if h_align != HorizAlign::Center {
+            // `GetDrawPos( true )` takes the other side of the box.
+            assert_ne!(at, restroke_at, "{case}");
+        }
+        tb.text.render_cache = Some(lf_board::RenderCache {
+            text: "Hi".into(),
+            angle,
+            glyphs: asymmetric_glyphs(at, h_align, angle.0, mirrored),
+        });
+        let mut b = board(mm_to_iu(0.005));
+        b.add_item(id(1), BoardItem::TextBox(Box::new(tb))).unwrap();
+        let scene = Scene::build(&b);
+        let sideless = RenderLayer::SidelessText(layer);
+        let front = scene.mesh(sideless).expect("the glyphs");
+        let flipped = scene.flipped(sideless).expect("their reflection");
+        assert!(!front.vertices().is_empty(), "{case}");
+        for (f, g) in front.vertices().iter().zip(&flipped.vertices) {
+            let want = restroked(
+                (f64::from(f[0]), f64::from(f[1])),
+                at,
+                restroke_at,
+                h_align,
+                angle.0,
+                mirrored,
+                mm_to_iu(0.2),
+            );
+            let (dx, dy) = (f64::from(g[0]) - want.0, f64::from(g[1]) - want.1);
+            assert!(
+                dx.hypot(dy) < 4.0,
+                "{case}: {f:?} went to {g:?}, not {want:?}"
+            );
+        }
     }
 }

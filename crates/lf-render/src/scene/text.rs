@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/board_item.cpp (BOARD_ITEM::IsSideSpecific), common/lset.cpp (LSET::SideSpecificMask), pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TEXT, PCB_FIELD and the text of PCB_TEXTBOX, PCB_TABLE and PCB_DIMENSION_BASE, and strokeText: lines 3294-3320, 3377-3489, 3586-3626 and 4078-4103), common/font/font.cpp (FONT::GetFont's fallback to the stroke font), pcbnew/pcb_textbox.cpp (GetDrawPos, GetShownText, TransformTextToPolySet's text shape), pcbnew/pcb_tablecell.cpp (GetShownText, GetAddr), common/eda_text.cpp (GetEffectiveTextPenWidth, GetRenderCache), pcbnew/pcb_text.cpp (GetTextSize, GetTextThickness, GetDrawRotation) @ 2608f6001b
-// Deliberate differences: a knockout's text shape, a text's or a text box's, is an oval along each stroke, not simplified into one polygon, and a knockout text's box is worked out on each draw rather than cached. Underlined and hovered text isn't drawn, and neither is the umbilical line of a selected footprint text. A stored render cache is drawn only when its text is the text shown and its angle is the draw rotation; KiCad would regenerate it from the outline font, which Leadframe doesn't have, so the text is drawn in the stroke font. A text of zero pen width draws as one nanometre. Strokes are single strips with round end caps, joined by miters and cut in two at sharp turns, and cut at four times the board's maximum error. Text box borders, knockouts and table borders are the `table` module's. Stroke-font text that isn't side-specific goes on a layer of its own with the line it reflects across on a flipped view, where KiCad strokes it again, mirrored at another anchor: the same strokes. Outline-font text that isn't side-specific is drawn twice, its glyphs for the front view and its restroke for the back one; KiCad's restroke is in the text's own font and its anchor is moved by the width in that font, which Leadframe doesn't have, so both are the stroke font's, as KiCad's are when it can't load the font.
+// Ported from KiCad: pcbnew/board_item.cpp (BOARD_ITEM::IsSideSpecific), common/lset.cpp (LSET::SideSpecificMask), pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TEXT, PCB_FIELD and the text of PCB_TEXTBOX, PCB_TABLE and PCB_DIMENSION_BASE, and strokeText's anchor fudge: lines 3294-3320, 3377-3489, 3586-3626 and 4078-4103), common/font/font.cpp (FONT::GetFont's fallback to the stroke font), common/font/outline_font.cpp (the mirroring and turn about the anchor, lines 581-585), pcbnew/pcb_textbox.cpp (GetDrawPos, GetShownText, TransformTextToPolySet's text shape), pcbnew/pcb_tablecell.cpp (GetShownText, GetAddr), common/eda_text.cpp (GetEffectiveTextPenWidth, GetRenderCache), pcbnew/pcb_text.cpp (GetTextSize, GetTextThickness, GetDrawRotation) @ 2608f6001b
+// Deliberate differences: a knockout's text shape, a text's or a text box's, is an oval along each stroke, not simplified into one polygon, and a knockout text's box is worked out on each draw rather than cached. Underlined and hovered text isn't drawn, and neither is the umbilical line of a selected footprint text. A stored render cache is drawn only when its text is the text shown and its angle is the draw rotation; KiCad would regenerate it from the outline font, which Leadframe doesn't have, so the text is drawn in the stroke font. A text of zero pen width draws as one nanometre. Strokes are single strips with round end caps, joined by miters and cut in two at sharp turns, and cut at four times the board's maximum error. Text box borders, knockouts and table borders are the `table` module's. Stroke-font text that isn't side-specific goes on a layer of its own with the line it reflects across on a flipped view, where KiCad strokes it again, mirrored at another anchor: the same strokes. Outline-font text that isn't side-specific is reflected the same way: KiCad lays the text out again in its outline font, mirrored at the restroke's anchor, and Leadframe, which has no outline fonts, reflects the file's cached glyphs there instead, so the cache glyphs stand in for the live font, and the anchor moves by the cache's extent along the text where KiCad uses the font's `GetTextBox` width (an error of about half the difference of the first glyph's left and the last glyph's right side bearings). KiCad uses the stroke font for that restroke only when no outline font loads at all, as `FONT::GetFont` falls back to it; fontconfig substitutes another font otherwise.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Drawing text on the scene: text items, footprint fields, dimension text, and the text of
@@ -168,67 +168,68 @@ pub(super) fn draw_text(ctx: &Context, sink: &mut Sink, item: &BoardItem, fp: Op
 /// 3384-3489).
 ///
 /// - A knockout is its polygon on its board layer (3422-3429), whatever the view.
-/// - Text drawn from its cached outline stays on its board layer when it is side-specific or
-///   dimension text (4092-4099). Otherwise it goes on [`RenderLayer::FrontViewText`], and
-///   its restroke for a flipped view (3437-3462) on [`RenderLayer::BackViewText`].
-/// - Text in the stroke font that isn't side-specific goes on
-///   [`RenderLayer::SidelessText`] with the axis it reflects across on a flipped view (see
-///   [`FlipAxis`]): the stroke font mirrors a text about its anchor, so the restroke is the
-///   text reflected.
+/// - Dimension text drawn from its cached glyphs stays on its board layer: `DrawGlyph` draws
+///   them as they are on any view (4092-4099).
+/// - Other text that isn't side-specific goes on [`RenderLayer::SidelessText`] with the axis
+///   it reflects across on a flipped view (see [`FlipAxis`]), where `draw` strokes it again
+///   mirrored at another anchor (3437-3462). A font mirrors a text about its anchor (the
+///   stroke font, and the outline font's `pt.x = aOrigin.x - ( pt.x - aOrigin.x )`,
+///   outline_font.cpp 581-585), so the restroke is the text reflected across the line through
+///   the midpoint of the two anchors. Cached glyphs were laid out from the text's position
+///   with no fudge, so the restroke's fudge moves that line by half of it.
 fn draw_placed(ctx: &Context, sink: &mut Sink, p: &Placed) {
     if p.shown.is_empty() {
         return;
     }
-    let attrs = &p.text.attributes;
     // The text is placed in the board frame, so the footprint's transform stays out of it.
     let previous = sink.transform.take();
     let pen = p.text.effective_pen_width(p.size, p.thickness).max(1);
-    let board = RenderLayer::Board(p.layer);
-    let sideless = !side_specific(ctx, p.layer);
+    let cache = if p.knockout { None } else { drawn_cache(p) };
+    let stays = p.knockout
+        || side_specific(ctx, p.layer)
+        || (cache.is_some() && matches!(p.flip, Flip::Stay));
+    let layer = if stays {
+        RenderLayer::Board(p.layer)
+    } else {
+        // `m_gal->IsFlippedX() && !IsSideSpecific()`: the anchor on a flipped view.
+        let flipped = match cache {
+            Some(cache) => {
+                let width = cache_width(ctx, cache, p.angle);
+                flipped_anchor(p, width) + restroke_fudge(p, pen)
+            }
+            None => {
+                // `GetTextBox( ... ).GetWidth()`, in the stroke font the text is drawn in.
+                let width = p.text.text_box(p.shown, p.pos, p.size, pen, true).size.x;
+                flipped_anchor(p, width)
+            }
+        };
+        let dir = Vector2I::new(1_000_000, 0).rotate(p.angle);
+        let len = f64::from(dir.x).hypot(f64::from(dir.y));
+        sink.flip = Some(FlipAxis {
+            at: (
+                (f64::from(p.pos.x) + f64::from(flipped.x)) / 2.0,
+                (f64::from(p.pos.y) + f64::from(flipped.y)) / 2.0,
+            ),
+            dir: (f64::from(dir.x) / len, f64::from(dir.y) / len),
+        });
+        RenderLayer::SidelessText(p.layer)
+    };
 
     if p.knockout {
         // `GetKnockoutCache`: `TransformTextToPolySet` with the text cut out of its hull.
         let (cuts, keeps) = text_shape(ctx, p.text, p.shown, (p.pos, p.angle, p.size, p.thickness));
         let margin = knockout_margin(p.size, pen);
         if let Some(hull) = bounding_hull(&cuts, p.pos, p.angle, margin) {
-            sink.draw(board, |m| m.add_knockout(&hull, &cuts, &keeps));
+            sink.draw(layer, |m| m.add_knockout(&hull, &cuts, &keeps));
         }
-    } else if let Some(cache) = drawn_cache(p) {
-        let glyphs = |m: &mut crate::tessellate::Mesh| {
+    } else if let Some(cache) = cache {
+        sink.draw(layer, |m| {
             for glyph in &cache.glyphs {
                 m.add_polygons(&poly_contours(glyph, ctx.max_error));
             }
-        };
-        match p.flip {
-            Flip::Shift | Flip::At(_) if sideless => {
-                sink.draw(RenderLayer::FrontViewText(p.layer), glyphs);
-                // `strokeText` in the text's font, which Leadframe doesn't have: the stroke
-                // font, as `FONT::GetFont` falls back to when it can't load one.
-                let at = flipped_anchor(p, pen);
-                let layer = RenderLayer::BackViewText(p.layer);
-                stroke(ctx, sink, layer, p, pen, (at, !attrs.mirrored));
-            }
-            // `DrawGlyph`s, whatever the view.
-            _ => sink.draw(board, glyphs),
-        }
+        });
     } else {
-        let layer = if sideless {
-            // `m_gal->IsFlippedX() && !IsSideSpecific()`: the anchor on a flipped view.
-            let flipped = flipped_anchor(p, pen);
-            let dir = Vector2I::new(1_000_000, 0).rotate(p.angle);
-            let len = f64::from(dir.x).hypot(f64::from(dir.y));
-            sink.flip = Some(FlipAxis {
-                at: (
-                    (f64::from(p.pos.x) + f64::from(flipped.x)) / 2.0,
-                    (f64::from(p.pos.y) + f64::from(flipped.y)) / 2.0,
-                ),
-                dir: (f64::from(dir.x) / len, f64::from(dir.y) / len),
-            });
-            RenderLayer::SidelessText(p.layer)
-        } else {
-            board
-        };
-        stroke(ctx, sink, layer, p, pen, (p.pos, attrs.mirrored));
+        stroke(ctx, sink, layer, p, pen);
     }
     sink.flip = None;
     sink.transform = previous;
@@ -245,13 +246,28 @@ fn drawn_cache<'a>(p: &Placed<'a>) -> Option<&'a lf_board::RenderCache> {
         .then_some(cache)
 }
 
-/// Where `draw` anchors a text that isn't side-specific on a flipped view (pcb_painter.cpp
-/// 3437-3462 for a text, 3607-3611 for a text box's text, 4082-4083 for dimension text).
-fn flipped_anchor(p: &Placed, pen: i32) -> Vector2I {
+/// The extent of the cached glyphs along the text: the stand-in for `GetTextBox`'s width in
+/// the outline font, which Leadframe doesn't have.
+fn cache_width(ctx: &Context, cache: &lf_board::RenderCache, angle: EdaAngle) -> i32 {
+    let (s, c) = (angle.sin(), angle.cos());
+    let mut range: Option<(f64, f64)> = None;
+    for chain in cache.glyphs.iter().flat_map(|g| g.polys.iter().flatten()) {
+        for (x, y) in chain_points(chain, ctx.max_error) {
+            // Along the text: a text at `angle` runs along (cos, −sin) with Y down.
+            let along = x * c - y * s;
+            let r = range.get_or_insert((along, along));
+            *r = (r.0.min(along), r.1.max(along));
+        }
+    }
+    range.map_or(0, |(lo, hi)| ki_round(hi - lo))
+}
+
+/// Where `draw` anchors a text that isn't side-specific on a flipped view, the width `width`
+/// along it for a text (pcb_painter.cpp 3441-3456; 3607-3611 for a text box's text, 4082-4083
+/// for dimension text).
+fn flipped_anchor(p: &Placed, width: i32) -> Vector2I {
     match p.flip {
         Flip::Shift => {
-            // `GetTextBox( ... ).GetWidth()`, measured in the stroke font.
-            let width = p.text.text_box(p.shown, p.pos, p.size, pen, true).size.x;
             let width = match p.text.attributes.h_align {
                 HorizAlign::Right => width.wrapping_neg(),
                 HorizAlign::Center => 0,
@@ -269,24 +285,27 @@ fn flipped_anchor(p: &Placed, pen: i32) -> Vector2I {
     }
 }
 
-/// `strokeText`: the text in the stroke font at `at`, mirrored or not, with pen width `pen`,
-/// on `layer`.
-fn stroke(
-    ctx: &Context,
-    sink: &mut Sink,
-    layer: RenderLayer,
-    p: &Placed,
-    pen: i32,
-    (at, mirrored): (Vector2I, bool),
-) {
+/// `strokeText`'s move of the restroke's anchor (pcb_painter.cpp 3304-3318): 0.16 of the pen
+/// along the text, by the justification and the mirroring `draw` toggled.
+fn restroke_fudge(p: &Placed, pen: i32) -> Vector2I {
+    let fudge = Vector2I::new(ki_round(0.16 * f64::from(pen)), 0).rotate(p.angle);
+    match (p.text.attributes.h_align, !p.text.attributes.mirrored) {
+        (HorizAlign::Left, false) | (HorizAlign::Right, true) => -fudge,
+        (HorizAlign::Right, false) | (HorizAlign::Left, true) => fudge,
+        _ => Vector2I::new(0, 0),
+    }
+}
+
+/// `strokeText`: the text in the stroke font at its position, with pen width `pen`, on
+/// `layer`.
+fn stroke(ctx: &Context, sink: &mut Sink, layer: RenderLayer, p: &Placed, pen: i32) {
     let mut laid = p.text.attributes.clone();
     laid.size = p.size;
     laid.stroke_width = pen;
-    laid.mirrored = mirrored;
     let lines = if ctx.options.as_plotted {
-        font::draw_polylines(p.shown, &laid, at, p.angle)
+        font::draw_polylines(p.shown, &laid, p.pos, p.angle)
     } else {
-        font::stroke_polylines(p.shown, &laid, at, p.angle)
+        font::stroke_polylines(p.shown, &laid, p.pos, p.angle)
     };
     if lines.is_empty() {
         return;
