@@ -851,6 +851,35 @@ mod tests {
         assert!((point_to_arc(e, m, s, (14.0, 14.0)) - (14.0f64.hypot(14.0) - 10.0)).abs() < 1e-6);
     }
 
+    /// `PCB_ARC::HitTest` and `EDA_SHAPE::hitTest`: past an end, only the round end within
+    /// half the width and the accuracy hits, however long the sweep and whichever way it turns.
+    #[test]
+    fn an_arc_is_not_hit_on_its_circle_past_its_end() {
+        let on = |deg: f64| {
+            let a = deg.to_radians();
+            (10.0 * a.cos(), 10.0 * a.sin())
+        };
+        // 270 degrees from 0 through 135 to 270, a pen of 1, either way round.
+        for (s, e) in [(on(0.0), on(270.0)), (on(270.0), on(0.0))] {
+            let arc = Prim::Arc {
+                start: s,
+                mid: on(135.0),
+                end: e,
+                half: 0.5,
+            };
+            for deg in [0.0, 90.0, 180.0, 269.0, 270.0] {
+                assert!(arc.hit(on(deg), 0.1), "{deg} degrees");
+            }
+            // 5 degrees past either end is 0.87 from it on the circle: outside 0.5 + 0.1.
+            for deg in [275.0, 355.0, 315.0] {
+                assert!(!arc.hit(on(deg), 0.1), "{deg} degrees");
+            }
+            // Within the round end.
+            assert!(arc.hit((10.55, 0.0), 0.1) && arc.hit((10.3, -0.3), 0.1));
+            assert!(!arc.hit((10.5, -0.5), 0.1));
+        }
+    }
+
     #[test]
     fn even_odd_leaves_a_hole() {
         let square = |x0: f64, s: f64| vec![(x0, x0), (x0 + s, x0), (x0 + s, x0 + s), (x0, x0 + s)];
