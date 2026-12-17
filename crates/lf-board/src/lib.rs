@@ -15,6 +15,8 @@ pub mod drill_markers;
 pub mod drill_operation;
 pub mod drill_symbol_assigner;
 pub mod eda_text;
+pub mod effective_shape;
+pub mod flashing;
 pub mod font;
 pub mod footprint;
 pub mod footprint_transform;
@@ -68,6 +70,8 @@ pub use design_settings::{
     ZoneLayerProperties,
 };
 pub use eda_text::{EdaText, HorizAlign, RenderCache, TextAttributes, VertAlign};
+pub use effective_shape::{Flash, effective_shape};
+pub use flashing::{Flashing, pad_flashes, via_flashes};
 pub use footprint::{
     BodyLayer, EmbeddedFile, EmbeddedFileType, ExtrudedBody, ExtrusionMaterial, Footprint,
     FootprintStackup, FootprintVariant, FpUnitInfo, LibId, Model3D,
