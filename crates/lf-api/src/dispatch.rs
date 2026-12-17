@@ -683,21 +683,24 @@ impl Document {
                 // A delta: only the Y sign of the frame applies, not its origin.
                 let sign = if at.resolved.frame().y_up { -1 } else { 1 };
                 let offset = Vector2I::new(coordinate("dx", *dx)?, sign * coordinate("dy", *dy)?);
-                // A group lists its members; `moved_copies` finds them, nested groups and
-                // footprints' children included, and refuses before anything is touched.
+                // `moved_copies` finds the members (nested groups and footprints' children
+                // included) and refuses before anything is touched; the board is never
+                // changed here, the commit applies the copies.
                 let moved = self
                     .board
                     .moved_copies(&[target], offset)
                     .map_err(|e| board_error(&e))?;
-                let mut ids = vec![target];
-                for (key, _) in &moved {
-                    for id in subtree(&self.board, key) {
-                        if !ids.contains(&id) {
-                            ids.push(id);
-                        }
-                    }
-                }
-                self.staged_items(ids, |board| board.move_items(&[target], offset))
+                Ok(moved
+                    .into_iter()
+                    .filter_map(|(key, after)| {
+                        let before = self.board.item(&key)?.clone();
+                        (before != after).then_some(Change {
+                            id: key,
+                            before: Some(before),
+                            after: Some(after),
+                        })
+                    })
+                    .collect())
             }
             other => Err(ApiError::internal(format!(
                 "{} is not an edit",
@@ -714,16 +717,6 @@ impl Document {
         transform: impl FnOnce(&mut Board) -> Result<(), BoardError>,
     ) -> Result<Vec<Change>, ApiError> {
         let ids = subtree(&self.board, id);
-        self.staged_items(ids, transform)
-    }
-
-    /// Runs a transform of the items `ids` and gives the changes it makes to them, putting
-    /// them back as they were.
-    fn staged_items(
-        &mut self,
-        ids: Vec<ItemId>,
-        transform: impl FnOnce(&mut Board) -> Result<(), BoardError>,
-    ) -> Result<Vec<Change>, ApiError> {
         let before: Vec<(ItemId, BoardItem)> = ids
             .iter()
             .filter_map(|k| self.board.item(k).map(|item| (*k, item.clone())))

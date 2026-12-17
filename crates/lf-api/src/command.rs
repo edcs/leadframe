@@ -82,8 +82,7 @@ pub enum Command {
     },
     /// Turn a footprint about its anchor to the absolute orientation `angle`, in degrees,
     /// counter-clockwise as KiCad shows it, in every frame. Not a delta. The stored angle is
-    /// folded into
-    /// (-180, 180]. Returns the new revision and the changed items. Errors: as
+    /// folded into (-180, 180]. Returns the new revision and the changed items. Errors: as
     /// `move_footprint`.
     RotateFootprint {
         /// A UUID, or a reference designator such as `U3`.
@@ -547,7 +546,7 @@ pub const FRAME_COMMANDS: [&str; 11] = [
 ];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
-// refuses any kind but these two with `batch_failed`.
+// refuses any kind but these three with `batch_failed`.
 /// A command that can go in a batch: `move_footprint`, `rotate_footprint` or `move_group`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "command", rename_all = "snake_case")]
