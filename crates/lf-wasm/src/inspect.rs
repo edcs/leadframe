@@ -19,8 +19,9 @@ use serde_json::{Value, json};
 
 use crate::replica::{Replica, field_text};
 
-/// How far from an item, in pixels, a point still hits it: `GENERAL_COLLECTOR_GUIDE`'s
-/// `m_accuracy`, `KiROUND( 5 * m_onePixelInIU )`.
+/// How far from an item, in CSS pixels, a point still hits it: `GENERAL_COLLECTOR_GUIDE`'s
+/// `m_accuracy`, `KiROUND( 5 * m_onePixelInIU )`. The canvas counts device pixels, so the hit
+/// test scales it by the replica's pixel ratio, as the measure tool does its snap radius.
 const HIT_TOLERANCE_PX: f64 = 5.0;
 
 /// The frame JSON gives, or the page frame for no text, `null` or a blank.
@@ -87,13 +88,19 @@ fn to_value<T: serde::Serialize>(value: &T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
-/// The options the hit test runs with: the layers shown, the active layer, and `tolerance_px`.
+/// The options the hit test runs with: the layers shown, the active layer, and `tolerance_px`
+/// in canvas pixels.
 fn hit_options(replica: &Replica, tolerance_px: f64) -> HitOptions {
     HitOptions {
         visible: replica.mask().layers.seq().into_iter().collect(),
         active_layer: replica.view().active(),
         tolerance_iu: (tolerance_px * replica.view_camera().iu_per_px).ceil() as i32,
     }
+}
+
+/// `HIT_TOLERANCE_PX` in canvas pixels.
+fn hit_tolerance(replica: &Replica) -> f64 {
+    HIT_TOLERANCE_PX * replica.pixel_ratio()
 }
 
 /// The board point under a canvas pixel, as the frame is drawn.
@@ -140,7 +147,7 @@ pub fn hits(replica: &Replica, px: f64, py: f64) -> Result<Value, String> {
     }
     let board = replica.board();
     let at = board_point(replica, px, py)?;
-    let opts = hit_options(replica, HIT_TOLERANCE_PX);
+    let opts = hit_options(replica, hit_tolerance(replica));
     let list: Vec<Value> = replica
         .scene()
         .inspector(board)
@@ -175,7 +182,7 @@ pub fn selection_candidates(replica: &Replica, px: f64, py: f64) -> Result<Value
     let camera = replica.view_camera();
     let (width, height) = replica.viewport();
     let opts = SelectOptions {
-        hit: hit_options(replica, HIT_TOLERANCE_PX),
+        hit: hit_options(replica, hit_tolerance(replica)),
         one_pixel_iu: camera.iu_per_px,
         viewport: Some((width * camera.iu_per_px, height * camera.iu_per_px)),
         high_contrast: replica.view().high_contrast,

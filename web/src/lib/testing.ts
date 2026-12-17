@@ -228,6 +228,7 @@ export class FakeViewer {
     if (this.presetActive[name]) this.viewState.active_layer = this.presetActive[name];
   }
   resize(_w: number, _h: number) {}
+  set_pixel_ratio(_r: number) {}
   render() {}
   fit() {
     this.calls.push('fit');

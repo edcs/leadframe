@@ -104,6 +104,8 @@ export interface ViewerLike {
   zoom_at(px: number, py: number, factor: number): void;
   fit(): void;
   resize(width: number, height: number): void;
+  /** Canvas pixels per CSS pixel, so the hit test reaches 5 CSS pixels. */
+  set_pixel_ratio(ratio: number): void;
   render(): void;
 }
 

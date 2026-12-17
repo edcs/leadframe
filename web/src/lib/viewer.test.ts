@@ -356,6 +356,31 @@ describe('inspection', () => {
     expect(ids(8)).not.toContain(pad.id);
   });
 
+  it('hits within five CSS pixels at a device pixel ratio of 2', () => {
+    viewer.fit();
+    const pad = padsOf('U3')[0];
+    const box = pad.bbox_mm!;
+    const y = (box.y_min + box.y_max) / 2;
+    const [cx, cy] = viewer.to_screen(box.x_max, y);
+    viewer.zoom_at(cx, cy, 8);
+    const [ex, ey] = viewer.to_screen(box.x_max, y);
+    const ids = (dx: number) => (viewer.hits(ex + dx, ey) as Hit[]).map((h) => h.id);
+    const chosen = (dx: number) => {
+      const c = viewer.selection_candidates(ex + dx, ey) as { items: Hit[]; more: Hit[] };
+      return [...c.items, ...c.more].map((h) => h.id);
+    };
+    viewer.set_pixel_ratio(2);
+    try {
+      // Canvas pixels are device pixels: 8 of them is 4 CSS pixels, within the 5.
+      expect(ids(8)).toContain(pad.id);
+      expect(chosen(8)).toContain(pad.id);
+      expect(ids(14)).not.toContain(pad.id);
+    } finally {
+      viewer.set_pixel_ratio(1);
+    }
+    expect(ids(8)).not.toContain(pad.id);
+  });
+
   it('snap finds the corners of the board outline and pad centres', () => {
     viewer.fit();
     const [cx, cy] = viewer.to_screen(100, 100);

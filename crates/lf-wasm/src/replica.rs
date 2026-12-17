@@ -92,6 +92,8 @@ pub struct Replica {
     net_settings: NetSettings,
     camera: Camera,
     viewport: (f64, f64),
+    /// Canvas (device) pixels per CSS pixel.
+    pixel_ratio: f64,
     mask: LayerMask,
     /// Layers the user hid, by canonical name; they stay hidden when a snapshot replaces the
     /// board.
@@ -126,6 +128,7 @@ impl Replica {
             net_settings: NetSettings::default(),
             camera: Camera::default(),
             viewport: (size.0.max(1.0), size.1.max(1.0)),
+            pixel_ratio: 1.0,
             mask,
             hidden: BTreeSet::new(),
             theme: ColorTheme::default(),
@@ -157,6 +160,20 @@ impl Replica {
     /// The viewport, in canvas pixels.
     pub fn viewport(&self) -> (f64, f64) {
         self.viewport
+    }
+
+    /// Canvas pixels per CSS pixel: the browser's `devicePixelRatio`.
+    pub fn pixel_ratio(&self) -> f64 {
+        self.pixel_ratio
+    }
+
+    /// Sets the canvas pixels per CSS pixel. A ratio that isn't a finite number above 0 is 1.
+    pub fn set_pixel_ratio(&mut self, ratio: f64) {
+        self.pixel_ratio = if ratio.is_finite() && ratio > 0.0 {
+            ratio
+        } else {
+            1.0
+        };
     }
 
     /// How the board is shown.
