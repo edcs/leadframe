@@ -271,6 +271,34 @@ impl LayerMesh {
             .collect()
     }
 
+    /// The outlines of the fill triangles ([`crate::view_options::fill_borders`]) of each live
+    /// span on its own, in order, with each span's run of indices and where its outline's
+    /// indices start in the result and how many there are. A span's outline is blanked with
+    /// it, and spans of different items don't cancel each other's shared edges.
+    pub(crate) fn borders_by_span(&self) -> (Mesh, Vec<(Range<u32>, u32, u32)>) {
+        let mut out = Mesh::default();
+        let mut spans = Vec::new();
+        for span in self.spans.iter().filter(|s| !s.dead) {
+            let (i0, i1) = (span.indices.0, span.indices.1);
+            let piece = crate::view_options::fill_borders(
+                &self.mesh.vertices,
+                &self.mesh.indices[i0 as usize..i1 as usize],
+            );
+            let (base, at) = (out.vertices.len() as u32, out.indices.len() as u32);
+            out.vertices.extend_from_slice(&piece.vertices);
+            if !piece.offsets.is_empty() || !out.offsets.is_empty() {
+                out.offsets
+                    .resize(base as usize, crate::tessellate::NO_OFFSET);
+                out.offsets.extend_from_slice(&piece.offsets);
+                out.offsets
+                    .resize(out.vertices.len(), crate::tessellate::NO_OFFSET);
+            }
+            out.indices.extend(piece.indices.iter().map(|i| i + base));
+            spans.push((i0..i1, at, piece.indices.len() as u32));
+        }
+        (out, spans)
+    }
+
     /// The triangles with each text reflected across its flip axis.
     pub(super) fn flipped(&self) -> Mesh {
         let mut out = Mesh::default();
@@ -291,7 +319,7 @@ impl Scene {
     ///
     /// A call with the items of the preview set draws nothing: the copies drawn last are
     /// shifted to the new offset ([`Preview::shift`]), which the renderer does on the GPU, and
-    /// the move isn't checked. Once no call has come for [`PREVIEW_SETTLE_MS`], the next
+    /// the move isn't checked; [`Scene::generation`] doesn't change, so the caller redraws. Once no call has come for [`PREVIEW_SETTLE_MS`], the next
     /// [`Scene::step`] draws them again at the offset itself (as [`Scene::settle_preview`]
     /// does), so a drag that has stopped draws what the committed move would; until then
     /// `step` reports work pending.
@@ -307,21 +335,13 @@ impl Scene {
         if let Some(p) = &mut self.preview
             && p.ids == ids
         {
-            if p.offset != offset {
-                p.offset = offset;
-                self.generation = next_stamp();
-            }
+            // Only the renderer's shift changes: not the scene's generation, which would have a
+            // renderer check every mesh and the emphasis again.
+            p.offset = offset;
             p.set_at = crate::clock::now_ms();
             return;
         }
-        let Ok(moved) = board.moved_copies(ids, offset) else {
-            return;
-        };
-        let owners: Vec<ItemId> = moved
-            .iter()
-            .map(|(id, _)| *id)
-            .filter(|id| !self.parents.contains_key(id))
-            .collect();
+        let previous = self.preview.take();
         self.preview = Some(Preview {
             layers: BTreeMap::new(),
             hidden: Vec::new(),
@@ -330,36 +350,59 @@ impl Scene {
             offset,
             drawn_offset: offset,
             set_at: crate::clock::now_ms(),
-            copies: moved.into_iter().collect(),
-            owners,
+            copies: HashMap::new(),
+            owners: Vec::new(),
             names: Vec::new(),
             stamp: 0,
             hidden_stamp: 0,
         });
-        self.draw_preview(board);
-        self.hide_preview();
+        if !self.rebuild_preview(board, offset) {
+            self.preview = previous;
+        }
     }
 
-    /// Draws a shifted preview's copies again at its offset, so it draws exactly what the
-    /// committed move would. Gives whether it drew. A move the board now refuses puts the
-    /// preview back at the offset it was drawn at.
-    pub fn settle_preview(&mut self, board: &Board) -> bool {
+    /// Takes the preview's copies from the board again, moved by `offset`, draws them and works
+    /// out what they hide. Gives `false`, changing nothing, when the board refuses the move or
+    /// none of the items is left.
+    fn rebuild_preview(&mut self, board: &Board, offset: Vector2I) -> bool {
+        let Some(p) = &self.preview else {
+            return false;
+        };
+        let moved = match board.moved_copies(&p.ids, offset) {
+            Ok(moved) if !moved.is_empty() => moved,
+            _ => return false,
+        };
+        let owners: Vec<ItemId> = moved
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| !self.parents.contains_key(id))
+            .collect();
         let Some(p) = &mut self.preview else {
+            return false;
+        };
+        p.copies = moved.into_iter().collect();
+        p.owners = owners;
+        p.drawn_offset = offset;
+        self.draw_preview(board);
+        self.hide_preview();
+        true
+    }
+
+    /// Draws a shifted preview's copies again at its offset, taken from the board afresh, so it
+    /// draws exactly what the committed move would. Gives whether it drew. A move the board
+    /// now refuses puts the preview back at the offset it was drawn at.
+    pub fn settle_preview(&mut self, board: &Board) -> bool {
+        let Some(p) = &self.preview else {
             return false;
         };
         if p.shift() == Vector2I::default() {
             return false;
         }
-        match board.moved_copies(&p.ids, p.offset) {
-            Ok(moved) if !moved.is_empty() => {
-                p.copies = moved.into_iter().collect();
-                p.drawn_offset = p.offset;
-                self.draw_preview(board);
-            }
-            _ => {
-                p.offset = p.drawn_offset;
-                self.generation = next_stamp();
-            }
+        let offset = p.offset;
+        if !self.rebuild_preview(board, offset)
+            && let Some(p) = &mut self.preview
+        {
+            p.offset = p.drawn_offset;
         }
         true
     }
@@ -397,12 +440,16 @@ impl Scene {
         self.preview.as_ref()
     }
 
-    /// Draws the preview's copies again, and works out what it hides again, after the scene's
-    /// meshes or its names changed.
+    /// Takes the preview's copies from the board again, draws them and works out what they hide
+    /// again, after the board, the scene's meshes or its names changed: an edit to a dragged
+    /// item shows in the preview, and the preview ends when the board refuses the move or the
+    /// items are gone. The copies stay at the offset they were drawn at.
     pub(super) fn refresh_preview(&mut self, board: &Board) {
-        if self.preview.is_some() {
-            self.draw_preview(board);
-            self.hide_preview();
+        let Some(p) = &self.preview else {
+            return;
+        };
+        if !self.rebuild_preview(board, p.drawn_offset) {
+            self.clear_preview();
         }
     }
 

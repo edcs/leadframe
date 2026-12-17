@@ -33,8 +33,9 @@
 //! `Queue::write_buffer`, again after any upload of their layer, and written back when the
 //! preview ends. The preview's own meshes, the moved copies, draw right after each layer's
 //! mesh (and its emphasised copies after the layer's emphasised items), at its depth, so a
-//! preview frame draws what the committed move would. A mesh cut into chunks, or a zone
-//! layer's fill outlines, can't be written into and is built again whole.
+//! preview frame draws what the committed move would. A mesh cut into chunks has each run
+//! written in the chunks it spans, and a zone layer's fill outlines are built a span at a time
+//! so a span's outline is blanked with it: nothing is uploaded whole during a preview.
 //! A preview shifted from where its copies were drawn ([`crate::Preview::shift`]) draws them
 //! through a second view uniform, the camera moved back by the shift, so a drag frame of the
 //! same items uploads nothing.
@@ -113,10 +114,10 @@ fn zero_offsets(device: &wgpu::Device, count: u64) -> wgpu::Buffer {
     })
 }
 
-/// The selected groups' boxes on the GPU, and the emphasis generation, scene generation and
-/// name size they were built for.
+/// The selected groups' boxes on the GPU, and the emphasis generation, scene generation, name
+/// size and preview shift they were built for.
 struct GroupBoxes {
-    key: (u64, u64, i32),
+    key: (u64, u64, i32, (i32, i32)),
     chunks: Vec<GpuChunk>,
 }
 
@@ -242,30 +243,49 @@ fn draw_chunks(
     }
 }
 
-/// `indices`, a layer mesh's laid out in `order`, with the runs `blank` of the mesh's indices
-/// blanked: each triangle made of one vertex, which draws nothing.
-fn blanked<'a>(
-    mesh: &LayerMesh,
-    indices: &'a [u32],
-    blank: &[Range<u32>],
-    order: IndexOrder,
-) -> std::borrow::Cow<'a, [u32]> {
-    if blank.is_empty() {
-        return std::borrow::Cow::Borrowed(indices);
-    }
-    let mut out = indices.to_vec();
-    for placed in mesh.placed(blank, order) {
-        let (at, len) = (
-            placed.at as usize,
-            (placed.from.end - placed.from.start) as usize,
-        );
-        if let Some(run) = out.get_mut(at..at + len)
-            && let Some(&first) = run.first()
-        {
-            run.fill(first);
+/// The runs `hidden` of a layer mesh's indices where they lie in its GPU form `gpu`: each
+/// one's place in the indices uploaded and what is there.
+fn blank_runs(gpu: &GpuMesh, mesh: &LayerMesh, hidden: &[Range<u32>]) -> Vec<(u32, Vec<u32>)> {
+    // What the upload holds from `at` on, for `len` indices.
+    let uploaded = |at: u32, len: u32| -> Option<Vec<u32>> {
+        let kept = gpu.kept.as_ref()?;
+        let mut out = Vec::with_capacity(len as usize);
+        while (out.len() as u32) < len {
+            let (k, local) = gpu.chunk_of(at + out.len() as u32);
+            let chunk = kept.get(k)?;
+            let n = ((chunk.len() as u32 - local).min(len - out.len() as u32)) as usize;
+            out.extend_from_slice(&chunk[local as usize..local as usize + n]);
         }
+        Some(out)
+    };
+    match &gpu.layout {
+        Some(Layout::Order(order)) => mesh
+            .placed(hidden, *order)
+            .into_iter()
+            .filter_map(|p| {
+                let len = p.from.end - p.from.start;
+                let restore = match &gpu.kept {
+                    Some(_) => uploaded(p.at, len)?,
+                    None => mesh.indices()[p.from.start as usize..p.from.end as usize]
+                        .iter()
+                        .map(|i| (i64::from(*i) + p.shift) as u32)
+                        .collect(),
+                };
+                Some((p.at, restore))
+            })
+            .collect(),
+        Some(Layout::Spans(spans)) => spans
+            .iter()
+            .filter(|(from, _, len)| {
+                *len > 0
+                    && hidden
+                        .iter()
+                        .any(|r| r.start <= from.start && from.end <= r.end)
+            })
+            .filter_map(|(_, at, len)| Some((*at, uploaded(*at, *len)?)))
+            .collect(),
+        None => Vec::new(),
     }
-    std::borrow::Cow::Owned(out)
 }
 
 /// How long `read_pixels` waits for the GPU before giving up.
@@ -331,9 +351,37 @@ struct LayerUniform {
 struct GpuMesh {
     stamp: u64,
     chunks: Vec<GpuChunk>,
-    /// How its one chunk's indices lie against the scene mesh's, so runs of them can be
-    /// blanked in place; `None` for a mesh cut into chunks or one derived from the whole mesh.
-    order: Option<IndexOrder>,
+    /// For a scene layer's form: how runs of the layer mesh's indices lie in the indices
+    /// uploaded (the chunks' in order), so a drag preview can blank them in place.
+    layout: Option<Layout>,
+    /// Each chunk's indices as uploaded, kept when they can't be worked out from the scene's
+    /// mesh: a mesh cut into chunks (whose vertices are numbered again in each) and fill
+    /// outlines.
+    kept: Option<Vec<Vec<u32>>>,
+}
+
+impl GpuMesh {
+    /// The chunk that holds position `at` of the indices uploaded, and where in it.
+    fn chunk_of(&self, at: u32) -> (usize, u32) {
+        let mut start = 0;
+        for (k, chunk) in self.chunks.iter().enumerate() {
+            if at < start + chunk.count {
+                return (k, at - start);
+            }
+            start += chunk.count;
+        }
+        (self.chunks.len(), 0)
+    }
+}
+
+/// How a scene layer's runs of indices lie in one of its GPU forms.
+#[derive(Debug, Clone, PartialEq)]
+enum Layout {
+    /// As [`LayerMesh::placed`] lays them out in this order.
+    Order(IndexOrder),
+    /// Fill outlines built a span at a time: each live span's run of the mesh's indices, and
+    /// where its outline's indices start in the upload and how many there are.
+    Spans(Vec<(Range<u32>, u32, u32)>),
 }
 
 /// The runs of a scene layer's GPU mesh blanked for a drag preview.
@@ -341,10 +389,8 @@ struct Blanked {
     /// The GPU mesh's stamp, and the preview's [`crate::Preview::hidden_stamp`].
     stamp: u64,
     hidden: u64,
-    /// Each run written in place: where in the chunk's indices, and what was there.
-    writes: Vec<(u32, Vec<u32>)>,
-    /// The mesh was built again whole with the runs blanked, as it can't be written into.
-    whole: bool,
+    /// Each run written: its chunk, where in the chunk's indices, and what was there.
+    writes: Vec<(usize, u32, Vec<u32>)>,
 }
 
 /// One vertex buffer and index buffer of a layer mesh.
@@ -481,8 +527,10 @@ pub struct Renderer {
     overlay: Overlay,
     /// The overlay's runs on the GPU, and the zoom and side they were built for.
     overlay_runs: Option<OverlayRuns>,
-    /// Layer meshes uploaded whole, for [`Renderer::uploads_since`].
-    layer_uploads: u64,
+    /// Scene layers' meshes and their forms uploaded whole, for [`Renderer::uploads_since`].
+    layer_uploads: std::cell::Cell<u64>,
+    /// For tests: the largest buffer the renderer makes, below the device's limit.
+    buffer_limit: Option<u64>,
     /// The drag preview's meshes, by the key of the scene mesh each draws after.
     preview_meshes: HashMap<GpuKey, Vec<GpuChunk>>,
     /// The preview's reference images.
@@ -783,7 +831,8 @@ impl Renderer {
             image_uploads: 0,
             overlay: Overlay::default(),
             overlay_runs: None,
-            layer_uploads: 0,
+            layer_uploads: std::cell::Cell::new(0),
+            buffer_limit: None,
             preview_meshes: HashMap::new(),
             preview_images: Vec::new(),
             hidden_images: HashSet::new(),
@@ -803,10 +852,24 @@ impl Renderer {
         }
     }
 
-    /// How many layer meshes have been uploaded whole since the count was `mark`: a test
-    /// counter (`uploads_since(0)` gives the count).
+    /// How many scene layer meshes, or their reflections or fill outlines, have been uploaded
+    /// whole since the count was `mark`: a test counter (`uploads_since(0)` gives the count).
     pub fn uploads_since(&self, mark: u64) -> usize {
-        self.layer_uploads.saturating_sub(mark) as usize
+        self.layer_uploads.get().saturating_sub(mark) as usize
+    }
+
+    /// For tests: caps the buffers the renderer makes at `limit` bytes (`None`: the device's
+    /// limit), so meshes are cut into chunks as a much larger board's would be. Meshes already
+    /// uploaded keep their chunks.
+    #[doc(hidden)]
+    pub fn set_buffer_limit(&mut self, limit: Option<u64>) {
+        self.buffer_limit = limit;
+    }
+
+    /// The largest buffer the renderer makes.
+    fn limit(&self) -> u64 {
+        let device = self.device.limits().max_buffer_size;
+        self.buffer_limit.map_or(device, |l| l.min(device))
     }
 
     /// The frame size in pixels.
@@ -1251,7 +1314,7 @@ impl Renderer {
             self.emphasis_built.remove(&layer);
             self.drop_emphasis(layer);
         }
-        let limit = self.device.limits().max_buffer_size;
+        let limit = self.limit();
         let layers: Vec<(RenderLayer, u64)> = scene
             .mesh_layers()
             .filter_map(|l| scene.mesh(l).map(|m| (l, m.stamp())))
@@ -1296,7 +1359,8 @@ impl Renderer {
                     GpuMesh {
                         stamp,
                         chunks,
-                        order: None,
+                        layout: None,
+                        kept: None,
                     },
                 );
                 self.mesh_generation += 1;
@@ -1320,7 +1384,7 @@ impl Renderer {
     /// Builds the text layers' reflections for a view from the back, again whenever a text
     /// layer's mesh changes.
     fn update_flipped(&mut self, scene: &Scene) {
-        let limit = self.device.limits().max_buffer_size;
+        let limit = self.limit();
         let before = self.meshes.len();
         self.meshes.retain(|k, _| match k {
             GpuKey::Flipped(l) => scene.mesh(*l).is_some(),
@@ -1343,19 +1407,8 @@ impl Renderer {
             }
             // A layer whose texts are all gone keeps an empty mesh at its stamp, which draws
             // nothing and isn't reflected again every frame.
-            let (chunks, order) = self.build_form(scene, key, &[], limit);
-            if self
-                .meshes
-                .insert(
-                    key,
-                    GpuMesh {
-                        stamp,
-                        chunks,
-                        order,
-                    },
-                )
-                .is_none()
-            {
+            let gpu = self.build_form(scene, key, stamp, limit);
+            if self.meshes.insert(key, gpu).is_none() {
                 self.mesh_generation += 1;
                 self.view_meshes += 1;
             }
@@ -1365,7 +1418,7 @@ impl Renderer {
     /// Builds the zone layers' fill outlines for [`ZoneDisplay::Outline`], again whenever a
     /// zone layer's mesh changes.
     fn update_borders(&mut self, scene: &Scene) {
-        let limit = self.device.limits().max_buffer_size;
+        let limit = self.limit();
         let before = self.meshes.len();
         self.meshes.retain(|k, _| match k {
             GpuKey::Borders(l) => scene.mesh(*l).is_some(),
@@ -1391,19 +1444,8 @@ impl Renderer {
                 continue;
             }
             let stamp = mesh.stamp();
-            let (chunks, order) = self.build_form(scene, key, &[], limit);
-            if self
-                .meshes
-                .insert(
-                    key,
-                    GpuMesh {
-                        stamp,
-                        chunks,
-                        order,
-                    },
-                )
-                .is_none()
-            {
+            let gpu = self.build_form(scene, key, stamp, limit);
+            if self.meshes.insert(key, gpu).is_none() {
                 self.mesh_generation += 1;
                 self.view_meshes += 1;
             }
@@ -1436,10 +1478,13 @@ impl Renderer {
         }
         // The scene's generation covers a renamed group and a changed membership, which
         // change no mesh.
+        // A drag preview's shift moves a dragged group's box without a new generation.
+        let shift = scene.preview().map(|p| p.shift()).unwrap_or_default();
         let key = (
             self.emphasis_generation,
             scene.generation(),
             group_text_size(camera.iu_per_px),
+            (shift.x, shift.y),
         );
         if self.group_boxes.as_ref().is_some_and(|b| b.key == key) {
             return;
@@ -1449,7 +1494,7 @@ impl Renderer {
         let chunks = if mesh.indices.is_empty() {
             Vec::new()
         } else {
-            let limit = self.device.limits().max_buffer_size;
+            let limit = self.limit();
             self.upload_chunks(&mesh.vertices, &mesh.offsets, &mesh.indices, limit)
         };
         self.group_boxes = Some(GroupBoxes { key, chunks });
@@ -1466,7 +1511,7 @@ impl Renderer {
         if self.overlay_runs.as_ref().is_some_and(|o| o.key == key) {
             return;
         }
-        let limit = self.device.limits().max_buffer_size;
+        let limit = self.limit();
         let runs = self
             .overlay
             .runs(camera.iu_per_px, camera.mirrored)
@@ -1559,7 +1604,7 @@ impl Renderer {
         if self.meshes.len() != before {
             self.mesh_generation += 1;
         }
-        let limit = self.device.limits().max_buffer_size;
+        let limit = self.limit();
         for layer in scene.mesh_layers() {
             let Some(mesh) = scene.mesh(layer) else {
                 continue;
@@ -1579,20 +1624,8 @@ impl Renderer {
                 continue;
             }
             let stamp = mesh.stamp();
-            let (chunks, order) = self.build_form(scene, key, &[], limit);
-            self.layer_uploads += 1;
-            if self
-                .meshes
-                .insert(
-                    key,
-                    GpuMesh {
-                        stamp,
-                        chunks,
-                        order,
-                    },
-                )
-                .is_none()
-            {
+            let gpu = self.build_form(scene, key, stamp, limit);
+            if self.meshes.insert(key, gpu).is_none() {
                 self.mesh_generation += 1;
             }
         }
@@ -1604,71 +1637,116 @@ impl Renderer {
     }
 
     /// A scene layer's GPU form `key` (its mesh, the reflection of its texts or the outlines
-    /// of its fills) built from the scene, with the runs `blank` of the layer mesh's indices
-    /// blanked, and how its indices lie against the mesh's when they can be written in place.
-    fn build_form(
-        &self,
-        scene: &Scene,
-        key: GpuKey,
-        blank: &[Range<u32>],
-        limit: u64,
-    ) -> (Vec<GpuChunk>, Option<IndexOrder>) {
+    /// of its fills, a span at a time) built from the scene at `stamp`, with how runs of the
+    /// layer mesh's indices lie in it. Counted in [`Renderer::uploads_since`].
+    fn build_form(&self, scene: &Scene, key: GpuKey, stamp: u64, limit: u64) -> GpuMesh {
+        let empty = GpuMesh {
+            stamp,
+            chunks: Vec::new(),
+            layout: None,
+            kept: None,
+        };
         let (GpuKey::Layer(layer) | GpuKey::Flipped(layer) | GpuKey::Borders(layer)) = key else {
-            return (Vec::new(), None);
+            return empty;
         };
         let Some(mesh) = scene.mesh(layer) else {
-            return (Vec::new(), None);
+            return empty;
         };
-        let fits = |vertices: usize, indices: usize| mesh_split::fits(vertices, indices, limit);
-        match key {
+        self.layer_uploads.set(self.layer_uploads.get() + 1);
+        let (chunks, kept, layout) = match key {
             GpuKey::Layer(_) => match mesh.lod_runs() {
                 None => {
-                    let indices = blanked(mesh, mesh.indices(), blank, IndexOrder::Mesh);
-                    let order =
-                        fits(mesh.vertices().len(), indices.len()).then_some(IndexOrder::Mesh);
-                    let chunks =
-                        self.upload_chunks(mesh.vertices(), mesh.offsets(), &indices, limit);
-                    (chunks, order)
+                    let (chunks, kept) = self.upload_form(
+                        mesh.vertices(),
+                        mesh.offsets(),
+                        mesh.indices(),
+                        None,
+                        limit,
+                    );
+                    (chunks, kept, Layout::Order(IndexOrder::Mesh))
                 }
                 Some(LodRuns { indices, runs }) => {
-                    let indices = blanked(mesh, &indices, blank, IndexOrder::Lod);
-                    let order =
-                        fits(mesh.vertices().len(), indices.len()).then_some(IndexOrder::Lod);
-                    let chunks = self.upload_lod_chunks(
+                    let (chunks, kept) = self.upload_form(
                         mesh.vertices(),
                         mesh.offsets(),
                         &indices,
-                        runs,
+                        Some(runs),
                         limit,
                     );
-                    (chunks, order)
+                    (chunks, kept, Layout::Order(IndexOrder::Lod))
                 }
             },
             GpuKey::Flipped(_) => {
                 let Some(flipped) = scene.flipped(layer).filter(|m| !m.indices.is_empty()) else {
-                    return (Vec::new(), None);
+                    return empty;
                 };
-                let indices = blanked(mesh, &flipped.indices, blank, IndexOrder::Live);
-                let order = fits(flipped.vertices.len(), indices.len()).then_some(IndexOrder::Live);
-                let chunks =
-                    self.upload_chunks(&flipped.vertices, &flipped.offsets, &indices, limit);
-                (chunks, order)
+                let (chunks, kept) = self.upload_form(
+                    &flipped.vertices,
+                    &flipped.offsets,
+                    &flipped.indices,
+                    None,
+                    limit,
+                );
+                (chunks, kept, Layout::Order(IndexOrder::Live))
             }
             _ => {
-                let indices = blanked(mesh, mesh.indices(), blank, IndexOrder::Mesh);
-                let borders = fill_borders(mesh.vertices(), &indices);
+                let (borders, spans) = mesh.borders_by_span();
                 if borders.indices.is_empty() {
-                    return (Vec::new(), None);
+                    return empty;
                 }
-                let chunks = self.upload_chunks(
+                let (chunks, kept) = self.upload_form(
                     &borders.vertices,
                     &borders.offsets,
                     &borders.indices,
+                    None,
                     limit,
                 );
-                (chunks, None)
+                // Restoring an outline's run needs its indices: they aren't the mesh's.
+                let kept = kept.or_else(|| Some(vec![borders.indices]));
+                (chunks, kept, Layout::Spans(spans))
+            }
+        };
+        GpuMesh {
+            stamp,
+            chunks,
+            layout: Some(layout),
+            kept,
+        }
+    }
+
+    /// A mesh as one chunk (with its levels of detail `runs`, if any), or as several when it
+    /// is too big for one buffer, with each chunk's indices kept, as they are numbered again.
+    fn upload_form(
+        &self,
+        vertices: &[[f32; 2]],
+        offsets: &[Offset],
+        indices: &[u32],
+        runs: Option<Vec<(f64, u32)>>,
+        limit: u64,
+    ) -> (Vec<GpuChunk>, Option<Vec<Vec<u32>>>) {
+        if mesh_split::fits(vertices.len(), indices.len(), limit) {
+            let mut chunk = self.upload_chunk(vertices, offsets, indices);
+            chunk.lods = runs.unwrap_or_default();
+            return (vec![chunk], None);
+        }
+        // Too big for one buffer: each level's run on its own, cut to fit.
+        let runs = runs.unwrap_or_else(|| vec![(0.0, indices.len() as u32)]);
+        let levels = runs.len() > 1 || runs.first().is_some_and(|(lod, _)| *lod != 0.0);
+        let (mut chunks, mut kept) = (Vec::new(), Vec::new());
+        let mut first = 0;
+        for (lod, end) in runs {
+            let run = &indices[first as usize..end as usize];
+            first = end;
+            for piece in mesh_split::split_mesh(vertices, offsets, run, limit) {
+                let mut chunk = self.upload_chunk(&piece.vertices, &piece.offsets, &piece.indices);
+                if levels {
+                    chunk.lods = vec![(lod, chunk.count)];
+                }
+                chunks.push(chunk);
+                kept.push(piece.indices);
             }
         }
+        (chunks, Some(kept))
     }
 
     /// Keeps the drag preview's meshes built for the preview, the zone display mode, the side
@@ -1689,12 +1767,15 @@ impl Renderer {
         }
         self.preview_for = key;
         let before: HashSet<GpuKey> = self.preview_meshes.keys().copied().collect();
-        let had_images = !self.preview_images.is_empty();
+        let image_layers = |images: &[GpuImage]| -> HashSet<RenderLayer> {
+            images.iter().map(|i| i.layer).collect()
+        };
+        let had_images = image_layers(&self.preview_images);
         self.preview_meshes.clear();
         self.preview_images.clear();
         self.hidden_images.clear();
         if let Some(preview) = scene.preview() {
-            let limit = self.device.limits().max_buffer_size;
+            let limit = self.limit();
             let resolved = (!emphasis.is_empty()).then(|| Resolved::new(scene, emphasis));
             for (&layer, mesh) in preview.layers() {
                 if mesh.indices().is_empty() {
@@ -1709,7 +1790,8 @@ impl Renderer {
                 let built = match (layer, zones) {
                     (RenderLayer::Zone(_), ZoneDisplay::Hidden) => None,
                     (RenderLayer::Zone(_), ZoneDisplay::Outline) => {
-                        let borders = fill_borders(mesh.vertices(), mesh.indices());
+                        // A span at a time, as the scene's layer draws them.
+                        let (borders, _) = mesh.borders_by_span();
                         (!borders.indices.is_empty()).then(|| {
                             let chunks = self.upload_chunks(
                                 &borders.vertices,
@@ -1776,15 +1858,18 @@ impl Renderer {
                 .collect();
         }
         let after: HashSet<GpuKey> = self.preview_meshes.keys().copied().collect();
-        if before != after || had_images != !self.preview_images.is_empty() {
+        // The draw list has an images draw for each layer with images, the preview's included.
+        if before != after || had_images != image_layers(&self.preview_images) {
             self.mesh_generation += 1;
         }
     }
 
     /// Blanks the runs of the scene's meshes a drag preview hides, in the index buffers they
-    /// are in, and puts back those it no longer hides. A run is blanked again after its mesh
-    /// is uploaded again. No mesh's stamp changes. A mesh that can't be written into (one cut
-    /// into chunks, or a zone layer's fill outlines) is built again whole instead.
+    /// are in (each triangle made of vertex 0, which draws nothing), and puts back those it no
+    /// longer hides. A run is blanked again after its mesh is uploaded again. No mesh's stamp
+    /// changes, and nothing is uploaded whole: a mesh cut into chunks has each run written in
+    /// the chunks it spans, and a zone layer's fill outlines, built a span at a time, have the
+    /// hidden spans' outlines blanked.
     fn update_blanks(&mut self, scene: &Scene) {
         if self.blanked.is_empty() && scene.preview().is_none() {
             return;
@@ -1815,7 +1900,6 @@ impl Renderer {
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        let limit = self.device.limits().max_buffer_size;
         for key in keys {
             let now = wanted.get(&key).copied();
             if let Some(b) = self.blanked.get(&key)
@@ -1825,7 +1909,7 @@ impl Renderer {
                 continue;
             }
             if let Some(old) = self.blanked.remove(&key) {
-                self.unblank(scene, key, old, limit);
+                self.unblank(key, old);
             }
             let (
                 Some(stamp),
@@ -1834,94 +1918,53 @@ impl Renderer {
             else {
                 continue;
             };
-            let blank = &runs[&layer];
-            let gpu = self.meshes.get(&key);
-            let order = gpu.and_then(|m| m.order);
-            let chunk = gpu.and_then(|m| m.chunks.first());
-            let done = match (order, chunk, scene.mesh(layer)) {
-                (Some(order), Some(chunk), Some(mesh)) => {
-                    let mut writes = Vec::new();
-                    for placed in mesh.placed(blank, order) {
-                        let restore: Vec<u32> = mesh.indices()
-                            [placed.from.start as usize..placed.from.end as usize]
-                            .iter()
-                            .map(|i| (i64::from(*i) + placed.shift) as u32)
-                            .collect();
-                        let Some(&first) = restore.first() else {
-                            continue;
-                        };
-                        let fill = vec![first; restore.len()];
-                        self.queue.write_buffer(
-                            &chunk.indices,
-                            u64::from(placed.at) * 4,
-                            bytemuck::cast_slice(&fill),
-                        );
-                        writes.push((placed.at, restore));
-                    }
-                    Blanked {
-                        stamp,
-                        hidden,
-                        writes,
-                        whole: false,
-                    }
-                }
-                _ => {
-                    let (chunks, order) = self.build_form(scene, key, blank, limit);
-                    if matches!(key, GpuKey::Layer(_)) {
-                        self.layer_uploads += 1;
-                    }
-                    self.meshes.insert(
-                        key,
-                        GpuMesh {
-                            stamp,
-                            chunks,
-                            order,
-                        },
-                    );
-                    Blanked {
-                        stamp,
-                        hidden,
-                        writes: Vec::new(),
-                        whole: true,
-                    }
-                }
+            let (Some(gpu), Some(mesh)) = (self.meshes.get(&key), scene.mesh(layer)) else {
+                continue;
             };
-            self.blanked.insert(key, done);
+            let mut writes = Vec::new();
+            for (at, restore) in blank_runs(gpu, mesh, &runs[&layer]) {
+                // A run may span chunks: each part is written in its own.
+                let mut done = 0;
+                while done < restore.len() {
+                    let (k, local) = gpu.chunk_of(at + done as u32);
+                    let Some(chunk) = gpu.chunks.get(k) else {
+                        break;
+                    };
+                    let n = ((chunk.count - local) as usize).min(restore.len() - done);
+                    let part = restore[done..done + n].to_vec();
+                    self.queue.write_buffer(
+                        &chunk.indices,
+                        u64::from(local) * 4,
+                        bytemuck::cast_slice(&vec![0u32; n]),
+                    );
+                    writes.push((k, local, part));
+                    done += n;
+                }
+            }
+            self.blanked.insert(
+                key,
+                Blanked {
+                    stamp,
+                    hidden,
+                    writes,
+                },
+            );
         }
     }
 
     /// Puts back what `old` blanked in `key`'s mesh, unless the mesh was uploaded again since.
-    fn unblank(&mut self, scene: &Scene, key: GpuKey, old: Blanked, limit: u64) {
-        let Some(mesh) = self.meshes.get(&key) else {
+    fn unblank(&mut self, key: GpuKey, old: Blanked) {
+        let Some(mesh) = self.meshes.get(&key).filter(|m| m.stamp == old.stamp) else {
             return;
         };
-        if mesh.stamp != old.stamp {
-            return;
-        }
-        if old.whole {
-            let (chunks, order) = self.build_form(scene, key, &[], limit);
-            if matches!(key, GpuKey::Layer(_)) {
-                self.layer_uploads += 1;
+        for (k, at, restore) in &old.writes {
+            if let Some(chunk) = mesh.chunks.get(*k) {
+                self.queue.write_buffer(
+                    &chunk.indices,
+                    u64::from(*at) * 4,
+                    bytemuck::cast_slice(restore),
+                );
             }
-            self.meshes.insert(
-                key,
-                GpuMesh {
-                    stamp: old.stamp,
-                    chunks,
-                    order,
-                },
-            );
-            return;
-        }
-        let Some(chunk) = mesh.chunks.first() else {
-            return;
-        };
-        for (at, restore) in &old.writes {
-            self.queue.write_buffer(
-                &chunk.indices,
-                u64::from(*at) * 4,
-                bytemuck::cast_slice(restore),
-            );
         }
     }
 

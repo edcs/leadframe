@@ -1020,6 +1020,7 @@ impl Sized {
 impl Drop for Sized {
     fn drop(&mut self) {
         self.0.resize((64, 64));
+        self.0.set_buffer_limit(None);
     }
 }
 
@@ -1088,18 +1089,10 @@ fn preview_matches_commit_from(from_back: bool) {
         .map(|e| r.frame(&scene, &camera, &opts, e))
         .into();
 
+    // A commit ends the preview first: a preview set over the board takes its copies from it.
+    scene.clear_preview();
     board.move_items(&[id], offset).expect("the move fits");
     scene.update_items(&board, &[id]);
-    // Still previewed: the committed items hide, and the copies draw over them.
-    for (k, e) in [&plain, &selected].into_iter().enumerate() {
-        let frame = r.frame(&scene, &camera, &opts, e);
-        assert_eq!(
-            pixels_differing(&previewed[k], &frame),
-            0,
-            "emphasis {k}, previewed over the commit"
-        );
-    }
-    scene.clear_preview();
     for (k, e) in [&plain, &selected].into_iter().enumerate() {
         let frame = r.frame(&scene, &camera, &opts, e);
         assert_eq!(
@@ -1219,9 +1212,9 @@ fn preview_follows_a_name_relayout() {
     assert!(scene.lay_out_now(&board, zoomed.viewport(view), zoomed.view_scale()));
     assert_ne!(scene.preview().expect("a preview").hidden(), &hidden[..]);
     let previewed = r.frame(&scene, &zoomed, &opts, &emphasis);
+    scene.clear_preview();
     board.move_items(&[id], offset).expect("the move fits");
     scene.update_items(&board, &[id]);
-    scene.clear_preview();
     let committed = r.frame(&scene, &zoomed, &opts, &emphasis);
     assert_eq!(pixels_differing(&previewed, &committed), 0);
 }
@@ -1275,10 +1268,14 @@ fn vcu118_preview_frame_time() {
             selected: [id].into(),
             ..Default::default()
         };
+        // Gives how long `Renderer::draw` took on the CPU, before the read back.
         let mut frame = |scene: &Scene| {
+            let start = Instant::now();
             r.draw(scene, &camera, &LayerMask::all(), &opts, &emphasis)
                 .expect("a frame");
+            let drawn = ms(start);
             r.read_pixels().expect("the frame's pixels");
+            drawn
         };
         frame(&scene);
         let offset = |k: i32| Vector2I::new(mm_to_iu(0.1) * k, mm_to_iu(0.05) * k);
@@ -1292,14 +1289,15 @@ fn vcu118_preview_frame_time() {
         let first_frame = ms(start);
         let draws = scene.preview_draws();
         let (mut plain, mut shifts, mut frames) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut plain_draw, mut shift_draw) = (Vec::new(), Vec::new());
         for k in 2..=22 {
             let start = Instant::now();
-            frame(&scene);
+            plain_draw.push(frame(&scene));
             plain.push(ms(start));
             let start = Instant::now();
             scene.set_preview(&board, &[id], offset(k));
             shifts.push(ms(start));
-            frame(&scene);
+            shift_draw.push(frame(&scene));
             frames.push(ms(start));
         }
         assert_eq!(scene.preview_draws(), draws, "a shift draws nothing");
@@ -1312,9 +1310,12 @@ fn vcu118_preview_frame_time() {
             "drag of a {pads}-pad footprint on VCU118: moved_copies {copies:.3} ms, first \
              set_preview {first:.3} ms ({first_frame:.3} ms with its frame), then (medians) \
              set_preview {shift:.3} ms, with its frame {:.3} ms, a frame with nothing changed \
-             {:.3} ms; settling {settle:.3} ms",
+             {:.3} ms; Renderer::draw on the CPU {:.3} ms after a shift, {:.3} ms with nothing \
+             changed; settling {settle:.3} ms",
             median(&mut frames),
-            median(&mut plain)
+            median(&mut plain),
+            median(&mut shift_draw),
+            median(&mut plain_draw)
         );
         largest_shift.get_or_insert(shift);
     }
@@ -1365,15 +1366,319 @@ fn a_shifted_preview_settles_to_the_commit() {
     );
     assert_eq!(scene.step(&board, budget), lf_render::StepResult::Idle);
     let settled = r.frame(&scene, &camera, &opts, &emphasis);
-    // The shifted copies were already where the settled ones are, but for rounding.
-    let off = pixels_differing(&shifted, &settled);
+    // The shifted copies were already where the settled ones are, but for rounding at edges.
+    let off = differences_on_edges(&shifted, &settled, SIZE).expect("differences at edges");
     assert!(
-        off * 100 < (SIZE * SIZE) as usize,
+        off * 1000 <= (SIZE * SIZE) as usize,
         "{off} pixels off once settled"
+    );
+    scene.clear_preview();
+    board.move_items(&[id], offset).expect("the move fits");
+    scene.update_items(&board, &[id]);
+    let committed = r.frame(&scene, &camera, &opts, &emphasis);
+    assert_eq!(pixels_differing(&settled, &committed), 0);
+}
+
+/// A remote edit to a dragged footprint mid-drag shows in the preview: the frame is the
+/// committed move of the edited footprint.
+#[test]
+fn preview_follows_an_edit_to_its_item() {
+    const SIZE: u32 = 192;
+    let Some((mut board, mut scene, id, offset, camera)) = previewed_board(SIZE) else {
+        return;
+    };
+    let Some(renderer) = renderer("preview frames") else {
+        return;
+    };
+    let mut r = Sized::new(renderer, SIZE);
+    let (opts, emphasis) = (Default::default(), Default::default());
+    scene.set_preview(&board, &[id], offset);
+    r.frame(&scene, &camera, &opts, &emphasis);
+    // Another client moves the footprint half a millimetre.
+    let edit = Vector2I::new(mm_to_iu(0.5), 0);
+    board.move_items(&[id], edit).expect("the edit fits");
+    scene.update_items(&board, &[id]);
+    let previewed = r.frame(&scene, &camera, &opts, &emphasis);
+    scene.clear_preview();
+    board.move_items(&[id], offset).expect("the move fits");
+    scene.update_items(&board, &[id]);
+    let committed = r.frame(&scene, &camera, &opts, &emphasis);
+    assert_eq!(pixels_differing(&previewed, &committed), 0);
+}
+
+/// A dragged footprint deleted mid-drag ends the preview, leaving no ghost of it.
+#[test]
+fn deleting_a_previewed_item_ends_the_preview() {
+    const SIZE: u32 = 192;
+    let Some((mut board, mut scene, id, offset, camera)) = previewed_board(SIZE) else {
+        return;
+    };
+    let Some(renderer) = renderer("preview frames") else {
+        return;
+    };
+    let mut r = Sized::new(renderer, SIZE);
+    let (opts, emphasis) = (Default::default(), Default::default());
+    scene.set_preview(&board, &[id], offset);
+    r.frame(&scene, &camera, &opts, &emphasis);
+    board.remove_items(&[id]);
+    scene.update_items(&board, &[id]);
+    assert!(scene.preview().is_none(), "the preview ended");
+    let after = r.frame(&scene, &camera, &opts, &emphasis);
+    let fresh = Scene::build(&board);
+    let mut fresh = fresh;
+    let view = (f64::from(SIZE), f64::from(SIZE));
+    fresh.lay_out_now(&board, camera.viewport(view), camera.view_scale());
+    let rebuilt = r.frame(&fresh, &camera, &opts, &emphasis);
+    assert_eq!(pixels_differing(&after, &rebuilt), 0);
+}
+
+/// A board-level zone with a fill: the one with the most corners.
+fn filled_zone(board: &Board) -> Option<lf_board::ItemId> {
+    board
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            lf_board::BoardChild::Item(id) => Some(*id),
+            lf_board::BoardChild::Raw(_) => None,
+        })
+        .filter_map(|id| match board.item(&id) {
+            Some(BoardItem::Zone(z)) if !z.is_rule_area && !z.filled.is_empty() => {
+                Some((z.num_corners(), id))
+            }
+            _ => None,
+        })
+        .max()
+        .map(|(_, id)| id)
+}
+
+/// Previews a move of what `pick` picks on pic_programmer, with renderer buffers capped at
+/// `limit` bytes, and checks that nothing is uploaded whole while the preview lasts or as it
+/// ends, that clearing it restores the picture, and that the preview frame is the committed
+/// move's.
+fn previews_in_place(
+    pick: fn(&Board) -> Option<lf_board::ItemId>,
+    opts: lf_render::ViewOptions,
+    limit: Option<u64>,
+) {
+    const SIZE: u32 = 192;
+    let Some(mut board) = corpus_board("pns_regressions/boards/pic_programmer.kicad_pcb") else {
+        return;
+    };
+    let id = pick(&board).expect("the board has one");
+    let mut scene = Scene::build(&board);
+    let offset = Vector2I::new(mm_to_iu(2.0), mm_to_iu(1.0));
+    let [x0, y0, x1, y1] = scene.items_bounds(&[id]).expect("it draws");
+    let grow = f64::from(mm_to_iu(1.0));
+    let bounds = [
+        x0 - grow,
+        y0 - grow,
+        x1 + f64::from(offset.x) + grow,
+        y1 + f64::from(offset.y) + grow,
+    ];
+    let view = (f64::from(SIZE), f64::from(SIZE));
+    let camera = Camera::fit(bounds, view);
+    scene.lay_out_now(&board, camera.viewport(view), camera.view_scale());
+    let Some(renderer) = renderer("preview frames") else {
+        return;
+    };
+    let mut r = Sized::new(renderer, SIZE);
+    r.0.set_buffer_limit(limit);
+    let emphasis = Default::default();
+    let before = r.frame(&scene, &camera, &opts, &emphasis);
+    let mark = r.0.uploads_since(0) as u64;
+    scene.set_preview(&board, &[id], offset);
+    assert!(!scene.preview().expect("a preview").hidden().is_empty());
+    let previewed = r.frame(&scene, &camera, &opts, &emphasis);
+    assert_eq!(r.0.uploads_since(mark), 0, "uploads while previewed");
+    assert_ne!(
+        pixels_differing(&before, &previewed),
+        0,
+        "the preview shows"
+    );
+    scene.clear_preview();
+    let after = r.frame(&scene, &camera, &opts, &emphasis);
+    assert_eq!(r.0.uploads_since(mark), 0, "uploads as the preview ended");
+    assert_eq!(pixels_differing(&before, &after), 0, "restored");
+    board.move_items(&[id], offset).expect("the move fits");
+    scene.update_items(&board, &[id]);
+    let committed = r.frame(&scene, &camera, &opts, &emphasis);
+    assert_eq!(pixels_differing(&previewed, &committed), 0, "the commit");
+}
+
+/// The footprint with the most pads.
+fn most_pads(board: &Board) -> Option<lf_board::ItemId> {
+    board
+        .items()
+        .filter_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) => Some((fp.pads.len(), *id)),
+            _ => None,
+        })
+        .max()
+        .map(|(_, id)| id)
+}
+
+/// Meshes cut into chunks (buffers capped at 4 KiB) have a preview's runs written into the
+/// chunks they span, from the front and from the back.
+#[test]
+fn a_chunked_mesh_previews_in_place() {
+    for from_back in [false, true] {
+        let opts = lf_render::ViewOptions {
+            from_back,
+            ..Default::default()
+        };
+        previews_in_place(most_pads, opts, Some(4096));
+    }
+}
+
+/// A dragged zone's fill, and in the outline display mode its fill outlines, are blanked in
+/// place, in one buffer or cut into chunks.
+#[test]
+fn a_zone_outline_previews_in_place() {
+    for (zones, limit) in [
+        (lf_render::ZoneDisplay::Filled, None),
+        (lf_render::ZoneDisplay::Outline, None),
+        (lf_render::ZoneDisplay::Outline, Some(4096)),
+    ] {
+        let opts = lf_render::ViewOptions {
+            zone_display: zones,
+            ..Default::default()
+        };
+        previews_in_place(filled_zone, opts, limit);
+    }
+}
+
+/// Whether each pixel where `a` and `b` differ is within a pixel of an edge of `b`: a pixel
+/// with a neighbour of another colour.
+fn differences_on_edges(a: &[u8], b: &[u8], size: u32) -> Result<usize, (u32, u32)> {
+    let size = size as i64;
+    let px = |f: &[u8], x: i64, y: i64| -> [u8; 4] {
+        let k = 4 * (y * size + x) as usize;
+        [f[k], f[k + 1], f[k + 2], f[k + 3]]
+    };
+    let edge = |x: i64, y: i64| {
+        let c = px(b, x, y);
+        (-1..=1).any(|dy| {
+            (-1..=1).any(|dx| {
+                let (nx, ny) = (x + dx, y + dy);
+                (0..size).contains(&nx) && (0..size).contains(&ny) && px(b, nx, ny) != c
+            })
+        })
+    };
+    let mut n = 0;
+    for y in 0..size {
+        for x in 0..size {
+            if px(a, x, y) == px(b, x, y) {
+                continue;
+            }
+            n += 1;
+            let near = (-1..=1).any(|dy| {
+                (-1..=1).any(|dx| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    (0..size).contains(&nx) && (0..size).contains(&ny) && edge(nx, ny)
+                })
+            });
+            if !near {
+                return Err((x as u32, y as u32));
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// A shifted preview draws where the settled one does, but for rounding at edges: every part
+/// of it shifts, names and drill marks included, plain, from the back and selected.
+#[test]
+fn a_shifted_preview_differs_from_the_settled_one_only_at_edges() {
+    const SIZE: u32 = 192;
+    for (from_back, selected) in [(false, false), (true, false), (false, true)] {
+        let Some((board, mut scene, id, offset, camera)) = previewed_board(SIZE) else {
+            return;
+        };
+        let Some(renderer) = renderer("preview frames") else {
+            return;
+        };
+        let mut r = Sized::new(renderer, SIZE);
+        let opts = lf_render::ViewOptions {
+            from_back,
+            ..Default::default()
+        };
+        let emphasis = lf_render::Emphasis {
+            selected: if selected {
+                [id].into()
+            } else {
+                Default::default()
+            },
+            ..Default::default()
+        };
+        scene.set_preview(&board, &[id], Vector2I::new(mm_to_iu(0.5), mm_to_iu(-0.25)));
+        r.frame(&scene, &camera, &opts, &emphasis);
+        scene.set_preview(&board, &[id], offset);
+        let shifted = r.frame(&scene, &camera, &opts, &emphasis);
+        assert!(scene.settle_preview(&board));
+        let settled = r.frame(&scene, &camera, &opts, &emphasis);
+        // Measured: no pixel differs here. Rounding may move an edge pixel now and then, but
+        // a part left unshifted (names, say) moves hundreds.
+        match differences_on_edges(&shifted, &settled, SIZE) {
+            Ok(n) => assert!(
+                n * 1000 <= (SIZE * SIZE) as usize,
+                "back {from_back}, selected {selected}: {n} pixels differ"
+            ),
+            Err(at) => panic!("back {from_back}, selected {selected}: off at {at:?}"),
+        }
+    }
+}
+
+/// A dragged reference image draws moved, as the committed move draws it.
+#[test]
+fn a_previewed_image_matches_the_commit() {
+    let mut board = Board::new(Header {
+        version: 20261031,
+        generator: "pcbnew".into(),
+        generator_version: None,
+    });
+    let img = image::RgbaImage::from_fn(8, 8, |x, _| {
+        if x < 4 {
+            image::Rgba([255, 0, 0, 255])
+        } else {
+            image::Rgba([0, 0, 255, 255])
+        }
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let image = lf_board::ReferenceImage {
+        layer: PcbLayerId::DWGS_USER,
+        scale: 15.0,
+        data: png.into_inner(),
+        ..lf_board::ReferenceImage::default()
+    };
+    let id = Kiid::from_bytes([1; 16]);
+    board
+        .add_item(id, BoardItem::ReferenceImage(Box::new(image)))
+        .unwrap();
+    let mut scene = Scene::build(&board);
+    let Some(renderer) = renderer("image preview frames") else {
+        return;
+    };
+    let mut r = Sized::new(renderer, 64);
+    r.0.theme.opacity.images = 1.0;
+    let camera = Camera {
+        center_iu: (0.0, 0.0),
+        iu_per_px: mm_to_iu(0.5).into(),
+        mirrored: false,
+    };
+    let (opts, emphasis) = (Default::default(), Default::default());
+    let before = r.frame(&scene, &camera, &opts, &emphasis);
+    let offset = Vector2I::new(mm_to_iu(4.0), mm_to_iu(2.0));
+    scene.set_preview(&board, &[id], offset);
+    let previewed = r.frame(&scene, &camera, &opts, &emphasis);
+    assert_ne!(pixels_differing(&before, &previewed), 0, "the image moved");
+    scene.clear_preview();
+    assert_eq!(
+        pixels_differing(&before, &r.frame(&scene, &camera, &opts, &emphasis)),
+        0
     );
     board.move_items(&[id], offset).expect("the move fits");
     scene.update_items(&board, &[id]);
-    scene.clear_preview();
     let committed = r.frame(&scene, &camera, &opts, &emphasis);
-    assert_eq!(pixels_differing(&settled, &committed), 0);
+    assert_eq!(pixels_differing(&previewed, &committed), 0);
 }
