@@ -12,8 +12,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use lf_board::net_settings::{CompiledNetSettings, NetSettings};
 use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, LayerSet, PcbLayerId};
-use lf_geom::IU_PER_MM;
 use lf_geom::flatten::chain_points;
+use lf_geom::{IU_PER_MM, Vector2I};
 
 use crate::frame::{Frame, ResolvedFrame};
 use crate::geometry::{
@@ -492,6 +492,14 @@ impl Inspector {
         &self.variables
     }
 
+    /// The items whose reach (their box, a footprint's hull and anchor too) comes within
+    /// `radius_iu` of `at`, in the order KiCad visits the board: the candidates for a snap,
+    /// which then keeps the ones with an anchor close enough.
+    pub fn near(&self, at: Vector2I, radius_iu: i32) -> Vec<ItemId> {
+        let p = (f64::from(at.x), f64::from(at.y));
+        self.candidates(&bbox_around(p, f64::from(radius_iu.max(0))))
+    }
+
     /// The footprint that owns an item, if one does.
     pub fn owner(&self, id: &ItemId) -> Option<&ItemId> {
         self.owners.get(id)
@@ -786,7 +794,11 @@ impl Inspector {
             *fp_id,
             Entry {
                 bbox,
-                reach: bbox_union(bbox, hull_box.map(round_out)),
+                // The anchor too, which can lie away from the body: a snap finds it by this box.
+                reach: bbox_union(
+                    bbox_union(bbox, hull_box.map(round_out)),
+                    Some(bbox_around(anchor, 0.0)),
+                ),
                 layers: board.item_layer_set(fp_id),
                 kind: "footprint",
                 net: None,

@@ -11,7 +11,10 @@ use lf_board::net_settings::NetSettings;
 use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, Kiid, LayerSet, PcbLayerId};
 use lf_geom::{Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
-use lf_render::{Camera, ColorTheme, LayerMask, RenderLayer, Scene, pick_footprint};
+use lf_render::{
+    Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, RenderLayer, Scene, ViewOptions,
+    pick_footprint, preset_layers,
+};
 use serde::{Deserialize, Serialize};
 
 /// Millimetres in a board unit's reciprocal: 1 mm is a million units.
@@ -93,6 +96,10 @@ pub struct Replica {
     theme: ColorTheme,
     /// Footprints being previewed, with the position the board has for each.
     previews: HashMap<ItemId, Vector2I>,
+    /// How the board is shown: high contrast, the active layer, zone display, the side.
+    view: ViewOptions,
+    /// What the frame emphasises: the selection and the highlight.
+    emphasis: Emphasis,
     loaded: bool,
     /// A change set failed: see [`Replica::apply_change_set`].
     stale: bool,
@@ -120,6 +127,8 @@ impl Replica {
             hidden: BTreeSet::new(),
             theme: ColorTheme::default(),
             previews: HashMap::new(),
+            view: ViewOptions::default(),
+            emphasis: Emphasis::default(),
             loaded: false,
             stale: false,
         }
@@ -136,6 +145,60 @@ impl Replica {
 
     pub fn camera(&self) -> &Camera {
         &self.camera
+    }
+
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    /// The viewport, in canvas pixels.
+    pub fn viewport(&self) -> (f64, f64) {
+        self.viewport
+    }
+
+    /// How the board is shown.
+    pub fn view(&self) -> &ViewOptions {
+        &self.view
+    }
+
+    /// What the frame emphasises.
+    pub fn emphasis(&self) -> &Emphasis {
+        &self.emphasis
+    }
+
+    /// The camera as the frame is drawn: mirrored when the board is seen from the back. Every
+    /// pixel-to-board conversion goes through it.
+    pub fn view_camera(&self) -> Camera {
+        self.view.camera(&self.camera)
+    }
+
+    /// Sets how the board is shown.
+    pub fn set_view(&mut self, view: ViewOptions) {
+        self.view = view;
+    }
+
+    /// Sets what the frame emphasises.
+    pub fn set_emphasis(&mut self, emphasis: Emphasis) {
+        self.emphasis = emphasis;
+    }
+
+    /// Shows the layers of one of KiCad's built-in presets, and the board from the back when
+    /// KiCad's preset flips it. Net-name layers keep their setting.
+    pub fn apply_preset(&mut self, preset: LayerPreset) {
+        let shown = preset_layers(&self.board, preset).layers;
+        let enabled = LayerMask::enabled(&self.board).layers;
+        for (id, def) in self.board.layers.iter() {
+            if !enabled.contains(id) {
+                continue;
+            }
+            if shown.contains(id) {
+                self.hidden.remove(&def.name);
+            } else {
+                self.hidden.insert(def.name.clone());
+            }
+        }
+        self.view.from_back = preset.flips_board();
+        self.refresh_mask();
     }
 
     pub fn mask(&self) -> &LayerMask {
@@ -422,7 +485,8 @@ impl Replica {
     /// Moves the view so that the board point under the cursor follows it.
     pub fn pan(&mut self, dx_px: f64, dy_px: f64) -> Result<(), String> {
         finite(&[dx_px, dy_px])?;
-        self.camera.center_iu.0 -= dx_px * self.camera.iu_per_px;
+        let sign = if self.view.from_back { -1.0 } else { 1.0 };
+        self.camera.center_iu.0 -= sign * dx_px * self.camera.iu_per_px;
         self.camera.center_iu.1 -= dy_px * self.camera.iu_per_px;
         self.sync_view();
         Ok(())
@@ -439,7 +503,8 @@ impl Replica {
         let new = (old / factor).clamp(MIN_IU_PER_PX, MAX_IU_PER_PX);
         let cx = px_x - self.viewport.0 / 2.0;
         let cy = px_y - self.viewport.1 / 2.0;
-        self.camera.center_iu.0 += cx * (old - new);
+        let sign = if self.view.from_back { -1.0 } else { 1.0 };
+        self.camera.center_iu.0 += sign * cx * (old - new);
         self.camera.center_iu.1 += cy * (old - new);
         self.camera.iu_per_px = new;
         self.sync_view();
@@ -485,14 +550,16 @@ impl Replica {
         if !px_x.is_finite() || !px_y.is_finite() {
             return None;
         }
-        let at = self.camera.viewport_to_board((px_x, px_y), self.viewport);
+        let at = self
+            .view_camera()
+            .viewport_to_board((px_x, px_y), self.viewport);
         pick_footprint(&self.scene, &self.board, at, &self.mask).map(|id| id.to_string())
     }
 
     /// The canvas pixel a board point (millimetres) is at.
     pub fn to_screen(&self, x_mm: f64, y_mm: f64) -> Result<[f64; 2], String> {
         let at = Vector2I::new(to_iu(x_mm)?, to_iu(y_mm)?);
-        let (x, y) = self.camera.board_to_screen(at);
+        let (x, y) = self.view_camera().board_to_screen(at);
         Ok([x + self.viewport.0 / 2.0, y + self.viewport.1 / 2.0])
     }
 
@@ -569,7 +636,7 @@ fn remove_with_children(board: &mut Board, id: &ItemId) {
 }
 
 /// The text of the footprint's field with this name, or an empty string.
-fn field_text(board: &Board, fp: &Footprint, name: &str) -> String {
+pub(crate) fn field_text(board: &Board, fp: &Footprint, name: &str) -> String {
     fp.fields
         .iter()
         .find_map(|key| match board.item(key) {

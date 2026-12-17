@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 js-sys = "0.3.107"
 lf-board = { path = "../lf-board" }
 lf-geom = { path = "../lf-geom" }
+lf-inspect = { path = "../lf-inspect" }
 lf-pcb-io = { path = "../lf-pcb-io" }
 lf-render = { path = "../lf-render" }
 serde = { version = "1.0.230", features = ["derive"] }

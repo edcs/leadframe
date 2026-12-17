@@ -218,6 +218,12 @@ pnpm -C web test --maxWorkers=4
 
 `Viewer` is the browser's copy of the open board. Give it the server's snapshot with `load_snapshot(text, revision, text_variables_json)`, feed it each `change_set` frame's JSON to `apply_change_set`, and call `render()` for a frame. `Viewer.headless(width, height)` has no canvas, so it runs in Node, where `render()` does nothing.
 
+`Viewer` also answers the server's inspection questions from the board it holds, in the server's JSON shapes and with the same query core, so the browser and the server agree. Coordinates go in and out in millimetres in a frame (`{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`, or `""` for the page frame):
+
+- `hits(px_x, px_y)` lists the items under a pixel, those on the active layer first; `cursor(px_x, px_y, frame)` gives the board point there; `snap(px_x, px_y, radius_px)` gives the nearest anchor within the radius, as KiCad's snapping finds it (pad centres and outline points, via centres, track ends, a drawn shape's ends, corners, centres and quadrants, footprint origins), or `undefined`.
+- `describe(id, frame)` gives what `get_item` carries (kind, owner, net, net classes, properties, geometry, `approximate`), `find(query, frame)` is `find_items`, `nets(filter)` is `list_nets`, and `measure(from, to, frame)` is `measure`, each end a point `[x, y]` or an item's UUID or footprint reference as JSON.
+- `set_selection(ids)`, `set_highlight({ids} | {net} | null)`, `set_view_options({high_contrast, active_layer, zone_display, from_back})` (a patch: a field left out keeps its value, and `"active_layer": null` goes back to F.Cu) and `apply_preset("all" | "front" | "back" | "copper" | "inner_copper")` set what `render()` draws. Pixel conversions follow `from_back`, which mirrors the view.
+
 The browser view draws with WebGL2. WebGPU is opt-in with `?gpu=webgpu`, and a GPU error or a lost device is logged to the browser console.
 
 ### Browser tests
