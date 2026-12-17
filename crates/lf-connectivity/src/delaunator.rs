@@ -1,5 +1,5 @@
 // Ported from KiCad: thirdparty/delaunator/delaunator.cpp, delaunator.hpp (Delaunator::Delaunator, legalize, hash_key, add_triangle, link, Point) @ 2608f6001b
-// Deliberate differences: (1) Points as far from the centre as each other are added in the order given, where KiCad's sort isn't a stable one. It can turn an edge round, or cut four points on one circle the other way. (2) Points with no triangle give an empty answer instead of an exception. (3) The areas, the hull's size and the unused helpers aren't here.
+// Deliberate differences: (1) Points as far from the centre as each other are added in the order given, where KiCad's `std::sort` breaks the tie as the C++ library happens to. It can turn an edge round, or cut four points on one circle the other way. (2) Points with no triangle give an empty answer instead of an exception. (3) The areas, the hull's size and the unused helpers aren't here. Kept from KiCad: a point that sees no edge of the hull, which can happen when the points are nearly on one line, is left out of every triangle.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // KiCad's copy is that of https://github.com/abellgithub/delaunator-cpp, under the MIT licence:
@@ -269,6 +269,7 @@ impl<'a> Delaunator<'a> {
             }
             e = q;
             if e == start {
+                // It sees no edge, so it is left out.
                 return;
             }
         }
@@ -497,6 +498,37 @@ mod tests {
             ],
             &[2, 1, 3, 1, 0, 3, 3, 4, 2, 3, 5, 4],
             &[X, 5, 8, X, X, 1, 11, X, 2, X, X, 6],
+        );
+    }
+
+    #[test]
+    fn a_point_that_sees_no_edge_of_the_hull_is_left_out() {
+        // The second one.
+        check(
+            &[
+                (-76_399_331, 79_829_505),
+                (-71_681_856, 74_900_225),
+                (-56_633_220, 59_175_936),
+                (-44_669_869, 46_675_455),
+                (-4_160_346, 4_347_137),
+            ],
+            &[3, 4, 2, 4, 0, 2, 2, 0, 3],
+            &[X, 5, 8, X, 6, 1, 4, X, 2],
+        );
+    }
+
+    #[test]
+    fn a_turn_too_slight_to_trust_is_none() {
+        // Without the limit on the determinant there is a third triangle.
+        check(
+            &[
+                (-358_225_746, -254_583_236),
+                (-265_609_877, -188_763_155),
+                (-251_592_245, -178_801_130),
+                (327_523_203, 232_763_607),
+            ],
+            &[2, 0, 1, 1, 3, 2],
+            &[X, X, 5, X, X, 2],
         );
     }
 

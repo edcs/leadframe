@@ -1,11 +1,11 @@
-// Ported from KiCad: libs/kimath/include/geometry/seg.h, libs/kimath/src/geometry/seg.cpp (Intersect, IntersectLines, Side, intersects, checkCollinearOverlap, Contains, SquaredDistance, LineProject, NearestPoint, Collide, ApproxCollinear, mutualDistanceSquared) @ 2608f6001b
-// Deliberate differences: only the queries the ports here need, with the end points of segments counted. Cross and dot products are worked in 128 bits, where the C++ works in 64 and could overflow on coordinates near the ends of the `int` range; the sum in the middle of a collinear overlap is worked in 64 bits for the same reason. A point past the `int` range is clamped back into it. `NearestPoint` and the mutual distances are worked in 128 bits too, so a segment spanning the `int` range keeps its answer where the C++ wraps; `Collide` leaves out the distance it reports.
+// Ported from KiCad: libs/kimath/include/geometry/seg.h, libs/kimath/src/geometry/seg.cpp (Intersect, IntersectLines, Side, intersects, checkCollinearOverlap, Contains, SquaredDistance, LineProject, NearestPoint, NearestPoints, Collide, ApproxCollinear, mutualDistanceSquared), libs/kimath/src/trigo.cpp (TestSegmentHit) @ 2608f6001b
+// Deliberate differences: only the queries the ports here need, with the end points of segments counted. Cross and dot products are worked in 128 bits, where the C++ works in 64 and could overflow on coordinates near the ends of the `int` range; the sum in the middle of a collinear overlap is worked in 64 bits for the same reason. A point past the `int` range is clamped back into it. `NearestPoint`, `NearestPoints`, `TestSegmentHit` and the mutual distances are worked in 64 or 128 bits too, so a segment spanning the `int` range keeps its answer where the C++ wraps; `Collide` leaves out the distance it reports.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `SEG`: a line segment between two points.
 
 use crate::units::{rescale, rescale_int};
-use crate::vector::Vector2I;
+use crate::vector::{Vector2I, pt_dist_sq};
 
 /// `SEG`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,24 @@ fn cross(a: (i128, i128), b: (i128, i128)) -> i128 {
 /// `SEG::Square( int )`.
 pub(crate) fn int_sq(a: i32) -> i64 {
     i64::from(a) * i64::from(a)
+}
+
+/// `TestSegmentHit`: whether `p` is within `dist` of the segment from `start` to `end`.
+pub fn test_segment_hit(p: Vector2I, start: Vector2I, end: Vector2I, dist: i32) -> bool {
+    let wide = |v: Vector2I| (i64::from(v.x), i64::from(v.y));
+    let (p0, a, b, reach) = (wide(p), wide(start), wide(end), i64::from(dist));
+    let (xmin, xmax) = (a.0.min(b.0), a.0.max(b.0));
+    let (ymin, ymax) = (a.1.min(b.1), a.1.max(b.1));
+    if ymin - p0.1 > reach || p0.1 - ymax > reach || xmin - p0.0 > reach || p0.0 - xmax > reach {
+        return false;
+    }
+    if a.0 == b.0 && p0.1 > ymin && p0.1 < ymax {
+        return (a.0 - p0.0).abs() <= reach;
+    }
+    if a.1 == b.1 && p0.0 > xmin && p0.0 < xmax {
+        return (a.1 - p0.1).abs() <= reach;
+    }
+    Seg::new(start, end).squared_distance(p) < (reach + 1) * (reach + 1)
 }
 
 /// A 64-bit coordinate narrowed to an `int`.
@@ -352,6 +370,27 @@ impl Seg {
         .unwrap_or(i64::MAX)
     }
 
+    /// `NearestPoints`: the squared distance between the two segments, the point of this one
+    /// that is nearest the other, and the point of the other.
+    pub fn nearest_points(&self, other: &Seg) -> (i64, Vector2I, Vector2I) {
+        if let Some(p) = self.intersect(other) {
+            return (0, p, p);
+        }
+        let first = (self.a, other.nearest_point(self.a));
+        let mut best = (pt_dist_sq(first.0, first.1), first.0, first.1);
+        for (p, q) in [
+            (self.b, other.nearest_point(self.b)),
+            (self.nearest_point(other.a), other.a),
+            (self.nearest_point(other.b), other.b),
+        ] {
+            let d = pt_dist_sq(p, q);
+            if d < best.0 {
+                best = (d, p, q);
+            }
+        }
+        best
+    }
+
     /// `Collide( aSeg, aClearance )`: whether the segments touch or lie closer than
     /// `clearance`. A negative clearance never collides.
     pub fn collide(&self, other: &Seg, clearance: i32) -> bool {
@@ -502,6 +541,44 @@ mod tests {
         );
         // A quotient past 128 bits is held at the top.
         assert_eq!(rescale_exact(i128::MAX, i128::MAX, 3), i128::MAX);
+    }
+
+    #[test]
+    fn the_closest_points_of_two_segments() {
+        let seg = |a, b| Seg::new(a, b);
+        // Level pieces: the first end that is closest wins.
+        let (a, b) = (seg(v(0, 0), v(10, 0)), seg(v(4, 3), v(20, 3)));
+        assert_eq!(a.nearest_points(&b), (9, v(10, 0), v(10, 3)));
+        assert_eq!(b.nearest_points(&a), (9, v(4, 3), v(4, 0)));
+        // Crossing.
+        let b = seg(v(5, -5), v(5, 5));
+        assert_eq!(a.nearest_points(&b), (0, v(5, 0), v(5, 0)));
+        // Points.
+        let (a, b) = (seg(v(1, 1), v(1, 1)), seg(v(4, 5), v(4, 5)));
+        assert_eq!(a.nearest_points(&b), (25, v(1, 1), v(4, 5)));
+    }
+
+    #[test]
+    fn a_segment_is_hit_up_to_the_distance() {
+        // Level, upright, at a slant, and past an end.
+        assert!(test_segment_hit(v(5, 3), v(0, 0), v(10, 0), 3));
+        assert!(!test_segment_hit(v(5, 4), v(0, 0), v(10, 0), 3));
+        assert!(test_segment_hit(v(-3, 5), v(0, 10), v(0, 0), 3));
+        assert!(!test_segment_hit(v(-4, 5), v(0, 10), v(0, 0), 3));
+        // Anything nearer than one more than the distance counts where no axis decides it.
+        assert!(test_segment_hit(v(12, 3), v(0, 0), v(10, 0), 3));
+        assert!(!test_segment_hit(v(13, 3), v(0, 0), v(10, 0), 3));
+        assert!(test_segment_hit(v(2, 7), v(0, 0), v(10, 10), 3));
+        assert!(!test_segment_hit(v(2, 8), v(0, 0), v(10, 10), 3));
+        // Across the whole range.
+        let far = i32::MAX;
+        assert!(test_segment_hit(v(0, 0), v(-far, -far), v(far, far), 0));
+        assert!(!test_segment_hit(
+            v(far, -far),
+            v(-far, -far),
+            v(-far, far),
+            far
+        ));
     }
 
     #[test]

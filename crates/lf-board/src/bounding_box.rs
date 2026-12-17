@@ -97,7 +97,7 @@ fn via_box(board: &Board, via: &Via) -> Edges {
 }
 
 /// `PCB_VIA::IsGhostLayer`: a layer the padstack describes and the via doesn't reach.
-fn is_ghost_layer(board: &Board, via: &Via, layer: PcbLayerId) -> bool {
+pub(crate) fn is_ghost_layer(board: &Board, via: &Via, layer: PcbLayerId) -> bool {
     if via.via_type == ViaType::Through || via.padstack.mode() != PadstackMode::FrontInnerBack {
         return false;
     }

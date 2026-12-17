@@ -133,11 +133,6 @@ impl Copper {
             _ => self.flashed(layer),
         }
     }
-
-    /// Whether `p` is on the flashed shape of any layer.
-    pub fn covers(&self, p: Vector2I) -> bool {
-        self.rings.iter().any(|(_, shape)| shape.collides_point(p))
-    }
 }
 
 /// An item that becomes a node, found on the board but not built yet.

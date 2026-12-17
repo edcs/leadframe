@@ -289,6 +289,72 @@ fn the_nearest_corner_need_not_be_the_last() {
 }
 
 #[test]
+fn a_blind_via_is_hit_only_on_the_layers_it_reaches() {
+    // The track starts past the via's inner ring. The ring on the front would cover it, but the
+    // via doesn't reach the front.
+    let via = "(via blind (at 0 0) (size 1.2) (drill 0.2) (layers \"In1.Cu\" \"In2.Cu\")
+        (padstack (mode front_inner_back) (layer \"Inner\" (size 0.5)) (layer \"B.Cu\" (size 1.2)))
+        (net \"A\") (uuid \"00000000-0000-4000-8000-000000000001\"))";
+    let track = track(2, (0.39, 0.0), (0.39, -8.0), "In1.Cu", "A").replace("0.2)", "0.3)");
+    let hole = "(size 1.6 1.6) (drill 0.8) (layers \"*.Cu\")";
+    let fill = [(5.0, -1.0), (15.0, -1.0), (15.0, 1.0), (5.0, 1.0)];
+    let b = board(&[
+        via.to_string(),
+        track,
+        zone(3, "In1.Cu", "A", &[&fill], ""),
+        footprint(
+            10,
+            (0.0, 0.0),
+            &[pad(11, "1", "thru_hole circle", (10.0, 0.0), hole, "A")],
+        ),
+    ]);
+    let c = Connectivity::build(&b);
+    assert_eq!(lines(&c), [(id(2), at(0.39, 0.0), id(3), at(5.0, -1.0))]);
+}
+
+#[test]
+fn a_filled_arc_covers_its_whole_sector() {
+    // The track starts inside the sector and crosses the arc, the only part that is copper.
+    let end = |fill: &str| {
+        let arc = format!(
+            "(gr_arc (start -20 0) (mid 0 -20) (end 20 0) (stroke (width 0.2) (type solid))
+              (fill {fill}) (layer \"F.Cu\") (net \"A\")
+              (uuid \"00000000-0000-4000-8000-000000000001\"))"
+        );
+        let b = board(&[
+            arc,
+            track(2, (0.0, -5.0), (-30.0, -5.0), "F.Cu", "A"),
+            zone(3, "F.Cu", "A", &[&square(-2.0, -10.0, 3.0)], ""),
+            pad_at(11, (0.0, -9.0), "A"),
+        ]);
+        let c = Connectivity::build(&b);
+        let line = *c.unconnected().next().expect("a line");
+        [line.from.id, line.to.id]
+    };
+    assert_eq!(end("yes"), [id(2), id(11)]);
+    assert_eq!(end("no"), [id(2), id(3)]);
+}
+
+#[test]
+fn a_pad_on_a_nearly_straight_line_can_lose_its_connection() {
+    // KiCad's triangulation drops a point that sees no edge of the hull, so one of these five
+    // is given no line. Its DRC reports three too.
+    let places = [
+        (-76_399_331, 79_829_505),
+        (-71_681_856, 74_900_225),
+        (-56_633_220, 59_175_936),
+        (-44_669_869, 46_675_455),
+        (-4_160_346, 4_347_137),
+    ];
+    let pads: Vec<String> = (1..)
+        .zip(places)
+        .map(|(i, (x, y))| pad_at(i * 10 + 1, (f64::from(x) / 1e6, f64::from(y) / 1e6), "A"))
+        .collect();
+    let c = Connectivity::build(&board(&pads));
+    assert_eq!(c.unconnected_count(), 3);
+}
+
+#[test]
 fn equal_corners_go_by_place() {
     // Both right-hand corners are as far from the pad.
     let b = board(&[
