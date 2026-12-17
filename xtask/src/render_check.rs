@@ -8,7 +8,8 @@
 //! - KiCad plots every enabled layer of a board, one SVG per layer, on the full page without
 //!   the drawing sheet and with no drill marks, so a page millimetre is a board millimetre. The
 //!   SVGs are cached under the oracle cache (`target/oracle/svg/`), keyed by the board's bytes
-//!   and its project's, so a run without KiCad reuses them.
+//!   and its project's, the kicad-cli version and the fonts installed, so a plot is only reused
+//!   by a machine that would make it again.
 //! - Each SVG is rasterised with `resvg` at [`MM_PER_PX`] over what either side draws on the
 //!   layer, in [`tiles`] of at most [`TILE_PX`] pixels a side, and Leadframe draws the same
 //!   tiles offscreen, only what KiCad plots (`LayerMask::plotted`), in a theme of white on
@@ -524,20 +525,48 @@ fn diff_png(kicad: &[u8], leadframe: &[u8], masked: &[bool], width: u32, height:
 }
 
 /// The installed oracle and how it is known: the package when `rpm` knows it, else the CLI's
-/// version. `None` without a kicad-cli.
+/// version. `None` without a kicad-cli. Its plots depend on the CLI's version and, for outline
+/// fonts, on the fonts installed, so both are part of a plot's cache key ([`cache_key`]).
 struct Oracle {
     cli: PathBuf,
     identity: String,
+    /// What `kicad-cli version` prints.
+    version: String,
+    /// A hash of the installed font families, as `fc-list` names them.
+    fonts: String,
 }
 
 impl Oracle {
     fn find() -> Option<Oracle> {
         let cli = oracle::find_cli_from_env()?;
-        let identity = oracle::installed_package()
-            .or_else(|_| oracle::cli_version(&cli))
-            .unwrap_or_else(|_| "unknown".to_string());
-        Some(Oracle { cli, identity })
+        let version = oracle::cli_version(&cli).unwrap_or_else(|_| "unknown".to_string());
+        let identity = oracle::installed_package().unwrap_or_else(|_| version.clone());
+        let fonts = fonts_hash(&installed_fonts());
+        Some(Oracle {
+            cli,
+            identity,
+            version,
+            fonts,
+        })
     }
+}
+
+/// A hash of the installed font families.
+fn fonts_hash(installed: &BTreeSet<String>) -> String {
+    let list: Vec<&str> = installed.iter().map(String::as_str).collect();
+    oracle::sha256_hex(list.join("\n").as_bytes())
+}
+
+/// The key a board's cached plots are kept under: what is plotted (the board, its project and
+/// the arguments), with the kicad-cli version and the fonts installed, as either changes a plot
+/// without changing the board.
+fn cache_key(plotted: &[u8], version: &str, fonts: &str) -> String {
+    let mut key = plotted.to_vec();
+    for part in [version, fonts] {
+        key.push(0);
+        key.extend(part.bytes());
+    }
+    oracle::sha256_hex(&key)
 }
 
 /// A layer's display name as KiCad gives it (`BOARD::GetLayerName`): the user's name, or the
@@ -572,14 +601,17 @@ fn plots(
     key_bytes: &[u8],
     oracle: Option<&Oracle>,
 ) -> Result<Option<PathBuf>, String> {
-    let key = oracle::sha256_hex(key_bytes);
+    // A plot made by another version, or with other fonts, is another plot; with no kicad-cli
+    // there is no telling which this machine would make.
+    let Some(o) = oracle else {
+        return Ok(None);
+    };
+    let key = cache_key(key_bytes, &o.version, &o.fonts);
     let svg_root = oracle::oracle_dir(root).join("svg");
     let dir = svg_root.join(&key);
     let done = dir.join("oracle.txt");
     let cached = fs::read_to_string(&done).ok();
     match (oracle, &cached) {
-        (None, Some(_)) => return Ok(Some(dir)),
-        (None, None) => return Ok(None),
         (Some(o), Some(made_by)) if made_by.trim() == o.identity => return Ok(Some(dir)),
         _ => {}
     }
@@ -1048,20 +1080,6 @@ fn check_board(
     key.extend(project.as_deref().unwrap_or_default());
     key.push(0);
     key.extend(EXPORT_ARGS.join(" ").bytes());
-    // kicad-cli lays out outline-font text in the fonts installed, so a plot holds for the
-    // faces the board names being there or not.
-    let installed = installed_fonts();
-    let faces: BTreeSet<&str> = board
-        .items()
-        .flat_map(|(_, item)| item_texts(item))
-        .map(|t| t.font_name.as_str())
-        .filter(|face| !face.is_empty() && !lf_board::eda_text::is_stroke_font_name(face))
-        .collect();
-    for face in faces {
-        key.push(0);
-        key.extend(face.bytes());
-        key.push(u8::from(installed.contains(&font_key(face))));
-    }
     let Some(dir) = plots(root, &path, &board, &key, oracle)? else {
         tally.skipped += 1;
         return Ok(());
@@ -1480,6 +1498,22 @@ mod tests {
         // The share counts only pixels either side covers.
         let (k, l) = ([255u8, 255, 0, 0], [0u8, 255, 255, 0]);
         assert_eq!(masked_share(&k, &l, &[true, false, false, true]), (1, 3));
+    }
+
+    /// A plot's cache key changes with the kicad-cli version and with the fonts installed.
+    #[test]
+    fn the_cache_key_holds_the_version_and_the_fonts() {
+        let fonts = |names: &[&str]| fonts_hash(&names.iter().map(|n| n.to_string()).collect());
+        let (a, b) = (fonts(&["lato"]), fonts(&["lato", "noto sans"]));
+        assert_ne!(a, b);
+        assert_eq!(a, fonts(&["lato"]));
+        let key = cache_key(b"board", "10.99.0", &a);
+        assert_eq!(key, cache_key(b"board", "10.99.0", &a));
+        assert_ne!(key, cache_key(b"board", "10.99.1", &a));
+        assert_ne!(key, cache_key(b"board", "10.99.0", &b));
+        assert_ne!(key, cache_key(b"boards", "10.99.0", &a));
+        // The parts can't run into one another.
+        assert_ne!(cache_key(b"b", "1", "23"), cache_key(b"b", "12", "3"));
     }
 
     /// A layer's drawing is cut into tiles on one pixel grid, none too big to hold.

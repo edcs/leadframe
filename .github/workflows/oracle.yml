@@ -43,8 +43,8 @@ jobs:
       # installed. These are the faces the corpus names that Fedora packages (Liberation Mono,
       # Lato and FreeMono), and Noto Sans and Noto Sans Mono, which fontconfig picks in place of
       # Ubuntu Sans and Calibri. The render check masks text in a face that isn't installed and
-      # keys its cached plots by which faces are, so a machine with fewer fonts checks less but
-      # never reuses a plot made with others.
+      # keys its cached plots by the kicad-cli version and the fonts installed, so a machine with
+      # fewer fonts checks less but never reuses a plot made with others.
       - name: Install KiCad nightly and the corpus fonts
         run: |
           dnf copr enable -y @kicad/kicad
