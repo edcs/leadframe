@@ -87,7 +87,7 @@
       "type": "string"
     },
     "PointMm": {
-      "description": "A point in millimetres, in absolute board coordinates (Y points down).",
+      "description": "A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).",
       "properties": {
         "x": {
           "format": "double",

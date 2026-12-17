@@ -13,8 +13,8 @@ use serde_json::{Map, Value, json};
 use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
-    BoardInfo, BoardSummary, ChangeSet, FootprintList, FoundItems, ItemDetail, Mutation, NetList,
-    OpenBoards, RenderedPng, Saved,
+    BoardInfo, BoardSummary, ChangeSet, FootprintList, FoundItems, ItemDetail, Measured, Mutation,
+    NetList, OpenBoards, OutlineResult, RenderedPng, Saved,
 };
 
 /// The interface version the schemas describe.
@@ -47,6 +47,8 @@ fn result_of(command: &str) -> Option<&'static str> {
         "render_png" => "rendered_png",
         "find_items" => "found_items",
         "list_nets" => "net_list",
+        "measure" => "measured",
+        "board_outline" => "board_outline",
         _ => return None,
     })
 }
@@ -182,6 +184,8 @@ pub fn results() -> Vec<(&'static str, Value)> {
         ("rendered_png", schema_value::<RenderedPng>()),
         ("found_items", schema_value::<FoundItems>()),
         ("net_list", schema_value::<NetList>()),
+        ("measured", schema_value::<Measured>()),
+        ("board_outline", schema_value::<OutlineResult>()),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -256,7 +260,9 @@ mod tests {
                 "save",
                 "render_png",
                 "find_items",
-                "list_nets"
+                "list_nets",
+                "measure",
+                "board_outline"
             ]
         );
         for c in &commands {

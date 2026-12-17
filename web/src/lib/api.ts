@@ -113,6 +113,41 @@ export type BoardInfo = {
 };
 
 /**
+ * The board outline and its holes. Returns `outlines`, the closed Edge.Cuts outlines, each with its outer ring and its `cutouts`, flattened to `tolerance_mm`; `shapes`, every Edge.Cuts shape exactly, in footprints and on the board; `open_segments`, the runs that don't close (`outlines` is empty then); `bbox_mm`; `thickness_mm`; the `holes`; `truncated`; and the `revision` and `frame`, in which all coordinates are given.
+ *
+ * Each hole has its `class`, `position_mm` and `drill`. Unplated holes (`npth`) and mounting holes (`mounting`) are always listed. `include` adds `pth` (plated pad holes that aren't mounting holes) and `via`. At most `limit` holes are returned (500 by default, at most 10000), with `truncated` true when more matched.
+ *
+ * Errors: `invalid_argument` (a `limit` over 10000, an `include` other than `pth` and `via`, or a `tolerance_mm` that isn't a length above zero).
+ */
+export type BoardOutlineCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "board_outline";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * Extra hole classes to list: `pth` and `via`. `npth` and `mounting` are always listed.
+   */
+  include?: string[] | null;
+  /**
+   * The most holes to return: 500 by default, at most 10000.
+   */
+  limit?: number | null;
+  /**
+   * How far a flattened arc or curve may stray from the true one, in millimetres. Default 0.005.
+   */
+  tolerance_mm?: number | null;
+};
+
+/**
  * The result of `board_summary`.
  */
 export type BoardSummary = {
@@ -169,7 +204,7 @@ export type BoardSummaryCommand = {
 };
 
 /**
- * An axis-aligned box in millimetres, in absolute board coordinates (Y points down, so `y_min` is the top edge).
+ * An axis-aligned box in millimetres, in the request's frame (page coordinates, Y down, when no frame is given; `y_min` is then the top edge).
  */
 export type BoxMm = {
   x_max: number;
@@ -217,7 +252,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = BatchCommand | BoardSummaryCommand | FindItemsCommand | GetItemCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | MoveFootprintCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | UndoCommand;
+export type Command = BatchCommand | BoardOutlineCommand | BoardSummaryCommand | FindItemsCommand | GetItemCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | MeasureCommand | MoveFootprintCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | UndoCommand;
 
 /**
  * A footprint's courtyard on each side.
@@ -225,6 +260,16 @@ export type Command = BatchCommand | BoardSummaryCommand | FindItemsCommand | Ge
 export type Courtyard = {
   back: PolygonMm[];
   front: PolygonMm[];
+};
+
+/**
+ * The ruler between two points, in the frame: `dx` and `dy` along its axes (so `dy` changes sign with Y up), the `distance`, which no frame changes, and `angle_deg`, the ruler's θ: degrees, positive anticlockwise as seen on screen, in every frame.
+ */
+export type Delta = {
+  angle_deg: number;
+  distance: number;
+  dx: number;
+  dy: number;
 };
 
 /**
@@ -243,6 +288,14 @@ export type Drill = {
    * The hole's width and height before the pad turns.
    */
   size_mm: PointMm;
+};
+
+/**
+ * An Edge.Cuts shape: its ID and its exact geometry.
+ */
+export type EdgeShape = {
+  geometry: Geometry;
+  id: string;
 };
 
 /**
@@ -372,6 +425,34 @@ export type Envelope = ({
    * One net's exact name.
    */
   net?: string | null;
+} | {
+  command: "measure";
+  /**
+   * The start: `[x, y]` in the frame, or an item's UUID or reference designator.
+   */
+  from: MeasureEnd;
+  /**
+   * Count only the two items' shapes on this layer for `gap_mm`, by name (such as `F.Cu`).
+   */
+  layer?: string | null;
+  /**
+   * The end: `[x, y]` in the frame, or an item's UUID or reference designator.
+   */
+  to: MeasureEnd;
+} | {
+  command: "board_outline";
+  /**
+   * Extra hole classes to list: `pth` and `via`. `npth` and `mounting` are always listed.
+   */
+  include?: string[] | null;
+  /**
+   * The most holes to return: 500 by default, at most 10000.
+   */
+  limit?: number | null;
+  /**
+   * How far a flattened arc or curve may stray from the true one, in millimetres. Default 0.005.
+   */
+  tolerance_mm?: number | null;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -405,7 +486,7 @@ export type FieldInfo = {
  *
  * Each item has its `id`, `kind`, `owner` (its footprint's UUID, if it belongs to one), `layers`, `net` (for an item that carries one), `position_mm` and `bbox_mm`, in the envelope's `frame`, which the result echoes with the `revision`. A constraint has no position or box. Pass an `id` to `get_item` for its full shape and properties.
  *
- * Errors: `invalid_argument` (a `limit` over 10000, a kind or layer name that doesn't exist, which the message names, or an `area` point off the board's range), `not_found` and `ambiguous_ref` (for `footprint`).
+ * Errors: `invalid_argument` (a `limit` over 10000, a kind or layer name that doesn't exist, which the message names, an `area` point off the board's range, or a circle `area` whose `radius` isn't a finite length above zero), `not_found` and `ambiguous_ref` (for `footprint`).
  */
 export type FindItemsCommand = {
   /**
@@ -709,6 +790,45 @@ export type GetItemCommand = {
 };
 
 /**
+ * A drilled hole.
+ */
+export type Hole = {
+  class: HoleClass;
+  drill: HoleDrill;
+  /**
+   * The reference of the footprint the hole's pad belongs to; none for a via.
+   */
+  owner_ref?: string | null;
+  /**
+   * The hole's centre.
+   */
+  position_mm: PointMm;
+};
+
+/**
+ * What a hole is for.
+ */
+export type HoleClass = "npth" | "mounting" | "pth" | "via";
+
+/**
+ * A hole's drill.
+ */
+export type HoleDrill = {
+  /**
+   * How far the hole is turned, in degrees anticlockwise as seen on screen: its pad's angle.
+   */
+  rotation_deg: number;
+  /**
+   * `circle` or `oblong`.
+   */
+  shape: string;
+  /**
+   * The hole's width and height before it turns.
+   */
+  size_mm: PointMm;
+};
+
+/**
  * The result of `get_item`.
  */
 export type ItemDetail = {
@@ -840,6 +960,74 @@ export type ListOpenCommand = {
 };
 
 /**
+ * Measure from one point or item to another, in millimetres in the envelope's `frame`. `from` and `to` are each a point `[x, y]` in the frame, or an item: a UUID, or a footprint's reference designator when only one footprint has it.
+ *
+ * Returns `anchors` and `bbox_centers`, each the ruler between two places as `dx` and `dy` along the frame's axes (so `dy` changes sign with `y_up`), `distance` (the same in every frame) and `angle_deg`, KiCad's ruler angle: degrees, positive anticlockwise as seen on screen, in every frame, whatever `y_up` says. `anchors` run between the two anchors; a point is its own anchor. An item's anchor is its position: a footprint's origin, a pad's or via's centre, the midpoint of a track, an arc's or circle's centre, the centre of a rectangle's or polygon's box, a zone's first outline corner, a text's position, a text box's first corner, and the centre of its box for a group, generator, drill map or constraint. `bbox_centers` run between the centres of the boxes around the two (a point is its own box).
+ *
+ * Between two items, `gap_mm` is the least distance between their shapes, 0 when they touch or overlap. With `layer`, only their shapes on that layer count. `gap_mm` is absent when either end is a point, and when an item has no shapes (an empty group, for one) and no `layer` was given.
+ *
+ * The result also carries `revision` and `frame`. Errors: `not_found` (no such item), `ambiguous_ref` (a reference more than one footprint has), `invalid_argument` (an unknown `layer`, which the message names; a layer that one of the two items has no shape on; a point that isn't finite or lies beyond ±2147.483647 mm of the page's corner).
+ */
+export type MeasureCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "measure";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * The start: `[x, y]` in the frame, or an item's UUID or reference designator.
+   */
+  from: MeasureEnd;
+  /**
+   * Count only the two items' shapes on this layer for `gap_mm`, by name (such as `F.Cu`).
+   */
+  layer?: string | null;
+  /**
+   * The end: `[x, y]` in the frame, or an item's UUID or reference designator.
+   */
+  to: MeasureEnd;
+};
+
+/**
+ * One end of a `measure`: a point or an item.
+ */
+export type MeasureEnd = number[] | string;
+
+/**
+ * The result of `measure`.
+ */
+export type Measured = {
+  /**
+   * Between the anchors: a point is its own anchor; an item's is listed in this module.
+   */
+  anchors: Delta;
+  /**
+   * Between the centres of the boxes around the two targets (a point is its own box).
+   */
+  bbox_centers: Delta;
+  /**
+   * The frame the deltas are in.
+   */
+  frame: Frame;
+  /**
+   * Between two items only: the least distance between their shapes, 0 when they touch or overlap. With a layer, only their shapes on it count. `None` from or to a point, or when an item has no shape at all.
+   */
+  gap_mm?: number | null;
+  /**
+   * The board's revision measured.
+   */
+  revision: number;
+};
+
+/**
  * Move a footprint so that its anchor is at (`x`, `y`), in millimetres in the envelope's `frame`: absolute, from the page's top-left corner with Y pointing down, when it has none. Not a delta. Its pads and other children move with it. Returns the new revision and the changed items. Errors: `not_found`, `ambiguous_ref`, `invalid_argument` (not a footprint, or a coordinate that isn't finite or lies beyond ±2147.483647 mm of the page's corner), `unsupported` (the footprint holds a part that can't move yet), `revision_mismatch`.
  */
 export type MoveFootprintCommand = {
@@ -957,6 +1145,14 @@ export type OpenBoards = {
 };
 
 /**
+ * Edge.Cuts shapes that chain end to end but don't close: their IDs in order along the run, and the run's points, flattened. The gap is between its first and last points.
+ */
+export type OpenSegment = {
+  ids: string[];
+  points: PointMm[];
+};
+
+/**
  * Who made a commit. In JSON it is tagged by `kind`: `{"kind": "agent", "client": "..."}`.
  */
 export type Origin = {
@@ -967,6 +1163,60 @@ export type Origin = {
   kind: "browser";
 } | {
   kind: "server";
+};
+
+/**
+ * One board outline: its outer edge and the cutouts inside it, each a closed ring of points (the last point isn't repeated).
+ */
+export type Outline = {
+  cutouts: PointMm[][];
+  outer: PointMm[];
+};
+
+/**
+ * The result of `board_outline`.
+ */
+export type OutlineResult = {
+  /**
+   * The box around the Edge.Cuts shapes; none when there are none.
+   */
+  bbox_mm?: BoxMm | null;
+  /**
+   * The frame the coordinates are in.
+   */
+  frame: Frame;
+  /**
+   * The holes of the classes asked for, footprint by footprint and pad by pad, then vias.
+   */
+  holes: Hole[];
+  /**
+   * The runs of Edge.Cuts that don't close.
+   */
+  open_segments: OpenSegment[];
+  /**
+   * The closed outlines with their cutouts, arcs and curves flattened to `tolerance_mm`. Empty when there is no Edge.Cuts, or when any of it doesn't close.
+   */
+  outlines: Outline[];
+  /**
+   * The board's revision the outline was read at.
+   */
+  revision: number;
+  /**
+   * Every Edge.Cuts shape, in footprints and on the board, exactly.
+   */
+  shapes: EdgeShape[];
+  /**
+   * The board's thickness: the stackup's, or the board setting's when it has none.
+   */
+  thickness_mm: number;
+  /**
+   * The tolerance the outlines were flattened to.
+   */
+  tolerance_mm: number;
+  /**
+   * More holes matched than `limit` let through.
+   */
+  truncated: boolean;
 };
 
 /**
@@ -1009,7 +1259,7 @@ export type PadLayerShape = {
 };
 
 /**
- * A point in millimetres, in absolute board coordinates (Y points down).
+ * A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).
  */
 export type PointMm = {
   x: number;

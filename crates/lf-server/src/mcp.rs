@@ -340,7 +340,7 @@ fn initialize(state: &AppState, id: Value, params: &Value) -> Response {
     or open_board for a .kicad_pcb in the workspace. Coordinates are millimetres from the page's \
     top-left corner, Y down; pass frame (such as {\"origin\": \"aux\", \"y_up\": true}) to work \
     from the drill/place origin with Y up instead. Angles are degrees, counter-clockwise. Use \
-    find_items, list_nets and get_item to look things up. Pass expected_revision to refuse a \
+    find_items, list_nets, get_item, measure and board_outline to look things up. Pass expected_revision to refuse a \
     change if someone else edited the board since you looked.",
         },
     }));

@@ -180,8 +180,9 @@ pub enum Command {
     /// position or box. Pass an `id` to `get_item` for its full shape and properties.
     ///
     /// Errors: `invalid_argument` (a `limit` over 10000, a kind or layer name that doesn't
-    /// exist, which the message names, or an `area` point off the board's range), `not_found`
-    /// and `ambiguous_ref` (for `footprint`).
+    /// exist, which the message names, an `area` point off the board's range, or a circle
+    /// `area` whose `radius` isn't a finite length above zero), `not_found` and
+    /// `ambiguous_ref` (for `footprint`).
     FindItems {
         /// Item kinds: `footprint`, `pad`, `track`, `arc`, `via`, `shape`, `text`, `field`,
         /// `text_box`, `zone`, `point`, `target`, `group`, `generator`, `constraint`,
@@ -220,6 +221,77 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
     },
+    /// Measure from one point or item to another, in millimetres in the envelope's `frame`.
+    /// `from` and `to` are each a point `[x, y]` in the frame, or an item: a UUID, or a
+    /// footprint's reference designator when only one footprint has it.
+    ///
+    /// Returns `anchors` and `bbox_centers`, each the ruler between two places as `dx` and
+    /// `dy` along the frame's axes (so `dy` changes sign with `y_up`), `distance` (the same in
+    /// every frame) and `angle_deg`, KiCad's ruler angle: degrees, positive anticlockwise as
+    /// seen on screen, in every frame, whatever `y_up` says. `anchors` run between the two
+    /// anchors; a point is its own anchor. An item's anchor is its position: a footprint's
+    /// origin, a pad's or via's centre, the midpoint of a track, an arc's or circle's centre,
+    /// the centre of a rectangle's or polygon's box, a zone's first outline corner, a text's
+    /// position, a text box's first corner, and the centre of its box for a group, generator,
+    /// drill map or constraint. `bbox_centers` run between the centres of the boxes around the
+    /// two (a point is its own box).
+    ///
+    /// Between two items, `gap_mm` is the least distance between their shapes, 0 when they
+    /// touch or overlap. With `layer`, only their shapes on that layer count. `gap_mm` is
+    /// absent when either end is a point, and when an item has no shapes (an empty group, for
+    /// one) and no `layer` was given.
+    ///
+    /// The result also carries `revision` and `frame`. Errors: `not_found` (no such item),
+    /// `ambiguous_ref` (a reference more than one footprint has), `invalid_argument` (an
+    /// unknown `layer`, which the message names; a layer that one of the two items has no
+    /// shape on; a point that isn't finite or lies beyond ±2147.483647 mm of the page's
+    /// corner).
+    Measure {
+        /// The start: `[x, y]` in the frame, or an item's UUID or reference designator.
+        from: MeasureEnd,
+        /// The end: `[x, y]` in the frame, or an item's UUID or reference designator.
+        to: MeasureEnd,
+        /// Count only the two items' shapes on this layer for `gap_mm`, by name (such as
+        /// `F.Cu`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+    },
+    /// The board outline and its holes. Returns `outlines`, the closed Edge.Cuts outlines,
+    /// each with its outer ring and its `cutouts`, flattened to `tolerance_mm`; `shapes`, every
+    /// Edge.Cuts shape exactly, in footprints and on the board; `open_segments`, the runs
+    /// that don't close (`outlines` is empty then); `bbox_mm`; `thickness_mm`; the `holes`;
+    /// `truncated`; and the `revision` and `frame`, in which all coordinates are given.
+    ///
+    /// Each hole has its `class`, `position_mm` and `drill`. Unplated holes (`npth`) and
+    /// mounting holes (`mounting`) are always listed. `include` adds `pth` (plated pad holes
+    /// that aren't mounting holes) and `via`. At most `limit` holes are returned (500 by
+    /// default, at most 10000), with `truncated` true when more matched.
+    ///
+    /// Errors: `invalid_argument` (a `limit` over 10000, an `include` other than `pth` and
+    /// `via`, or a `tolerance_mm` that isn't a length above zero).
+    BoardOutline {
+        /// Extra hole classes to list: `pth` and `via`. `npth` and `mounting` are always
+        /// listed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include: Option<Vec<String>>,
+        /// The most holes to return: 500 by default, at most 10000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        /// How far a flattened arc or curve may stray from the true one, in millimetres.
+        /// Default 0.005.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance_mm: Option<f64>,
+    },
+}
+
+/// One end of a `measure`: a point or an item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum MeasureEnd {
+    /// A point `[x, y]` in millimetres in the envelope's frame.
+    Point([f64; 2]),
+    /// An item's UUID, or a footprint's reference designator.
+    Item(String),
 }
 
 impl Command {
@@ -240,6 +312,8 @@ impl Command {
             Command::RenderPng { .. } => "render_png",
             Command::FindItems { .. } => "find_items",
             Command::ListNets { .. } => "list_nets",
+            Command::Measure { .. } => "measure",
+            Command::BoardOutline { .. } => "board_outline",
         }
     }
 
@@ -251,7 +325,7 @@ impl Command {
 }
 
 /// The commands the envelope's `frame` applies to; the rest ignore it.
-pub const FRAME_COMMANDS: [&str; 8] = [
+pub const FRAME_COMMANDS: [&str; 10] = [
     "board_summary",
     "list_footprints",
     "get_item",
@@ -260,6 +334,8 @@ pub const FRAME_COMMANDS: [&str; 8] = [
     "batch",
     "render_png",
     "find_items",
+    "measure",
+    "board_outline",
 ];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher

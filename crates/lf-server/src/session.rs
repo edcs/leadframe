@@ -194,6 +194,9 @@ impl SessionHandle {
         })?;
         let input = answer.await.map_err(|_| gone())??;
         // `center` comes in the frame and goes back in it; the drawing works on the page.
+        if let Some(frame) = &frame {
+            lf_api::dispatch::frame_check(frame)?;
+        }
         let resolved = frame.map(|f| f.resolve(&input.board));
         if let (Some(resolved), Some((x, y))) = (&resolved, request.center) {
             let page = resolved
