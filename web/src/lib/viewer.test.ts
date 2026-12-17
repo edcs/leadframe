@@ -223,3 +223,261 @@ describe('the view', () => {
     expect(() => viewer.set_layer_visible('No.Such', false)).toThrow();
   });
 });
+
+interface Found {
+  id: string;
+  kind: string;
+  owner?: string;
+  layers: string[];
+  net?: string;
+  position_mm: { x: number; y: number };
+}
+
+interface Hit {
+  id: string;
+  kind: string;
+  label: string;
+}
+
+interface FoundList {
+  revision: number;
+  frame: unknown;
+  items: Found[];
+  truncated: boolean;
+}
+
+function findItems(query: object, frame = ''): FoundList {
+  return viewer.find(JSON.stringify(query), frame) as FoundList;
+}
+
+/** The pads of a footprint, by `find`. */
+function padsOf(reference: string): Found[] {
+  return findItems({ footprint: reference, kinds: ['pad'] }).items;
+}
+
+describe('inspection', () => {
+  it('hits_order: lists what is under a pixel, items on the active layer first', () => {
+    viewer.fit();
+    const pad = padsOf('U3')[0];
+    const { x, y } = pad.position_mm;
+    // Zoom in, so a pixel is a fraction of the pad.
+    const [px, py] = viewer.to_screen(x, y);
+    viewer.zoom_at(px, py, 8);
+    const [sx, sy] = viewer.to_screen(x, y);
+    const hits = viewer.hits(sx, sy) as Hit[];
+    expect(hits.length).toBeGreaterThan(0);
+    for (const h of hits) {
+      expect(typeof h.id).toBe('string');
+      expect(typeof h.kind).toBe('string');
+      expect(typeof h.label).toBe('string');
+    }
+    const ids = hits.map((h) => h.id);
+    expect(ids).toContain(pad.id);
+    expect(ids).toContain(pad.owner);
+    // A pad is labelled as `REF.PAD`, a footprint by its reference.
+    expect(hits.find((h) => h.id === pad.id)?.label).toMatch(/^U3\./);
+    expect(hits.find((h) => h.id === pad.owner)?.label).toBe('U3');
+    // The same pixel gives the same list; empty space gives none.
+    expect(viewer.hits(sx, sy)).toEqual(hits);
+    viewer.pan(100000, 0);
+    expect(viewer.hits(sx, sy)).toEqual([]);
+    viewer.pan(-100000, 0);
+  });
+
+  it('hits_order: the active layer comes first', () => {
+    viewer.fit();
+    const u3 = findItems({ text: 'U3', kinds: ['footprint'] }).items[0];
+    const children = findItems({ footprint: 'U3' }).items;
+    const layersOf = new Map(children.map((c) => [c.id, c.layers]));
+    layersOf.set(u3.id, u3.layers);
+    const [cx, cy] = viewer.to_screen(u3.position_mm.x, u3.position_mm.y);
+    viewer.zoom_at(cx, cy, 6);
+    let mixed = 0;
+    for (const active of ['F.Cu', 'F.SilkS', 'F.Fab']) {
+      viewer.set_view_options(JSON.stringify({ active_layer: active }));
+      for (const child of children) {
+        const [px, py] = viewer.to_screen(child.position_mm.x, child.position_mm.y);
+        const ids = (viewer.hits(px, py) as Hit[]).map((h) => h.id);
+        const onActive = ids.map((id) => (layersOf.get(id) ?? []).includes(active));
+        // Every hit on the active layer is listed before any hit that is not.
+        expect(onActive.join()).toBe([...onActive].sort((a, b) => Number(b) - Number(a)).join());
+        if (onActive.includes(true) && onActive.includes(false)) mixed++;
+      }
+    }
+    expect(mixed).toBeGreaterThan(0);
+    // A hidden layer's items aren't hit.
+    viewer.set_view_options('{}');
+    const silk = children.find((c) => c.kind === 'shape' && c.layers.join() === 'F.SilkS')!;
+    const [sx, sy] = viewer.to_screen(silk.position_mm.x, silk.position_mm.y);
+    expect((viewer.hits(sx, sy) as Hit[]).map((h) => h.id)).toContain(silk.id);
+    viewer.set_layer_visible('F.SilkS', false);
+    expect((viewer.hits(sx, sy) as Hit[]).map((h) => h.id)).not.toContain(silk.id);
+  });
+
+  it('describe_pad_in_aux_frame: gives what get_item does, in the frame asked for', () => {
+    const pad = padsOf('U3')[0];
+    const page = viewer.describe(pad.id, '') as Record<string, unknown>;
+    expect(page.kind).toBe('pad');
+    expect(page.owner).toBe(pad.owner);
+    expect(page.net).toBe(pad.net);
+    expect(Array.isArray(page.properties)).toBe(true);
+    expect(page.approximate).toBe(false);
+    expect(page.geometry).toBeTruthy();
+    const frame = JSON.stringify({ origin: 'aux', y_up: false });
+    const aux = viewer.describe(pad.id, frame) as typeof page;
+    expect(page.geometry).not.toEqual(aux.geometry);
+    expect(aux.kind).toBe('pad');
+    // By reference too, as the server takes it.
+    expect((viewer.describe('U3', '') as { kind: string }).kind).toBe('footprint');
+    expect(() => viewer.describe('NOPE', '')).toThrow();
+    expect(() =>
+      viewer.describe(pad.id, JSON.stringify({ origin: [Number.MAX_VALUE, 0] })),
+    ).toThrow();
+  });
+
+  it('find_by_text: finds footprints and fields by the text they hold', () => {
+    const found = findItems({ text: 'u3' });
+    expect(found.revision).toBe(0);
+    expect(found.frame).toEqual({ origin: 'page', y_up: false });
+    expect(found.truncated).toBe(false);
+    const kinds = new Set(found.items.map((i) => i.kind));
+    expect(kinds.has('footprint')).toBe(true);
+    const u3 = (viewer.footprints() as Footprint[]).find((f) => f.reference === 'U3')!;
+    expect(found.items.some((i) => i.id === u3.id)).toBe(true);
+    expect(() => viewer.find(JSON.stringify({ kinds: ['nope'] }), '')).toThrow();
+    expect(() => viewer.find('not json', '')).toThrow();
+  });
+
+  it('lists nets with their classes, or one net with its pads', () => {
+    const all = viewer.nets(undefined) as { nets: { name: string; pads: number }[] };
+    expect(all.nets.length).toBeGreaterThan(1);
+    const one = viewer.nets(all.nets[0].name) as {
+      nets: { name: string; pad_refs?: string[] }[];
+    };
+    expect(one.nets).toHaveLength(1);
+    expect(one.nets[0].pad_refs?.length).toBe(all.nets[0].pads);
+    expect(() => viewer.nets('No such net')).toThrow();
+  });
+
+  it('measure_matches_server: gives the numbers the server gives for U3 and U1', () => {
+    const m = viewer.measure('"U3"', '"U1"', '') as {
+      revision: number;
+      frame: unknown;
+      anchors: { dx: number; dy: number; distance: number; angle_deg: number };
+      bbox_centers: { dx: number; dy: number; distance: number; angle_deg: number };
+      gap_mm: number;
+    };
+    // The server's `measure` of U3 and U1 on pic_programmer, from lf-api's `Workspace`:
+    // {"anchors":{"angle_deg":-24.77514056883192,"distance":90.91816375180484,
+    // "dx":82.55,"dy":38.099999999999994},"bbox_centers":{"angle_deg":-31.50347992287751,
+    // "distance":99.37152471490828,"dx":84.72499950000001,"dy":51.926625},
+    // "gap_mm":82.59405907262784,"revision":0}
+    expect(m.revision).toBe(0);
+    expect(m.frame).toEqual({ origin: 'page', y_up: false });
+    expect(m.anchors.dx).toBeCloseTo(82.55, 9);
+    expect(m.anchors.dy).toBeCloseTo(38.1, 9);
+    expect(m.anchors.distance).toBeCloseTo(90.91816375180484, 9);
+    expect(m.anchors.angle_deg).toBeCloseTo(-24.77514056883192, 9);
+    expect(m.bbox_centers.dx).toBeCloseTo(84.72499950000001, 9);
+    expect(m.bbox_centers.dy).toBeCloseTo(51.926625, 9);
+    expect(m.bbox_centers.distance).toBeCloseTo(99.37152471490828, 9);
+    expect(m.bbox_centers.angle_deg).toBeCloseTo(-31.50347992287751, 9);
+    expect(m.gap_mm).toBeCloseTo(82.59405907262784, 9);
+    // A point, and an item by its UUID.
+    const u1 = (viewer.footprints() as Footprint[]).find((f) => f.reference === 'U1')!;
+    const p = viewer.measure('[0, 0]', JSON.stringify(u1.id), '') as typeof m;
+    expect(p.anchors.dx).toBeCloseTo(u1.x, 9);
+    expect(p.gap_mm).toBeUndefined();
+    expect(() => viewer.measure('"NOPE"', '"U1"', '')).toThrow();
+  });
+
+  it('cursor and snap: convert a pixel through the camera, mirrored from the back', () => {
+    viewer.fit();
+    const u3 = (viewer.footprints() as Footprint[]).find((f) => f.reference === 'U3')!;
+    const [px, py] = viewer.to_screen(u3.x, u3.y);
+    const c = viewer.cursor(px, py, '') as { x: number; y: number };
+    expect(c.x).toBeCloseTo(u3.x, 3);
+    expect(c.y).toBeCloseTo(u3.y, 3);
+    // The aux frame moves the origin, and Y up flips the axis.
+    const up = viewer.cursor(px, py, JSON.stringify({ origin: [10, 20], y_up: true })) as typeof c;
+    expect(up.x).toBeCloseTo(u3.x - 10, 3);
+    expect(up.y).toBeCloseTo(-(u3.y - 20), 3);
+    // Snap goes to an anchor within the radius, and to nothing outside it.
+    const near = viewer.snap(px + 2, py + 1, 6) as { x: number; y: number; id: string } | undefined;
+    expect(near).toBeTruthy();
+    expect(near!.id).toBeTruthy();
+    const [sx, sy] = viewer.to_screen(near!.x, near!.y);
+    expect(Math.hypot(sx - (px + 2), sy - (py + 1))).toBeLessThanOrEqual(6.5);
+    expect(viewer.snap(0, 0, 3)).toBeUndefined();
+    // Seen from the back, the same board point is at the mirrored pixel.
+    viewer.set_view_options(JSON.stringify({ from_back: true }));
+    const [bx, by] = viewer.to_screen(u3.x, u3.y);
+    expect(bx).toBeCloseTo(800 - px, 3);
+    expect(by).toBeCloseTo(py, 3);
+    const back = viewer.cursor(bx, by, '') as typeof c;
+    expect(back.x).toBeCloseTo(u3.x, 3);
+    expect(back.y).toBeCloseTo(u3.y, 3);
+  });
+
+  it('inspector_follows_change_set: finds and measures a moved footprint', () => {
+    const block = blocks.find((b) => /\(property "Reference" "U3"/.test(b))!;
+    const id = uuidOf(block);
+    const before = findItems({ text: 'U3' });
+    const was = before.items.find((i) => i.id === id)!.position_mm;
+    expect(viewer.apply_change_set(changeSet(1, [{ id, sexpr: movedTo(block, 30) }]))).toBe(true);
+    const after = findItems({ text: 'U3' });
+    expect(after.revision).toBe(1);
+    expect(after.items.find((i) => i.id === id)!.position_mm.x).toBeCloseTo(30, 6);
+    expect(was.x).not.toBeCloseTo(30, 3);
+    // Its pads moved with it, and hit testing sees them there.
+    const pad = padsOf('U3')[0];
+    viewer.fit();
+    const [px, py] = viewer.to_screen(pad.position_mm.x, pad.position_mm.y);
+    expect((viewer.hits(px, py) as Hit[]).map((h) => h.id)).toContain(pad.id);
+    const m = viewer.measure('[0, 0]', '"U3"', '') as { anchors: { dx: number } };
+    expect(m.anchors.dx).toBeCloseTo(30, 6);
+    // A snapshot replaces the index too.
+    viewer.load_snapshot(text, 5, '{}', '{}');
+    const reset = findItems({ text: 'U3' });
+    expect(reset.items.find((i) => i.id === id)!.position_mm.x).toBeCloseTo(was.x, 6);
+  });
+
+  it('selection, highlight, view options and presets', () => {
+    const u3 = (viewer.footprints() as Footprint[]).find((f) => f.reference === 'U3')!;
+    viewer.set_selection(JSON.stringify([u3.id, 'U1']));
+    viewer.set_selection('[]');
+    viewer.set_highlight(JSON.stringify({ ids: ['U3'] }));
+    viewer.set_highlight(JSON.stringify({ net: 'GND' }));
+    viewer.set_highlight('null');
+    viewer.set_view_options(
+      JSON.stringify({
+        high_contrast: true,
+        active_layer: 'B.Cu',
+        zone_display: 'outline',
+        from_back: false,
+      }),
+    );
+    viewer.set_view_options('{}');
+    expect(() => viewer.set_selection(JSON.stringify(['NOPE']))).toThrow();
+    expect(() => viewer.set_view_options(JSON.stringify({ zone_display: 'sideways' }))).toThrow();
+    expect(() => viewer.set_view_options(JSON.stringify({ active_layer: 'No.Such' }))).toThrow();
+    const layers = () => viewer.layers() as { name: string; visible: boolean }[];
+    const [fx, fy] = viewer.to_screen(u3.x, u3.y);
+    viewer.apply_preset('front');
+    const front = layers().filter((l) => l.visible).map((l) => l.name);
+    expect(front).toContain('top_layer');
+    expect(front).not.toContain('bottom_layer');
+    viewer.apply_preset('back');
+    expect(layers().find((l) => l.name === 'bottom_layer')?.visible).toBe(true);
+    expect(layers().find((l) => l.name === 'top_layer')?.visible).toBe(false);
+    // The back preset shows the board from the back, as KiCad's does.
+    const [bx, by] = viewer.to_screen(u3.x, u3.y);
+    expect(bx).toBeCloseTo(800 - fx, 3);
+    expect(by).toBeCloseTo(fy, 3);
+    viewer.apply_preset('all');
+    expect(layers().every((l) => l.visible)).toBe(true);
+    const [ax] = viewer.to_screen(u3.x, u3.y);
+    expect(ax).toBeCloseTo(fx, 3);
+    expect(() => viewer.apply_preset('sideways')).toThrow();
+  });
+});

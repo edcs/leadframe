@@ -9,6 +9,7 @@
 //! the footprints). Lengths are millimetres and angles degrees; pixels are canvas pixels
 //! from the top-left corner.
 
+pub mod inspect;
 pub mod replica;
 
 use lf_render::Renderer;
@@ -171,18 +172,112 @@ impl Viewer {
         self.replica.end_preview();
     }
 
+    /// `[{id, kind, label}]`: the items under a canvas pixel, those on the active layer first,
+    /// as the viewer is showing the board now (layers, active layer, side). `label` is a
+    /// footprint's reference, a pad as `REF.PAD`, a text's string, or an item's net or kind.
+    pub fn hits(&self, px_x: f64, px_y: f64) -> Result<JsValue, JsValue> {
+        inspect::hits(&self.replica, px_x, px_y)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// What the server's `get_item` carries for an item (a UUID, or a footprint's reference):
+    /// `{id, kind, owner, net, net_classes, properties, geometry, approximate}`, with
+    /// coordinates in the frame (`""` for the page frame, else the interface's frame JSON
+    /// `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`). Throws for an unknown
+    /// item or an invalid frame.
+    pub fn describe(&self, id: &str, frame_json: &str) -> Result<JsValue, JsValue> {
+        inspect::describe(&self.replica, id, frame_json)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// The server's `find_items`: `query_json` is its filters (`kinds`, `layers`, `nets`,
+    /// `footprint`, `text`, `area`, `limit`); the result is `{revision, frame, items,
+    /// truncated}`. Throws for a query that can't run.
+    pub fn find(&self, query_json: &str, frame_json: &str) -> Result<JsValue, JsValue> {
+        inspect::find(&self.replica, query_json, frame_json)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// The server's `list_nets`: `{nets: [{name, classes, pads, tracks, vias}]}`, or with a
+    /// `filter` that one net, with its `pad_refs`. Throws for a net the board doesn't have.
+    pub fn nets(&self, filter: Option<String>) -> Result<JsValue, JsValue> {
+        inspect::nets(&self.replica, filter.as_deref())
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// The server's `measure`, between two ends, each a JSON point `[x, y]` (mm in the frame)
+    /// or a JSON string naming an item (UUID or footprint reference): `{revision, frame,
+    /// anchors, bbox_centers, gap_mm}`.
+    pub fn measure(
+        &self,
+        from_json: &str,
+        to_json: &str,
+        frame_json: &str,
+    ) -> Result<JsValue, JsValue> {
+        inspect::measure(&self.replica, from_json, to_json, frame_json)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// `{x, y}`: the board point under a canvas pixel, in mm in the frame, as the board is
+    /// shown now (mirrored when seen from the back).
+    pub fn cursor(&self, px_x: f64, px_y: f64, frame_json: &str) -> Result<JsValue, JsValue> {
+        inspect::cursor(&self.replica, px_x, px_y, frame_json)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// `{x, y, id}` in page mm, or `undefined`: the anchor (pad centre, via centre, track end,
+    /// footprint origin, ...) of an item nearest the pixel, within `radius_px` pixels of it.
+    pub fn snap(&self, px_x: f64, px_y: f64, radius_px: f64) -> Result<JsValue, JsValue> {
+        match inspect::snap(&self.replica, px_x, px_y, radius_px).map_err(js_error)? {
+            Some(v) => to_js(&v),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// Selects items, drawn as KiCad draws a selection: a JSON array of UUIDs or footprint
+    /// references. `"[]"` clears it. Throws for an item the board doesn't have.
+    pub fn set_selection(&mut self, ids_json: &str) -> Result<(), JsValue> {
+        inspect::set_selection(&mut self.replica, ids_json).map_err(js_error)
+    }
+
+    /// Highlights items (`{"ids": [...]}`), a net (`{"net": "GND"}`) or both; `"null"` clears
+    /// it. A highlighted net brightens its copper and dims the rest.
+    pub fn set_highlight(&mut self, json: &str) -> Result<(), JsValue> {
+        inspect::set_highlight(&mut self.replica, json).map_err(js_error)
+    }
+
+    /// Sets how the board is shown: `{high_contrast, active_layer, zone_display: "filled" |
+    /// "outline" | "hidden", from_back}`. A field left out is its default, so `"{}"` resets
+    /// them all. Throws for a layer the board doesn't have.
+    pub fn set_view_options(&mut self, json: &str) -> Result<(), JsValue> {
+        inspect::set_view_options(&mut self.replica, json).map_err(js_error)
+    }
+
+    /// Shows KiCad's layer preset `all`, `front`, `back`, `copper` or `inner_copper`. `back`
+    /// also shows the board from the back, as KiCad's does.
+    pub fn apply_preset(&mut self, name: &str) -> Result<(), JsValue> {
+        inspect::apply_preset(&mut self.replica, name).map_err(js_error)
+    }
+
     /// Draws a frame.
     pub fn render(&mut self) -> Result<(), JsValue> {
         let Some(renderer) = &mut self.renderer else {
             return Ok(());
         };
+        let (view, emphasis) = inspect::frame_state(&self.replica);
         renderer
             .draw(
                 self.replica.scene(),
                 self.replica.camera(),
                 self.replica.mask(),
-                &lf_render::ViewOptions::default(),
-                &lf_render::Emphasis::default(),
+                &view,
+                emphasis,
             )
             .map_err(|e| JsValue::from_str(&format!("can't draw: {e}")))
     }

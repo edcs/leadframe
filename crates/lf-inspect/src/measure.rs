@@ -131,6 +131,13 @@ impl Inspector {
         let owner = |id: &ItemId| self.owner(id).copied();
         Ctx::new(board, &owner, self.text_variables()).measure(from, to, layer, frame)
     }
+
+    /// [`anchor`] with the index's footprint owners: `None` for an ID the board doesn't have.
+    /// It doesn't walk the board, so a viewer can ask it on every mouse move.
+    pub fn anchor(&self, board: &Board, id: &ItemId) -> Option<Vector2I> {
+        let owner = |id: &ItemId| self.owner(id).copied();
+        Ctx::new(board, &owner, self.text_variables()).anchor(id)
+    }
 }
 
 /// What measuring reads: the board, each item's footprint, and the project's text variables.

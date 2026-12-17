@@ -1130,6 +1130,7 @@ dependencies = [
  "js-sys",
  "lf-board",
  "lf-geom",
+ "lf-inspect",
  "lf-pcb-io",
  "lf-render",
  "serde",

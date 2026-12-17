@@ -131,6 +131,13 @@ fn gap_two_tracks() {
     close(m.anchors.dy, 1.0);
     close(m.anchors.angle_deg, -90.0);
     assert_eq!(anchor(&board, &uuid(1)), Vector2I::new(5_000_000, 0));
+    // The index gives the same anchor, and none for an item the board hasn't.
+    let inspector = Inspector::new(&board, NetSettings::default());
+    assert_eq!(
+        inspector.anchor(&board, &uuid(1)),
+        Some(Vector2I::new(5_000_000, 0))
+    );
+    assert_eq!(inspector.anchor(&board, &uuid(99)), None);
     // End to end, along neither track.
     let m = measure(&board, &item(1), &item(3), Some(PcbLayerId::F_CU), &frame).unwrap();
     close(gap(&m), 13f64.sqrt() - 0.125 - 0.1);
