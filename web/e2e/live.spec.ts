@@ -97,3 +97,28 @@ test('esc_abandons_a_drag', async ({ browser, served, agent }) => {
   const board = await agent.call('list_footprints', { board: 'pic_programmer.kicad_pcb' });
   expect(board.revision).toBe(0);
 });
+
+test('r_during_a_drag_turns_then_the_drop_moves', async ({ browser, served, agent }) => {
+  const one = await (await browser.newContext()).newPage();
+  await openApp(one, served);
+  const before = await spot(one, REF);
+  const start = await agent.footprint(REF);
+
+  // Select the footprint, then drag it and press R on the way.
+  await one.mouse.click(before.px, before.py);
+  await one.mouse.move(before.px, before.py);
+  await one.mouse.down();
+  await one.mouse.move(before.px + 40, before.py + 30, { steps: 8 });
+  await one.keyboard.press('r');
+  await expect(revText(one)).toHaveText('rev 1', { timeout: 1000 });
+  await one.mouse.move(before.px + 50, before.py + 35, { steps: 2 });
+  await one.mouse.up();
+
+  // The drop expected the turn's revision, so it went through.
+  await expect(revText(one)).toHaveText('rev 2', { timeout: 1000 });
+  const seen = await agent.footprint(REF);
+  expect(seen.rotation_deg).not.toBeCloseTo(start.rotation_deg, 1);
+  expect(seen.position_mm.x).not.toBeCloseTo(start.position_mm.x, 1);
+  const dropped = await spot(one, REF);
+  expect(dropped.x).toBeCloseTo(seen.position_mm.x, 3);
+});

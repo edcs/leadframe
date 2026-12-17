@@ -153,10 +153,11 @@ export class PointerController {
       this.viewer.preview_move(id, x, y);
     } catch {
       // The footprint went away under the drag (an agent deleted it, or a snapshot replaced
-      // the board): drop the drag.
+      // the board), or the board refuses the move (off its range): drop the drag.
+      const there = this.viewer.footprints().some((f) => f.id === id);
       this.mode = { kind: 'idle' };
       this.rollBack();
-      this.store.say('The footprint being dragged is gone.');
+      this.store.say(there ? 'The footprint can’t move there.' : 'The footprint being dragged is gone.');
       return;
     }
     if (get(this.store.selection) === id) this.store.setPreview(x, y);
@@ -216,7 +217,9 @@ export class PointerController {
 
   private async commit(id: string, x: number, y: number, revision: number): Promise<void> {
     try {
-      const result = (await this.store.move(id, x, y, revision)) as { changed?: unknown[] } | undefined;
+      // An R during the drag made a revision of this client's own: the drop expects it.
+      const expected = await this.store.revisionAfterOwn(revision);
+      const result = (await this.store.move(id, x, y, expected)) as { changed?: unknown[] } | undefined;
       // A move that changed nothing sends no change set to supersede the preview.
       if (result?.changed && result.changed.length === 0) this.rollBack();
     } catch (e) {

@@ -81,7 +81,7 @@ In the browser, `pnpm -C web browser:perf` times the viewer's calls on VCU118, o
 | `preview_move()`, one update of a footprint drag | under 0.1 ms | 0.1 ms |
 | `render()`, the frame after a drag update | 0.7 ms | 0.9 ms |
 
-The picks time a grid of points over the fitted board, and the median stays under the 2 ms target. A drag leaves the board alone until the drop: the viewer draws the dragged footprint into meshes of its own once, hides its original triangles, and from then on moves those meshes on the GPU. So the frame after a drag update costs what a frame with nothing changed does (0.7 ms against 0.6 ms), for a two-pad capacitor and for the board's 2,104-pad FPGA alike. Once a drag rests for 100 ms the footprint is drawn again where it is, between frames. A hardware GPU wasn't measured.
+The picks time a grid of points over the fitted board, and the median stays under the 2 ms target. A drag leaves the board alone until the drop: the viewer draws the dragged footprint into meshes of its own once, hides its original triangles, and from then on moves those meshes on the GPU. So the frame after a drag update costs what a frame with nothing changed does (0.7 ms against 0.6 ms), for a two-pad capacitor and for the board's 2,104-pad FPGA alike. Once the pointer rests for 100 ms, the footprint is tessellated again where it is and uploaded once, in a real frame; the figure above leaves that frame out, as it follows no drag update. A hardware GPU wasn't measured.
 
 ## Not there yet
 
