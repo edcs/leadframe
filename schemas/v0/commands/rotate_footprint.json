@@ -1,6 +1,50 @@
 {
+  "$defs": {
+    "Frame": {
+      "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/FrameOrigin",
+          "default": "page",
+          "description": "Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres."
+        },
+        "y_up": {
+          "default": false,
+          "description": "Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "FrameOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedOrigin"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
+    },
+    "NamedOrigin": {
+      "description": "A named origin, as the interface spells it.",
+      "enum": [
+        "page",
+        "aux",
+        "grid"
+      ],
+      "type": "string"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Turn a footprint about its anchor to the absolute orientation `angle`, in degrees, counter-clockwise as KiCad shows it. Not a delta. The stored angle is folded into (-180, 180]. Returns the new revision and the changed items. Errors: as `move_footprint`.",
+  "description": "Turn a footprint about its anchor to the absolute orientation `angle`, in degrees, counter-clockwise as KiCad shows it, in every frame. Not a delta. The stored angle is folded into (-180, 180]. Returns the new revision and the changed items. Errors: as `move_footprint`.",
   "properties": {
     "angle": {
       "description": "The orientation in degrees, counter-clockwise.",
@@ -26,6 +70,17 @@
         "integer",
         "null"
       ]
+    },
+    "frame": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Frame"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The coordinate frame for the command's coordinates, in and out: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates."
     },
     "id": {
       "description": "A UUID, or a reference designator such as `U3`.",

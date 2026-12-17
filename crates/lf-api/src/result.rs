@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use lf_inspect::frame::{BoxMm, PointMm};
+pub use lf_inspect::{Found, FoundItem, Frame, Geometry, NetInfo, NetList, Property};
 
 /// An open board. Returned by `open_board`, and listed by `list_open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -107,6 +108,9 @@ pub struct BoardSummary {
     pub aux_origin_mm: PointMm,
     pub grid_origin_mm: PointMm,
     pub project_loaded: bool,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
 }
 
 /// A footprint as `list_footprints` lists it.
@@ -136,6 +140,9 @@ pub struct FootprintSummary {
 pub struct FootprintList {
     pub revision: u64,
     pub footprints: Vec<FootprintSummary>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
 }
 
 /// A pad with its board position.
@@ -188,6 +195,22 @@ pub struct ItemDetail {
     pub footprint: Option<FootprintDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad: Option<PadInfo>,
+    /// The item's exact shape, in the frame. Lengths are in millimetres, angles in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<Geometry>,
+    /// The item's properties, as KiCad's Properties panel lists them, in its order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub properties: Option<Vec<Property>>,
+    /// True when the shape is a stand-in: a barcode, or text in an outline font the file
+    /// doesn't carry, measured with the stroke font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approximate: Option<bool>,
+    /// The classes of the item's net, for an item that carries a net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_classes: Option<Vec<String>>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
 }
 
 /// A changed top-level item, in brief.
@@ -213,6 +236,9 @@ pub struct Mutation {
     pub revision: u64,
     /// The top-level items that changed. A change to a pad or field shows as its footprint.
     pub changed: Vec<ItemSummary>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
 }
 
 /// The result of `save`.
@@ -247,6 +273,20 @@ pub struct RenderedPng {
     pub layers: Vec<String>,
     /// The board's revision the picture shows.
     pub revision: u64,
+    /// The frame `center` is in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
+/// The result of `find_items`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FoundItems {
+    /// The board's revision the items were found in.
+    pub revision: u64,
+    /// The frame the positions and boxes are in.
+    pub frame: Frame,
+    #[serde(flatten)]
+    pub found: Found,
 }
 
 /// What changed in one step, sent to every client of the board so it can update its copy.

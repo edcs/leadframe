@@ -208,6 +208,7 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
         height_mm,
         layers: names,
         revision: input.revision,
+        frame: None,
     })
 }
 

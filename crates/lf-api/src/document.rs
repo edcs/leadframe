@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use lf_board::{Board, BoardChild, BoardItem, EmbeddedFileType, ItemId, ProjectSettings};
 use lf_commit::History;
 use lf_geom::EdaAngle;
+use lf_inspect::Inspector;
 use lf_pcb_io::{WriteError, read_board, read_board_reporting, write_board};
 use sha2::{Digest, Sha256};
 
@@ -39,6 +40,9 @@ pub struct Document {
     /// What the reader left out of the file or changed, as KiCad's reader does, by kind. Set
     /// when it is opened. Saving writes the board as read, without these.
     pub warnings: Vec<ReadWarning>,
+    /// The query index of the board, with the project's net settings and text variables. Every
+    /// change the document makes (commits, undo and redo) updates it; a reload builds it again.
+    pub inspector: Inspector,
 }
 
 impl Document {
@@ -82,6 +86,17 @@ impl Document {
                 None
             };
         let lossy = lossy_reason(&board);
+        let inspector = Inspector::with_text_variables(
+            &board,
+            project
+                .as_ref()
+                .map(|p| p.net_settings.clone())
+                .unwrap_or_default(),
+            project
+                .as_ref()
+                .map(|p| p.text_variables.clone())
+                .unwrap_or_default(),
+        );
         Ok(Document {
             path: path.to_path_buf(),
             key,
@@ -92,6 +107,7 @@ impl Document {
             disk_hash: sha256(&bytes),
             lossy,
             warnings,
+            inspector,
         })
     }
 

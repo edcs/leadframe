@@ -9,6 +9,7 @@
 
 use lf_board::{Board, BoardItem, Footprint, ItemId, Pad, PadAttrib, PcbLayerId, Shape, ShapeKind};
 use lf_geom::{EdaAngle, TransformTrs, Vector2I, iu_to_mm};
+use lf_inspect::ResolvedFrame;
 
 use crate::result::{BoxMm, FieldInfo, FootprintDetail, FootprintSummary, PadInfo, PointMm};
 
@@ -47,6 +48,20 @@ impl Extent {
             y_min: y0 / lf_geom::IU_PER_MM,
             x_max: x1 / lf_geom::IU_PER_MM,
             y_max: y1 / lf_geom::IU_PER_MM,
+        })
+    }
+
+    /// The box in a frame. In the page frame this is [`Extent::to_mm`].
+    pub fn to_frame(self, frame: &ResolvedFrame) -> Option<BoxMm> {
+        self.0.map(|(x0, y0, x1, y1)| {
+            let a = frame.to_frame_f64(x0, y0);
+            let c = frame.to_frame_f64(x1, y1);
+            BoxMm {
+                x_min: a.x.min(c.x),
+                y_min: a.y.min(c.y),
+                x_max: a.x.max(c.x),
+                y_max: a.y.max(c.y),
+            }
         })
     }
 }
@@ -161,8 +176,13 @@ fn add_arc(extent: &mut Extent, s: (f64, f64), m: (f64, f64), e: (f64, f64)) {
     }
 }
 
-/// The footprint's anchor, orientation and placement as the interface gives them.
-pub fn footprint_summary(board: &Board, id: &ItemId, fp: &Footprint) -> FootprintSummary {
+/// The footprint's anchor, orientation and placement as the interface gives them, in a frame.
+pub fn footprint_summary(
+    board: &Board,
+    id: &ItemId,
+    fp: &Footprint,
+    frame: &ResolvedFrame,
+) -> FootprintSummary {
     let mut extent = Extent::default();
     for pad in fp.pads.iter().filter_map(|p| match board.item(p) {
         Some(BoardItem::Pad(pad)) => Some(pad),
@@ -180,16 +200,21 @@ pub fn footprint_summary(board: &Board, id: &ItemId, fp: &Footprint) -> Footprin
         reference: field_text(board, fp, "Reference"),
         value: field_text(board, fp, "Value"),
         lib_id: fp.fpid.format(),
-        position_mm: point_mm(fp.position()),
-        rotation_deg: fp.orientation().as_degrees(),
+        position_mm: frame.to_frame(fp.position()),
+        rotation_deg: frame.angle_to_frame(fp.orientation()),
         side: if fp.is_flipped() { "back" } else { "front" }.to_string(),
         locked: fp.locked,
-        bbox_mm: extent.to_mm(),
+        bbox_mm: extent.to_frame(frame),
     }
 }
 
-/// The footprint with its fields and pads.
-pub fn footprint_detail(board: &Board, id: &ItemId, fp: &Footprint) -> FootprintDetail {
+/// The footprint with its fields and pads, in a frame.
+pub fn footprint_detail(
+    board: &Board,
+    id: &ItemId,
+    fp: &Footprint,
+    frame: &ResolvedFrame,
+) -> FootprintDetail {
     let fields = fp
         .fields
         .iter()
@@ -205,12 +230,12 @@ pub fn footprint_detail(board: &Board, id: &ItemId, fp: &Footprint) -> Footprint
         .pads
         .iter()
         .filter_map(|key| match board.item(key) {
-            Some(BoardItem::Pad(pad)) => Some(pad_info(key, pad, Some(&fp.transform))),
+            Some(BoardItem::Pad(pad)) => Some(pad_info(key, pad, Some(&fp.transform), frame)),
             _ => None,
         })
         .collect();
     FootprintDetail {
-        summary: footprint_summary(board, id, fp),
+        summary: footprint_summary(board, id, fp, frame),
         fields,
         pads,
     }
@@ -229,14 +254,20 @@ pub fn field_text(board: &Board, fp: &Footprint, name: &str) -> String {
         .unwrap_or_default()
 }
 
-pub fn pad_info(id: &ItemId, pad: &Pad, fp: Option<&TransformTrs>) -> PadInfo {
+/// The pad on the board, in a frame.
+pub fn pad_info(
+    id: &ItemId,
+    pad: &Pad,
+    fp: Option<&TransformTrs>,
+    frame: &ResolvedFrame,
+) -> PadInfo {
     let size = pad.padstack.size(PcbLayerId::F_CU);
     PadInfo {
         id: id.to_string(),
         number: pad.number.clone(),
         net: pad.net.clone(),
-        position_mm: point_mm(pad.position(fp)),
-        rotation_deg: pad.orientation(fp).as_degrees(),
+        position_mm: frame.to_frame(pad.position(fp)),
+        rotation_deg: frame.angle_to_frame(pad.orientation(fp)),
         size_mm: point_mm(size),
         attribute: match pad.attribute() {
             PadAttrib::Pth => "pth",

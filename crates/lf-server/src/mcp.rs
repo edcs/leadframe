@@ -338,8 +338,10 @@ fn initialize(state: &AppState, id: Value, params: &Value) -> Response {
             "serverInfo": {"name": "leadframe", "version": env!("CARGO_PKG_VERSION")},
             "instructions": "Drive a PCB board in the Leadframe server. Start with list_open, \
     or open_board for a .kicad_pcb in the workspace. Coordinates are millimetres from the page's \
-    top-left corner, Y down; angles are degrees, counter-clockwise. Pass expected_revision to \
-    refuse a change if someone else edited the board since you looked.",
+    top-left corner, Y down; pass frame (such as {\"origin\": \"aux\", \"y_up\": true}) to work \
+    from the drill/place origin with Y up instead. Angles are degrees, counter-clockwise. Use \
+    find_items, list_nets and get_item to look things up. Pass expected_revision to refuse a \
+    change if someone else edited the board since you looked.",
         },
     }));
     if let Ok(value) = HeaderValue::from_str(&session) {

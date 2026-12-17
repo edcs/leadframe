@@ -7,6 +7,7 @@
 //! Each variant's doc comment is the description agents see for it (it becomes the MCP tool
 //! description), so it says what the command does, its units and its errors.
 
+use lf_inspect::{Area, Frame};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -31,12 +32,13 @@ pub enum Command {
     ListOpen,
     /// Summarise the board: its layers, the bounding box of its board outline (Edge.Cuts) in
     /// millimetres, item counts by type, the number of nets, the revision, and the auxiliary
-    /// and grid origins in millimetres. Coordinates are absolute, from the page's top-left
-    /// corner with Y pointing down.
+    /// and grid origins in millimetres. Coordinates are in the envelope's `frame`: absolute,
+    /// from the page's top-left corner with Y pointing down, when it has none.
     BoardSummary,
     /// List the board's footprints: UUID, reference, value, library ID, position (mm),
-    /// rotation (degrees, counter-clockwise), side and bounding box (mm). `filter` keeps the
-    /// footprints whose reference, value or library ID contains it, ignoring case.
+    /// rotation (degrees, counter-clockwise), side and bounding box (mm), in the envelope's
+    /// `frame`. `filter` keeps the footprints whose reference, value or library ID contains
+    /// it, ignoring case.
     ListFootprints {
         /// Case-insensitive text to look for in the reference, value or library ID.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,17 +48,29 @@ pub enum Command {
     /// S-expression, in which every item carries its id as `(uuid ...)`, as in change sets,
     /// even where the file gave it none. A footprint also gets its fields and its pads with their board positions
     /// (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a
-    /// footprint's reference designator when only one footprint has it. Errors: `not_found`,
-    /// `ambiguous_ref`.
+    /// footprint's reference designator when only one footprint has it.
+    ///
+    /// Every item also gets `geometry`, its exact shape (a `type` such as `segment`, `arc`,
+    /// `circle`, `polygon`, `pad` or `via`, with points in millimetres and arcs flattened),
+    /// `properties`, the name, value and unit of each property as KiCad's Properties panel
+    /// lists them, and `approximate`, true when its shape is a stand-in (a barcode, or text in
+    /// a font the file doesn't carry). An item on a net also gets `net_classes`, its net's
+    /// classes. Positions are in the envelope's `frame`. A zone's fill is left out unless
+    /// `include_fill` is true; it can be large. Errors: `not_found`, `ambiguous_ref`.
     GetItem {
         /// A UUID, or a reference designator such as `U3`.
         id: String,
+        /// Include a zone's filled areas, layer by layer, in its geometry. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_fill: Option<bool>,
     },
-    /// Move a footprint so that its anchor is at (`x`, `y`): absolute board coordinates in
-    /// millimetres, from the page's top-left corner with Y pointing down. Not a delta. Its pads
+    /// Move a footprint so that its anchor is at (`x`, `y`), in millimetres in the envelope's
+    /// `frame`: absolute, from the page's top-left corner with Y pointing down, when it has
+    /// none. Not a delta. Its pads
     /// and other children move with it. Returns the new revision and the changed items.
     /// Errors: `not_found`, `ambiguous_ref`, `invalid_argument` (not a footprint, or a
-    /// coordinate that isn't finite or lies beyond ±2147.483647 mm), `unsupported` (the
+    /// coordinate that isn't finite or lies beyond ±2147.483647 mm of the page's corner),
+    /// `unsupported` (the
     /// footprint holds a part that can't move yet), `revision_mismatch`.
     MoveFootprint {
         /// A UUID, or a reference designator such as `U3`.
@@ -67,7 +81,8 @@ pub enum Command {
         y: f64,
     },
     /// Turn a footprint about its anchor to the absolute orientation `angle`, in degrees,
-    /// counter-clockwise as KiCad shows it. Not a delta. The stored angle is folded into
+    /// counter-clockwise as KiCad shows it, in every frame. Not a delta. The stored angle is
+    /// folded into
     /// (-180, 180]. Returns the new revision and the changed items. Errors: as
     /// `move_footprint`.
     RotateFootprint {
@@ -80,7 +95,8 @@ pub enum Command {
     /// and one undo step. Each command sees the effect of the ones before it. If any command
     /// fails, none is applied and the error is `batch_failed`, with `failed_index` naming the
     /// command and the message giving its own error. Other commands can't go in a batch. A
-    /// batch holds at most 1000 commands; a longer one is `invalid_argument`.
+    /// batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's
+    /// `frame` applies to every command in it.
     Batch {
         /// The commands, applied in order: `move_footprint` and `rotate_footprint` only, at
         /// most 1000 of them.
@@ -110,9 +126,9 @@ pub enum Command {
     /// Draw the board as a PNG picture, so you can see what you are editing.
     ///
     /// Returns `png` (the image, base64), `width` and `height` in pixels, `center`, `width_mm`
-    /// and `height_mm` of the view drawn (millimetres, in the same sheet coordinates every
-    /// other command uses: origin at the top-left, Y pointing down), the `layers` shown and the
-    /// board's `revision`.
+    /// and `height_mm` of the view drawn (millimetres; `center` is in the envelope's `frame`,
+    /// and with none in the sheet coordinates every other command uses: origin at the
+    /// top-left, Y pointing down), the `layers` shown and the board's `revision`.
     ///
     /// With no arguments it draws the whole board, fitted to the Edge.Cuts outline (to
     /// everything drawn when there is none), with the layers the board shows by default on
@@ -122,8 +138,8 @@ pub enum Command {
     ///
     /// To zoom in, give `center` and `width_mm`: the picture then shows that many millimetres
     /// across. Either can be left out alone: `center` then stays on the board's middle and
-    /// `width_mm` on the board's width. `center` may be up to 2000 mm from the origin on each
-    /// axis, and `width_mm` up to 2000.
+    /// `width_mm` on the board's width. `center` may be up to 2000 mm from the frame's origin,
+    /// and from the page's corner, on each axis, and `width_mm` up to 2000.
     ///
     /// The default view fits Edge.Cuts, so items that hang past the outline can be clipped.
     /// Give a larger `width_mm` and a `center` to see them.
@@ -137,8 +153,8 @@ pub enum Command {
     /// names), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not
     /// even a software one.
     RenderPng {
-        /// The board point at the middle of the picture, as `[x, y]` in millimetres. Left out,
-        /// the middle of the board.
+        /// The board point at the middle of the picture, as `[x, y]` in millimetres in the
+        /// envelope's `frame`. Left out, the middle of the board.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         center: Option<(f64, f64)>,
         /// How many millimetres the picture's width covers, up to 2000. Left out, the whole board
@@ -152,6 +168,57 @@ pub enum Command {
         /// The length in pixels of the picture's longer side, 1 to 4096. Default 1024.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         px: Option<u32>,
+    },
+    /// Find items by kind, layer, net, footprint, text and area. Every filter given must
+    /// match; one left out matches everything. Items come in the order KiCad visits the board
+    /// (footprints with their children, then tracks, and so on), at most `limit` of them (500
+    /// by default, at most 10000), with `truncated` true when more matched.
+    ///
+    /// Each item has its `id`, `kind`, `owner` (its footprint's UUID, if it belongs to one),
+    /// `layers`, `net` (for an item that carries one), `position_mm` and `bbox_mm`, in the
+    /// envelope's `frame`, which the result echoes with the `revision`. A constraint has no
+    /// position or box. Pass an `id` to `get_item` for its full shape and properties.
+    ///
+    /// Errors: `invalid_argument` (a `limit` over 10000, a kind or layer name that doesn't
+    /// exist, which the message names, or an `area` point off the board's range), `not_found`
+    /// and `ambiguous_ref` (for `footprint`).
+    FindItems {
+        /// Item kinds: `footprint`, `pad`, `track`, `arc`, `via`, `shape`, `text`, `field`,
+        /// `text_box`, `zone`, `point`, `target`, `group`, `generator`, `constraint`,
+        /// `drill_chart`, `drill_map`, `barcode`, `reference_image`, `table` or `dimension`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kinds: Option<Vec<String>>,
+        /// Layer names, such as `F.Cu` or `B.SilkS`: items on any of them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layers: Option<Vec<String>>,
+        /// Exact net names: items that carry any of these nets.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nets: Option<Vec<String>>,
+        /// A footprint, by UUID or by a reference designator only one footprint has: the items
+        /// it owns (pads, fields, shapes, ...).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footprint: Option<String>,
+        /// Text that a reference, value, other field or free text contains, ignoring case.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Items whose shape touches this area, in the envelope's `frame`: a box
+        /// `{x_min, y_min, x_max, y_max}` or a circle `{center: {x, y}, radius}`, in
+        /// millimetres.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        area: Option<Area>,
+        /// The most items to return: 500 by default, at most 10000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    /// List the board's nets, sorted by name: each net's `name`, its `classes` from the
+    /// project's net class assignments and patterns (`["Default"]` when none applies), and how
+    /// many `pads`, `tracks` (arc tracks included) and `vias` carry it. The unnamed net isn't
+    /// listed. Give `net` for that net alone, with `pad_refs`, each of its pads as `REF.PAD`
+    /// (such as `U3.2`). Errors: `not_found` (no net has that name).
+    ListNets {
+        /// One net's exact name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
     },
 }
 
@@ -171,9 +238,29 @@ impl Command {
             Command::Redo => "redo",
             Command::Save { .. } => "save",
             Command::RenderPng { .. } => "render_png",
+            Command::FindItems { .. } => "find_items",
+            Command::ListNets { .. } => "list_nets",
         }
     }
+
+    /// Whether the command takes or returns coordinates, so that the envelope's `frame`
+    /// applies to it.
+    pub fn uses_frame(&self) -> bool {
+        FRAME_COMMANDS.contains(&self.name())
+    }
 }
+
+/// The commands the envelope's `frame` applies to; the rest ignore it.
+pub const FRAME_COMMANDS: [&str; 8] = [
+    "board_summary",
+    "list_footprints",
+    "get_item",
+    "move_footprint",
+    "rotate_footprint",
+    "batch",
+    "render_png",
+    "find_items",
+];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
 // refuses any kind but these two with `batch_failed`.
@@ -212,6 +299,14 @@ pub struct Envelope {
     /// `revision_mismatch` and changes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<u64>,
+    /// The coordinate frame for the command's coordinates, in and out:
+    /// `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place
+    /// origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y
+    /// point up. Angles keep their on-screen sense in every frame. Left out, the page's
+    /// top-left corner with Y down, and results don't echo it. Change sets sent to every
+    /// client stay in page coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
     #[serde(flatten)]
     pub command: Command,
 }
@@ -222,6 +317,7 @@ impl Envelope {
         Envelope {
             board: None,
             expected_revision: None,
+            frame: None,
             command,
         }
     }
@@ -235,6 +331,12 @@ impl Envelope {
     /// The same envelope, expecting this revision.
     pub fn at_revision(mut self, revision: u64) -> Envelope {
         self.expected_revision = Some(revision);
+        self
+    }
+
+    /// The same envelope, with its coordinates in this frame.
+    pub fn in_frame(mut self, frame: Frame) -> Envelope {
+        self.frame = Some(frame);
         self
     }
 }

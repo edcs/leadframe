@@ -10,11 +10,11 @@
 use schemars::{JsonSchema, schema_for};
 use serde_json::{Map, Value, json};
 
-use crate::command::Envelope;
+use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
-    BoardInfo, BoardSummary, ChangeSet, FootprintList, ItemDetail, Mutation, OpenBoards,
-    RenderedPng, Saved,
+    BoardInfo, BoardSummary, ChangeSet, FootprintList, FoundItems, ItemDetail, Mutation, NetList,
+    OpenBoards, RenderedPng, Saved,
 };
 
 /// The interface version the schemas describe.
@@ -28,7 +28,7 @@ pub struct CommandInfo {
     /// The variant's doc comment, as one paragraph per blank-line-separated block.
     pub description: String,
     /// The schema of an envelope holding this command: its fields, the `command` tag, and the
-    /// optional `board` and `expected_revision`.
+    /// optional `board` and `expected_revision`, and `frame` for a command with coordinates.
     pub input_schema: Value,
     /// The name of its result schema, or `None` when it has no result yet.
     pub result: Option<&'static str>,
@@ -45,6 +45,8 @@ fn result_of(command: &str) -> Option<&'static str> {
         "move_footprint" | "rotate_footprint" | "batch" | "undo" | "redo" => "mutation",
         "save" => "saved",
         "render_png" => "rendered_png",
+        "find_items" => "found_items",
+        "list_nets" => "net_list",
         _ => return None,
     })
 }
@@ -104,6 +106,9 @@ pub fn commands() -> Vec<CommandInfo> {
                 .unwrap_or_default();
             // The envelope's fields: on the wire a batch's expected revision is the envelope's.
             for (key, value) in envelope_props {
+                if key == "frame" && !FRAME_COMMANDS.contains(&name.as_str()) {
+                    continue;
+                }
                 properties.insert(key.clone(), value.clone());
             }
             let properties = Value::Object(properties);
@@ -175,6 +180,8 @@ pub fn results() -> Vec<(&'static str, Value)> {
         ("mutation", schema_value::<Mutation>()),
         ("saved", schema_value::<Saved>()),
         ("rendered_png", schema_value::<RenderedPng>()),
+        ("found_items", schema_value::<FoundItems>()),
+        ("net_list", schema_value::<NetList>()),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -247,7 +254,9 @@ mod tests {
                 "undo",
                 "redo",
                 "save",
-                "render_png"
+                "render_png",
+                "find_items",
+                "list_nets"
             ]
         );
         for c in &commands {
@@ -259,6 +268,12 @@ mod tests {
                 c.name
             );
             assert!(c.result.is_some(), "{}", c.name);
+            assert_eq!(
+                c.input_schema["properties"]["frame"].is_object(),
+                FRAME_COMMANDS.contains(&c.name.as_str()),
+                "{}",
+                c.name
+            );
         }
     }
 
@@ -271,11 +286,19 @@ mod tests {
             .to_string();
         let def = reference.strip_prefix("#/$defs/").unwrap();
         assert!(batch.input_schema["$defs"][def].is_object());
+        // A command defines only what it uses: the frame for a move, nothing for an undo.
         let mv = commands()
             .into_iter()
             .find(|c| c.name == "move_footprint")
             .unwrap();
-        assert!(mv.input_schema.get("$defs").is_none(), "nothing to define");
+        let defs = mv.input_schema["$defs"].as_object().unwrap();
+        assert!(defs.contains_key("Frame"), "{defs:?}");
+        assert!(!defs.contains_key("BatchStep"), "{defs:?}");
+        let undo = commands().into_iter().find(|c| c.name == "undo").unwrap();
+        assert!(
+            undo.input_schema.get("$defs").is_none(),
+            "nothing to define"
+        );
     }
 
     #[test]

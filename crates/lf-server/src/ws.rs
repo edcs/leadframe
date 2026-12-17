@@ -148,7 +148,7 @@ struct Client<'a> {
 enum Incoming {
     Subscribe { board: String },
     Reload { board: String },
-    Command { id: u64, envelope: Envelope },
+    Command { id: u64, envelope: Box<Envelope> },
 }
 
 impl Client<'_> {
@@ -163,7 +163,7 @@ impl Client<'_> {
                 let frame = match self
                     .state
                     .project
-                    .execute(envelope, self.origin.clone())
+                    .execute(*envelope, self.origin.clone())
                     .await
                 {
                     Ok(result) => json!({"type": "result", "id": id, "result": result}),
@@ -352,7 +352,10 @@ fn decode(text: &str) -> Result<Incoming, (Option<u64>, ApiError)> {
                 ));
             }
             let envelope = envelope_from(&given).map_err(|e| (Some(id), e))?;
-            Ok(Incoming::Command { id, envelope })
+            Ok(Incoming::Command {
+                id,
+                envelope: Box::new(envelope),
+            })
         }
         other => Err((
             None,

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "List the board's nets, sorted by name: each net's `name`, its `classes` from the project's net class assignments and patterns (`[\"Default\"]` when none applies), and how many `pads`, `tracks` (arc tracks included) and `vias` carry it. The unnamed net isn't listed. Give `net` for that net alone, with `pad_refs`, each of its pads as `REF.PAD` (such as `U3.2`). Errors: `not_found` (no net has that name).",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "list_nets",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "net": {
+      "description": "One net's exact name.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "title": "list_nets",
+  "type": "object"
+}

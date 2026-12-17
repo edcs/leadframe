@@ -432,7 +432,7 @@ fn shape_position(shape: &lf_board::Shape) -> Vector2I {
 }
 
 /// The net an item carries, if it carries one: a pad, track, arc, via, zone or copper shape.
-pub(crate) fn item_net(item: &BoardItem) -> Option<&str> {
+pub fn item_net(item: &BoardItem) -> Option<&str> {
     match item {
         BoardItem::Pad(pad) => pad.net.as_deref(),
         BoardItem::Track(track) => track.net.as_deref(),

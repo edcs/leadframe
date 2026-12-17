@@ -28,6 +28,51 @@
       ],
       "type": "object"
     },
+    "Courtyard": {
+      "description": "A footprint's courtyard on each side.",
+      "properties": {
+        "back": {
+          "items": {
+            "$ref": "#/$defs/PolygonMm"
+          },
+          "type": "array"
+        },
+        "front": {
+          "items": {
+            "$ref": "#/$defs/PolygonMm"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "front",
+        "back"
+      ],
+      "type": "object"
+    },
+    "Drill": {
+      "description": "A pad's hole.",
+      "properties": {
+        "offset_mm": {
+          "$ref": "#/$defs/PointMm",
+          "description": "How far the pad's shape sits from its hole, in the pad's own axes before it turns."
+        },
+        "shape": {
+          "description": "`none` (no hole, as for an SMD pad), `circle` or `oblong`.",
+          "type": "string"
+        },
+        "size_mm": {
+          "$ref": "#/$defs/PointMm",
+          "description": "The hole's width and height before the pad turns."
+        }
+      },
+      "required": [
+        "shape",
+        "size_mm",
+        "offset_mm"
+      ],
+      "type": "object"
+    },
     "FieldInfo": {
       "description": "A footprint field.",
       "properties": {
@@ -115,6 +160,501 @@
       ],
       "type": "object"
     },
+    "Frame": {
+      "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/FrameOrigin",
+          "default": "page",
+          "description": "Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres."
+        },
+        "y_up": {
+          "default": false,
+          "description": "Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "FrameOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedOrigin"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
+    },
+    "Geometry": {
+      "description": "An item's exact shape, in the frame it was asked for. Lengths are in millimetres and angles in degrees, anticlockwise as seen on screen.",
+      "oneOf": [
+        {
+          "description": "A straight line of a width: a track, or a drawn line.",
+          "properties": {
+            "end": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "start": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "type": {
+              "const": "segment",
+              "type": "string"
+            },
+            "width_mm": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "start",
+            "end",
+            "width_mm"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An arc through `start`, `mid` and `end`.",
+          "properties": {
+            "center": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "end": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "mid": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "radius_mm": {
+              "format": "double",
+              "type": "number"
+            },
+            "start": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "type": {
+              "const": "arc",
+              "type": "string"
+            },
+            "width_mm": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "start",
+            "mid",
+            "end",
+            "center",
+            "radius_mm",
+            "width_mm"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "center": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "filled": {
+              "type": "boolean"
+            },
+            "radius_mm": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "circle",
+              "type": "string"
+            },
+            "width_mm": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "center",
+            "radius_mm",
+            "width_mm",
+            "filled"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A rectangle by its four corners, in order.",
+          "properties": {
+            "corner_radius_mm": {
+              "format": "double",
+              "type": "number"
+            },
+            "corners": {
+              "items": {
+                "$ref": "#/$defs/PointMm"
+              },
+              "type": "array"
+            },
+            "filled": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "rect",
+              "type": "string"
+            },
+            "width_mm": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "corners",
+            "corner_radius_mm",
+            "width_mm",
+            "filled"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Polygons with holes, arcs flattened.",
+          "properties": {
+            "filled": {
+              "type": "boolean"
+            },
+            "polygons": {
+              "items": {
+                "$ref": "#/$defs/PolygonMm"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "polygon",
+              "type": "string"
+            },
+            "width_mm": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "polygons",
+            "width_mm",
+            "filled"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An open run of points of a width: an elliptical arc, flattened.",
+          "properties": {
+            "points": {
+              "items": {
+                "$ref": "#/$defs/PointMm"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "polyline",
+              "type": "string"
+            },
+            "width_mm": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "points",
+            "width_mm"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A cubic Bezier: its four control points, and the curve flattened.",
+          "properties": {
+            "control_points": {
+              "items": {
+                "$ref": "#/$defs/PointMm"
+              },
+              "type": "array"
+            },
+            "points": {
+              "items": {
+                "$ref": "#/$defs/PointMm"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "bezier",
+              "type": "string"
+            },
+            "width_mm": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "control_points",
+            "points",
+            "width_mm"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A pad: its centre, its shape on its copper layers (or its other layers when it has no copper), and its hole.",
+          "properties": {
+            "drill": {
+              "$ref": "#/$defs/Drill"
+            },
+            "position": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "shapes": {
+              "items": {
+                "$ref": "#/$defs/PadLayerShape"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "pad",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "position",
+            "shapes",
+            "drill"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A via: its centre, outer diameter, drill and the layers it spans.",
+          "properties": {
+            "diameter_mm": {
+              "format": "double",
+              "type": "number"
+            },
+            "drill_mm": {
+              "format": "double",
+              "type": "number"
+            },
+            "layers": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "position": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "type": {
+              "const": "via",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "position",
+            "diameter_mm",
+            "drill_mm",
+            "layers"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A zone: its outline, and with `include_fill` its stored fill by layer name.",
+          "properties": {
+            "fill": {
+              "additionalProperties": {
+                "items": {
+                  "$ref": "#/$defs/PolygonMm"
+                },
+                "type": "array"
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "outline": {
+              "items": {
+                "$ref": "#/$defs/PolygonMm"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "zone",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "outline"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A footprint: its anchor, its angle, and its courtyard on each side.",
+          "properties": {
+            "courtyard": {
+              "$ref": "#/$defs/Courtyard"
+            },
+            "position": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "rotation_deg": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "footprint",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "position",
+            "rotation_deg",
+            "courtyard"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A dimension: the value it measures, in its own units (`mm`, `mils` or `in`).",
+          "properties": {
+            "shapes": {
+              "items": {
+                "$ref": "#/$defs/Geometry"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "dimension",
+              "type": "string"
+            },
+            "units": {
+              "type": "string"
+            },
+            "value": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "value",
+            "units",
+            "shapes"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A text: where it is anchored, its angle, and the box around it as four corners.",
+          "properties": {
+            "anchor": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "angle_deg": {
+              "format": "double",
+              "type": "number"
+            },
+            "polygon": {
+              "items": {
+                "$ref": "#/$defs/PointMm"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "anchor",
+            "angle_deg",
+            "polygon"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A reference image: its four corners.",
+          "properties": {
+            "corners": {
+              "items": {
+                "$ref": "#/$defs/PointMm"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "image",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "corners"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A barcode: its four corners.",
+          "properties": {
+            "corners": {
+              "items": {
+                "$ref": "#/$defs/PointMm"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "barcode",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "corners"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An item that has no shape of its own, such as a group.",
+          "properties": {
+            "type": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "NamedOrigin": {
+      "description": "A named origin, as the interface spells it.",
+      "enum": [
+        "page",
+        "aux",
+        "grid"
+      ],
+      "type": "string"
+    },
     "PadInfo": {
       "description": "A pad with its board position.",
       "properties": {
@@ -158,6 +698,33 @@
       ],
       "type": "object"
     },
+    "PadLayerShape": {
+      "description": "A pad's shape on some of its layers.",
+      "properties": {
+        "layers": {
+          "description": "The layers that have this shape, by name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "polygons": {
+          "description": "The shape as closed rings of points. Most pads have one; a custom pad has its anchor and one per primitive, overlapping.",
+          "items": {
+            "items": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "layers",
+        "polygons"
+      ],
+      "type": "object"
+    },
     "PointMm": {
       "description": "A point in millimetres, in absolute board coordinates (Y points down).",
       "properties": {
@@ -175,11 +742,65 @@
         "y"
       ],
       "type": "object"
+    },
+    "PolygonMm": {
+      "description": "A polygon: its outline and its holes, each a closed ring of points (the last point isn't repeated).",
+      "properties": {
+        "holes": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/PointMm"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "outline": {
+          "items": {
+            "$ref": "#/$defs/PointMm"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "outline",
+        "holes"
+      ],
+      "type": "object"
+    },
+    "Property": {
+      "description": "One property: its name as KiCad's panel shows it, its value, and the value's unit (`mm` or `deg`) when it has one.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The result of `get_item`.",
   "properties": {
+    "approximate": {
+      "description": "True when the shape is a stand-in: a barcode, or text in an outline font the file doesn't carry, measured with the stroke font.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "footprint": {
       "anyOf": [
         {
@@ -190,12 +811,44 @@
         }
       ]
     },
+    "frame": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Frame"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The frame the coordinates are in, when the command was given one."
+    },
+    "geometry": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Geometry"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The item's exact shape, in the frame. Lengths are in millimetres, angles in degrees."
+    },
     "id": {
       "type": "string"
     },
     "kind": {
       "description": "The item's type: `footprint`, `pad`, `track`, `via`, `zone`, `shape`, ...",
       "type": "string"
+    },
+    "net_classes": {
+      "description": "The classes of the item's net, for an item that carries a net.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "owner": {
       "description": "The item that owns this one (a pad's footprint), if any.",
@@ -212,6 +865,16 @@
         {
           "type": "null"
         }
+      ]
+    },
+    "properties": {
+      "description": "The item's properties, as KiCad's Properties panel lists them, in its order.",
+      "items": {
+        "$ref": "#/$defs/Property"
+      },
+      "type": [
+        "array",
+        "null"
       ]
     },
     "sexpr": {

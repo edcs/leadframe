@@ -1,0 +1,71 @@
+{
+  "$defs": {
+    "NetInfo": {
+      "description": "One net.",
+      "properties": {
+        "classes": {
+          "description": "The net's classes, as the project assigns or matches them, lowest priority first; `[\"Default\"]` when none applies.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pad_refs": {
+          "description": "Each pad on the net as `REF.PAD`, such as `U3.2`, sorted. Only when one net was asked for.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "pads": {
+          "description": "How many pads carry the net.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tracks": {
+          "description": "How many tracks carry it, arc tracks included.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "vias": {
+          "description": "How many vias carry it.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "classes",
+        "pads",
+        "tracks",
+        "vias"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `list_nets`.",
+  "properties": {
+    "nets": {
+      "description": "The nets, sorted by name. The unnamed net (no connection) isn't listed.",
+      "items": {
+        "$ref": "#/$defs/NetInfo"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "nets"
+  ],
+  "title": "NetList",
+  "type": "object"
+}

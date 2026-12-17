@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The query core that the server and the browser share: coordinate frames, item geometry and
-//! item properties, the board outline and its holes, all read from the board model, with the
+//! item properties, the board's nets, the board outline and its holes, all read from the board model, with the
 //! outline chaining and image header reading they rest on, and the `Inspector`, which indexes a
 //! board for hit testing and `find`.
 
@@ -15,6 +15,7 @@ pub mod hit;
 pub mod image_header;
 pub mod index;
 pub mod measure;
+pub mod nets;
 pub mod outline;
 pub mod properties;
 pub mod query;
@@ -27,9 +28,10 @@ pub use geometry::{
 pub use hit::{Hit, HitOptions};
 pub use index::Inspector;
 pub use measure::{Delta, MeasureError, MeasureTarget, Measurement, anchor, measure};
+pub use nets::{NetInfo, NetList, net_list, net_list_with};
 pub use outline::{
     BoardOutline, EdgeShape, Hole, HoleClass, HoleDrill, OpenSegment, Outline, OutlineError,
     OutlineOptions, board_outline,
 };
 pub use properties::{Property, item_properties};
-pub use query::{Area, Found, FoundItem, Query, QueryError, kind_name};
+pub use query::{Area, Found, FoundItem, KINDS, Query, QueryError, item_net, kind_name};
