@@ -626,6 +626,7 @@ impl Scene {
             }
         }
         // The names of what changed, if the view shows them.
+        self.names.check_display(board);
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
         self.names
@@ -676,9 +677,7 @@ impl Scene {
     }
 
     fn step_until(&mut self, board: &Board, now: &dyn Fn() -> f64, deadline: f64) -> StepResult {
-        let vars = self.text_variables.clone();
-        let drill = self.drill.clone();
-        let ctx = Context::new(board, &vars, &drill, self.options);
+        let ctx = Context::new(board, &self.text_variables, &self.drill, self.options);
         if let Some(display) = self.names.take_display() {
             let _ = ctx.display_names.set(display);
         }

@@ -1244,6 +1244,15 @@ fn stepped_matches_one_shot(mirrored: bool) {
         "the view has track names"
     );
     assert!(a == b, "the stepped names differ from the one-shot layout");
+    if mirrored {
+        // The back view draws sideless text reflected: the same reflection of the same names.
+        for (layer, ..) in &a {
+            assert!(
+                stepped.flipped(*layer) == one_shot.flipped(*layer),
+                "{layer:?} reflects differently"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1340,8 +1349,7 @@ fn edit_during_job_names_current() {
     step_to_idle(&mut scene, &board, std::time::Duration::ZERO);
     let mut fresh = Scene::build(&board);
     fresh.lay_out_now(&board, viewport, scale);
-    let names = name_meshes(&scene);
-    assert!(names == name_meshes(&fresh));
+    assert_eq!(live_names(&scene), live_names(&fresh));
     let track_names = bounds_mm(&scene, RenderLayer::TrackNetnames(PcbLayerId::F_CU)).unwrap();
     assert!(track_names[1] > 34.0, "{track_names:?}");
 }
@@ -1359,8 +1367,104 @@ fn zooming_back_reuses_the_previous_band() {
     step_to_idle(&mut scene, &board, std::time::Duration::ZERO);
     let built = scene.names_built();
     assert!(scene.set_view(&board, near.0, near.1));
+    // The first band's names come back whole, in one step with no time to spare.
+    assert_eq!(
+        scene.step(&board, std::time::Duration::ZERO),
+        super::StepResult::Swapped
+    );
     let (_, swapped) = step_to_idle(&mut scene, &board, std::time::Duration::ZERO);
-    assert_eq!(swapped, 1);
+    assert_eq!(swapped, 0);
     assert_eq!(scene.names_built(), built, "zooming back builds no names");
     assert!(name_meshes(&scene) == first);
+}
+
+/// Each item's names, layer by layer: its level of detail and its triangles' corners with
+/// their offsets, in the order drawn. Unlike [`name_meshes`], where in a mesh they are and
+/// what was blanked around them doesn't count.
+type LiveNames = std::collections::BTreeMap<
+    (RenderLayer, Kiid),
+    Vec<(f64, Vec<([f32; 2], crate::tessellate::Offset)>)>,
+>;
+
+fn live_names(scene: &Scene) -> LiveNames {
+    let mut out = LiveNames::new();
+    for layer in scene.mesh_layers().filter(|l| l.is_netname()) {
+        let mesh = scene.mesh(layer).unwrap();
+        for span in mesh.spans.iter().filter(|s| !s.dead) {
+            let corners = mesh.mesh.indices[span.indices.0 as usize..span.indices.1 as usize]
+                .iter()
+                .map(|&i| {
+                    let offset = mesh.mesh.offsets.get(i as usize).copied();
+                    (mesh.mesh.vertices[i as usize], offset.unwrap_or_default())
+                })
+                .collect();
+            out.entry((layer, span.item))
+                .or_default()
+                .push((span.lod, corners));
+        }
+    }
+    // A run of an item's spans may be split or merged: one list of corners per level.
+    for spans in out.values_mut() {
+        let mut merged: Vec<(f64, Vec<_>)> = Vec::new();
+        for (lod, corners) in spans.drain(..) {
+            match merged.last_mut() {
+                Some((l, c)) if *l == lod => c.extend(corners),
+                _ => merged.push((lod, corners)),
+            }
+        }
+        *spans = merged;
+    }
+    out
+}
+
+/// A track edited before every step of a pending layout, as a drag does, doesn't keep the
+/// layout from finishing, and what it swaps in is the final board's names.
+#[test]
+fn repeated_edits_during_job_still_finish() {
+    let Some((board, base)) = vcu118() else {
+        return;
+    };
+    let mut board = board.clone();
+    let mut scene = base.clone();
+    let (before, before_scale) = vcu118_view(base, 24.0, (0.0, 0.0), false);
+    let (viewport, scale) = vcu118_view(base, 48.0, (0.0, 0.0), false);
+    scene.lay_out_now(&board, before, before_scale);
+    // A named track in the middle of the view.
+    let (track, start, end) = board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Track(t)
+                if t.net.as_deref().is_some_and(|n| !n.is_empty())
+                    && t.layer.is_copper()
+                    && f64::from(t.start.x) > viewport[0]
+                    && f64::from(t.start.x) < viewport[2]
+                    && f64::from(t.start.y) > viewport[1]
+                    && f64::from(t.start.y) < viewport[3] =>
+            {
+                Some((*id, t.start, t.end))
+            }
+            _ => None,
+        })
+        .expect("a track in view");
+    assert!(scene.set_view(&board, viewport, scale));
+    let mut swapped = false;
+    for i in 0..200 {
+        let dy = if i % 2 == 0 { mm_to_iu(0.5) } else { 0 };
+        let Some(BoardItem::Track(t)) = board.item_mut(&track) else {
+            panic!("the track");
+        };
+        t.start = Vector2I::new(start.x, start.y + dy);
+        t.end = Vector2I::new(end.x, end.y + dy);
+        scene.update_items(&board, &[track]);
+        if scene.step(&board, std::time::Duration::from_millis(4)) == super::StepResult::Swapped {
+            println!("swapped after {} edited steps", i + 1);
+            swapped = true;
+            break;
+        }
+    }
+    assert!(swapped, "the layout never finished");
+    let mut fresh = base.clone();
+    fresh.update_items(&board, &[track]);
+    fresh.lay_out_now(&board, viewport, scale);
+    assert!(live_names(&scene) == live_names(&fresh));
 }

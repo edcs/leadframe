@@ -1022,12 +1022,13 @@ struct Job {
     /// How many of the items below the band's top have been scanned.
     scanned: usize,
     scan_done: bool,
-    /// The items the region holds, as `items` indices in level order.
-    wanted: Vec<usize>,
-    /// How many of `wanted` are in `pending`.
+    /// The items the region holds, in level order as the scan found them; an edit after the
+    /// scan takes its items out and puts those the region holds now at the end.
+    wanted: Vec<NameItem>,
+    /// How many of `wanted` have been placed in `pending`.
     next: usize,
-    /// Layouts superseded or restarted before they finished, newest last, whose names are
-    /// copied where they still hold.
+    /// Layouts superseded before they finished, whose names are copied where they still
+    /// hold.
     salvage: Vec<NameSet>,
 }
 
@@ -1047,23 +1048,24 @@ impl Job {
         }
     }
 
-    /// Starts again from the scan, keeping what was laid out to copy from: the items moved
-    /// in `items`, so the scan's indices no longer hold.
-    fn restart(&mut self) {
-        let laid = self.pending.laid.expect("a job has a view");
-        let done = std::mem::replace(&mut self.pending, NameSet::new(laid));
-        self.keep(done);
-        self.scanned = 0;
-        self.scan_done = false;
-        self.wanted.clear();
-        self.next = 0;
+    /// The items an unfinished scan went through moved in `items`: it starts again. Nothing
+    /// has been placed before the scan is done.
+    fn rescan(&mut self) {
+        if !self.scan_done {
+            self.scanned = 0;
+            self.wanted.clear();
+        }
     }
 
+    /// Keeps a superseded layout to copy from, the fullest ones when there are too many.
     fn keep(&mut self, set: NameSet) {
         if !set.built.is_empty() {
             self.salvage.push(set);
             if self.salvage.len() > SALVAGE {
-                self.salvage.remove(0);
+                let smallest = (0..self.salvage.len())
+                    .min_by_key(|&k| self.salvage[k].built.len())
+                    .expect("salvage");
+                self.salvage.remove(smallest);
             }
         }
     }
@@ -1145,14 +1147,6 @@ impl Names {
             .chain(salvage.into_iter().flatten())
     }
 
-    /// The items changed: the job's scan starts again.
-    fn items_changed(&mut self) {
-        self.display = None;
-        if let Some(job) = &mut self.job {
-            job.restart();
-        }
-    }
-
     fn sort(&mut self) {
         if !self.sorted {
             self.items
@@ -1174,9 +1168,17 @@ impl Names {
         for set in std::iter::once(&mut self.shown).chain(self.previous.as_mut()) {
             set.dirty |= items.iter().any(|i| set.wants(i));
         }
+        if let Some(job) = &mut self.job {
+            if job.scan_done {
+                // What the pending layout would draw of them, placed after the rest.
+                let wanted = items.iter().filter(|i| job.pending.wants(i)).cloned();
+                job.wanted.extend(wanted);
+            } else {
+                job.rescan();
+            }
+        }
         self.items.extend(items);
         self.sorted = false;
-        self.items_changed();
     }
 
     /// Drops the pads' drawn names, to be laid out again.
@@ -1201,8 +1203,9 @@ impl Names {
                 any = true;
             }
         }
-        if any {
-            self.items_changed();
+        // Whatever the pending layout placed goes through again, drawing the pads it lost.
+        if any && let Some(job) = &mut self.job {
+            job.next = 0;
         }
     }
 
@@ -1210,7 +1213,20 @@ impl Names {
     pub(super) fn forget(&mut self, owners: &BTreeSet<ItemId>) {
         let before = self.items.len();
         self.items.retain(|i| !owners.contains(&i.owner));
-        let mut changed = self.items.len() != before;
+        if self.items.len() != before
+            && let Some(job) = &mut self.job
+        {
+            if job.scan_done {
+                let placed = job.wanted[..job.next]
+                    .iter()
+                    .filter(|i| owners.contains(&i.owner))
+                    .count();
+                job.wanted.retain(|i| !owners.contains(&i.owner));
+                job.next -= placed;
+            } else {
+                job.rescan();
+            }
+        }
         for set in self.sets_mut() {
             let gone: BTreeSet<ItemId> = set
                 .built
@@ -1221,11 +1237,18 @@ impl Names {
             if !gone.is_empty() {
                 set.drop_names(&gone);
                 set.dirty = true;
-                changed = true;
             }
         }
-        if changed {
-            self.items_changed();
+    }
+
+    /// Drops the display names kept between steps if the board's nets are no longer those
+    /// they were worked out for: they depend on the set of net names alone.
+    pub(super) fn check_display(&mut self, board: &Board) {
+        if let Some(display) = &self.display
+            && !(display.0.len() == board.nets.len()
+                && board.nets.iter().all(|n| display.0.contains_key(&n.name)))
+        {
+            self.display = None;
         }
     }
 
@@ -1350,7 +1373,10 @@ impl Names {
             while job.scanned < shown {
                 let end = (job.scanned + 4096).min(shown);
                 job.wanted.extend(
-                    (job.scanned..end).filter(|&k| intersects(self.items[k].bbox, laid.region)),
+                    self.items[job.scanned..end]
+                        .iter()
+                        .filter(|i| intersects(i.bbox, laid.region))
+                        .cloned(),
                 );
                 job.scanned = end;
                 if job.scanned < shown && now() >= deadline {
@@ -1358,10 +1384,18 @@ impl Names {
                 }
             }
             job.scan_done = true;
+            // The scan is a piece of work of its own.
+            if now() >= deadline {
+                return StepResult::Working;
+            }
         }
         let mut work = 0;
         while job.next < job.wanted.len() {
-            let item = &self.items[job.wanted[job.next]];
+            let item = &job.wanted[job.next];
+            if job.pending.built.contains_key(&item.item) {
+                job.next += 1;
+                continue;
+            }
             let sources = std::iter::once(&self.shown)
                 .chain(job.salvage.iter().rev())
                 .chain(self.previous.as_ref());
@@ -1389,7 +1423,6 @@ impl Names {
         for mesh in set.layers.values_mut() {
             mesh.stamp = next_stamp();
         }
-        self.display = None;
         let old = std::mem::replace(&mut self.shown, set);
         if let (Some(was), Some(now)) = (old.laid, self.shown.laid)
             && was.band != now.band
@@ -1404,9 +1437,7 @@ impl Names {
     }
 
     pub(super) fn keep_display(&mut self, display: DisplayNames) {
-        if self.job.is_some() {
-            self.display = Some(display);
-        }
+        self.display = Some(display);
     }
 }
 
