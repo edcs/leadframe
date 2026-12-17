@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 // The generated bindings: `pnpm -C web build:wasm` writes them.
+import type { FoundItem, FoundItems, ItemDetail, Measured, NetList, PointMm } from './api';
 import init, { Viewer } from './wasm/lf_wasm.js';
 
 const DIR = new URL('./wasm/', import.meta.url);
@@ -224,26 +225,17 @@ describe('the view', () => {
   });
 });
 
-interface Found {
-  id: string;
-  kind: string;
-  owner?: string;
-  layers: string[];
-  net?: string;
-  position_mm: { x: number; y: number };
-}
+/** `describe` is `get_item` less the board file text, with the item's net. */
+type Described = Omit<ItemDetail, 'sexpr'> & { net: string | null };
+
+/** An item `find` found; the ones these tests look for all have a position. */
+type Found = Omit<FoundItem, 'position_mm'> & { position_mm: PointMm };
+type FoundList = Omit<FoundItems, 'items'> & { items: Found[] };
 
 interface Hit {
   id: string;
   kind: string;
   label: string;
-}
-
-interface FoundList {
-  revision: number;
-  frame: unknown;
-  items: Found[];
-  truncated: boolean;
 }
 
 function findItems(query: object, frame = ''): FoundList {
@@ -306,7 +298,7 @@ describe('inspection', () => {
     }
     expect(mixed).toBeGreaterThan(0);
     // A hidden layer's items aren't hit.
-    viewer.set_view_options('{}');
+    viewer.set_view_options('{"active_layer": null}');
     const silk = children.find((c) => c.kind === 'shape' && c.layers.join() === 'F.SilkS')!;
     const [sx, sy] = viewer.to_screen(silk.position_mm.x, silk.position_mm.y);
     expect((viewer.hits(sx, sy) as Hit[]).map((h) => h.id)).toContain(silk.id);
@@ -316,23 +308,96 @@ describe('inspection', () => {
 
   it('describe_pad_in_aux_frame: gives what get_item does, in the frame asked for', () => {
     const pad = padsOf('U3')[0];
-    const page = viewer.describe(pad.id, '') as Record<string, unknown>;
+    const page = viewer.describe(pad.id, '') as Described;
     expect(page.kind).toBe('pad');
     expect(page.owner).toBe(pad.owner);
-    expect(page.net).toBe(pad.net);
+    expect(page.net).toBe(pad.net ?? null);
     expect(Array.isArray(page.properties)).toBe(true);
     expect(page.approximate).toBe(false);
-    expect(page.geometry).toBeTruthy();
-    const frame = JSON.stringify({ origin: 'aux', y_up: false });
-    const aux = viewer.describe(pad.id, frame) as typeof page;
-    expect(page.geometry).not.toEqual(aux.geometry);
+    expect(page.frame ?? undefined).toBeUndefined();
+    const at = (d: Described) => {
+      const g = d.geometry;
+      if (g?.type !== 'pad') throw new Error('a pad has pad geometry');
+      return g.position;
+    };
+    expect(at(page).x).toBeCloseTo(pad.position_mm.x, 9);
+    expect(at(page).y).toBeCloseTo(pad.position_mm.y, 9);
+    // The board's `aux_axis_origin` is (62.23, 153.67); the aux frame measures from it.
+    const aux = viewer.describe(pad.id, JSON.stringify({ origin: 'aux', y_up: false })) as Described;
     expect(aux.kind).toBe('pad');
+    expect(aux.frame).toEqual({ origin: 'aux', y_up: false });
+    expect(at(aux).x).toBeCloseTo(at(page).x - 62.23, 6);
+    expect(at(aux).y).toBeCloseTo(at(page).y - 153.67, 6);
+    // Y up flips the sign of Y about the origin.
+    const up = viewer.describe(pad.id, JSON.stringify({ origin: 'aux', y_up: true })) as Described;
+    expect(at(up).x).toBeCloseTo(at(aux).x, 6);
+    expect(at(up).y).toBeCloseTo(-at(aux).y, 6);
     // By reference too, as the server takes it.
-    expect((viewer.describe('U3', '') as { kind: string }).kind).toBe('footprint');
+    expect((viewer.describe('U3', '') as Described).kind).toBe('footprint');
     expect(() => viewer.describe('NOPE', '')).toThrow();
     expect(() =>
       viewer.describe(pad.id, JSON.stringify({ origin: [Number.MAX_VALUE, 0] })),
     ).toThrow();
+  });
+
+  it('hits within five pixels of an item, as KiCad collects them', () => {
+    viewer.fit();
+    const pad = padsOf('U3')[0];
+    const box = pad.bbox_mm!;
+    const y = (box.y_min + box.y_max) / 2;
+    const [cx, cy] = viewer.to_screen(box.x_max, y);
+    viewer.zoom_at(cx, cy, 8);
+    const [ex, ey] = viewer.to_screen(box.x_max, y);
+    const ids = (dx: number) => (viewer.hits(ex + dx, ey) as Hit[]).map((h) => h.id);
+    expect(ids(-1)).toContain(pad.id);
+    // 3 px past the edge is still within KiCad's 5 px guide, 8 px is not.
+    expect(ids(3)).toContain(pad.id);
+    expect(ids(4.5)).toContain(pad.id);
+    expect(ids(8)).not.toContain(pad.id);
+  });
+
+  it('snap finds the corners of the board outline and pad centres', () => {
+    viewer.fit();
+    const [cx, cy] = viewer.to_screen(100, 100);
+    viewer.zoom_at(cx, cy, 4);
+    const snapNear = (x: number, y: number, dx = 2, dy = 1) => {
+      const [px, py] = viewer.to_screen(x, y);
+      return viewer.snap(px + dx, py + dy, 6) as { x: number; y: number; id: string } | undefined;
+    };
+    // The corners of the board outline: each edge segment starts at one.
+    const edges = findItems({ kinds: ['shape'], layers: ['Edge.Cuts'] }).items;
+    expect(edges.length).toBeGreaterThan(2);
+    for (const edge of edges) {
+      const { x, y } = edge.position_mm;
+      const hit = snapNear(x, y);
+      expect(hit, `the corner (${x}, ${y})`).toBeTruthy();
+      expect(hit!.x).toBeCloseTo(x, 6);
+      expect(hit!.y).toBeCloseTo(y, 6);
+    }
+    // A pad snaps by its centre and by its edge midpoints.
+    const pad = padsOf('U3')[0];
+    const centre = snapNear(pad.position_mm.x, pad.position_mm.y, 0, 0)!;
+    expect(centre.x).toBeCloseTo(pad.position_mm.x, 6);
+    expect(centre.y).toBeCloseTo(pad.position_mm.y, 6);
+    // Nothing near, nothing returned.
+    expect(viewer.snap(-1000, -1000, 6)).toBeUndefined();
+  });
+
+  it('set_view_options changes only what it is given', () => {
+    viewer.fit();
+    const fp = findItems({ footprint: 'U3' }).items[0];
+    const [px, py] = viewer.to_screen(fp.position_mm.x, fp.position_mm.y);
+    viewer.set_view_options('{"from_back": true}');
+    const [bx] = viewer.to_screen(fp.position_mm.x, fp.position_mm.y);
+    expect(bx).toBeCloseTo(800 - px, 3);
+    // Another field leaves from_back as it was.
+    viewer.set_view_options('{"high_contrast": true}');
+    expect(viewer.to_screen(fp.position_mm.x, fp.position_mm.y)[0]).toBeCloseTo(bx, 6);
+    viewer.set_view_options('{"active_layer": "B.Cu"}');
+    viewer.set_view_options('{}');
+    expect(viewer.to_screen(fp.position_mm.x, fp.position_mm.y)[0]).toBeCloseTo(bx, 6);
+    viewer.set_view_options('{"from_back": false}');
+    expect(viewer.to_screen(fp.position_mm.x, fp.position_mm.y)[0]).toBeCloseTo(px, 6);
   });
 
   it('find_by_text: finds footprints and fields by the text they hold', () => {
@@ -349,24 +414,16 @@ describe('inspection', () => {
   });
 
   it('lists nets with their classes, or one net with its pads', () => {
-    const all = viewer.nets(undefined) as { nets: { name: string; pads: number }[] };
+    const all = viewer.nets(undefined) as NetList;
     expect(all.nets.length).toBeGreaterThan(1);
-    const one = viewer.nets(all.nets[0].name) as {
-      nets: { name: string; pad_refs?: string[] }[];
-    };
+    const one = viewer.nets(all.nets[0].name) as NetList;
     expect(one.nets).toHaveLength(1);
     expect(one.nets[0].pad_refs?.length).toBe(all.nets[0].pads);
     expect(() => viewer.nets('No such net')).toThrow();
   });
 
   it('measure_matches_server: gives the numbers the server gives for U3 and U1', () => {
-    const m = viewer.measure('"U3"', '"U1"', '') as {
-      revision: number;
-      frame: unknown;
-      anchors: { dx: number; dy: number; distance: number; angle_deg: number };
-      bbox_centers: { dx: number; dy: number; distance: number; angle_deg: number };
-      gap_mm: number;
-    };
+    const m = viewer.measure('"U3"', '"U1"', '') as Measured;
     // The server's `measure` of U3 and U1 on pic_programmer, from lf-api's `Workspace`:
     // {"anchors":{"angle_deg":-24.77514056883192,"distance":90.91816375180484,
     // "dx":82.55,"dy":38.099999999999994},"bbox_centers":{"angle_deg":-31.50347992287751,
@@ -385,9 +442,9 @@ describe('inspection', () => {
     expect(m.gap_mm).toBeCloseTo(82.59405907262784, 9);
     // A point, and an item by its UUID.
     const u1 = (viewer.footprints() as Footprint[]).find((f) => f.reference === 'U1')!;
-    const p = viewer.measure('[0, 0]', JSON.stringify(u1.id), '') as typeof m;
+    const p = viewer.measure('[0, 0]', JSON.stringify(u1.id), '') as Measured;
     expect(p.anchors.dx).toBeCloseTo(u1.x, 9);
-    expect(p.gap_mm).toBeUndefined();
+    expect(p.gap_mm ?? undefined).toBeUndefined();
     expect(() => viewer.measure('"NOPE"', '"U1"', '')).toThrow();
   });
 
@@ -434,7 +491,7 @@ describe('inspection', () => {
     viewer.fit();
     const [px, py] = viewer.to_screen(pad.position_mm.x, pad.position_mm.y);
     expect((viewer.hits(px, py) as Hit[]).map((h) => h.id)).toContain(pad.id);
-    const m = viewer.measure('[0, 0]', '"U3"', '') as { anchors: { dx: number } };
+    const m = viewer.measure('[0, 0]', '"U3"', '') as Measured;
     expect(m.anchors.dx).toBeCloseTo(30, 6);
     // A snapshot replaces the index too.
     viewer.load_snapshot(text, 5, '{}', '{}');
@@ -457,7 +514,10 @@ describe('inspection', () => {
         from_back: false,
       }),
     );
-    viewer.set_view_options('{}');
+    // Fields left out keep their value; null puts the active layer back.
+    viewer.set_view_options('{"from_back": true}');
+    viewer.set_view_options('{"from_back": false}');
+    viewer.set_view_options('{"high_contrast": false, "active_layer": null, "zone_display": "filled"}');
     expect(() => viewer.set_selection(JSON.stringify(['NOPE']))).toThrow();
     expect(() => viewer.set_view_options(JSON.stringify({ zone_display: 'sideways' }))).toThrow();
     expect(() => viewer.set_view_options(JSON.stringify({ active_layer: 'No.Such' }))).toThrow();

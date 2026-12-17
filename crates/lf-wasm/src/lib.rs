@@ -252,9 +252,10 @@ impl Viewer {
         inspect::set_highlight(&mut self.replica, json).map_err(js_error)
     }
 
-    /// Sets how the board is shown: `{high_contrast, active_layer, zone_display: "filled" |
-    /// "outline" | "hidden", from_back}`. A field left out is its default, so `"{}"` resets
-    /// them all. Throws for a layer the board doesn't have.
+    /// Changes how the board is shown: `{high_contrast, active_layer, zone_display: "filled" |
+    /// "outline" | "hidden", from_back}`. A field left out keeps its value (`"{}"` changes
+    /// nothing); `"active_layer": null` goes back to F.Cu. Throws for a layer the board
+    /// doesn't have.
     pub fn set_view_options(&mut self, json: &str) -> Result<(), JsValue> {
         inspect::set_view_options(&mut self.replica, json).map_err(js_error)
     }

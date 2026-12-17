@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: a pad snaps by its centre, a via by its centre, a track and an arc by its ends, a footprint by its origin; BestSnapAnchor: the nearest anchor within the snap radius), pcbnew/pcb_selection_tool.cpp (selectPoint: the items under the cursor, through lf_inspect's hit test) @ 2608f6001b
-// Deliberate differences: the snap anchors are the item anchors `lf_inspect::measure` lists and a track's and an arc's two ends; KiCad's outline anchors (pad corners and edge midpoints, shape corners, hole key points) and its grid and construction-geometry snaps aren't ported, and neither is its filter by selection or high contrast. A hit is found within two pixels of an item, a margin that is Leadframe's own: KiCad scales its selection tolerance with the zoom through a setting. A hit's label is Leadframe's own.
+// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: the anchors of a pad, a via, a track, a drawn shape, a point and a footprint; BestSnapAnchor: the nearest anchor within the snap radius, found among the items near the cursor as queryVisible does), pcbnew/pcb_selection_tool.cpp (selectPoint: the items under the cursor, through lf_inspect's hit test), pcbnew/collectors.h (GENERAL_COLLECTOR_GUIDE: m_accuracy = KiROUND( 5 * m_onePixelInIU ), the hit tolerance) @ 2608f6001b
+// Deliberate differences: a pad snaps by its centre and by the outline anchors of a circle (quadrants), an oval (cap tips and side midpoints) and a rectangle-like shape (corners and edge midpoints, the trapezoid's delta and the chamfers and rounding ignored); a custom pad's outline points and a pad's or footprint's hole points aren't ported. A footprint snaps by its origin only, not by the centre of its box. A table, a drill map, a text box, a dimension and a zone don't snap. KiCad's magnetic settings, selection filter, high-contrast filter and grid and construction-geometry snaps aren't ported; an item snaps when one of its layers is shown. A polygon's nearest point on its outline isn't an anchor. A hit's label is Leadframe's own.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the viewer answers about the board under it: the items under a pixel, an item's
@@ -19,8 +19,9 @@ use serde_json::{Value, json};
 
 use crate::replica::{Replica, field_text};
 
-/// How far from an item, in pixels, a point still hits it.
-const HIT_TOLERANCE_PX: f64 = 2.0;
+/// How far from an item, in pixels, a point still hits it: `GENERAL_COLLECTOR_GUIDE`'s
+/// `m_accuracy`, `KiROUND( 5 * m_onePixelInIU )`.
+const HIT_TOLERANCE_PX: f64 = 5.0;
 
 /// The frame JSON gives, or the page frame for no text, `null` or a blank.
 fn frame_of(replica: &Replica, json: &str) -> Result<(Frame, ResolvedFrame), String> {
@@ -278,43 +279,168 @@ pub fn cursor(replica: &Replica, px: f64, py: f64, frame: &str) -> Result<Value,
     to_value(&resolved.to_frame(at))
 }
 
-/// The points an item snaps to: its anchor, and a track's or an arc's two ends.
-fn anchors(replica: &Replica, id: &ItemId, item: &BoardItem) -> Vec<Vector2I> {
-    let board = replica.board();
-    let mut points: Vec<Vector2I> = replica
-        .scene()
-        .inspector(board)
-        .anchor(board, id)
-        .into_iter()
-        .collect();
-    match item {
-        BoardItem::Track(t) => points.extend([t.start, t.end]),
-        BoardItem::Arc(a) => points.extend([a.track.start, a.track.end]),
-        _ => {}
-    }
-    points
+/// The shapes' points in `fp`'s frame placed on the board.
+fn placed(t: Option<&lf_geom::TransformTrs>, p: Vector2I) -> Vector2I {
+    t.map_or(p, |t| t.apply(p))
 }
 
-/// `{x, y, id}` in page millimetres: the item anchor nearest a canvas pixel within `radius_px`
-/// of it, or `None` when there is none.
+fn mid(a: Vector2I, b: Vector2I) -> Vector2I {
+    Vector2I::new(
+        ((i64::from(a.x) + i64::from(b.x)) / 2) as i32,
+        ((i64::from(a.y) + i64::from(b.y)) / 2) as i32,
+    )
+}
+
+/// The corners of a rectangle given by two opposite corners, with each edge's midpoint and the
+/// centre.
+fn rect_anchors(out: &mut Vec<Vector2I>, corners: [Vector2I; 4]) {
+    for i in 0..4 {
+        out.push(corners[i]);
+        out.push(mid(corners[i], corners[(i + 1) % 4]));
+    }
+    out.push(mid(corners[0], corners[2]));
+}
+
+/// A pad's snap points: its centre, and its outline's key points.
+fn pad_anchors(out: &mut Vec<Vector2I>, pad: &lf_board::Pad, t: Option<&lf_geom::TransformTrs>) {
+    use lf_board::padstack::PadShape;
+    let layer = PcbLayerId::F_CU;
+    let c = pad.position(t);
+    out.push(c);
+    let size = pad.size(layer, t);
+    let angle = pad.orientation(t);
+    let at = |x: i32, y: i32| c + Vector2I::new(x, y).rotate(angle);
+    let (hx, hy) = (size.x / 2, size.y / 2);
+    match pad.shape(layer) {
+        PadShape::Circle => {
+            for p in [(-hx, 0), (hx, 0), (0, -hx), (0, hx)] {
+                out.push(at(p.0, p.1));
+            }
+        }
+        PadShape::Oval => {
+            // The caps' tips and the sides' midpoints, along the long axis.
+            for p in [(-hx, 0), (hx, 0), (0, -hy), (0, hy)] {
+                out.push(at(p.0, p.1));
+            }
+        }
+        PadShape::Rectangle
+        | PadShape::Trapezoid
+        | PadShape::RoundRect
+        | PadShape::ChamferedRect => {
+            rect_anchors(out, [at(-hx, hy), at(hx, hy), at(hx, -hy), at(-hx, -hy)]);
+        }
+        PadShape::Custom => {}
+    }
+}
+
+/// A drawn shape's snap points, `handleShape`'s.
+fn shape_anchors(
+    out: &mut Vec<Vector2I>,
+    shape: &lf_board::Shape,
+    t: Option<&lf_geom::TransformTrs>,
+) {
+    use lf_board::ShapeKind;
+    let (start, end) = (placed(t, shape.start), placed(t, shape.end));
+    match shape.kind {
+        ShapeKind::Circle => {
+            let r = (f64::from(end.x) - f64::from(start.x))
+                .hypot(f64::from(end.y) - f64::from(start.y))
+                .round() as i32;
+            out.push(start);
+            for d in [(-r, 0), (r, 0), (0, -r), (0, r)] {
+                out.push(start + Vector2I::new(d.0, d.1));
+            }
+        }
+        ShapeKind::Arc => {
+            let m = placed(t, shape.arc_mid);
+            out.extend([start, end, m, lf_geom::arc::calc_arc_center(start, m, end)]);
+        }
+        ShapeKind::Rectangle => {
+            let (a, c) = (start, end);
+            rect_anchors(
+                out,
+                [a, Vector2I::new(c.x, a.y), c, Vector2I::new(a.x, c.y)],
+            );
+        }
+        ShapeKind::Segment => out.extend([start, end, mid(start, end)]),
+        ShapeKind::Poly => {
+            for i in 0..shape.poly.outline_count() {
+                for p in &shape.poly.outline(i).points {
+                    out.push(placed(t, *p));
+                }
+            }
+        }
+        ShapeKind::Ellipse => {
+            let e = &shape.ellipse;
+            let c = placed(t, e.center);
+            out.push(c);
+            let major = Vector2I::new(e.major_radius, 0).rotate(e.rotation);
+            let minor = Vector2I::new(0, e.minor_radius).rotate(e.rotation);
+            for d in [
+                major,
+                Vector2I::new(-major.x, -major.y),
+                minor,
+                Vector2I::new(-minor.x, -minor.y),
+            ] {
+                out.push(c + d);
+            }
+        }
+        ShapeKind::EllipseArc => out.extend([start, end, placed(t, shape.ellipse.center)]),
+        ShapeKind::Bezier => out.extend([start, end]),
+    }
+}
+
+/// The points an item snaps to, `computeAnchors`'s.
+fn anchors(replica: &Replica, id: &ItemId, item: &BoardItem) -> Vec<Vector2I> {
+    let board = replica.board();
+    let inspector = replica.scene().inspector(board);
+    let owner_transform = inspector.owner(id).and_then(|o| match board.item(o) {
+        Some(BoardItem::Footprint(fp)) => Some(fp.transform),
+        _ => None,
+    });
+    let t = owner_transform.as_ref();
+    let mut out = Vec::new();
+    match item {
+        BoardItem::Footprint(fp) => out.push(fp.position()),
+        BoardItem::Pad(pad) => pad_anchors(&mut out, pad, t),
+        BoardItem::Via(via) => out.push(via.position),
+        BoardItem::Track(track) => out.extend([track.start, track.end]),
+        BoardItem::Arc(arc) => out.extend([arc.track.start, arc.track.end]),
+        BoardItem::Shape(shape) => shape_anchors(&mut out, shape, t),
+        BoardItem::Point(point) => out.push(point.position(t)),
+        _ => {}
+    }
+    out
+}
+
+/// `{x, y, id}` in page millimetres: the anchor nearest a canvas pixel within `radius_px` of it
+/// among the items near the pixel, or `None` when there is none. An item is a candidate when
+/// its box (a footprint's anchor and hull too) comes within the radius, so a footprint origin
+/// away from the body is found, and it must be on a shown layer.
 pub fn snap(replica: &Replica, px: f64, py: f64, radius_px: f64) -> Result<Option<Value>, String> {
     if !radius_px.is_finite() || radius_px < 0.0 {
         return Err("the snap radius must be a length of zero or more pixels".into());
     }
     let board = replica.board();
     let at = board_point(replica, px, py)?;
-    let iu_per_px = replica.view_camera().iu_per_px;
-    let reach = radius_px * iu_per_px;
-    let opts = hit_options(replica, radius_px);
+    let reach = radius_px * replica.view_camera().iu_per_px;
+    let shown = replica.mask().layers.0;
     let mut best: Option<(f64, Vector2I, ItemId)> = None;
-    for hit in replica.scene().inspector(board).hits(board, at, &opts) {
-        let Some(item) = board.item(&hit.id) else {
+    for id in replica
+        .scene()
+        .inspector(board)
+        .near(at, reach.ceil().min(f64::from(i32::MAX)) as i32)
+    {
+        let Some(item) = board.item(&id) else {
             continue;
         };
-        for p in anchors(replica, &hit.id, item) {
+        if board.item_layer_set(&id).0 & shown == 0 {
+            continue;
+        }
+        for p in anchors(replica, &id, item) {
             let d = (f64::from(p.x) - f64::from(at.x)).hypot(f64::from(p.y) - f64::from(at.y));
             if d <= reach && best.is_none_or(|(b, ..)| d < b) {
-                best = Some((d, p, hit.id));
+                best = Some((d, p, id));
             }
         }
     }
@@ -362,43 +488,57 @@ pub fn set_highlight(replica: &mut Replica, json: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Deserialize, Default, Clone, Copy)]
+#[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum Zones {
-    #[default]
     Filled,
     Outline,
     Hidden,
 }
 
-/// The view options as JSON gives them; what it leaves out is the default.
+/// A field that can be left out (keep it), `null` (its default) or given.
+fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// The view options as JSON gives them: a patch.
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct ViewJson {
-    high_contrast: bool,
-    active_layer: Option<String>,
-    zone_display: Zones,
-    from_back: bool,
+    high_contrast: Option<bool>,
+    #[serde(deserialize_with = "given")]
+    active_layer: Option<Option<String>>,
+    zone_display: Option<Zones>,
+    from_back: Option<bool>,
 }
 
-/// Sets the view options: `{high_contrast, active_layer, zone_display, from_back}`, each left
-/// out for its default (`zone_display` is `filled`, `outline` or `hidden`).
+/// Changes the view options: `{high_contrast, active_layer, zone_display, from_back}`. A field
+/// left out keeps its value; `active_layer: null` goes back to F.Cu. `zone_display` is
+/// `filled`, `outline` or `hidden`.
 pub fn set_view_options(replica: &mut Replica, json: &str) -> Result<(), String> {
     let v: ViewJson = serde_json::from_str(json).map_err(|e| format!("not view options: {e}"))?;
-    let active_layer = match &v.active_layer {
-        Some(name) => Some(layer_named(replica.board(), name)?),
-        None => None,
-    };
-    replica.set_view(ViewOptions {
-        high_contrast: v.high_contrast,
-        active_layer,
-        zone_display: match v.zone_display {
+    let mut view = *replica.view();
+    if let Some(on) = v.high_contrast {
+        view.high_contrast = on;
+    }
+    match v.active_layer {
+        None => {}
+        Some(None) => view.active_layer = None,
+        Some(Some(name)) => view.active_layer = Some(layer_named(replica.board(), &name)?),
+    }
+    if let Some(zones) = v.zone_display {
+        view.zone_display = match zones {
             Zones::Filled => ZoneDisplay::Filled,
             Zones::Outline => ZoneDisplay::Outline,
             Zones::Hidden => ZoneDisplay::Hidden,
-        },
-        from_back: v.from_back,
-    });
+        };
+    }
+    if let Some(back) = v.from_back {
+        view.from_back = back;
+    }
+    replica.set_view(view);
     Ok(())
 }
 
@@ -432,4 +572,68 @@ pub fn apply_preset(replica: &mut Replica, name: &str) -> Result<(), String> {
 /// The emphasis and view options a frame draws with.
 pub fn frame_state(replica: &Replica) -> (ViewOptions, &Emphasis) {
     (*replica.view(), replica.emphasis())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A footprint whose origin is 20 mm away from its only pad, and a circle on the board.
+    const BOARD: &str = r#"(kicad_pcb (version 20240108) (generator "test") (generator_version "8.0")
+  (general (thickness 1.6) (legacy_teardrops no))
+  (paper "A4")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (36 "B.SilkS" user) (37 "F.SilkS" user) (44 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0))
+  (gr_circle (center 100 100) (end 105 100) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-000000000001"))
+  (footprint "Test:X" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000002") (at 50 50)
+    (property "Reference" "R1" (at 0 -2 0) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-000000000003"))
+    (property "Value" "X" (at 0 2 0) (layer "F.Fab") (uuid "00000000-0000-0000-0000-000000000004"))
+    (pad "1" smd rect (at 20 0) (size 1 1) (layers "F.Cu" "F.Mask") (uuid "00000000-0000-0000-0000-000000000005"))
+  )
+)"#;
+
+    fn replica() -> Replica {
+        let mut r = Replica::new((800.0, 600.0));
+        r.load_snapshot(BOARD, 0, "{}", "{}")
+            .expect("the board loads");
+        r
+    }
+
+    fn snapped(r: &Replica, x_mm: f64, y_mm: f64, radius: f64) -> Option<(f64, f64, String)> {
+        let [px, py] = r.to_screen(x_mm, y_mm).unwrap();
+        snap(r, px + 1.0, py + 1.0, radius).unwrap().map(|v| {
+            (
+                v["x"].as_f64().unwrap(),
+                v["y"].as_f64().unwrap(),
+                v["id"].as_str().unwrap().to_string(),
+            )
+        })
+    }
+
+    #[test]
+    fn snap_finds_a_footprint_origin_away_from_its_body() {
+        let r = replica();
+        let (x, y, id) = snapped(&r, 50.0, 50.0, 8.0).expect("the origin is an anchor");
+        assert_eq!((x, y), (50.0, 50.0));
+        assert_eq!(id, "00000000-0000-0000-0000-000000000002");
+        // The pad's centre, 20 mm along.
+        let (x, ..) = snapped(&r, 70.0, 50.0, 8.0).expect("the pad centre is an anchor");
+        assert_eq!(x, 70.0);
+    }
+
+    #[test]
+    fn snap_finds_a_circle_centre_and_quadrants() {
+        let r = replica();
+        for (px, py) in [
+            (100.0, 100.0),
+            (105.0, 100.0),
+            (95.0, 100.0),
+            (100.0, 105.0),
+        ] {
+            let (x, y, id) = snapped(&r, px, py, 8.0).expect("a circle anchor");
+            assert_eq!((x, y), (px, py));
+            assert_eq!(id, "00000000-0000-0000-0000-000000000001");
+        }
+        assert!(snapped(&r, 102.0, 102.0, 4.0).is_none());
+    }
 }
