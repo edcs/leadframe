@@ -75,9 +75,9 @@ pub enum Command {
     MoveFootprint {
         /// A UUID, or a reference designator such as `U3`.
         id: String,
-        /// The anchor's X in millimetres.
+        /// The anchor's X in millimetres, in the request's frame.
         x: f64,
-        /// The anchor's Y in millimetres, pointing down.
+        /// The anchor's Y in millimetres, in the request's frame.
         y: f64,
     },
     /// Turn a footprint about its anchor to the absolute orientation `angle`, in degrees,
@@ -279,11 +279,12 @@ pub enum Command {
     /// every frame) and `angle_deg`, KiCad's ruler angle: degrees, positive anticlockwise as
     /// seen on screen, in every frame, whatever `y_up` says. `anchors` run between the two
     /// anchors; a point is its own anchor. An item's anchor is its position: a footprint's
-    /// origin, a pad's or via's centre, the midpoint of a track, an arc's or circle's centre,
-    /// the centre of a rectangle's or polygon's box, a zone's first outline corner, a text's
-    /// position, a text box's first corner, and the centre of its box for a group, generator,
-    /// drill map or constraint. `bbox_centers` run between the centres of the boxes around the
-    /// two (a point is its own box).
+    /// origin; a pad's or via's centre; a track's midpoint; an arc's or circle's centre; the
+    /// centre of the box around a rectangle, polygon or curve; a zone's first outline corner;
+    /// a text's position; a text box's or table's first corner; a dimension's start; a
+    /// target's, point's, barcode's or reference image's position; and the centre of the box
+    /// for a group, generator, drill map or constraint. `bbox_centers` run between the centres
+    /// of the boxes around the two (a point is its own box).
     ///
     /// Between two items, `gap_mm` is the least distance between their shapes, 0 when they
     /// touch or overlap. With `layer`, only their shapes on that layer count. `gap_mm` is
@@ -537,9 +538,9 @@ pub enum BatchStep {
     MoveFootprint {
         /// A UUID, or a reference designator such as `U3`.
         id: String,
-        /// The anchor's X in millimetres.
+        /// The anchor's X in millimetres, in the request's frame.
         x: f64,
-        /// The anchor's Y in millimetres, pointing down.
+        /// The anchor's Y in millimetres, in the request's frame.
         y: f64,
     },
     /// As the `rotate_footprint` command: the orientation to `angle` degrees.

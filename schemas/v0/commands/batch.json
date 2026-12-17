@@ -15,12 +15,12 @@
               "type": "string"
             },
             "x": {
-              "description": "The anchor's X in millimetres.",
+              "description": "The anchor's X in millimetres, in the request's frame.",
               "format": "double",
               "type": "number"
             },
             "y": {
-              "description": "The anchor's Y in millimetres, pointing down.",
+              "description": "The anchor's Y in millimetres, in the request's frame.",
               "format": "double",
               "type": "number"
             }

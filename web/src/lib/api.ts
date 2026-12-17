@@ -58,11 +58,11 @@ export type BatchStep = {
    */
   id: string;
   /**
-   * The anchor's X in millimetres.
+   * The anchor's X in millimetres, in the request's frame.
    */
   x: number;
   /**
-   * The anchor's Y in millimetres, pointing down.
+   * The anchor's Y in millimetres, in the request's frame.
    */
   y: number;
 } | {
@@ -334,11 +334,11 @@ export type Envelope = ({
    */
   id: string;
   /**
-   * The anchor's X in millimetres.
+   * The anchor's X in millimetres, in the request's frame.
    */
   x: number;
   /**
-   * The anchor's Y in millimetres, pointing down.
+   * The anchor's Y in millimetres, in the request's frame.
    */
   y: number;
 } | {
@@ -1025,7 +1025,7 @@ export type ListOpenCommand = {
 /**
  * Measure from one point or item to another, in millimetres in the envelope's `frame`. `from` and `to` are each a point `[x, y]` in the frame, or an item: a UUID, or a footprint's reference designator when only one footprint has it.
  *
- * Returns `anchors` and `bbox_centers`, each the ruler between two places as `dx` and `dy` along the frame's axes (so `dy` changes sign with `y_up`), `distance` (the same in every frame) and `angle_deg`, KiCad's ruler angle: degrees, positive anticlockwise as seen on screen, in every frame, whatever `y_up` says. `anchors` run between the two anchors; a point is its own anchor. An item's anchor is its position: a footprint's origin, a pad's or via's centre, the midpoint of a track, an arc's or circle's centre, the centre of a rectangle's or polygon's box, a zone's first outline corner, a text's position, a text box's first corner, and the centre of its box for a group, generator, drill map or constraint. `bbox_centers` run between the centres of the boxes around the two (a point is its own box).
+ * Returns `anchors` and `bbox_centers`, each the ruler between two places as `dx` and `dy` along the frame's axes (so `dy` changes sign with `y_up`), `distance` (the same in every frame) and `angle_deg`, KiCad's ruler angle: degrees, positive anticlockwise as seen on screen, in every frame, whatever `y_up` says. `anchors` run between the two anchors; a point is its own anchor. An item's anchor is its position: a footprint's origin; a pad's or via's centre; a track's midpoint; an arc's or circle's centre; the centre of the box around a rectangle, polygon or curve; a zone's first outline corner; a text's position; a text box's or table's first corner; a dimension's start; a target's, point's, barcode's or reference image's position; and the centre of the box for a group, generator, drill map or constraint. `bbox_centers` run between the centres of the boxes around the two (a point is its own box).
  *
  * Between two items, `gap_mm` is the least distance between their shapes, 0 when they touch or overlap. With `layer`, only their shapes on that layer count. `gap_mm` is absent when either end is a point, and when an item has no shapes (an empty group, for one) and no `layer` was given.
  *
@@ -1112,11 +1112,11 @@ export type MoveFootprintCommand = {
    */
   id: string;
   /**
-   * The anchor's X in millimetres.
+   * The anchor's X in millimetres, in the request's frame.
    */
   x: number;
   /**
-   * The anchor's Y in millimetres, pointing down.
+   * The anchor's Y in millimetres, in the request's frame.
    */
   y: number;
 };
