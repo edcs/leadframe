@@ -203,6 +203,54 @@ describe('selecting what is under the pointer', () => {
     expect(get(store.pickHasMore)).toBe(false);
   });
 
+  it('drags the footprint a click on a group landed on, and keeps the group selected', async () => {
+    // A footprint in a group: KiCad selects the group; the click was on the footprint's pad.
+    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['move_footprint', 'a']]);
+    expect(get(store.selection)).toBe('g');
+  });
+
+  it('R turns the footprint a click on its group landed on', async () => {
+    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    expect(get(store.selection)).toBe('g');
+    expect(await store.rotateSelected()).toBe(true);
+    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['rotate_footprint', 'a']]);
+  });
+
+  it('a group chosen from the pick list turns the footprint it stands for', async () => {
+    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }, track], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    store.choose('g');
+    expect(await store.rotateSelected()).toBe(true);
+    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['rotate_footprint', 'a']]);
+  });
+
+  it('a net highlight survives opening, hovering and closing the pick list', () => {
+    store.setHighlight({ net: 'VCC' });
+    expect(viewer.highlights.at(-1)).toBe('{"net":"VCC"}');
+    viewer.candidates = { items: [pad, track], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    store.previewChoice('t');
+    expect(viewer.highlights.at(-1)).toBe('{"ids":["t"],"net":"VCC"}');
+    store.closeChoices();
+    expect(viewer.highlights.at(-1)).toBe('{"net":"VCC"}');
+    expect(get(store.highlight)).toEqual({ net: 'VCC' });
+    // Choosing an entry keeps it too.
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    store.previewChoice('p');
+    store.choose('p');
+    expect(viewer.highlights.at(-1)).toBe('{"net":"VCC"}');
+  });
+
   it('a click on nothing clears the selection', () => {
     store.select('t');
     viewer.candidates = { items: [], more: [] };

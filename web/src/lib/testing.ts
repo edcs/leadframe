@@ -29,6 +29,7 @@ export class FakeViewer {
   others: Record<string, { kind: string; owner?: string }> = {
     p: { kind: 'pad', owner: 'a' },
     t: { kind: 'track' },
+    g: { kind: 'group' },
   };
   /** What `selection_candidates` answers; by default, the footprint `hit` names. */
   candidates: { items: HitSummary[]; more: HitSummary[] } | null = null;

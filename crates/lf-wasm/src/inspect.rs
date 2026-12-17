@@ -164,7 +164,8 @@ fn summary(replica: &Replica, id: &ItemId) -> Option<Value> {
 /// `{items, more}`: what a click on a canvas pixel selects, as KiCad's selection tool narrows
 /// the hits (groups promoted, then `GuessSelectionCandidates`). One item is selected; more
 /// than one is a choice for the user. `more` holds what the narrowing set aside. Each entry is
-/// `{id, kind, label}`, as `hits` gives.
+/// `{id, kind, label}`, as `hits` gives, and a group's has `from`, the item under the click it
+/// was promoted from.
 pub fn selection_candidates(replica: &Replica, px: f64, py: f64) -> Result<Value, String> {
     if !px.is_finite() || !py.is_finite() {
         return Ok(json!({"items": [], "more": []}));
@@ -183,8 +184,18 @@ pub fn selection_candidates(replica: &Replica, px: f64, py: f64) -> Result<Value
         .scene()
         .inspector(board)
         .selection_candidates(board, at, &opts);
+    // A group stands for the item the click landed on: `from` names it, so a drag on a
+    // grouped footprint can move that footprint.
     let list = |ids: &[ItemId]| -> Vec<Value> {
-        ids.iter().filter_map(|id| summary(replica, id)).collect()
+        ids.iter()
+            .filter_map(|id| {
+                let mut entry = summary(replica, id)?;
+                if let Some(from) = found.promoted.get(id) {
+                    entry["from"] = json!(from.to_string());
+                }
+                Some(entry)
+            })
+            .collect()
     };
     Ok(json!({"items": list(&found.items), "more": list(&found.more)}))
 }

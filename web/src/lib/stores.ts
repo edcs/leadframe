@@ -55,6 +55,12 @@ export interface ViewerLike {
   render(): void;
 }
 
+/** What is highlighted: items brightened, a net, or both. */
+export interface Highlight {
+  ids?: string[];
+  net?: string;
+}
+
 /** What the store needs from the connection. */
 export interface Link {
   subscribe(board: string): boolean;
@@ -112,6 +118,9 @@ export class BoardStore {
   readonly detail = writable<ItemDetail | null>(null);
   /** The frame positions are shown in; null is the page frame. */
   readonly positionFrame = writable<Frame | null>(null);
+  /** What is highlighted. The store owns it: the pick list's brightening of the entry
+   * pointed at is drawn on top of it and taken off again, leaving it as it was. */
+  readonly highlight = writable<Highlight | null>(null);
   /** The items a click left to choose from, while the pick list is open. */
   readonly pickChoices = writable<HitSummary[] | null>(null);
   /** Each pick list entry's second line: its layer, and a track's length. */
@@ -147,6 +156,9 @@ export class BoardStore {
   private tail: Promise<unknown> = Promise.resolve();
   /** The items the narrowing set aside, for Show More Choices. */
   private pickMore: HitSummary[] = [];
+  /** For a selected group, the item the click landed on, such as a grouped footprint: what
+   * `R` turns. */
+  private selectedFrom: string | null = null;
 
   constructor(options: { viewer: ViewerLike; link: Link }) {
     this.viewer = options.viewer;
@@ -322,7 +334,9 @@ export class BoardStore {
     this.revision.set(0);
     this.board.set(name);
     this.closeChoices();
+    this.highlight.set(null);
     this.selection.set(null);
+    this.selectedFrom = null;
     this.detail.set(null);
     this.selectedAt.set(null);
     this.showSelection([]);
@@ -339,8 +353,9 @@ export class BoardStore {
 
   // Selection and the view.
 
-  /** Selects any item by ID, or nothing. */
-  select(id: string | null): void {
+  /** Selects any item by ID, or nothing; `from` is the item a group was selected through. */
+  select(id: string | null, from: string | null = null): void {
+    this.selectedFrom = id === null ? null : from;
     this.selection.set(id);
     if (id !== null && !this.describeSelection()) {
       this.selection.set(null);
@@ -363,12 +378,30 @@ export class BoardStore {
     this.pickAt.set(at);
   }
 
-  /** Brightens the entry the user points at, as KiCad's menu does; null for none. */
+  /** Highlights items, a net, or nothing. */
+  setHighlight(highlight: Highlight | null): void {
+    this.highlight.set(highlight);
+    this.drawHighlight(null);
+  }
+
+  /** Brightens the entry the user points at, as KiCad's menu does, over the highlight; null
+   * for none. */
   previewChoice(id: string | null): void {
+    this.drawHighlight(id);
+  }
+
+  /** Draws the highlight, with `extra` brightened too. */
+  private drawHighlight(extra: string | null): void {
+    const h = get(this.highlight);
+    const ids = [...(h?.ids ?? []), ...(extra === null ? [] : [extra])];
+    const shown: Highlight = {};
+    if (ids.length) shown.ids = ids;
+    if (h?.net) shown.net = h.net;
     try {
-      this.viewer.set_highlight(id === null ? 'null' : JSON.stringify({ ids: [id] }));
+      this.viewer.set_highlight(ids.length || h?.net ? JSON.stringify(shown) : 'null');
     } catch {
-      // The item went away while the list was open.
+      // An item went away while the list was open: draw the highlight alone.
+      if (extra !== null) this.drawHighlight(null);
     }
     this.invalidate();
   }
@@ -398,8 +431,9 @@ export class BoardStore {
 
   /** Selects an entry of the pick list and closes it. */
   choose(id: string): void {
+    const entry = (get(this.pickChoices) ?? []).find((c) => c.id === id);
     this.closeChoices();
-    this.select(id);
+    this.select(id, entry?.from ?? null);
   }
 
   /** Closes the pick list, leaving the selection as it was. */
@@ -530,7 +564,7 @@ export class BoardStore {
    * degrees counter-clockwise, as an absolute angle. */
   async rotateSelected(): Promise<boolean> {
     const selected = get(this.selection);
-    const id = selected === null ? null : footprintOf(this.viewer, selected);
+    const id = selected === null ? null : footprintOf(this.viewer, this.selectedFrom ?? selected);
     if (id === null) return false;
     const generation = this.generation;
     return this.attempt(() =>

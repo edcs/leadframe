@@ -184,7 +184,8 @@ impl Viewer {
     /// `{items, more}`: what a click at a canvas pixel selects, narrowed as KiCad's selection
     /// tool narrows the hits. One item is selected outright; several are a choice to offer the
     /// user, as KiCad's menu does. `more` lists the items the narrowing set aside. Entries are
-    /// `{id, kind, label}`, as `hits` gives them.
+    /// `{id, kind, label}`, as `hits` gives them; a group's also has `from`, the item under the
+    /// click it was promoted from.
     pub fn selection_candidates(&self, px_x: f64, px_y: f64) -> Result<JsValue, JsValue> {
         inspect::selection_candidates(&self.replica, px_x, px_y)
             .map_err(js_error)

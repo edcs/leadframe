@@ -73,9 +73,10 @@ export class PointerController {
       this.mode = { kind: 'background', startPx: { x: e.x, y: e.y }, dragging: false };
       return;
     }
-    // What a drag moves: the selection under the press, or the one item a click here selects.
-    const target =
-      onSelection ?? (candidates.items.length === 1 ? candidates.items[0].id : null);
+    // What a drag moves: the selection under the press, or the one item a click here selects
+    // (for a group, the item under the press it stands for, as a grouped footprint).
+    const single = candidates.items.length === 1 ? candidates.items[0] : null;
+    const target = onSelection ?? (single ? (single.from ?? single.id) : null);
     const fpId = target === null ? null : footprintOf(this.viewer, target);
     const fp = fpId === null ? undefined : this.viewer.footprints().find((f) => f.id === fpId);
     const at = this.toMm(e.x, e.y);
@@ -146,8 +147,9 @@ export class PointerController {
       const f = m.footprint;
       if (m.dragging && f?.last) {
         // The item dragged stays selected: the pad, when a pad's footprint was moved.
-        const moved = m.onSelection ?? m.candidates.items[0].id;
-        if (moved !== get(this.store.selection)) this.store.select(moved);
+        const first = m.candidates.items[0];
+        const moved = m.onSelection ?? first.id;
+        if (moved !== get(this.store.selection)) this.store.select(moved, first.from ?? null);
         if (moved === f.id) this.store.setPreview(f.last.x, f.last.y);
         void this.commit(f.id, f.last.x, f.last.y, f.revision);
         return;
@@ -159,7 +161,7 @@ export class PointerController {
   /** A click selects the one item KiCad would, or opens the pick list where it would ask. */
   private click(candidates: Candidates, at: { x: number; y: number }): void {
     if (candidates.items.length > 1) this.store.offerChoices(candidates, at);
-    else this.store.select(candidates.items[0]?.id ?? null);
+    else this.store.select(candidates.items[0]?.id ?? null, candidates.items[0]?.from ?? null);
   }
 
   /** Abandons a drag, as when the pointer is cancelled. */
