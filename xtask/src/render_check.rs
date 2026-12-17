@@ -194,6 +194,26 @@ fn boards(root: &Path, set: &Set) -> Result<Vec<String>, String> {
     })
 }
 
+/// Where `cargo xtask corpus` builds the tier-2 boards, as a prefix of their paths.
+const TIER2_DIR: &str = "target/corpus/";
+
+/// The allowlist entries, as `(table, board)`, for a board that no set names. Entries for a
+/// board outside the set being checked are otherwise left alone: [`check_board`] finds the
+/// stale ones of the boards it checks. Without the tier-2 list (kicad-yaml not built here)
+/// a tier-2 board can't be told from one that was dropped, so it passes.
+fn unknown_boards<'a>(
+    listed: impl IntoIterator<Item = (&'a str, &'a str)>,
+    known: &BTreeSet<String>,
+    tier2_built: bool,
+) -> Vec<String> {
+    listed
+        .into_iter()
+        .filter(|(_, board)| !known.contains(*board))
+        .filter(|(_, board)| tier2_built || !board.starts_with(TIER2_DIR))
+        .map(|(table, board)| format!("{board}: [{table}] lists a board no set holds"))
+        .collect()
+}
+
 /// `corpus/render.toml`'s boards.
 pub fn ci_set(root: &Path) -> Result<Vec<String>, String> {
     #[derive(serde::Deserialize)]
@@ -935,26 +955,27 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         }
     }
     // `check_board` reports the exceptions of the boards it checks that are no longer needed;
-    // one for a board the corpus doesn't hold is stale too.
-    let corpus: BTreeSet<String> = boards(root, &Set::All)?.into_iter().collect();
-    let capped: BTreeSet<&String> = allow.font_cap.keys().collect();
-    for (table, boards) in [
-        (
-            "render_exceptions",
-            allow.render_exceptions.keys().collect(),
-        ),
-        ("render_gaps", allow.render_gaps.keys().collect()),
-        ("font_cap", capped),
-    ] {
-        let boards: BTreeSet<&String> = boards;
-        for board in boards {
-            if !corpus.contains(board) {
-                tally.failures.push(format!(
-                    "{board}: [{table}] lists a board the corpus doesn't hold"
-                ));
-            }
-        }
-    }
+    // one for a board no set names is stale too.
+    let mut known: BTreeSet<String> = boards(root, &Set::All)?.into_iter().collect();
+    known.extend(ci_set(root)?);
+    let tier2_built = Manifest::tier2_path(root).exists();
+    let mut listed: Vec<(&str, &str)> = Vec::new();
+    listed.extend(
+        allow
+            .render_exceptions
+            .keys()
+            .map(|b| ("render_exceptions", b.as_str())),
+    );
+    listed.extend(
+        allow
+            .render_gaps
+            .keys()
+            .map(|b| ("render_gaps", b.as_str())),
+    );
+    listed.extend(allow.font_cap.keys().map(|b| ("font_cap", b.as_str())));
+    tally
+        .failures
+        .extend(unknown_boards(listed, &known, tier2_built));
     // The CI set stands in for the corpus in the Oracle workflow: it must hold every type.
     let missing = missing_types(&tally.types);
     if set == Set::Ci && tally.skipped == 0 && !missing.is_empty() {
@@ -1371,6 +1392,27 @@ mod tests {
         assert!(font_cap_check(0.05, Some(0.3)).is_err());
         assert!(font_cap_check(0.2, Some(0.05)).is_err());
         assert!(font_cap_check(0.2, Some(1.0)).is_err());
+    }
+
+    /// An entry for a board outside the set checked is left alone, even a tier-2 board that
+    /// isn't built here; one for a board no set names fails.
+    #[test]
+    fn only_entries_for_boards_no_set_names_are_stale() {
+        let tier2 = "target/corpus/kicad-yaml/neopixel_grid/neopixel_grid.kicad_pcb";
+        let tier1 = "vendor/kicad/demos/flat_hierarchy/flat_hierarchy.kicad_pcb";
+        let gone = "vendor/kicad/demos/gone/gone.kicad_pcb";
+        // `--set ci` on a machine without kicad-yaml: the corpus is tier 1 and render.toml.
+        let known: BTreeSet<String> = [tier1.to_string()].into();
+        assert!(unknown_boards([("render_gaps", tier2)], &known, false).is_empty());
+        assert!(unknown_boards([("render_gaps", tier1)], &known, false).is_empty());
+        assert_eq!(
+            unknown_boards([("render_exceptions", gone)], &known, false),
+            [format!(
+                "{gone}: [render_exceptions] lists a board no set holds"
+            )]
+        );
+        // With the tier-2 list built, a tier-2 board it doesn't hold is stale too.
+        assert_eq!(unknown_boards([("font_cap", tier2)], &known, true).len(), 1);
     }
 
     /// A circle narrower than its line is masked half a line beyond what Leadframe draws; a
