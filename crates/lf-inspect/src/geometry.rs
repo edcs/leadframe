@@ -405,11 +405,13 @@ fn geometry_of(
                 filled: false,
             }
         }
+        // `PCB_TARGET::GetEffectiveShape`: a solid circle of half its size; the plus or X
+        // and the ring drawn inside it aren't the shape.
         BoardItem::Target(target) => Geometry::Circle {
             center: ctx.pt(target.pos),
             radius_mm: ctx.mm(f64::from(target.size / 2)),
-            width_mm: ctx.mm(f64::from(target.width)),
-            filled: false,
+            width_mm: 0.0,
+            filled: true,
         },
         BoardItem::Barcode(barcode) => Geometry::Barcode {
             corners: barcode_corners(&ctx, barcode, t),
