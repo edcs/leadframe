@@ -15,7 +15,9 @@ use lf_board::{
     ZoneLayerOverride,
 };
 
-use crate::items::{Copper, NetCode, Node, NodeKind, Rank, Source, layers_of, ordinal};
+use crate::items::{
+    Anchors, Copper, ItemNodes, NetCode, Node, NodeKind, Rank, Source, layers_of, ordinal,
+};
 use crate::rtree::{CnRtree, Entry};
 use crate::union_find::UnionFind;
 use crate::zone_fill::ZoneFill;
@@ -428,12 +430,12 @@ fn jumper_pairs<'a>(
 /// other.
 fn zones_connect(a: &ZoneFill, b: &ZoneFill) -> bool {
     let inside = |of: &ZoneFill, other: &ZoneFill| {
-        of.outline
+        of.outline()
             .iter()
             .any(|p| other.bounds.contains(*p) && other.contains_point(*p))
     };
-    !a.outline.is_empty()
-        && !b.outline.is_empty()
+    !a.outline().is_empty()
+        && !b.outline().is_empty()
         && a.bounds.intersects(&b.bounds)
         && (inside(a, b) || inside(b, a))
 }
@@ -730,7 +732,7 @@ pub(crate) struct Algo {
     /// Whether a place holds a node.
     pub live: Vec<bool>,
     /// `m_itemMap`: the nodes of each item, in order of rank. A zone has one for each island.
-    pub index: FxHashMap<ItemId, Vec<u32>>,
+    pub index: FxHashMap<ItemId, ItemNodes>,
     /// The pads of each footprint that have nodes.
     footprint_pads: FxHashMap<ItemId, FxHashSet<ItemId>>,
     free: Vec<u32>,
@@ -753,7 +755,7 @@ pub(crate) struct Algo {
 impl Algo {
     /// The engine for a build's nodes and nets as they are now.
     pub fn of(build: Build) -> Algo {
-        let mut index: FxHashMap<ItemId, Vec<u32>> = FxHashMap::default();
+        let mut index: FxHashMap<ItemId, ItemNodes> = FxHashMap::default();
         index.reserve(build.nodes.len());
         let mut footprint_pads: FxHashMap<ItemId, FxHashSet<ItemId>> = FxHashMap::default();
         for (i, node) in build.nodes.iter().enumerate() {
@@ -976,7 +978,7 @@ impl Algo {
             }
         }
         node.valid = false;
-        node.anchors = Vec::new();
+        node.anchors = Anchors::new();
         node.kind = NodeKind::Shape;
         self.live[n as usize] = false;
     }
@@ -1575,6 +1577,7 @@ impl<'a> Finder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::items::Contacts;
     use crate::rtree::Bounds;
     use lf_geom::Vector2I;
 
@@ -1596,8 +1599,8 @@ mod tests {
             end_layer: 0,
             layers: LayerSet::new(),
             bounds: Bounds::of_point(Vector2I::new(0, 0)),
-            anchors: Vec::new(),
-            contacts: Vec::new(),
+            anchors: Anchors::new(),
+            contacts: Contacts::new(),
         }
     }
 

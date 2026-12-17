@@ -1052,6 +1052,7 @@ dependencies = [
  "lf-geom",
  "lf-pcb-io",
  "rustc-hash 2.1.4",
+ "smallvec",
 ]
 
 [[package]]

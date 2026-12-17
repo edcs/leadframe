@@ -375,7 +375,7 @@ fn nearest_zone_corner(at: &impl Lookup, from: Anchor, to: Anchor) -> Option<End
         if contact.net != item.net || !layers.contains(*layer) {
             continue;
         }
-        for p in &fill.outline {
+        for p in fill.outline() {
             let d = pt_dist_sq(*p, from.pos);
             let first_of_equals = |end: End| d == nearest && (p.x, p.y) < (end.pos.x, end.pos.y);
             if d < nearest || found.is_some_and(first_of_equals) {
@@ -417,7 +417,7 @@ fn zone_to_zone(at: &impl Lookup, a: Anchor, b: Anchor) -> Option<(End, End)> {
                     node: *n,
                     id: node.id,
                     fill,
-                    center: box_center(&fill.outline),
+                    center: box_center(fill.outline()),
                     key: (node.id, node.start_layer, place),
                 })
             })
@@ -438,7 +438,7 @@ fn zone_to_zone(at: &impl Lookup, a: Anchor, b: Anchor) -> Option<(End, End)> {
         if x.node == y.node {
             continue;
         }
-        let Some((p, q)) = closest_segments(&x.fill.outline, &y.fill.outline) else {
+        let Some((p, q)) = closest_segments(x.fill.outline(), y.fill.outline()) else {
             continue;
         };
         let d = pt_dist_sq(p, q);

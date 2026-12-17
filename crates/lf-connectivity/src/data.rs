@@ -70,7 +70,8 @@ fn set_nets(board: &mut Board, changes: &[NetChange]) {
     }
 }
 
-fn default_threads() -> usize {
+/// The threads the engine uses unless told otherwise: one for each core, up to a limit.
+pub fn default_threads() -> usize {
     /// More than this gains nothing on the largest boards.
     const MAX_THREADS: usize = 16;
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
@@ -125,6 +126,12 @@ impl Connectivity {
         set_nets(board, &changes);
         connectivity.update_drills(board, &changes);
         (connectivity, changes)
+    }
+
+    /// Follows edits on up to `threads` threads from now on. The answer is the same for any
+    /// number.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.threads = threads.max(1);
     }
 
     /// The engine for the nodes and their nets as they are now.
@@ -352,7 +359,10 @@ impl Connectivity {
     }
 
     fn nodes_of(&self, id: &ItemId) -> &[u32] {
-        self.algo.index.get(id).map_or(&[], Vec::as_slice)
+        self.algo
+            .index
+            .get(id)
+            .map_or(&[], |nodes| nodes.as_slice())
     }
 
     /// The items whose copper touches the item's, and the pads a jumper joins it to, each once,
@@ -738,7 +748,7 @@ impl Connectivity {
                     island,
                 } => format!(
                     "zone island {island} on {layer:?} of {} points",
-                    fill.outline.len()
+                    fill.outline().len()
                 ),
                 other => format!("{other:?}"),
             };
@@ -751,7 +761,7 @@ impl Connectivity {
         };
         if let (Some(fa), Some(fb)) = (fill(a), fill(b))
             && !Arc::ptr_eq(&fa, &fb)
-            && fa.outline != fb.outline
+            && fa.outline() != fb.outline()
         {
             return Some("the outlines of the fills differ".to_string());
         }

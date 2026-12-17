@@ -89,6 +89,16 @@ fn moving_a_pad_onto_a_loose_track_changes_its_net() {
 }
 
 #[test]
+fn an_engine_loaded_on_one_thread_follows_edits_on_more() {
+    let mut b = part_track_and_zone();
+    let (mut c, _) = Connectivity::load_on(&mut b, 1);
+    c.set_threads(4);
+    b.move_items(&[id(1)], at(10.0, 0.0)).unwrap();
+    assert_eq!(c.commit(&mut b, &[id(1)]), [change(3, Some("A"))]);
+    assert_fresh(&b, &c, "after the move");
+}
+
+#[test]
 fn moving_it_off_brings_the_missing_connection_back() {
     let mut b = part_track_and_zone();
     let (mut c, _) = Connectivity::load(&mut b);

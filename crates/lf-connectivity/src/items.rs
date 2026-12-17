@@ -7,6 +7,8 @@
 
 use std::sync::{Arc, OnceLock};
 
+use smallvec::{SmallVec, smallvec};
+
 use lf_board::pad_shape::shape_pos;
 use lf_board::pcb_shape::FillMode;
 use lf_board::solder_mask::with_mask_over;
@@ -74,11 +76,20 @@ pub(crate) struct Node {
     pub layers: LayerSet,
     pub bounds: Bounds,
     /// `m_anchors`: where a connection can end. A zone island has none.
-    pub anchors: Vec<Vector2I>,
+    pub anchors: Anchors,
     /// `m_connected`: the nodes it touches, and the pads a jumper joins it to, in order of rank.
     /// A jumper pad can be among its own, as in KiCad.
-    pub contacts: Vec<u32>,
+    pub contacts: Contacts,
 }
+
+/// A node's anchors. Most items have one or two, which are kept in the node.
+pub(crate) type Anchors = SmallVec<[Vector2I; 2]>;
+
+/// A node's contacts. Most items have a few, which are kept in the node.
+pub(crate) type Contacts = SmallVec<[u32; 4]>;
+
+/// The nodes of an item. Only a zone has more than one, one for each island.
+pub(crate) type ItemNodes = SmallVec<[u32; 2]>;
 
 impl Node {
     /// The node without its contacts.
@@ -97,7 +108,7 @@ impl Node {
             layers: self.layers,
             bounds: self.bounds,
             anchors: self.anchors.clone(),
-            contacts: Vec::new(),
+            contacts: Contacts::new(),
         }
     }
 }
@@ -187,8 +198,8 @@ impl Source<'_> {
             end_layer: 0,
             layers: LayerSet::new(),
             bounds: Bounds::of_point(Vector2I::new(0, 0)),
-            anchors: Vec::new(),
-            contacts: Vec::new(),
+            anchors: Anchors::new(),
+            contacts: Contacts::new(),
         };
         let mut copper = Copper::default();
         match self.item {
@@ -199,20 +210,20 @@ impl Source<'_> {
                 node.kind = NodeKind::Track;
                 let on = with_mask_over(track.layer, track.has_solder_mask);
                 self.add_plain(board, track.layer, on, enabled, &mut node, &mut copper);
-                node.anchors = vec![track.start, track.end];
+                node.anchors = smallvec![track.start, track.end];
             }
             BoardItem::Arc(arc) => {
                 node.kind = NodeKind::Arc;
                 let on = with_mask_over(arc.track.layer, arc.track.has_solder_mask);
                 self.add_plain(board, arc.track.layer, on, enabled, &mut node, &mut copper);
-                node.anchors = vec![arc.track.start, arc.track.end];
+                node.anchors = smallvec![arc.track.start, arc.track.end];
             }
             BoardItem::Shape(shape) => {
                 node.kind = NodeKind::Shape;
                 let on = with_mask_over(shape.layer, shape.has_solder_mask);
                 self.add_plain(board, shape.layer, on, enabled, &mut node, &mut copper);
                 let max_error = board.design_settings.legacy.max_error;
-                node.anchors = connection_points(shape, max_error);
+                node.anchors = connection_points(shape, max_error).into();
             }
             _ => node.valid = false,
         }
@@ -324,7 +335,7 @@ impl Source<'_> {
         self.add_stack(board, on_copper, &via.padstack, copper);
         let on = layers_where(on_copper, |l| via.conditionally_flashed(l));
         self.add_hole(board, on, copper);
-        node.anchors = vec![via.position];
+        node.anchors = smallvec![via.position];
     }
 
     /// The flashed shape of each of the layers, one for all the layers the padstack gives the

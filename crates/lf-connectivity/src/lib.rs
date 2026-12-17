@@ -19,6 +19,6 @@ mod rtree;
 mod union_find;
 mod zone_fill;
 
-pub use data::{ConnectedOptions, Connectivity, NetChange, spread_nets};
+pub use data::{ConnectedOptions, Connectivity, NetChange, default_threads, spread_nets};
 pub use items::NetCode;
 pub use ratsnest::{End, Unconnected};
