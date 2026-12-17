@@ -9,6 +9,7 @@ export interface KeyLike {
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
+  altKey?: boolean;
   /** True for the presses a held key repeats. */
   repeat?: boolean;
   /** The element the key went to (an `EventTarget` in the browser). */
@@ -51,6 +52,13 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
   if (mod && e.shiftKey && key === 'm') {
     e.preventDefault();
     store.measure.toggle();
+    return true;
+  }
+  // Inactive Layer View Mode: KiCad's two-state toggle has no default key; its three-state
+  // cycle is H, which with two states is a toggle. Ctrl+H is the toggle's legacy key.
+  if (key === 'h' && !e.shiftKey && !(e.altKey ?? false)) {
+    e.preventDefault();
+    store.toggleHighContrast();
     return true;
   }
   if (mod && key === 'z') {

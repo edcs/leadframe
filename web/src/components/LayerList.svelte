@@ -1,8 +1,13 @@
 <script lang="ts">
+  import { derived } from 'svelte/store';
+
   import type { BoardStore } from '../lib/stores';
+  import { NET_LAYERS } from '../lib/view';
 
   let { store }: { store: BoardStore } = $props();
-  const layers = store.layers;
+  // The net-name layers are among the view options.
+  const names = new Set<string>(Object.values(NET_LAYERS));
+  const layers = derived(store.layers, (all) => all.filter((l) => !names.has(l.name)));
 </script>
 
 <section aria-label="Layers">

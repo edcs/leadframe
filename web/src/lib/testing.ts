@@ -188,7 +188,17 @@ export class FakeViewer {
   revision() {
     return this.rev;
   }
-  set_layer_visible(_name: string, _visible: boolean) {}
+  set_layer_visible(name: string, visible: boolean) {
+    this.calls.push(`set_layer_visible ${name} ${visible}`);
+  }
+  viewOptions: Record<string, unknown>[] = [];
+  presets: string[] = [];
+  set_view_options(json: string) {
+    this.viewOptions.push(JSON.parse(json) as Record<string, unknown>);
+  }
+  apply_preset(name: string) {
+    this.presets.push(name);
+  }
   resize(_w: number, _h: number) {}
   render() {}
   fit() {
