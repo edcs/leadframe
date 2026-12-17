@@ -45,16 +45,18 @@ fn raw_self_roundtrip_current_format() {
 }
 
 /// The board reader and a save, as a writer function for the checks: an open and a save, as
-/// the oracle's upgrade job does, generated tables brought up to date.
+/// the oracle's upgrade job does, nets spread and generated tables brought up to date.
 fn board_writer(text: &str) -> Result<String, String> {
-    let board = lf_pcb_io::read_board(text).map_err(|e| e.to_string())?;
+    let mut board = lf_pcb_io::read_board(text).map_err(|e| e.to_string())?;
+    lf_connectivity::spread_nets(&mut board);
     lf_pcb_io::save_board(&board).map_err(|e| e.to_string())
 }
 
-/// The board reader and writer alone, the file format without a save's refresh: a KiCad-saved
-/// board may hold a generated table its save didn't rebuild.
+/// The board reader, the nets spread as on every load, and the writer: the file format without
+/// a save's refresh. A KiCad-saved board may hold a generated table its save didn't rebuild.
 fn format_writer(text: &str) -> Result<String, String> {
-    let board = lf_pcb_io::read_board(text).map_err(|e| e.to_string())?;
+    let mut board = lf_pcb_io::read_board(text).map_err(|e| e.to_string())?;
+    lf_connectivity::spread_nets(&mut board);
     lf_pcb_io::write_board(&board).map_err(|e| e.to_string())
 }
 

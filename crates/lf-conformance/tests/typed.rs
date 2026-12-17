@@ -55,7 +55,8 @@ fn demos_fully_typed() {
 }
 
 /// A board saved before KiCad 10.0's final format, with every item family typed, is written in
-/// the current format, and KiCad's own re-save of that output changes nothing. That shows the
+/// the current format, and KiCad's own re-save of that output changes nothing but the nets it
+/// spreads as it loads a board, which must be the ones Leadframe spreads. That shows the
 /// writer's upgrade of an old file is already what KiCad 11 would save. Every old-format board
 /// must read with no raw nodes (the raw text of an old file is not in the current format), so
 /// one that stops doing so fails the test. The
@@ -77,7 +78,7 @@ fn old_format_boards_resave_cleanly() {
         let text = std::fs::read_to_string(root.join(&entry.path)).unwrap();
         // Every old-format board reads, fully typed: one that stops doing so fails here
         // rather than dropping out of the gate.
-        let board = match lf_pcb_io::read_board(&text) {
+        let mut board = match lf_pcb_io::read_board(&text) {
             Ok(board) => board,
             Err(e) => {
                 with_raw += 1;
@@ -94,20 +95,24 @@ fn old_format_boards_resave_cleanly() {
             ));
             continue;
         }
-        let ours = match lf_pcb_io::write_board(&board) {
+        // KiCad is given the file's own nets, so that it has to spread them too.
+        let given = match lf_pcb_io::write_board(&board) {
             Ok(t) => t,
             Err(e) => {
                 failures.push(format!("{}: cannot write: {e}", entry.path));
                 continue;
             }
         };
-        let theirs = match (oracle::expected_text(&root, ours.as_bytes()).unwrap(), &cli) {
+        let theirs = match (
+            oracle::expected_text(&root, given.as_bytes()).unwrap(),
+            &cli,
+        ) {
             (Some(t), _) => t,
             (None, None) => {
                 skipped += 1;
                 continue;
             }
-            (None, Some(cli)) => match oracle::upgrade_bytes(&root, ours.as_bytes(), cli) {
+            (None, Some(cli)) => match oracle::upgrade_bytes(&root, given.as_bytes(), cli) {
                 Ok(t) => t,
                 Err(e) => {
                     failures.push(format!("{}: {e}", entry.path));
@@ -116,6 +121,11 @@ fn old_format_boards_resave_cleanly() {
             },
         };
         checked += 1;
+        let ours = if lf_connectivity::spread_nets(&mut board) == 0 {
+            given
+        } else {
+            lf_pcb_io::write_board(&board).unwrap()
+        };
         observed.insert(
             entry.path.clone(),
             Observation::observe(&theirs, &ours, &text, board.raw_node_heads()),

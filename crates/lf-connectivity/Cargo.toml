@@ -13,3 +13,4 @@ rustc-hash = "2.1.4"
 
 [dev-dependencies]
 lf-pcb-io = { path = "../lf-pcb-io" }
+lf-conformance = { path = "../lf-conformance" }

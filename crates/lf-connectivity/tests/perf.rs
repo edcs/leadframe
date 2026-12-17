@@ -2,8 +2,8 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! In a release build, the contacts of VCU118 and of vme-wren must be found well within the
-//! time a board takes to load, and be the same for any number of threads. Large fills with many
+//! In a release build, the contacts of VCU118 and of vme-wren must be found, and their nets
+//! spread, well within the time a board takes to load, and be the same for any number of threads. Large fills with many
 //! teeth must not take long either.
 
 #![cfg(not(target_arch = "wasm32"))]
@@ -12,7 +12,8 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use lf_connectivity::Connectivity;
+use lf_board::Board;
+use lf_connectivity::{Connectivity, NetChange};
 
 const CEILING: Duration = Duration::from_millis(750);
 
@@ -59,6 +60,34 @@ fn large_boards_build_in_time() {
             cfg!(debug_assertions) || elapsed < CEILING,
             "{path} took {elapsed:?}"
         );
+
+        // Loading spreads nets, so each run needs a board of its own.
+        type Load = fn(&mut Board) -> (Connectivity, Vec<NetChange>);
+        let loads: [(&str, Load); 2] = [
+            ("one thread", |b| Connectivity::load_on(b, 1)),
+            ("default threads", Connectivity::load),
+        ];
+        for (label, load) in loads {
+            let elapsed = (0..3)
+                .map(|_| {
+                    let mut board = board.clone();
+                    let start = Instant::now();
+                    let loaded = load(&mut board);
+                    let elapsed = start.elapsed();
+                    drop(loaded);
+                    elapsed
+                })
+                .min()
+                .unwrap();
+            println!(
+                "{path}, load, {label}: {:.0} ms",
+                elapsed.as_secs_f64() * 1000.0
+            );
+            assert!(
+                cfg!(debug_assertions) || elapsed < CEILING,
+                "{path} took {elapsed:?} to load"
+            );
+        }
     }
 }
 
