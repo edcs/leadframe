@@ -15,7 +15,7 @@ import {
   type PropertyRow,
 } from './selection';
 import { BoardStore, type ViewerLike } from './stores';
-import { FakeLink } from './testing';
+import { FakeLink, MemoryStorage } from './testing';
 import init, { Viewer } from './wasm/lf_wasm.js';
 
 const DIR = new URL('./wasm/', import.meta.url);
@@ -58,7 +58,7 @@ describe('the selection on a live board', () => {
 
   beforeEach(() => {
     viewer = Viewer.headless(800, 600);
-    store = new BoardStore({ viewer: viewer as unknown as ViewerLike, link: new FakeLink() });
+    store = new BoardStore({ viewer: viewer as unknown as ViewerLike, link: new FakeLink(), storage: new MemoryStorage() });
     store.handleFrame({ type: 'snapshot', board: 'b', revision: 0, text, text_variables: {} });
     u1 = (viewer.footprints() as { id: string; reference: string }[]).find((f) => f.reference === 'U1')!.id;
     const pads = viewer.find(JSON.stringify({ kinds: ['pad'], footprint: 'U1', limit: 1 }), '') as FoundItems;

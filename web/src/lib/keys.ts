@@ -9,6 +9,7 @@ export interface KeyLike {
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
+  altKey?: boolean;
   /** True for the presses a held key repeats. */
   repeat?: boolean;
   /** The element the key went to (an `EventTarget` in the browser). */
@@ -51,6 +52,14 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
   if (mod && e.shiftKey && key === 'm') {
     e.preventDefault();
     store.measure.toggle();
+    return true;
+  }
+  // KiCad 11's default key for Inactive Layer View Mode is H, which cycles normal, dimmed and
+  // hidden; Leadframe has two states (normal, dimmed), so H toggles them. Ctrl+H is an alias.
+  // Cmd+H hides the window on a Mac, so it is left alone.
+  if (key === 'h' && !e.metaKey && !e.shiftKey && !(e.altKey ?? false)) {
+    e.preventDefault();
+    store.toggleHighContrast();
     return true;
   }
   if (mod && key === 'z') {

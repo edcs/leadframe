@@ -71,7 +71,10 @@ pub struct LayerInfo {
 
 /// The net-name layers the layer list shows after the board's layers, by KiCad's names for
 /// them (`LayerName`), and the layer each takes its swatch colour from.
-const NETNAME_LAYERS: [(&str, RenderLayer); 3] = [
+const NETNAME_LAYERS: [(&str, RenderLayer); 4] = [
+    // Pad numbers and the net names on pads are separate switches, as in KiCad
+    // (`m_DisplayPadNumbers`, `m_NetNames`); both draw on the pad name layers.
+    ("Pad numbers", RenderLayer::PadNetnames),
     ("Pad net names", RenderLayer::PadNetnames),
     ("Via net names", RenderLayer::ViaNetnames),
     (
@@ -198,6 +201,14 @@ impl Replica {
             }
         }
         self.view.from_back = preset.flips_board();
+        // As `doApplyLayerPreset` does: a preset that lacks the active layer makes its first
+        // layer the active one.
+        if shown.0 != 0
+            && !shown.contains(self.view.active())
+            && let Some(first) = shown.seq().into_iter().next()
+        {
+            self.view.active_layer = Some(first);
+        }
         self.refresh_mask();
     }
 
@@ -564,7 +575,8 @@ impl Replica {
     }
 
     /// The name the user gave a layer, as KiCad's layer list shows it, or its canonical name.
-    fn display_name(&self, id: PcbLayerId) -> String {
+    /// The name the layer list gives a layer.
+    pub fn display_name(&self, id: PcbLayerId) -> String {
         match self.board.layers.get(id) {
             Some(def) if !def.user_name.is_empty() => def.user_name.clone(),
             _ => self.canonical_name(id),
@@ -586,11 +598,15 @@ impl Replica {
                 mask.layers = LayerSet(mask.layers.0 & !(1u128 << id.0));
             }
         }
-        let [pads, vias, tracks] = NETNAME_LAYERS.map(|(name, _)| !self.hidden.contains(name));
-        mask.pad_netnames = pads;
+        let [numbers, pads, vias, tracks] =
+            NETNAME_LAYERS.map(|(name, _)| !self.hidden.contains(name));
+        // The pads' text is switched in the scene, number and name each; the layer shows
+        // while either does.
+        mask.pad_netnames = true;
         mask.via_netnames = vias;
         mask.track_netnames = tracks;
         self.mask = mask;
+        self.scene.set_pad_text(&self.board, numbers, pads);
     }
 }
 

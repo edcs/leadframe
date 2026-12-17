@@ -4,6 +4,7 @@
   import BoardCanvas from './components/BoardCanvas.svelte';
   import ItemBrowser from './components/ItemBrowser.svelte';
   import LayerList from './components/LayerList.svelte';
+  import ViewOptions from './components/ViewOptions.svelte';
   import Properties from './components/Properties.svelte';
   import StatusBar from './components/StatusBar.svelte';
   import init, { Viewer } from './lib/wasm/lf_wasm.js';
@@ -22,6 +23,15 @@
   let theme = $state(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 
   let conn: LiveConnection | null = null;
+
+  /** The browser's storage, or none where it is blocked. */
+  function localStorageOrNull(): Storage | null {
+    try {
+      return localStorage;
+    } catch {
+      return null;
+    }
+  }
 
   const notice = $derived(store ? store.notice : null);
   const conflict = $derived(store ? store.conflict : null);
@@ -87,7 +97,7 @@
         command: (e: Envelope) =>
           conn ? conn.command(e) : Promise.reject(new Error('Not connected.')),
       };
-      const s = new BoardStore({ viewer, link });
+      const s = new BoardStore({ viewer, link, storage: localStorageOrNull() });
       store = s;
       start(s);
       // The test hook: dev builds, or a page opened with `?debug`.
@@ -150,7 +160,10 @@
   {/if}
 
   <aside class="left">
-    {#if store}<LayerList {store} />{/if}
+    {#if store}
+      <div class="layers"><LayerList {store} /></div>
+      <ViewOptions {store} />
+    {/if}
   </aside>
 
   <main>
@@ -248,10 +261,17 @@
     flex: 1;
   }
   .left {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    overflow-y: auto;
     grid-area: left;
     background: var(--bg-panel);
     border-right: 1px solid var(--line);
     min-height: 0;
+  }
+  .layers {
+    min-height: 120px;
+    overflow: hidden;
   }
   .right {
     grid-area: right;

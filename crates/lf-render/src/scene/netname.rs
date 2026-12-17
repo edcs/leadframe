@@ -284,7 +284,7 @@ fn draw_pad_netname(
     let Some((bx, by, bw, bh)) = pad_box(extent) else {
         return;
     };
-    let pad_number = unescape_string(&pad.number);
+    let mut pad_number = unescape_string(&pad.number);
     let mut netname = display_netname(ctx, pad.net.as_deref());
     // `PAD::IsNoConnectPad` and `PAD::IsFreePad`.
     if is_no_connect(pad) {
@@ -297,6 +297,13 @@ fn draw_pad_netname(
         && pad.pin_type == "free"
     {
         netname = "*".to_string();
+    }
+    // `m_NetNames` and `m_DisplayPadNumbers` each blank their text, and the rest takes the room.
+    if ctx.options.hide_pad_net_names {
+        netname.clear();
+    }
+    if ctx.options.hide_pad_numbers {
+        pad_number.clear();
     }
     if netname.is_empty() && pad_number.is_empty() {
         return;
@@ -836,6 +843,21 @@ impl Names {
         }
         self.items.extend(items);
         self.sorted = false;
+    }
+
+    /// Drops the pads' drawn names, to be laid out again.
+    pub(super) fn forget_pads(&mut self) {
+        let pads: BTreeSet<ItemId> = self
+            .items
+            .iter()
+            .filter(|i| !i.track && self.built.contains_key(&i.item))
+            .map(|i| i.item)
+            .collect();
+        // Vias note themselves the same way; dropping their names too only draws them again.
+        if !pads.is_empty() {
+            self.drop_names(&pads);
+            self.dirty = true;
+        }
     }
 
     /// Forgets what `owners` noted and drew.

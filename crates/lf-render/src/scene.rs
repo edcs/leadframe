@@ -378,6 +378,11 @@ pub struct SceneOptions {
     /// view shifts left- and right-aligned text by 0.16 pen widths
     /// (`PCB_PAINTER::strokeText`).
     pub as_plotted: bool,
+    /// Leave pad numbers out of the pads' names (`m_DisplayPadNumbers` off). Change it on a
+    /// built scene with [`Scene::set_pad_text`].
+    pub hide_pad_numbers: bool,
+    /// Leave net names out of the pads' names (`m_NetNames` without pads).
+    pub hide_pad_net_names: bool,
 }
 
 impl Scene {
@@ -628,6 +633,28 @@ impl Scene {
             self.generation = next_stamp();
         }
         changed
+    }
+
+    /// Shows or hides the pad numbers and the net names the pads carry, which KiCad switches
+    /// apart (`m_DisplayPadNumbers`, `m_NetNames`). The pads' names are laid out again for the
+    /// last view, so what is left of them takes the room of both. Gives whether anything
+    /// changed.
+    pub fn set_pad_text(&mut self, board: &Board, numbers: bool, net_names: bool) -> bool {
+        let (hide_numbers, hide_names) = (!numbers, !net_names);
+        if self.options.hide_pad_numbers == hide_numbers
+            && self.options.hide_pad_net_names == hide_names
+        {
+            return false;
+        }
+        self.options.hide_pad_numbers = hide_numbers;
+        self.options.hide_pad_net_names = hide_names;
+        self.names.forget_pads();
+        let vars = self.text_variables.clone();
+        let drill = self.drill.clone();
+        self.names
+            .refresh(&Context::new(board, &vars, &drill, self.options));
+        self.generation = next_stamp();
+        true
     }
 
     /// Changes whenever the scene's meshes or images may have: a renderer that saw this

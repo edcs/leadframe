@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { choiceOf, frameFor, frameJson, PAGE_FRAME } from './frame';
 import { BoardStore, type ViewerLike } from './stores';
-import { FakeLink } from './testing';
+import { FakeLink, MemoryStorage } from './testing';
 import init, { Viewer } from './wasm/lf_wasm.js';
 
 const DIR = new URL('./wasm/', import.meta.url);
@@ -39,7 +39,7 @@ describe('frames', () => {
 
   it('cursor_in_aux_y_up: the status bar reads the pointer in the frame chosen', () => {
     const viewer = Viewer.headless(800, 600);
-    const store = new BoardStore({ viewer: viewer as unknown as ViewerLike, link: new FakeLink() });
+    const store = new BoardStore({ viewer: viewer as unknown as ViewerLike, link: new FakeLink(), storage: new MemoryStorage() });
     store.handleFrame({ type: 'snapshot', board: 'b', revision: 0, text, text_variables: {} });
     viewer.fit();
     const u3 = viewer.footprints().find((f: { reference: string }) => f.reference === 'U3');
@@ -61,7 +61,7 @@ describe('frames', () => {
 
   it('Properties follow the same frame', () => {
     const viewer = Viewer.headless(800, 600);
-    const store = new BoardStore({ viewer: viewer as unknown as ViewerLike, link: new FakeLink() });
+    const store = new BoardStore({ viewer: viewer as unknown as ViewerLike, link: new FakeLink(), storage: new MemoryStorage() });
     store.handleFrame({ type: 'snapshot', board: 'b', revision: 0, text, text_variables: {} });
     const u3 = viewer.footprints().find((f: { reference: string }) => f.reference === 'U3');
     store.select(u3.id);

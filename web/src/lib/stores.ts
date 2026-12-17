@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The app's state, and what the server's frames and the user's actions do to it.
-import { derived, get, writable, type Readable } from 'svelte/store';
+import { derived, get, writable, type Readable, type Writable } from 'svelte/store';
 
 import type {
   Command,
@@ -23,6 +23,14 @@ import {
   type Candidates,
   type HitSummary,
 } from './selection';
+import {
+  loadViewOptions,
+  NET_LAYERS,
+  saveViewOptions,
+  type PresetId,
+  type StorageLike,
+  type ViewOptions,
+} from './view';
 import { CommandError, type ConnectionState, type ServerFrame } from './ws';
 
 export interface LayerInfo {
@@ -58,6 +66,13 @@ export interface ViewerLike {
   layers(): LayerInfo[];
   footprints(): FootprintInfo[];
   set_layer_visible(name: string, visible: boolean): void;
+  /** Changes the view options named in the JSON; the rest keep their values. */
+  set_view_options(json: string): void;
+  /** Shows one of KiCad's layer presets (and the back view, for the back preset). */
+  apply_preset(name: string): void;
+  /** The view options as `set_view_options` takes them; `active_layer` is the layer's name in
+   * the layer list, null when none is set. */
+  view_options(): { active_layer: string | null; from_back: boolean };
   pick(px: number, py: number): string | undefined;
   /** What a click at a pixel selects, narrowed as KiCad narrows it. */
   selection_candidates(px: number, py: number): Candidates;
@@ -173,6 +188,8 @@ export class BoardStore {
   readonly conflict = writable(false);
   readonly notice = writable<Notice | null>(null);
   readonly layers = writable<LayerInfo[]>([]);
+  /** How the board is shown; kept per browser. The store pushes it to the viewer. */
+  readonly viewOptions: Writable<ViewOptions>;
   readonly footprints = writable<FootprintInfo[]>([]);
   /** The selected item: any item's ID. */
   readonly selection = writable<string | null>(null);
@@ -239,9 +256,14 @@ export class BoardStore {
    * `R` turns. */
   private selectedFrom: string | null = null;
 
-  constructor(options: { viewer: ViewerLike; link: Link }) {
+  private readonly storage: StorageLike | null;
+
+  /** `storage` keeps the view options: the browser's `localStorage`, or null for none. */
+  constructor(options: { viewer: ViewerLike; link: Link; storage: StorageLike | null }) {
     this.viewer = options.viewer;
     this.link = options.link;
+    this.storage = options.storage;
+    this.viewOptions = writable(loadViewOptions(options.storage));
     this.originLabel = {
       subscribe: (run) => {
         let current: Origin | null = null;
@@ -343,6 +365,7 @@ export class BoardStore {
     // Edits move footprints and turn them; they never change what nets there are.
     this.loadNets();
     this.refresh();
+    this.pushView();
   }
 
   private applyChangeSet(frame: Extract<ServerFrame, { type: 'change_set' }>): void {
@@ -736,6 +759,55 @@ export class BoardStore {
 
   setLayerVisible(name: string, visible: boolean): void {
     this.viewer.set_layer_visible(name, visible);
+    this.layers.set(this.viewer.layers());
+    this.invalidate();
+  }
+
+  /** Changes some view options: kept, and shown. */
+  setViewOptions(patch: Partial<ViewOptions>): void {
+    this.viewOptions.set({ ...get(this.viewOptions), ...patch });
+    this.pushView();
+  }
+
+  toggleHighContrast(): void {
+    this.setViewOptions({ highContrast: !get(this.viewOptions).highContrast });
+  }
+
+  /** Shows one of KiCad's layer presets. The viewer says what that did to the back view and
+   * the active layer: the back preset turns the board over, and a preset without the active
+   * layer makes its own first layer the active one. */
+  applyPreset(id: PresetId): void {
+    this.viewer.apply_preset(id);
+    const now = this.viewer.view_options();
+    this.viewOptions.set({
+      ...get(this.viewOptions),
+      fromBack: now.from_back,
+      activeLayer: now.active_layer,
+    });
+    this.pushView(false);
+  }
+
+  /** Gives the viewer the options. An active layer the board lacks is kept in the options,
+   * for a board that has it, and left out for the viewer. */
+  private pushView(applyLayers = true): void {
+    const options = get(this.viewOptions);
+    const names = this.viewer.layers().map((l) => l.name);
+    const active =
+      options.activeLayer !== null && names.includes(options.activeLayer) ? options.activeLayer : null;
+    saveViewOptions(options, this.storage);
+    this.viewer.set_view_options(
+      JSON.stringify({
+        high_contrast: options.highContrast,
+        zone_display: options.zoneDisplay,
+        from_back: options.fromBack,
+        active_layer: active,
+      }),
+    );
+    if (applyLayers) {
+      for (const key of Object.keys(NET_LAYERS) as (keyof typeof NET_LAYERS)[]) {
+        this.viewer.set_layer_visible(NET_LAYERS[key], options[key]);
+      }
+    }
     this.layers.set(this.viewer.layers());
     this.invalidate();
   }

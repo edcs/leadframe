@@ -1,0 +1,160 @@
+<script lang="ts">
+  import type { BoardStore } from '../lib/stores';
+  import {
+    NET_LAYERS,
+    NET_NAME_MODES,
+    netNameMode,
+    PRESETS,
+    ZONE_DISPLAYS,
+    type NetNameMode,
+    type ViewOptions,
+  } from '../lib/view';
+
+  let { store }: { store: BoardStore } = $props();
+  const options = store.viewOptions;
+  const layers = store.layers;
+
+  const names = new Set<string>(Object.values(NET_LAYERS));
+  const boardLayers = $derived($layers.filter((l) => !names.has(l.name)));
+  /** The top copper layer, the first in the list, stands for an active layer that is unset or
+   * that this board lacks. */
+  const active = $derived(
+    boardLayers.some((l) => l.name === $options.activeLayer)
+      ? $options.activeLayer!
+      : (boardLayers[0]?.name ?? ''),
+  );
+  const netMode = $derived(netNameMode($options));
+
+  function setNetMode(id: NetNameMode) {
+    const m = NET_NAME_MODES.find((x) => x.id === id)!;
+    store.setViewOptions({ padNames: m.pads, viaNames: m.tracks, trackNames: m.tracks });
+  }
+
+  function toggle(key: 'highContrast' | 'fromBack' | 'padNumbers') {
+    return (e: Event & { currentTarget: HTMLInputElement }) =>
+      store.setViewOptions({ [key]: e.currentTarget.checked } as Partial<ViewOptions>);
+  }
+</script>
+
+<section aria-label="View options">
+  <h2>View</h2>
+  <div class="body">
+    <div class="presets" role="group" aria-label="Layer presets">
+      {#each PRESETS as p (p.id)}
+        <button type="button" onclick={() => store.applyPreset(p.id)}>{p.label}</button>
+      {/each}
+    </div>
+    <fieldset>
+      <legend>Zone display</legend>
+      {#each ZONE_DISPLAYS as z (z.id)}
+        <label class="radio">
+          <input
+            type="radio"
+            name="zone-display"
+            value={z.id}
+            checked={$options.zoneDisplay === z.id}
+            onchange={() => store.setViewOptions({ zoneDisplay: z.id })}
+          />
+          {z.label}
+        </label>
+      {/each}
+    </fieldset>
+    <label class="field">
+      <span>Active layer</span>
+      <select
+        aria-label="Active layer"
+        value={active}
+        onchange={(e) => store.setViewOptions({ activeLayer: e.currentTarget.value })}
+      >
+        {#each boardLayers as l (l.name)}<option value={l.name}>{l.name}</option>{/each}
+      </select>
+    </label>
+    <label class="check">
+      <input
+        type="checkbox"
+        aria-keyshortcuts="H"
+        checked={$options.highContrast}
+        onchange={toggle('highContrast')}
+      />
+      High contrast <kbd aria-hidden="true">H</kbd>
+    </label>
+    <label class="check">
+      <input type="checkbox" checked={$options.fromBack} onchange={toggle('fromBack')} />
+      Back view
+    </label>
+    <label class="check">
+      <input type="checkbox" checked={$options.padNumbers} onchange={toggle('padNumbers')} />
+      Pad numbers
+    </label>
+    <label class="field">
+      <span>Net names</span>
+      <select
+        aria-label="Net names"
+        value={netMode}
+        onchange={(e) => setNetMode(e.currentTarget.value as NetNameMode)}
+      >
+        {#each NET_NAME_MODES as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
+      </select>
+    </label>
+  </div>
+</section>
+
+<style>
+  section {
+    border-top: 1px solid var(--line);
+  }
+  h2 {
+    margin: 0;
+    padding: var(--sp-4) var(--sp-5);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--text-dim);
+    border-bottom: 1px solid var(--line);
+  }
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding: var(--sp-4) var(--sp-5);
+    font-size: var(--text-sm);
+  }
+  .field {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+  }
+  .field select {
+    min-width: 0;
+    flex: 1;
+    max-width: 60%;
+  }
+  fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-4);
+  }
+  legend {
+    padding: 0;
+    margin-bottom: var(--sp-2);
+    color: var(--text-dim);
+  }
+  .radio,
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    cursor: pointer;
+  }
+  kbd {
+    margin-left: auto;
+  }
+  .presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+</style>

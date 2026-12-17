@@ -68,6 +68,7 @@ pub fn scene(board: &Board, opts: &Options) -> Scene {
         &opts.text_variables,
         SceneOptions {
             as_plotted: opts.as_plotted,
+            ..SceneOptions::default()
         },
     )
 }

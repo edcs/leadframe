@@ -4,14 +4,14 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { BoardStore } from './stores';
 import { CommandError } from './ws';
-import { FakeLink, FakeViewer } from './testing';
+import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 
 let link: FakeLink;
 let store: BoardStore;
 
 beforeEach(() => {
   link = new FakeLink();
-  store = new BoardStore({ viewer: new FakeViewer(), link });
+  store = new BoardStore({ viewer: new FakeViewer(), link, storage: new MemoryStorage() });
   store.handleFrame({ type: 'snapshot', board: 'b', revision: 2, text: '', text_variables: {} });
   store.handleFrame({ type: 'conflict', board: 'b' });
 });
