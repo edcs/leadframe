@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/connectivity/connectivity_algo.cpp (CN_CONNECTIVITY_ALGO::Build, Add, Remove, markItemNetAsDirty, MarkNetAsDirty, searchConnections, SearchClusters, PropagateNets, propagateConnections, updateJumperPads, CN_VISITOR, ItemsTouchOnLayer, flashingFor), pcbnew/connectivity/connectivity_items.cpp (CN_CLUSTER::Add) @ 2608f6001b
-// Deliberate differences: (1) The vias that may take a zone's net aren't collected during the search: they are found from their contacts after it, which gives the same ones when a whole board is searched. (2) KiCad lets each of two items look for the other and skips one of the searches by address and by a flag the search itself clears, so either of the pair can be `aItemA`, or both in turn. Here the later item in rank looks for the earlier one, whose shape is `shapeA`, which is the search KiCad always makes on one thread. (3) An item's contacts are kept in order of rank, where KiCad keeps them by address. (4) KiCad goes through the layers two items share in order of number and stops at the first they touch on. Here the copper ones come first, as the shapes on the others are built only when they are needed; the answer is the same in any order. As in KiCad every shared layer counts, not only copper: two items whose copper is apart are joined where their solder mask openings meet, as long as their boxes, which leave the openings out, overlap too. (5) The threads are scoped ones that take blocks of items in turn, and their results are put in order at the end; a wasm32 build uses none. (6) No progress reports, and no `FP_JUST_ADDED`, which only an edit sets. (7) The jumper pads are joined after the search instead of before it, as the contacts are put in order in one go. (8) `SearchClusters` has no `CSM_CONNECTIVITY_CHECK` mode and goes over every net, and clusters on one net stay in order of their first items, where KiCad's sort isn't a stable one. (9) Spreading changes the nodes' nets only. `data.rs` puts them on the board. (10) After an edit, `Remove` and `Add` take the items it names, a footprint standing for its pads. The nodes are kept in a list with free places, and a node keeps the rank its item had while the item keeps its place on the board; KiCad puts an edited item at the end of its list. Ranks are worked out again from the board when a node is added or an item has moved in the board's list, so that the engine always equals one built from the board. As in KiCad only the new nodes are searched, and the later of each pair in rank looks for the earlier, as in a build. (11) `PropagateNets` after an edit forms again only the clusters, without zones, of the new nodes, of what the old ones touched and of the nodes whose net changed. KiCad forms every cluster again, but on a board whose nets have spread the others change nothing. It reads a cluster's net without putting its items in order, which gives the answer `CN_CLUSTER::Add` gives in order of rank, and stops at the second net of pads. (12) The nets are numbered again, as a build numbers them, when the board's list changes or an item names a net it doesn't have. (13) As in KiCad, a node whose net spreading changes isn't searched again, so a via with no drill of its own, whose hole its net class gives, keeps the contacts its old hole made until it or what it touched is searched again. A build finds the new ones.
+// Deliberate differences: (1) The vias that may take a zone's net aren't collected during the search: they are found from their contacts after it, which gives the same ones when a whole board is searched. (2) KiCad lets each of two items look for the other and skips one of the searches by address and by a flag the search itself clears, so either of the pair can be `aItemA`, or both in turn. Here the later item in rank looks for the earlier one, whose shape is `shapeA`, which is the search KiCad always makes on one thread. (3) An item's contacts are kept in order of rank, where KiCad keeps them by address. (4) KiCad goes through the layers two items share in order of number and stops at the first they touch on. Here the copper ones come first, as the shapes on the others are built only when they are needed; the answer is the same in any order. As in KiCad every shared layer counts, not only copper: two items whose copper is apart are joined where their solder mask openings meet, as long as their boxes, which leave the openings out, overlap too. (5) The threads are scoped ones that take blocks of items in turn, and their results are put in order at the end; a wasm32 build uses none. (6) No progress reports, and no `FP_JUST_ADDED`, which only an edit sets. (7) The jumper pads are joined after the search instead of before it, as the contacts are put in order in one go. (8) `SearchClusters` has no `CSM_CONNECTIVITY_CHECK` mode and goes over every net, and clusters on one net stay in order of their first items, where KiCad's sort isn't a stable one. (9) Spreading changes the nodes' nets only. `data.rs` puts them on the board. (10) After an edit, `Remove` and `Add` take the items it names, a footprint standing for its pads. The nodes are kept in a list with free places, and a node keeps the rank its item had while the item keeps its place on the board; KiCad puts an edited item at the end of its list. Ranks are worked out again from the board when a node is added or an item has moved in the board's list, so that the engine always equals one built from the board. As in KiCad only the new nodes are searched, and the later of each pair in rank looks for the earlier, as in a build. (11) `PropagateNets` after an edit forms again only the clusters, without zones, of the new nodes, of what the old ones touched and of the nodes whose net changed. KiCad forms every cluster again, but on a board whose nets have spread the others change nothing; an engine whose nets haven't all spread forms every one, as KiCad does. It reads a cluster's net without putting its items in order, which gives the answer `CN_CLUSTER::Add` gives in order of rank, and stops at the second net of pads. (12) The nets are numbered again, as a build numbers them, when the board's list changes, when an item names a net it doesn't have, and, when items name such nets, when the first item of one may have changed. (13) As in KiCad, a node whose net spreading changes isn't searched again, so a via with no drill of its own, whose hole its net class gives, keeps the contacts its old hole made until it or what it touched is searched again. A build finds the new ones.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Building the node list from a board, finding what touches what, and spreading nets, and
@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use lf_board::{
     Board, BoardChild, BoardItem, Footprint, ItemId, LayerSet, PadAttrib, PcbLayerId,
@@ -634,19 +634,29 @@ pub(crate) struct Tree {
     packed: CnRtree,
     /// Whether a node's entry in the packed tree is still its own.
     in_packed: Vec<bool>,
+    /// The nodes added since the tree was packed, in no order.
     added: Vec<Entry>,
+    /// The place of each node in `added`.
+    added_at: FxHashMap<u32, usize>,
 }
 
 impl Tree {
     fn insert(&mut self, n: u32, node: &Node) {
         self.remove(n);
+        self.added_at.insert(n, self.added.len());
         self.added.push(entry(n, node));
     }
 
     fn remove(&mut self, n: u32) {
-        match self.in_packed.get_mut(n as usize) {
-            Some(own) if *own => *own = false,
-            _ => self.added.retain(|e| e.node != n),
+        if let Some(own) = self.in_packed.get_mut(n as usize)
+            && *own
+        {
+            *own = false;
+        } else if let Some(at) = self.added_at.remove(&n) {
+            self.added.swap_remove(at);
+            if let Some(moved) = self.added.get(at) {
+                self.added_at.insert(moved.node, at);
+            }
         }
     }
 
@@ -679,6 +689,7 @@ impl Tree {
         self.packed = CnRtree::bulk_load(entries);
         self.in_packed = live.to_vec();
         self.added.clear();
+        self.added_at.clear();
     }
 }
 
@@ -704,6 +715,8 @@ pub(crate) struct Followed {
     zone_vias: Vec<u32>,
     /// The nodes whose net spreading changed, with the net each had before.
     pub changed: Vec<(u32, NetCode)>,
+    /// The nodes of `changed`.
+    changed_nodes: FxHashSet<u32>,
     /// When the nets were numbered again, the new number of each old one; 0 for a net no item
     /// has any more.
     pub renumbered: Option<Vec<NetCode>>,
@@ -719,17 +732,22 @@ pub(crate) struct Algo {
     /// `m_itemMap`: the nodes of each item, in order of rank. A zone has one for each island.
     pub index: FxHashMap<ItemId, Vec<u32>>,
     /// The pads of each footprint that have nodes.
-    footprint_pads: FxHashMap<ItemId, Vec<ItemId>>,
+    footprint_pads: FxHashMap<ItemId, FxHashSet<ItemId>>,
     free: Vec<u32>,
     tree: Tree,
     /// The nodes on each net, in no order.
     by_net: Vec<Vec<u32>>,
+    /// The place of each node in its net's list.
+    net_slot: Vec<u32>,
     pub net_names: Vec<String>,
     /// The first net with each name.
     pub net_codes: FxHashMap<String, NetCode>,
     /// A net with no place in the board's list was given a number, which may not be the one a
     /// build would give it.
     renumber: bool,
+    /// An item left the board's list, so the places in the ranks after it are one too high.
+    /// They are still in order, but a new rank can't be told apart from an old one.
+    gaps: bool,
 }
 
 impl Algo {
@@ -737,11 +755,11 @@ impl Algo {
     pub fn of(build: Build) -> Algo {
         let mut index: FxHashMap<ItemId, Vec<u32>> = FxHashMap::default();
         index.reserve(build.nodes.len());
-        let mut footprint_pads: FxHashMap<ItemId, Vec<ItemId>> = FxHashMap::default();
+        let mut footprint_pads: FxHashMap<ItemId, FxHashSet<ItemId>> = FxHashMap::default();
         for (i, node) in build.nodes.iter().enumerate() {
             index.entry(node.id).or_default().push(i as u32);
             if let Some(fp) = node.footprint {
-                footprint_pads.entry(fp).or_default().push(node.id);
+                footprint_pads.entry(fp).or_default().insert(node.id);
             }
         }
         let net_names: Vec<String> = build.nets.names().map(str::to_string).collect();
@@ -760,11 +778,14 @@ impl Algo {
                 packed: build.tree,
                 in_packed: vec![true; count],
                 added: Vec::new(),
+                added_at: FxHashMap::default(),
             },
             by_net: Vec::new(),
+            net_slot: vec![0; count],
             net_names,
             net_codes,
             renumber: false,
+            gaps: false,
         };
         for n in 0..count as u32 {
             algo.join_net(n);
@@ -780,15 +801,24 @@ impl Algo {
         if self.by_net.len() <= net {
             self.by_net.resize_with(net + 1, Vec::new);
         }
+        if self.net_slot.len() <= n as usize {
+            self.net_slot.resize(n as usize + 1, 0);
+        }
+        self.net_slot[n as usize] = self.by_net[net].len() as u32;
         self.by_net[net].push(n);
     }
 
     fn leave_net(&mut self, n: u32) {
         let net = self.nodes[n as usize].net.0 as usize;
-        if let Some(on) = self.by_net.get_mut(net)
-            && let Some(at) = on.iter().position(|x| *x == n)
-        {
-            on.swap_remove(at);
+        if net == 0 {
+            return;
+        }
+        let at = self.net_slot[n as usize] as usize;
+        let on = &mut self.by_net[net];
+        debug_assert_eq!(on[at], n);
+        on.swap_remove(at);
+        if let Some(moved) = on.get(at) {
+            self.net_slot[*moved as usize] = at as u32;
         }
     }
 
@@ -824,6 +854,38 @@ impl Algo {
                 .iter()
                 .zip(&self.net_names)
                 .all(|(net, name)| net.name == *name)
+    }
+
+    /// Whether the first node of a net the board's list lacks may have changed, which can change
+    /// the numbers a build gives those nets: the nodes moved in rank, or a node on such a net
+    /// came or went.
+    fn extra_nets_moved(&self, board: &Board, followed: &Followed, reranked: bool) -> bool {
+        let listed = board.nets.len() as u32;
+        let extra = |net: &NetCode| net.0 > listed;
+        if self.net_names.len() as u32 <= listed {
+            return false;
+        }
+        reranked
+            || followed.old_nets.iter().any(extra)
+            || followed
+                .added
+                .iter()
+                .any(|n| extra(&self.nodes[*n as usize].net))
+    }
+
+    /// Numbers the nets again, and the nets `followed` holds with them.
+    fn renumber_into(&mut self, board: &Board, followed: &mut Followed) {
+        let remap = self.renumber_nets(board);
+        for net in &mut followed.old_nets {
+            *net = remap[net.0 as usize];
+        }
+        for (_, net) in &mut followed.changed {
+            *net = remap[net.0 as usize];
+        }
+        followed.renumbered = Some(match followed.renumbered.take() {
+            Some(first) => first.iter().map(|net| remap[net.0 as usize]).collect(),
+            None => remap,
+        });
     }
 
     /// Numbers the nets again as a build would: the board's list, then the other names in the
@@ -908,7 +970,7 @@ impl Algo {
         if let Some(fp) = node.footprint
             && let Some(pads) = self.footprint_pads.get_mut(&fp)
         {
-            pads.retain(|p| *p != node.id);
+            pads.remove(&node.id);
             if pads.is_empty() {
                 self.footprint_pads.remove(&fp);
             }
@@ -923,12 +985,13 @@ impl Algo {
     /// Gives whether their ranks are those it had, so that no other rank changes.
     fn sources_of<'a>(
         &mut self,
-        board: &'a Board,
+        find: &mut Finder<'a>,
         id: &ItemId,
         was: Option<&Was>,
         enabled: LayerSet,
         out: &mut Vec<Source<'a>>,
     ) -> bool {
+        let board = find.board;
         let first = out.len();
         let hint = was.and_then(|w| w.ranks.first()).map(|r| r.item);
         if let Some(item) = board.item(id) {
@@ -948,7 +1011,7 @@ impl Algo {
             };
             match item {
                 BoardItem::Zone(zone) => {
-                    if let Some(place) = place_of(board, id, hint) {
+                    if let Some(place) = find.place(id, hint) {
                         let on =
                             LayerSet(zone.layer_set().0 & enabled.0 & LayerSet::all_cu_mask().0);
                         let islands = layers_of(on).flat_map(|layer| {
@@ -961,21 +1024,20 @@ impl Algo {
                     }
                 }
                 BoardItem::Track(_) | BoardItem::Arc(_) | BoardItem::Via(_) => {
-                    if let Some(place) = place_of(board, id, hint) {
+                    if let Some(place) = find.place(id, hint) {
                         add(self, 1, place, 0, None, None);
                     }
                 }
                 BoardItem::Pad(pad) if pad.layer_set().0 & LayerSet::all_cu_mask().0 != 0 => {
-                    let owner = footprint_of_pad(board, id, was.and_then(|w| w.footprint));
-                    if let Some((fp_id, fp)) = owner
-                        && let Some(place) = place_of(board, &fp_id, hint)
-                        && let Some(part) = fp.pads.iter().position(|p| p == id)
+                    let owner = find.owner(id, was.and_then(|w| w.footprint));
+                    if let Some((fp_id, fp, part)) = owner
+                        && let Some(place) = find.place(&fp_id, hint)
                     {
-                        add(self, 2, place, part, Some((fp_id, fp)), None);
+                        add(self, 2, place, part as usize, Some((fp_id, fp)), None);
                     }
                 }
                 BoardItem::Shape(shape) if shape.layer.is_copper() => {
-                    if let Some(place) = place_of(board, id, hint) {
+                    if let Some(place) = find.place(id, hint) {
                         add(self, 3, place, 0, None, None);
                     }
                 }
@@ -1020,6 +1082,7 @@ impl Algo {
         for (n, rank) in ranks {
             self.nodes[n as usize].rank = rank;
         }
+        self.gaps = false;
     }
 
     /// `Remove` and `Add` for the items an edit of `ids` changed, then `searchConnections` for
@@ -1052,9 +1115,13 @@ impl Algo {
         let enabled = enabled_layers(board);
         let mut sources = Vec::new();
         let mut rerank = false;
+        let mut find = Finder::new(board);
+        for id in ids {
+            find.learn(id);
+        }
         for id in &items {
             let before = sources.len();
-            rerank |= !self.sources_of(board, id, was.get(id), enabled, &mut sources);
+            rerank |= !self.sources_of(&mut find, id, was.get(id), enabled, &mut sources);
             if sources.len() == before && was.contains_key(id) {
                 followed.gone.push(*id);
             }
@@ -1078,7 +1145,7 @@ impl Algo {
             self.live[n as usize] = true;
             self.index.entry(source.id).or_default().push(n);
             if let Some((fp, _)) = source.footprint {
-                self.footprint_pads.entry(fp).or_default().push(source.id);
+                self.footprint_pads.entry(fp).or_default().insert(source.id);
             }
             self.join_net(n);
             self.tree.insert(n, &self.nodes[n as usize]);
@@ -1088,15 +1155,13 @@ impl Algo {
         // A place given up now is taken only by a later edit, so that nothing above names a
         // node that has become another.
         self.free.extend(freed);
+        self.gaps |= ids.iter().any(|id| board.item(id).is_none());
+        rerank |= self.gaps && !followed.added.is_empty();
         if rerank {
             self.rerank(board);
         }
-        if stale_nets || self.renumber {
-            let remap = self.renumber_nets(board);
-            for net in &mut followed.old_nets {
-                *net = remap[net.0 as usize];
-            }
-            followed.renumbered = Some(remap);
+        if stale_nets || self.renumber || self.extra_nets_moved(board, &followed, rerank) {
+            self.renumber_into(board, &mut followed);
         }
         self.search(board, enabled, &sources, copper, &mut followed, threads);
         self.tree.tidy(&self.nodes, &self.live);
@@ -1271,7 +1336,7 @@ impl Algo {
 
     /// Sets a node's net, and keeps the one it had before the first change.
     fn set_net(&mut self, n: u32, net: NetCode, followed: &mut Followed) {
-        if !followed.changed.iter().any(|(c, _)| *c == n) {
+        if followed.changed_nodes.insert(n) {
             followed.changed.push((n, self.nodes[n as usize].net));
         }
         self.leave_net(n);
@@ -1280,10 +1345,11 @@ impl Algo {
     }
 
     /// `PropagateNets` with a commit, after [`Algo::follow`]: the vias that may take a zone's
-    /// net, then `propagateConnections` for the clusters the edit may have changed. Those are
-    /// the clusters, without zones, of the new nodes and of what the old ones touched; every
-    /// other cluster spread its nets already.
-    pub fn propagate(&mut self, board: &Board, followed: &mut Followed) {
+    /// net, then `propagateConnections`. With `everything`, every cluster spreads its net, as in
+    /// KiCad. Otherwise only the clusters the edit may have changed do, which is the same when
+    /// every other cluster spread its net already: the clusters, without zones, of the new
+    /// nodes, of what the old ones touched and of the nodes whose net changed.
+    pub fn propagate(&mut self, board: &Board, followed: &mut Followed, everything: bool) {
         let mut vias = std::mem::take(&mut followed.zone_vias);
         vias.retain(|n| self.live[*n as usize]);
         vias.sort_by_key(|n| self.nodes[*n as usize].rank);
@@ -1293,19 +1359,50 @@ impl Algo {
                 self.set_net(via, net, followed);
             }
         }
-
-        let follow = Follow::Copper {
-            exclude_zones: true,
+        let seeds = if everything {
+            (0..self.nodes.len() as u32).collect()
+        } else {
+            self.seeds(followed)
         };
-        let joins = |n: u32| self.live[n as usize] && takes_part(follow, &self.nodes[n as usize]);
-        let mut seeds: Vec<u32> = followed
+        for (n, net) in self.spreading(seeds) {
+            self.set_net(n, net, followed);
+        }
+        let listed = board.nets.len() as u32;
+        let extra = |net: NetCode| net.0 > listed;
+        if self.net_names.len() as u32 > listed
+            && followed
+                .changed
+                .iter()
+                .any(|(n, net)| extra(*net) || extra(self.nodes[*n as usize].net))
+        {
+            self.renumber_into(board, followed);
+        }
+    }
+
+    /// Whether a commit would change a net in the clusters an edit may have changed.
+    pub fn left_to_spread(&self, followed: &Followed) -> bool {
+        !self.spreading(self.seeds(followed)).is_empty()
+    }
+
+    /// The nodes whose clusters an edit may have changed.
+    fn seeds(&self, followed: &Followed) -> Vec<u32> {
+        followed
             .added
             .iter()
             .chain(&followed.neighbours)
             .chain(followed.changed.iter().map(|(n, _)| n))
             .copied()
-            .filter(|n| joins(*n))
-            .collect();
+            .collect()
+    }
+
+    /// `propagateConnections` for the clusters, without zones, of `seeds`: the nodes that take
+    /// another net, and that net.
+    fn spreading(&self, mut seeds: Vec<u32>) -> Vec<(u32, NetCode)> {
+        let follow = Follow::Copper {
+            exclude_zones: true,
+        };
+        let joins = |n: u32| self.live[n as usize] && takes_part(follow, &self.nodes[n as usize]);
+        seeds.retain(|n| joins(*n));
         seeds.sort_by_key(|n| self.nodes[*n as usize].rank);
         seeds.dedup();
         // A search that meets pads of two nets stops there, and its nodes stay seen: a later
@@ -1348,9 +1445,7 @@ impl Algo {
                 }
             }
         }
-        for (n, net) in changes {
-            self.set_net(n, net, followed);
-        }
+        changes
     }
 }
 
@@ -1396,34 +1491,85 @@ impl Summary {
     }
 }
 
-/// The place of a top-level item among the board's children: `hint` when it is still there.
-fn place_of(board: &Board, id: &ItemId, hint: Option<u32>) -> Option<u32> {
-    let is = |c: &BoardChild| matches!(c, BoardChild::Item(i) if i == id);
-    if let Some(place) = hint
-        && board.children.get(place as usize).is_some_and(is)
-    {
-        return Some(place);
-    }
-    board.children.iter().position(is).map(|p| p as u32)
+/// Finds where items are on the board for an edit, looking through the whole board at most
+/// once for their places and once for the owners of pads.
+struct Finder<'a> {
+    board: &'a Board,
+    /// The place of each top-level item, once a hint has failed.
+    places: Option<FxHashMap<ItemId, u32>>,
+    /// The footprint of each pad of the footprints looked at, and the pad's place in it.
+    owners: FxHashMap<ItemId, (ItemId, u32)>,
+    learnt: FxHashSet<ItemId>,
+    learnt_all: bool,
 }
 
-/// The footprint that holds a pad: `hint` when it still does.
-fn footprint_of_pad<'a>(
-    board: &'a Board,
-    pad: &ItemId,
-    hint: Option<ItemId>,
-) -> Option<(ItemId, &'a Footprint)> {
-    let holds = |id: &ItemId| match board.item(id) {
-        Some(BoardItem::Footprint(fp)) if fp.pads.contains(pad) => Some((*id, &**fp)),
-        _ => None,
-    };
-    if let Some(found) = hint.and_then(|id| holds(&id)) {
-        return Some(found);
+impl<'a> Finder<'a> {
+    fn new(board: &'a Board) -> Finder<'a> {
+        Finder {
+            board,
+            places: None,
+            owners: FxHashMap::default(),
+            learnt: FxHashSet::default(),
+            learnt_all: false,
+        }
     }
-    board.children.iter().find_map(|c| match c {
-        BoardChild::Item(id) => holds(id),
-        BoardChild::Raw(_) => None,
-    })
+
+    /// The place of a top-level item among the board's children: `hint` when it is still there.
+    fn place(&mut self, id: &ItemId, hint: Option<u32>) -> Option<u32> {
+        let board = self.board;
+        if let Some(place) = hint
+            && matches!(board.children.get(place as usize), Some(BoardChild::Item(i)) if i == id)
+        {
+            return Some(place);
+        }
+        let places = self.places.get_or_insert_with(|| {
+            let mut places = FxHashMap::default();
+            for (place, child) in board.children.iter().enumerate() {
+                if let BoardChild::Item(i) = child {
+                    places.entry(*i).or_insert(place as u32);
+                }
+            }
+            places
+        });
+        places.get(id).copied()
+    }
+
+    /// Notes the pads of `id`, if it is a footprint.
+    fn learn(&mut self, id: &ItemId) {
+        if !self.learnt.insert(*id) {
+            return;
+        }
+        if let Some(BoardItem::Footprint(fp)) = self.board.item(id) {
+            for (part, pad) in (0..).zip(&fp.pads) {
+                self.owners.entry(*pad).or_insert((*id, part));
+            }
+        }
+    }
+
+    /// The footprint that holds a pad, and the pad's place in it: `hint` when it still holds it.
+    fn owner(
+        &mut self,
+        pad: &ItemId,
+        hint: Option<ItemId>,
+    ) -> Option<(ItemId, &'a Footprint, u32)> {
+        if let Some(hint) = hint {
+            self.learn(&hint);
+        }
+        if !self.owners.contains_key(pad) && !self.learnt_all {
+            self.learnt_all = true;
+            let board = self.board;
+            for child in &board.children {
+                if let BoardChild::Item(id) = child {
+                    self.learn(id);
+                }
+            }
+        }
+        let (id, part) = *self.owners.get(pad)?;
+        match self.board.item(&id) {
+            Some(BoardItem::Footprint(fp)) => Some((id, &**fp, part)),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

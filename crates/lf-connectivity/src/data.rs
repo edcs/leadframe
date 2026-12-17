@@ -1,10 +1,11 @@
 // Ported from KiCad: pcbnew/connectivity/connectivity_data.cpp (CONNECTIVITY_DATA::Build, Update, RecalculateRatsnest, internalRecalculateRatsnest, updateRatsnest, IsConnectedOnLayer, GetConnectedItems, GetUnconnectedCount, RunOnUnconnectedEdges, TestTrackEndpointDangling, getMinDist), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, its connectivity steps) @ 2608f6001b
-// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. As in KiCad, `load` finds the contacts before it spreads nets and doesn't look again, so a via that takes its drill from its net class keeps those of its old drill. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`). It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first. (5) `TestTrackEndpointDangling` always ignores tracks inside a pad (`aIgnoreTracksInPads`), as the DRC asks it to. It tests an end against an item as a track of no length, which can differ by a nanometre from the test of a point. (6) `commit` is the connectivity part of `BOARD_COMMIT::Push`: it follows the named items, spreads nets, puts the changes on the board and gives them to the caller, where KiCad adds them to the commit. `update` follows a change without spreading nets: undo, redo and a change set, which restore the nets they recorded. KiCad's undo builds the whole engine again when a pad changes. (7) After an edit the missing connections are worked out again for the nets KiCad marks dirty and also for the nets of everything the edited items touched before or after it. Something of another net can cover the end of a line, which decides where a line to a zone ends, and KiCad would leave that net's lines as they were. So the engine always equals one built from the board. (8) After an edit the copper layers are worked out again for the pads and vias it may have changed, and those that changed are reported for drawing again (`take_flash_changes`). (9) Two engines compare equal by item ID (`PartialEq`, `difference`).
+// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. As in KiCad, `load` finds the contacts before it spreads nets and doesn't look again, so a via that takes its drill from its net class keeps those of its old drill. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`). It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first. (5) `TestTrackEndpointDangling` always ignores tracks inside a pad (`aIgnoreTracksInPads`), as the DRC asks it to. It tests an end against an item as a track of no length, which can differ by a nanometre from the test of a point. (6) `commit` is the connectivity part of `BOARD_COMMIT::Push`: it follows the named items, spreads nets, puts the changes on the board and gives them to the caller, where KiCad adds them to the commit. `update` follows a change without spreading nets: undo, redo and a change set, which restore the nets they recorded. The engine notes whether every cluster has spread its net: not after `build`, nor after an `update` that left one to spread. Then the next commit spreads every cluster, as KiCad's does, and otherwise only those its edit may change. KiCad's undo builds the whole engine again when a pad changes. (7) After an edit the missing connections are worked out again for the nets KiCad marks dirty and also for the nets of everything the edited items touched before or after it. Something of another net can cover the end of a line, which decides where a line to a zone ends, and KiCad would leave that net's lines as they were. So the engine always equals one built from the board. (8) After an edit the copper layers are worked out again for the pads and vias it may have changed, and those that changed are reported for drawing again (`take_flash_changes`). (9) Two engines compare equal by item ID (`PartialEq`, `difference`).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What KiCad's connectivity answers about a board.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 
@@ -88,6 +89,9 @@ pub struct Connectivity {
     threads: usize,
     /// The pads and vias whose copper layers changed since they were last asked for.
     flash_changes: FxHashSet<ItemId>,
+    /// Whether every cluster has spread its net, so that a commit need spread only those its
+    /// edit may change.
+    spread: bool,
 }
 
 impl Connectivity {
@@ -99,7 +103,7 @@ impl Connectivity {
     /// [`Connectivity::build`] on up to `threads` threads. The answer is the same for any
     /// number. A wasm32 build always uses one.
     pub fn build_on(board: &Board, threads: usize) -> Connectivity {
-        Connectivity::of(Build::new(board, threads), threads)
+        Connectivity::of(Build::new(board, threads), threads, false)
     }
 
     /// Builds the engine and spreads nets onto `board`, as KiCad does when it loads one. Gives
@@ -117,14 +121,14 @@ impl Connectivity {
         // can change one, that of a via with no drill of its own: where its copper is
         // conditional it touches by its hole, whose size its net class gives. The next load
         // finds that contact.
-        let mut connectivity = Connectivity::of(build, threads);
+        let mut connectivity = Connectivity::of(build, threads, true);
         set_nets(board, &changes);
         connectivity.update_drills(board, &changes);
         (connectivity, changes)
     }
 
     /// The engine for the nodes and their nets as they are now.
-    fn of(build: Build, threads: usize) -> Connectivity {
+    fn of(build: Build, threads: usize, spread: bool) -> Connectivity {
         let flashing = flashing(&build, threads);
         let lines = unconnected(&build, threads);
         let unconnected_count = lines.len();
@@ -139,6 +143,7 @@ impl Connectivity {
             unconnected_count,
             threads,
             flash_changes: FxHashSet::default(),
+            spread,
         }
     }
 
@@ -148,9 +153,16 @@ impl Connectivity {
     /// `ids` names every item the edit added, changed or removed; a footprint stands for its
     /// pads. It may name a footprint's children, items that are gone and items that carry no
     /// copper, and an ID more than once. The changes are in the engine's order.
+    ///
+    /// Every cluster spreads its net in a commit, as in KiCad. When every cluster has spread
+    /// its net already, only those the edit may have changed are looked at. That is so after
+    /// [`Connectivity::load`] and after any commit, but not for an engine from
+    /// [`Connectivity::build`], nor after an [`Connectivity::update`] that left a net to spread:
+    /// then the next commit spreads every cluster, and gives all those changes.
     pub fn commit(&mut self, board: &mut Board, ids: &[ItemId]) -> Vec<NetChange> {
         let mut followed = self.algo.follow(board, ids, self.threads);
-        self.algo.propagate(board, &mut followed);
+        self.algo.propagate(board, &mut followed, !self.spread);
+        self.spread = true;
         let nodes = &self.algo.nodes;
         let mut changed: Vec<(u32, NetCode)> = followed
             .changed
@@ -181,6 +193,9 @@ impl Connectivity {
     /// don't spread. `ids` is as for [`Connectivity::commit`].
     pub fn update(&mut self, board: &Board, ids: &[ItemId]) {
         let followed = self.algo.follow(board, ids, self.threads);
+        if self.spread && self.algo.left_to_spread(&followed) {
+            self.spread = false;
+        }
         self.finish(board, &followed);
     }
 
@@ -539,7 +554,9 @@ impl Connectivity {
 
 impl PartialEq for Connectivity {
     /// The items, their nodes, contacts in order and nets, the missing connections in order and
-    /// the copper layers of pads and vias, compared by item ID.
+    /// the copper layers of pads and vias, compared by item ID. That is all a dangling end reads
+    /// from the engine, so two equal engines give the same dangling ends on one board. Whether
+    /// the nets have spread isn't compared.
     fn eq(&self, other: &Connectivity) -> bool {
         self.differ(other, None).is_none()
     }
@@ -599,6 +616,9 @@ impl Connectivity {
         }
         let (a, b): (Vec<_>, Vec<_>) =
             (self.unconnected().collect(), other.unconnected().collect());
+        let same = |x: &Unconnected, y: &Unconnected| {
+            (x.from, x.to) == (y.from, y.to) && self.net_name(x.net) == other.net_name(y.net)
+        };
         let line = |c: &Connectivity, l: Option<&&Unconnected>| {
             l.map_or("none".to_string(), |l| {
                 let end = |e: &End| format!("{} at {:?}", e.id, (e.pos.x, e.pos.y));
@@ -606,11 +626,16 @@ impl Connectivity {
                 format!("{net:?} from {} to {}", end(&l.from), end(&l.to))
             })
         };
-        for i in 0..a.len().max(b.len()) {
+        if a.len() != b.len() || !a.iter().zip(&b).all(|(x, y)| same(x, y)) {
+            let i = a.iter().zip(&b).take_while(|(x, y)| same(x, y)).count();
             let (x, y) = (line(self, a.get(i)), line(other, b.get(i)));
-            if x != y {
-                return Some(format!("missing connection {i}: {x} against {y}"));
-            }
+            return Some(format!("missing connection {i}: {x} against {y}"));
+        }
+        if self.unconnected_count != other.unconnected_count {
+            return Some(format!(
+                "{} missing connections are counted against {}",
+                self.unconnected_count, other.unconnected_count
+            ));
         }
         for id in &mine {
             let (x, y) = (self.flashing.get(id), other.flashing.get(id));
@@ -636,57 +661,79 @@ impl Connectivity {
         None
     }
 
-    /// How node `x` of this engine differs from node `y` of `other`.
+    /// How node `x` of this engine differs from node `y` of `other`. Only a difference is
+    /// written out.
     fn node_difference(&self, x: u32, other: &Connectivity, y: u32) -> Option<String> {
         let (a, b) = (&self.algo.nodes[x as usize], &other.algo.nodes[y as usize]);
         let (net_a, net_b) = (self.net_name(a.net), other.net_name(b.net));
         if net_a != net_b {
             return Some(format!("net {net_a:?} against {net_b:?}"));
         }
-        let contacts = |c: &Connectivity, n: &Node| -> Vec<String> {
-            let name = |m: &u32| {
-                let (id, part) = c.name_node(*m);
-                format!("{id} node {part}")
+        let same_contacts = a.contacts.len() == b.contacts.len()
+            && a.contacts
+                .iter()
+                .zip(&b.contacts)
+                .all(|(p, q)| self.name_node(*p) == other.name_node(*q));
+        if !same_contacts {
+            let contacts = |c: &Connectivity, n: &Node| -> Vec<String> {
+                let name = |m: &u32| {
+                    let (id, part) = c.name_node(*m);
+                    format!("{id} node {part}")
+                };
+                n.contacts.iter().map(name).collect()
             };
-            n.contacts.iter().map(name).collect()
-        };
-        let (ca, cb) = (contacts(self, a), contacts(other, b));
-        if ca != cb {
+            let (ca, cb) = (contacts(self, a), contacts(other, b));
             return Some(format!("contacts {ca:?} against {cb:?}"));
         }
-        let kind = |n: &Node| match &n.kind {
-            NodeKind::Zone {
-                layer,
-                fill,
-                island,
-            } => format!(
-                "zone island {island} on {layer:?} of {} points",
-                fill.outline.len()
-            ),
-            other => format!("{other:?}"),
-        };
-        let fill = |n: &Node| match &n.kind {
-            NodeKind::Zone { fill, .. } => Some(fill.outline.clone()),
-            _ => None,
-        };
         let shape = |n: &Node| {
             (
-                kind(n),
-                n.footprint.map(|f| f.to_string()),
+                n.footprint,
                 n.valid,
                 n.can_change_net,
                 n.free_pad,
                 (n.start_layer, n.end_layer),
                 n.layers,
                 n.bounds,
-                n.anchors.clone(),
             )
         };
-        let (sa, sb) = (shape(a), shape(b));
-        if sa != sb {
-            return Some(format!("{sa:?} against {sb:?}"));
+        let same_kind = match (&a.kind, &b.kind) {
+            (
+                NodeKind::Zone {
+                    layer: la,
+                    island: ia,
+                    ..
+                },
+                NodeKind::Zone {
+                    layer: lb,
+                    island: ib,
+                    ..
+                },
+            ) => la == lb && ia == ib,
+            (p, q) => std::mem::discriminant(p) == std::mem::discriminant(q),
+        };
+        if !same_kind || shape(a) != shape(b) || a.anchors != b.anchors {
+            let kind = |n: &Node| match &n.kind {
+                NodeKind::Zone {
+                    layer,
+                    fill,
+                    island,
+                } => format!(
+                    "zone island {island} on {layer:?} of {} points",
+                    fill.outline.len()
+                ),
+                other => format!("{other:?}"),
+            };
+            let written = |n: &Node| format!("{} {:?} {:?}", kind(n), shape(n), n.anchors);
+            return Some(format!("{} against {}", written(a), written(b)));
         }
-        if fill(a) != fill(b) {
+        let fill = |n: &Node| match &n.kind {
+            NodeKind::Zone { fill, .. } => Some(fill.clone()),
+            _ => None,
+        };
+        if let (Some(fa), Some(fb)) = (fill(a), fill(b))
+            && !Arc::ptr_eq(&fa, &fb)
+            && fa.outline != fb.outline
+        {
             return Some("the outlines of the fills differ".to_string());
         }
         None
