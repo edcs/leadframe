@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/padstack.h, pcbnew/padstack.cpp (PADSTACK: the constructor, SHAPE_PROPS, CopperLayer, ForEachUniqueLayer, HasExplicitDefinitionForLayer, FlipLayers, Size, SetSize, Shape, SetShape, Offset, AnchorShape, SetAnchorShape, TrapezoidDeltaSize, RoundRectRadiusRatio, SetRoundRectRadiusRatio, ChamferRatio, SetChamferRatio, ChamferPositions, Clearance, SolderMaskMargin, SolderPasteMargin, SolderPasteMarginRatio, ZoneConnection, ThermalSpokeWidth, ThermalGap, DefaultThermalSpokeAngleForShape, ThermalSpokeAngle, SetThermalSpokeAngle, Primitives, AddPrimitive, ClearPrimitives), pcbnew/pad_utils.cpp (RemoveAllDrillsFromPadstack), include/layer_ids.h (IsFrontLayer, IsBackLayer, IsNonCopperLayer), libs/kimath/include/convert_basic_shapes_to_polygon.h (RECT_CHAMFER_POSITIONS), pcbnew/zones.h (ZONE_CONNECTION), pcbnew/drill/drill_span.h (DRILL_SPAN) @ 2608f6001b
+// Ported from KiCad: pcbnew/padstack.h, pcbnew/padstack.cpp (PADSTACK: the constructor, SHAPE_PROPS, CopperLayer, ForEachUniqueLayer, EffectiveLayerFor, GetMaxHoleSize, HasExplicitDefinitionForLayer, FlipLayers, Size, SetSize, Shape, SetShape, Offset, AnchorShape, SetAnchorShape, TrapezoidDeltaSize, RoundRectRadiusRatio, SetRoundRectRadiusRatio, ChamferRatio, SetChamferRatio, ChamferPositions, Clearance, SolderMaskMargin, SolderPasteMargin, SolderPasteMarginRatio, ZoneConnection, ThermalSpokeWidth, ThermalGap, DefaultThermalSpokeAngleForShape, ThermalSpokeAngle, SetThermalSpokeAngle, Primitives, AddPrimitive, ClearPrimitives), pcbnew/pad_utils.cpp (RemoveAllDrillsFromPadstack), include/layer_ids.h (IsFrontLayer, IsBackLayer, IsNonCopperLayer), libs/kimath/include/convert_basic_shapes_to_polygon.h (RECT_CHAMFER_POSITIONS), pcbnew/zones.h (ZONE_CONNECTION), pcbnew/drill/drill_span.h (DRILL_SPAN) @ 2608f6001b
 // Deliberate differences: the copper layer properties are kept in a map ordered by layer, where KiCad's is unordered; the custom-mode loop over unique layers therefore visits them front to back. The padstack's own orientation (`m_orientation`) is a cache of the parent's angle and isn't kept, nor is the custom IPC name, which a board file never holds. A zone connection is kept as its `ZONE_CONNECTION` number. A custom pad's primitive keeps the geometry its file gave, in the pad's frame, and whether it is a proxy (`gr_bbox`, `gr_vector`).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -397,6 +397,58 @@ impl Padstack {
             }
             PadstackMode::Custom => self.copper_props.keys().copied().collect(),
         }
+    }
+
+    /// `PADSTACK::EffectiveLayerFor`: the unique layer whose shape `layer` takes.
+    pub fn effective_layer_for(&self, layer: PcbLayerId) -> PcbLayerId {
+        if self.mode == PadstackMode::Normal {
+            return Self::ALL_LAYERS;
+        }
+        if self.mode == PadstackMode::FrontInnerBack || is_non_copper_layer(layer) {
+            let candidate = if is_front_layer(layer) {
+                PcbLayerId::F_CU
+            } else if is_back_layer(layer) {
+                PcbLayerId::B_CU
+            } else {
+                Self::INNER_LAYERS
+            };
+            // In custom mode only a side the pad defines.
+            if self.mode == PadstackMode::FrontInnerBack
+                || self.copper_props.contains_key(&candidate)
+            {
+                return candidate;
+            }
+        }
+        if self.copper_props.contains_key(&layer) {
+            return layer;
+        }
+        if self.copper_props.contains_key(&Self::ALL_LAYERS) {
+            return Self::ALL_LAYERS;
+        }
+        self.copper_props
+            .keys()
+            .next()
+            .copied()
+            .unwrap_or(Self::ALL_LAYERS)
+    }
+
+    /// `PADSTACK::GetMaxHoleSize`: the drill's, or any wider machining's or backdrill's.
+    pub fn max_hole_size(&self) -> i32 {
+        let mut size = self.drill.size.x;
+        for side in [&self.front_post_machining, &self.back_post_machining] {
+            if !matches!(
+                side.mode,
+                None | Some(PostMachiningMode::NotPostMachined | PostMachiningMode::Unknown)
+            ) {
+                size = size.max(side.size);
+            }
+        }
+        for drill in [&self.secondary_drill, &self.tertiary_drill] {
+            if drill.start != PcbLayerId::UNDEFINED && drill.end != PcbLayerId::UNDEFINED {
+                size = size.max(drill.size.x);
+            }
+        }
+        size
     }
 
     /// `PADSTACK::HasExplicitDefinitionForLayer`.

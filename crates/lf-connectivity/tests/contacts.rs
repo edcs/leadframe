@@ -10,7 +10,9 @@ mod support;
 
 use lf_board::{Board, ItemId, PcbLayerId};
 use lf_connectivity::Connectivity;
-use support::{board, footprint, id, line, pad, smd, square, track, vendor, via, zone};
+use support::{
+    board, board_with, footprint, id, line, mask_board, pad, smd, square, track, vendor, via, zone,
+};
 
 const F_CU: PcbLayerId = PcbLayerId::F_CU;
 const IN1_CU: PcbLayerId = PcbLayerId::IN1_CU;
@@ -609,6 +611,107 @@ fn a_conditional_ring_touches_only_by_its_hole() {
         track(4, (-0.2, -3.0), (-0.2, 3.0), "In2.Cu", "A"),
     ]);
     assert_eq!(touching(&b, 1), ids(&[3, 4]));
+}
+
+/// A round 1 mm pad on F.Cu and F.Mask, in a footprint of its own.
+fn round_pad(n: u32, at: (f64, f64), more: &str) -> String {
+    let body = format!("(size 1 1) (layers \"F.Cu\" \"F.Mask\") {more}");
+    one_pad(n - 1, pad(n, "1", "smd circle", at, &body, "A"))
+}
+
+/// Two round pads whose boxes overlap and whose copper is 0.06 mm apart.
+fn near_pads(more: &str) -> [String; 2] {
+    [
+        round_pad(11, (0.0, 0.0), more),
+        round_pad(21, (0.75, 0.75), more),
+    ]
+}
+
+#[test]
+fn pads_whose_mask_openings_meet_are_joined() {
+    assert_eq!(touching(&mask_board(0.05, &near_pads("")), 11), ids(&[21]));
+    assert_eq!(touching(&mask_board(0.02, &near_pads("")), 11), ids(&[]));
+    assert_eq!(touching(&mask_board(0.0, &near_pads("")), 11), ids(&[]));
+}
+
+#[test]
+fn a_pads_own_mask_margin_comes_first() {
+    let wide = near_pads("(solder_mask_margin 0.05)");
+    assert_eq!(touching(&mask_board(0.0, &wide), 11), ids(&[21]));
+    let none = near_pads("(solder_mask_margin 0)");
+    assert_eq!(touching(&mask_board(0.05, &none), 11), ids(&[]));
+    // Then its footprint's.
+    let body = "(size 1 1) (layers \"F.Cu\" \"F.Mask\")";
+    let in_footprint = |n: u32, at| {
+        let pad = pad(n, "1", "smd circle", at, body, "A");
+        footprint(
+            n - 1,
+            (0.0, 0.0),
+            &["(solder_mask_margin 0.05)".to_string(), pad],
+        )
+    };
+    let items = [in_footprint(11, (0.0, 0.0)), in_footprint(21, (0.75, 0.75))];
+    assert_eq!(touching(&mask_board(0.0, &items), 11), ids(&[21]));
+}
+
+#[test]
+fn mask_openings_join_only_items_whose_boxes_meet() {
+    // The boxes are those of the copper, so KiCad never looks at these two.
+    let items = [
+        round_pad(11, (0.0, 0.0), ""),
+        round_pad(21, (1.05, 0.0), ""),
+    ];
+    assert_eq!(touching(&mask_board(0.1, &items), 11), ids(&[]));
+}
+
+#[test]
+fn a_layer_the_board_does_not_have_joins_nothing() {
+    let setup = "(setup (pad_to_mask_clearance 0.05))";
+    let without = board_with("(3 \"B.Mask\" user)", setup, &near_pads(""));
+    assert_eq!(touching(&without, 11), ids(&[]));
+    let with = board_with("(1 \"F.Mask\" user)", setup, &near_pads(""));
+    assert_eq!(touching(&with, 11), ids(&[21]));
+}
+
+#[test]
+fn a_conditional_via_or_pad_is_only_its_hole_on_the_mask() {
+    // `flashingFor` asks `ConditionallyFlashed` about F.Mask, which is never the drill's start
+    // or end, so the opening is the hole, with no expansion.
+    let near = round_pad(11, (0.6, 0.6), "");
+    let joined = |item: String| touching(&mask_board(0.05, &[near.clone(), item]), 11);
+    assert_eq!(joined(via(1, (0.0, 0.0), "A", "")), ids(&[1]));
+    assert_eq!(joined(via(1, (0.0, 0.0), "A", NO_INNER)), ids(&[]));
+    assert_eq!(
+        joined(via(1, (0.0, 0.0), "A", "(tenting (front yes))")),
+        ids(&[])
+    );
+    let plated = |more: &str| {
+        let body = format!("(size 0.6 0.6) (drill 0.3) (layers \"*.Cu\" \"*.Mask\") {more}");
+        one_pad(30, pad(1, "1", "thru_hole circle", (0.0, 0.0), &body, "A"))
+    };
+    assert_eq!(joined(plated("")), ids(&[1]));
+    assert_eq!(joined(plated(NO_INNER)), ids(&[]));
+}
+
+#[test]
+fn a_tracks_mask_opening_widens_and_a_shapes_does_not() {
+    // 0.107 mm of clear copper between the pad and a slanted line.
+    let near = round_pad(11, (2.0, 1.0), "");
+    let touches = |item: &str| {
+        let item = format!(
+            "{item} (solder_mask_margin 0.15) (net \"A\")
+            (uuid \"00000000-0000-4000-8000-000000000001\"))"
+        );
+        touching(&mask_board(0.0, &[near.clone(), item]), 11)
+    };
+    let layers = "(layers \"F.Cu\" \"F.Mask\")";
+    let track = "(segment (start 0 0) (end 3 3) (width 0.2)";
+    assert_eq!(touches(&format!("{track} {layers}")), ids(&[1]));
+    assert_eq!(touches(&format!("{track} (layer \"F.Cu\")")), ids(&[]));
+    // `MakeEffectiveShapesWithLineEndings` takes the wider width for a shape's line endings
+    // only, so its body keeps its copper's width.
+    let shape = "(gr_line (start 0 0) (end 3 3) (stroke (width 0.2) (type solid))";
+    assert_eq!(touches(&format!("{shape} {layers}")), ids(&[]));
 }
 
 #[test]

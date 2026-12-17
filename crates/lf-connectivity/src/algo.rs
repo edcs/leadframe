@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/connectivity/connectivity_algo.cpp (CN_CONNECTIVITY_ALGO::Build, Add, searchConnections, CN_VISITOR, ItemsTouchOnLayer, flashingFor) @ 2608f6001b
-// Deliberate differences: (1) `searchConnections` finds the contacts only. The vias that may take a zone's net aren't collected. (2) KiCad lets each of two items look for the other and skips one of the searches by address and by a flag the search itself clears, so either of the pair can be `aItemA`, or both in turn. Here the later item in rank looks for the earlier one, whose shape is `shapeA`, which is the search KiCad always makes on one thread. (3) An item's contacts are kept in order of rank, where KiCad keeps them by address. (4) Only copper layers are tested. KiCad goes through every layer two items share, so two items that don't touch on copper can be joined where their openings in the solder mask meet, if a mask expansion makes those larger than the copper. (5) The threads are scoped ones that take blocks of items in turn, and their results are put in order at the end; a wasm32 build uses none. (6) No progress reports, and no `FP_JUST_ADDED`, which only an edit sets.
+// Deliberate differences: (1) `searchConnections` finds the contacts only. The vias that may take a zone's net aren't collected. (2) KiCad lets each of two items look for the other and skips one of the searches by address and by a flag the search itself clears, so either of the pair can be `aItemA`, or both in turn. Here the later item in rank looks for the earlier one, whose shape is `shapeA`, which is the search KiCad always makes on one thread. (3) An item's contacts are kept in order of rank, where KiCad keeps them by address. (4) KiCad goes through the layers two items share in order of number and stops at the first they touch on. Here the copper ones come first, as the shapes on the others are built only when they are needed; the answer is the same in any order. As in KiCad every shared layer counts, not only copper: two items whose copper is apart are joined where their solder mask openings meet, as long as their boxes, which leave the openings out, overlap too. (5) The threads are scoped ones that take blocks of items in turn, and their results are put in order at the end; a wasm32 build uses none. (6) No progress reports, and no `FP_JUST_ADDED`, which only an edit sets.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Building the node list from a board, and finding what touches what.
@@ -89,7 +89,7 @@ impl<'a> NetCodes<'a> {
 
 /// `Build`: the items of `board` that become nodes, in order of rank.
 fn sources(board: &Board) -> Vec<Source<'_>> {
-    let enabled = enabled_copper(board);
+    let enabled = enabled_layers(board).0 & LayerSet::all_cu_mask().0;
     let mut groups: [Vec<Source>; 4] = Default::default();
     let mut nets = NetCodes::new(board);
     for (place, child) in board.children.iter().enumerate() {
@@ -115,7 +115,7 @@ fn sources(board: &Board) -> Vec<Source<'_>> {
         };
         match item {
             BoardItem::Zone(zone) => {
-                let on = LayerSet(zone.layer_set().0 & enabled.0);
+                let on = LayerSet(zone.layer_set().0 & enabled);
                 let islands = layers_of(on).flat_map(|layer| {
                     let count = zone.filled.get(&layer).map_or(0, |f| f.outline_count());
                     (0..count).map(move |i| (layer, i))
@@ -145,13 +145,11 @@ fn sources(board: &Board) -> Vec<Source<'_>> {
     groups.into_iter().flatten().collect()
 }
 
-/// `GetEnabledLayers() & LSET::AllCuMask()`.
-fn enabled_copper(board: &Board) -> LayerSet {
+/// `GetEnabledLayers`.
+fn enabled_layers(board: &Board) -> LayerSet {
     let mut set = LayerSet::new();
     for (layer, _) in board.layers.iter() {
-        if layer.is_copper() {
-            set.set(layer);
-        }
+        set.set(layer);
     }
     set
 }
@@ -168,7 +166,7 @@ impl<'a> Build<'a> {
     /// `Build` and `searchConnections`.
     pub fn new(board: &'a Board, threads: usize) -> Build<'a> {
         let sources = sources(board);
-        let enabled = enabled_copper(board);
+        let enabled = enabled_layers(board);
         let built = in_blocks(threads, sources.len(), |range, out| {
             out.extend(sources[range].iter().map(|s| s.build(board, enabled)));
         });
@@ -245,8 +243,10 @@ impl<'a> Build<'a> {
             (NodeKind::Zone { layer, fill }, _) => self.zone_connects(*layer, fill, item),
             (_, NodeKind::Zone { layer, fill }) => self.zone_connects(*layer, fill, candidate),
             _ => {
+                let shared = a.layers.0 & b.layers.0;
+                let all_cu = LayerSet::all_cu_mask().0;
                 let mut last = None;
-                layers_of(LayerSet(a.copper.0 & b.copper.0)).any(|layer| {
+                let on_copper = layers_of(LayerSet(shared & all_cu)).any(|layer| {
                     let shape = |n: u32| self.copper[n as usize].certain(layer);
                     let (Some(x), Some(y)) = (shape(candidate), shape(item)) else {
                         return false;
@@ -254,7 +254,19 @@ impl<'a> Build<'a> {
                     // The same two shapes give the same answer on the next layer.
                     let pair = (std::ptr::from_ref(x), std::ptr::from_ref(y));
                     last.replace(pair) != Some(pair) && x.collides(y)
-                })
+                });
+                on_copper
+                    || layers_of(LayerSet(shared & !all_cu)).any(|layer| {
+                        let shape = |n: u32| {
+                            let n = n as usize;
+                            let (node, copper) = (&self.nodes[n], &self.copper[n]);
+                            self.sources[n].certain_off_copper(self.board, node, copper, layer)
+                        };
+                        match (shape(candidate), shape(item)) {
+                            (Some(x), Some(y)) => x.collides(y),
+                            _ => false,
+                        }
+                    })
             }
         }
     }
@@ -297,7 +309,7 @@ impl<'a> Build<'a> {
                     return false;
                 }
             }
-            _ if !node.copper.contains(layer) => return false,
+            _ if !node.layers.contains(layer) => return false,
             _ => {}
         }
         anchors.iter().any(|p| fill.contains_point(*p))

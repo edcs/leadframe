@@ -20,13 +20,28 @@ pub fn id(n: u32) -> ItemId {
 
 /// A board with four copper layers that holds `items` in order.
 pub fn board(items: &[String]) -> Board {
+    board_with(
+        "(5 \"F.SilkS\" user) (1 \"F.Mask\" user) (3 \"B.Mask\" user)",
+        "",
+        items,
+    )
+}
+
+/// [`board`] with the solder mask `expansion` and no vias tented.
+pub fn mask_board(expansion: f64, items: &[String]) -> Board {
+    let setup =
+        format!("(setup (pad_to_mask_clearance {expansion}) (tenting (front no) (back no)))");
+    board_with("(1 \"F.Mask\" user) (3 \"B.Mask\" user)", &setup, items)
+}
+
+/// A board with four copper layers, Edge.Cuts and the layers `more`.
+pub fn board_with(more: &str, setup: &str, items: &[String]) -> Board {
     let text = format!(
         "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")
          (general (thickness 1.6)) (paper \"A4\")
          (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal)
-                 (2 \"B.Cu\" signal) (5 \"F.SilkS\" user) (1 \"F.Mask\" user) (3 \"B.Mask\" user)
-                 (25 \"Edge.Cuts\" user))
-         {})",
+                 (2 \"B.Cu\" signal) {more} (25 \"Edge.Cuts\" user))
+         {setup} {})",
         items.join("\n")
     );
     lf_pcb_io::read_board(&text).expect("the board reads")

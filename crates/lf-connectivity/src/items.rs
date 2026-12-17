@@ -1,17 +1,17 @@
-// Ported from KiCad: pcbnew/connectivity/connectivity_items.h (CN_ITEM, CN_ZONE_LAYER), pcbnew/connectivity/connectivity_items.cpp (CN_LIST::Add, CN_ITEM::AnchorCount, GetAnchor, CN_ZONE_LAYER::GetAnchor), libs/kimath/include/geometry/shape_poly_tri_index.h (AnyTriangleHit), pcbnew/pcb_track.cpp (PCB_TRACK::GetBoundingBox, PCB_VIA::GetBoundingBox), pcbnew/pad.cpp (PAD::GetBoundingBox), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetConnectionPoints), common/eda_shape.cpp (EDA_SHAPE::getCenter) @ 2608f6001b
-// Deliberate differences: (1) A node names its board item by ID, and its neighbours by their place in the node list. (2) KiCad orders an item's neighbours by address. Here each node has a rank, its place in the order KiCad holds the items in after loading the file: zones (by layer, then island), tracks with arcs and vias, pads by footprint, then drawings. (3) A zone island is tested against its fill outline, with the edges in bands by Y, where KiCad tests the triangles it cuts the outline into. A point in the fill or on its edge is inside both ways, the two sides of a slit that joins a hole cancel out, and a line out and back on itself is dropped, as is an outline with nothing inside it, since neither gets a triangle. What is left: before it cuts triangles KiCad drops points within 50 nm of each other and bends of up to 50 nm (`TriangulateSimplificationLevel`), so a contact that close to the edge of a fill can differ; an inner triangle edge can round a distance the other way by a nanometre; a bridge of no width between two parts of one outline counts as copper here and has no triangle in KiCad; and an outline that crosses itself is filled by the even-odd rule here. (4) A pad's box is that of the copper tested for contact, its position and its hole, and a shape's is that of its copper and its anchors. KiCad's box for a pad or a via also takes in a machined hole's size, where there is nothing to touch. A box past the coordinate range stops at its end. (5) KiCad's `Dirty` flag and cluster links are left out.
+// Ported from KiCad: pcbnew/connectivity/connectivity_items.h (CN_ITEM, CN_ZONE_LAYER), pcbnew/connectivity/connectivity_items.cpp (CN_LIST::Add, CN_ITEM::AnchorCount, GetAnchor, CN_ZONE_LAYER::GetAnchor), libs/kimath/include/geometry/shape_poly_tri_index.h (AnyTriangleHit), pcbnew/pcb_track.cpp (PCB_TRACK::GetLayerSet), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetLayerSet, PCB_SHAPE::GetConnectionPoints), common/eda_shape.cpp (EDA_SHAPE::getCenter) @ 2608f6001b
+// Deliberate differences: (1) A node names its board item by ID, and its neighbours by their place in the node list. (2) KiCad orders an item's neighbours by address. Here each node has a rank, its place in the order KiCad holds the items in after loading the file: zones (by layer, then island), tracks with arcs and vias, pads by footprint, then drawings. (3) A zone island is tested against its fill outline, with the edges in bands by Y, where KiCad tests the triangles it cuts the outline into. A point in the fill or on its edge is inside both ways, the two sides of a slit that joins a hole cancel out, and a line out and back on itself is dropped, as is an outline with nothing inside it, since neither gets a triangle. What is left: before it cuts triangles KiCad drops points within 50 nm of each other and bends of up to 50 nm (`TriangulateSimplificationLevel`), so a contact that close to the edge of a fill can differ; an inner triangle edge can round a distance the other way by a nanometre; a bridge of no width between two parts of one outline counts as copper here and has no triangle in KiCad; and an outline that crosses itself is filled by the even-odd rule here. (4) KiCad's `Dirty` flag and cluster links are left out.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The items of the connectivity engine: one node for each pad, track, arc, via and copper
 //! shape, and one for each island of a zone's fill.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use lf_board::pad_shape::{effective_hole_shape, shape_pos};
+use lf_board::pad_shape::shape_pos;
 use lf_board::pcb_shape::FillMode;
 use lf_board::{
     Board, BoardItem, Flash, Footprint, ItemId, LayerSet, Pad, PadAttrib, PcbLayerId,
-    Shape as PcbShape, ShapeKind, Track, Via, Zone, effective_shape,
+    Shape as PcbShape, ShapeKind, Via, Zone, bounding_box, effective_shape,
 };
 use lf_geom::arc::calc_arc_center;
 use lf_geom::units::rescale;
@@ -68,8 +68,8 @@ pub(crate) struct Node {
     /// plated through spans only its first.
     pub start_layer: u8,
     pub end_layer: u8,
-    /// The enabled copper layers the item is on.
-    pub copper: LayerSet,
+    /// The enabled layers the item is on (`GetLayerSet`), solder mask and all.
+    pub layers: LayerSet,
     pub bounds: Bounds,
     /// `m_anchors`: where a connection can end. A zone island has none.
     pub anchors: Vec<Vector2I>,
@@ -111,6 +111,9 @@ pub(crate) struct Copper {
     /// The hole of a plated pad or a via, and the layers where it is all that is sure to be
     /// there: those flashed only on a condition.
     hole: Option<(LayerSet, Shape)>,
+    /// `certain` on each layer that isn't copper, worked out when first asked for: only two
+    /// items whose copper doesn't touch need it.
+    rest: OnceLock<Vec<(PcbLayerId, Shape)>>,
 }
 
 impl Copper {
@@ -128,14 +131,6 @@ impl Copper {
             Some((on, shape)) if on.contains(layer) => Some(shape),
             _ => self.flashed(layer),
         }
-    }
-
-    fn bounds(&self) -> Option<Bounds> {
-        self.rings
-            .iter()
-            .filter_map(|(_, s)| s.bbox())
-            .map(|b| Bounds::of_box(&b))
-            .reduce(Bounds::merge)
     }
 }
 
@@ -164,7 +159,7 @@ impl Source<'_> {
             net: self.net,
             start_layer: 0,
             end_layer: 0,
-            copper: LayerSet::new(),
+            layers: LayerSet::new(),
             bounds: Bounds::of_point(Vector2I::new(0, 0)),
             anchors: Vec::new(),
             contacts: Vec::new(),
@@ -176,48 +171,69 @@ impl Source<'_> {
             BoardItem::Zone(zone) => self.add_zone(zone, &mut node),
             BoardItem::Track(track) => {
                 node.kind = NodeKind::Track;
-                self.add_plain(board, track.layer, enabled, &mut node, &mut copper);
+                let on = with_mask(track.layer, track.has_solder_mask);
+                self.add_plain(board, track.layer, on, enabled, &mut node, &mut copper);
                 node.anchors = vec![track.start, track.end];
-                node.bounds = track_bounds(track, None);
             }
             BoardItem::Arc(arc) => {
                 node.kind = NodeKind::Arc;
-                self.add_plain(board, arc.track.layer, enabled, &mut node, &mut copper);
+                let on = with_mask(arc.track.layer, arc.track.has_solder_mask);
+                self.add_plain(board, arc.track.layer, on, enabled, &mut node, &mut copper);
                 node.anchors = vec![arc.track.start, arc.track.end];
-                node.bounds = track_bounds(&arc.track, copper.bounds());
             }
             BoardItem::Shape(shape) => {
                 node.kind = NodeKind::Shape;
-                self.add_plain(board, shape.layer, enabled, &mut node, &mut copper);
+                let on = with_mask(shape.layer, shape.has_solder_mask);
+                self.add_plain(board, shape.layer, on, enabled, &mut node, &mut copper);
                 let max_error = board.design_settings.legacy.max_error;
                 node.anchors = connection_points(shape, max_error);
-                let anchors = node.anchors.iter().copied().map(Bounds::of_point);
-                node.bounds = copper
-                    .bounds()
-                    .into_iter()
-                    .chain(anchors)
-                    .reduce(Bounds::merge)
-                    .unwrap_or(node.bounds);
             }
             _ => node.valid = false,
+        }
+        // `CN_ITEM::BBox`; an island has its own. An item with no box has no copper.
+        let fp = self.footprint.map(|(_, fp)| fp);
+        if let Some(b) = bounding_box(board, self.item, fp) {
+            node.bounds = Bounds::of_box(&b);
         }
         (node, copper)
     }
 
-    /// An item with one layer and one shape.
+    /// The item's shape with `flashingFor( item, layer )` on a layer that isn't copper.
+    pub fn certain_off_copper<'c>(
+        &self,
+        board: &Board,
+        node: &Node,
+        copper: &'c Copper,
+        layer: PcbLayerId,
+    ) -> Option<&'c Shape> {
+        let fp = self.footprint.map(|(_, fp)| fp);
+        let rest = copper.rest.get_or_init(|| {
+            layers_of(LayerSet(node.layers.0 & !LayerSet::all_cu_mask().0))
+                .filter_map(|l| {
+                    let shape =
+                        effective_shape(board, self.item, fp, l, flashing_for(self.item, l))?;
+                    Some((l, shape))
+                })
+                .collect()
+        });
+        rest.iter().find(|(l, _)| *l == layer).map(|(_, s)| s)
+    }
+
+    /// An item with copper on one layer, and an opening in the mask over it when `on` has one.
     fn add_plain(
         &self,
         board: &Board,
         layer: PcbLayerId,
+        on: LayerSet,
         enabled: LayerSet,
         node: &mut Node,
         copper: &mut Copper,
     ) {
         node.start_layer = ordinal(layer);
         node.end_layer = node.start_layer;
-        node.copper = intersection(LayerSet::from_layers(&[layer]), enabled);
+        node.layers = intersection(on, enabled);
         if let Some(shape) = effective_shape(board, self.item, None, layer, Flash::Always) {
-            copper.rings.push((node.copper, shape));
+            copper.rings.push((copper_of(node.layers), shape));
         }
     }
 
@@ -244,10 +260,11 @@ impl Source<'_> {
                 .unwrap_or(0);
             (first, first)
         };
-        node.copper = intersection(pad.layer_set(), enabled);
-        self.add_stack(board, node.copper, &pad.padstack, copper);
+        node.layers = intersection(pad.layer_set(), enabled);
+        let on_copper = copper_of(node.layers);
+        self.add_stack(board, on_copper, &pad.padstack, copper);
         if pad.attribute() == PadAttrib::Pth {
-            let on = layers_where(node.copper, |l| pad.conditionally_flashed(l));
+            let on = layers_where(on_copper, |l| pad.conditionally_flashed(l));
             self.add_hole(board, on, copper);
         }
 
@@ -260,20 +277,6 @@ impl Source<'_> {
             .collect();
         node.anchors.sort_unstable_by_key(|p| (p.x, p.y));
         node.anchors.dedup();
-
-        let hole = match effective_hole_shape(pad, transform) {
-            Some((a, b, width)) => Shape::Segment {
-                seg: Seg::new(a, b),
-                width,
-            }
-            .bbox()
-            .map(|b| Bounds::of_box(&b)),
-            None => None,
-        };
-        node.bounds = [copper.bounds(), hole]
-            .into_iter()
-            .flatten()
-            .fold(Bounds::of_point(pad.position(transform)), Bounds::merge);
     }
 
     /// `CN_LIST::Add( PCB_VIA* )`.
@@ -289,22 +292,12 @@ impl Source<'_> {
         node.can_change_net = !via.is_free;
         node.start_layer = ordinal(via.padstack.drill.start);
         node.end_layer = ordinal(via.padstack.drill.end);
-        let on = via.copper_layers(board.layers.copper_layer_count());
-        node.copper = intersection(LayerSet::from_layers(&on), enabled);
-        self.add_stack(board, node.copper, &via.padstack, copper);
-        let on = layers_where(node.copper, |l| via.conditionally_flashed(l));
+        node.layers = intersection(via.layer_set(board), enabled);
+        let on_copper = copper_of(node.layers);
+        self.add_stack(board, on_copper, &via.padstack, copper);
+        let on = layers_where(on_copper, |l| via.conditionally_flashed(l));
         self.add_hole(board, on, copper);
         node.anchors = vec![via.position];
-
-        // `PCB_VIA::GetBoundingBox`.
-        let diameter = via
-            .padstack
-            .unique_layers()
-            .into_iter()
-            .map(|layer| via.width(layer))
-            .fold(via.drill().max(0), i32::max);
-        let (x, y) = (via.position.x, via.position.y);
-        node.bounds = Bounds::new((x, x), (y, y), (i64::from(diameter) + 1) / 2, 1);
     }
 
     /// The flashed shape of each of the layers, one for all the layers the padstack gives the
@@ -353,7 +346,7 @@ impl Source<'_> {
         node.can_change_net = false;
         node.start_layer = ordinal(layer);
         node.end_layer = node.start_layer;
-        node.copper = LayerSet::from_layers(&[layer]);
+        node.layers = LayerSet::from_layers(&[layer]);
         node.bounds = fill.bounds;
         node.kind = NodeKind::Zone {
             layer,
@@ -366,14 +359,37 @@ fn layers_where(set: LayerSet, test: impl Fn(PcbLayerId) -> bool) -> LayerSet {
     LayerSet::from_layers(&layers_of(set).filter(|l| test(*l)).collect::<Vec<_>>())
 }
 
-/// `PCB_TRACK::GetBoundingBox`. An arc's is taken from its shape's box, which has the width in
-/// it already, so it comes out wider than it need be.
-fn track_bounds(track: &Track, arc: Option<Bounds>) -> Bounds {
-    let reach = (i64::from(track.width) + 1) / 2;
-    let (a, b) = (track.start, track.end);
-    let ends = Bounds::of_point(a).merge(Bounds::of_point(b));
-    let inner = arc.unwrap_or(ends);
-    Bounds::new((inner.x0, inner.x1), (inner.y0, inner.y1), reach, 1)
+/// The copper layers of a set.
+fn copper_of(set: LayerSet) -> LayerSet {
+    intersection(set, LayerSet::all_cu_mask())
+}
+
+/// `GetLayerSet` of a track or a shape: its layer, and the mask over an outer one it opens.
+fn with_mask(layer: PcbLayerId, has_solder_mask: bool) -> LayerSet {
+    let mut set = LayerSet::from_layers(&[layer]);
+    if has_solder_mask && layer == PcbLayerId::F_CU {
+        set.set(PcbLayerId::F_MASK);
+    }
+    if has_solder_mask && layer == PcbLayerId::B_CU {
+        set.set(PcbLayerId::B_MASK);
+    }
+    set
+}
+
+/// `flashingFor`: whether the item's copper is sure to be on `layer`. It is asked about mask
+/// layers too, where a pad or via that drops copper from any unconnected layer counts as
+/// conditional.
+pub(crate) fn flashing_for(item: &BoardItem, layer: PcbLayerId) -> Flash {
+    let conditional = match item {
+        BoardItem::Pad(pad) => pad.conditionally_flashed(layer),
+        BoardItem::Via(via) => via.conditionally_flashed(layer),
+        _ => true,
+    };
+    if conditional {
+        Flash::Never
+    } else {
+        Flash::Always
+    }
 }
 
 /// `EDA_SHAPE::getCenter`.
@@ -505,15 +521,20 @@ impl ZoneFill {
             .map(Bounds::of_point)
             .reduce(Bounds::merge)
             .unwrap_or(Bounds::of_point(Vector2I::new(0, 0)));
-        let area = if teardrop {
-            let mut chain = polygon.first().cloned().unwrap_or_default();
-            chain.set_closed(true);
-            let shape = Shape::chain(chain, 0);
-            // The arcs can reach past the points.
+        // The arcs can reach past the points.
+        for arc in polygon.first().iter().flat_map(|ring| &ring.arcs) {
+            let shape = Shape::Arc {
+                arc: *arc,
+                width: arc.width,
+            };
             if let Some(b) = shape.bbox() {
                 bounds = bounds.merge(Bounds::of_box(&b));
             }
-            FillArea::Teardrop(shape)
+        }
+        let area = if teardrop {
+            let mut chain = polygon.first().cloned().unwrap_or_default();
+            chain.set_closed(true);
+            FillArea::Teardrop(Shape::chain(chain, 0))
         } else {
             let mut edges = Vec::new();
             for (i, ring) in polygon.iter().enumerate() {

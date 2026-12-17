@@ -1,12 +1,12 @@
 // Ported from KiCad: libs/kimath/src/convert_basic_shapes_to_polygon.cpp and libs/kimath/include/convert_basic_shapes_to_polygon.h (RECT_CHAMFER_POSITIONS, TransformCircleToPolygon for a SHAPE_LINE_CHAIN, TransformOvalToPolygon, ROUNDED_CORNER, CornerListToPolygon, CornerListRemoveDuplicates, TransformTrapezoidToPolygon, TransformRoundChamferedRectToPolygon), libs/kimath/src/geometry/geometry_utils.cpp (GetArcToSegmentCount, CircleToEndSegmentDeltaRadius, MIN_SEGCOUNT_FOR_CIRCLE), libs/kimath/include/math/vector2d.h (VECTOR2I::Resize, Perpendicular, EuclideanNorm), libs/kimath/src/geometry/seg.cpp (SEG::ReflectPoint), libs/kimath/include/math/util.h (rescale) @ 2608f6001b
-// Deliberate differences: only ERROR_INSIDE is ported, which is what the painter asks for, so the corner rounding never moves its error outside. TransformOvalToPolygon skips its final BooleanIntersection with the segment's box: with the error inside, every vertex is already within the box, so the intersection changes nothing. A polygon is returned as one outline, a Vec of points, rather than appended to a SHAPE_POLY_SET. `rescale` rounds in i128, and `RoundedHypot` is a rounded `f64::hypot`.
+// Deliberate differences: the error and its side come in one value, `ArcError`, which a plain number makes ERROR_INSIDE. `s_disable_arc_correction` is left out, so GetCircleToPolyCorrection changes nothing. TransformOvalToPolygon's final BooleanIntersection with the segment's box cuts the outline along the box's two long sides, rounding each new corner to the nearest point; with the error inside, every vertex is already within the box. A polygon is returned as one outline, a Vec of points, rather than appended to a SHAPE_POLY_SET. `rescale` rounds in i128, and `RoundedHypot` is a rounded `f64::hypot`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! KiCad's polygon approximations of circles, ovals, trapezoids and rounded or chamfered
 //! rectangles.
 
 use crate::arc::angle_of_vector;
-use crate::{EdaAngle, Vector2I, ki_round};
+use crate::{EdaAngle, Seg, Vector2I, ki_round};
 
 /// `RECT_CHAMFER_POSITIONS`: which corners of a rectangle are chamfered, as bits.
 pub const RECT_CHAMFER_TOP_LEFT: i32 = 1;
@@ -16,6 +16,47 @@ pub const RECT_CHAMFER_BOTTOM_RIGHT: i32 = 8;
 
 /// `MIN_SEGCOUNT_FOR_CIRCLE`.
 const MIN_SEGCOUNT_FOR_CIRCLE: f64 = 8.0;
+
+/// `ERROR_LOC`: which side of a true arc its straight pieces lie on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorLoc {
+    Inside,
+    Outside,
+}
+
+/// `aError` and `aErrorLoc`: how far the pieces of an arc may lie from it, and on which side.
+/// A number alone is an error inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArcError {
+    pub max: i32,
+    pub loc: ErrorLoc,
+}
+
+impl ArcError {
+    pub const fn outside(max: i32) -> ArcError {
+        ArcError {
+            max,
+            loc: ErrorLoc::Outside,
+        }
+    }
+
+    /// How much further out the corners of a circle cut into `seg_count` pieces go.
+    fn extend(self, radius: i32, seg_count: i32) -> i32 {
+        match self.loc {
+            ErrorLoc::Inside => 0,
+            ErrorLoc::Outside => circle_to_end_segment_delta_radius(radius, seg_count),
+        }
+    }
+}
+
+impl From<i32> for ArcError {
+    fn from(max: i32) -> ArcError {
+        ArcError {
+            max,
+            loc: ErrorLoc::Inside,
+        }
+    }
+}
 
 /// `GetArcToSegmentCount`: how many segments approximate an arc of `arc_angle` degrees so that
 /// no segment's middle is further than `error_max` from the arc.
@@ -117,19 +158,21 @@ fn reflect_point(a: Vector2I, b: Vector2I, p: Vector2I) -> Vector2I {
     )
 }
 
-/// `TransformCircleToPolygon( SHAPE_LINE_CHAIN&, ... )` with `ERROR_INSIDE`: the circle's
+/// `TransformCircleToPolygon( SHAPE_LINE_CHAIN&, ... )`: the circle's
 /// vertices, starting half a step past the +X axis.
 pub fn transform_circle_to_polygon(
     center: Vector2I,
     radius: i32,
-    error: i32,
+    error: impl Into<ArcError>,
     min_seg_count: i32,
 ) -> Vec<Vector2I> {
-    let mut num_segs = get_arc_to_segment_count(radius, error, 360.0);
+    let error = error.into();
+    let mut num_segs = get_arc_to_segment_count(radius, error.max, 360.0);
     num_segs = num_segs.max(min_seg_count);
     // Round up to 8 to make segment approximations align properly at 45-degrees.
     num_segs = (num_segs + 7) / 8 * 8;
     let delta = 360.0 / f64::from(num_segs);
+    let radius = radius.wrapping_add(error.extend(radius, num_segs));
     let mut out = Vec::with_capacity(num_segs as usize);
     let mut angle = delta / 2.0;
     while angle < 360.0 {
@@ -140,21 +183,23 @@ pub fn transform_circle_to_polygon(
     out
 }
 
-/// `TransformOvalToPolygon` with `ERROR_INSIDE`: a segment from `start` to `end` of width
+/// `TransformOvalToPolygon`: a segment from `start` to `end` of width
 /// `width` with round ends.
 pub fn transform_oval_to_polygon(
     start: Vector2I,
     end: Vector2I,
     width: i32,
-    error: i32,
+    error: impl Into<ArcError>,
     min_seg_count: i32,
 ) -> Vec<Vector2I> {
-    let radius = width / 2;
-    let mut num_segs = get_arc_to_segment_count(radius, error, 360.0);
+    let error = error.into();
+    let half_width = width / 2;
+    let mut num_segs = get_arc_to_segment_count(half_width, error.max, 360.0);
     num_segs = num_segs.max(min_seg_count);
     // Round up to 8 to make segment approximations align properly at 45-degrees.
     num_segs = (num_segs + 7) / 8 * 8;
     let delta = 360.0 / f64::from(num_segs);
+    let radius = half_width.wrapping_add(error.extend(half_width, num_segs));
 
     // The end point is relative to the start; normalise so that endp.x >= 0.
     let mut endp = end - start;
@@ -187,10 +232,39 @@ pub fn transform_oval_to_polygon(
     }
     poly.push(Vector2I::new(0, radius));
 
+    // Trim what is outside the track's width.
+    if radius > half_width {
+        poly = cut_below(&poly, half_width);
+        for p in &mut poly {
+            p.y = -p.y;
+        }
+        poly = cut_below(&poly, half_width);
+        for p in &mut poly {
+            p.y = -p.y;
+        }
+    }
+
     // Rotate and move the polygon to its place.
     poly.iter()
         .map(|p| p.rotate(-delta_angle) + startp)
         .collect()
+}
+
+/// The part of a convex polygon where y is at most `limit`.
+fn cut_below(poly: &[Vector2I], limit: i32) -> Vec<Vector2I> {
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for (i, b) in poly.iter().enumerate() {
+        let a = poly[(i + poly.len() - 1) % poly.len()];
+        if (a.y > limit) != (b.y > limit) {
+            let t = (f64::from(limit) - f64::from(a.y)) / (f64::from(b.y) - f64::from(a.y));
+            let x = f64::from(a.x) + t * (f64::from(b.x) - f64::from(a.x));
+            out.push(Vector2I::new(ki_round(x), limit));
+        }
+        if b.y <= limit {
+            out.push(*b);
+        }
+    }
+    out
 }
 
 /// `ROUNDED_CORNER`.
@@ -209,9 +283,13 @@ impl RoundedCorner {
     }
 }
 
-/// `CornerListToPolygon` with `ERROR_INSIDE`. The corners must be convex, clockwise and free
+/// `CornerListToPolygon`. The corners must be convex, clockwise and free
 /// of duplicates.
-fn corner_list_to_polygon(corners: &[RoundedCorner], inflate: i32, error: i32) -> Vec<Vector2I> {
+fn corner_list_to_polygon(
+    corners: &[RoundedCorner],
+    inflate: i32,
+    error: ArcError,
+) -> Vec<Vector2I> {
     let mut outline = Vec::new();
     let (Some(first), Some(last)) = (corners.first(), corners.last()) else {
         return outline;
@@ -228,7 +306,7 @@ fn corner_list_to_polygon(corners: &[RoundedCorner], inflate: i32, error: i32) -
         } else {
             let mut corner_position = cur.position;
             let mut radius = cur.radius;
-            let end_angle;
+            let mut end_angle;
             let tan_angle2;
             if (incoming.x == 0 && outgoing.y == 0) || (incoming.y == 0 && outgoing.x == 0) {
                 end_angle = 90.0;
@@ -252,7 +330,7 @@ fn corner_list_to_polygon(corners: &[RoundedCorner], inflate: i32, error: i32) -
             }
 
             // Ensure 16+ segments per 360deg and ensure first & last segment are the same size.
-            let num_segs = 16.max(get_arc_to_segment_count(radius, error, 360.0));
+            let num_segs = 16.max(get_arc_to_segment_count(radius, error.max, 360.0));
             let ang_delta = 360.0 / f64::from(num_segs);
             let mut last_seg = end_angle;
             if last_seg > 0.0 {
@@ -275,12 +353,44 @@ fn corner_list_to_polygon(corners: &[RoundedCorner], inflate: i32, error: i32) -
             } else {
                 0.0
             };
-            let arc_start = corner_position - resize(incoming, arc_transition_distance as i32);
+            let mut arc_start = corner_position - resize(incoming, arc_transition_distance as i32);
             let arc_center = arc_start + resize(perpendicular(incoming), radius);
 
-            let arc_end = reflect_point(corner_position, arc_center, arc_start);
-            let arc_start_origin = arc_start - arc_center;
-            outline.push(arc_start);
+            let mut arc_end;
+            let arc_start_origin;
+            if error.loc == ErrorLoc::Inside {
+                arc_end = reflect_point(corner_position, arc_center, arc_start);
+                arc_start_origin = arc_start - arc_center;
+                outline.push(arc_start);
+            } else {
+                let extend = error.extend(radius, num_segs);
+                arc_start = arc_start + resize(perpendicular(incoming), -extend);
+                arc_start_origin = arc_start - arc_center;
+
+                // To avoid "ears", only segments crossing or within the non-rounded outline are
+                // added.
+                let outline_in = Seg::new(corner_position - incoming, corner_position);
+                let mut prev = arc_start;
+                // When no point is within the outline.
+                arc_end = corner_position;
+                while ang_pos < end_angle {
+                    let pt = arc_start_origin.rotate(EdaAngle(-ang_pos)) + arc_center;
+                    ang_pos += ang_delta;
+                    if outline_in.side(pt) > 0 {
+                        // `wxCHECK_RET`: with no solution the outline is left as it is.
+                        let Some(crossing) = outline_in.intersect_lines(&Seg::new(prev, pt)) else {
+                            return outline;
+                        };
+                        outline.push(crossing);
+                        outline.push(pt);
+                        arc_end = reflect_point(corner_position, arc_center, crossing);
+                        break;
+                    }
+                    // Skipping the first skips the last too.
+                    end_angle -= ang_delta;
+                    prev = pt;
+                }
+            }
 
             while ang_pos < end_angle {
                 let pt = arc_start_origin.rotate(EdaAngle(-ang_pos));
@@ -319,13 +429,13 @@ pub struct RectPlacement {
     pub rotation: EdaAngle,
 }
 
-/// `TransformTrapezoidToPolygon` with `ERROR_INSIDE`. A rectangle is a trapezoid with no
+/// `TransformTrapezoidToPolygon`. A rectangle is a trapezoid with no
 /// deltas; `delta` is `( aDeltaX, aDeltaY )`.
 pub fn transform_trapezoid_to_polygon(
     rect: RectPlacement,
     delta: (i32, i32),
     mut inflate: i32,
-    error: i32,
+    error: impl Into<ArcError>,
 ) -> Vec<Vector2I> {
     let RectPlacement {
         position,
@@ -396,18 +506,18 @@ pub fn transform_trapezoid_to_polygon(
         }
     }
 
-    let outline = corner_list_to_polygon(&corners, inflate, error);
+    let outline = corner_list_to_polygon(&corners, inflate, error.into());
     place(outline, rotation, position)
 }
 
-/// `TransformRoundChamferedRectToPolygon` with `ERROR_INSIDE`. `chamfer` is
+/// `TransformRoundChamferedRectToPolygon`. `chamfer` is
 /// `( aChamferRatio, aChamferCorners )`.
 pub fn transform_round_chamfered_rect_to_polygon(
     rect: RectPlacement,
     mut corner_radius: i32,
     chamfer: (f64, i32),
     mut inflate: i32,
-    error: i32,
+    error: impl Into<ArcError>,
 ) -> Vec<Vector2I> {
     let RectPlacement {
         position,
@@ -466,7 +576,7 @@ pub fn transform_round_chamfered_rect_to_polygon(
         corner_list_remove_duplicates(&mut corners);
     }
 
-    let outline = corner_list_to_polygon(&corners, inflate, error);
+    let outline = corner_list_to_polygon(&corners, inflate, error.into());
     place(outline, rotation, position)
 }
 
@@ -500,6 +610,102 @@ mod tests {
         for p in pts {
             let r = f64::from(p.x).hypot(f64::from(p.y));
             assert!((r - 1e6).abs() <= 1.0);
+        }
+    }
+
+    /// Whether every point of the polygon's edges is at least `reach` from the line `a` to `b`,
+    /// and no corner further than `reach + slack`.
+    fn wraps(poly: &[Vector2I], a: Vector2I, b: Vector2I, reach: f64, slack: f64) {
+        let spine = Seg::new(a, b);
+        for (i, p) in poly.iter().enumerate() {
+            let edge = Seg::new(*p, poly[(i + 1) % poly.len()]);
+            let near = (edge.squared_distance_to(&spine) as f64).sqrt();
+            assert!(near >= reach - 2.0, "{edge:?} is {near} away");
+            let far = (spine.squared_distance(*p) as f64).sqrt();
+            assert!(far <= reach + slack, "{p:?} is {far} away");
+        }
+    }
+
+    #[test]
+    fn an_outside_error_wraps_the_true_shape() {
+        let o = Vector2I::new(0, 0);
+        let outside = ArcError::outside(5_000);
+        wraps(
+            &transform_circle_to_polygon(o, 1_000_000, outside, 16),
+            o,
+            o,
+            1e6,
+            5_100.0,
+        );
+
+        let (a, b) = (
+            Vector2I::new(-300_000, 100_000),
+            Vector2I::new(700_000, 900_000),
+        );
+        let oval = transform_oval_to_polygon(a, b, 1_000_000, outside, 16);
+        wraps(&oval, a, b, 5e5, 5_100.0);
+        // The straight sides are the exact width.
+        let flat = transform_oval_to_polygon(o, Vector2I::new(900_000, 0), 1_000_000, outside, 16);
+        assert_eq!(flat.iter().map(|p| p.y).max(), Some(500_000));
+        assert_eq!(flat.iter().map(|p| p.y).min(), Some(-500_000));
+
+        // A rectangle grown by 0.1 mm: exact sides, and corners no further than the error.
+        let rect = RectPlacement {
+            position: o,
+            size: Vector2I::new(2_000_000, 1_000_000),
+            rotation: EdaAngle(0.0),
+        };
+        let grown = transform_trapezoid_to_polygon(rect, (0, 0), 100_000, outside);
+        assert_eq!(grown.iter().map(|p| p.x).max(), Some(1_100_000));
+        assert_eq!(grown.iter().map(|p| p.y).min(), Some(-600_000));
+        let corner = Vector2I::new(1_000_000, 500_000);
+        for (i, p) in grown.iter().enumerate() {
+            let edge = Seg::new(*p, grown[(i + 1) % grown.len()]);
+            assert!(
+                (edge.squared_distance(corner) as f64).sqrt() >= 99_998.0,
+                "{edge:?}"
+            );
+        }
+        assert!(grown.iter().all(|p| {
+            let past = (f64::from(p.x.abs() - 1_000_000).max(0.0))
+                .hypot(f64::from(p.y.abs() - 500_000).max(0.0));
+            past <= 105_100.0
+        }));
+        let rounded =
+            transform_round_chamfered_rect_to_polygon(rect, 250_000, (0.0, 0), 0, outside);
+        assert_eq!(rounded.iter().map(|p| p.x).max(), Some(1_000_000));
+        assert!(rounded.len() > 8);
+    }
+
+    #[test]
+    fn an_outside_error_leaves_no_ears() {
+        // The corners of an arc reach past it, and none may pass the line of a grown side.
+        for delta in 0..450 {
+            let (dx, dy) = (1_000_000, 500_000);
+            let d = delta * 1_000;
+            let rect = RectPlacement {
+                position: Vector2I::new(0, 0),
+                size: Vector2I::new(2 * dx, 2 * dy),
+                rotation: EdaAngle(0.0),
+            };
+            let grown =
+                transform_trapezoid_to_polygon(rect, (d, 0), 60_000, ArcError::outside(500));
+            let corners = [
+                Vector2I::new(-dx, -dy - d),
+                Vector2I::new(dx, -dy + d),
+                Vector2I::new(dx, dy - d),
+                Vector2I::new(-dx, dy + d),
+            ];
+            for i in 0..4 {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                let (ux, uy) = (f64::from(b.x - a.x), f64::from(b.y - a.y));
+                let length = ux.hypot(uy);
+                for p in &grown {
+                    let (px, py) = (f64::from(p.x - a.x), f64::from(p.y - a.y));
+                    let past = (px * uy - py * ux) / length;
+                    assert!(past <= 60_003.0, "delta {d}: {p:?} is {past} past side {i}");
+                }
+            }
         }
     }
 

@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pad.cpp (PAD::TransformShapeToPolygon, PAD::ShapePos, PAD::IsRound, PAD::IsRoundDrill, PAD::BuildEffectiveShapes for the hole, PAD::MergePrimitivesAsPolygon for the anchor, PAD::GetSolderPasteMargin, PAD::GetSolderMaskExpansion, PAD::rebakePrimitiveToFootprint), pcbnew/padstack.cpp (PADSTACK::RoundRectRadius), pcbnew/pcb_shape.cpp (PCB_SHAPE::RebakeWithScale, rebakeFromTransform, transformPolyVertices) @ 2608f6001b
-// Deliberate differences: a pad reads its board-frame values through its footprint's transform, as the board model gives them. Only ERROR_INSIDE is ported. A custom pad isn't merged into one polygon: its anchor comes back as a polygon and its primitives are drawn one by one (they share a colour and a depth, so the overlap doesn't show), and a margin on a custom pad isn't applied. GetSolderPasteMargin and GetSolderMaskExpansion don't evaluate DRC rules, which a board file alone doesn't carry. A custom pad's primitives are rebaked for the footprint's scale when drawn or measured rather than kept rebaked; an ellipse primitive scaled unevenly always becomes a polygon, where KiCad keeps an axis-aligned one an ellipse of the same curve, and a polygon's arcs scaled unevenly move by their three points.
+// Deliberate differences: a pad reads its board-frame values through its footprint's transform, as the board model gives them. A custom pad isn't merged into one polygon: its anchor comes back as a polygon and its primitives are drawn one by one (they share a colour and a depth, so the overlap doesn't show), and a margin on a custom pad isn't applied. GetSolderPasteMargin and GetSolderMaskExpansion don't evaluate DRC rules, which a board file alone doesn't carry. A custom pad's primitives are rebaked for the footprint's scale when drawn or measured rather than kept rebaked; an ellipse primitive scaled unevenly always becomes a polygon, where KiCad keeps an axis-aligned one an ellipse of the same curve, and a polygon's arcs scaled unevenly move by their three points.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The polygon of a pad's shape on a layer, its hole, and its paste margin.
@@ -9,7 +9,7 @@ use crate::{Board, Footprint, LayerSet, Pad, PcbLayerId};
 use lf_geom::{EdaAngle, TransformTrs, Vector2I, ki_round};
 
 use lf_geom::shape_polygon::{
-    RectPlacement, transform_circle_to_polygon, transform_oval_to_polygon,
+    ArcError, RectPlacement, transform_circle_to_polygon, transform_oval_to_polygon,
     transform_round_chamfered_rect_to_polygon, transform_trapezoid_to_polygon,
 };
 
@@ -48,7 +48,7 @@ pub fn round_rect_radius(pad: &Pad, layer: PcbLayerId, size: Vector2I) -> i32 {
     ki_round(f64::from(size.x.min(size.y)) * pad.padstack.round_rect_radius_ratio(layer))
 }
 
-/// `PAD::TransformShapeToPolygon( buffer, layer, clearance, maxError, ERROR_INSIDE )`, with the
+/// `PAD::TransformShapeToPolygon( buffer, layer, clearance, maxError, errorLoc )`, with the
 /// pad's size overridable (the painter draws a pad with a margin that differs between axes as
 /// a resized copy).
 pub fn transform_shape_to_polygon(
@@ -58,8 +58,9 @@ pub fn transform_shape_to_polygon(
     size: Vector2I,
     corner_radius: i32,
     clearance: i32,
-    max_error: i32,
+    max_error: impl Into<ArcError>,
 ) -> PadPolygon {
+    let max_error = max_error.into();
     // Minimal segment count to approximate a circle to create the polygonal pad shape. This
     // minimal value is mainly for very small pads, like SM0402.
     const PAD_MIN_SEG_PER_CIRCLE_COUNT: i32 = 16;
@@ -157,6 +158,13 @@ pub fn transform_shape_to_polygon(
     }
 }
 
+/// `PAD::IsRoundDrill`.
+pub(crate) fn is_round_drill(pad: &Pad, fp: Option<&TransformTrs>) -> bool {
+    let drill = pad.drill_size(fp);
+    pad.padstack.drill.shape == DrillShape::Circle
+        || (pad.padstack.drill.shape == DrillShape::Oblong && drill.x == drill.y)
+}
+
 /// `PAD::BuildEffectiveShapes` for the hole: a segment and its width, whatever the drill
 /// size. The ends are the same point for a round hole.
 pub(crate) fn effective_hole_segment(
@@ -166,9 +174,7 @@ pub(crate) fn effective_hole_segment(
     let drill = pad.drill_size(fp);
     // `GetDrillSize() / 2`, which rounds.
     let half_size = drill.div_round(2.0);
-    let round = pad.padstack.drill.shape == DrillShape::Circle
-        || (pad.padstack.drill.shape == DrillShape::Oblong && drill.x == drill.y);
-    let (half_width, half_len) = if round {
+    let (half_width, half_len) = if is_round_drill(pad, fp) {
         (half_size.x, Vector2I::new(0, 0))
     } else {
         let half_width = half_size.x.min(half_size.y);

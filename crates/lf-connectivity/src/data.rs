@@ -7,13 +7,13 @@
 use rustc_hash::FxHashMap;
 
 use lf_board::{
-    Board, BoardItem, Flash, Flashing, ItemId, LayerSet, PcbLayerId, UnconnectedLayerMode,
+    Board, BoardItem, Flashing, ItemId, LayerSet, PcbLayerId, UnconnectedLayerMode,
     effective_shape, pad_flashes, via_flashes,
 };
 use lf_geom::Shape;
 
 use crate::algo::{Build, flashes_conditionally, in_blocks};
-use crate::items::{Node, NodeKind, layers_of, ordinal};
+use crate::items::{Node, NodeKind, flashing_for, layers_of, ordinal};
 
 /// The copper contacts of a board's items. It names them by ID and holds no part of the board.
 #[derive(Debug, Clone)]
@@ -154,17 +154,7 @@ fn shape_on_layer(board: &Board, node: &Node, layer: PcbLayerId) -> Option<Shape
         Some(BoardItem::Footprint(fp)) => Some(&**fp),
         _ => None,
     });
-    let conditional = match item {
-        BoardItem::Pad(pad) => pad.conditionally_flashed(layer),
-        BoardItem::Via(via) => via.conditionally_flashed(layer),
-        _ => true,
-    };
-    let flash = if conditional {
-        Flash::Never
-    } else {
-        Flash::Always
-    };
-    effective_shape(board, item, fp, layer, flash)
+    effective_shape(board, item, fp, layer, flashing_for(item, layer))
 }
 
 /// The layers each pad and via that drops copper from unconnected layers has copper on.
@@ -189,7 +179,8 @@ fn flashing(build: &Build, threads: usize) -> Flashing {
                 })
             };
             let mut on = LayerSet::new();
-            for layer in layers_of(build.nodes[n].copper) {
+            let copper = build.nodes[n].layers.0 & LayerSet::all_cu_mask().0;
+            for layer in layers_of(LayerSet(copper)) {
                 let flashes = match source.item {
                     BoardItem::Pad(pad) => {
                         let transform = source.footprint.map(|(_, fp)| &fp.transform);
