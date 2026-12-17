@@ -1775,3 +1775,132 @@ fn a_previewed_image_matches_the_commit() {
     let committed = r.frame(&scene, &camera, &opts, &emphasis);
     assert_eq!(pixels_differing(&previewed, &committed), 0);
 }
+
+/// Seen from the back, text on a layer of neither side draws as `draw( const PCB_TEXT* )` does
+/// on a flipped view. An outline-font text is stroked again, mirrored at its anchor moved by
+/// its width: the pixels of that restroke on F.SilkS, which draws as it is. A knockout text is
+/// its polygon as it is: the pixels of the same knockout on F.SilkS.
+#[test]
+fn back_view_text_draws_as_kicad_does() {
+    use lf_board::{HorizAlign, RenderCache, Text};
+    use lf_geom::{EdaAngle, ShapeLineChain, ShapePolySet};
+    const SIZE: u32 = 128;
+    let at = Vector2I::new(mm_to_iu(10.0), mm_to_iu(5.0));
+    let size = Vector2I::new(mm_to_iu(1.5), mm_to_iu(1.5));
+    let text = |layer: PcbLayerId| {
+        let mut t = Text {
+            layer,
+            ..Text::default()
+        };
+        t.text.text = "Lead".into();
+        t.text.pos = at;
+        t.text.attributes.size = size;
+        t.text.attributes.stroke_width = mm_to_iu(0.2);
+        t.text.attributes.h_align = HorizAlign::Left;
+        t
+    };
+    let outline = |layer: PcbLayerId| {
+        let mut t = text(layer);
+        let mut square = ShapeLineChain::new();
+        for (x, y) in [(10.0, 5.0), (12.0, 5.0), (12.0, 3.5), (10.0, 3.5)] {
+            square.append(Vector2I::new(mm_to_iu(x), mm_to_iu(y)));
+        }
+        square.set_closed(true);
+        let mut glyph = ShapePolySet::default();
+        glyph.add_outline(square);
+        t.text.attributes.font_name = "Arial".into();
+        t.text.render_cache = Some(RenderCache {
+            text: "Lead".into(),
+            angle: EdaAngle(0.0),
+            glyphs: vec![glyph],
+        });
+        t
+    };
+    let scene_of = |t: Option<Text>| {
+        let mut board = Board::new(Header {
+            version: 20261031,
+            generator: "pcbnew".into(),
+            generator_version: None,
+        });
+        board.design_settings.legacy.max_error = mm_to_iu(0.005);
+        if let Some(t) = t {
+            board
+                .add_item(uuid_n(1), BoardItem::Text(Box::new(t)))
+                .unwrap();
+        }
+        Scene::build(&board)
+    };
+    let Some(renderer) = renderer("back-view text frames") else {
+        return;
+    };
+    let mut r = Sized::new(renderer, SIZE);
+    let camera = Camera::fit(
+        [
+            f64::from(mm_to_iu(2.0)),
+            f64::from(mm_to_iu(0.0)),
+            f64::from(mm_to_iu(18.0)),
+            f64::from(mm_to_iu(8.0)),
+        ],
+        (f64::from(SIZE), f64::from(SIZE)),
+    );
+    let back = lf_render::ViewOptions {
+        from_back: true,
+        ..Default::default()
+    };
+    let front = lf_render::ViewOptions::default();
+    let plain = lf_render::Emphasis::default();
+    let empty = r.frame(&scene_of(None), &camera, &front, &plain);
+    let mut lit = |scene: &Scene, opts: &lf_render::ViewOptions| -> Vec<bool> {
+        r.frame(scene, &camera, opts, &plain)
+            .chunks(4)
+            .zip(empty.chunks(4))
+            .map(|(p, e)| p != e)
+            .collect()
+    };
+
+    let user = scene_of(Some(outline(PcbLayerId::DWGS_USER)));
+    let glyphs = lit(&user, &front);
+    let restroked = lit(&user, &back);
+    // The restroke: the same text in the stroke font, mirrored, at the anchor moved by its
+    // width, on a layer that draws as it is.
+    let mut want = text(PcbLayerId::F_SILKS);
+    let width = want
+        .text
+        .text_box("Lead", at, size, mm_to_iu(0.2), true)
+        .size
+        .x;
+    want.text.pos = at + Vector2I::new(width, 0);
+    want.text.attributes.mirrored = true;
+    let want = lit(&scene_of(Some(want)), &back);
+    assert!(
+        want.iter().filter(|p| **p).count() > 50,
+        "the restroke draws"
+    );
+    let differ = |a: &[bool], b: &[bool]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+    assert_eq!(
+        differ(&restroked, &want),
+        0,
+        "the outline text is stroked again"
+    );
+    assert!(
+        differ(&glyphs, &restroked) > 50,
+        "not the glyphs from the back"
+    );
+
+    let knockout = |layer: PcbLayerId| {
+        let mut t = text(layer);
+        t.knockout = true;
+        scene_of(Some(t))
+    };
+    let user = lit(&knockout(PcbLayerId::DWGS_USER), &back);
+    assert!(
+        user.iter().filter(|p| **p).count() > 50,
+        "the knockout draws"
+    );
+    let silk = lit(&knockout(PcbLayerId::F_SILKS), &back);
+    assert_eq!(differ(&user, &silk), 0, "the knockout reads mirrored");
+}
+
+fn uuid_n(n: u8) -> Kiid {
+    Kiid::from_bytes([n; 16])
+}

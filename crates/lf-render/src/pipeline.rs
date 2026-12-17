@@ -195,6 +195,15 @@ fn layer_parts(layer: RenderLayer, zones: ZoneDisplay, from_back: bool) -> Parts
                 Form::Plain
             };
             parts.push(RenderLayer::SidelessText(l), form);
+            // Outline-font text: its glyphs from the front, its restroke from the back.
+            parts.push(
+                if from_back {
+                    RenderLayer::BackViewText(l)
+                } else {
+                    RenderLayer::FrontViewText(l)
+                },
+                Form::Plain,
+            );
         }
         RenderLayer::Zone(l) => {
             match zones {
