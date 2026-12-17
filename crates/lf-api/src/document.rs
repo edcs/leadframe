@@ -4,9 +4,13 @@
 
 //! One open board: the model, its shared history and what is known of its file.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::thread::JoinHandle;
 
+use lf_board::net_settings::NetSettings;
 use lf_board::{Board, BoardChild, BoardItem, EmbeddedFileType, ItemId, ProjectSettings};
 use lf_commit::History;
 use lf_geom::EdaAngle;
@@ -41,9 +45,78 @@ pub struct Document {
     /// What the reader left out of the file or changed, as KiCad's reader does, by kind. Set
     /// when it is opened. Saving writes the board as read, without these.
     pub warnings: Vec<ReadWarning>,
-    /// The query index of the board, with the project's net settings and text variables. Every
-    /// change the document makes (commits, undo and redo) updates it; a reload builds it again.
-    pub inspector: Inspector,
+    /// The query index of the board, with the project's net settings and text variables. It is
+    /// built on a thread of its own from a copy of the board taken at open, so opening doesn't
+    /// wait for it; [`Document::inspector`] does. Every change the document makes (commits, undo
+    /// and redo) updates it; a reload builds it again.
+    index: QueryIndex,
+}
+
+/// The work the index thread does before it builds, for tests that need it held back or failed.
+pub type IndexHook = Box<dyn FnOnce() + Send>;
+
+/// A query index that may still be building.
+struct QueryIndex {
+    ready: OnceLock<Inspector>,
+    /// The build under way, until [`Document::inspector`] collects it. With none, and no index
+    /// ready, the index is built on the spot from the board as it is.
+    building: Mutex<Option<Building>>,
+}
+
+struct Building {
+    thread: JoinHandle<Inspector>,
+    /// The items changed since the board was copied, in order, for the index to catch up on.
+    /// Only edits made before the index is ready land here.
+    changed: Vec<ItemId>,
+}
+
+impl QueryIndex {
+    /// Starts building the index of `board` on its own thread, from a copy of it. When no thread
+    /// can be started, the index is built when it is first needed.
+    fn start(
+        board: &Board,
+        nets: NetSettings,
+        variables: BTreeMap<String, String>,
+        hook: Option<IndexHook>,
+    ) -> QueryIndex {
+        let copy = board.clone();
+        let thread = std::thread::Builder::new()
+            .name("query-index".into())
+            .spawn(move || {
+                if let Some(hook) = hook {
+                    hook();
+                }
+                // The copy is dropped here too, off the thread that opened the board.
+                Inspector::with_text_variables(&copy, nets, variables)
+            })
+            .ok();
+        QueryIndex {
+            ready: OnceLock::new(),
+            building: Mutex::new(thread.map(|thread| Building {
+                thread,
+                changed: Vec::new(),
+            })),
+        }
+    }
+}
+
+impl Clone for QueryIndex {
+    /// A clone of an index that isn't ready yet is built again from the clone's board when it is
+    /// first needed.
+    fn clone(&self) -> QueryIndex {
+        QueryIndex {
+            ready: self.ready.clone(),
+            building: Mutex::new(None),
+        }
+    }
+}
+
+impl std::fmt::Debug for QueryIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueryIndex")
+            .field("ready", &self.ready.get().is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Document {
@@ -56,6 +129,26 @@ impl Document {
 
     /// The board in `bytes`, as [`Document::open`] would read it from `path`.
     pub fn from_bytes(path: &Path, key: String, bytes: Vec<u8>) -> Result<Document, ApiError> {
+        Document::from_bytes_with(path, key, bytes, None)
+    }
+
+    /// [`Document::open`], with `hook` run on the index thread before the index is built.
+    #[doc(hidden)]
+    pub fn open_with_index_hook(
+        path: &Path,
+        key: String,
+        hook: IndexHook,
+    ) -> Result<Document, ApiError> {
+        let bytes = std::fs::read(path).map_err(|e| file_error(path, &e))?;
+        Document::from_bytes_with(path, key, bytes, Some(hook))
+    }
+
+    fn from_bytes_with(
+        path: &Path,
+        key: String,
+        bytes: Vec<u8>,
+        hook: Option<IndexHook>,
+    ) -> Result<Document, ApiError> {
         let text = String::from_utf8(bytes.clone())
             .map_err(|_| ApiError::io(format!("{} is not UTF-8 text", path.display())))?;
         let (board, drops) = read_board_reporting(&text)
@@ -91,18 +184,10 @@ impl Document {
                     Err(_) => None,
                 }
             };
+        // The index builds while the round trip below checks the board.
+        let (nets, variables) = index_settings(project.as_ref());
+        let index = QueryIndex::start(&board, nets, variables, hook);
         let lossy = lossy_reason(&board);
-        let inspector = Inspector::with_text_variables(
-            &board,
-            project
-                .as_ref()
-                .map(|p| p.net_settings.clone())
-                .unwrap_or_default(),
-            project
-                .as_ref()
-                .map(|p| p.text_variables.clone())
-                .unwrap_or_default(),
-        );
         Ok(Document {
             path: path.to_path_buf(),
             key,
@@ -113,8 +198,59 @@ impl Document {
             disk_hash: sha256(&bytes),
             lossy,
             warnings,
-            inspector,
+            index,
         })
+    }
+
+    /// The query index, current with the board. Waits for it if it is still building. Should
+    /// the build have failed, the index is built here instead.
+    pub fn inspector(&self) -> &Inspector {
+        self.index.ready.get_or_init(|| {
+            let building = self
+                .index
+                .building
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(Building { thread, changed }) = building
+                && let Ok(mut inspector) = thread.join()
+            {
+                if !changed.is_empty() {
+                    inspector.update(&self.board, &changed);
+                }
+                return inspector;
+            }
+            let (nets, variables) = index_settings(self.project.as_ref());
+            Inspector::with_text_variables(&self.board, nets, variables)
+        })
+    }
+
+    /// True once the query index is ready, so [`Document::inspector`] returns at once.
+    pub fn query_index_ready(&self) -> bool {
+        self.index.ready.get().is_some()
+    }
+
+    /// Brings the query index up to date after the items `ids` changed on the board. While it
+    /// is still building, the IDs wait for it.
+    pub(crate) fn index_changed(&mut self, ids: &[ItemId]) {
+        if self.index.ready.get().is_none() {
+            let building = self
+                .index
+                .building
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(building) = building
+                && !building.thread.is_finished()
+            {
+                building.changed.extend_from_slice(ids);
+                return;
+            }
+            // Built, or never to be: collect it now, so changes don't pile up.
+            self.inspector();
+        }
+        if let Some(inspector) = self.index.ready.get_mut() {
+            inspector.update(&self.board, ids);
+        }
     }
 
     /// The board's revision.
@@ -198,6 +334,13 @@ impl Document {
             count: fonts as u64,
         }]
     }
+}
+
+/// The project's net settings and text variables, as the query index takes them.
+fn index_settings(project: Option<&ProjectSettings>) -> (NetSettings, BTreeMap<String, String>) {
+    project.map_or_else(Default::default, |p| {
+        (p.net_settings.clone(), p.text_variables.clone())
+    })
 }
 
 /// A temporary file beside the board that a save left behind, found when the board was read.

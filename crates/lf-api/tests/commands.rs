@@ -1324,3 +1324,135 @@ fn the_overlay_palette_is_seven_colours_with_yellow_by_default() {
         "orange isn't in the palette"
     );
 }
+
+/// How long a deep clone of VCU118, the largest board in KiCad's test data, takes: the price
+/// of handing the query index its own copy of the board at open. Prints the median of five.
+#[test]
+#[ignore = "a timing run on a 46 MB board; run in release with --ignored"]
+fn vcu118_board_clone_time() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
+    );
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return;
+    };
+    let board = lf_pcb_io::read_board(&text).expect("the board reads");
+    let mut times: Vec<f64> = (0..5)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            let copy = std::hint::black_box(board.clone());
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            drop(copy);
+            elapsed
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    println!(
+        "Board::clone on VCU118: {:.1} ms median, {:.1} ms at most",
+        times[2], times[4]
+    );
+}
+
+/// The footprints within a millimetre of `(x, y)`, by ID.
+fn footprints_near(doc: &mut lf_api::Document, x: f64, y: f64) -> Vec<String> {
+    let (found, _) = doc
+        .execute(
+            Envelope::new(Command::FindItems {
+                kinds: Some(vec!["footprint".into()]),
+                layers: None,
+                nets: None,
+                footprint: None,
+                text: None,
+                area: Some(lf_inspect::Area::Circle {
+                    center: lf_api::PointMm { x, y },
+                    radius: 1.0,
+                }),
+                limit: None,
+            }),
+            agent(),
+        )
+        .unwrap();
+    found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Every item on the board, as `find_items` lists them.
+fn everything(ws: &mut Workspace) -> Value {
+    run(
+        ws,
+        Command::FindItems {
+            kinds: None,
+            layers: None,
+            nets: None,
+            footprint: None,
+            text: None,
+            area: None,
+            limit: Some(10_000),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn find_items_right_after_open() {
+    let (mut ws, _dir) = opened("find_right_after_open");
+    let first = everything(&mut ws);
+    assert!(!first["items"].as_array().unwrap().is_empty(), "{first}");
+    assert_eq!(first["truncated"], false);
+    // Once the index is certainly built, the same query gives the same answer.
+    ws.documents()[0].inspector();
+    assert!(ws.documents()[0].query_index_ready());
+    assert_eq!(everything(&mut ws), first);
+}
+
+#[test]
+fn commit_before_index_ready() {
+    let dir = scratch("commit_before_index_ready");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let mut doc = lf_api::Document::open_with_index_hook(
+        &dir.join(board_file()),
+        board_file(),
+        Box::new(move || {
+            let _ = held.recv();
+        }),
+    )
+    .unwrap();
+    // Two edits land while the index is still being built: U3 moves twice, then C1 moves and
+    // is undone.
+    let (moved, _) = doc
+        .execute(Envelope::new(mv("U3", 30.0, 30.0)), agent())
+        .unwrap();
+    let u3 = moved["changed"][0]["id"].as_str().unwrap().to_string();
+    doc.execute(Envelope::new(mv("U3", 20.0, 20.0)), agent())
+        .unwrap();
+    doc.execute(Envelope::new(mv("C1", 40.0, 40.0)), agent())
+        .unwrap();
+    doc.execute(Envelope::new(Command::Undo), agent()).unwrap();
+    assert!(!doc.query_index_ready());
+    release.send(()).unwrap();
+    assert_eq!(footprints_near(&mut doc, 20.0, 20.0), [u3]);
+    assert!(footprints_near(&mut doc, 30.0, 30.0).is_empty());
+    assert!(footprints_near(&mut doc, 40.0, 40.0).is_empty());
+}
+
+#[test]
+fn a_query_index_build_that_panics_is_done_again_on_the_spot() {
+    let dir = scratch("query_index_build_panics");
+    let mut doc = lf_api::Document::open_with_index_hook(
+        &dir.join(board_file()),
+        board_file(),
+        Box::new(|| panic!("the index build fails, as the test asks")),
+    )
+    .unwrap();
+    let (moved, _) = doc
+        .execute(Envelope::new(mv("U3", 20.0, 20.0)), agent())
+        .unwrap();
+    let u3 = moved["changed"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(footprints_near(&mut doc, 20.0, 20.0), [u3]);
+    assert!(doc.query_index_ready());
+}
