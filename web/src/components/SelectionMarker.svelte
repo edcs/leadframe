@@ -10,11 +10,11 @@
   }: { store: BoardStore; viewer: ViewerLike; width: number; height: number; dpr: number } = $props();
 
   const selectedAt = store.selectedAt;
-  const frame = store.frame;
+  const redraw = store.redraw;
 
-  // The frame counter changes with the camera, so the marker follows pan and zoom.
+  // The redraw counter changes with the camera, so the marker follows pan and zoom.
   const marker = $derived.by(() => {
-    void $frame;
+    void $redraw;
     const at = $selectedAt;
     if (!at) return null;
     const p = viewer.to_screen(at.x, at.y);

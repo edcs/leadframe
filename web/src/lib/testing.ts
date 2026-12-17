@@ -137,6 +137,31 @@ export class FakeViewer {
   to_screen(x: number, y: number) {
     return new Float64Array([x * 10, y * 10]);
   }
+  /** A page point in a frame: a point origin and Y up, as the core converts them. */
+  to_frame(x: number, y: number, frame: string) {
+    const f = (frame ? JSON.parse(frame) : {}) as Frame;
+    const [ox, oy] = Array.isArray(f.origin) ? f.origin : [0, 0];
+    return { x: x - ox, y: (f.y_up ? -1 : 1) * (y - oy) };
+  }
+  cursor(px: number, py: number, frame: string) {
+    return this.to_frame(px / 10, py / 10, frame);
+  }
+  /** Where `snap` finds an anchor, if anywhere. */
+  anchor: { x: number; y: number; id: string } | null = null;
+  snap(_px: number, _py: number, _radius: number) {
+    return this.anchor ?? undefined;
+  }
+  /** Every `measure` call, as its arguments. */
+  measures: string[][] = [];
+  measure(from: string, to: string, frame: string) {
+    this.measures.push([from, to, frame]);
+    const [ax, ay] = JSON.parse(from) as number[];
+    const [bx, by] = JSON.parse(to) as number[];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const anchors = { dx, dy, distance: Math.hypot(dx, dy), angle_deg: 0 };
+    return { revision: this.rev, frame: JSON.parse(frame || '{}'), anchors, bbox_centers: anchors };
+  }
   preview_move(id: string, x: number, y: number) {
     if (this.throwOnPreview) throw new Error(`no footprint ${id}`);
     this.previews.push([id, x, y]);

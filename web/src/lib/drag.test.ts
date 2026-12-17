@@ -260,3 +260,33 @@ describe('selecting what is under the pointer', () => {
     expect(viewer.selected).toEqual([]);
   });
 });
+
+describe('the pointer with the measure tool on', () => {
+  it('a click measures instead of selecting, and a drag ends the ruler where it is let go', async () => {
+    store.measure.start();
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 300, y: 200 });
+    store.pointerAt({ x: 300, y: 200 });
+    pointer.up({ x: 300, y: 200 });
+    await settle();
+    expect(get(store.selection)).toBeNull();
+    expect(link.commands).toEqual([]);
+    expect(viewer.previews).toEqual([]);
+    const ruler = get(store.measure.ruler)!;
+    expect(ruler.fixed).toBe(true);
+    expect(ruler.from).toEqual({ x: 10, y: 20 });
+    expect(ruler.to).toEqual({ x: 30, y: 20 });
+    expect(ruler.delta!.dx).toBe(20);
+  });
+
+  it('a Space drag pans and keeps the local origin where it was', () => {
+    store.pointerAt({ x: 100, y: 200 });
+    store.spacePressed();
+    pointer.down({ x: 100, y: 200, button: 0, space: true });
+    pointer.move({ x: 150, y: 200 });
+    pointer.up({ x: 150, y: 200 });
+    store.spaceReleased();
+    expect(viewer.calls).toContain('pan');
+    expect(get(store.localOrigin)).toBeNull();
+  });
+});

@@ -1,8 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The app's state, and what the server's frames and the user's actions do to it.
-import { get, writable, type Readable } from 'svelte/store';
+import { derived, get, writable, type Readable } from 'svelte/store';
 
-import type { Command, Envelope, FoundItems, Frame, ItemDetail, NetInfo, NetList, Origin } from './api';
+import type {
+  Command,
+  Envelope,
+  FoundItems,
+  Frame,
+  ItemDetail,
+  Measured,
+  NetInfo,
+  NetList,
+  Origin,
+} from './api';
+import { frameFor, frameJson, PAGE_FRAME, choiceOf, toNm, type FrameChoice, type Point } from './frame';
+import { MeasureTool } from './measure';
 import {
   choiceNote,
   footprintOf,
@@ -63,6 +75,14 @@ export interface ViewerLike {
   /** The nets whose names contain the text, ignoring case: `list_nets`'s `name_contains`. */
   nets_matching(contains: string): NetList;
   to_screen(x: number, y: number): Float64Array | number[];
+  /** `{x, y}`: the board point under a canvas pixel, in mm in the frame. */
+  cursor(px: number, py: number, frameJson: string): { x: number; y: number };
+  /** A point in page mm, in the frame. */
+  to_frame(x: number, y: number, frameJson: string): { x: number; y: number };
+  /** The item anchor nearest a pixel within the radius, in page mm, or undefined. */
+  snap(px: number, py: number, radiusPx: number): { x: number; y: number; id: string } | undefined;
+  /** The server's `measure`: each end a JSON point in the frame or an item ID. */
+  measure(fromJson: string, toJson: string, frameJson: string): Measured;
   preview_move(id: string, x: number, y: number): void;
   end_preview(): void;
   pan(dx: number, dy: number): void;
@@ -156,10 +176,18 @@ export class BoardStore {
   readonly footprints = writable<FootprintInfo[]>([]);
   /** The selected item: any item's ID. */
   readonly selection = writable<string | null>(null);
-  /** The selected item as `get_item` describes it, in `positionFrame`. */
+  /** The selected item as `get_item` describes it, in `frame`. */
   readonly detail = writable<ItemDetail | null>(null);
-  /** The frame positions are shown in; null is the page frame. */
-  readonly positionFrame = writable<Frame | null>(null);
+  /** The frame the cursor, Properties and the measure tool read positions in. */
+  readonly frame = writable<Frame>(PAGE_FRAME);
+  /** The local origin Space sets, in page mm; null until it is set. */
+  readonly localOrigin = writable<Point | null>(null);
+  /** The origins the frame picker offers: the local one once it is set. */
+  readonly frameChoices: Readable<FrameChoice[]>;
+  /** The measure tool. */
+  readonly measure: MeasureTool;
+  /** Device pixels per CSS pixel: canvas pixels are device pixels. */
+  pixelRatio = 1;
   /** The net highlighted: its copper is brightened and the rest dimmed. The store owns it,
    * and draws it on every change; the pick list's brightening of the entry pointed at is
    * drawn on top and taken off again, leaving it as it was. */
@@ -178,10 +206,10 @@ export class BoardStore {
   readonly pickHasMore = writable(false);
   /** The anchor the selected footprint is drawn at, in mm: its preview position while dragged. */
   readonly selectedAt = writable<{ x: number; y: number } | null>(null);
-  /** The pointer over the board, in mm. */
+  /** The pointer over the board, in mm in `frame`. */
   readonly cursor = writable<{ x: number; y: number } | null>(null);
   /** Bumped whenever the picture changes, so overlays redraw. */
-  readonly frame = writable(0);
+  readonly redraw = writable(0);
 
   private readonly viewer: ViewerLike;
   private readonly link: Link;
@@ -203,6 +231,10 @@ export class BoardStore {
   private tail: Promise<unknown> = Promise.resolve();
   /** The items the narrowing set aside, for Show More Choices. */
   private pickMore: HitSummary[] = [];
+  /** The board point the pointer was last over, in page mm. */
+  private pointerPage: Point | null = null;
+  /** Space is down, and has not panned: its release sets the local origin. */
+  private spaceArmed = false;
   /** For a selected group, the item the click landed on, such as a grouped footprint: what
    * `R` turns. */
   private selectedFrom: string | null = null;
@@ -219,8 +251,15 @@ export class BoardStore {
         });
       },
     };
+    this.frameChoices = derived(this.localOrigin, (o): FrameChoice[] =>
+      o ? ['page', 'aux', 'grid', 'local'] : ['page', 'aux', 'grid'],
+    );
+    this.measure = new MeasureTool(this.viewer, this.frame, () => this.pixelRatio);
     // Positions follow the frame chosen.
-    this.positionFrame.subscribe(() => this.describeSelection());
+    this.frame.subscribe(() => {
+      this.describeSelection();
+      this.readCursor();
+    });
     // Whatever sets the highlight, it is drawn: the first call, with the store's initial
     // value, draws nothing.
     let first = true;
@@ -232,7 +271,7 @@ export class BoardStore {
 
   /** Redraws, and tells overlays to follow the camera. */
   invalidate(): void {
-    this.frame.update((n) => n + 1);
+    this.redraw.update((n) => n + 1);
   }
 
   // Frames from the server.
@@ -359,9 +398,8 @@ export class BoardStore {
       this.detail.set(null);
       return true;
     }
-    const frame = get(this.positionFrame);
     try {
-      this.detail.set(this.viewer.describe(id, frame ? JSON.stringify(frame) : ''));
+      this.detail.set(this.viewer.describe(id, frameJson(get(this.frame))));
       return true;
     } catch {
       this.detail.set(null);
@@ -390,6 +428,12 @@ export class BoardStore {
     this.revision.set(0);
     this.board.set(name);
     this.closeChoices();
+    this.measure.leave();
+    // The local origin is a point on the board left; its frame goes with it.
+    this.localOrigin.set(null);
+    if (choiceOf(get(this.frame)) === 'local') this.setFrameChoice('page');
+    this.pointerPage = null;
+    this.cursor.set(null);
     this.highlight.set(null);
     this.nets.set([]);
     this.selection.set(null);
@@ -422,6 +466,77 @@ export class BoardStore {
     const fp = id === null ? undefined : this.viewer.footprints().find((f) => f.id === id);
     this.selectedAt.set(fp ? { x: fp.x, y: fp.y } : null);
     this.showSelection(id === null ? [] : [id]);
+    this.invalidate();
+  }
+
+  // The pointer, frames and the local origin.
+
+  /** The pointer moved over the board to a canvas pixel, or left it (null). The cursor keeps
+   * the last point the pointer was over, as KiCad's status bar does, so the frame picker can
+   * be used with it in view. */
+  pointerAt(p: { x: number; y: number } | null): void {
+    this.hoverAt = p;
+    if (!p) return;
+    try {
+      const at = this.viewer.cursor(p.x, p.y, '');
+      this.pointerPage = { x: at.x, y: at.y };
+    } catch {
+      this.pointerPage = null;
+    }
+    this.readCursor();
+    this.measure.move(p.x, p.y);
+  }
+
+  /** Reads the cursor in the frame: after the pointer moves or the frame changes. */
+  private readCursor(): void {
+    const p = this.pointerPage;
+    try {
+      this.cursor.set(p ? this.viewer.to_frame(p.x, p.y, frameJson(get(this.frame))) : null);
+    } catch {
+      this.cursor.set(null);
+    }
+  }
+
+  /** Chooses the frame's origin from the picker, keeping Y up as it is. */
+  setFrameChoice(choice: FrameChoice): void {
+    const f = get(this.frame);
+    this.frame.set(frameFor(choice, f.y_up ?? false, get(this.localOrigin)));
+  }
+
+  /** Turns Y up on or off, keeping the origin. */
+  setYUp(yUp: boolean): void {
+    this.frame.update((f) => ({ ...f, origin: f.origin ?? 'page', y_up: yUp }));
+  }
+
+  /** Puts the local origin at a page point; a local frame moves with it. */
+  setLocalOrigin(at: Point): void {
+    const p = { x: toNm(at.x), y: toNm(at.y) };
+    this.localOrigin.set(p);
+    const f = get(this.frame);
+    if (choiceOf(f) === 'local') this.frame.set(frameFor('local', f.y_up ?? false, p));
+  }
+
+  /** Space went down. Its release sets the local origin, unless it panned meanwhile. */
+  spacePressed(): void {
+    this.spaceArmed = true;
+  }
+
+  /** Space and a drag panned: this press is the pan's, not the local origin's. */
+  spacePanned(): void {
+    this.spaceArmed = false;
+  }
+
+  /** Space came up: the local origin goes under the pointer, as KiCad's Space puts it. */
+  spaceReleased(): void {
+    const armed = this.spaceArmed;
+    this.spaceArmed = false;
+    const p = this.hoverAt;
+    if (!armed || !p) return;
+    try {
+      this.setLocalOrigin(this.viewer.cursor(p.x, p.y, ''));
+    } catch {
+      // No board point under the pointer: nothing to set.
+    }
     this.invalidate();
   }
 

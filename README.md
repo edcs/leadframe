@@ -132,7 +132,10 @@ In the app:
 - Properties lists the selected item's fields as `get_item` gives them, such as a pad's number, net, shape, size and drill, or a track's net, width and segment length. They are read-only: a footprint moves when you drag it, or one of its pads, and turns with `R`. A click on a footprint in a group selects the group, as in KiCad; a drag there moves the footprint under the pointer, and `R` turns it.
 - `R` turns the selected footprint, or the footprint of a selected pad, by 90 degrees, and `F` fits the board to the window.
 - Ctrl or Cmd with `Z` undoes, and adding Shift redoes. Ctrl or Cmd with `S` saves, even from a text field.
-- The wheel zooms at the cursor. The middle button, or Space with a drag, pans.
+- The item browser lists footprints and nets, and searches references, values, net names and text. Choosing a net, or pressing `` ` `` over copper or with an item selected, highlights the net, as in KiCad; Escape with nothing selected, or `~`, clears it.
+- The status bar shows the cursor position in the frame you choose next to it: from the page, the drill/place origin, the grid origin, or a local origin, with Y down or up. Space sets the local origin at the pointer, as in KiCad, and the picker offers it from then on. Properties shows positions in the same frame.
+- Ctrl+Shift+M (Cmd+Shift+M on a Mac) starts the measure tool, KiCad's key. Click the start, then the end; both snap to pad centres and other item anchors within 25 pixels. It shows `dx`, `dy`, the distance and the angle in the chosen frame, the numbers the `measure` command gives. A drag measures too. Escape drops a measurement in progress, and otherwise leaves the tool.
+- The wheel zooms at the cursor. The middle button, or Space with a drag, pans; Space released without a drag sets the local origin.
 
 If another program changes the file while you have unsaved edits, a banner offers to reload the file, or to keep your edits and save over it.
 

@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
 
-import { handleKey, type KeyLike } from './keys';
+import { handleKey, handleKeyUp, type KeyLike } from './keys';
 import { BoardStore } from './stores';
 import { FakeLink, FakeViewer } from './testing';
 
@@ -173,5 +173,88 @@ describe('net highlight keys', () => {
     store.setHighlight({ net: 'GND' });
     store.openBoard('other');
     expect(viewer.highlights.at(-1)).toBe('null');
+  });
+});
+
+describe('the local origin and the measure tool', () => {
+  it('space_sets_local_origin: Space puts the local origin under the pointer, as KiCad', () => {
+    expect(get(store.localOrigin)).toBeNull();
+    expect(get(store.frameChoices)).toEqual(['page', 'aux', 'grid']);
+    store.pointerAt({ x: 123, y: 456 });
+    let prevented = false;
+    expect(handleKey(key(' ', { preventDefault: () => (prevented = true) }), store)).toBe(true);
+    expect(prevented).toBe(true);
+    handleKeyUp(key(' '), store);
+    // FakeViewer: 10 px per mm.
+    expect(get(store.localOrigin)).toEqual({ x: 12.3, y: 45.6 });
+    // The picker offers it once it is set.
+    expect(get(store.frameChoices)).toEqual(['page', 'aux', 'grid', 'local']);
+    store.setFrameChoice('local');
+    expect(get(store.frame)).toEqual({ origin: [12.3, 45.6], y_up: false });
+    expect(get(store.cursor)).toEqual({ x: 0, y: 0 });
+    // Pressed again elsewhere, it moves, and the local frame with it.
+    store.pointerAt({ x: 200, y: 100 });
+    handleKey(key(' '), store);
+    handleKeyUp(key(' '), store);
+    expect(get(store.localOrigin)).toEqual({ x: 20, y: 10 });
+    expect(get(store.frame)).toEqual({ origin: [20, 10], y_up: false });
+  });
+
+  it('Space held to pan leaves the local origin where it was', () => {
+    store.pointerAt({ x: 10, y: 10 });
+    handleKey(key(' '), store);
+    store.spacePanned();
+    handleKeyUp(key(' '), store);
+    expect(get(store.localOrigin)).toBeNull();
+  });
+
+  it('Space while typing or on a button is the field’s', () => {
+    store.pointerAt({ x: 10, y: 10 });
+    for (const tagName of ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON']) {
+      expect(handleKey(key(' ', { target: { tagName } }), store)).toBe(false);
+      handleKeyUp(key(' ', { target: { tagName } }), store);
+    }
+    expect(get(store.localOrigin)).toBeNull();
+    // Off the board, there is no point to put it at.
+    store.pointerAt(null);
+    handleKey(key(' '), store);
+    handleKeyUp(key(' '), store);
+    expect(get(store.localOrigin)).toBeNull();
+  });
+
+  it('Ctrl+Shift+M starts the measure tool and Esc leaves it before the selection clears', () => {
+    store.select('a');
+    expect(handleKey(key('M', { ctrlKey: true, shiftKey: true }), store)).toBe(true);
+    expect(get(store.measure.active)).toBe(true);
+    // A ruler being drawn is dropped first, as KiCad's tool does.
+    store.measure.click(0, 0);
+    handleKey(key('Escape'), store);
+    expect(get(store.measure.active)).toBe(true);
+    expect(get(store.measure.ruler)).toBeNull();
+    handleKey(key('Escape'), store);
+    expect(get(store.measure.active)).toBe(false);
+    expect(get(store.selection)).toBe('a');
+    handleKey(key('Escape'), store);
+    expect(get(store.selection)).toBeNull();
+    // Plain M is not the tool's key.
+    handleKey(key('m'), store);
+    expect(get(store.measure.active)).toBe(false);
+  });
+});
+
+describe('keys on a checkbox', () => {
+  it('Esc on the Y up checkbox still leaves the measure tool; Space toggles the box', () => {
+    const box = { tagName: 'INPUT', type: 'checkbox' };
+    store.measure.start();
+    handleKey(key('Escape', { target: box }), store);
+    expect(get(store.measure.active)).toBe(false);
+    store.pointerAt({ x: 10, y: 10 });
+    expect(handleKey(key(' ', { target: box }), store)).toBe(false);
+    handleKeyUp(key(' ', { target: box }), store);
+    expect(get(store.localOrigin)).toBeNull();
+    // A text input still keeps its keys.
+    store.measure.start();
+    handleKey(key('Escape', { target: { tagName: 'INPUT', type: 'search' } }), store);
+    expect(get(store.measure.active)).toBe(true);
   });
 });

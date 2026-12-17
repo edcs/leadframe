@@ -250,6 +250,14 @@ impl Viewer {
             .and_then(|v| to_js(&v))
     }
 
+    /// `{x, y}`: a point in page mm (as `snap` gives it) in the frame, so a snapped point can
+    /// be measured in the frame the user chose.
+    pub fn to_frame(&self, x_mm: f64, y_mm: f64, frame_json: &str) -> Result<JsValue, JsValue> {
+        inspect::to_frame(&self.replica, x_mm, y_mm, frame_json)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
     /// `{x, y, id}` in page mm, or `undefined`: the anchor (pad centre, via centre, track end,
     /// footprint origin, ...) of an item nearest the pixel, within `radius_px` pixels of it.
     pub fn snap(&self, px_x: f64, px_y: f64, radius_px: f64) -> Result<JsValue, JsValue> {
