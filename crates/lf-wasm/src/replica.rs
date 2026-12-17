@@ -645,12 +645,14 @@ impl Replica {
         let [numbers, pads, vias, tracks] =
             NETNAME_LAYERS.map(|(name, _)| !self.hidden.contains(name));
         // The pads' text is switched in the scene, number and name each; the layer shows
-        // while either does.
+        // while either does. The vias' names are switched there too: a blind, buried or micro
+        // via shows the copper layers it spans with net names off, as KiCad's does.
         mask.pad_netnames = true;
-        mask.via_netnames = vias;
+        mask.via_netnames = true;
         mask.track_netnames = tracks;
         self.mask = mask;
         self.scene.set_pad_text(&self.board, numbers, pads);
+        self.scene.set_via_net_names(&self.board, vias);
     }
 }
 

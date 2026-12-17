@@ -1244,3 +1244,37 @@ fn a_pad_opens_the_mask_by_its_margin_only_when_drawn_as_plotted() {
     );
     assert_eq!(bounds_mm(&plotted, mask), [4.4, 4.4, 5.6, 5.6]);
 }
+
+/// `draw( const PCB_VIA* )` on `LAYER_VIA_NETNAMES`: a blind via with no net still shows the
+/// copper layers it spans; a through via with no net shows nothing.
+#[test]
+fn a_blind_via_shows_its_layer_pair_without_a_net() {
+    let names = |via_type: ViaType| {
+        let mut board = Board::new(header());
+        let mut via = Via::default();
+        via.position = pt(1.0, 1.0);
+        via.via_type = via_type;
+        if via_type != ViaType::Through {
+            via.padstack.drill.start = PcbLayerId::F_CU;
+            via.padstack.drill.end = PcbLayerId::IN1_CU;
+        }
+        via.set_width(PcbLayerId::F_CU, mm(1.0));
+        via.set_drill(mm(0.4));
+        board
+            .add_item(id(1), BoardItem::Via(Box::new(via)))
+            .unwrap();
+        let mut scene = Scene::build(&board);
+        let view = [
+            f64::from(mm(0.0)),
+            f64::from(mm(0.0)),
+            f64::from(mm(2.0)),
+            f64::from(mm(2.0)),
+        ];
+        scene.lay_out_now(&board, view, 1000.0);
+        scene
+            .mesh(RenderLayer::ViaNetnames)
+            .map_or(0, |m| m.indices().len())
+    };
+    assert_eq!(names(ViaType::Through), 0);
+    assert!(names(ViaType::Blind) > 0);
+}
