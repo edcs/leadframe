@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pad.h, pcbnew/pad.cpp (PAD::PAD, scaleInChildFrame, derivePadBoardSize, derivePadLibSize, derivePadBoardDrill, derivePadLibDrill, derivePadBoardOffset, SetPosition, GetPosition, SetSize, GetSize, SetPrimaryDrillSize, GetPrimaryDrillSize, GetOffset, CanHaveNumber, IsAperturePad, SetAttribute, SetOrientation, SetFPRelativeOrientation, GetOrientation, Flip, FlipPrimitives, mirrorChamferPositions, SetLayerSet, GetZoneLayerOverride, SetZoneLayerOverride, SetRemoveUnconnected, GetRemoveUnconnected, SetKeepTopBottom, GetKeepTopBottom, the local margin accessors), pcbnew/board_item.cpp (GetFPRelativePosition, SetFPRelativePosition), pcbnew/padstack.h (PAD_ATTRIB, PAD_PROP), pcbnew/pad.h (PAD_SIM_ELECTRICAL_TYPE) @ 2608f6001b
+// Ported from KiCad: pcbnew/pad.h, pcbnew/pad.cpp (PAD::PAD, scaleInChildFrame, derivePadBoardSize, derivePadLibSize, derivePadBoardDrill, derivePadLibDrill, derivePadBoardOffset, SetPosition, GetPosition, SetSize, GetSize, SetPrimaryDrillSize, GetPrimaryDrillSize, GetOffset, CanHaveNumber, IsAperturePad, SetAttribute, SetOrientation, SetFPRelativeOrientation, GetOrientation, GetPrimitiveLibScale, Flip, FlipPrimitives, mirrorChamferPositions, SetLayerSet, GetZoneLayerOverride, SetZoneLayerOverride, SetRemoveUnconnected, GetRemoveUnconnected, SetKeepTopBottom, GetKeepTopBottom, the local margin accessors), pcbnew/board_item.cpp (GetFPRelativePosition, SetFPRelativePosition), pcbnew/padstack.h (PAD_ATTRIB, PAD_PROP), pcbnew/pad.h (PAD_SIM_ELECTRICAL_TYPE) @ 2608f6001b
 // Deliberate differences: a pad doesn't point at its footprint, so what reads or writes the board frame takes the footprint's transform (`None` for a pad on its own, which KiCad gives no parent); flipping takes the board's layer pairing too. The pad's own `m_layer`, which nothing reads, isn't kept, nor are the caches. The net is kept by name, as the other connected items keep it. Zone layer overrides keep only the layers that aren't `ZLO_NONE`, which is what a lookup of a missing layer returns.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -395,6 +395,15 @@ impl Pad {
             }
             None => size,
         };
+    }
+
+    /// `PAD::GetPrimitiveLibScale`: the footprint's scale seen in the pad's frame, which a
+    /// custom pad's primitives take (`rebakePrimitiveToFootprint`). 1 by 1 for a pad on its
+    /// own.
+    pub fn primitive_lib_scale(&self, fp: Option<&TransformTrs>) -> (f64, f64) {
+        fp.map_or((1.0, 1.0), |t| {
+            scale_in_child_frame(t.scale_x.abs(), t.scale_y.abs(), self.lib_orientation)
+        })
     }
 
     /// `PAD::GetOffset`: the board-frame shape offset.

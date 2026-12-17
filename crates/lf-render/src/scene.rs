@@ -1807,11 +1807,13 @@ fn draw_pad_shape(
                 ..TransformTrs::default()
             };
             sink.transform = Some(frame);
+            let scale = pad.primitive_lib_scale(fp_t);
             for primitive in pad.padstack.primitives(layer) {
                 if primitive.is_proxy_item {
                     continue;
                 }
-                let mut shape = primitive.shape.clone();
+                let mut shape =
+                    lf_board::pad_shape::rebake_primitive(&primitive.shape, scale, ctx.max_error);
                 // Primitives fill whatever their own fill says and draw on the pad's layer.
                 shape.layer = layer;
                 draw_shape_on(ctx, sink, &shape, target);

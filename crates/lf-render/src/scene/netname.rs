@@ -331,7 +331,11 @@ fn draw_pad_netname(
             .iter()
             .find(|p| p.is_proxy_item && p.shape.kind == ShapeKind::Rectangle)
         {
-            let s = &number_box.shape;
+            let s = &lf_board::pad_shape::rebake_primitive(
+                &number_box.shape,
+                pad.primitive_lib_scale(t),
+                ctx.max_error,
+            );
             let centre = Vector2I::new(
                 s.start.x.wrapping_add(s.end.x) / 2,
                 s.start.y.wrapping_add(s.end.y) / 2,

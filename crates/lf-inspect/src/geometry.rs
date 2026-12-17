@@ -7,7 +7,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use lf_board::eda_text::is_stroke_font_name;
-use lf_board::pad_shape::{PadPolygon, round_rect_radius, transform_shape_to_polygon};
+use lf_board::pad_shape::{
+    PadPolygon, rebake_primitive, round_rect_radius, transform_shape_to_polygon,
+};
 use lf_board::padstack::DrillShape;
 use lf_board::pcb_dimension_update::{DimShape, dimension_drawing};
 use lf_board::pcb_text::{scaled_size, scaled_thickness};
@@ -745,11 +747,13 @@ fn pad_polygons(
         } => {
             let mut out = vec![ring(anchor)];
             let place = |p: Vector2I| p.rotate(angle) + origin;
+            let scale = pad.primitive_lib_scale(t);
             for primitive in pad.padstack.primitives(layer) {
                 if primitive.is_proxy_item {
                     continue;
                 }
-                for poly in primitive_polygons(&primitive.shape, ctx.max_error) {
+                let shape = rebake_primitive(&primitive.shape, scale, ctx.max_error);
+                for poly in primitive_polygons(&shape, ctx.max_error) {
                     out.push(ring(poly.into_iter().map(place).collect()));
                 }
             }

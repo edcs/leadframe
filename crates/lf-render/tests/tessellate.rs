@@ -770,6 +770,19 @@ fn text_that_reads_the_title_block_follows_it() {
 
 #[test]
 fn a_custom_pad_draws_its_primitives() {
+    custom_pad_primitives_scaled_by(1.0, 1.0);
+}
+
+/// `PAD::rebakePrimitiveToFootprint`: on a scaled footprint a custom pad's primitives take the
+/// footprint's scale in the pad's frame (`GetPrimitiveLibScale`), but keep their line width,
+/// which `PCB_SHAPE::GetWidth` doesn't scale for a pad's primitive.
+#[test]
+fn a_custom_pad_on_a_scaled_footprint_scales_its_primitives() {
+    custom_pad_primitives_scaled_by(2.0, 2.0);
+    custom_pad_primitives_scaled_by(2.0, 1.0);
+}
+
+fn custom_pad_primitives_scaled_by(sx: f64, sy: f64) {
     let mut board = Board::new(header());
     let mut pad = smd_pad(Vector2I::default(), 1.0, 1.0, PcbLayerId::F_CU);
     pad.padstack.set_shape(PadShape::Custom, PcbLayerId::F_CU);
@@ -794,17 +807,23 @@ fn a_custom_pad_draws_its_primitives() {
     board
         .add_owned_item(id(2), BoardItem::Pad(Box::new(pad)))
         .unwrap();
-    let fp = Footprint {
+    let mut fp = Footprint {
         pads: vec![id(2)],
         ..Footprint::default()
     };
+    fp.transform.scale_x = sx;
+    fp.transform.scale_y = sy;
     board
         .add_item(id(1), BoardItem::Footprint(Box::new(fp)))
         .unwrap();
     let scene = Scene::build(&board);
-    // The anchor's 1 mm square, and the segment's 3 mm and its round cap beyond it.
+    // The anchor, and the segment's 3 mm and its round cap beyond it: the segment's length
+    // scaled and the cap not.
     let [x0, y0, x1, y1] = bounds_mm(&scene, RenderLayer::PadCopper(PcbLayerId::F_CU));
-    assert!((x1 - 3.2).abs() < 1e-3, "right edge {x1}");
+    assert!(
+        (x1 - (3.0 * sx + 0.2)).abs() < 1e-3,
+        "right edge {x1} at {sx} by {sy}"
+    );
     assert!(x0 <= -0.2 && y0 <= -0.2 && y1 >= 0.2, "{x0} {y0} {y1}");
 }
 
