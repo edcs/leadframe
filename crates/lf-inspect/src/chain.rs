@@ -1,9 +1,11 @@
-// Ported from KiCad: libs/kimath/src/convert_shape_list_to_polygon.cpp (ConvertOutlineToPolygon: chaining pieces end to end within an epsilon, and sorting closed outlines into outlines and holes) @ 2608f6001b
-// Deliberate differences: pieces come in already flattened, as runs of points, rather than as PCB_SHAPEs whose arcs stay arcs. A run is chained to whichever loose run has an end near its last point, in the order they were given, not by KiCad's nearest-end search. Holes are found by containment (a ring inside an odd number of others is a hole of the smallest ring that holds it), not by building the polygon set and its boolean operations. A ring is never checked for crossing itself.
+// Ported from KiCad: pcbnew/convert_shape_list_to_polygon.cpp (doConvertOutlineToPolygon's chaining: findNeighbours, extendChain, free_end, close_enough, closer_to_first, processShapeSegment's turning of each piece; buildContourHierarchy, addOutlinesToPolygon and addHolesToPolygon's sorting of closed contours into outlines and holes) @ 2608f6001b
+// Deliberate differences: pieces come in already flattened, as runs of points, rather than as PCB_SHAPEs whose arcs stay arcs; a run's ends stand for the shape's start and end. The nearest-end search scans the ends sorted by x within the epsilon rather than a k-d tree, with the same order (distance, then endpoint index). A contour that meets an already chained piece is left open without the self-intersection report. Holes are found by containment (a ring inside an odd number of others is a hole of the smallest ring that holds it), not by building the polygon set and its boolean operations. A ring is never checked for crossing itself or another.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Chaining outline pieces into closed rings, and sorting rings into outlines and holes: for
 //! a footprint's courtyard here, and for the board outline.
+
+use std::collections::VecDeque;
 
 use lf_geom::flatten::Point;
 
@@ -16,33 +18,195 @@ pub struct Chained {
     pub open: Vec<Vec<Point>>,
 }
 
+/// One contour that [`chain_pieces`] built: the runs it took, in order along it, its points,
+/// and whether it closed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contour {
+    /// The indices of the runs it is made of, from the first along it to the last. The first
+    /// chained is the smallest: runs seed contours in the order they were given.
+    pub pieces: Vec<usize>,
+    /// The points in order. A closed contour doesn't repeat its first point at the end.
+    pub points: Vec<Point>,
+    pub closed: bool,
+}
+
 /// Chains open runs whose ends lie within `epsilon` of each other into closed rings. A run
 /// is turned round when its far end is the one that meets.
-pub fn chain_runs(mut runs: Vec<Vec<Point>>, epsilon: f64) -> Chained {
-    let near = |a: Point, b: Point| (a.0 - b.0).hypot(a.1 - b.1) <= epsilon;
+pub fn chain_runs(runs: Vec<Vec<Point>>, epsilon: f64) -> Chained {
     let mut out = Chained::default();
-    runs.retain(|r| !r.is_empty());
-    while let Some(mut run) = runs.pop() {
-        loop {
-            let (first, last) = (run[0], run[run.len() - 1]);
-            if run.len() > 2 && near(first, last) {
-                run.pop();
-                out.closed.push(run);
-                break;
-            }
-            let next = runs
-                .iter()
-                .position(|p| near(p[0], last) || near(p[p.len() - 1], last));
-            let Some(k) = next else {
-                out.open.push(run);
-                break;
-            };
-            let mut piece = runs.swap_remove(k);
-            if !near(piece[0], last) {
-                piece.reverse();
-            }
-            run.extend_from_slice(&piece[1..]);
+    for contour in chain_pieces(&runs, epsilon) {
+        if contour.closed {
+            out.closed.push(contour.points);
+        } else {
+            out.open.push(contour.points);
         }
+    }
+    out
+}
+
+/// `close_enough`: within `epsilon`, inclusive.
+fn close_enough(a: Point, b: Point, epsilon: f64) -> bool {
+    let (dx, dy) = (a.0 - b.0, a.1 - b.1);
+    dx * dx + dy * dy <= epsilon * epsilon
+}
+
+/// `closer_to_first`.
+fn closer_to_first(r: Point, first: Point, second: Point) -> bool {
+    let d = |p: Point| (r.0 - p.0).powi(2) + (r.1 - p.1).powi(2);
+    d(first) < d(second)
+}
+
+/// The ends of every run, sorted by x, for `findNeighbours`'s radius search.
+struct Ends {
+    /// `(point, run)`, an endpoint's index being `2 * run` for its start and `2 * run + 1` for
+    /// its end.
+    points: Vec<Point>,
+    by_x: Vec<usize>,
+}
+
+impl Ends {
+    fn new(runs: &[Vec<Point>]) -> Ends {
+        let points: Vec<Point> = runs.iter().flat_map(|r| [r[0], r[r.len() - 1]]).collect();
+        let mut by_x: Vec<usize> = (0..points.len()).collect();
+        by_x.sort_by(|a, b| points[*a].0.total_cmp(&points[*b].0));
+        Ends { points, by_x }
+    }
+
+    /// `findNeighbours`: the nearest run other than `run` with an end within `epsilon` of `p`
+    /// that isn't consumed yet, ties going to the lower endpoint index. Like the k-d tree's
+    /// radius search, the distance must be under `epsilon`.
+    fn available(&self, run: usize, p: Point, epsilon: f64, consumed: &[bool]) -> Option<usize> {
+        let lo = self
+            .by_x
+            .partition_point(|&k| self.points[k].0 < p.0 - epsilon);
+        let mut best: Option<(f64, usize)> = None;
+        for &k in &self.by_x[lo..] {
+            let q = self.points[k];
+            if q.0 > p.0 + epsilon {
+                break;
+            }
+            let candidate = k / 2;
+            if candidate == run || consumed[candidate] {
+                continue;
+            }
+            let d = (q.0 - p.0).powi(2) + (q.1 - p.1).powi(2);
+            if d >= epsilon * epsilon {
+                continue;
+            }
+            if best.is_none_or(|(bd, bk)| d < bd || (d == bd && k < bk)) {
+                best = Some((d, k));
+            }
+        }
+        best.map(|(_, k)| k / 2)
+    }
+}
+
+/// `doConvertOutlineToPolygon`'s chaining of open shapes. Each run still unchained, in the
+/// order given, seeds a contour; the contour grows at its back, then at its front, by the
+/// nearest unchained run with an end within `epsilon`, and closes when its two ends come
+/// within `epsilon`. Its points start at the first run's free end and take each run in turn,
+/// turned to follow on; a closed contour's last point, within `epsilon` of the first, is
+/// dropped. A contour of fewer than three points isn't closed.
+pub fn chain_pieces(runs: &[Vec<Point>], epsilon: f64) -> Vec<Contour> {
+    if runs.iter().any(|r| r.is_empty()) {
+        let kept: Vec<usize> = (0..runs.len()).filter(|&i| !runs[i].is_empty()).collect();
+        let sub: Vec<Vec<Point>> = kept.iter().map(|&i| runs[i].clone()).collect();
+        let mut out = chain_pieces(&sub, epsilon);
+        for c in &mut out {
+            for p in &mut c.pieces {
+                *p = kept[*p];
+            }
+        }
+        return out;
+    }
+    let ends = Ends::new(runs);
+    let start = |i: usize| runs[i][0];
+    let end = |i: usize| runs[i][runs[i].len() - 1];
+    let mut consumed = vec![false; runs.len()];
+    let mut out = Vec::new();
+    for seed in 0..runs.len() {
+        if consumed[seed] {
+            continue;
+        }
+        consumed[seed] = true;
+        let mut chain = VecDeque::from([seed]);
+        let (mut front, mut back) = (start(seed), end(seed));
+        let mut closed = false;
+        for forward in [true, false] {
+            if closed {
+                break;
+            }
+            let mut curr = if forward {
+                chain[chain.len() - 1]
+            } else {
+                chain[0]
+            };
+            let mut prev = if forward { back } else { front };
+            loop {
+                if let Some(next) = ends.available(curr, prev, epsilon, &consumed) {
+                    consumed[next] = true;
+                    if forward {
+                        chain.push_back(next);
+                    } else {
+                        chain.push_front(next);
+                    }
+                    prev = if closer_to_first(prev, start(next), end(next)) {
+                        end(next)
+                    } else {
+                        start(next)
+                    };
+                    curr = next;
+                    continue;
+                }
+                let other = if forward { front } else { back };
+                if chain.len() > 1 && close_enough(prev, other, epsilon) {
+                    closed = true;
+                }
+                if forward {
+                    back = prev;
+                } else {
+                    front = prev;
+                }
+                break;
+            }
+        }
+
+        // `free_end`: the first run's end that doesn't meet the second.
+        let first = chain[0];
+        let mut prev = match chain.get(1) {
+            Some(&second) => {
+                let gap = |p: Point| {
+                    let d = |q: Point| (p.0 - q.0).powi(2) + (p.1 - q.1).powi(2);
+                    d(start(second)).min(d(end(second)))
+                };
+                if gap(start(first)) <= gap(end(first)) {
+                    end(first)
+                } else {
+                    start(first)
+                }
+            }
+            None => start(first),
+        };
+        let mut points = vec![prev];
+        for &i in &chain {
+            let run = &runs[i];
+            if closer_to_first(prev, start(i), end(i)) {
+                points.extend_from_slice(&run[1..]);
+                prev = end(i);
+            } else {
+                points.extend(run[..run.len() - 1].iter().rev());
+                prev = start(i);
+            }
+        }
+        let closed = points.len() > 3 && close_enough(points[0], points[points.len() - 1], epsilon);
+        if closed {
+            points.pop();
+        }
+        out.push(Contour {
+            pieces: chain.into_iter().collect(),
+            points,
+            closed,
+        });
     }
     out
 }
