@@ -100,7 +100,8 @@ fn via_effective_shape(
 ) -> Shape {
     let diameter = match flash {
         Flash::Always => via.width(layer),
-        // As `GetDrillValue` reads it, with the net's class.
+        // As `GetDrillValue` reads it: the net's class is asked only when the via has no drill.
+        Flash::Never if via.drill() > 0 => via.drill(),
         Flash::Never => via.drill_value(net_class_drills(board, net)),
     };
     Shape::Circle(Circle::new(via.position, diameter / 2))

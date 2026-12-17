@@ -1041,6 +1041,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lf-connectivity"
+version = "0.0.0"
+dependencies = [
+ "lf-board",
+ "lf-geom",
+ "lf-pcb-io",
+ "rustc-hash 2.1.4",
+]
+
+[[package]]
 name = "lf-geom"
 version = "0.0.0"
 
