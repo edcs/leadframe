@@ -350,6 +350,18 @@ async fn list_nets_with_classes() {
 
     let missing = mcp.err("list_nets", json!({"net": "NOPE"})).await;
     assert_eq!(missing["code"], "not_found");
+
+    // A name search ignores case and finds the nets that contain the text.
+    let found = mcp.ok("list_nets", json!({"name_contains": "vc"})).await;
+    let found = found["nets"].as_array().unwrap();
+    assert!(found.iter().any(|n| n["name"] == "VCC"), "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|n| n["name"].as_str().unwrap().to_lowercase().contains("vc"))
+    );
+    let none = mcp.ok("list_nets", json!({"name_contains": "zzzz"})).await;
+    assert_eq!(none["nets"], json!([]));
     server.shutdown().await;
 }
 

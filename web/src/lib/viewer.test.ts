@@ -420,6 +420,12 @@ describe('inspection', () => {
     expect(one.nets).toHaveLength(1);
     expect(one.nets[0].pad_refs?.length).toBe(all.nets[0].pads);
     expect(() => viewer.nets('No such net')).toThrow();
+    const name = all.nets.find((n) => n.name.length > 2)!.name;
+    const part = name.slice(1, -1).toUpperCase();
+    const found = viewer.nets_matching(part) as NetList;
+    expect(found.nets.map((n) => n.name)).toContain(name);
+    expect(found.nets.every((n) => n.name.toLowerCase().includes(part.toLowerCase()))).toBe(true);
+    expect((viewer.nets_matching('no such net anywhere') as NetList).nets).toEqual([]);
   });
 
   it('measure_matches_server: gives the numbers the server gives for U3 and U1', () => {

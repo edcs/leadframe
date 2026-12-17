@@ -48,10 +48,14 @@
   function onpointermove(e: PointerEvent) {
     if (!pointer || !store || !viewer) return;
     const p = local(e);
+    store.hoverAt = p;
     pointer.move(p);
     const o = viewer.to_screen(0, 0);
     const s = viewer.to_screen(1, 0)[0] - o[0];
     if (s) store.cursor.set({ x: (p.x - o[0]) / s, y: (p.y - o[1]) / s });
+  }
+  function onpointerleave() {
+    if (store) store.hoverAt = null;
   }
   function onpointerup(e: PointerEvent) {
     pointer?.up(local(e));
@@ -141,6 +145,7 @@
       {onpointermove}
       {onpointerup}
       {onpointercancel}
+      {onpointerleave}
       {onwheel}
       oncontextmenu={(e) => e.preventDefault()}
     ></canvas>

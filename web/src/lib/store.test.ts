@@ -222,3 +222,27 @@ describe('conditional commands', () => {
     expect(link.commands.map((c) => c.expected_revision)).toEqual([2, 3]);
   });
 });
+
+describe('search', () => {
+  beforeEach(() => {
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 0, text: '', text_variables: {} });
+  });
+
+  it('finds footprints and texts through find, and nets by name', () => {
+    const none = store.search('  ');
+    expect(none).toEqual({ nets: [], items: [], truncated: false });
+    const r = store.search('u1');
+    expect(r.items).toEqual([{ id: 'a', kind: 'footprint', title: 'Footprint U1', note: 'x' }]);
+    expect(viewer.queries.at(-1)).toEqual({
+      text: 'u1',
+      kinds: ['footprint', 'text', 'text_box'],
+      limit: 100,
+    });
+    expect(store.search('gnd').nets.map((n) => n.name)).toEqual(['GND']);
+    expect(store.search('hello').items.map((i) => i.title)).toEqual(['Text Hello board']);
+  });
+
+  it('lists the board\'s nets once the snapshot is in', () => {
+    expect(get(store.nets).map((n) => n.name)).toEqual(['GND', 'VCC']);
+  });
+});

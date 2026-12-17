@@ -44,7 +44,7 @@
     {/if}
   {:else}
     <p>
-      Select an item on the board, or a footprint in the list. Where items overlap, choose one
+      Select an item on the board, or one in the browser. Where items overlap, choose one
       from the list that opens. Drag a footprint, or one of its pads, to move it.
     </p>
   {/if}

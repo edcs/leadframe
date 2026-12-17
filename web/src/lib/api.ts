@@ -454,6 +454,10 @@ export type Envelope = ({
 } | {
   command: "list_nets";
   /**
+   * Only the nets whose names contain this text, ignoring case. An empty list is not an error.
+   */
+  name_contains?: string | null;
+  /**
    * One net's exact name.
    */
   net?: string | null;
@@ -981,7 +985,7 @@ export type ListFootprintsCommand = {
 };
 
 /**
- * List the board's nets, sorted by name: each net's `name`, its `classes` from the project's net class assignments and patterns (`["Default"]` when none applies), and how many `pads`, `tracks` (arc tracks included) and `vias` carry it. The unnamed net isn't listed. Give `net` for that net alone, with `pad_refs`, each of its pads as `REF.PAD` (such as `U3.2`). Errors: `not_found` (no net has that name).
+ * List the board's nets, sorted by name: each net's `name`, its `classes` from the project's net class assignments and patterns (`["Default"]` when none applies), and how many `pads`, `tracks` (arc tracks included) and `vias` carry it. The unnamed net isn't listed. Give `net` for that net alone, with `pad_refs`, each of its pads as `REF.PAD` (such as `U3.2`). Give `name_contains` for the nets whose names contain that text, ignoring case. Errors: `not_found` (no net has that name).
  */
 export type ListNetsCommand = {
   /**
@@ -993,6 +997,10 @@ export type ListNetsCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * Only the nets whose names contain this text, ignoring case. An empty list is not an error.
+   */
+  name_contains?: string | null;
   /**
    * One net's exact name.
    */

@@ -220,6 +220,14 @@ impl Viewer {
             .and_then(|v| to_js(&v))
     }
 
+    /// The server's `list_nets` with `name_contains`: the nets whose names contain the text,
+    /// ignoring case, as `{nets: [...]}`; an empty list when none does.
+    pub fn nets_matching(&self, contains: &str) -> Result<JsValue, JsValue> {
+        inspect::nets_matching(&self.replica, contains)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
     /// The server's `measure`, between two ends, each a JSON point `[x, y]` (mm in the frame)
     /// or a JSON string naming an item (UUID or footprint reference): `{revision, frame,
     /// anchors, bbox_centers, gap_mm}`.

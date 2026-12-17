@@ -2,8 +2,15 @@
 // The app's state, and what the server's frames and the user's actions do to it.
 import { get, writable, type Readable } from 'svelte/store';
 
-import type { Command, Envelope, Frame, ItemDetail, Origin } from './api';
-import { choiceNote, footprintOf, PICK_LIMIT, type Candidates, type HitSummary } from './selection';
+import type { Command, Envelope, FoundItems, Frame, ItemDetail, NetInfo, NetList, Origin } from './api';
+import {
+  choiceNote,
+  footprintOf,
+  itemTitle,
+  PICK_LIMIT,
+  type Candidates,
+  type HitSummary,
+} from './selection';
 import { CommandError, type ConnectionState, type ServerFrame } from './ws';
 
 export interface LayerInfo {
@@ -21,6 +28,10 @@ export interface FootprintInfo {
   layer: string;
   pad_count: number;
 }
+
+/** What `describe` gives: `get_item`'s fields, with the item's `net` (null for none), which
+ * the generated type leaves out. */
+export type Described = ItemDetail & { net?: string | null };
 
 /** The part of the wasm `Viewer` the app uses. */
 export interface ViewerLike {
@@ -42,9 +53,15 @@ export interface ViewerLike {
   hits(px: number, py: number): HitSummary[];
   /** `get_item`'s fields for an item, in a frame (`''` for the page frame). Throws for an
    * item the board doesn't have. */
-  describe(id: string, frameJson: string): ItemDetail;
+  describe(id: string, frameJson: string): Described;
   set_selection(idsJson: string): void;
   set_highlight(json: string): void;
+  /** `find_items`: the items matching a query, in a frame (`''` for the page frame). */
+  find(queryJson: string, frameJson: string): FoundItems;
+  /** `list_nets`: every net, or with a name that one net. Throws for a net the board lacks. */
+  nets(filter?: string | null): NetList;
+  /** The nets whose names contain the text, ignoring case: `list_nets`'s `name_contains`. */
+  nets_matching(contains: string): NetList;
   to_screen(x: number, y: number): Float64Array | number[];
   preview_move(id: string, x: number, y: number): void;
   end_preview(): void;
@@ -55,11 +72,36 @@ export interface ViewerLike {
   render(): void;
 }
 
-/** What is highlighted: items brightened, a net, or both. */
+/** What is highlighted in the picture: items brightened, a net, or both. */
 export interface Highlight {
   ids?: string[];
   net?: string;
 }
+
+/** An item the search found. */
+export interface SearchItem {
+  id: string;
+  kind: string;
+  /** What the item is called: `Footprint U1`, `Text Hello`. */
+  title: string;
+  /** Its value or net, when it has one. */
+  note: string;
+}
+
+/** What a search found: nets whose names contain the query, and items whose text does. */
+export interface SearchResults {
+  nets: NetInfo[];
+  items: SearchItem[];
+  /** More items matched than are listed. */
+  truncated: boolean;
+}
+
+/** The most items a search lists. */
+export const SEARCH_LIMIT = 100;
+
+/** Item kinds that carry copper and a net, in the order KiCad's highlight looks for them
+ * under the pointer; zones are tried only when none of these is there. */
+const HIGHLIGHT_KINDS = ['pad', 'via', 'track', 'arc', 'shape'];
 
 /** What the store needs from the connection. */
 export interface Link {
@@ -118,9 +160,14 @@ export class BoardStore {
   readonly detail = writable<ItemDetail | null>(null);
   /** The frame positions are shown in; null is the page frame. */
   readonly positionFrame = writable<Frame | null>(null);
-  /** What is highlighted. The store owns it: the pick list's brightening of the entry
-   * pointed at is drawn on top of it and taken off again, leaving it as it was. */
-  readonly highlight = writable<Highlight | null>(null);
+  /** The net highlighted: its copper is brightened and the rest dimmed. The store owns it,
+   * and draws it on every change; the pick list's brightening of the entry pointed at is
+   * drawn on top and taken off again, leaving it as it was. */
+  readonly highlight = writable<{ net: string } | null>(null);
+  /** The board's nets, for the browser's Nets tab. */
+  readonly nets = writable<NetInfo[]>([]);
+  /** The pointer over the board, in canvas pixels; null when it is elsewhere. */
+  hoverAt: { x: number; y: number } | null = null;
   /** The items a click left to choose from, while the pick list is open. */
   readonly pickChoices = writable<HitSummary[] | null>(null);
   /** Each pick list entry's second line: its layer, and a track's length. */
@@ -174,6 +221,13 @@ export class BoardStore {
     };
     // Positions follow the frame chosen.
     this.positionFrame.subscribe(() => this.describeSelection());
+    // Whatever sets the highlight, it is drawn: the first call, with the store's initial
+    // value, draws nothing.
+    let first = true;
+    this.highlight.subscribe(() => {
+      if (first) first = false;
+      else this.drawHighlight(null);
+    });
   }
 
   /** Redraws, and tells overlays to follow the camera. */
@@ -247,6 +301,8 @@ export class BoardStore {
     this.announced = frame.revision;
     this.generation++;
     this.conflict.set(false);
+    // Edits move footprints and turn them; they never change what nets there are.
+    this.loadNets();
     this.refresh();
   }
 
@@ -335,6 +391,7 @@ export class BoardStore {
     this.board.set(name);
     this.closeChoices();
     this.highlight.set(null);
+    this.nets.set([]);
     this.selection.set(null);
     this.selectedFrom = null;
     this.detail.set(null);
@@ -378,10 +435,106 @@ export class BoardStore {
     this.pickAt.set(at);
   }
 
-  /** Highlights items, a net, or nothing. */
-  setHighlight(highlight: Highlight | null): void {
+  /** Highlights a net, or nothing. */
+  setHighlight(highlight: { net: string } | null): void {
     this.highlight.set(highlight);
-    this.drawHighlight(null);
+  }
+
+  /** KiCad's Highlight Net key: the net of the copper under the pointer, or failing that of
+   * the selected item. Pressed on the net already highlighted it turns the highlight off,
+   * and on no net it clears the highlight, as KiCad does. */
+  highlightKey(): void {
+    const net = this.hoveredNet() ?? this.selectedNet();
+    const now = get(this.highlight)?.net;
+    this.setHighlight(net === null || net === now ? null : { net });
+  }
+
+  /** Clears the net highlight: KiCad's Esc does when nothing is selected. */
+  clearHighlight(): void {
+    if (get(this.highlight) !== null) this.setHighlight(null);
+  }
+
+  /** The net of the first copper item under the pointer, zones last; null for none. */
+  private hoveredNet(): string | null {
+    const at = this.hoverAt;
+    if (!at) return null;
+    let hits: HitSummary[];
+    try {
+      hits = this.viewer.hits(at.x, at.y);
+    } catch {
+      return null;
+    }
+    const netOf = (kinds: string[]) => {
+      for (const hit of hits) {
+        if (!kinds.includes(hit.kind)) continue;
+        const net = this.netOfItem(hit.id);
+        if (net) return net;
+      }
+      return null;
+    };
+    return netOf(HIGHLIGHT_KINDS) ?? netOf(['zone']);
+  }
+
+  private selectedNet(): string | null {
+    const id = get(this.selection);
+    return id === null ? null : this.netOfItem(id);
+  }
+
+  private netOfItem(id: string): string | null {
+    try {
+      return this.viewer.describe(id, '').net || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Reads the board's nets again. */
+  private loadNets(): void {
+    try {
+      this.nets.set(this.viewer.nets(null).nets);
+    } catch {
+      this.nets.set([]);
+    }
+  }
+
+  /**
+   * Searches the board: items whose reference, value or text contains the query, found by
+   * `find_items`, and the nets whose names do, by `list_nets`. Footprints and free text only; a footprint's
+   * fields are found through it.
+   */
+  search(query: string): SearchResults {
+    const q = query.trim();
+    if (!q) return { nets: [], items: [], truncated: false };
+    let nets: NetInfo[] = [];
+    try {
+      nets = this.viewer.nets_matching(q).nets;
+    } catch {
+      // No net list: the items are still searched.
+    }
+    let found: FoundItems;
+    try {
+      found = this.viewer.find(
+        JSON.stringify({ text: q, kinds: ['footprint', 'text', 'text_box'], limit: SEARCH_LIMIT }),
+        '',
+      );
+    } catch {
+      return { nets, items: [], truncated: false };
+    }
+    const footprints = get(this.footprints);
+    const items = found.items.map((item): SearchItem => {
+      const fp = item.kind === 'footprint' ? footprints.find((f) => f.id === item.id) : undefined;
+      if (fp) {
+        return { id: item.id, kind: item.kind, title: `Footprint ${fp.reference}`, note: fp.value };
+      }
+      let title = item.kind;
+      try {
+        title = itemTitle(this.viewer.describe(item.id, ''), footprints);
+      } catch {
+        // An item gone since the search: listed by its kind.
+      }
+      return { id: item.id, kind: item.kind, title, note: item.net ?? '' };
+    });
+    return { nets, items, truncated: found.truncated };
   }
 
   /** Brightens the entry the user points at, as KiCad's menu does, over the highlight; null
@@ -393,15 +546,25 @@ export class BoardStore {
   /** Draws the highlight, with `extra` brightened too. */
   private drawHighlight(extra: string | null): void {
     const h = get(this.highlight);
-    const ids = [...(h?.ids ?? []), ...(extra === null ? [] : [extra])];
     const shown: Highlight = {};
-    if (ids.length) shown.ids = ids;
-    if (h?.net) shown.net = h.net;
+    if (extra !== null) shown.ids = [extra];
+    if (h) shown.net = h.net;
     try {
-      this.viewer.set_highlight(ids.length || h?.net ? JSON.stringify(shown) : 'null');
+      this.viewer.set_highlight(extra !== null || h ? JSON.stringify(shown) : 'null');
     } catch {
-      // An item went away while the list was open: draw the highlight alone.
-      if (extra !== null) this.drawHighlight(null);
+      if (extra !== null) {
+        // An item went away while the list was open: draw the highlight alone.
+        this.drawHighlight(null);
+        return;
+      }
+      // The viewer refused the highlight and still draws the one before it: take it off,
+      // so what is drawn is what the store holds.
+      try {
+        this.viewer.set_highlight('null');
+      } catch {
+        // Nothing more to do.
+      }
+      if (h) this.highlight.set(null);
     }
     this.invalidate();
   }

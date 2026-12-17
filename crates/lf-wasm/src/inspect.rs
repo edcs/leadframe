@@ -262,11 +262,24 @@ pub fn find(replica: &Replica, query: &str, frame: &str) -> Result<Value, String
     Ok(out)
 }
 
+/// `list_nets` with `name_contains`: the nets whose names contain `contains`, ignoring case;
+/// none matching is an empty list.
+pub fn nets_matching(replica: &Replica, contains: &str) -> Result<Value, String> {
+    let board = replica.board();
+    let inspector = replica.scene().inspector(board);
+    to_value(&net_list_with(
+        board,
+        |n| inspector.net_classes(n),
+        None,
+        Some(contains),
+    ))
+}
+
 /// `list_nets`: the nets with their classes, or the one net called `filter` with its pads.
 pub fn nets(replica: &Replica, filter: Option<&str>) -> Result<Value, String> {
     let board = replica.board();
     let inspector = replica.scene().inspector(board);
-    let list = net_list_with(board, |n| inspector.net_classes(n), filter);
+    let list = net_list_with(board, |n| inspector.net_classes(n), filter, None);
     if let Some(name) = filter
         && list.nets.is_empty()
     {
