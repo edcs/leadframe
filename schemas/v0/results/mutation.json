@@ -109,7 +109,7 @@
   "description": "The result of every command that changes the board: `move_footprint`, `rotate_footprint`, `batch`, `undo` and `redo`.",
   "properties": {
     "changed": {
-      "description": "The top-level items that changed. A change to a pad or field shows as its footprint.",
+      "description": "The top-level items that changed, with those whose net the change spread through copper. A change to a pad or field shows as its footprint.",
       "items": {
         "$ref": "#/$defs/ItemSummary"
       },

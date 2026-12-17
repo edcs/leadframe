@@ -50,8 +50,10 @@ pub struct ReadWarning {
     /// got, read as the Rescue layer), `pad_orphaned_net` (a pad whose legacy net number and
     /// net name disagree, read with no net), `legacy_stroked_fill_kept` (an old zone fill drawn
     /// with a stroke, kept as written where KiCad grows it), `fill_segments_dropped` (an old
-    /// zone fill made of segments, left out where KiCad turns it into polygons) or
-    /// `stray_temp_file` (temporary files beside the board that a save left behind). A save
+    /// zone fill made of segments, left out where KiCad turns it into polygons),
+    /// `net_reassigned` (a track, arc, via or copper shape given the net of the pads its copper
+    /// joins, as KiCad gives it when it reads a board) or `stray_temp_file` (temporary files
+    /// beside the board that a save left behind). A save
     /// adds `embedded_font_not_saved` (font files embedded in a board whose `embedded_fonts`
     /// is off, left out of the file).
     pub kind: String,
@@ -237,7 +239,8 @@ pub struct ItemSummary {
 pub struct Mutation {
     /// The board's revision afterwards. A command that changes nothing leaves it as it was.
     pub revision: u64,
-    /// The top-level items that changed. A change to a pad or field shows as its footprint.
+    /// The top-level items that changed, with those whose net the change spread through copper.
+    /// A change to a pad or field shows as its footprint.
     pub changed: Vec<ItemSummary>,
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]

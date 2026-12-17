@@ -991,6 +991,7 @@ version = "0.0.0"
 dependencies = [
  "lf-board",
  "lf-commit",
+ "lf-connectivity",
  "lf-geom",
  "lf-inspect",
  "lf-pcb-io",

@@ -27,7 +27,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use lf_conformance::oracle::{
-    REQUIRE_ORACLE_VAR, cli_version, find_cli_from_env, require_oracle_from_env,
+    REQUIRE_ORACLE_VAR, cli_version, find_cli_from_env, require_oracle_from_env, upgrade_bytes,
 };
 use lf_server::{Config, Server};
 use serde_json::{Value, json};
@@ -200,6 +200,89 @@ async fn saved_file_passes_oracle() {
         saved.len(),
         upgraded.len()
     );
+}
+
+/// A move that puts R1's pad on a loose track gives the track R1's net, and the saved file holds
+/// it: KiCad, which spreads nets when it reads a board, changes nothing when it upgrades the file.
+/// The same board saved with R1 moved but no net spread gets the same nets from KiCad.
+#[tokio::test]
+async fn saved_nets_pass_oracle() {
+    let Some(cli) = find_cli_from_env() else {
+        assert!(
+            !require_oracle_from_env(),
+            "no kicad-cli found and {REQUIRE_ORACLE_VAR} is set"
+        );
+        println!("skipped: no kicad-cli (set LEADFRAME_KICAD_CLI or install kicad-nightly)");
+        return;
+    };
+    println!("oracle: {}", cli_version(&cli).unwrap());
+    let fixture = workspace("crates/lf-api/tests/fixtures/loose_track.kicad_pcb");
+    let board = fixture.file_name().unwrap().to_str().unwrap();
+    let dir = scratch_with("saved_nets_pass_oracle", &fixture);
+
+    let server = serve(&dir).await;
+    let mut mcp = Mcp::connect(&server).await;
+    mcp.ok("open_board", json!({"path": board})).await;
+    let moved = mcp
+        .ok(
+            "move_footprint",
+            json!({"id": "R1", "x": 121.0, "y": 100.0}),
+        )
+        .await;
+    assert_eq!(moved["changed"].as_array().unwrap().len(), 2, "{moved}");
+    mcp.ok("save", json!({})).await;
+    server.shutdown().await;
+
+    let root = workspace("");
+    let saved = std::fs::read_to_string(dir.join("project").join(board)).unwrap();
+    let upgraded = upgrade_bytes(&root, saved.as_bytes(), &cli).unwrap();
+    assert!(
+        upgraded == saved,
+        "kicad-cli upgrade --force changed the saved file ({} -> {} bytes)",
+        saved.len(),
+        upgraded.len()
+    );
+
+    // The move alone, with the nets as the file had them.
+    let mut unspread = lf_pcb_io::read_board(&std::fs::read_to_string(&fixture).unwrap()).unwrap();
+    let r1 = lf_api::resolve_footprint(&unspread, "R1").unwrap();
+    unspread
+        .set_footprint_position(&r1, lf_geom::Vector2I::new(121_000_000, 100_000_000))
+        .unwrap();
+    let unspread = lf_pcb_io::save_board(&unspread).unwrap();
+    let ours = lf_pcb_io::read_board(&saved).unwrap();
+    let theirs =
+        lf_pcb_io::read_board(&upgrade_bytes(&root, unspread.as_bytes(), &cli).unwrap()).unwrap();
+    let track = lf_board::Kiid::parse("00000000-0000-4000-8000-000000000020").unwrap();
+    let net = |board: &lf_board::Board| board.item(&track).unwrap().net().map(str::to_string);
+    assert_eq!(net(&lf_pcb_io::read_board(&unspread).unwrap()), None);
+    assert_eq!(
+        net(&ours).as_deref(),
+        Some("A"),
+        "the move gives the track a net"
+    );
+    let mut compared = 0;
+    for (id, item) in ours.items() {
+        let other = theirs
+            .item(id)
+            .unwrap_or_else(|| panic!("KiCad has no item {id}"));
+        assert_eq!(item.net(), other.net(), "the net of item {id}");
+        compared += 1;
+    }
+    assert_eq!(compared, theirs.items().count());
+}
+
+/// A project folder in `target/tmp/` holding a copy of `board`.
+fn scratch_with(name: &str, board: &Path) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-acceptance")
+        .join(name);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    std::fs::copy(board, dir.join("project").join(board.file_name().unwrap())).unwrap();
+    dir
 }
 
 /// A project folder in `target/tmp/` holding copies of the given boards (and their project

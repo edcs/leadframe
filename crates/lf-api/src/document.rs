@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use lf_board::net_settings::NetSettings;
 use lf_board::{Board, BoardChild, BoardItem, EmbeddedFileType, ItemId, ProjectSettings};
 use lf_commit::History;
+use lf_connectivity::Connectivity;
 use lf_geom::EdaAngle;
 use lf_inspect::Inspector;
 use lf_pcb_io::{WriteError, read_board, read_board_reporting, save_board};
@@ -45,6 +46,9 @@ pub struct Document {
     /// What the reader left out of the file or changed, as KiCad's reader does, by kind. Set
     /// when it is opened. Saving writes the board as read, without these.
     pub warnings: Vec<ReadWarning>,
+    /// What the board's copper joins, current with the board. Built when the board is read,
+    /// spreading nets as KiCad does; every edit, undo and redo brings it up to date.
+    pub(crate) connectivity: Connectivity,
     /// The query index of the board, with the project's net settings and text variables. It is
     /// built on a thread of its own from a copy of the board taken at open, so opening doesn't
     /// wait for it; [`Document::inspector`] does. Every change the document makes (commits, undo
@@ -151,9 +155,8 @@ impl Document {
     ) -> Result<Document, ApiError> {
         let text = String::from_utf8(bytes.clone())
             .map_err(|_| ApiError::io(format!("{} is not UTF-8 text", path.display())))?;
-        let (board, drops) = read_board_reporting(&text)
+        let (mut board, drops) = read_board_reporting(&text)
             .map_err(|e| ApiError::io(format!("can't read {}: {e}", path.display())))?;
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut warnings: Vec<ReadWarning> = drops.into_iter().map(ReadWarning::from).collect();
         // A save that died part way leaves its temporary file. Someone else's save may still be
         // writing one, so they are reported, never removed.
@@ -184,6 +187,16 @@ impl Document {
                     Err(_) => None,
                 }
             };
+        // `BOARD::BuildConnectivity`, as KiCad does when it loads a board: nets spread through
+        // copper. The board isn't marked as changed, but the copy the index takes and the round
+        // trip below see the new nets, and a save writes them.
+        let (connectivity, spread) = Connectivity::load_on(&mut board, ENGINE_THREADS);
+        if !spread.is_empty() {
+            warnings.push(ReadWarning {
+                kind: WARN_NET_REASSIGNED.to_string(),
+                count: spread.len() as u64,
+            });
+        }
         // The index builds while the round trip below checks the board.
         let (nets, variables) = index_settings(project.as_ref());
         let index = QueryIndex::start(&board, nets, variables, hook);
@@ -198,6 +211,7 @@ impl Document {
             disk_hash: sha256(&bytes),
             lossy,
             warnings,
+            connectivity,
             index,
         })
     }
@@ -223,6 +237,11 @@ impl Document {
             let (nets, variables) = index_settings(self.project.as_ref());
             Inspector::with_text_variables(&self.board, nets, variables)
         })
+    }
+
+    /// What the board's copper joins.
+    pub fn connectivity(&self) -> &Connectivity {
+        &self.connectivity
     }
 
     /// True once the query index is ready, so [`Document::inspector`] returns at once.
@@ -337,12 +356,21 @@ impl Document {
     }
 }
 
+/// The threads the connectivity engine uses. More make opening VCU118 about 0.2 s faster, but
+/// the memory each thread frees stays with the process: a server holding it opened has used a
+/// sixth more, and edits gain nothing.
+const ENGINE_THREADS: usize = 1;
+
 /// The project's net settings and text variables, as the query index takes them.
 fn index_settings(project: Option<&ProjectSettings>) -> (NetSettings, BTreeMap<String, String>) {
     project.map_or_else(Default::default, |p| {
         (p.net_settings.clone(), p.text_variables.clone())
     })
 }
+
+/// Items whose net the board was opened with changed, because copper joins them to another
+/// net's pads, as KiCad changes them when it reads a board.
+pub const WARN_NET_REASSIGNED: &str = "net_reassigned";
 
 /// A temporary file beside the board that a save left behind, found when the board was read.
 pub const WARN_STRAY_TEMP_FILE: &str = "stray_temp_file";

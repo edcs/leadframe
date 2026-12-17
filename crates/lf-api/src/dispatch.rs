@@ -345,7 +345,7 @@ impl Document {
                 })?;
                 self.dirty = true;
                 let ids: Vec<ItemId> = applied.changes.iter().map(|c| c.id).collect();
-                self.index_changed(&ids);
+                self.follow_recorded(&ids);
                 self.changed(&applied.changes, origin, &InFrame::page(&self.board))
             }
             Command::Redo => {
@@ -368,7 +368,7 @@ impl Document {
                     .iter()
                     .map(|c| c.id)
                     .collect();
-                self.index_changed(&ids);
+                self.follow_recorded(&ids);
                 let applied = self.history.latest().map_or(&[][..], |c| &c.changes);
                 self.changed(applied, origin, &InFrame::page(&self.board))
             }
@@ -520,18 +520,52 @@ impl Document {
             return Ok((to_json(&mutation)?, None));
         }
         let commit = Commit::new(message, origin.clone(), changes);
-        self.history
-            .commit(&mut self.board, commit)
+        let Document {
+            history,
+            board,
+            connectivity,
+            ..
+        } = self;
+        // `BOARD_COMMIT::Push`: the engine follows the edit and spreads nets, and the items
+        // whose net changed join the commit.
+        history
+            .commit_with(board, commit, |board, ids| {
+                let (spread, old) = connectivity.commit_with_old_nets(board, ids);
+                spread
+                    .into_iter()
+                    .zip(old)
+                    .filter_map(|(change, old)| {
+                        let after = board.item(&change.id)?.clone();
+                        let mut before = after.clone();
+                        before.set_net(old);
+                        Some(Change {
+                            id: change.id,
+                            before: Some(before),
+                            after: Some(after),
+                        })
+                    })
+                    .collect()
+            })
             .map_err(|e| ApiError::internal(format!("the change was refused: {e}")))?;
-        // What was recorded, with the generated tables the commit rebuilt.
+        // What was recorded, with the nets that spread and the generated tables the commit
+        // rebuilt.
         let applied = self
             .history
             .latest()
             .map_or_else(Vec::new, |c| c.changes.clone());
         self.dirty = true;
         let ids: Vec<ItemId> = applied.iter().map(|c| c.id).collect();
-        self.index_changed(&ids);
+        let flashed = self.connectivity.take_flash_changes();
+        self.index_changed(&[ids, flashed].concat());
         self.changed(&applied, origin, at)
+    }
+
+    /// Brings the engine and the query index up to date after an undo or a redo changed the
+    /// items `ids`. The step restored the nets it recorded, so none spread.
+    fn follow_recorded(&mut self, ids: &[ItemId]) {
+        self.connectivity.update(&self.board, ids);
+        let flashed = self.connectivity.take_flash_changes();
+        self.index_changed(&[ids, &flashed].concat());
     }
 
     /// The result and change set of changes now on the board. The result is in the frame; the
