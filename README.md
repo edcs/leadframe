@@ -61,15 +61,15 @@ These figures come from a release build of `leadframe` on a Fedora machine with 
 
 | Action | Time |
 | --- | --- |
-| Open the board, with the lossy-save check | 3.9 s |
+| Open the board, with the lossy-save check | 2.8 s |
 | Move one footprint | under 1 ms |
 | A batch of 20 moves | 8 ms |
-| Undo that batch | 6 ms |
+| Undo that batch | 7 ms |
 | `find_items` over the whole board, 10,000 items | 26 ms |
 
 The server used about 870 MiB once the board was open, and peaked at about 1,310 MiB while three `render_png` calls ran at once.
 
-The command times are round trips over MCP to a local server. The `find_items` figure is the query core's own, from `cargo test --release -p lf-inspect --test perf -- --ignored`. `cargo test --release -p lf-render --test render -- --ignored vcu118_footprint_move_time` times what a move costs the scene and the query index; with `LEADFRAME_PERF=1` it fails when the median passes 1.5 ms.
+The command times are round trips over MCP to a local server. About half a second of the open time goes on the query index that `find_items`, hit testing and selection use. The `find_items` figure is the query core's own, from `cargo test --release -p lf-inspect --test perf -- --ignored`. `cargo test --release -p lf-render --test render -- --ignored vcu118_footprint_move_time` times what a move costs the scene and the query index; with `LEADFRAME_PERF=1` it fails when the median passes 1.5 ms.
 
 In the browser, `pnpm -C web browser:perf` times the viewer's calls on VCU118, on the same machine, in headless Chromium. Chromium there draws through a software rasteriser, so the figures cover the CPU side of each call and say nothing about frame rates on a real GPU.
 
