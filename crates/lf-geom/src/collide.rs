@@ -101,11 +101,19 @@ impl Outline {
     }
 }
 
-/// The chain as `SHAPE_LINE_CHAIN` holds it once each arc is appended: the points of each arc
-/// cut into a polyline at the error a chain uses, the arcs kept beside them. A caller that
-/// fills or strokes a chain's points reads them from here.
+/// The points of a chain once each arc is cut into the polyline `Append( SHAPE_ARC )` makes,
+/// as a chain of plain points with no arcs attached. A caller that strokes a chain's points, or
+/// reads its ends, takes them from here. It is a plain chain, so it cannot be cut again: fill
+/// the original chain, not this one.
 pub fn polyline_of(chain: &ShapeLineChain) -> ShapeLineChain {
-    Outline::new(chain, false).chain
+    let cut = Outline::new(chain, false).chain;
+    ShapeLineChain {
+        shapes: vec![(-1, -1); cut.points.len()],
+        points: cut.points,
+        arcs: Vec::new(),
+        closed: cut.closed,
+        width: cut.width,
+    }
 }
 
 /// `SHAPE_LINE_CHAIN::Append( VECTOR2I )`: a point that repeats the last is dropped.

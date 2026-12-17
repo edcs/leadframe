@@ -574,3 +574,146 @@ fn a_via_without_a_drill_takes_the_default_class_drill() {
     via.set_drill(300_000);
     assert_eq!(hole(&via), 150_000);
 }
+
+// A filled polygon with arcs is filled as the plain outline is.
+
+/// A closed outline of the centre and one arc of `sweep` degrees from (10 mm, 0).
+fn sector_chain(sweep: f64) -> ShapeLineChain {
+    let mut chain = ShapeLineChain::new();
+    chain.append(v(0, 0));
+    chain.append_arc(arc_from_center(v(0, 0), v(10 * MM, 0), EdaAngle(sweep), 0));
+    chain.set_closed(true);
+    chain
+}
+
+/// Whether a probe is clearly inside the sector, clearly outside, or too near an edge to say.
+fn sector_answer(sweep: f64, p: Vector2I) -> Option<bool> {
+    let (x, y) = (f64::from(p.x) / 1e6, f64::from(p.y) / 1e6);
+    let r = x.hypot(y);
+    if (r - 10.0).abs() < 0.1 || r < 0.2 || x.abs() < 0.1 || y.abs() < 0.1 {
+        return None;
+    }
+    let mut angle = y.atan2(x).to_degrees();
+    if angle < 0.0 {
+        angle += 360.0;
+    }
+    Some(r < 10.0 && angle < sweep)
+}
+
+fn check_fill(name: &str, sweep: f64, fill: &Shape, plain: &Shape) {
+    for i in -12..=12 {
+        for j in -12..=12 {
+            let p = mm(f64::from(i) + 0.37, f64::from(j) + 0.21);
+            assert_eq!(
+                fill.collides_point(p),
+                plain.collides_point(p),
+                "{name}: {p:?} differs from the plain outline"
+            );
+            if let Some(inside) = sector_answer(sweep, p) {
+                assert_eq!(fill.collides_point(p), inside, "{name}: {p:?}");
+            }
+        }
+    }
+    // The points a corrupt outline got wrong.
+    if sweep == 90.0 {
+        for p in [mm(6.0, 6.0), mm(8.0, 3.0), mm(5.0, 6.0)] {
+            assert!(fill.collides_point(p), "{name}: {p:?}");
+        }
+    }
+}
+
+#[test]
+fn a_filled_polygon_with_arcs_is_the_outline_it_was_given() {
+    for (name, sweep) in [
+        ("quarter", 90.0),
+        ("half", 180.0),
+        ("three quarters", 270.0),
+    ] {
+        let chain = sector_chain(sweep);
+        let plain = Shape::simple(chain.clone());
+        let mut s = copper_shape(ShapeKind::Poly);
+        s.stroke.width = 0;
+        s.fill = FillMode::FilledShape;
+        s.poly.add_outline(chain.clone());
+        let parts = shape_parts(s);
+        assert_eq!(parts.len(), 1, "{name}");
+        check_fill(&format!("{name} shape"), sweep, &parts[0], &plain);
+
+        // The same outline as a primitive of a custom pad.
+        let mut pad = Pad::default();
+        pad.set_attribute(PadAttrib::Smd);
+        pad.set_layer_set(LayerSet::from_layers(&[F_CU]));
+        pad.padstack.set_shape(PadShape::Custom, F_CU);
+        pad.padstack.set_anchor_shape(PadShape::Rectangle, F_CU);
+        pad.padstack.set_size(v(1, 1), F_CU);
+        let mut primitive = copper_shape(ShapeKind::Poly);
+        primitive.stroke.width = 0;
+        primitive.fill = FillMode::FilledShape;
+        primitive.poly.add_outline(chain);
+        pad.padstack.add_primitive(
+            PadPrimitive {
+                shape: primitive,
+                is_proxy_item: false,
+            },
+            F_CU,
+        );
+        let shape = effective_shape(
+            &board(),
+            &BoardItem::Pad(Box::new(pad)),
+            None,
+            F_CU,
+            Flash::Always,
+        )
+        .unwrap();
+        check_fill(&format!("{name} pad"), sweep, &shape, &plain);
+    }
+}
+
+// An old board carries its net classes, and a via with no drill takes its net's.
+
+const OLD_BOARD: &str = r#"(kicad_pcb (version 20171130) (host pcbnew 5.1.0)
+  (general (thickness 1.6))
+  (page A4)
+  (layers (0 F.Cu signal) (31 B.Cu signal))
+  (net 0 "")
+  (net 1 "WIDE")
+  (net 2 "TINY")
+  (net 3 "PLAIN")
+  (net_class Default "This is the default net class."
+    (clearance 0.2) (trace_width 0.25) (via_dia 0.8) (via_drill 0.5)
+    (uvia_dia 0.3) (uvia_drill 0.1) (diff_pair_width 0.2) (diff_pair_gap 0.25))
+  (net_class Big ""
+    (clearance 0.2) (trace_width 0.25) (via_dia 1.2) (via_drill 0.9)
+    (uvia_dia 0.3) (uvia_drill 0.1) (diff_pair_width 0.2) (diff_pair_gap 0.25)
+    (add_net WIDE))
+  (net_class Small ""
+    (clearance 0.2) (trace_width 0.25) (via_dia 0.6) (via_drill 0.3)
+    (uvia_dia 0.3) (uvia_drill 0.1) (diff_pair_width 0.2) (diff_pair_gap 0.25)
+    (add_net TINY))
+  (via (at 1 1) (size 1.2) (layers F.Cu B.Cu) (net 1))
+  (via (at 2 2) (size 0.6) (layers F.Cu B.Cu) (net 2))
+  (via (at 3 3) (size 0.8) (layers F.Cu B.Cu) (net 3))
+  (via (at 4 4) (size 0.8) (drill 0.35) (layers F.Cu B.Cu) (net 1))
+)"#;
+
+#[test]
+fn a_drillless_via_takes_the_drill_of_its_own_net_class() {
+    let board = lf_pcb_io::read_board(OLD_BOARD).unwrap();
+    let hole = |at: Vector2I| {
+        let item = board
+            .items()
+            .map(|(_, item)| item)
+            .find(|item| matches!(item, BoardItem::Via(v) if v.position == at))
+            .expect("via");
+        match effective_shape(&board, item, None, F_CU, Flash::Never).unwrap() {
+            Shape::Circle(c) => 2 * c.radius,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(hole(mm(1.0, 1.0)), 900_000);
+    assert_eq!(hole(mm(2.0, 2.0)), 300_000);
+    // A net in no class has the default class's.
+    assert_eq!(hole(mm(3.0, 3.0)), 500_000);
+    // A drill of its own wins.
+    assert_eq!(hole(mm(4.0, 4.0)), 350_000);
+}

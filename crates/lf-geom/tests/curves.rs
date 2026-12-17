@@ -76,6 +76,9 @@ fn a_chain_with_an_arc_gives_the_polyline_its_arc_is_cut_to() {
     assert!(flat.points.contains(&arc.start));
     assert!(flat.points.contains(&arc.end));
     assert!(flat.closed);
+    // Plain points: cut once, so nothing can cut them again.
+    assert!(flat.arcs.is_empty());
+    assert!(flat.shapes.iter().all(|s| *s == (-1, -1)));
     // Every cut point lies on the circle, within the error of the cut.
     for p in &flat.points[1..] {
         let r = f64::from(p.x).hypot(f64::from(p.y));

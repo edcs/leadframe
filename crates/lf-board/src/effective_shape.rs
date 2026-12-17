@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pad.cpp (PAD::GetEffectiveShape, PAD::BuildEffectiveShapes, PAD::buildEffectiveShape), pcbnew/pcb_track.cpp (PCB_TRACK::GetEffectiveShape, PCB_VIA::GetEffectiveShape, PCB_ARC::GetEffectiveShape, PCB_VIA::GetDrillValue), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetEffectiveShape), common/eda_shape.cpp (EDA_SHAPE::makeEffectiveShapes, GetRadius, CalcArcAngles, GetArcAngle, buildBezierToSegmentsPointsList, buildShapeEllipse), libs/kimath/src/geometry/roundrect.cpp (ROUNDRECT::TransformToPolygon) @ 2608f6001b
-// Deliberate differences: only copper layers are built. A solder mask layer would need the mask expansion, and a pad on `Edge_Cuts` gives its hole, which the connectivity engine never asks for; both answer `None`, as does `UNDEFINED_LAYER`, whose via diameter needs the board's copper count. `Flash::Default` is not ported: a caller asks `pad_flashes` or `via_flashes` and passes `Always` or `Never`. A pad is given the layer it is asked about, where KiCad builds one shape per unique layer of the padstack and maps the layer to it; `PADSTACK::CopperLayer` does the same mapping inside every accessor. A via with no drill of its own takes the drill of the board's default net class, where `GetDrillValue` takes the class of the via's net: the board model holds no net's class assignment, so a via on a net with a class of its own, in a board that gives that class another via drill, gives a different hole. The maximum error is the board's own (`legacy.max_error`). A pad's size and `IsRound` read the board frame through the footprint's transform, and its corner radius the library frame, as `PAD::GetSize` and `PADSTACK::RoundRectRadius` do. A shape's width isn't scaled by a footprint (`fpScaleLinear`), a custom pad's primitives included, and those primitives get no line endings, as `MakeEffectiveShapes` has none. The fill of a rounded rectangle shape is cut at the error a chain cuts its arcs to, where `ROUNDRECT::TransformToPolygon` cuts it at a fifth of the board's error. A shape's arc centre is worked out from its three points where KiCad keeps the one it computed at load.
+// Deliberate differences: only copper layers are built. A solder mask layer would need the mask expansion, and a pad on `Edge_Cuts` gives its hole, which the connectivity engine never asks for; both answer `None`, as does `UNDEFINED_LAYER`, whose via diameter needs the board's copper count. `Flash::Default` is not ported: a caller asks `pad_flashes` or `via_flashes` and passes `Always` or `Never`. A pad is given the layer it is asked about, where KiCad builds one shape per unique layer of the padstack and maps the layer to it; `PADSTACK::CopperLayer` does the same mapping inside every accessor. A via with no drill of its own takes the drill of its net's first class that sets one, then the default class's, from the classes and `add_net` assignments the board file carries (an old board); a class that only the project file holds (`.kicad_pro`) is not known to the board, so it is not seen. The maximum error is the board's own (`legacy.max_error`). A pad's size and `IsRound` read the board frame through the footprint's transform, and its corner radius the library frame, as `PAD::GetSize` and `PADSTACK::RoundRectRadius` do. A shape's width isn't scaled by a footprint (`fpScaleLinear`), a custom pad's primitives included, and those primitives get no line endings, as `MakeEffectiveShapes` has none. The fill of a rounded rectangle shape is cut at the error a chain cuts its arcs to, where `ROUNDRECT::TransformToPolygon` cuts it at a fifth of the board's error. A shape's arc centre is worked out from its three points where KiCad keeps the one it computed at load.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The copper of a pad, track, arc, via or copper shape, as the shapes KiCad's connectivity
@@ -13,6 +13,7 @@ use lf_geom::{
 };
 
 use crate::Shape as PcbShape;
+use crate::net_settings::NetSettings as NetClassSettings;
 use crate::pad_shape::{effective_hole_segment, is_round, round_rect_radius, shape_pos};
 use crate::padstack::PadShape;
 use crate::pcb_shape::FillMode;
@@ -63,7 +64,7 @@ pub fn effective_shape(
             a.track.end,
             a.track.width,
         )),
-        BoardItem::Via(via) => Some(via_effective_shape(board, via, layer, flash)),
+        BoardItem::Via(via) => Some(via_effective_shape(board, via, item.net(), layer, flash)),
         BoardItem::Shape(s) if is_copper_layer(s.layer) => Some(Shape::Compound(
             shapes_with_line_endings(s, s.width(None), max_error),
         )),
@@ -90,16 +91,57 @@ fn arc_effective_shape(start: Vector2I, mid: Vector2I, end: Vector2I, width: i32
 }
 
 /// `PCB_VIA::GetEffectiveShape` on a copper layer: the ring's circle, or the hole's.
-fn via_effective_shape(board: &Board, via: &Via, layer: PcbLayerId, flash: Flash) -> Shape {
+fn via_effective_shape(
+    board: &Board,
+    via: &Via,
+    net: Option<&str>,
+    layer: PcbLayerId,
+    flash: Flash,
+) -> Shape {
     let diameter = match flash {
         Flash::Always => via.width(layer),
-        // As `GetDrillValue` reads it, with the board's default net class.
-        Flash::Never => {
-            let class = &board.design_settings.net_settings.default_netclass;
-            via.drill_value((class.via_drill, class.microvia_drill))
-        }
+        // As `GetDrillValue` reads it, with the net's class.
+        Flash::Never => via.drill_value(net_class_drills(board, net)),
     };
     Shape::Circle(Circle::new(via.position, diameter / 2))
+}
+
+/// The via drill and microvia drill of a net's effective class, as `GetEffectiveNetClass`
+/// gives them: the first of the net's classes that sets one, else the default class's. A
+/// class is assigned to a net by the board file's own `add_net`, as in an old board.
+fn net_class_drills(board: &Board, net: Option<&str>) -> (Option<i32>, Option<i32>) {
+    let nets = &board.design_settings.net_settings;
+    let default = &nets.default_netclass;
+    let mut classes = vec![default.clone()];
+    classes.extend(nets.netclasses.iter().cloned());
+    let mut settings = NetClassSettings {
+        classes,
+        ..NetClassSettings::default()
+    };
+    // The board stores each pair as (net, class); the resolver takes classes by net.
+    for (net_name, class) in &nets.netclass_patterns {
+        settings
+            .assignments
+            .entry(net_name.clone())
+            .or_default()
+            .push(class.clone());
+    }
+    let names = settings.effective_classes(net.unwrap_or(""));
+    let find = |name: &str| {
+        if name == default.name {
+            Some(default)
+        } else {
+            nets.netclasses.iter().rev().find(|c| c.name == name)
+        }
+    };
+    let pick = |get: fn(&crate::project::NetClass) -> Option<i32>| {
+        names
+            .iter()
+            .filter_map(|n| find(n))
+            .find_map(get)
+            .or_else(|| get(default))
+    };
+    (pick(|c| c.via_drill), pick(|c| c.microvia_drill))
 }
 
 /// `PAD::GetEffectiveShape` on a copper layer.
@@ -464,7 +506,7 @@ pub(crate) fn shape_parts(s: &PcbShape, max_error: i32) -> Vec<Part> {
                 // stroke both use.
                 let outline = polyline_of(s.poly.outline(i));
                 if solid_fill {
-                    out.push(Part::Simple(outline.clone()));
+                    out.push(Part::Simple(s.poly.outline(i).clone()));
                 }
                 // `width > 0 || !IsSolidFill()`.
                 if width > 0 || !is_solid {
