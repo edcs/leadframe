@@ -53,8 +53,8 @@ pub enum Command {
     /// Every item also gets `geometry`, its exact shape (a `type` such as `segment`, `arc`,
     /// `circle`, `polygon`, `pad` or `via`, with points in millimetres and arcs flattened),
     /// `properties`, the name, value and unit of each property as KiCad's Properties panel
-    /// lists them, and `approximate`, true when its shape is a stand-in (a barcode, or text in
-    /// a font the file doesn't carry). An item on a net also gets `net_classes`, its net's
+    /// lists them, and `approximate`, true when its shape is a stand-in (a barcode, a reference
+    /// image that isn't a PNG or JPEG it can decode, or text in a font the file doesn't carry). An item on a net also gets `net_classes`, its net's
     /// classes. Positions are in the envelope's `frame`. A zone's fill is left out unless
     /// `include_fill` is true; it can be large. Errors: `not_found`, `ambiguous_ref`.
     GetItem {

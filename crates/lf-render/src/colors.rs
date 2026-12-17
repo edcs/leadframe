@@ -57,6 +57,8 @@ pub struct Opacity {
     pub pads: f64,
     pub zones: f64,
     pub shapes: f64,
+    /// `PCB_DISPLAY_OPTIONS::m_ImageOpacity`: reference images.
+    pub images: f64,
 }
 
 impl Default for Opacity {
@@ -67,6 +69,7 @@ impl Default for Opacity {
             pads: 1.0,
             zones: 0.6,
             shapes: 1.0,
+            images: 0.6,
         }
     }
 }
@@ -288,6 +291,9 @@ impl ColorTheme {
             RenderLayer::PointRing(l) => self.board_layer(l),
             // `LoadColors` gives each drill symbol layer its board layer's colour.
             RenderLayer::DrillSymbol(l) => self.board_layer(l),
+            // `draw( const PCB_REFERENCE_IMAGE* )` scales an image's alpha by its board layer's
+            // colour, which `GetColor` scales by the image opacity.
+            RenderLayer::Bitmap(l) => scaled(self.board_layer(l), o.images),
         }
     }
 }

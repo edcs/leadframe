@@ -42,7 +42,7 @@ struct Placed<'a> {
 
 /// Records on the sink what a text's source reads outside its owner, so the scene redraws it
 /// when that changes.
-fn note_variables(sink: &mut Sink, source: &str) {
+pub(super) fn note_variables(sink: &mut Sink, source: &str) {
     if source.contains("${") {
         sink.reads.note(source);
     }

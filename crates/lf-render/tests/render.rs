@@ -450,3 +450,77 @@ fn perf_enforced() -> bool {
     }
     set
 }
+
+/// A reference image's pixels reach the frame: a PNG, left half red and right half blue,
+/// drawn on Dwgs.User across the middle of the frame.
+#[test]
+fn reference_image_pixels_reach_the_frame() {
+    let mut board = Board::new(Header {
+        version: 20261031,
+        generator: "pcbnew".into(),
+        generator_version: None,
+    });
+    let img = image::RgbaImage::from_fn(8, 8, |x, _| {
+        if x < 4 {
+            image::Rgba([255, 0, 0, 255])
+        } else {
+            image::Rgba([0, 0, 255, 255])
+        }
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    // 8 pixels at 300 PPI is 0.677 mm; scaled to about 10 mm across.
+    let image = lf_board::ReferenceImage {
+        layer: PcbLayerId::DWGS_USER,
+        scale: 15.0,
+        data: png.into_inner(),
+        ..lf_board::ReferenceImage::default()
+    };
+    board
+        .add_item(
+            Kiid::from_bytes([1; 16]),
+            BoardItem::ReferenceImage(Box::new(image)),
+        )
+        .unwrap();
+    let scene = Scene::build(&board);
+    assert_eq!(scene.images().len(), 1);
+
+    let mut renderer = match pollster::block_on(Renderer::new_offscreen((64, 64))) {
+        Ok(r) => r,
+        Err(why) => {
+            let required =
+                std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0");
+            assert!(!required, "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+            println!("skipping the image frame: {why}");
+            return;
+        }
+    };
+    // `BOARD_OPACITY_DEFAULTS` draws images at 60%; at full opacity the pixels are exact.
+    renderer.theme.opacity.images = 1.0;
+    let camera = Camera {
+        center_iu: (0.0, 0.0),
+        iu_per_px: mm_to_iu(0.25).into(),
+    };
+    for _ in 0..2 {
+        renderer
+            .draw(&scene, &camera, &LayerMask::all())
+            .expect("a frame");
+        let pixels = renderer.read_pixels().expect("the frame's pixels");
+        let at = |x: usize, y: usize| &pixels[4 * (y * 64 + x)..4 * (y * 64 + x) + 3];
+        // The image spans about 40 pixels around the middle.
+        assert_eq!(at(24, 32), &[255, 0, 0], "left half");
+        assert_eq!(at(40, 32), &[0, 0, 255], "right half");
+        let bg = renderer.theme.background;
+        let bg = [bg.r, bg.g, bg.b].map(|v| (v * 255.0).round() as u8);
+        assert_eq!(at(2, 2), &bg, "outside the image");
+    }
+    // Hiding Dwgs.User hides the image.
+    let mut mask = LayerMask::all();
+    mask.layers = lf_board::LayerSet::new();
+    renderer.draw(&scene, &camera, &mask).expect("a frame");
+    let pixels = renderer.read_pixels().expect("the frame's pixels");
+    assert_ne!(
+        &pixels[4 * (32 * 64 + 24)..4 * (32 * 64 + 24) + 3],
+        &[255, 0, 0]
+    );
+}

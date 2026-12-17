@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_draw_panel_gal.cpp (GAL_LAYER_ORDER, ApplyPcbGalLayerOrder, PCB_DRAW_PANEL_GAL::SetTopLayer), common/view/view.cpp (VIEW::SetTopLayer, TOP_LAYER_MODIFIER), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::ViewGetLOD), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLOD), include/layer_ids.h (ZONE_LAYER_FOR, PAD_COPPER_LAYER_FOR, VIA_COPPER_LAYER_FOR, POINT_LAYER_FOR, DRILL_SYMBOL_LAYER_FOR, the hole layers) @ 2608f6001b
-// Deliberate differences: a pad's shape on a technical layer is a view layer of its own, listed just under that layer's graphics, where KiCad draws both on the one layer and hides the pad by level of detail. Only the view layers this renderer draws are listed, in KiCad's relative order; the net-name, clearance, bitmap, overlay and UI layers are left out, which doesn't change the order of the rest. A point draws on two view layers at its point layer's place, the cross and then the ring, because a mesh has one colour and KiCad draws the two in different ones. A point layer `GAL_LAYER_ORDER` doesn't list (the front and back technical layers) keeps its GAL id as its order, as KiCad's view does; any number past the listed ones gives the same order, and 1000 plus the board layer is used. A drill symbol layer takes its board layer's order before the active layer is brought forward, as `ApplyPcbGalLayerOrder` sets it, and is drawn just in front of that layer where KiCad leaves the tie to `std::sort`. Points have no `LAYER_POINTS` switch: they show while their board layer does. LAYER_MARKER_SHADOWS stays in the list as a marker, because SetTopLayer places an active non-copper layer next to it. Via copper is drawn per copper layer, as KiCad 11 does, so LAYER_VIA_THROUGH and its blind, buried and micro siblings have nothing to draw and are left out.
+// Ported from KiCad: pcbnew/pcb_draw_panel_gal.cpp (GAL_LAYER_ORDER, ApplyPcbGalLayerOrder, PCB_DRAW_PANEL_GAL::SetTopLayer), common/view/view.cpp (VIEW::SetTopLayer, TOP_LAYER_MODIFIER), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::ViewGetLOD), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLOD), include/layer_ids.h (ZONE_LAYER_FOR, PAD_COPPER_LAYER_FOR, VIA_COPPER_LAYER_FOR, POINT_LAYER_FOR, DRILL_SYMBOL_LAYER_FOR, BITMAP_LAYER_FOR, the hole layers), pcbnew/pcb_reference_image.cpp (PCB_REFERENCE_IMAGE::ViewGetLayers), pcbnew/plot_brditems_plotter.cpp (images never plot) @ 2608f6001b
+// Deliberate differences: a pad's shape on a technical layer is a view layer of its own, listed just under that layer's graphics, where KiCad draws both on the one layer and hides the pad by level of detail. Only the view layers this renderer draws are listed, in KiCad's relative order; the net-name, clearance, overlay and UI layers are left out, which doesn't change the order of the rest. A point draws on two view layers at its point layer's place, the cross and then the ring, because a mesh has one colour and KiCad draws the two in different ones. A point layer `GAL_LAYER_ORDER` doesn't list (the front and back technical layers) keeps its GAL id as its order, as KiCad's view does; any number past the listed ones gives the same order, and 1000 plus the board layer is used. A drill symbol layer takes its board layer's order before the active layer is brought forward, as `ApplyPcbGalLayerOrder` sets it, and is drawn just in front of that layer where KiCad leaves the tie to `std::sort`. Points have no `LAYER_POINTS` switch: they show while their board layer does. LAYER_MARKER_SHADOWS stays in the list as a marker, because SetTopLayer places an active non-copper layer next to it. Via copper is drawn per copper layer, as KiCad 11 does, so LAYER_VIA_THROUGH and its blind, buried and micro siblings have nothing to draw and are left out.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The layers the renderer draws, and the order KiCad's GAL draws them in.
@@ -40,6 +40,9 @@ pub enum RenderLayer {
     /// `DRILL_SYMBOL_LAYER_FOR( layer )`: the marks pads and vias draw for the drill maps on a
     /// board layer.
     DrillSymbol(PcbLayerId),
+    /// `BITMAP_LAYER_FOR( layer )`: the reference images on a board layer, and the labelled
+    /// outlines of those that can't be drawn.
+    Bitmap(PcbLayerId),
 }
 
 impl RenderLayer {
@@ -53,16 +56,21 @@ impl RenderLayer {
             | RenderLayer::ViaCopper(l)
             | RenderLayer::Point(l)
             | RenderLayer::PointRing(l)
-            | RenderLayer::DrillSymbol(l) => Some(l),
+            | RenderLayer::DrillSymbol(l)
+            | RenderLayer::Bitmap(l) => Some(l),
             _ => None,
         }
     }
 
     /// Whether KiCad's plotter draws what is on this layer. `kicad-cli` doesn't plot
     /// `PCB_POINT`, so a render check against its output (Task 14's `render-check`) must leave
-    /// the point layers out; drill symbols are plotted on their map's layer.
+    /// the point layers out; drill symbols are plotted on their map's layer. Reference images
+    /// never plot (`PlotFootprintGraphicItems` and `PlotStandardLayer` skip them).
     pub fn plotted(self) -> bool {
-        !matches!(self, RenderLayer::Point(_) | RenderLayer::PointRing(_))
+        !matches!(
+            self,
+            RenderLayer::Point(_) | RenderLayer::PointRing(_) | RenderLayer::Bitmap(_)
+        )
     }
 }
 
@@ -213,6 +221,39 @@ fn gal_layer_order() -> Vec<GalEntry> {
         order.extend(board_entries(l));
         order.push(Drawn(R::Zone(l)));
     }
+    // The bitmap layers, behind everything: the user layers, then front, inner and back.
+    order.extend(
+        [
+            PcbLayerId::DWGS_USER,
+            PcbLayerId::CMTS_USER,
+            PcbLayerId::ECO1_USER,
+            PcbLayerId::ECO2_USER,
+            PcbLayerId::EDGE_CUTS,
+            PcbLayerId::MARGIN,
+        ]
+        .into_iter()
+        .chain((1..=45).map(user))
+        .chain([
+            PcbLayerId::F_CU,
+            PcbLayerId::F_MASK,
+            PcbLayerId::F_SILKS,
+            PcbLayerId::F_PASTE,
+            PcbLayerId::F_ADHES,
+            PcbLayerId::F_CRTYD,
+            PcbLayerId::F_FAB,
+        ])
+        .chain((1..=30).map(inner))
+        .chain([
+            PcbLayerId::B_CU,
+            PcbLayerId::B_MASK,
+            PcbLayerId::B_SILKS,
+            PcbLayerId::B_PASTE,
+            PcbLayerId::B_ADHES,
+            PcbLayerId::B_CRTYD,
+            PcbLayerId::B_FAB,
+        ])
+        .map(|l| Drawn(R::Bitmap(l))),
+    );
     order
 }
 
@@ -317,6 +358,7 @@ pub fn draw_order(active: PcbLayerId) -> Vec<RenderLayer> {
     }
     set_top(Drawn(R::Point(active)), &mut top);
     set_top(Drawn(R::PointRing(active)), &mut top);
+    set_top(Drawn(R::Bitmap(active)), &mut top);
 
     for (rank, entry) in order.iter_mut() {
         if top.contains(entry) {
@@ -387,9 +429,11 @@ impl LayerMask {
             | RenderLayer::NonPlatedHoles => self.pads,
             // `PAD::ViewGetLOD` and `PCB_VIA::ViewGetLOD` show drill symbols with their map's
             // layer, whatever the pad and via switches say.
-            RenderLayer::Point(l) | RenderLayer::PointRing(l) | RenderLayer::DrillSymbol(l) => {
-                on(l)
-            }
+            // `SetRequired( BITMAP_LAYER_FOR( layer ), layer )`: images show with their layer.
+            RenderLayer::Point(l)
+            | RenderLayer::PointRing(l)
+            | RenderLayer::DrillSymbol(l)
+            | RenderLayer::Bitmap(l) => on(l),
         }
     }
 }
@@ -418,11 +462,11 @@ mod tests {
         // 6 user-defined, 45 user, 14 front/back technical and copper, 30 inner layers, each
         // with a zone layer; pad and via copper on 32 copper layers; five hole layers; and a
         // pad layer for each of the eleven technical layers pads draw on; and a drill symbol
-        // layer and two point layers (cross and ring) for every board layer.
+        // layer, two point layers (cross and ring) and a bitmap layer for every board layer.
         let board_layers = 6 + 45 + 14 + 30;
         assert_eq!(
             order.len(),
-            (6 + 45 + 14 + 30) * 2 + 32 * 2 + 5 + PAD_TECH_LAYERS.len() + board_layers * 3
+            (6 + 45 + 14 + 30) * 2 + 32 * 2 + 5 + PAD_TECH_LAYERS.len() + board_layers * 4
         );
     }
 
@@ -454,6 +498,23 @@ mod tests {
         assert!(
             at(&order, R::PointRing(PcbLayerId::B_SILKS)) < at(&order, R::Board(PcbLayerId::B_FAB))
         );
+    }
+
+    /// `GAL_LAYER_ORDER` lists the bitmap layers last, behind everything, and `SetTopLayer`
+    /// brings the active layer's forward with the other top layers.
+    #[test]
+    fn images_sit_behind_all_but_the_active_layers() {
+        use RenderLayer as R;
+        let order = draw_order(PcbLayerId::F_CU);
+        // Back to front: B.Fab's images first, the user layers' last of the bitmap layers.
+        let back = at(&order, R::Bitmap(PcbLayerId::B_FAB));
+        assert!(back < at(&order, R::Bitmap(PcbLayerId::IN1_CU)));
+        assert!(back < at(&order, R::Board(PcbLayerId::B_FAB)));
+        let active = at(&order, R::Bitmap(PcbLayerId::F_CU));
+        let dwgs = at(&order, R::Bitmap(PcbLayerId::DWGS_USER));
+        assert!(dwgs < at(&order, R::Board(PcbLayerId::B_CU)));
+        assert!(active > at(&order, R::Board(PcbLayerId::DWGS_USER)));
+        assert!(active < at(&order, R::Board(PcbLayerId::F_FAB)));
     }
 
     #[test]
