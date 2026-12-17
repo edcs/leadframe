@@ -207,7 +207,7 @@ pub fn render_scene(
     let height_mm = f64::from(height) * camera.iu_per_px / 1e6;
     // Pad numbers and net names for this one view, as the picture's scale shows them.
     let size = (f64::from(width), f64::from(height));
-    scene.set_view(board, camera.viewport(size), camera.view_scale());
+    scene.lay_out_now(board, camera.viewport(size), camera.view_scale());
 
     let mut slot = RENDERER.lock().unwrap_or_else(|poisoned| {
         // A draw panicked with the lock held, so the renderer may be half way through a frame

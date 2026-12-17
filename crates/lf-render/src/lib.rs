@@ -2,6 +2,7 @@
 //! KiCad's layer order and colours.
 
 mod camera;
+mod clock;
 mod colors;
 mod emphasis;
 pub use lf_board::font;
@@ -27,5 +28,5 @@ pub use overlay::{
 #[doc(hidden)]
 pub use pipeline::time_out_next_readback;
 pub use pipeline::{RenderError, Renderer};
-pub use scene::{LayerMesh, LodRuns, Scene, SceneImage, SceneOptions};
+pub use scene::{LayerMesh, LodRuns, Scene, SceneImage, SceneOptions, StepResult};
 pub use view_options::{LayerPreset, ViewOptions, ZoneDisplay, preset_layers};

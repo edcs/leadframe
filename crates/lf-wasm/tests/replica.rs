@@ -265,6 +265,7 @@ fn pad_numbers_and_net_names_are_separate() {
     while replica.camera().view_scale() < 20.0 {
         replica.zoom_at(400.0, 300.0, 1.25).unwrap();
     }
+    settle(&mut replica);
     let height = |replica: &Replica| {
         replica
             .scene()
@@ -282,6 +283,11 @@ fn pad_numbers_and_net_names_are_separate() {
     assert!(height(&replica).is_some_and(|h| h != both));
     replica.load_snapshot(text, 2, "{}", "{}").unwrap();
     assert!(height(&replica).is_some_and(|h| h != both));
+}
+
+/// Steps the replica's net-name layout until it is done.
+fn settle(replica: &mut Replica) {
+    while replica.step(std::time::Duration::from_millis(4)) != lf_render::StepResult::Idle {}
 }
 
 /// The replica gives the scene its view: a track's name shows once zoomed in past its level,
@@ -305,6 +311,7 @@ fn names_follow_the_view() {
     while replica.camera().view_scale() < 20.0 {
         replica.zoom_at(400.0, 300.0, 1.25).unwrap();
     }
+    settle(&mut replica);
     let at = |replica: &Replica| {
         let b = replica
             .scene()
@@ -318,8 +325,10 @@ fn names_follow_the_view() {
     let stamp = replica.scene().mesh(layer).unwrap().stamp();
     // A small pan keeps the layout; three views to the left lays it out again.
     replica.pan(-10.0, 0.0).unwrap();
+    settle(&mut replica);
     assert_eq!(replica.scene().mesh(layer).unwrap().stamp(), stamp);
     replica.pan(-2400.0, 0.0).unwrap();
+    settle(&mut replica);
     let viewport = replica.camera().viewport((800.0, 600.0));
     let centre = (viewport[0] + viewport[2]) / 2.0 / 1e6;
     let after = at(&replica);

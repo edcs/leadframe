@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_edit_frame.cpp (PCB_EDIT_FRAME::redrawNetnames), common/view/view.cpp (VIEW::redrawRect's viewport query, VIEW::IsShownAtScale), pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PAD, PCB_VIA, PCB_TRACK and PCB_ARC on the net-name layers, renderNetNameForSegment, MAX_FONT_SIZE), pcbnew/pad.cpp (PAD::ViewGetLayers for the net-name layers, PAD::ViewGetLOD, PAD::IsNoConnectPad, PAD::IsFreePad), pcbnew/pcb_track.cpp (PCB_TRACK::ViewGetLOD, PCB_VIA::ViewGetLOD, PCB_ARC::GetRadius, GetAngle and IsDegenerated), pcbnew/pcb_track.h (PCB_ARC::GetLength), common/view/view_item.cpp (VIEW_ITEM::lodScaleForThreshold), common/gal/graphics_abstraction_layer.cpp (GAL::BitmapText), pcbnew/netinfo_item.cpp and pcbnew/netinfo_list.cpp (the short and display net names, RebuildDisplayNetnames), common/string_utils.cpp (PrintableCharCount) @ 2608f6001b
-// Deliberate differences: names are triangles, tagged with their item's `ViewGetLOD` scale so the renderer leaves them out below it, laid out for a view rather than drawn each frame. A layout takes the items whose box meets the viewport grown by half its size on each side and whose level is below the top of the view scale's band, a factor of √2 wide, where KiCad's `VIEW` queries the viewport itself and tests each item at the exact scale; the items are scanned in level order rather than through an R-tree. A layout stands until the view leaves its region or band or changes size by more than √2, where KiCad lays track names out again on idle after any viewport change (`redrawNetnames`); a track's names are spaced by the viewport at layout time and kept inside the region rather than the viewport, and `ViewGetLOD`'s test that a track crosses the view is the box test against the region. Text is KiCad's stroke font as `GAL::BitmapText` lays it out for Cairo, not the OpenGL canvas's bitmap font, and its strokes end square rather than round. A pad's box is the box of the copper and hole triangles drawn for it on the board's enabled layers, not `PAD::GetBoundingBox`. The net-name layer is passed to the padstack as KiCad does, which comes to its F.Cu (`ALL_LAYERS`) shape and size. High contrast, the footprint side switches and a pad being edited (`IsEntered`) aren't modelled; display options are KiCad's defaults (names on pads and tracks, pad numbers shown). `wxSplit`'s backslash escape isn't honoured when display names are told apart. A net renamed later doesn't redraw the names of other nets that shared its short name.
+// Deliberate differences: names are triangles, tagged with their item's `ViewGetLOD` scale so the renderer leaves them out below it, laid out for a view rather than drawn each frame. A layout takes the items whose box meets the viewport grown by half its size on each side and whose level is below the top of the view scale's band, a factor of √2 wide, where KiCad's `VIEW` queries the viewport itself and tests each item at the exact scale; the items are scanned in level order rather than through an R-tree. A layout stands until the view leaves its region or band or changes size by more than √2, where KiCad lays track names out again on idle after any viewport change (`redrawNetnames`); a new layout is built a slice at a time over the frames that follow, the names drawn before staying until it is swapped in whole, and the layout of the band shown before is kept to swap back in; a track's names are spaced by the viewport at layout time and kept inside the region rather than the viewport, and `ViewGetLOD`'s test that a track crosses the view is the box test against the region. Text is KiCad's stroke font as `GAL::BitmapText` lays it out for Cairo, not the OpenGL canvas's bitmap font, and its strokes end square rather than round. A pad's box is the box of the copper and hole triangles drawn for it on the board's enabled layers, not `PAD::GetBoundingBox`. The net-name layer is passed to the padstack as KiCad does, which comes to its F.Cu (`ALL_LAYERS`) shape and size. High contrast, the footprint side switches and a pad being edited (`IsEntered`) aren't modelled; display options are KiCad's defaults (names on pads and tracks, pad numbers shown). `wxSplit`'s backslash escape isn't honoured when display names are told apart. A net renamed later doesn't redraw the names of other nets that shared its short name.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Pad numbers and net names on pads, vias and tracks, which show only when zoomed in.
@@ -17,8 +17,9 @@ use lf_geom::arc::{angle_of_vector, calc_arc_center};
 use lf_geom::transform_trs::rotate_point_f64;
 use lf_geom::{EdaAngle, TransformTrs, Vector2I, ki_round};
 
-use super::{Context, LayerMesh, Sink, next_stamp};
+use super::{Context, LayerMesh, Sink, Span, next_stamp};
 use crate::layers::RenderLayer;
+use crate::tessellate::NO_OFFSET;
 
 /// `VIEW_ITEM::LOD_HIDE`.
 const LOD_HIDE: f64 = f64::MAX;
@@ -47,6 +48,7 @@ fn lod_scale_for_threshold(what: i64, threshold: i64) -> f64 {
 /// `NETINFO_ITEM::GetDisplayNetname` for every net on the board, as
 /// `NETINFO_LIST::RebuildDisplayNetnames` works them out: the short name (after the last
 /// `/`), or, where nets share a short name, the path from the first part they don't share.
+#[derive(Debug, Clone)]
 pub(super) struct DisplayNames(HashMap<String, String>);
 
 /// `m_netname.AfterLast( '/' )`.
@@ -754,7 +756,7 @@ pub(super) fn note_track(sink: &mut Sink, track: &Track, mid: Option<Vector2I>) 
     });
 }
 
-/// The view the names were last laid out for.
+/// The view a layout is for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Laid {
     /// The viewport asked for, in board units.
@@ -768,6 +770,34 @@ struct Laid {
     region: [f64; 4],
     /// The viewport's width and height, which a track's names are spaced by.
     size: (f64, f64),
+}
+
+impl Laid {
+    fn of(viewport: [f64; 4], scale: f64) -> Laid {
+        let size = (viewport[2] - viewport[0], viewport[3] - viewport[1]);
+        Laid {
+            viewport,
+            scale,
+            band: band_of(scale),
+            region: [
+                viewport[0] - size.0 / 2.0,
+                viewport[1] - size.1 / 2.0,
+                viewport[2] + size.0 / 2.0,
+                viewport[3] + size.1 / 2.0,
+            ],
+            size,
+        }
+    }
+
+    /// Whether a layout for this view stands for `view`: same band, a viewport inside the
+    /// region, and a size within √2.
+    fn covers(&self, view: &Laid) -> bool {
+        let similar = |a: f64, b: f64| (a / b).max(b / a) <= std::f64::consts::SQRT_2;
+        self.band == view.band
+            && contains(self.region, view.viewport)
+            && similar(self.size.0, view.size.0)
+            && similar(self.size.1, view.size.1)
+    }
 }
 
 /// Scales in one band, a factor of √2 wide, share a layout: `floor( 2 log2( scale ) )`.
@@ -788,14 +818,266 @@ fn contains(outer: [f64; 4], inner: [f64; 4]) -> bool {
     outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
 }
 
-/// How an item's drawn names depend on the view.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// An item whose names a set holds, and where they are.
+#[derive(Debug, Clone, PartialEq)]
 struct Built {
     owner: ItemId,
-    /// A track or arc whose box went past the region its names were laid out for, so some of
-    /// them were left out.
-    clipped: bool,
+    /// A track or arc, whose names depend on the view.
     track: bool,
+    /// Its spans: each one's layer and place in that layer's spans.
+    spans: Vec<(RenderLayer, u32)>,
+}
+
+/// Name meshes laid out for one view, and where each item's names are in them.
+#[derive(Debug, Clone, Default)]
+struct NameSet {
+    /// The view; `None` for the empty set a scene starts with.
+    laid: Option<Laid>,
+    layers: BTreeMap<RenderLayer, LayerMesh>,
+    /// The items whose names the meshes hold.
+    built: HashMap<ItemId, Built>,
+    /// An edit dropped names or added an item the layout would draw.
+    dirty: bool,
+}
+
+impl NameSet {
+    fn new(laid: Laid) -> NameSet {
+        NameSet {
+            laid: Some(laid),
+            ..NameSet::default()
+        }
+    }
+
+    /// Whether `item` would draw here, below the band's top and meeting the region.
+    fn wants(&self, item: &NameItem) -> bool {
+        self.laid
+            .is_some_and(|l| item.lod < band_top(l.band) && intersects(item.bbox, l.region))
+    }
+
+    /// `item`'s names here, if they are what a layout for `target` draws. A pad's or a via's
+    /// don't depend on the view. A track's are spaced by the view's size and kept inside its
+    /// region, so they hold for the same size and either the same region or two that both
+    /// take in the whole track.
+    fn holds_for(&self, item: &NameItem, target: &Laid) -> Option<&Built> {
+        let built = self.built.get(&item.item)?;
+        if !built.track {
+            return Some(built);
+        }
+        let laid = self.laid?;
+        let same = laid.size == target.size
+            && (laid.region == target.region
+                || (contains(laid.region, item.bbox) && contains(target.region, item.bbox)));
+        same.then_some(built)
+    }
+
+    /// Drops the names of `ids`.
+    fn drop_names(&mut self, ids: &BTreeSet<ItemId>) {
+        for id in ids {
+            self.built.remove(id);
+        }
+        let mut compacted = false;
+        for mesh in self.layers.values_mut() {
+            compacted |= mesh.remove_owners(ids);
+        }
+        self.layers
+            .retain(|_, mesh| mesh.spans.iter().any(|span| !span.dead));
+        if compacted {
+            self.reindex();
+        }
+    }
+
+    /// Finds each item's spans again, after a compaction moved them.
+    fn reindex(&mut self) {
+        for built in self.built.values_mut() {
+            built.spans.clear();
+        }
+        for (layer, mesh) in &self.layers {
+            for (k, span) in mesh.spans.iter().enumerate() {
+                if let Some(built) = self.built.get_mut(&span.item).filter(|_| !span.dead) {
+                    built.spans.push((*layer, k as u32));
+                }
+            }
+        }
+    }
+
+    /// Puts `item`'s names in this set: copied from the first of `sources` that holds them
+    /// for this view, else drawn. Gives whether they were drawn.
+    fn place<'s>(
+        &mut self,
+        ctx: &Context,
+        item: &NameItem,
+        sources: impl IntoIterator<Item = &'s NameSet>,
+    ) -> bool {
+        let laid = self.laid.expect("a set being laid out has a view");
+        for source in sources {
+            if let Some(built) = source.holds_for(item, &laid) {
+                let mut spans = Vec::with_capacity(built.spans.len());
+                for &(layer, k) in &built.spans {
+                    let from = &source.layers[&layer];
+                    let span = &from.spans[k as usize];
+                    let at = append_span(self.layers.entry(layer).or_default(), from, span);
+                    if spans.last() != Some(&(layer, at)) {
+                        spans.push((layer, at));
+                    }
+                }
+                self.built.insert(
+                    item.item,
+                    Built {
+                        owner: item.owner,
+                        track: item.track,
+                        spans,
+                    },
+                );
+                return false;
+            }
+        }
+        let view = TrackView {
+            size: laid.size,
+            clip: laid.region,
+        };
+        let (mut images, mut decoded) = (Vec::new(), HashMap::new());
+        let mut sink = Sink::new(&mut self.layers, &mut images, &mut decoded, item.item);
+        draw_names(ctx, &mut sink, item, &view);
+        let drawn = std::mem::take(&mut sink.drawn);
+        // An item's spans are the last ones on each layer it drew on.
+        let mut spans = Vec::new();
+        for layer in drawn {
+            let mesh = &self.layers[&layer];
+            let first = mesh
+                .spans
+                .iter()
+                .rposition(|s| s.item != item.item)
+                .map_or(0, |k| k + 1);
+            spans.extend((first..mesh.spans.len()).map(|k| (layer, k as u32)));
+        }
+        self.built.insert(
+            item.item,
+            Built {
+                owner: item.owner,
+                track: item.track,
+                spans,
+            },
+        );
+        true
+    }
+}
+
+/// Appends a span of `from` to `out`, as drawing it there would have, and gives its place in
+/// `out`'s spans.
+fn append_span(out: &mut LayerMesh, from: &LayerMesh, span: &Span) -> u32 {
+    let (v0, v1) = (span.vertices.0 as usize, span.vertices.1 as usize);
+    let (i0, i1) = (span.indices.0 as usize, span.indices.1 as usize);
+    let base = out.mesh.vertices.len();
+    let first = out.mesh.indices.len();
+    out.mesh
+        .vertices
+        .extend_from_slice(&from.mesh.vertices[v0..v1]);
+    if !from.mesh.offsets.is_empty() {
+        out.mesh.offsets.resize(base, NO_OFFSET);
+        out.mesh
+            .offsets
+            .extend_from_slice(&from.mesh.offsets[v0..v1]);
+    } else if !out.mesh.offsets.is_empty() {
+        out.mesh.offsets.resize(out.mesh.vertices.len(), NO_OFFSET);
+    }
+    let shift = base as u32;
+    out.mesh.indices.extend(
+        from.mesh.indices[i0..i1]
+            .iter()
+            .map(|i| i - span.vertices.0 + shift),
+    );
+    let (v1, i1) = (
+        out.mesh.vertices.len() as u32,
+        out.mesh.indices.len() as u32,
+    );
+    match out.spans.last_mut() {
+        Some(last)
+            if !last.dead
+                && last.owner == span.owner
+                && last.item == span.item
+                && last.lod == span.lod
+                && last.flip == span.flip
+                && last.vertices.1 == shift =>
+        {
+            last.vertices.1 = v1;
+            last.indices.1 = i1;
+        }
+        _ => out.spans.push(Span {
+            dead: false,
+            vertices: (shift, v1),
+            indices: (first as u32, i1),
+            ..*span
+        }),
+    }
+    (out.spans.len() - 1) as u32
+}
+
+/// How far a pending layout has got.
+#[derive(Debug, Clone)]
+struct Job {
+    /// The names laid out so far.
+    pending: NameSet,
+    /// The view is the previous band's, whose names are swapped back in whole.
+    reuse: bool,
+    /// How many of the items below the band's top have been scanned.
+    scanned: usize,
+    scan_done: bool,
+    /// The items the region holds, as `items` indices in level order.
+    wanted: Vec<usize>,
+    /// How many of `wanted` are in `pending`.
+    next: usize,
+    /// Layouts superseded or restarted before they finished, newest last, whose names are
+    /// copied where they still hold.
+    salvage: Vec<NameSet>,
+}
+
+/// How many superseded layouts a job keeps to copy from.
+const SALVAGE: usize = 2;
+
+impl Job {
+    fn new(laid: Laid, salvage: Vec<NameSet>) -> Job {
+        Job {
+            pending: NameSet::new(laid),
+            reuse: false,
+            scanned: 0,
+            scan_done: false,
+            wanted: Vec::new(),
+            next: 0,
+            salvage,
+        }
+    }
+
+    /// Starts again from the scan, keeping what was laid out to copy from: the items moved
+    /// in `items`, so the scan's indices no longer hold.
+    fn restart(&mut self) {
+        let laid = self.pending.laid.expect("a job has a view");
+        let done = std::mem::replace(&mut self.pending, NameSet::new(laid));
+        self.keep(done);
+        self.scanned = 0;
+        self.scan_done = false;
+        self.wanted.clear();
+        self.next = 0;
+    }
+
+    fn keep(&mut self, set: NameSet) {
+        if !set.built.is_empty() {
+            self.salvage.push(set);
+            if self.salvage.len() > SALVAGE {
+                self.salvage.remove(0);
+            }
+        }
+    }
+}
+
+/// What [`super::Scene::step`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepResult {
+    /// No layout is pending.
+    Idle,
+    /// The pending layout went on but isn't done; the names drawn are as they were.
+    Working,
+    /// The pending layout finished and its names replaced those drawn.
+    Swapped,
 }
 
 /// Pad numbers and net names, drawn for the items a view needs, as KiCad's `VIEW` draws an
@@ -809,41 +1091,92 @@ struct Built {
 /// region, its scale leaves the band, or its size changes by more than √2; a pan or zoom
 /// inside them costs nothing.
 ///
-/// The drawn names are the cache: an item's triangles stay in the name meshes while it stays
-/// in the region and below the band's top, and an edit to it (through
-/// [`super::Scene::update_items`]) drops them. A new layout drops the names of the items that
-/// left, so what is kept is bounded by what the region holds. Track names are spaced by the
-/// viewport and kept only inside the region, so they are laid out again when the band or the
-/// view's size changes, and those that were cut off at the region's edge when the region
-/// moves.
+/// A new layout is a job, built a slice at a time ([`Names::step`]) into meshes of its own
+/// while the names shown stay as they are, and swapped in whole once done. It copies the
+/// names that still hold from the set shown, from the set of the band shown before it and from
+/// layouts it superseded, and draws the rest. A track's names are spaced by the viewport and
+/// kept only inside the region, so they are drawn again when the view's size changes, and
+/// those that were cut off at the region's edge when the region moves. The names come out in
+/// level order, then by item, however they were reached.
+///
+/// The set shown before the last swap is kept, when its band differs, so zooming back over a
+/// band's edge swaps it back in without drawing. An edit (through
+/// [`super::Scene::update_items`]) drops what changed from every set and draws it again
+/// for the set shown at once.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Names {
-    /// Every item that draws a name, in level order once `sorted`.
+    /// Every item that draws a name, in level order and then by item once `sorted`.
     items: Vec<NameItem>,
     sorted: bool,
-    /// The name meshes, a span per item.
-    pub(super) layers: BTreeMap<RenderLayer, LayerMesh>,
-    /// The items whose names the meshes hold.
-    built: HashMap<ItemId, Built>,
-    laid: Option<Laid>,
-    /// An edit dropped names or added an item the layout would draw.
-    dirty: bool,
+    /// The names drawn.
+    shown: NameSet,
+    /// The names of the band shown before.
+    previous: Option<NameSet>,
+    /// The layout under way.
+    job: Option<Job>,
+    /// The nets' display names, kept between a job's steps.
+    display: Option<DisplayNames>,
+    /// How many items' names have been drawn rather than copied, for tests.
+    drawn: usize,
 }
 
 impl Names {
+    /// The name meshes drawn.
+    pub(super) fn layers(&self) -> &BTreeMap<RenderLayer, LayerMesh> {
+        &self.shown.layers
+    }
+
+    /// How many items' names have been drawn rather than copied.
+    #[cfg(test)]
+    pub(super) fn drawn(&self) -> usize {
+        self.drawn
+    }
+
+    /// Every set of names, drawn or not.
+    fn sets_mut(&mut self) -> impl Iterator<Item = &mut NameSet> {
+        let job = self.job.as_mut();
+        let (pending, salvage) = match job {
+            Some(job) => (Some(&mut job.pending), Some(job.salvage.iter_mut())),
+            None => (None, None),
+        };
+        std::iter::once(&mut self.shown)
+            .chain(self.previous.as_mut())
+            .chain(pending)
+            .chain(salvage.into_iter().flatten())
+    }
+
+    /// The items changed: the job's scan starts again.
+    fn items_changed(&mut self) {
+        self.display = None;
+        if let Some(job) = &mut self.job {
+            job.restart();
+        }
+    }
+
+    fn sort(&mut self) {
+        if !self.sorted {
+            self.items
+                .sort_by(|a, b| a.lod.total_cmp(&b.lod).then_with(|| a.item.cmp(&b.item)));
+            self.sorted = true;
+        }
+    }
+
+    /// Puts the items in level order, once a scene is built.
+    pub(super) fn settle(&mut self) {
+        self.sort();
+    }
+
     /// Takes in the items one top-level item noted while it was drawn.
     pub(super) fn add(&mut self, items: Vec<NameItem>) {
         if items.is_empty() {
             return;
         }
-        if let Some(laid) = &self.laid {
-            let top = band_top(laid.band);
-            self.dirty |= items
-                .iter()
-                .any(|i| i.lod < top && intersects(i.bbox, laid.region));
+        for set in std::iter::once(&mut self.shown).chain(self.previous.as_mut()) {
+            set.dirty |= items.iter().any(|i| set.wants(i));
         }
         self.items.extend(items);
         self.sorted = false;
+        self.items_changed();
     }
 
     /// Drops the pads' drawn names, to be laid out again.
@@ -851,142 +1184,229 @@ impl Names {
         let pads: BTreeSet<ItemId> = self
             .items
             .iter()
-            .filter(|i| !i.track && self.built.contains_key(&i.item))
+            .filter(|i| !i.track)
             .map(|i| i.item)
             .collect();
         // Vias note themselves the same way; dropping their names too only draws them again.
-        if !pads.is_empty() {
-            self.drop_names(&pads);
-            self.dirty = true;
+        let mut any = false;
+        for set in self.sets_mut() {
+            let built: BTreeSet<ItemId> = pads
+                .iter()
+                .filter(|id| set.built.contains_key(id))
+                .copied()
+                .collect();
+            if !built.is_empty() {
+                set.drop_names(&built);
+                set.dirty = true;
+                any = true;
+            }
+        }
+        if any {
+            self.items_changed();
         }
     }
 
     /// Forgets what `owners` noted and drew.
     pub(super) fn forget(&mut self, owners: &BTreeSet<ItemId>) {
+        let before = self.items.len();
         self.items.retain(|i| !owners.contains(&i.owner));
-        let gone: BTreeSet<ItemId> = self
-            .built
-            .iter()
-            .filter(|(_, b)| owners.contains(&b.owner))
-            .map(|(id, _)| *id)
-            .collect();
-        if !gone.is_empty() {
-            self.drop_names(&gone);
-            self.dirty = true;
+        let mut changed = self.items.len() != before;
+        for set in self.sets_mut() {
+            let gone: BTreeSet<ItemId> = set
+                .built
+                .iter()
+                .filter(|(_, b)| owners.contains(&b.owner))
+                .map(|(id, _)| *id)
+                .collect();
+            if !gone.is_empty() {
+                set.drop_names(&gone);
+                set.dirty = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.items_changed();
         }
     }
 
-    fn drop_names(&mut self, ids: &BTreeSet<ItemId>) {
-        for id in ids {
-            self.built.remove(id);
-        }
-        for mesh in self.layers.values_mut() {
-            mesh.remove_owners(ids);
-        }
-        self.layers
-            .retain(|_, mesh| mesh.spans.iter().any(|span| !span.dead));
-    }
-
-    /// The viewport and scale last laid out for.
+    /// The viewport and scale last asked for.
     pub(super) fn view(&self) -> Option<([f64; 4], f64)> {
-        self.laid.map(|l| (l.viewport, l.scale))
+        self.job
+            .as_ref()
+            .and_then(|j| j.pending.laid)
+            .or(self.shown.laid)
+            .map(|l| (l.viewport, l.scale))
     }
 
-    /// Lays the names out again for the last view if an edit changed what it draws.
+    /// Whether a layout is pending.
+    pub(super) fn pending(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// Lays the shown names out again, at once, if an edit changed what they draw. Gives
+    /// whether the meshes changed.
     pub(super) fn refresh(&mut self, ctx: &Context) -> bool {
-        match self.laid {
-            Some(laid) if self.dirty => self.lay_out(ctx, laid.viewport, laid.scale, true),
-            _ => false,
-        }
-    }
-
-    /// Lays the names out for a view of `viewport` (board units) at `scale`, unless the last
-    /// layout covers it; `force` lays out whatever. Gives whether the meshes changed.
-    pub(super) fn lay_out(
-        &mut self,
-        ctx: &Context,
-        viewport: [f64; 4],
-        scale: f64,
-        force: bool,
-    ) -> bool {
-        let size = (viewport[2] - viewport[0], viewport[3] - viewport[1]);
-        let band = band_of(scale);
-        let similar = |a: f64, b: f64| (a / b).max(b / a) <= std::f64::consts::SQRT_2;
-        if !force
-            && let Some(laid) = &self.laid
-            && laid.band == band
-            && contains(laid.region, viewport)
-            && similar(laid.size.0, size.0)
-            && similar(laid.size.1, size.1)
-        {
+        let Some(laid) = self.shown.laid.filter(|_| self.shown.dirty) else {
             return false;
-        }
-        let region = [
-            viewport[0] - size.0 / 2.0,
-            viewport[1] - size.1 / 2.0,
-            viewport[2] + size.0 / 2.0,
-            viewport[3] + size.1 / 2.0,
-        ];
-        let old = self.laid.replace(Laid {
-            viewport,
-            scale,
-            band,
-            region,
-            size,
-        });
-        self.dirty = false;
-        // Tracks are spaced by the view's size, which goes with the band.
-        let respace = old.is_none_or(|o| o.band != band || o.size != size);
-        let moved = old.is_none_or(|o| o.region != region);
-
-        if !self.sorted {
-            self.items.sort_by(|a, b| a.lod.total_cmp(&b.lod));
-            self.sorted = true;
-        }
-        let top = band_top(band);
+        };
+        self.shown.dirty = false;
+        self.sort();
+        let top = band_top(laid.band);
         let shown = self.items.partition_point(|i| i.lod < top);
         let wanted: Vec<usize> = (0..shown)
-            .filter(|&k| intersects(self.items[k].bbox, region))
+            .filter(|&k| intersects(self.items[k].bbox, laid.region))
             .collect();
         let wanted_ids: HashSet<ItemId> = wanted.iter().map(|&k| self.items[k].item).collect();
         let stale: BTreeSet<ItemId> = self
+            .shown
             .built
-            .iter()
-            .filter(|(id, b)| {
-                !wanted_ids.contains(id) || (b.track && (respace || (b.clipped && moved)))
-            })
-            .map(|(id, _)| *id)
+            .keys()
+            .filter(|id| !wanted_ids.contains(id))
+            .copied()
             .collect();
         let mut changed = !stale.is_empty();
         if changed {
-            self.drop_names(&stale);
+            self.shown.drop_names(&stale);
         }
-
-        let view = TrackView { size, clip: region };
-        let (mut images, mut decoded) = (Vec::new(), HashMap::new());
         for k in wanted {
             let item = &self.items[k];
-            if self.built.contains_key(&item.item) {
-                continue;
+            if !self.shown.built.contains_key(&item.item) {
+                self.shown.place(ctx, item, std::iter::empty());
+                self.drawn += 1;
+                changed |= !self.shown.built[&item.item].spans.is_empty();
             }
-            let mut sink = Sink::new(&mut self.layers, &mut images, &mut decoded, item.item);
-            draw_names(ctx, &mut sink, item, &view);
-            changed |= !sink.drawn.is_empty();
-            self.built.insert(
-                item.item,
-                Built {
-                    owner: item.owner,
-                    clipped: item.track && !contains(region, item.bbox),
-                    track: item.track,
-                },
-            );
         }
         if changed {
-            for mesh in self.layers.values_mut() {
+            for mesh in self.shown.layers.values_mut() {
                 mesh.stamp = next_stamp();
             }
         }
         changed
+    }
+
+    /// Asks for the names of a view of `viewport` (board units) at `scale`. Nothing is laid
+    /// out here: a job is started, or replaced, for [`Names::step`] to do, unless the names
+    /// shown or the job under way already cover the view. Gives whether a job is pending.
+    pub(super) fn request(&mut self, viewport: [f64; 4], scale: f64) -> bool {
+        let view = Laid::of(viewport, scale);
+        if let Some(job) = &self.job
+            && job.pending.laid.is_some_and(|l| l.covers(&view))
+        {
+            return true;
+        }
+        let old = self.job.take();
+        if self.shown.laid.is_some_and(|l| l.covers(&view)) {
+            return false;
+        }
+        let salvage = match old {
+            Some(mut old) => {
+                let pending = std::mem::take(&mut old.pending);
+                old.keep(pending);
+                old.salvage
+            }
+            None => Vec::new(),
+        };
+        let job = match self.previous.as_ref().and_then(|p| p.laid) {
+            Some(laid) if laid.covers(&view) => Job {
+                reuse: true,
+                ..Job::new(laid, salvage)
+            },
+            _ => Job::new(view, salvage),
+        };
+        self.job = Some(job);
+        true
+    }
+
+    /// Works on the pending layout until `now()` reaches `deadline`, doing at least one piece
+    /// of work, and swaps it in once it is done.
+    pub(super) fn step(
+        &mut self,
+        ctx: &Context,
+        now: &dyn Fn() -> f64,
+        deadline: f64,
+    ) -> StepResult {
+        let Some(job) = &mut self.job else {
+            return StepResult::Idle;
+        };
+        if job.reuse {
+            job.reuse = false;
+            if let Some(previous) = self
+                .previous
+                .take_if(|p| !p.dirty && p.laid == job.pending.laid)
+            {
+                self.job = None;
+                self.install(previous);
+                return StepResult::Swapped;
+            }
+        }
+        self.sort();
+        let Some(job) = &mut self.job else {
+            return StepResult::Idle;
+        };
+        let laid = job.pending.laid.expect("a job has a view");
+        if !job.scan_done {
+            let top = band_top(laid.band);
+            let shown = self.items.partition_point(|i| i.lod < top);
+            while job.scanned < shown {
+                let end = (job.scanned + 4096).min(shown);
+                job.wanted.extend(
+                    (job.scanned..end).filter(|&k| intersects(self.items[k].bbox, laid.region)),
+                );
+                job.scanned = end;
+                if job.scanned < shown && now() >= deadline {
+                    return StepResult::Working;
+                }
+            }
+            job.scan_done = true;
+        }
+        let mut work = 0;
+        while job.next < job.wanted.len() {
+            let item = &self.items[job.wanted[job.next]];
+            let sources = std::iter::once(&self.shown)
+                .chain(job.salvage.iter().rev())
+                .chain(self.previous.as_ref());
+            if job.pending.place(ctx, item, sources) {
+                self.drawn += 1;
+                work += 16;
+            } else {
+                work += 1;
+            }
+            job.next += 1;
+            if work >= 16 {
+                work = 0;
+                if job.next < job.wanted.len() && now() >= deadline {
+                    return StepResult::Working;
+                }
+            }
+        }
+        let done = self.job.take().expect("the job").pending;
+        self.install(done);
+        StepResult::Swapped
+    }
+
+    /// Shows `set`, keeping the set shown before when its band differs.
+    fn install(&mut self, mut set: NameSet) {
+        for mesh in set.layers.values_mut() {
+            mesh.stamp = next_stamp();
+        }
+        self.display = None;
+        let old = std::mem::replace(&mut self.shown, set);
+        if let (Some(was), Some(now)) = (old.laid, self.shown.laid)
+            && was.band != now.band
+        {
+            self.previous = Some(old);
+        }
+    }
+
+    /// The display names the job worked out, kept for its next step.
+    pub(super) fn take_display(&mut self) -> Option<DisplayNames> {
+        self.display.take()
+    }
+
+    pub(super) fn keep_display(&mut self, display: DisplayNames) {
+        if self.job.is_some() {
+            self.display = Some(display);
+        }
     }
 }
 

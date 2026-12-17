@@ -2121,7 +2121,7 @@ mod tests {
         assert!(renderer.images.is_empty());
     }
 
-    /// With a net highlighted, a net-name relayout (`set_view`) rebuilds the emphasis meshes
+    /// With a net highlighted, a net-name relayout (`lay_out_now`) rebuilds the emphasis meshes
     /// of the name layers alone; the copper's stay as they were. A frame that changes
     /// nothing rebuilds none, and works out no new draw list.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2170,7 +2170,7 @@ mod tests {
         let copper = RenderLayer::Board(PcbLayerId::F_CU);
         let frame = |scene: &mut Scene, y: f64, renderer: &mut Renderer| {
             let c = camera(y);
-            scene.set_view(&board, c.viewport((256.0, 64.0)), 2.1);
+            scene.lay_out_now(&board, c.viewport((256.0, 64.0)), 2.1);
             renderer
                 .draw(scene, &c, &LayerMask::all(), &ViewOptions::default(), &gnd)
                 .unwrap();
@@ -2494,7 +2494,7 @@ mod tests {
             mirrored: false,
         };
         // Laid out for the view above the threshold; the frame below it draws the same scene.
-        scene.set_view(&board, at(2.1).viewport((256.0, 64.0)), 2.1);
+        scene.lay_out_now(&board, at(2.1).viewport((256.0, 64.0)), 2.1);
         let names = RenderLayer::TrackNetnames(PcbLayerId::F_CU);
         let mesh = scene.mesh(names).expect("the track's name");
         let LodRuns {

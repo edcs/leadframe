@@ -23,6 +23,7 @@ mod image;
 mod line_ending;
 mod marker;
 mod netname;
+pub use netname::StepResult;
 pub(crate) use netname::printable_char_count;
 mod table;
 #[cfg(test)]
@@ -220,8 +221,9 @@ impl LayerMesh {
 
     /// Drops the triangles of `owners`. Their spans are blanked in place (each triangle made
     /// of one vertex, which draws nothing) so the cost is the size of what was removed, not of
-    /// the layer; the layer is compacted when a quarter of its indices are dead.
-    fn remove_owners(&mut self, owners: &BTreeSet<ItemId>) {
+    /// the layer; the layer is compacted when a quarter of its indices are dead. Gives whether it
+    /// was, which moves the spans.
+    fn remove_owners(&mut self, owners: &BTreeSet<ItemId>) -> bool {
         let mut any = false;
         for span in &mut self.spans {
             if span.dead || !owners.contains(&span.owner) {
@@ -234,12 +236,14 @@ impl LayerMesh {
             self.dead_indices += i1 - i0;
         }
         if !any {
-            return;
+            return false;
         }
         self.stamp = next_stamp();
         if self.dead_indices * 4 > self.mesh.indices.len() {
             self.compact();
+            return true;
         }
+        false
     }
 
     /// Drops the dead spans and closes the gaps, rebasing the indices.
@@ -447,6 +451,7 @@ impl Scene {
         for mesh in scene.layers.values_mut() {
             mesh.stamp = next_stamp();
         }
+        scene.names.settle();
         scene.evict_decoded();
         scene
     }
@@ -480,7 +485,7 @@ impl Scene {
                 let _ = self.inspector.set(inspector);
             }
             if let Some((viewport, scale)) = view {
-                self.set_view(board, viewport, scale);
+                self.lay_out_now(board, viewport, scale);
             }
         }
     }
@@ -627,27 +632,70 @@ impl Scene {
             .refresh(&Context::new(board, &vars, &drill, self.options));
     }
 
-    /// Lays out the pad numbers and net names for a view of `viewport`
+    /// Asks for the pad numbers and net names of a view of `viewport`
     /// (`[x_min, y_min, x_max, y_max]` in board units, as [`crate::Camera::viewport`] gives
     /// it) at view scale `scale` ([`crate::Camera::view_scale`]), as KiCad's `VIEW` draws an
     /// item's net-name layer only once a viewport query finds it and its `ViewGetLOD` passes.
-    /// Call it whenever the view changes: it lays out again only when the view leaves the
-    /// region the last layout covered or its scale leaves that layout's band, so a pan or zoom
-    /// inside them costs a comparison. Gives whether the name meshes changed. Until it is
-    /// called the scene has no names; [`Scene::update_items`] keeps them up to date with the
-    /// last view.
-    pub fn set_view(&mut self, board: &Board, viewport: [f64; 4], scale: f64) -> bool {
+    /// Call it whenever the view changes. It costs a comparison: it starts a layout, or
+    /// replaces the one pending, only when the view leaves the region the names shown cover or
+    /// its scale leaves their band, and [`Scene::step`] does the work. Gives whether a layout
+    /// is pending. Until a layout is swapped in the scene has no names;
+    /// [`Scene::update_items`] keeps them up to date with their view.
+    pub fn set_view(&mut self, _board: &Board, viewport: [f64; 4], scale: f64) -> bool {
         if !viewport.iter().all(|v| v.is_finite()) || !(scale > 0.0 && scale.is_finite()) {
+            return self.names.pending();
+        }
+        self.names.request(viewport, scale)
+    }
+
+    /// Works on the pending net-name layout for about `budget`, doing at least a little, and
+    /// swaps it in whole once it is done: until then the names drawn stay as they were.
+    /// [`StepResult::Swapped`] says the names changed, and so did [`Scene::generation`].
+    pub fn step(&mut self, board: &Board, budget: std::time::Duration) -> StepResult {
+        if !self.names.pending() {
+            return StepResult::Idle;
+        }
+        let deadline = crate::clock::now_ms() + budget.as_secs_f64() * 1e3;
+        self.step_until(board, &crate::clock::now_ms, deadline)
+    }
+
+    /// [`Scene::set_view`] and the layout done at once, as a picture of one view wants. Gives
+    /// whether the names changed.
+    pub fn lay_out_now(&mut self, board: &Board, viewport: [f64; 4], scale: f64) -> bool {
+        if !self.set_view(board, viewport, scale) {
             return false;
         }
+        let mut swapped = false;
+        loop {
+            match self.step_until(board, &|| 0.0, f64::INFINITY) {
+                StepResult::Idle => return swapped,
+                StepResult::Working => {}
+                StepResult::Swapped => swapped = true,
+            }
+        }
+    }
+
+    fn step_until(&mut self, board: &Board, now: &dyn Fn() -> f64, deadline: f64) -> StepResult {
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
         let ctx = Context::new(board, &vars, &drill, self.options);
-        let changed = self.names.lay_out(&ctx, viewport, scale, false);
-        if changed {
+        if let Some(display) = self.names.take_display() {
+            let _ = ctx.display_names.set(display);
+        }
+        let result = self.names.step(&ctx, now, deadline);
+        if let Some(display) = ctx.display_names.into_inner() {
+            self.names.keep_display(display);
+        }
+        if result == StepResult::Swapped {
             self.generation = next_stamp();
         }
-        changed
+        result
+    }
+
+    /// How many items' names have been drawn rather than copied.
+    #[cfg(test)]
+    pub(crate) fn names_built(&self) -> usize {
+        self.names.drawn()
     }
 
     /// Shows or hides the pad numbers and the net names the pads carry, which KiCad switches
@@ -705,7 +753,7 @@ impl Scene {
         self.images.retain(|image| !owners.contains(&image.owner));
         for layer in &touched {
             if let Some(mesh) = self.layers.get_mut(layer) {
-                mesh.remove_owners(owners);
+                let _ = mesh.remove_owners(owners);
             }
         }
 
@@ -755,7 +803,7 @@ impl Scene {
     /// The mesh of one drawing layer, if anything has drawn on it.
     pub fn mesh(&self, layer: RenderLayer) -> Option<&LayerMesh> {
         if layer.is_netname() {
-            self.names.layers.get(&layer)
+            self.names.layers().get(&layer)
         } else {
             self.layers.get(&layer)
         }
@@ -774,14 +822,17 @@ impl Scene {
 
     /// Every layer with a mesh, net-name layers included, in no particular order.
     pub fn mesh_layers(&self) -> impl Iterator<Item = RenderLayer> + '_ {
-        self.layers.keys().chain(self.names.layers.keys()).copied()
+        self.layers
+            .keys()
+            .chain(self.names.layers().keys())
+            .copied()
     }
 
     /// Every item with triangles in the scene, net-name layers included: the top-level items
     /// that drew, the footprint children that drew for them, and the owners of the images.
     pub fn drawn_items(&self) -> std::collections::HashSet<ItemId> {
         let mut out = std::collections::HashSet::new();
-        for mesh in self.layers.values().chain(self.names.layers.values()) {
+        for mesh in self.layers.values().chain(self.names.layers().values()) {
             for span in mesh
                 .spans
                 .iter()

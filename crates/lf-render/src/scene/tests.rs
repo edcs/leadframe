@@ -708,7 +708,7 @@ fn pad_number_and_net_text() {
     let mut scene = Scene::build(&board);
     // No names until a view asks for them.
     assert!(scene.mesh(RenderLayer::PadFrNetnames).is_none());
-    assert!(scene.set_view(&board, mm_box(0.0, 0.0, 120.0, 120.0), 100.0));
+    assert!(scene.lay_out_now(&board, mm_box(0.0, 0.0, 120.0, 120.0), 100.0));
     // Pad 1, 2 mm by 1 mm at (8, 10): its number and name sit inside it.
     let front = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("front pad names");
     assert!(front[0] > 7.0 && front[2] < 9.0, "{front:?}");
@@ -805,7 +805,7 @@ fn track_netname_repeats_along_length() {
 
     let board = netname_board();
     let mut scene = Scene::build(&board);
-    scene.set_view(&board, mm_box(0.0, 0.0, 120.0, 120.0), 100.0);
+    scene.lay_out_now(&board, mm_box(0.0, 0.0, 120.0, 120.0), 100.0);
     let names = bounds_mm(&scene, RenderLayer::TrackNetnames(PcbLayerId::F_CU)).unwrap();
     // The long track's one name, at its middle, and none from the half-millimetre one at
     // y = 40.
@@ -866,7 +866,7 @@ fn track_names_follow_the_viewport() {
         };
         let viewport = camera.viewport((1920.0, 1080.0));
         let screen_mm = (viewport[2] - viewport[0]) / 1e6;
-        assert!(scene.set_view(&board, viewport, scale));
+        assert!(scene.lay_out_now(&board, viewport, scale));
         let centres = name_centres_mm(&scene, layer);
         assert!(centres.len() >= 2, "zoom {zoom}: {centres:?}");
         // Some name is on screen.
@@ -895,12 +895,12 @@ fn track_names_follow_the_viewport() {
     let viewport = camera.viewport((1920.0, 1080.0));
     let shift = |dx: f64| [viewport[0] + dx, viewport[1], viewport[2] + dx, viewport[3]];
     let w = viewport[2] - viewport[0];
-    assert!(!scene.set_view(&board, shift(w / 4.0), 64.0));
-    assert!(scene.set_view(&board, shift(w), 64.0));
+    assert!(!scene.lay_out_now(&board, shift(w / 4.0), 64.0));
+    assert!(scene.lay_out_now(&board, shift(w), 64.0));
     let centres = name_centres_mm(&scene, layer);
     assert!(centres.iter().all(|x| *x > (viewport[0] + w / 2.0) / 1e6));
     // A view of nothing drops every name.
-    assert!(scene.set_view(&board, mm_box(500.0, 500.0, 510.0, 510.0), 64.0));
+    assert!(scene.lay_out_now(&board, mm_box(500.0, 500.0, 510.0, 510.0), 64.0));
     assert!(scene.mesh(layer).is_none());
     assert!(scene.mesh(RenderLayer::PadFrNetnames).is_none());
 }
@@ -911,7 +911,7 @@ fn track_names_follow_the_viewport() {
 fn pad_numbers_and_net_names_switch_apart() {
     let board = netname_board();
     let mut scene = Scene::build(&board);
-    scene.set_view(&board, mm_box(0.0, 0.0, 120.0, 120.0), 100.0);
+    scene.lay_out_now(&board, mm_box(0.0, 0.0, 120.0, 120.0), 100.0);
     let both = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("pad 1's names");
     // Numbers only: one line, in the room of both.
     assert!(scene.set_pad_text(&board, true, false));
@@ -943,7 +943,7 @@ fn no_connect_and_free_markers_survive_hidden_net_names() {
  (pad "3" smd rect (at 0 4) (size 2 1) (layers "F.Cu") (net "SIG") (uuid "00000000-0000-0000-0000-0000000000a3"))))"#;
     let board = lf_pcb_io::read_board(text).expect("the board reads");
     let mut scene = Scene::build(&board);
-    scene.set_view(&board, mm_box(0.0, 0.0, 20.0, 20.0), 4.0);
+    scene.lay_out_now(&board, mm_box(0.0, 0.0, 20.0, 20.0), 4.0);
     assert!(scene.set_pad_text(&board, false, false));
     let marks = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("the markers stay");
     // Pads 1 and 2 sit at x 8 and 12 on y 10; pad 3's name, at y 14, is gone.
@@ -958,7 +958,7 @@ fn no_connect_and_free_markers_survive_hidden_net_names() {
 fn names_follow_edits_and_zoom() {
     let mut board = netname_board();
     let mut scene = Scene::build(&board);
-    scene.set_view(&board, mm_box(0.0, 0.0, 20.0, 20.0), 4.0);
+    scene.lay_out_now(&board, mm_box(0.0, 0.0, 20.0, 20.0), 4.0);
     let before = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("pad 1's names");
     // Move the footprint 5 mm to the right.
     let fp_id = lf_board::Kiid::parse("00000000-0000-0000-0000-0000000000f1").unwrap();
@@ -972,7 +972,7 @@ fn names_follow_edits_and_zoom() {
         "{before:?} {after:?}"
     );
     // Below a pad's level (0.5 mm over 1 mm is 0.5) the band leaves its names out.
-    scene.set_view(&board, mm_box(0.0, 0.0, 20.0, 20.0), 0.25);
+    scene.lay_out_now(&board, mm_box(0.0, 0.0, 20.0, 20.0), 0.25);
     assert!(scene.mesh(RenderLayer::PadFrNetnames).is_none());
 }
 
@@ -1139,4 +1139,228 @@ fn a_layer_keeps_offsets_from_its_first_stroke() {
     assert_eq!(mesh.offsets().len(), mesh.vertices().len());
     assert!(mesh.offsets()[..fills].iter().all(|o| *o == NO_OFFSET));
     assert!(mesh.offsets()[fills..].iter().any(|o| *o != NO_OFFSET));
+}
+
+/// The name meshes, layer by layer: vertices, offsets, indices and levels of detail.
+type NameMeshes = Vec<(
+    RenderLayer,
+    Vec<[f32; 2]>,
+    Vec<crate::tessellate::Offset>,
+    Vec<u32>,
+    Option<crate::LodRuns>,
+)>;
+
+fn name_meshes(scene: &Scene) -> NameMeshes {
+    let mut layers: Vec<RenderLayer> = scene.mesh_layers().filter(|l| l.is_netname()).collect();
+    layers.sort();
+    layers
+        .into_iter()
+        .filter_map(|l| {
+            let m = scene.mesh(l)?;
+            Some((
+                l,
+                m.vertices().to_vec(),
+                m.offsets().to_vec(),
+                m.indices().to_vec(),
+                m.lod_runs(),
+            ))
+        })
+        .collect()
+}
+
+/// VCU118, the largest board in KiCad's test data, and its scene, built once for the tests
+/// that share it; `None` when the submodule isn't checked out.
+fn vcu118() -> Option<&'static (Board, Scene)> {
+    static SHARED: std::sync::OnceLock<Option<(Board, Scene)>> = std::sync::OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            let board = qa_board(
+                "pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
+            )?;
+            let scene = Scene::build(&board);
+            Some((board, scene))
+        })
+        .as_ref()
+}
+
+/// A 1600 by 1000 pixel view of VCU118 at `scale`, centred `(dx, dy)` of the board's size
+/// from its middle.
+fn vcu118_view(scene: &Scene, scale: f64, (dx, dy): (f64, f64), mirrored: bool) -> ([f64; 4], f64) {
+    let [x0, y0, x1, y1] = scene
+        .mesh(RenderLayer::Board(PcbLayerId::EDGE_CUTS))
+        .and_then(|m| m.bounds())
+        .expect("the board has an outline");
+    let camera = Camera {
+        center_iu: (
+            (x0 + x1) / 2.0 + dx * (x1 - x0),
+            (y0 + y1) / 2.0 + dy * (y1 - y0),
+        ),
+        iu_per_px: Camera::iu_per_px_at_scale(scale),
+        mirrored,
+    };
+    (camera.viewport((1600.0, 1000.0)), camera.view_scale())
+}
+
+/// Steps the scene's pending layout with `budget` until it is idle, giving how many steps
+/// worked without finishing and how many swapped.
+fn step_to_idle(scene: &mut Scene, board: &Board, budget: std::time::Duration) -> (usize, usize) {
+    use super::StepResult;
+    let (mut working, mut swapped) = (0, 0);
+    loop {
+        match scene.step(board, budget) {
+            StepResult::Idle => return (working, swapped),
+            StepResult::Working => working += 1,
+            StepResult::Swapped => swapped += 1,
+        }
+        assert!(working < 1_000_000, "the layout never finishes");
+    }
+}
+
+/// A zoom into a band, laid out a slice at a time, gives the names a one-shot layout of the
+/// same view does, from the view before or from nothing.
+fn stepped_matches_one_shot(mirrored: bool) {
+    let Some((board, base)) = vcu118() else {
+        return;
+    };
+    let offset = if mirrored { (0.2, -0.15) } else { (0.0, 0.0) };
+    let (before, before_scale) = vcu118_view(base, 24.0, offset, mirrored);
+    let (viewport, scale) = vcu118_view(base, 48.0, offset, mirrored);
+    let mut stepped = base.clone();
+    stepped.lay_out_now(board, before, before_scale);
+    assert!(stepped.set_view(board, viewport, scale), "a job is pending");
+    let (working, swapped) =
+        step_to_idle(&mut stepped, board, std::time::Duration::from_micros(50));
+    assert!(
+        working > 1,
+        "a 50 µs budget takes more than one step: {working}"
+    );
+    assert_eq!(swapped, 1);
+    let mut one_shot = base.clone();
+    one_shot.lay_out_now(board, viewport, scale);
+    let (a, b) = (name_meshes(&stepped), name_meshes(&one_shot));
+    assert!(
+        a.iter()
+            .any(|(l, _, _, i, _)| matches!(l, RenderLayer::TrackNetnames(_)) && !i.is_empty()),
+        "the view has track names"
+    );
+    assert!(a == b, "the stepped names differ from the one-shot layout");
+}
+
+#[test]
+fn stepped_layout_matches_one_shot() {
+    stepped_matches_one_shot(false);
+}
+
+/// The same from the back, as the viewer's flipped camera sees the board.
+#[test]
+fn back_view_job_matches_one_shot() {
+    stepped_matches_one_shot(true);
+}
+
+/// While a layout is pending, the names drawn and the generation stay as they were; the step
+/// that finishes it changes both at once.
+#[test]
+fn visible_names_hold_until_swap() {
+    let board = netname_board();
+    let mut scene = Scene::build(&board);
+    scene.lay_out_now(&board, mm_box(0.0, 0.0, 120.0, 120.0), 100.0);
+    let (names, generation) = (name_meshes(&scene), scene.generation());
+    assert!(scene.set_view(&board, mm_box(0.0, 0.0, 60.0, 60.0), 20.0));
+    assert_eq!(name_meshes(&scene), names, "set_view only records the view");
+    assert_eq!(scene.generation(), generation);
+    let mut working = 0;
+    loop {
+        match scene.step(&board, std::time::Duration::ZERO) {
+            super::StepResult::Working => {
+                working += 1;
+                assert_eq!(
+                    name_meshes(&scene),
+                    names,
+                    "step {working} changed the names"
+                );
+                assert_eq!(scene.generation(), generation);
+            }
+            super::StepResult::Swapped => break,
+            super::StepResult::Idle => panic!("idle before the swap"),
+        }
+    }
+    assert!(working >= 2, "{working} steps");
+    assert_ne!(name_meshes(&scene), names);
+    assert_ne!(scene.generation(), generation);
+    assert!(matches!(
+        scene.step(&board, std::time::Duration::ZERO),
+        super::StepResult::Idle
+    ));
+}
+
+/// A view change while a layout is pending replaces it: nothing of the first view's names is
+/// left over.
+#[test]
+fn superseded_job_leaves_no_stale_names() {
+    let Some((board, base)) = vcu118() else {
+        return;
+    };
+    let mut scene = base.clone();
+    let (start, start_scale) = vcu118_view(base, 12.0, (0.0, 0.0), false);
+    scene.lay_out_now(board, start, start_scale);
+    let (a, a_scale) = vcu118_view(base, 34.0, (-0.1, 0.1), false);
+    let (b, b_scale) = vcu118_view(base, 48.0, (0.05, -0.05), false);
+    assert!(scene.set_view(board, a, a_scale));
+    assert!(matches!(
+        scene.step(board, std::time::Duration::from_micros(50)),
+        super::StepResult::Working
+    ));
+    assert!(scene.set_view(board, b, b_scale));
+    step_to_idle(&mut scene, board, std::time::Duration::from_micros(50));
+    let mut one_shot = base.clone();
+    one_shot.lay_out_now(board, b, b_scale);
+    assert!(name_meshes(&scene) == name_meshes(&one_shot));
+}
+
+/// An edit while a layout is pending reaches the names it swaps in.
+#[test]
+fn edit_during_job_names_current() {
+    let mut board = netname_board();
+    let mut scene = Scene::build(&board);
+    scene.lay_out_now(&board, mm_box(0.0, 0.0, 120.0, 120.0), 100.0);
+    let (viewport, scale) = (mm_box(0.0, 0.0, 60.0, 60.0), 20.0);
+    assert!(scene.set_view(&board, viewport, scale));
+    assert!(matches!(
+        scene.step(&board, std::time::Duration::ZERO),
+        super::StepResult::Working
+    ));
+    // Move the long GND track down by 5 mm.
+    let track = Kiid::parse("00000000-0000-0000-0000-0000000000b1").unwrap();
+    let Some(BoardItem::Track(t)) = board.item_mut(&track) else {
+        panic!("the track");
+    };
+    t.start = pt(0.0, 35.0);
+    t.end = pt(100.0, 35.0);
+    scene.update_items(&board, &[track]);
+    step_to_idle(&mut scene, &board, std::time::Duration::ZERO);
+    let mut fresh = Scene::build(&board);
+    fresh.lay_out_now(&board, viewport, scale);
+    let names = name_meshes(&scene);
+    assert!(names == name_meshes(&fresh));
+    let track_names = bounds_mm(&scene, RenderLayer::TrackNetnames(PcbLayerId::F_CU)).unwrap();
+    assert!(track_names[1] > 34.0, "{track_names:?}");
+}
+
+/// Zooming across a band's edge and back reuses the names laid out for the first band.
+#[test]
+fn zooming_back_reuses_the_previous_band() {
+    let board = netname_board();
+    let mut scene = Scene::build(&board);
+    let near = (mm_box(0.0, 0.0, 120.0, 120.0), 100.0);
+    let far = (mm_box(-20.0, -20.0, 140.0, 140.0), 60.0);
+    scene.lay_out_now(&board, near.0, near.1);
+    let first = name_meshes(&scene);
+    assert!(scene.set_view(&board, far.0, far.1));
+    step_to_idle(&mut scene, &board, std::time::Duration::ZERO);
+    let built = scene.names_built();
+    assert!(scene.set_view(&board, near.0, near.1));
+    let (_, swapped) = step_to_idle(&mut scene, &board, std::time::Duration::ZERO);
+    assert_eq!(swapped, 1);
+    assert_eq!(scene.names_built(), built, "zooming back builds no names");
+    assert!(name_meshes(&scene) == first);
 }
