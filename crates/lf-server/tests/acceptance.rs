@@ -325,7 +325,11 @@ fn lists<'t>(text: &'t str, head: &str, needle: &str) -> Vec<&'t str> {
     while let Some(at) = text[from..].find(&open) {
         let start = from + at;
         from = start + open.len();
-        if !text.as_bytes()[from].is_ascii_whitespace() {
+        if !text
+            .as_bytes()
+            .get(from)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
             continue;
         }
         let mut depth = 0;
