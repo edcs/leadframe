@@ -122,3 +122,58 @@ test('r_during_a_drag_turns_then_the_drop_moves', async ({ browser, served, agen
   const dropped = await spot(one, REF);
   expect(dropped.x).toBeCloseTo(seen.position_mm.x, 3);
 });
+
+// Dragging a grouped footprint moves its whole group, as KiCad's PCB_GROUP::Move does, as one
+// revision that one undo takes back.
+test.describe('a grouped footprint', () => {
+  test.use({ grouped: ['U1', 'U2'] });
+
+  test('drag_moves_the_whole_group_and_one_undo_puts_it_back', async ({ browser, served, agent }) => {
+    const one = await (await browser.newContext()).newPage();
+    await openApp(one, served);
+    const u1 = await spot(one, 'U1');
+    const u2 = await spot(one, 'U2');
+    const start1 = await agent.footprint('U1');
+    const start2 = await agent.footprint('U2');
+
+    await one.mouse.move(u1.px, u1.py);
+    await one.mouse.down();
+    await one.mouse.move(u1.px + 40, u1.py + 30, { steps: 8 });
+    // Mid-drag nothing has moved on the board: the group is only drawn moved.
+    expect(await one.evaluate(() => (window as any).__leadframe.viewer.revision())).toBe(0);
+    // R does nothing during a group drag: there is no turn for a group.
+    await one.keyboard.press('r');
+    await one.mouse.up();
+
+    // One revision moved both footprints by the same offset, and turned neither.
+    await expect(revText(one)).toHaveText('rev 1', { timeout: 1000 });
+    const moved1 = await agent.footprint('U1');
+    const moved2 = await agent.footprint('U2');
+    const dx = moved1.position_mm.x - start1.position_mm.x;
+    const dy = moved1.position_mm.y - start1.position_mm.y;
+    expect(Math.abs(dx)).toBeGreaterThan(1);
+    expect(moved2.position_mm.x - start2.position_mm.x).toBeCloseTo(dx, 3);
+    expect(moved2.position_mm.y - start2.position_mm.y).toBeCloseTo(dy, 3);
+    expect(moved1.rotation_deg).toBeCloseTo(start1.rotation_deg, 3);
+    expect(moved2.rotation_deg).toBeCloseTo(start2.rotation_deg, 3);
+    const seen2 = await spot(one, 'U2');
+    expect(seen2.x).toBeCloseTo(moved2.position_mm.x, 3);
+    expect(seen2.y).toBeCloseTo(moved2.position_mm.y, 3);
+
+    // One undo puts both back.
+    await one.locator('canvas').hover();
+    await one.keyboard.press('Control+z');
+    await expect(revText(one)).toHaveText('rev 2', { timeout: 1000 });
+    for (const [ref, start] of [
+      ['U1', start1],
+      ['U2', start2],
+    ] as const) {
+      const back = await agent.footprint(ref);
+      expect(back.position_mm.x).toBeCloseTo(start.position_mm.x, 3);
+      expect(back.position_mm.y).toBeCloseTo(start.position_mm.y, 3);
+      const shown = await spot(one, ref);
+      expect(shown.x).toBeCloseTo(start.position_mm.x, 3);
+      expect(shown.y).toBeCloseTo(start.position_mm.y, 3);
+    }
+  });
+});

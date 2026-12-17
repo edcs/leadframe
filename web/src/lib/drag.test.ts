@@ -333,15 +333,78 @@ describe('selecting what is under the pointer', () => {
     expect(get(store.pickHasMore)).toBe(false);
   });
 
-  it('drags the footprint a click on a group landed on, and keeps the group selected', async () => {
+  it('drags a grouped footprint with its group, as one move_group, and keeps the group selected', async () => {
     // A footprint in a group: KiCad selects the group; the click was on the footprint's pad.
     viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
     pointer.down({ x: 100, y: 200, button: 0, space: false });
     pointer.move({ x: 150, y: 230 });
+    pointer.move({ x: 200, y: 260 });
+    // The preview moves the whole group (the viewer expands it to every member), by the
+    // offset from the press, and never one footprint alone.
+    expect(viewer.groupPreviews.at(-1)).toEqual([['g'], 10, 6]);
+    expect(viewer.previews).toEqual([]);
+    pointer.up({ x: 200, y: 260 });
+    await settle();
+    expect(link.commands).toEqual([
+      { board: 'b', expected_revision: 7, command: 'move_group', id: 'g', dx: 10, dy: 6 },
+    ]);
+    expect(get(store.selection)).toBe('g');
+  });
+
+  it('drags the selected group from a press on one of its members', async () => {
+    store.select('g', 'p');
+    viewer.rawHits = [pad, track];
+    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }, track], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
     pointer.up({ x: 150, y: 230 });
     await settle();
-    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['move_footprint', 'a']]);
+    expect(link.commands.map((c) => [c.command, c.id, c.dx, c.dy])).toEqual([['move_group', 'g', 5, 3]]);
+    expect(get(store.pickChoices)).toBeNull();
     expect(get(store.selection)).toBe('g');
+  });
+
+  it('Esc abandons a group drag and sends nothing', async () => {
+    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    expect(pointer.escape()).toBe(true);
+    expect(viewer.calls.at(-1)).toBe('end_preview');
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(link.commands).toEqual([]);
+  });
+
+  it('draws the group again where the pointer is after a change set mid-drag', () => {
+    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    store.handleFrame({ type: 'change_set', board: 'b', revision: 8, origin: { kind: 'agent', client: 'claude' }, items: [] });
+    expect(viewer.calls.slice(-2)).toEqual(['apply_change_set', 'preview_items']);
+    expect(viewer.groupPreviews.at(-1)).toEqual([['g'], 5, 3]);
+  });
+
+  it('R during a group drag does nothing: there is no turn for a group', async () => {
+    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
+    expect(pointer.draggingGroup()).toBe(false);
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    expect(pointer.draggingGroup()).toBe(false);
+    pointer.move({ x: 150, y: 230 });
+    expect(pointer.draggingGroup()).toBe(true);
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(pointer.draggingGroup()).toBe(false);
+  });
+
+  it('drops a group drag with a notice when the group goes away mid-drag', () => {
+    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    viewer.throwOnPreview = true;
+    delete viewer.others.g;
+    pointer.move({ x: 200, y: 260 });
+    expect(viewer.calls.at(-1)).toBe('end_preview');
+    expect(get(store.notice)?.text).toMatch(/group .*gone/i);
   });
 
   it('R turns the footprint a click on its group landed on', async () => {
