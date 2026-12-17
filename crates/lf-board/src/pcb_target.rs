@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_target.h, pcbnew/pcb_target.cpp (PCB_TARGET) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_target.h (PCB_TARGET::Move), pcbnew/pcb_target.cpp (PCB_TARGET) @ 2608f6001b
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -41,6 +41,11 @@ impl Default for Target {
 }
 
 impl Target {
+    /// `PCB_TARGET::Move`.
+    pub fn move_by(&mut self, offset: Vector2I) {
+        self.pos = self.pos + offset;
+    }
+
     /// Raw sub-nodes held: none, every token is read.
     pub fn raw_node_count(&self) -> usize {
         0

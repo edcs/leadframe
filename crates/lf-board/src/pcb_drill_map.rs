@@ -74,6 +74,11 @@ impl Default for DrillMap {
 }
 
 impl DrillMap {
+    /// `PCB_DRILL_MAP::Move`: the offset of every mark from its hole.
+    pub fn move_by(&mut self, offset: Vector2I) {
+        self.offset = self.offset + offset;
+    }
+
     /// `SetSymbolSize`: never below one internal unit.
     pub fn set_symbol_size(&mut self, size: i32) {
         self.symbol_size = size.max(1);

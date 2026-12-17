@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_track.h, pcbnew/pcb_track.cpp (the constructors, PCB_VIA::SetLayerPair, LayerPair, SanitizeLayers, GetLayerSet, GetZoneLayerOverride, SetZoneLayerOverride, GetDrillValue, cmp_tracks), pcbnew/pcb_track_types.h, include/layer_ids.h (IsCopperLayer, IsCopperLayerLowerThan) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_track.h (PCB_TRACK::Move, PCB_ARC::Move), pcbnew/pcb_track.cpp (the constructors, PCB_VIA::SetLayerPair, LayerPair, SanitizeLayers, GetLayerSet, GetZoneLayerOverride, SetZoneLayerOverride, GetDrillValue, cmp_tracks), pcbnew/pcb_track_types.h, include/layer_ids.h (IsCopperLayer, IsCopperLayerLowerThan) @ 2608f6001b
 // Deliberate differences: a via keeps its padstack, its zone-layer overrides and its teardrop parameters as plain fields, and there is no connectivity or clearance cache to invalidate. The net is held as its name, so no net code is kept. An arc holds a track and the middle point, since `PCB_ARC` adds only that to `PCB_TRACK`. A via's drill from the net class (`GetDrillValue`) reads the board's default class, because the project file's class assignments aren't part of the board model.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -75,6 +75,17 @@ impl Default for Track {
 }
 
 impl Track {
+    /// The points `PCB_TRACK::Move` shifts: the start and the end.
+    pub(crate) fn moved_points(&mut self, f: &mut impl FnMut(&mut Vector2I)) {
+        f(&mut self.start);
+        f(&mut self.end);
+    }
+
+    /// `PCB_TRACK::Move`.
+    pub fn move_by(&mut self, offset: Vector2I) {
+        self.moved_points(&mut |p| *p = *p + offset);
+    }
+
     /// Raw sub-nodes this item still holds: those of its file text that aren't typed yet.
     pub fn raw_node_count(&self) -> usize {
         0
@@ -91,6 +102,18 @@ pub struct Arc {
 }
 
 impl Arc {
+    /// The points `PCB_ARC::Move` shifts: the start, the middle and the end.
+    pub(crate) fn moved_points(&mut self, f: &mut impl FnMut(&mut Vector2I)) {
+        f(&mut self.track.start);
+        f(&mut self.mid);
+        f(&mut self.track.end);
+    }
+
+    /// `PCB_ARC::Move`.
+    pub fn move_by(&mut self, offset: Vector2I) {
+        self.moved_points(&mut |p| *p = *p + offset);
+    }
+
     /// Raw sub-nodes this item still holds: those of its file text that aren't typed yet.
     pub fn raw_node_count(&self) -> usize {
         self.track.raw_node_count()
@@ -315,6 +338,11 @@ impl Via {
             (Some(a), Some(b)) => stack[a.min(b)..=a.max(b)].to_vec(),
             _ => Vec::new(),
         }
+    }
+
+    /// `PCB_VIA::Move`, which is `PCB_TRACK::Move` on a via whose start is its end.
+    pub fn move_by(&mut self, offset: Vector2I) {
+        self.position = self.position + offset;
     }
 
     /// Raw sub-nodes this item still holds: those of its file text that aren't typed yet.

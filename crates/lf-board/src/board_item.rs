@@ -1,6 +1,8 @@
-// Ported from KiCad: pcbnew/board_item.h @ 2608f6001b
-// Deliberate differences: KiCad's BOARD_ITEM is a class hierarchy dispatched through virtual calls; here it is a closed enum over the item types a board file holds, and items refer to each other by ItemId rather than by pointer.
+// Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::Move), pcbnew/constraints/pcb_constraint.h (PCB_CONSTRAINT::Move) @ 2608f6001b
+// Deliberate differences: KiCad's BOARD_ITEM is a class hierarchy dispatched through virtual calls; here it is a closed enum over the item types a board file holds, and items refer to each other by ItemId rather than by pointer. `BoardItem::move_by` is each type's `Move` for an item on the board; what an item reaches through other arena items (a footprint's children, a group's or generator's members) moves through `Board::move_items`.
 // SPDX-License-Identifier: GPL-3.0-or-later
+
+use lf_geom::Vector2I;
 
 use crate::{
     Arc, Barcode, Constraint, Dimension, DimensionKind, DrillChart, DrillMap, Field, Footprint,
@@ -148,6 +150,73 @@ impl BoardItem {
             BoardItem::ReferenceImage(i) => i.uuid = uuid,
             BoardItem::Table(i) => i.uuid = uuid,
             BoardItem::Dimension(i) => i.text.uuid = uuid,
+        }
+    }
+
+    /// Every point the type's `Move` shifts, for an item that isn't in a footprint: what
+    /// [`BoardItem::move_by`] adds the offset to, and what a move checks against the range
+    /// first. A footprint's is its anchor; a group, a constraint, a pad and a field have
+    /// none.
+    pub(crate) fn moved_points(&mut self, f: &mut impl FnMut(&mut Vector2I)) {
+        match self {
+            BoardItem::Footprint(fp) => f(&mut fp.transform.translate),
+            BoardItem::Track(t) => t.moved_points(f),
+            BoardItem::Arc(a) => a.moved_points(f),
+            BoardItem::Via(v) => f(&mut v.position),
+            BoardItem::Shape(s) => s.moved_points(f),
+            BoardItem::Text(t) => t.text.moved_points(f),
+            BoardItem::TextBox(t) => t.moved_points(f),
+            BoardItem::Zone(z) => z.moved_points(f),
+            BoardItem::Point(p) => f(&mut p.lib_pos),
+            BoardItem::Target(t) => f(&mut t.pos),
+            BoardItem::Generator(g) => g.moved_points(f),
+            BoardItem::DrillChart(c) => c.table.moved_points(f),
+            BoardItem::DrillMap(m) => f(&mut m.offset),
+            BoardItem::Barcode(b) => f(&mut b.lib_pos),
+            BoardItem::ReferenceImage(i) => f(&mut i.pos),
+            BoardItem::Table(t) => t.moved_points(f),
+            BoardItem::Dimension(d) => d.moved_points(f),
+            BoardItem::Pad(_)
+            | BoardItem::Field(_)
+            | BoardItem::Group(_)
+            | BoardItem::Constraint(_) => {}
+        }
+    }
+
+    /// `BOARD_ITEM::Move`: the type's own `Move`, for an item that isn't in a footprint.
+    ///
+    /// A footprint moves its anchor only; its children keep library-frame values and follow,
+    /// but the care `Board::move_footprint` takes over them (a reference image's board
+    /// position, a zone's fill, a text's glyphs) needs the board. A group's and a generator's
+    /// members are moved by the board too (`PCB_GROUP::Move`). A pad and a field are always a
+    /// footprint's and move with it, so they are left alone here, as is a constraint, whose
+    /// `Move` does nothing. A dimension works out its text again (`Update`).
+    pub fn move_by(&mut self, offset: Vector2I) {
+        match self {
+            BoardItem::Footprint(fp) => {
+                fp.transform.translate = fp.transform.translate + offset;
+            }
+            BoardItem::Track(t) => t.move_by(offset),
+            BoardItem::Arc(a) => a.move_by(offset),
+            BoardItem::Via(v) => v.move_by(offset),
+            BoardItem::Shape(s) => s.move_by(offset),
+            BoardItem::Text(t) => t.move_by(offset),
+            BoardItem::TextBox(t) => t.move_by(offset),
+            BoardItem::Zone(z) => z.move_by(offset),
+            BoardItem::Point(p) => p.move_by(offset),
+            BoardItem::Target(t) => t.move_by(offset),
+            BoardItem::Generator(g) => g.move_by(offset),
+            // `PCB_GENERATED_TABLE` moves as the `PCB_TABLE` it is.
+            BoardItem::DrillChart(c) => c.table.move_by(offset),
+            BoardItem::DrillMap(m) => m.move_by(offset),
+            BoardItem::Barcode(b) => b.move_by(None, offset),
+            BoardItem::ReferenceImage(i) => i.move_by(offset),
+            BoardItem::Table(t) => t.move_by(offset),
+            BoardItem::Dimension(d) => d.move_by(offset),
+            BoardItem::Pad(_)
+            | BoardItem::Field(_)
+            | BoardItem::Group(_)
+            | BoardItem::Constraint(_) => {}
         }
     }
 

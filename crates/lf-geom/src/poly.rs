@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/include/geometry/shape_line_chain.h, libs/kimath/src/geometry/shape_line_chain.cpp (SHAPE_LINE_CHAIN_BASE::PointInside, Rotate), libs/kimath/include/geometry/shape_poly_set.h, libs/kimath/include/geometry/shape_arc.h @ 2608f6001b
+// Ported from KiCad: libs/kimath/include/geometry/shape_line_chain.h (SHAPE_LINE_CHAIN::Move), libs/kimath/src/geometry/shape_line_chain.cpp (SHAPE_LINE_CHAIN_BASE::PointInside, Rotate), libs/kimath/include/geometry/shape_poly_set.h, libs/kimath/src/geometry/shape_poly_set.cpp (SHAPE_POLY_SET::Move), libs/kimath/include/geometry/shape_arc.h, libs/kimath/src/geometry/shape_arc.cpp (SHAPE_ARC::Move) @ 2608f6001b
 // Deliberate differences: Data, with only the queries a dimension's knockout needs: `PointInside` with an accuracy of a nanometre or less, and the segments of a chain; no boolean operations, triangulation or hashing. `Rotate` turns the points only, for a chain with no arcs. Arcs are stored as start, mid and end.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -172,6 +172,21 @@ impl ShapeLineChain {
         }
     }
 
+    /// Every point a move shifts: the chain's points, then each arc's start, middle and end.
+    pub fn for_each_point_mut(&mut self, f: &mut impl FnMut(&mut Vector2I)) {
+        self.points.iter_mut().for_each(&mut *f);
+        for arc in &mut self.arcs {
+            f(&mut arc.start);
+            f(&mut arc.mid);
+            f(&mut arc.end);
+        }
+    }
+
+    /// `SHAPE_LINE_CHAIN::Move`: the points and the arcs (`SHAPE_ARC::Move`).
+    pub fn move_by(&mut self, offset: Vector2I) {
+        self.for_each_point_mut(&mut |p| *p = *p + offset);
+    }
+
     pub fn is_closed(&self) -> bool {
         self.closed
     }
@@ -325,6 +340,18 @@ impl ShapePolySet {
 
     pub fn is_empty(&self) -> bool {
         self.polys.is_empty()
+    }
+
+    /// Every point of every outline and hole a move shifts, arcs included.
+    pub fn for_each_point_mut(&mut self, f: &mut impl FnMut(&mut Vector2I)) {
+        for chain in self.polys.iter_mut().flatten() {
+            chain.for_each_point_mut(f);
+        }
+    }
+
+    /// `SHAPE_POLY_SET::Move`: every outline and hole.
+    pub fn move_by(&mut self, offset: Vector2I) {
+        self.for_each_point_mut(&mut |p| *p = *p + offset);
     }
 }
 

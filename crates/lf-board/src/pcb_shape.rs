@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_shape.h, pcbnew/pcb_shape.cpp (PCB_SHAPE, Normalize, Flip, GetWidth, fpScaleLinear), common/eda_shape.cpp (EDA_SHAPE: flip, SetArcGeometry, SetArcOrSegment, GetArcMid, CalcArcAngles, IsClosed, IsPolyShapeValid, Compare), include/eda_fill.h (FILL_T) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_shape.h, pcbnew/pcb_shape.cpp (PCB_SHAPE, Move, Normalize, Flip, GetWidth, fpScaleLinear), common/eda_shape.cpp (EDA_SHAPE: move, flip, SetArcGeometry, SetArcOrSegment, GetArcMid, CalcArcAngles, IsClosed, IsPolyShapeValid, Compare), include/eda_fill.h (FILL_T) @ 2608f6001b
 // Deliberate differences: a shape holds the geometry its file gave, which is also what the formatter writes: at board level KiCad's library-frame and board-frame values are the same, and inside a footprint they are the library-frame values, so the footprint family adds the baking into board frame and keeps these as the library copy. Derived data is not kept: the arc centre, the flattened bezier points, the hatch lines and the line chain's polyline for an arc. An ellipse arc's computed end points are not kept either, so `compare` skips them. Where KiCad's `Compare` sees a polygon's vertices it sees the flattened arcs too; here an arc counts as the points it was written with.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -243,6 +243,41 @@ impl Shape {
             std::mem::swap(&mut self.start_ending, &mut self.end_ending);
         }
         self.layer = flip_layer(self.layer);
+    }
+
+    /// The points `EDA_SHAPE::move` shifts for the shape's kind. An arc's cached middle point
+    /// moves with its ends; a polygon moves its outlines only; an ellipse moves its centre and
+    /// the start and end it keeps.
+    pub(crate) fn moved_points(&mut self, f: &mut impl FnMut(&mut Vector2I)) {
+        match self.kind {
+            ShapeKind::Arc => {
+                f(&mut self.arc_mid);
+                f(&mut self.start);
+                f(&mut self.end);
+            }
+            ShapeKind::Segment | ShapeKind::Rectangle | ShapeKind::Circle => {
+                f(&mut self.start);
+                f(&mut self.end);
+            }
+            ShapeKind::Poly => self.poly.for_each_point_mut(f),
+            ShapeKind::Bezier => {
+                f(&mut self.start);
+                f(&mut self.end);
+                f(&mut self.bezier_c1);
+                f(&mut self.bezier_c2);
+            }
+            ShapeKind::Ellipse | ShapeKind::EllipseArc => {
+                f(&mut self.ellipse.center);
+                f(&mut self.start);
+                f(&mut self.end);
+            }
+        }
+    }
+
+    /// `PCB_SHAPE::Move` for a shape that isn't in a footprint: `EDA_SHAPE::move`, with
+    /// nothing to sync since the library copy is the board copy.
+    pub fn move_by(&mut self, offset: Vector2I) {
+        self.moved_points(&mut |p| *p = *p + offset);
     }
 
     /// `EDA_SHAPE::SetArcOrSegment`: an arc whose points are on a line is a segment.

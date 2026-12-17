@@ -58,7 +58,7 @@ impl Board {
     /// values, so each of their points is placed by `transform`; a reference image keeps a
     /// board position, which follows the footprint from `old` to `transform`; a dimension also
     /// works out a crossbar, a text position and a knee from its points, all checked in `f64`.
-    fn check_in_range(
+    pub(crate) fn check_in_range(
         &self,
         id: &ItemId,
         old: &TransformTrs,

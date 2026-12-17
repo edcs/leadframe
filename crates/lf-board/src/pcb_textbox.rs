@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_textbox.h, pcbnew/pcb_textbox.cpp (PCB_TEXTBOX, GetLegacyTextMargin, Flip, GetTextAngle, GetCornersInSequence, GetBoundingBox, OnFootprintTransformed for a rectangle), common/eda_shape.cpp (Compare, GetCornersInSequence) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_textbox.h, pcbnew/pcb_textbox.cpp (PCB_TEXTBOX, Move, GetLegacyTextMargin, Flip, GetTextAngle, GetCornersInSequence, GetBoundingBox, OnFootprintTransformed for a rectangle), common/eda_shape.cpp (Compare, GetCornersInSequence) @ 2608f6001b
 // Deliberate differences: as for `Shape`, a text box holds the geometry its file gave. Its text angle is the one the file gave; KiCad keeps a separate library-frame copy that equals it at board level. A table cell is a text box in KiCad; the table family adds its own type. A footprint's text box keeps only its library-frame box, so the board-frame box `OnFootprintTransformed` caches is worked out when asked for.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -76,6 +76,19 @@ impl TextBox {
         if is_side_specific(self.shape.layer, layer_type) {
             self.text.attributes.mirrored = !self.text.attributes.mirrored;
         }
+    }
+
+    /// The points `PCB_TEXTBOX::Move` shifts: the box's, then the text's.
+    pub(crate) fn moved_points(&mut self, f: &mut impl FnMut(&mut Vector2I)) {
+        self.shape.moved_points(f);
+        self.text.moved_points(f);
+    }
+
+    /// `PCB_TEXTBOX::Move` for a box that isn't in a footprint: the box moves as a shape
+    /// does (`PCB_SHAPE::Move`), and the text as `EDA_TEXT::Offset` moves it.
+    pub fn move_by(&mut self, offset: Vector2I) {
+        self.shape.move_by(offset);
+        self.text.offset(offset);
     }
 
     /// `GetLegacyTextMargin`.

@@ -950,9 +950,10 @@ fn query_error(e: &QueryError) -> ApiError {
 fn board_error(e: &BoardError) -> ApiError {
     match e {
         BoardError::NoSuchItem(_) => ApiError::not_found(e.to_string()),
-        BoardError::NotAFootprint(_) | BoardError::OutOfRange { .. } => {
-            ApiError::invalid(e.to_string())
-        }
+        BoardError::NotAFootprint(_)
+        | BoardError::OutOfRange { .. }
+        | BoardError::MoveOutOfRange(_)
+        | BoardError::InFootprint { .. } => ApiError::invalid(e.to_string()),
         BoardError::UntypedFootprintChild { .. } | BoardError::FlipRewritesImage { .. } => {
             ApiError::unsupported(e.to_string())
         }
