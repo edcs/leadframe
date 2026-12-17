@@ -28,7 +28,7 @@
 Leadframe serves a project's KiCad boards to your browser. You move and rotate footprints there while a coding agent edits the same board over MCP, and each of you sees the other's changes as they land.
 
 <p align="center">
-  <img src=".github/assets/hero.png" alt="The Leadframe board view in its dark theme, showing KiCad's PIC programmer demo board fitted to the window. A toolbar across the top has undo, redo, fit, save and a light-theme switch. On the left, a layer list gives each layer by the board's own name, such as top_layer and bottom_layer, with a colour swatch. The board fills the middle with copper, silkscreen and outline. On the right, a footprint list with a filter box sits above a properties panel. Footprint U3, a 7805 regulator, is selected: a ring marks its anchor on the board, and the panel shows its layer, X and Y position in millimetres, angle and pad count. The status bar shows revision 0 and a live connection." width="100%">
+  <img src=".github/assets/hero.png" alt="The Leadframe board view in its dark theme, showing KiCad's PIC programmer demo board fitted to the window. A toolbar across the top has undo, redo, fit, save and a light-theme switch. On the left, a layer list gives each layer by the board's own name, such as top_layer and bottom_layer, with a colour swatch; below it, the view options offer layer presets, zone display, the active layer, high contrast, the back view, pad numbers and net names. The board fills the middle with copper, silkscreen, outline and pad numbers. On the right, a search box sits above tabs of footprints and nets, and a properties panel. Footprint U3, a 7805 regulator, is selected: the panel lists its position in millimetres, layer, orientation, reference, value and library link. The status bar shows revision 0, an origin picker set to Page with a Y up switch, and a live connection." width="100%">
 </p>
 
 An agent that edits a PCB today has two poor choices. It can generate a file and hope, because it can't update a design a person has open in KiCad. Or it can use KiCad's IPC API, which in KiCad 10 only covers the PCB editor. Neither lets you watch the agent work and step in yourself.
@@ -45,7 +45,7 @@ Leadframe ports KiCad's PCB editor core to Rust, compiles it to WebAssembly for 
 
 ## What it does today
 
-The first working slice is done: open a board, see it, move and turn footprints from the browser or an agent, and save a file KiCad reads.
+You can open a KiCad board, see every item on it as KiCad's editor draws it, inspect it, move and turn footprints from the browser or an agent, and save a file KiCad reads.
 
 - **Server.** `leadframe serve` opens the boards in a project folder and serves the web app, a WebSocket at `/ws` and MCP at `/mcp`. If KiCad or another program changes a board file while it is open, the server reloads it, or reports a conflict when the board has unsaved edits.
 - **Browser.** You pan, zoom, hide layers, select any item on the board and read its properties, drag and turn footprints, undo, redo and save. The item browser lists footprints and nets, and searches references, values, net names and text. Choose a net, or press `` ` `` over an item or with it selected, to highlight its net as KiCad does; Esc clears the selection, then the highlight. The browser draws with WebGL2, and with WebGPU as an option. As you zoom in, pads show their numbers and net names, and vias and tracks their net names, at the zoom KiCad shows them. The layer list hides layers one by one. Next to it, view options set how zones draw (filled, outline or hidden), high contrast (`H`, or `Ctrl+H`), the back view, whether pads show their numbers, and where net names show (off, pads, tracks or both, as in KiCad), and its presets show KiCad's layer sets (all, front, back, copper and inner copper); the back preset turns the board over, and a preset without the active layer makes its first layer the active one, as in KiCad. The browser keeps these options per browser.
@@ -53,10 +53,11 @@ The first working slice is done: open a board, see it, move and turn footprints 
 - **Files.** The reader takes every board in the test corpus, which is KiCad's demos and test data, into typed items, and the writer puts them back. For boards in the current format, the tests compare the output byte for byte with what `kicad-cli` writes. Older boards must come back unchanged when KiCad saves Leadframe's output again. The boards that still differ are listed in `corpus/allowlist.toml`, each with a digest of every line that differs.
 - **Lossless saves.** When Leadframe opens a board, it checks that the board survives a write and a read. If it doesn't, `open_board` returns `lossless_save: false` with a reason, and `save` refuses with `lossy_save`. When KiCad's own reader would drop or change something, such as a track on a layer that isn't copper or a zone with no outline, Leadframe does the same and lists it in `open_board`'s `warnings`, by kind and count. Those boards still save.
 - **Item details.** `get_item` returns an item's KiCad S-expression with every item's id written as its `uuid`, the same form change sets use, even where the file gave the item none.
+- **Drawing.** The renderer ports KiCad's painter for every item type a board holds: footprints, pads, tracks, arcs, vias, zones, shapes, text, text boxes, tables, dimensions, points, targets, drill maps and charts, groups and generators when selected, reference images and barcodes. Barcodes are stand-ins (see [Not there yet](#not-there-yet)). `cargo xtask render-check` compares each layer with KiCad's own plot of it, so a drawing that drifts from KiCad's fails a check (see [Conformance](#conformance)).
 
 ### Speed and memory
 
-These figures come from a release build of `leadframe` on a Fedora machine with an AMD Ryzen 9 9955HX and 60 GB of RAM, measured in December 2026. The board is VCU118 from KiCad's test data, a 46 MB file with 2,079 footprints, the largest board in KiCad's demos and test data by footprint count.
+These figures come from a release build of `leadframe` on a Fedora machine with an AMD Ryzen 9 9955HX and 60 GB of RAM, measured in December 2026. The board is VCU118 from KiCad's test data, a 48 MB file with 2,079 footprints, the largest board in KiCad's demos and test data by footprint count.
 
 | Action | Time |
 | --- | --- |
@@ -64,30 +65,43 @@ These figures come from a release build of `leadframe` on a Fedora machine with 
 | Move one footprint | under 1 ms |
 | A batch of 20 moves | 6 ms |
 | Undo that batch | 5 ms |
+| `find_items` over the whole board, 10,000 items | 26 ms |
 
 The server used about 870 MiB once the board was open, and peaked at about 1,310 MiB while three `render_png` calls ran at once.
 
-In the browser, the CPU side of a frame stays small: `render()` took under 1 ms a call on VCU118 and on vme-wren, the largest of KiCad's demo boards. That run used headless Chromium drawing through a software rasteriser, so its frame rates say nothing about a real GPU.
+The `find_items` figure is the query core's own, from `cargo test --release -p lf-inspect --test perf -- --ignored`.
+
+In the browser, `pnpm -C web browser:perf` times the viewer's calls on VCU118, on the same machine, in headless Chromium. Chromium there draws through a software rasteriser, so the figures cover the CPU side of each call and say nothing about frame rates on a real GPU.
+
+| Call in the browser | Median | 95th percentile |
+| --- | --- | --- |
+| `render()`, a frame while panning and zooming | 0.6 ms | 1.0 ms |
+| `selection_candidates()`, what a click selects | 0.7 ms | 2.2 ms |
+| `hits()`, the items under the pointer | 0.4 ms | 1.2 ms |
+| `preview_move()`, one update of a footprint drag | 140 ms | 158 ms |
+| `render()`, the frame after a drag update | 96 ms | 177 ms |
+
+The picks time a grid of points over the fitted board, and the median stays under the 2 ms target. Dragging a footprint on a board this size is slow: each pointer move costs about a quarter of a second, so the footprint follows the pointer four times a second.
 
 ## Not there yet
 
-Within the first slice:
+In what Leadframe does today:
 
 - **Some boards can't be saved yet.** Leadframe refuses to save some boards from KiCad's demos and test data because saving would lose data. The causes are dimension text inside footprints, which KiCad itself moves on a reload, legacy design rules and net classes, which KiCad moves into the project file, and a 1 nm drift in some footprint fields. The corpus boards with this refusal are listed under `[lossy_refused]` in `corpus/allowlist.toml`.
 - **WebGPU isn't in CI.** Add `?gpu=webgpu` to the address to use it. In Chrome on an Apple Silicon Mac it gets a Metal adapter, draws the same picture as WebGL2, and drags and undoes. That was checked by hand and with `pnpm -C web browser:webgpu`. The end-to-end tests cover only WebGL2, because Chrome on Linux has no WebGPU and headless Chromium's software adapter draws a blank canvas.
 - **Frame times are measured by hand, not in CI.** Pan and zoom on the largest demo board (VCU118, 2,079 footprints) keep up with the display. WebGL2 in Chrome on an AMD integrated GPU gives a 16.7 ms median frame at 60 Hz. WebGPU and WebGL2 in Chrome on an Apple Silicon Mac both give an 8.4 ms median at 120 Hz, with a 95th percentile under 17 ms.
-- **No outline fonts.** Text in an outline font draws in KiCad's stroke font unless the board file caches the glyph outlines.
-- **Barcodes are stand-ins.** A barcode draws as the outline of its box with a `<kind>: <text>` label, not as the symbol KiCad builds. The API marks it `approximate`.
+- **No outline fonts.** Text in an outline font draws in KiCad's stroke font unless the board file caches the glyph outlines. The API marks such text `approximate`, and the render check masks it.
+- **Barcodes are stand-ins.** A barcode draws as the outline of its box with a `<kind>: <text>` label, not as the symbol KiCad builds with zint. The API marks it `approximate`, and the render check masks it.
+- **Some of KiCad's view is missing.** Dragging a footprint in a group moves only that footprint, where KiCad moves the group. The presets leave out KiCad's No Layers and assembly views, high contrast dims other layers but can't hide them, and the measure tool has no Shift for 45 degrees. A few layers draw differently from KiCad's plot, each listed with its reason under `[render_gaps]` in `corpus/allowlist.toml`.
 - **Reference images must be PNG or JPEG.** An image in another format, one that won't decode, or one over 16384 pixels a side or 128 MiB decoded draws as a labelled outline and is marked `approximate`.
 - **There is no release.** You build it from source.
 
-After that, the work comes in five more stages, each usable on its own:
+After that, the work comes in four more stages, each usable on its own:
 
-1. **A full viewer.** Every board item type drawn, with tools to inspect them.
-2. **Board editing.** Connectivity, design rule checks, zone filling, and commands for arrays, per-cell edits and chains.
-3. **Routing.** A port of KiCad's push-and-shove router.
-4. **Schematics.** The schematic editor and electrical rule checks, with the schematic synced to the board.
-5. **Libraries and outputs.** Footprint and symbol editors, fabrication outputs, 3D and a desktop app.
+1. **Board editing.** Connectivity, design rule checks, zone filling, outline-font layout, and commands for arrays, per-cell edits and chains.
+2. **Routing.** A port of KiCad's push-and-shove router.
+3. **Schematics.** The schematic editor and electrical rule checks, with the schematic synced to the board.
+4. **Libraries and outputs.** Footprint and symbol editors, fabrication outputs, 3D and a desktop app.
 
 ## How it compares
 
@@ -154,6 +168,28 @@ claude mcp add leadframe -- leadframe mcp
 ```
 
 The agent's changes reach the browser as change sets, labelled with the agent's client name. [`interface/v0.md`](interface/v0.md) describes each tool, its errors and the conventions for units, frames, IDs and revisions. The tools' schemas are the files in [`schemas/v0/`](schemas/v0/).
+
+#### Example: LEDs behind an enclosure graphic
+
+Say a 4×4 matrix of LEDs lights a graphic on the enclosure, and you give the agent the graphic as an SVG with the board's corner marked. The agent reads the 16 LED centres off the SVG in millimetres from that corner, with Y up. The board's drill/place origin sits on the same corner, so the agent works in the `aux` frame with `y_up`. These are the tool calls, with their arguments:
+
+```jsonc
+// Which footprints sit over the graphic, and where.
+find_items   {"kinds": ["footprint"], "frame": {"origin": "aux", "y_up": true},
+              "area": {"x_min": -2.5, "y_min": -2.5, "x_max": 17.5, "y_max": 17.5}}
+
+// How far D6 is from its target: anchors.dx and anchors.dy, in millimetres.
+measure      {"from": [5, 5], "to": "D6", "frame": {"origin": "aux", "y_up": true}}
+
+// A picture of the LEDs with each target drawn as a labelled cross.
+render_png   {"frame": {"origin": "aux", "y_up": true}, "px": 800,
+              "focus": ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8",
+                        "D9", "D10", "D11", "D12", "D13", "D14", "D15", "D16"],
+              "overlay": [{"type": "point", "at": [0, 0], "label": "D1 target", "color": "cyan"},
+                          {"type": "point", "at": [5, 0], "label": "D2 target", "color": "cyan"}]}
+```
+
+The agent sends a `measure` and an overlay point for each LED; the example shows the first few. When an LED sits off its target, the agent reports the offset and you see it in the picture. Either of you can then move the part, the agent with `move_footprint` in the same frame. The test `led_matrix_check` in `crates/lf-server/tests/acceptance.rs` runs this flow over MCP on `crates/lf-server/tests/fixtures/led_grid/led_grid.kicad_pcb` and checks each position against the board file to within 1 nm.
 
 ### Over the WebSocket
 
@@ -248,11 +284,11 @@ Four scripts in `web/scripts/browser/` drive a real Chromium against a running `
 ```sh
 pnpm -C web browser:hero --select U3   # regenerate the README screenshot in .github/assets/hero.png
 pnpm -C web browser:drag     # drag in one browser, check a second one sees it; keys and save
-pnpm -C web browser:perf --board big.kicad_pcb   # load time, heap, pan and zoom frame times
+pnpm -C web browser:perf --board big.kicad_pcb   # load time, heap, frame times, pick and drag timings
 pnpm -C web browser:webgpu --board demo.kicad_pcb --large big.kicad_pcb --headed   # WebGPU against WebGL2
 ```
 
-`browser:drag` expects a board nobody has edited since the server opened it.
+`browser:drag` expects a board nobody has edited since the server opened it. `browser:perf` exits non-zero when the median pick takes 2 ms or more, and its drag leaves the footprint moved, so give it a scratch copy too.
 
 `browser:webgpu` checks that `?gpu=webgpu` gets a hardware adapter, draws the same picture as WebGL2, and drags and undoes. With `--large` it also times pan and zoom on both renderers. It exits non-zero on any failure. It needs a machine whose Chrome has WebGPU, so CI can't run it. On a Mac, set `LEADFRAME_CHROMIUM="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"` and pass `--headed`, which gives Chrome the real GPU. It moves a footprint and undoes the move, which leaves the board unsaved.
 
