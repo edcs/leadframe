@@ -360,3 +360,29 @@ fn find_old_format_net_zero_is_no_net() {
             .is_empty()
     );
 }
+
+/// A footprint moved and updated keeps the visit order a fresh index gives, and the index
+/// finds the same items with the same boxes.
+#[test]
+fn a_moved_footprint_keeps_the_visit_order() {
+    let mut board = pic_programmer();
+    let mut inspector = Inspector::new(&board, NetSettings::default());
+    let fp = board
+        .items()
+        .find_map(|(id, item)| matches!(item, BoardItem::Footprint(_)).then_some(*id))
+        .expect("the board has footprints");
+    board
+        .set_footprint_position(&fp, Vector2I::new(mm_to_iu(120.0), mm_to_iu(80.0)))
+        .expect("the move fits");
+    inspector.update(&board, &[fp]);
+    let fresh = Inspector::new(&board, NetSettings::default());
+    let frame = Frame::default().resolve(&board);
+    let q = Query {
+        limit: Some(10_000),
+        ..Query::default()
+    };
+    assert_eq!(
+        inspector.find(&board, &q, &frame).unwrap(),
+        fresh.find(&board, &q, &frame).unwrap()
+    );
+}
