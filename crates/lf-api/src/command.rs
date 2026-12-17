@@ -159,8 +159,7 @@ pub enum Command {
     /// `overlay` draws up to 2000 shapes over the board, above every layer: `polyline`,
     /// `polygon` (a closed outline), `circle` and `point` (a small cross), in the envelope's
     /// `frame`, each 2 pixels wide whatever the zoom, with an optional `label` and a `color`
-    /// from `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `magenta` (the default) and
-    /// `white`.
+    /// from `red`, `green`, `blue`, `yellow` (the default), `magenta`, `cyan` and `white`.
     ///
     /// Errors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at
     /// most 2000, a `center` out of range, a layer the board doesn't have, which the message
@@ -380,25 +379,23 @@ pub const MAX_OVERLAY_SHAPES: usize = 2000;
 #[serde(rename_all = "snake_case")]
 pub enum OverlayColor {
     Red,
-    Orange,
-    Yellow,
     Green,
-    Cyan,
     Blue,
+    Yellow,
     Magenta,
+    Cyan,
     White,
 }
 
 impl OverlayColor {
     /// Every colour, in the palette's order.
-    pub const ALL: [OverlayColor; 8] = [
+    pub const ALL: [OverlayColor; 7] = [
         OverlayColor::Red,
-        OverlayColor::Orange,
-        OverlayColor::Yellow,
         OverlayColor::Green,
-        OverlayColor::Cyan,
         OverlayColor::Blue,
+        OverlayColor::Yellow,
         OverlayColor::Magenta,
+        OverlayColor::Cyan,
         OverlayColor::White,
     ];
 
@@ -406,12 +403,11 @@ impl OverlayColor {
     pub fn name(self) -> &'static str {
         match self {
             OverlayColor::Red => "red",
-            OverlayColor::Orange => "orange",
-            OverlayColor::Yellow => "yellow",
             OverlayColor::Green => "green",
-            OverlayColor::Cyan => "cyan",
             OverlayColor::Blue => "blue",
+            OverlayColor::Yellow => "yellow",
             OverlayColor::Magenta => "magenta",
+            OverlayColor::Cyan => "cyan",
             OverlayColor::White => "white",
         }
     }
@@ -419,7 +415,7 @@ impl OverlayColor {
 
 /// A shape `render_png` draws over the board, tagged by `type`. Points are `[x, y]` in
 /// millimetres in the envelope's frame. Each takes an optional `label`, drawn beside it, and
-/// `color`, magenta when left out.
+/// `color`, yellow when left out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OverlayShape {
@@ -473,13 +469,13 @@ impl OverlayShape {
         }
     }
 
-    /// The shape's colour: magenta when it gives none.
+    /// The shape's colour: yellow when it gives none.
     pub fn color(&self) -> OverlayColor {
         match self {
             OverlayShape::Polyline { color, .. }
             | OverlayShape::Polygon { color, .. }
             | OverlayShape::Circle { color, .. }
-            | OverlayShape::Point { color, .. } => color.unwrap_or(OverlayColor::Magenta),
+            | OverlayShape::Point { color, .. } => color.unwrap_or(OverlayColor::Yellow),
         }
     }
 }

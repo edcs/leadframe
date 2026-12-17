@@ -889,7 +889,7 @@ async fn unknown_overlay_color_is_invalid() {
     assert_eq!(error["code"], "invalid_argument", "{error}");
     let message = error["message"].as_str().unwrap();
     assert!(
-        message.contains("pink") && message.contains("magenta"),
+        message.contains("pink") && message.contains("yellow"),
         "the message names the colours: {message}"
     );
     server.shutdown().await;

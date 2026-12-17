@@ -1304,3 +1304,23 @@ fn find_items_follows_moves_undo_and_redo() {
     run(&mut ws, Command::Redo).unwrap();
     assert_eq!(near(&mut ws), [id]);
 }
+
+#[test]
+fn the_overlay_palette_is_seven_colours_with_yellow_by_default() {
+    use lf_api::{OverlayColor, OverlayShape};
+    let names: Vec<&str> = OverlayColor::ALL.iter().map(|c| c.name()).collect();
+    assert_eq!(
+        names,
+        ["red", "green", "blue", "yellow", "magenta", "cyan", "white"]
+    );
+    let shape: OverlayShape =
+        serde_json::from_value(json!({"type": "point", "at": [1, 2]})).unwrap();
+    assert_eq!(shape.color(), OverlayColor::Yellow);
+    assert!(
+        serde_json::from_value::<OverlayShape>(
+            json!({"type": "point", "at": [1, 2], "color": "orange"})
+        )
+        .is_err(),
+        "orange isn't in the palette"
+    );
+}

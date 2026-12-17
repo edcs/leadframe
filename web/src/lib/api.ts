@@ -1285,10 +1285,10 @@ export type OutlineResult = {
 /**
  * An overlay shape's colour, from a small fixed palette.
  */
-export type OverlayColor = "red" | "orange" | "yellow" | "green" | "cyan" | "blue" | "magenta" | "white";
+export type OverlayColor = "red" | "green" | "blue" | "yellow" | "magenta" | "cyan" | "white";
 
 /**
- * A shape `render_png` draws over the board, tagged by `type`. Points are `[x, y]` in millimetres in the envelope's frame. Each takes an optional `label`, drawn beside it, and `color`, magenta when left out.
+ * A shape `render_png` draws over the board, tagged by `type`. Points are `[x, y]` in millimetres in the envelope's frame. Each takes an optional `label`, drawn beside it, and `color`, yellow when left out.
  */
 export type OverlayShape = {
   color?: OverlayColor | null;
@@ -1433,7 +1433,7 @@ export type RedoCommand = {
  *
  * `focus` fits the view to items instead of the board: the box around what they draw, with a margin. `center` and `width_mm`, when given, still win over it, as over the default fit. `highlight` emphasises items (`{"ids": [...]}`, drawn as KiCad draws a selection) or a net (`{"net": "GND"}`, brightened with everything else dimmed). `active_layer`, `high_contrast`, `zone_display` (`filled`, `outline` or `hidden`) and `from_back` (the board seen from below, mirrored left to right) are KiCad's view options; `net_names: false` hides pad numbers and net names.
  *
- * `overlay` draws up to 2000 shapes over the board, above every layer: `polyline`, `polygon` (a closed outline), `circle` and `point` (a small cross), in the envelope's `frame`, each 2 pixels wide whatever the zoom, with an optional `label` and a `color` from `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `magenta` (the default) and `white`.
+ * `overlay` draws up to 2000 shapes over the board, above every layer: `polyline`, `polygon` (a closed outline), `circle` and `point` (a small cross), in the envelope's `frame`, each 2 pixels wide whatever the zoom, with an optional `label` and a `color` from `red`, `green`, `blue`, `yellow` (the default), `magenta`, `cyan` and `white`.
  *
  * Errors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at most 2000, a `center` out of range, a layer the board doesn't have, which the message names, an unknown net, an empty `focus`, `focus` or `highlight` naming over 1000 items, focus items that draw nothing, more than 2000 overlay shapes or 100000 points between them, an overlay point off the board's range, a polyline under 2 points, a polygon under 3, a `radius` that isn't above 0, a label over 200 characters, or an unknown colour), `not_found` and `ambiguous_ref` (for `focus` and `highlight` ids), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not even a software one.
  */

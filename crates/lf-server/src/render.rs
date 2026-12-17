@@ -212,7 +212,6 @@ fn check_overlay(shapes: &[OverlayShape]) -> Result<(), ApiError> {
 pub fn overlay_color(color: OverlayColor) -> Color {
     let (r, g, b) = match color {
         OverlayColor::Red => (255, 48, 48),
-        OverlayColor::Orange => (255, 150, 0),
         OverlayColor::Yellow => (255, 235, 0),
         OverlayColor::Green => (0, 220, 60),
         OverlayColor::Cyan => (0, 235, 235),
