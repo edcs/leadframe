@@ -12,6 +12,7 @@ use lf_board::{Board, BoardItem, ItemId, PcbLayerId};
 use lf_geom::flatten::arc_points;
 use lf_geom::{IU_PER_MM, Vector2I, ki_round};
 
+use crate::distance::point_to_arc;
 use crate::frame::{PointMm, ResolvedFrame};
 use crate::geometry::{Geometry, GeometryOptions, item_geometry_with_variables, text_box};
 use crate::index::{Bbox, Inspector, bbox_around, bbox_contains, bbox_inflate, bbox_union};
@@ -253,7 +254,7 @@ impl Prim {
                 mid,
                 end,
                 half,
-            } => (arc_distance(*start, *mid, *end, p) - half).max(0.0),
+            } => (point_to_arc(*start, *mid, *end, p) - half).max(0.0),
             Prim::Disc { center, radius } => (dist(*center, p) - radius).max(0.0),
             Prim::Ring {
                 center,
@@ -526,12 +527,12 @@ pub(crate) fn item_prims(
     prims
 }
 
-fn f(p: Vector2I) -> P {
+pub(crate) fn f(p: Vector2I) -> P {
     (f64::from(p.x), f64::from(p.y))
 }
 
 /// A page-frame point in board units.
-fn pm(p: &PointMm) -> P {
+pub(crate) fn pm(p: &PointMm) -> P {
     (p.x * IU_PER_MM, p.y * IU_PER_MM)
 }
 
@@ -540,7 +541,7 @@ fn ring(points: &[PointMm]) -> Vec<P> {
 }
 
 /// `geometry`'s shapes in board units. It must be in the page frame.
-fn geometry_prims(geometry: &Geometry) -> Vec<Prim> {
+pub(crate) fn geometry_prims(geometry: &Geometry) -> Vec<Prim> {
     let half = |w: f64| (w * IU_PER_MM / 2.0).max(0.0);
     match geometry {
         Geometry::Segment {
@@ -684,7 +685,7 @@ fn geometry_prims(geometry: &Geometry) -> Vec<Prim> {
     }
 }
 
-fn dist(a: P, b: P) -> f64 {
+pub(crate) fn dist(a: P, b: P) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
@@ -716,43 +717,6 @@ fn stroke_distance(points: &[P], closed: bool, p: P) -> f64 {
             d
         }
     }
-}
-
-/// `PCB_ARC::HitTest` and `EDA_SHAPE::hitTest`'s arc as a distance: to the circle inside the
-/// swept angle, to the nearer end outside it.
-fn arc_distance(start: P, mid: P, end: P, p: P) -> f64 {
-    let ends = dist(start, p).min(dist(end, p));
-    let Some((center, radius)) = circle_through(start, mid, end) else {
-        return stroke_distance(&[start, mid, end], false, p).min(ends);
-    };
-    let angle = |q: P| (q.1 - center.1).atan2(q.0 - center.0);
-    let norm = |a: f64| a.rem_euclid(std::f64::consts::TAU);
-    let (a0, am, a1, ap) = (angle(start), angle(mid), angle(end), angle(p));
-    let span = norm(a1 - a0);
-    // The way round from start to end that passes the middle.
-    let inside = if norm(am - a0) <= span {
-        norm(ap - a0) <= span
-    } else {
-        norm(a0 - ap) <= norm(a0 - a1)
-    };
-    if inside {
-        (dist(center, p) - radius).abs().min(ends)
-    } else {
-        ends
-    }
-}
-
-/// The circle through three points, or `None` when they are in a line.
-fn circle_through(a: P, b: P, c: P) -> Option<(P, f64)> {
-    let d = 2.0 * (a.0 * (b.1 - c.1) + b.0 * (c.1 - a.1) + c.0 * (a.1 - b.1));
-    if d.abs() < 1e-9 {
-        return None;
-    }
-    let sq = |p: P| p.0 * p.0 + p.1 * p.1;
-    let x = (sq(a) * (b.1 - c.1) + sq(b) * (c.1 - a.1) + sq(c) * (a.1 - b.1)) / d;
-    let y = (sq(a) * (c.0 - b.0) + sq(b) * (a.0 - c.0) + sq(c) * (b.0 - a.0)) / d;
-    let center = (x, y);
-    Some((center, dist(center, a)))
 }
 
 /// Even-odd point in polygon over closed rings; a point on an edge counts as inside.
@@ -790,7 +754,7 @@ fn point_box_distance(p: P, r: &Bbox) -> f64 {
 }
 
 /// Whether segments `a`–`b` and `c`–`d` meet, ends included.
-fn segments_meet(a: P, b: P, c: P, d: P) -> bool {
+pub(crate) fn segments_meet(a: P, b: P, c: P, d: P) -> bool {
     let cross = |o: P, p: P, q: P| (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0);
     let (d1, d2) = (cross(c, d, a), cross(c, d, b));
     let (d3, d4) = (cross(a, b, c), cross(a, b, d));
@@ -849,12 +813,12 @@ mod tests {
     fn arc_distance_inside_and_outside_its_sweep() {
         // A quarter circle of radius 10 from (10, 0) through (7.07, 7.07) to (0, 10).
         let (s, m, e) = ((10.0, 0.0), (7.0710678, 7.0710678), (0.0, 10.0));
-        assert!((arc_distance(s, m, e, (0.0, 0.0)) - 10.0).abs() < 1e-6);
-        assert!((arc_distance(s, m, e, (14.0, 14.0)) - (14.0f64.hypot(14.0) - 10.0)).abs() < 1e-6);
+        assert!((point_to_arc(s, m, e, (0.0, 0.0)) - 10.0).abs() < 1e-6);
+        assert!((point_to_arc(s, m, e, (14.0, 14.0)) - (14.0f64.hypot(14.0) - 10.0)).abs() < 1e-6);
         // Opposite the sweep, the nearer end answers.
-        assert!((arc_distance(s, m, e, (-10.0, 0.0)) - 200f64.sqrt()).abs() < 1e-6);
+        assert!((point_to_arc(s, m, e, (-10.0, 0.0)) - 200f64.sqrt()).abs() < 1e-6);
         // The same arc the other way round.
-        assert!((arc_distance(e, m, s, (14.0, 14.0)) - (14.0f64.hypot(14.0) - 10.0)).abs() < 1e-6);
+        assert!((point_to_arc(e, m, s, (14.0, 14.0)) - (14.0f64.hypot(14.0) - 10.0)).abs() < 1e-6);
     }
 
     #[test]
