@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: the anchors of a pad, a via, a track, a drawn shape, a point and a footprint; BestSnapAnchor: the nearest anchor within the snap radius, found among the items near the cursor as queryVisible does), pcbnew/pcb_selection_tool.cpp (selectPoint: the items under the cursor, through lf_inspect's hit test), pcbnew/collectors.h (GENERAL_COLLECTOR_GUIDE: m_accuracy = KiROUND( 5 * m_onePixelInIU ), the hit tolerance) @ 2608f6001b
+// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: the anchors of a pad, a via, a track, a drawn shape, a point and a footprint; BestSnapAnchor: the nearest anchor within the snap radius, found among the items near the cursor as queryVisible does), pcbnew/pcb_selection_tool.cpp (selectPoint: the items under the cursor, through lf_inspect's hit test, and the narrowing collectAtPoint does, through lf_inspect's port of GuessSelectionCandidates), pcbnew/collectors.h (GENERAL_COLLECTOR_GUIDE: m_accuracy = KiROUND( 5 * m_onePixelInIU ), the hit tolerance) @ 2608f6001b
 // Deliberate differences: a pad snaps by its centre and by the outline anchors of a circle (quadrants), an oval (cap tips and side midpoints) and a rectangle-like shape (corners and edge midpoints, the trapezoid's delta and the chamfers and rounding ignored); a custom pad's outline points and a pad's or footprint's hole points aren't ported. A footprint snaps by its origin only, not by the centre of its box. A table, a drill map, a text box, a dimension and a zone don't snap. KiCad's magnetic settings, selection filter, high-contrast filter and grid and construction-geometry snaps aren't ported; an item snaps when one of its layers is shown. A polygon's nearest point on its outline isn't an anchor. A hit's label is Leadframe's own.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -11,7 +11,7 @@ use lf_board::{Board, BoardItem, ItemId, Kiid, PcbLayerId};
 use lf_geom::Vector2I;
 use lf_inspect::{
     Frame, GeometryOptions, HitOptions, MeasureError, MeasureTarget, PointMm, Query, QueryError,
-    ResolvedFrame, item_net, item_properties, kind_name, net_list_with,
+    ResolvedFrame, SelectOptions, item_net, item_properties, kind_name, net_list_with,
 };
 use lf_render::{Emphasis, LayerPreset, ViewOptions, ZoneDisplay};
 use serde::Deserialize;
@@ -146,16 +146,58 @@ pub fn hits(replica: &Replica, px: f64, py: f64) -> Result<Value, String> {
         .inspector(board)
         .hits(board, at, &opts)
         .into_iter()
-        .filter_map(|hit| {
-            let item = board.item(&hit.id)?;
-            Some(json!({
-                "id": hit.id.to_string(),
-                "kind": kind_name(item),
-                "label": label(replica, &hit.id, item),
-            }))
-        })
+        .filter_map(|hit| summary(replica, &hit.id))
         .collect();
     Ok(Value::Array(list))
+}
+
+/// `{id, kind, label}` for an item, as `hits` lists it.
+fn summary(replica: &Replica, id: &ItemId) -> Option<Value> {
+    let item = replica.board().item(id)?;
+    Some(json!({
+        "id": id.to_string(),
+        "kind": kind_name(item),
+        "label": label(replica, id, item),
+    }))
+}
+
+/// `{items, more}`: what a click on a canvas pixel selects, as KiCad's selection tool narrows
+/// the hits (groups promoted, then `GuessSelectionCandidates`). One item is selected; more
+/// than one is a choice for the user. `more` holds what the narrowing set aside. Each entry is
+/// `{id, kind, label}`, as `hits` gives, and a group's has `from`, the item under the click it
+/// was promoted from.
+pub fn selection_candidates(replica: &Replica, px: f64, py: f64) -> Result<Value, String> {
+    if !px.is_finite() || !py.is_finite() {
+        return Ok(json!({"items": [], "more": []}));
+    }
+    let board = replica.board();
+    let at = board_point(replica, px, py)?;
+    let camera = replica.view_camera();
+    let (width, height) = replica.viewport();
+    let opts = SelectOptions {
+        hit: hit_options(replica, HIT_TOLERANCE_PX),
+        one_pixel_iu: camera.iu_per_px,
+        viewport: Some((width * camera.iu_per_px, height * camera.iu_per_px)),
+        high_contrast: replica.view().high_contrast,
+    };
+    let found = replica
+        .scene()
+        .inspector(board)
+        .selection_candidates(board, at, &opts);
+    // A group stands for the item the click landed on: `from` names it, so a drag on a
+    // grouped footprint can move that footprint.
+    let list = |ids: &[ItemId]| -> Vec<Value> {
+        ids.iter()
+            .filter_map(|id| {
+                let mut entry = summary(replica, id)?;
+                if let Some(from) = found.promoted.get(id) {
+                    entry["from"] = json!(from.to_string());
+                }
+                Some(entry)
+            })
+            .collect()
+    };
+    Ok(json!({"items": list(&found.items), "more": list(&found.more)}))
 }
 
 /// What the server's `get_item` carries, less the file text and the footprint and pad
@@ -608,6 +650,26 @@ mod tests {
                 v["id"].as_str().unwrap().to_string(),
             )
         })
+    }
+
+    #[test]
+    fn candidates_narrow_a_pad_inside_its_footprint() {
+        let mut r = replica();
+        r.fit();
+        let [px, py] = r.to_screen(70.0, 50.0).unwrap();
+        let raw = hits(&r, px, py).unwrap();
+        assert_eq!(raw.as_array().unwrap().len(), 2, "{raw}");
+        let c = selection_candidates(&r, px, py).unwrap();
+        let items = c["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{c}");
+        assert_eq!(items[0]["id"], "00000000-0000-0000-0000-000000000005");
+        assert_eq!(items[0]["kind"], "pad");
+        assert_eq!(items[0]["label"], "R1.1");
+        assert_eq!(c["more"][0]["id"], "00000000-0000-0000-0000-000000000002");
+        // Nothing under the pixel: nothing to choose.
+        let [px, py] = r.to_screen(60.0, 60.0).unwrap();
+        let c = selection_candidates(&r, px, py).unwrap();
+        assert!(c["items"].as_array().unwrap().is_empty());
     }
 
     #[test]

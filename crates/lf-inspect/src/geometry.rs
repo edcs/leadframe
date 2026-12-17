@@ -87,6 +87,10 @@ pub enum Geometry {
         start: PointMm,
         end: PointMm,
         width_mm: f64,
+        /// A track's length, KiCad's Segment Length (`PCB_TRACK::GetLength`); absent for a
+        /// drawn line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length_mm: Option<f64>,
     },
     /// An arc through `start`, `mid` and `end`.
     Arc {
@@ -96,6 +100,10 @@ pub enum Geometry {
         center: PointMm,
         radius_mm: f64,
         width_mm: f64,
+        /// An arc track's length along its centre line, KiCad's Segment Length
+        /// (`PCB_ARC::GetLength`: the radius times the angle); absent for a drawn arc.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length_mm: Option<f64>,
     },
     Circle {
         center: PointMm,
@@ -323,14 +331,32 @@ fn geometry_of(
             start: ctx.pt(track.start),
             end: ctx.pt(track.end),
             width_mm: ctx.mm(f64::from(track.width)),
+            // `m_Start.Distance( m_End )`.
+            length_mm: Some(
+                ctx.mm((f64::from(track.end.x) - f64::from(track.start.x))
+                    .hypot(f64::from(track.end.y) - f64::from(track.start.y))),
+            ),
         },
-        BoardItem::Arc(arc) => arc_geometry(
-            &ctx,
-            arc.track.start,
-            arc.mid,
-            arc.track.end,
-            arc.track.width,
-        ),
+        BoardItem::Arc(arc) => {
+            let mut g = arc_geometry(
+                &ctx,
+                arc.track.start,
+                arc.mid,
+                arc.track.end,
+                arc.track.width,
+            );
+            if let Geometry::Arc {
+                radius_mm,
+                length_mm,
+                ..
+            } = &mut g
+            {
+                // `GetRadius() * std::abs( GetAngle().AsRadians() )`.
+                *length_mm =
+                    Some(*radius_mm * arc_sweep(arc.track.start, arc.mid, arc.track.end).abs());
+            }
+            g
+        }
         BoardItem::Via(via) => {
             let (top, bottom) = via.layer_pair();
             // As the renderer reads it: the default net class gives a via without its own
@@ -472,6 +498,28 @@ fn arc_geometry(ctx: &Ctx, start: Vector2I, mid: Vector2I, end: Vector2I, width:
         center: ctx.pt(center),
         radius_mm: ctx.mm(radius),
         width_mm: ctx.mm(f64::from(width)),
+        length_mm: None,
+    }
+}
+
+/// The angle in radians an arc sweeps from `start` through `mid` to `end`: a whole turn when
+/// its ends meet, nothing when its points are in a line.
+fn arc_sweep(start: Vector2I, mid: Vector2I, end: Vector2I) -> f64 {
+    use std::f64::consts::TAU;
+    let c = calc_arc_center(start, mid, end);
+    let angle =
+        |p: Vector2I| (f64::from(p.y) - f64::from(c.y)).atan2(f64::from(p.x) - f64::from(c.x));
+    let turn = |a: f64| a.rem_euclid(TAU);
+    let a0 = angle(start);
+    let to_mid = turn(angle(mid) - a0);
+    let to_end = turn(angle(end) - a0);
+    if start == end {
+        return TAU;
+    }
+    if to_mid <= to_end {
+        to_end
+    } else {
+        TAU - to_end
     }
 }
 
@@ -519,6 +567,7 @@ fn shape_geometry(ctx: &Ctx, shape: &Shape, t: Option<&TransformTrs>) -> Geometr
             start: ctx.ptf(at(shape.start)),
             end: ctx.ptf(at(shape.end)),
             width_mm,
+            length_mm: None,
         },
         ShapeKind::Arc => {
             let board = |p: Vector2I| t.map_or(p, |t| t.apply(p));
@@ -1024,6 +1073,7 @@ fn dimension_geometry(ctx: &Ctx, dim: &Dimension, t: Option<&TransformTrs>) -> G
                 start: ctx.pt(start),
                 end: ctx.pt(end),
                 width_mm,
+                length_mm: None,
             },
             DimShape::Circle { center, radius } => Geometry::Circle {
                 center: ctx.pt(center),

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Pointer handling for the board: select, drag a footprint, pan and zoom.
+// Pointer handling for the board: select any item, drag a footprint (a pad or other child
+// drags its footprint, as KiCad promotes it), pan and zoom.
+import { get } from 'svelte/store';
+
+import { footprintOf, type Candidates } from './selection';
 import type { BoardStore, ViewerLike } from './stores';
 
 /** Pixels the pointer must travel before a press becomes a drag. */
@@ -16,15 +20,22 @@ type Mode =
   | { kind: 'idle' }
   | { kind: 'pan'; x: number; y: number }
   | {
-      kind: 'footprint';
-      id: string;
+      kind: 'item';
+      /** What a click here selects. */
+      candidates: Candidates;
+      /** The item the press was on when it was already selected: a drag moves it. */
+      onSelection: string | null;
       startPx: { x: number; y: number };
-      /** Where the pointer is from the footprint's anchor, in mm, at the press. */
-      grab: { x: number; y: number };
-      /** The revision the user saw at the press; the move is conditional on it. */
-      revision: number;
       dragging: boolean;
-      last: { x: number; y: number } | null;
+      /** The footprint a drag moves, if any. */
+      footprint: {
+        id: string;
+        /** Where the pointer is from the footprint's anchor, in mm, at the press. */
+        grab: { x: number; y: number };
+        /** The revision the user saw at the press; the move is conditional on it. */
+        revision: number;
+        last: { x: number; y: number } | null;
+      } | null;
     }
   | { kind: 'background'; startPx: { x: number; y: number }; dragging: boolean };
 
@@ -40,26 +51,49 @@ export class PointerController {
   ) {}
 
   down(e: PressEvent): void {
+    // A press with the pick list open closes it, as a press outside a menu does; a left
+    // press does nothing else, so the click doesn't also select.
+    const choosing = get(this.store.pickChoices) !== null;
+    if (choosing) this.store.closeChoices();
     if (e.button === 1 || (e.button === 0 && e.space)) {
       this.mode = { kind: 'pan', x: e.x, y: e.y };
       return;
     }
     if (e.button !== 0) return;
-    const id = this.viewer.pick(e.x, e.y);
-    const fp = id === undefined ? undefined : this.viewer.footprints().find((f) => f.id === id);
-    if (!fp) {
+    if (choosing) {
+      this.mode = { kind: 'idle' };
+      return;
+    }
+    const candidates = this.viewer.selection_candidates(e.x, e.y);
+    // A drag that starts on the selection moves it, without choosing again.
+    const selected = get(this.store.selection);
+    const onSelection =
+      selected !== null && this.viewer.hits(e.x, e.y).some((h) => h.id === selected) ? selected : null;
+    if (candidates.items.length === 0 && onSelection === null) {
       this.mode = { kind: 'background', startPx: { x: e.x, y: e.y }, dragging: false };
       return;
     }
+    // What a drag moves: the selection under the press, or the one item a click here selects
+    // (for a group, the item under the press it stands for, as a grouped footprint).
+    const single = candidates.items.length === 1 ? candidates.items[0] : null;
+    const target = onSelection ?? (single ? (single.from ?? single.id) : null);
+    const fpId = target === null ? null : footprintOf(this.viewer, target);
+    const fp = fpId === null ? undefined : this.viewer.footprints().find((f) => f.id === fpId);
     const at = this.toMm(e.x, e.y);
     this.mode = {
-      kind: 'footprint',
-      id: fp.id,
+      kind: 'item',
+      candidates,
+      onSelection,
       startPx: { x: e.x, y: e.y },
-      grab: { x: at.x - fp.x, y: at.y - fp.y },
-      revision: this.store.expectedRevision(),
       dragging: false,
-      last: null,
+      footprint: fp
+        ? {
+            id: fp.id,
+            grab: { x: at.x - fp.x, y: at.y - fp.y },
+            revision: this.store.expectedRevision(),
+            last: null,
+          }
+        : null,
     };
   }
 
@@ -77,15 +111,18 @@ export class PointerController {
       m.x = e.x;
       m.y = e.y;
       this.store.invalidate();
-    } else if (m.kind === 'footprint') {
+    } else if (m.kind === 'item') {
       if (!m.dragging && Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) < DRAG_THRESHOLD) return;
       m.dragging = true;
+      const f = m.footprint;
+      // Only footprints move; a drag on anything else does nothing until the release.
+      if (!f) return;
       const at = this.toMm(e.x, e.y);
-      const x = round(at.x - m.grab.x);
-      const y = round(at.y - m.grab.y);
-      m.last = { x, y };
+      const x = round(at.x - f.grab.x);
+      const y = round(at.y - f.grab.y);
+      f.last = { x, y };
       try {
-        this.viewer.preview_move(m.id, x, y);
+        this.viewer.preview_move(f.id, x, y);
       } catch {
         // The footprint went away under the drag (an agent deleted it, or a snapshot replaced
         // the board): drop the drag.
@@ -94,7 +131,7 @@ export class PointerController {
         this.store.say('The footprint being dragged is gone.');
         return;
       }
-      this.store.setPreview(x, y);
+      if (get(this.store.selection) === f.id) this.store.setPreview(x, y);
       this.store.invalidate();
     } else if (m.kind === 'background') {
       if (Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) >= DRAG_THRESHOLD) m.dragging = true;
@@ -106,20 +143,30 @@ export class PointerController {
     this.mode = { kind: 'idle' };
     if (m.kind === 'background') {
       if (!m.dragging) this.store.select(null);
-    } else if (m.kind === 'footprint') {
-      if (!m.dragging || !m.last) {
-        this.store.select(m.id);
+    } else if (m.kind === 'item') {
+      const f = m.footprint;
+      if (m.dragging && f?.last) {
+        // The item dragged stays selected: the pad, when a pad's footprint was moved.
+        const first = m.candidates.items[0];
+        const moved = m.onSelection ?? first.id;
+        if (moved !== get(this.store.selection)) this.store.select(moved, first.from ?? null);
+        if (moved === f.id) this.store.setPreview(f.last.x, f.last.y);
+        void this.commit(f.id, f.last.x, f.last.y, f.revision);
         return;
       }
-      this.store.select(m.id);
-      this.store.setPreview(m.last.x, m.last.y);
-      void this.commit(m.id, m.last.x, m.last.y, m.revision);
+      this.click(m.candidates, m.startPx);
     }
+  }
+
+  /** A click selects the one item KiCad would, or opens the pick list where it would ask. */
+  private click(candidates: Candidates, at: { x: number; y: number }): void {
+    if (candidates.items.length > 1) this.store.offerChoices(candidates, at);
+    else this.store.select(candidates.items[0]?.id ?? null, candidates.items[0]?.from ?? null);
   }
 
   /** Abandons a drag, as when the pointer is cancelled. */
   cancel(): void {
-    if (this.mode.kind === 'footprint' && this.mode.dragging) this.rollBack();
+    if (this.mode.kind === 'item' && this.mode.dragging && this.mode.footprint?.last) this.rollBack();
     this.mode = { kind: 'idle' };
   }
 
@@ -141,6 +188,8 @@ export class PointerController {
 
   /** The wheel zooms at the cursor. */
   wheel(x: number, y: number, deltaY: number): void {
+    // The pick list belongs to the point clicked, which the zoom moves.
+    this.store.closeChoices();
     this.viewer.zoom_at(x, y, Math.exp(-deltaY * 0.0015));
     this.store.invalidate();
   }

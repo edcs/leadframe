@@ -573,6 +573,7 @@ pub(crate) fn geometry_prims(geometry: &Geometry) -> Vec<Prim> {
             start,
             end,
             width_mm,
+            ..
         } => vec![Prim::Stroke {
             points: vec![pm(start), pm(end)],
             half: half(*width_mm),
@@ -727,7 +728,7 @@ pub(crate) fn segment_distance(a: P, b: P, p: P) -> f64 {
 }
 
 /// The distance from `p` to a run of points (to the point itself when there is one).
-fn stroke_distance(points: &[P], closed: bool, p: P) -> f64 {
+pub(crate) fn stroke_distance(points: &[P], closed: bool, p: P) -> f64 {
     match points {
         [] => f64::INFINITY,
         [only] => dist(*only, p),

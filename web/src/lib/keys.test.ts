@@ -90,3 +90,12 @@ describe('keys', () => {
     expect(link.commands.map((c) => c.command)).toEqual(['save']);
   });
 });
+
+describe('keys on a selected pad', () => {
+  it('R rotates the pad’s footprint', async () => {
+    store.select('p');
+    handleKey(key('r'), store);
+    await settle();
+    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['rotate_footprint', 'a']]);
+  });
+});

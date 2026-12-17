@@ -2,16 +2,17 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! In a release build, `find` over the whole of VCU118 must answer in under 100 ms, and a hit
+//! In a release build, `find` over the whole of VCU118 must answer in under 100 ms, a hit
 //! test of every kind in under 2 ms, on VCU118's dense footprints and over vme-wren's zone
-//! fills.
+//! fills, and what a click selects (`selection_candidates`) in under 2 ms, at the pads of
+//! VCU118's and jetson-agx-thor's largest footprints.
 
 use std::time::{Duration, Instant};
 
 use lf_board::net_settings::NetSettings;
-use lf_board::{Board, PcbLayerId};
+use lf_board::{Board, BoardChild, BoardItem, PcbLayerId};
 use lf_inspect::frame::{BoxMm, Frame};
-use lf_inspect::{Area, HitOptions, Inspector, Query};
+use lf_inspect::{Area, HitOptions, Inspector, Query, SelectOptions};
 
 const CEILING: Duration = Duration::from_millis(100);
 const HIT_CEILING: Duration = Duration::from_millis(2);
@@ -202,4 +203,95 @@ fn hit_test_under_2ms() {
         &inspector,
         &grid_over(&board, &inspector, 40),
     );
+}
+
+/// The pad centres of the board's `n` footprints with the most pads, at most `per` from each,
+/// and each footprint's anchor.
+fn pads_of_largest(board: &Board, n: usize, per: usize) -> Vec<lf_geom::Vector2I> {
+    let mut fps: Vec<_> = board
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            BoardChild::Item(id) => match board.item(id) {
+                Some(BoardItem::Footprint(fp)) => Some(fp),
+                _ => None,
+            },
+            BoardChild::Raw(_) => None,
+        })
+        .collect();
+    fps.sort_by_key(|fp| std::cmp::Reverse(fp.pads.len()));
+    let mut points = Vec::new();
+    for fp in fps.iter().take(n) {
+        points.push(fp.position());
+        let step = (fp.pads.len() / per).max(1);
+        for pad in fp.pads.iter().step_by(step).take(per) {
+            if let Some(BoardItem::Pad(p)) = board.item(pad) {
+                points.push(p.position(Some(&fp.transform)));
+            }
+        }
+    }
+    points
+}
+
+/// Times `selection_candidates` at each point, as a viewer at 0.02 mm a pixel asks, and checks
+/// the slowest.
+fn time_selection(name: &str, board: &Board, inspector: &Inspector, points: &[lf_geom::Vector2I]) {
+    let px = 20_000.0;
+    let opts = SelectOptions {
+        hit: HitOptions {
+            visible: (0..PcbLayerId::COUNT).map(PcbLayerId).collect(),
+            active_layer: PcbLayerId::F_CU,
+            tolerance_iu: 100_000,
+        },
+        one_pixel_iu: px,
+        viewport: Some((1600.0 * px, 1000.0 * px)),
+        high_contrast: false,
+    };
+    let (mut slowest, mut total, mut menus, mut longest) = (Duration::ZERO, Duration::ZERO, 0, 0);
+    for at in points {
+        let start = Instant::now();
+        let found = inspector.selection_candidates(board, *at, &opts);
+        let elapsed = start.elapsed();
+        if found.items.len() > 1 {
+            menus += 1;
+            longest = longest.max(found.items.len());
+        }
+        slowest = slowest.max(elapsed);
+        total += elapsed;
+    }
+    println!(
+        "selection_candidates, {name}, {} points: {:.3} ms on average, {:.3} ms at most, {menus} would ask (at most {longest} entries)",
+        points.len(),
+        total.as_secs_f64() * 1000.0 / points.len().max(1) as f64,
+        slowest.as_secs_f64() * 1000.0
+    );
+    assert!(
+        cfg!(debug_assertions) || slowest < HIT_CEILING,
+        "selection_candidates, {name}, took {slowest:?} at worst"
+    );
+}
+
+#[test]
+#[ignore = "a timing run on large boards; run in release with --ignored"]
+fn selection_candidates_under_2ms() {
+    for path in [
+        "qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
+        "demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+    ] {
+        let board = read(path);
+        let inspector = Inspector::new(&board, NetSettings::default());
+        let name = path.rsplit('/').next().unwrap_or(path);
+        time_selection(
+            &format!("{name} pads"),
+            &board,
+            &inspector,
+            &pads_of_largest(&board, 8, 60),
+        );
+        time_selection(
+            &format!("{name} grid"),
+            &board,
+            &inspector,
+            &grid_over(&board, &inspector, 30),
+        );
+    }
 }

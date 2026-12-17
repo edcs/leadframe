@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Stand-ins for the tests: a viewer that records what it is asked, and a link to the server
 // that records what it is sent.
+import type { Frame, ItemDetail } from './api';
+import type { HitSummary } from './selection';
 import type { SocketLike } from './ws';
 
 export interface FakeFootprint {
@@ -23,6 +25,19 @@ export class FakeViewer {
   ];
   /** The id `pick` finds, or undefined. */
   hit: string | undefined = 'a';
+  /** Items besides the footprints: a pad `p` of footprint `a`, and a track `t`. */
+  others: Record<string, { kind: string; owner?: string }> = {
+    p: { kind: 'pad', owner: 'a' },
+    t: { kind: 'track' },
+    g: { kind: 'group' },
+  };
+  /** What `selection_candidates` answers; by default, the footprint `hit` names. */
+  candidates: { items: HitSummary[]; more: HitSummary[] } | null = null;
+  /** What `hits` answers; by default, the candidates and what they set aside. */
+  rawHits: HitSummary[] | null = null;
+  /** The ids last given to `set_selection`, and every `set_highlight` argument. */
+  selected: string[] = [];
+  highlights: string[] = [];
   previews: [string, number, number][] = [];
   loaded: { text: string; revision: number; netSettings: string }[] = [];
   rev = 0;
@@ -38,6 +53,40 @@ export class FakeViewer {
   }
   pick(_x: number, _y: number) {
     return this.hit;
+  }
+  selection_candidates(_x: number, _y: number) {
+    if (this.candidates) return this.candidates;
+    const fp = this.footprintList.find((f) => f.id === this.hit);
+    return { items: fp ? [{ id: fp.id, kind: 'footprint', label: fp.reference }] : [], more: [] };
+  }
+  hits(x: number, y: number) {
+    if (this.rawHits) return this.rawHits;
+    const c = this.selection_candidates(x, y);
+    return [...c.items, ...c.more];
+  }
+  describe(id: string, frame: string): ItemDetail {
+    const shift = frame ? ((JSON.parse(frame) as Frame).origin as number[] | undefined)?.[0] ?? 0 : 0;
+    const fp = this.footprintList.find((f) => f.id === id);
+    if (fp) {
+      return {
+        id,
+        kind: 'footprint',
+        properties: [
+          { name: 'Position X', unit: 'mm', value: String(fp.x - shift) },
+          { name: 'Position Y', unit: 'mm', value: String(fp.y) },
+          { name: 'Reference', value: fp.reference },
+        ],
+      };
+    }
+    const other = this.others[id];
+    if (!other) throw new Error(`no item ${id}`);
+    return { id, kind: other.kind, owner: other.owner ?? null, properties: [] };
+  }
+  set_selection(json: string) {
+    this.selected = JSON.parse(json) as string[];
+  }
+  set_highlight(json: string) {
+    this.highlights.push(json);
   }
   to_screen(x: number, y: number) {
     return new Float64Array([x * 10, y * 10]);

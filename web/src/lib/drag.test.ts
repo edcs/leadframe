@@ -101,3 +101,162 @@ describe('dragging a footprint', () => {
     expect(link.commands).toEqual([]);
   });
 });
+
+describe('selecting what is under the pointer', () => {
+  const pad = { id: 'p', kind: 'pad', label: 'U1.1' };
+  const track = { id: 't', kind: 'track', label: 'VCC' };
+
+  it('drags a pad’s footprint and keeps the pad selected', async () => {
+    viewer.candidates = { items: [pad], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(viewer.previews.at(-1)?.[0]).toBe('a');
+    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['move_footprint', 'a']]);
+    expect(get(store.selection)).toBe('p');
+  });
+
+  it('selects a track on a click and never drags it', async () => {
+    viewer.candidates = { items: [track], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(viewer.previews).toEqual([]);
+    expect(link.commands).toEqual([]);
+    expect(get(store.selection)).toBe('t');
+    expect(viewer.selected).toEqual(['t']);
+  });
+
+  it('offers a pick list where KiCad would ask, and selects nothing until a choice', () => {
+    viewer.candidates = { items: [pad, track], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    expect(get(store.pickChoices)).toEqual([pad, track]);
+    expect(get(store.pickAt)).toEqual({ x: 100, y: 200 });
+    expect(get(store.pickNotes)).toEqual(['', '']);
+    expect(get(store.selection)).toBeNull();
+    store.previewChoice('t');
+    expect(viewer.highlights.at(-1)).toBe('{"ids":["t"]}');
+    store.choose('t');
+    expect(get(store.pickChoices)).toBeNull();
+    expect(get(store.selection)).toBe('t');
+    expect(viewer.highlights.at(-1)).toBe('null');
+  });
+
+  it('does not drag where it would have to ask', async () => {
+    viewer.candidates = { items: [pad, track], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 160, y: 240 });
+    pointer.up({ x: 160, y: 240 });
+    await settle();
+    expect(viewer.previews).toEqual([]);
+    expect(get(store.pickChoices)).toEqual([pad, track]);
+  });
+
+  it('drags the selection when the press is on it, however many items are there', async () => {
+    store.select('p');
+    viewer.rawHits = [pad, track];
+    viewer.candidates = { items: [pad, track], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(link.commands.map((c) => c.id)).toEqual(['a']);
+    expect(get(store.pickChoices)).toBeNull();
+    expect(get(store.selection)).toBe('p');
+  });
+
+  it('a press while the pick list is open only closes it', () => {
+    viewer.candidates = { items: [pad, track], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    viewer.candidates = { items: [track], more: [] };
+    pointer.down({ x: 300, y: 300, button: 0, space: false });
+    pointer.up({ x: 300, y: 300 });
+    expect(get(store.pickChoices)).toBeNull();
+    expect(get(store.selection)).toBeNull();
+  });
+
+  it('a pan or a zoom closes the pick list', () => {
+    viewer.candidates = { items: [pad, track], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    pointer.wheel(100, 200, -100);
+    expect(get(store.pickChoices)).toBeNull();
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    pointer.down({ x: 100, y: 200, button: 1, space: false });
+    expect(get(store.pickChoices)).toBeNull();
+    expect(viewer.calls).toContain('zoom_at');
+  });
+
+  it('shows the items the narrowing set aside on request', () => {
+    viewer.candidates = { items: [pad, track], more: [{ id: 'a', kind: 'footprint', label: 'U1' }] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    expect(get(store.pickHasMore)).toBe(true);
+    store.showMoreChoices();
+    expect(get(store.pickChoices)?.map((c) => c.id)).toEqual(['p', 't', 'a']);
+    expect(get(store.pickNotes)).toEqual(['', '', '']);
+    expect(get(store.pickHasMore)).toBe(false);
+  });
+
+  it('drags the footprint a click on a group landed on, and keeps the group selected', async () => {
+    // A footprint in a group: KiCad selects the group; the click was on the footprint's pad.
+    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.move({ x: 150, y: 230 });
+    pointer.up({ x: 150, y: 230 });
+    await settle();
+    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['move_footprint', 'a']]);
+    expect(get(store.selection)).toBe('g');
+  });
+
+  it('R turns the footprint a click on its group landed on', async () => {
+    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    expect(get(store.selection)).toBe('g');
+    expect(await store.rotateSelected()).toBe(true);
+    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['rotate_footprint', 'a']]);
+  });
+
+  it('a group chosen from the pick list turns the footprint it stands for', async () => {
+    viewer.candidates = { items: [{ id: 'g', kind: 'group', label: 'group', from: 'p' }, track], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    store.choose('g');
+    expect(await store.rotateSelected()).toBe(true);
+    expect(link.commands.map((c) => [c.command, c.id])).toEqual([['rotate_footprint', 'a']]);
+  });
+
+  it('a net highlight survives opening, hovering and closing the pick list', () => {
+    store.setHighlight({ net: 'VCC' });
+    expect(viewer.highlights.at(-1)).toBe('{"net":"VCC"}');
+    viewer.candidates = { items: [pad, track], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    store.previewChoice('t');
+    expect(viewer.highlights.at(-1)).toBe('{"ids":["t"],"net":"VCC"}');
+    store.closeChoices();
+    expect(viewer.highlights.at(-1)).toBe('{"net":"VCC"}');
+    expect(get(store.highlight)).toEqual({ net: 'VCC' });
+    // Choosing an entry keeps it too.
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    store.previewChoice('p');
+    store.choose('p');
+    expect(viewer.highlights.at(-1)).toBe('{"net":"VCC"}');
+  });
+
+  it('a click on nothing clears the selection', () => {
+    store.select('t');
+    viewer.candidates = { items: [], more: [] };
+    pointer.down({ x: 100, y: 200, button: 0, space: false });
+    pointer.up({ x: 100, y: 200 });
+    expect(get(store.selection)).toBeNull();
+    expect(viewer.selected).toEqual([]);
+  });
+});
