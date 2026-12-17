@@ -247,3 +247,10 @@
 "F.Silkscreen" = { cap = 0.55, reason = "text in Calibri, a proprietary font the board doesn't embed (49% masked)" }
 "B.Silkscreen" = { cap = 0.95, reason = "text in Calibri, a proprietary font the board doesn't embed (88% masked)" }
 "B.Mask" = { cap = 0.15, reason = "text in Calibri, a proprietary font the board doesn't embed (11% masked)" }
+
+[font_cap."vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb"]
+"User.Eco1" = { cap = 0.75, reason = "text in Lato, which the oracle machines leave out so KiCad's resave matches on CI and a workstation alike (66% masked)" }
+"User.Eco2" = { cap = 0.98, reason = "text in Lato, which the oracle machines leave out so KiCad's resave matches on CI and a workstation alike (94% masked)" }
+
+[font_cap."vendor/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pcb"]
+"F.Silkscreen" = { cap = 0.20, reason = "text in FreeMono, which the oracle machines leave out so KiCad's resave matches on CI and a workstation alike (13% masked)" }
