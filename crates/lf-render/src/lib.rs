@@ -28,5 +28,5 @@ pub use overlay::{
 #[doc(hidden)]
 pub use pipeline::time_out_next_readback;
 pub use pipeline::{RenderError, Renderer};
-pub use scene::{LayerMesh, LodRuns, Scene, SceneImage, SceneOptions, StepResult};
+pub use scene::{LayerMesh, LodRuns, Preview, Scene, SceneImage, SceneOptions, StepResult};
 pub use view_options::{LayerPreset, ViewOptions, ZoneDisplay, preset_layers};

@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; of the generators, only a via-stitching area draws anything of its own (its outline). A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Dashed and dotted lines are cut by the `dashes` module, hatch fills aren't drawn, and line endings are drawn by the `line_ending` module. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the board's drill marks again (when it has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; of the generators, only a via-stitching area draws anything of its own (its outline). A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Dashed and dotted lines are cut by the `dashes` module, hatch fills aren't drawn, and line endings are drawn by the `line_ending` module. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt. A drag preview draws moved copies of the dragged items into meshes of its own (the `preview` module), leaving the scene's as they are, where KiCad's move tool moves the items themselves.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -23,8 +23,11 @@ mod image;
 mod line_ending;
 mod marker;
 mod netname;
+mod preview;
 pub use netname::StepResult;
 pub(crate) use netname::printable_char_count;
+pub(crate) use preview::IndexOrder;
+pub use preview::Preview;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -373,6 +376,8 @@ pub struct Scene {
     /// stamps, so no two scenes or states share one.
     generation: u64,
     options: SceneOptions,
+    /// The drag preview, if one is set.
+    preview: Option<Preview>,
 }
 
 /// Ways a scene may draw other than as KiCad's view does.
@@ -439,6 +444,7 @@ impl Scene {
             names: netname::Names::default(),
             nets: HashMap::new(),
             options,
+            preview: None,
         };
         let vars = scene.text_variables.clone();
         let drill = scene.drill.clone();
@@ -479,7 +485,9 @@ impl Scene {
             let inspector = self.inspector.take();
             let decoded = std::mem::take(&mut self.decoded);
             let view = self.names.view();
+            let preview = self.preview.take();
             *self = Scene::build_with_cache(board, text_variables, decoded, self.options);
+            self.preview = preview;
             if let Some(mut inspector) = inspector {
                 inspector.set_text_variables(board, text_variables.clone());
                 let _ = self.inspector.set(inspector);
@@ -487,6 +495,7 @@ impl Scene {
             if let Some((viewport, scale)) = view {
                 self.lay_out_now(board, viewport, scale);
             }
+            self.refresh_preview(board);
         }
     }
 
@@ -631,6 +640,7 @@ impl Scene {
         let drill = self.drill.clone();
         self.names
             .refresh(&Context::new(board, &vars, &drill, self.options));
+        self.refresh_preview(board);
     }
 
     /// Asks for the pad numbers and net names of a view of `viewport`
@@ -687,6 +697,7 @@ impl Scene {
         }
         if result == StepResult::Swapped {
             self.generation = next_stamp();
+            self.refresh_preview(board);
         }
         result
     }
@@ -736,6 +747,7 @@ impl Scene {
         self.names
             .refresh(&Context::new(board, &vars, &drill, self.options));
         self.generation = next_stamp();
+        self.refresh_preview(board);
         true
     }
 
@@ -892,49 +904,16 @@ impl Scene {
         class: &dyn Fn(&ItemId, &ItemId) -> Option<C>,
         flip: bool,
     ) -> Vec<Emphasised<C>> {
-        let Some(mesh) = self.mesh(layer) else {
-            return Vec::new();
-        };
-        let mut picked: BTreeMap<C, Vec<&Span>> = BTreeMap::new();
-        for span in &mesh.spans {
-            if span.dead {
-                continue;
-            }
-            if let Some(c) = class(&span.owner, &span.item) {
-                picked.entry(c).or_default().push(span);
-            }
+        match self.mesh(layer) {
+            Some(mesh) => mesh.emphasised(class, flip),
+            None => Vec::new(),
         }
-        picked
-            .into_iter()
-            .map(|(c, mut spans)| {
-                spans.sort_by(|a, b| a.lod.total_cmp(&b.lod));
-                let mut out = Mesh::default();
-                let mut runs: Vec<(f64, u32)> = Vec::new();
-                for span in spans {
-                    copy_span(&mut out, &mesh.mesh, span, flip);
-                    let end = out.indices.len() as u32;
-                    match runs.last_mut() {
-                        Some((lod, n)) if *lod == span.lod => *n = end,
-                        _ => runs.push((span.lod, end)),
-                    }
-                }
-                if runs.iter().all(|(lod, _)| *lod == 0.0) {
-                    runs.clear();
-                }
-                (c, out, runs)
-            })
-            .collect()
     }
 
     /// A layer's triangles with each text reflected across its flip axis, to read on a
     /// flipped view; `None` when the layer has no mesh.
     pub(crate) fn flipped(&self, layer: RenderLayer) -> Option<Mesh> {
-        let mesh = self.mesh(layer)?;
-        let mut out = Mesh::default();
-        for span in mesh.spans.iter().filter(|s| !s.dead) {
-            copy_span(&mut out, &mesh.mesh, span, true);
-        }
-        Some(out)
+        self.mesh(layer).map(LayerMesh::flipped)
     }
 
     /// The box around what the items `ids` draw, on every layer but the net-name ones, as
@@ -958,9 +937,22 @@ impl Scene {
     /// every layer but the net-name ones: `[x_min, y_min, x_max, y_max]` in board units.
     pub(crate) fn bounds_of(&self, ids: &std::collections::HashSet<ItemId>) -> Option<[f64; 4]> {
         let mut out: Option<[f64; 4]> = None;
-        for mesh in self.layers.values() {
+        // A preview's items are where it draws them.
+        let preview = self.preview.as_ref();
+        let moved =
+            |span: &Span| preview.is_some_and(|p| p.moves(&span.owner) || p.moves(&span.item));
+        let shown = self.layers.values().map(|m| (m, true));
+        let previewed = preview
+            .into_iter()
+            .flat_map(|p| p.layers().iter())
+            .filter(|(l, _)| !l.is_netname())
+            .map(|(_, m)| (m, false));
+        for (mesh, scene) in shown.chain(previewed) {
             for span in &mesh.spans {
-                if span.dead || !(ids.contains(&span.owner) || ids.contains(&span.item)) {
+                if span.dead
+                    || (scene && moved(span))
+                    || !(ids.contains(&span.owner) || ids.contains(&span.item))
+                {
                     continue;
                 }
                 let (i0, i1) = (span.indices.0 as usize, span.indices.1 as usize);
@@ -1153,6 +1145,8 @@ struct Context<'a> {
     /// The nets' display names, worked out the first time a net name is drawn.
     display_names: std::cell::OnceCell<netname::DisplayNames>,
     options: SceneOptions,
+    /// Items drawn in place of the board's: a drag preview's moved copies.
+    moved: Option<&'a HashMap<ItemId, BoardItem>>,
 }
 
 impl<'a> Context<'a> {
@@ -1175,6 +1169,15 @@ impl<'a> Context<'a> {
             drill,
             display_names: std::cell::OnceCell::new(),
             options,
+            moved: None,
+        }
+    }
+
+    /// An item as it is drawn: a preview's moved copy, else the board's.
+    fn item(&self, id: &ItemId) -> Option<&'a BoardItem> {
+        match self.moved.and_then(|m| m.get(id)) {
+            Some(item) => Some(item),
+            None => self.board.item(id),
         }
     }
 
@@ -1413,17 +1416,17 @@ fn draw_footprint(ctx: &Context, sink: &mut Sink, fp: &Footprint) {
         sink.item = owner_item;
     };
     for id in &fp.zones {
-        if let Some(item) = ctx.board.item(id) {
+        if let Some(item) = ctx.item(id) {
             child(sink, id, item);
         }
     }
     for id in &fp.drawings {
-        if let Some(item) = ctx.board.item(id) {
+        if let Some(item) = ctx.item(id) {
             child(sink, id, item);
         }
     }
     for id in &fp.pads {
-        if let Some(item) = ctx.board.item(id) {
+        if let Some(item) = ctx.item(id) {
             let owner_item = std::mem::replace(&mut sink.item, *id);
             draw_item(ctx, sink, item, Some(fp));
             sink.item = owner_item;
@@ -1436,12 +1439,12 @@ fn draw_footprint(ctx: &Context, sink: &mut Sink, fp: &Footprint) {
         }
     }
     for id in &fp.fields {
-        if let Some(item) = ctx.board.item(id) {
+        if let Some(item) = ctx.item(id) {
             child(sink, id, item);
         }
     }
     for id in &fp.points {
-        if let Some(item) = ctx.board.item(id) {
+        if let Some(item) = ctx.item(id) {
             child(sink, id, item);
         }
     }

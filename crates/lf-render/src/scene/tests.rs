@@ -1478,3 +1478,128 @@ fn repeated_edits_during_job_still_finish() {
     fresh.lay_out_now(&board, viewport, scale);
     assert!(live_names(&scene) == live_names(&fresh));
 }
+
+/// Two F.Cu tracks, the first two in a group.
+fn grouped_tracks() -> Board {
+    let mut board = board(1000);
+    for (n, y) in [(1u8, 0.0), (2, 2.0), (3, 4.0)] {
+        let track = Track {
+            start: pt(-5.0, y),
+            end: pt(5.0, y),
+            width: mm_to_iu(0.5),
+            layer: PcbLayerId::F_CU,
+            ..Track::default()
+        };
+        board.add_item(id(n), BoardItem::Track(track)).unwrap();
+    }
+    let group = lf_board::Group {
+        members: vec![id(1), id(2)],
+        ..lf_board::Group::default()
+    };
+    board
+        .add_item(id(9), BoardItem::Group(Box::new(group)))
+        .unwrap();
+    board
+}
+
+/// The triangles `owner` drew on `layer`, as vertex positions in index order.
+fn triangles_of(mesh: &super::LayerMesh, owner: Kiid) -> Vec<[f32; 2]> {
+    mesh.spans
+        .iter()
+        .filter(|s| !s.dead && s.owner == owner)
+        .flat_map(|s| &mesh.mesh.indices[s.indices.0 as usize..s.indices.1 as usize])
+        .map(|i| mesh.mesh.vertices[*i as usize])
+        .collect()
+}
+
+#[test]
+fn a_preview_hides_what_the_items_drew_and_draws_them_moved() {
+    let board = grouped_tracks();
+    let mut scene = Scene::build(&board);
+    let generation = scene.generation();
+    let layer = RenderLayer::Board(PcbLayerId::F_CU);
+    let before = scene.mesh(layer).unwrap().clone();
+    let offset = pt(1.0, 0.5);
+    scene.set_preview(&board, &[id(9)], offset);
+    assert_ne!(scene.generation(), generation);
+    // The scene's mesh is untouched.
+    assert_eq!(scene.mesh(layer), Some(&before));
+    let preview = scene.preview().expect("a preview");
+    assert!(preview.moves(&id(1)) && preview.moves(&id(2)) && !preview.moves(&id(3)));
+    // The group's members' triangles are hidden, in one run as they adjoin; the third's aren't.
+    let runs: Vec<_> = preview.hidden().to_vec();
+    let spans: Vec<(u32, u32)> = [1u8, 2]
+        .iter()
+        .flat_map(|n| before.spans.iter().filter(move |s| s.owner == id(*n)))
+        .map(|s| s.indices)
+        .collect();
+    assert_eq!(runs, vec![(layer, spans[0].0..spans[spans.len() - 1].1)]);
+    // The copies are the members' triangles as a scene of the moved board draws them.
+    let mut committed = board.clone();
+    committed.move_items(&[id(9)], offset).unwrap();
+    let committed = Scene::build(&committed);
+    let moved = preview.mesh(layer).unwrap();
+    for n in [1u8, 2] {
+        let want = triangles_of(committed.mesh(layer).unwrap(), id(n));
+        assert!(!want.is_empty());
+        assert_eq!(triangles_of(moved, id(n)), want);
+    }
+    // The same items again keep their runs; a zero offset clears the preview.
+    let hidden = preview.hidden_stamp();
+    scene.set_preview(&board, &[id(9)], pt(2.0, 0.0));
+    assert_eq!(scene.preview().unwrap().hidden_stamp(), hidden);
+    // A move the board refuses leaves the preview be.
+    scene.set_preview(&board, &[id(42)], offset);
+    assert_eq!(scene.preview().unwrap().offset(), pt(2.0, 0.0));
+    scene.set_preview(&board, &[id(9)], Vector2I::default());
+    assert!(scene.preview().is_none());
+}
+
+/// A run's place in an index buffer laid out by level of detail or with the dead spans left
+/// out holds the run's indices, each moved by its shift.
+#[test]
+fn placed_runs_follow_the_upload_order() {
+    use super::{IndexOrder, LayerMesh, Span};
+    let span = |owner: u8, lod: f64, dead: bool, v: (u32, u32), i: (u32, u32)| Span {
+        owner: id(owner),
+        item: id(owner),
+        dead,
+        lod,
+        flip: None,
+        vertices: v,
+        indices: i,
+    };
+    let mut mesh = LayerMesh::default();
+    mesh.mesh.vertices = vec![[0.0, 0.0]; 12];
+    mesh.mesh.indices = vec![0, 1, 2, 3, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11, 10];
+    mesh.spans = vec![
+        span(1, 4.0, false, (0, 3), (0, 3)),
+        span(2, 0.0, true, (3, 4), (3, 6)),
+        span(3, 2.0, false, (4, 7), (6, 9)),
+        span(4, 4.0, false, (7, 10), (9, 12)),
+        span(5, 1.0, false, (10, 12), (12, 15)),
+    ];
+    mesh.dead_indices = 3;
+    let runs = [0..3, 6..12];
+    let lod = mesh.lod_runs().expect("levels");
+    let placed = mesh.placed(&runs, IndexOrder::Lod);
+    let covered: u32 = placed.iter().map(|p| p.from.end - p.from.start).sum();
+    assert_eq!(covered, 9);
+    for p in &placed {
+        let len = (p.from.end - p.from.start) as usize;
+        assert_eq!(p.shift, 0);
+        assert_eq!(
+            lod.indices[p.at as usize..p.at as usize + len],
+            mesh.mesh.indices[p.from.start as usize..p.from.end as usize]
+        );
+    }
+    let live = mesh.flipped();
+    for p in mesh.placed(&runs, IndexOrder::Live) {
+        let len = (p.from.end - p.from.start) as usize;
+        let want: Vec<u32> = mesh.mesh.indices[p.from.start as usize..p.from.end as usize]
+            .iter()
+            .map(|i| (i64::from(*i) + p.shift) as u32)
+            .collect();
+        assert_eq!(live.indices[p.at as usize..p.at as usize + len], want[..]);
+    }
+}

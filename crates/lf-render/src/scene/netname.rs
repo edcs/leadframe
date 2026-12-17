@@ -1463,6 +1463,28 @@ impl Names {
         }
     }
 
+    /// Draws the names of `items` that the names shown would draw, laid out for their view,
+    /// into `layers`: what [`Names::refresh`] would add for them were they on the board.
+    pub(super) fn draw_shown(
+        &self,
+        ctx: &Context,
+        items: &[NameItem],
+        layers: &mut BTreeMap<RenderLayer, LayerMesh>,
+    ) {
+        let Some(laid) = self.shown.laid else {
+            return;
+        };
+        let view = TrackView {
+            size: laid.size,
+            clip: laid.region,
+        };
+        for item in items.iter().filter(|i| self.shown.wants(i)) {
+            let (mut images, mut decoded) = (Vec::new(), HashMap::new());
+            let mut sink = Sink::new(layers, &mut images, &mut decoded, item.item);
+            draw_names(ctx, &mut sink, item, &view);
+        }
+    }
+
     /// The display names the job worked out, kept for its next step.
     pub(super) fn take_display(&mut self) -> Option<DisplayNames> {
         self.display.take()
@@ -1475,9 +1497,9 @@ impl Names {
 
 /// Draws one item's names.
 fn draw_names(ctx: &Context, sink: &mut Sink, item: &NameItem, view: &TrackView) {
-    match ctx.board.item(&item.item) {
+    match ctx.item(&item.item) {
         Some(BoardItem::Pad(pad)) => {
-            let t = match ctx.board.item(&item.owner) {
+            let t = match ctx.item(&item.owner) {
                 Some(BoardItem::Footprint(fp)) => Some(fp.transform),
                 _ => None,
             };

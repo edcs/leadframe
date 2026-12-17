@@ -991,3 +991,317 @@ fn every_item_type_draws() {
         Some(before.pixels != after.pixels)
     }
 }
+
+/// The shared renderer at `size`, put back to 64 pixels when dropped, so the frame tests that
+/// follow find it as they expect.
+struct Sized(MutexGuard<'static, Renderer>);
+
+impl Sized {
+    fn new(mut renderer: MutexGuard<'static, Renderer>, size: u32) -> Sized {
+        renderer.resize((size, size));
+        Sized(renderer)
+    }
+
+    /// Draws `scene` and reads the frame back.
+    fn frame(
+        &mut self,
+        scene: &Scene,
+        camera: &Camera,
+        opts: &lf_render::ViewOptions,
+        emphasis: &lf_render::Emphasis,
+    ) -> Vec<u8> {
+        self.0
+            .draw(scene, camera, &LayerMask::all(), opts, emphasis)
+            .expect("a frame");
+        self.0.read_pixels().expect("the frame's pixels")
+    }
+}
+
+impl Drop for Sized {
+    fn drop(&mut self) {
+        self.0.resize((64, 64));
+    }
+}
+
+/// How many pixels two frames differ in.
+fn pixels_differing(a: &[u8], b: &[u8]) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.chunks(4).zip(b.chunks(4)).filter(|(x, y)| x != y).count()
+}
+
+/// pic_programmer, its footprint with the most pads, and a camera on it and where a move by
+/// (2 mm, 1 mm) takes it, with the scene's names laid out for that view.
+fn previewed_board(size: u32) -> Option<(Board, Scene, lf_board::ItemId, Vector2I, Camera)> {
+    let board = corpus_board("pns_regressions/boards/pic_programmer.kicad_pcb")?;
+    let mut scene = Scene::build(&board);
+    let id = board
+        .items()
+        .filter_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) => Some((fp.pads.len(), *id)),
+            _ => None,
+        })
+        .max()
+        .map(|(_, id)| id)
+        .expect("the board has footprints");
+    let offset = Vector2I::new(mm_to_iu(2.0), mm_to_iu(1.0));
+    let [x0, y0, x1, y1] = scene.items_bounds(&[id]).expect("the footprint draws");
+    let (dx, dy) = (f64::from(offset.x), f64::from(offset.y));
+    let grow = f64::from(mm_to_iu(1.0));
+    let bounds = [x0 - grow, y0 - grow, x1 + dx + grow, y1 + dy + grow];
+    let view = (f64::from(size), f64::from(size));
+    let camera = Camera::fit(bounds, view);
+    scene.lay_out_now(&board, camera.viewport(view), camera.view_scale());
+    Some((board, scene, id, offset, camera))
+}
+
+/// A preview of a footprint moved by (2 mm, 1 mm) draws the pixels the committed move does:
+/// `Board::move_items` and `Scene::update_items` of the same move, with the footprint plain and
+/// selected, its names and pad numbers in view.
+fn preview_matches_commit_from(from_back: bool) {
+    const SIZE: u32 = 192;
+    let Some((mut board, mut scene, id, offset, camera)) = previewed_board(SIZE) else {
+        return;
+    };
+    let Some(renderer) = renderer("preview frames") else {
+        return;
+    };
+    let mut r = Sized::new(renderer, SIZE);
+    let opts = lf_render::ViewOptions {
+        from_back,
+        ..Default::default()
+    };
+    let plain = lf_render::Emphasis::default();
+    let selected = lf_render::Emphasis {
+        selected: [id].into(),
+        ..Default::default()
+    };
+    // The names the view shows take in the footprint's pads.
+    assert!(
+        scene.mesh_layers().any(|l| l.is_netname()),
+        "the view shows names"
+    );
+    scene.set_preview(&board, &[id], offset);
+    let preview = scene.preview().expect("a preview");
+    assert!(!preview.hidden().is_empty());
+    assert!(preview.layers().keys().any(|l| l.is_netname()));
+    let previewed: Vec<Vec<u8>> = [&plain, &selected]
+        .map(|e| r.frame(&scene, &camera, &opts, e))
+        .into();
+
+    board.move_items(&[id], offset).expect("the move fits");
+    scene.update_items(&board, &[id]);
+    // Still previewed: the committed items hide, and the copies draw over them.
+    for (k, e) in [&plain, &selected].into_iter().enumerate() {
+        let frame = r.frame(&scene, &camera, &opts, e);
+        assert_eq!(
+            pixels_differing(&previewed[k], &frame),
+            0,
+            "emphasis {k}, previewed over the commit"
+        );
+    }
+    scene.clear_preview();
+    for (k, e) in [&plain, &selected].into_iter().enumerate() {
+        let frame = r.frame(&scene, &camera, &opts, e);
+        assert_eq!(
+            pixels_differing(&previewed[k], &frame),
+            0,
+            "emphasis {k}, committed"
+        );
+    }
+}
+
+#[test]
+fn preview_matches_commit() {
+    preview_matches_commit_from(false);
+}
+
+#[test]
+fn preview_on_back_view() {
+    preview_matches_commit_from(true);
+}
+
+/// Clearing a preview puts the picture back as it was before it, plain and selected.
+#[test]
+fn clear_preview_restores_the_picture() {
+    const SIZE: u32 = 192;
+    let Some((board, mut scene, id, offset, camera)) = previewed_board(SIZE) else {
+        return;
+    };
+    let Some(renderer) = renderer("preview frames") else {
+        return;
+    };
+    let mut r = Sized::new(renderer, SIZE);
+    let opts = lf_render::ViewOptions::default();
+    for emphasis in [
+        lf_render::Emphasis::default(),
+        lf_render::Emphasis {
+            selected: [id].into(),
+            ..Default::default()
+        },
+    ] {
+        let before = r.frame(&scene, &camera, &opts, &emphasis);
+        scene.set_preview(&board, &[id], offset);
+        let during = r.frame(&scene, &camera, &opts, &emphasis);
+        assert_ne!(pixels_differing(&before, &during), 0, "the preview shows");
+        scene.clear_preview();
+        let after = r.frame(&scene, &camera, &opts, &emphasis);
+        assert_eq!(pixels_differing(&before, &after), 0);
+    }
+}
+
+/// A drag uploads no layer mesh whole: ten previews of a footprint on VCU118, each at a new
+/// offset, upload only the copies' meshes and blank the footprint's triangles in place.
+#[test]
+fn preview_uploads_no_layer_mesh() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
+    );
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return;
+    };
+    let board = lf_pcb_io::read_board(&text).expect("the board reads");
+    let mut scene = Scene::build(&board);
+    let id = board
+        .items()
+        .filter_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) => Some((fp.pads.len(), *id)),
+            _ => None,
+        })
+        .max()
+        .map(|(_, id)| id)
+        .expect("the board has footprints");
+    let Some(mut r) = renderer("VCU118 preview frames") else {
+        return;
+    };
+    let bounds = scene.items_bounds(&[id]).expect("the footprint draws");
+    let camera = Camera::fit(bounds, (64.0, 64.0));
+    scene.lay_out_now(&board, camera.viewport((64.0, 64.0)), camera.view_scale());
+    let (opts, emphasis) = (Default::default(), Default::default());
+    r.draw(&scene, &camera, &LayerMask::all(), &opts, &emphasis)
+        .expect("a frame");
+    let mark = r.uploads_since(0) as u64;
+    assert!(mark > 0, "the first frame uploads the layers");
+    for k in 1..=10 {
+        let offset = Vector2I::new(mm_to_iu(0.5) * k, mm_to_iu(0.25) * k);
+        scene.set_preview(&board, &[id], offset);
+        assert!(!scene.preview().expect("a preview").hidden().is_empty());
+        r.draw(&scene, &camera, &LayerMask::all(), &opts, &emphasis)
+            .expect("a frame");
+    }
+    scene.clear_preview();
+    r.draw(&scene, &camera, &LayerMask::all(), &opts, &emphasis)
+        .expect("a frame");
+    assert_eq!(r.uploads_since(mark), 0);
+}
+
+/// Names laid out again mid-drag, for a view zoomed in past their band, are hidden and drawn
+/// for the preview as the committed move draws them.
+#[test]
+fn preview_follows_a_name_relayout() {
+    const SIZE: u32 = 192;
+    let Some((mut board, mut scene, id, offset, camera)) = previewed_board(SIZE) else {
+        return;
+    };
+    let Some(renderer) = renderer("preview frames") else {
+        return;
+    };
+    let mut r = Sized::new(renderer, SIZE);
+    let (opts, emphasis) = (Default::default(), Default::default());
+    scene.set_preview(&board, &[id], offset);
+    r.frame(&scene, &camera, &opts, &emphasis);
+    let hidden = scene.preview().expect("a preview").hidden().to_vec();
+    let zoomed = Camera {
+        iu_per_px: camera.iu_per_px / 2.0,
+        ..camera
+    };
+    let view = (f64::from(SIZE), f64::from(SIZE));
+    assert!(scene.lay_out_now(&board, zoomed.viewport(view), zoomed.view_scale()));
+    assert_ne!(scene.preview().expect("a preview").hidden(), &hidden[..]);
+    let previewed = r.frame(&scene, &zoomed, &opts, &emphasis);
+    board.move_items(&[id], offset).expect("the move fits");
+    scene.update_items(&board, &[id]);
+    scene.clear_preview();
+    let committed = r.frame(&scene, &zoomed, &opts, &emphasis);
+    assert_eq!(pixels_differing(&previewed, &committed), 0);
+}
+
+/// Times drag frames on the largest board, for its footprint with the most pads and for one of
+/// median pad count: `Board::moved_copies` alone, `Scene::set_preview` at a new offset, and the
+/// frame drawn and read back after it, the footprint selected, against a frame with nothing
+/// changed. Run it in release with `--ignored`; it only prints.
+#[test]
+#[ignore = "a timing run on a 48 MB board; run in release with --ignored"]
+fn vcu118_preview_frame_time() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
+    );
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return;
+    };
+    let board = lf_pcb_io::read_board(&text).expect("the board reads");
+    let mut scene = Scene::build(&board);
+    let mut footprints: Vec<(usize, lf_board::ItemId)> = board
+        .items()
+        .filter_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) => Some((fp.pads.len(), *id)),
+            _ => None,
+        })
+        .collect();
+    footprints.sort();
+    let picks = [
+        footprints[footprints.len() - 1],
+        footprints[footprints.len() / 2],
+    ];
+    let Some(mut r) = renderer("VCU118 preview frames") else {
+        return;
+    };
+    let size = (64.0, 64.0);
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    for (pads, id) in picks {
+        let bounds = scene.items_bounds(&[id]).expect("the footprint draws");
+        let camera = Camera::fit(bounds, size);
+        scene.lay_out_now(&board, camera.viewport(size), camera.view_scale());
+        let opts = Default::default();
+        let emphasis = lf_render::Emphasis {
+            selected: [id].into(),
+            ..Default::default()
+        };
+        let mut frame = |scene: &Scene| {
+            r.draw(scene, &camera, &LayerMask::all(), &opts, &emphasis)
+                .expect("a frame");
+            r.read_pixels().expect("the frame's pixels");
+        };
+        frame(&scene);
+        let (mut plain, mut copies, mut previews, mut frames) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for k in 1..=21 {
+            let offset = Vector2I::new(mm_to_iu(0.1) * k, mm_to_iu(0.05) * k);
+            let start = Instant::now();
+            frame(&scene);
+            plain.push(start.elapsed().as_secs_f64() * 1e3);
+            let start = Instant::now();
+            let _ = board.moved_copies(&[id], offset).expect("the move fits");
+            copies.push(start.elapsed().as_secs_f64() * 1e3);
+            let start = Instant::now();
+            scene.set_preview(&board, &[id], offset);
+            previews.push(start.elapsed().as_secs_f64() * 1e3);
+            frame(&scene);
+            frames.push(start.elapsed().as_secs_f64() * 1e3);
+        }
+        scene.clear_preview();
+        println!(
+            "drag of a {pads}-pad footprint on VCU118 (medians): moved_copies {:.3} ms, \
+             set_preview {:.3} ms, set_preview and its frame {:.3} ms, a frame with nothing \
+             changed {:.3} ms",
+            median(&mut copies),
+            median(&mut previews),
+            median(&mut frames),
+            median(&mut plain)
+        );
+    }
+}
