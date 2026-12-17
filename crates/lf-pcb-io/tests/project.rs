@@ -110,3 +110,31 @@ fn entries_without_a_name_are_skipped_and_non_string_variables_dropped() {
     assert_eq!(project.net_classes[0].track_width, Some(250_000));
     assert_eq!(project.net_classes[0].priority, Some(4));
 }
+
+#[test]
+fn reads_pic_programmer_project() {
+    let project = read_project(&demo("pic_programmer/pic_programmer.kicad_pro")).unwrap();
+    let settings = &project.net_settings;
+    assert_eq!(settings.classes.len(), 2);
+    assert_eq!(
+        settings.patterns,
+        [
+            ("POWER".to_string(), "GND".to_string()),
+            ("POWER".to_string(), "VCC".to_string())
+        ]
+    );
+    assert!(settings.assignments.is_empty());
+    assert_eq!(settings.effective_classes("GND"), ["POWER"]);
+    assert_eq!(settings.effective_classes("VCC"), ["POWER"]);
+    assert_eq!(settings.effective_classes("/other"), ["Default"]);
+}
+
+#[test]
+fn reads_assignments_given_as_a_list() {
+    let project =
+        read_project(&demo("royalblue54L_feather/RoyalBlue54L-Feather.kicad_pro")).unwrap();
+    assert_eq!(
+        project.net_settings.effective_classes("/USB/D+")[0],
+        "USB_DIFF"
+    );
+}

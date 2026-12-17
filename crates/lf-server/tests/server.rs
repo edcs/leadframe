@@ -837,3 +837,28 @@ async fn an_oversized_message_closes_the_connection() {
     assert!(closed, "the connection stayed open");
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn snapshot_carries_net_settings() {
+    let dir = scratch("snapshot_carries_net_settings");
+    let server = start(&dir).await;
+    let mut client = connect(server.local_addr()).await;
+    let snapshot = subscribe(&mut client, BOARD).await;
+    let settings = &snapshot["net_settings"];
+    assert!(settings.is_object(), "{snapshot}");
+    let names: Vec<&str> = settings["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Default", "POWER"]);
+    assert_eq!(
+        settings["netclass_patterns"],
+        json!([
+            {"netclass": "POWER", "pattern": "GND"},
+            {"netclass": "POWER", "pattern": "VCC"},
+        ])
+    );
+    assert!(settings["netclass_assignments"].is_object());
+}

@@ -31,6 +31,21 @@ const snap = (board: string, revision: number) => ({
   text_variables: {},
 });
 
+describe('a snapshot', () => {
+  it('hands the viewer the project’s net settings as JSON', () => {
+    store.openBoard('x.kicad_pcb');
+    const net_settings = { classes: [], netclass_patterns: [{ netclass: 'POWER', pattern: 'GND' }] };
+    store.handleFrame({ ...snap('x.kicad_pcb', 1), net_settings });
+    expect(JSON.parse(viewer.loaded[0].netSettings)).toEqual(net_settings);
+  });
+
+  it('sends an empty object when the snapshot has none', () => {
+    store.openBoard('x.kicad_pcb');
+    store.handleFrame(snap('x.kicad_pcb', 1));
+    expect(viewer.loaded[0].netSettings).toBe('{}');
+  });
+});
+
 describe('choosing a board', () => {
   it('takes the server’s name for a board opened by an alias', () => {
     store.openBoard('./x.kicad_pcb');

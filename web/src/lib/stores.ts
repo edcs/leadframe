@@ -23,7 +23,12 @@ export interface FootprintInfo {
 
 /** The part of the wasm `Viewer` the app uses. */
 export interface ViewerLike {
-  load_snapshot(text: string, revision: number, textVariablesJson: string): void;
+  load_snapshot(
+    text: string,
+    revision: number,
+    textVariablesJson: string,
+    netSettingsJson: string,
+  ): void;
   apply_change_set(json: string): boolean;
   is_stale(): boolean;
   layers(): LayerInfo[];
@@ -189,7 +194,12 @@ export class BoardStore {
     }
     this.awaiting = false;
     this.resubscribing = false;
-    this.viewer.load_snapshot(frame.text, frame.revision, JSON.stringify(frame.text_variables ?? {}));
+    this.viewer.load_snapshot(
+      frame.text,
+      frame.revision,
+      JSON.stringify(frame.text_variables ?? {}),
+      JSON.stringify(frame.net_settings ?? {}),
+    );
     this.board.set(frame.board);
     this.revision.set(frame.revision);
     // Revisions count from this snapshot: a board switched to, or a server restarted, starts

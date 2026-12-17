@@ -63,7 +63,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   viewer = Viewer.headless(800, 600);
-  viewer.load_snapshot(text, 0, '{}');
+  viewer.load_snapshot(text, 0, '{}', '{}');
 });
 
 describe('the replica', () => {
@@ -124,7 +124,7 @@ describe('the replica', () => {
     expect(() =>
       viewer.apply_change_set(changeSet(1, [{ id: 'x', deleted: false, sexpr: '(((' }])),
     ).toThrow();
-    expect(() => viewer.load_snapshot('(kicad_pcb', 0, '{}')).toThrow();
+    expect(() => viewer.load_snapshot('(kicad_pcb', 0, '{}', '{}')).toThrow();
     expect(() => viewer.preview_move('nope', 1, 1)).toThrow();
   });
 });
@@ -144,7 +144,7 @@ describe('a change set that cannot be applied', () => {
       { id: uuidOf(blocks[0]), deleted: false, sexpr: movedTo(blocks[0], 60) },
     ]);
     expect(() => viewer.apply_change_set(good)).toThrow(/stale/);
-    viewer.load_snapshot(text, 2, '{}');
+    viewer.load_snapshot(text, 2, '{}', '{}');
     expect(viewer.is_stale()).toBe(false);
     expect(viewer.apply_change_set(changeSet(3, JSON.parse(good).items))).toBe(true);
   });

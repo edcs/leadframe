@@ -11,6 +11,8 @@ export interface SnapshotFrame {
   revision: number;
   text: string;
   text_variables?: Record<string, string> | null;
+  /** The project's net classes and assignments, as the `.kicad_pro` `net_settings` object. */
+  net_settings?: Record<string, unknown> | null;
 }
 export interface ResultFrame {
   type: 'result';
