@@ -260,6 +260,11 @@ impl Board {
         }
     }
 
+    /// The arena, to read in other modules of this crate.
+    pub(crate) fn arena(&self) -> &Arena {
+        &self.items
+    }
+
     /// The arena, for the item operations in other modules of this crate.
     pub(crate) fn arena_mut(&mut self) -> &mut Arena {
         &mut self.items
