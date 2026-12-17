@@ -80,7 +80,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/oracle
-          key: oracle-${{ hashFiles('corpus/manifest.toml', 'corpus/render.toml') }}-${{ steps.kicad.outputs.rpm }}
+          key: oracle-${{ hashFiles('corpus/manifest.toml', 'corpus/render.toml', '.github/workflows/oracle.yml') }}-${{ steps.kicad.outputs.rpm }}
 
       - name: Generate oracle output
         if: steps.oracle-cache.outputs.cache-hit != 'true'

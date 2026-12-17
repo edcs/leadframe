@@ -984,7 +984,9 @@ fn corpus_paths(root: &Path) -> Vec<String> {
 /// marks approximate. Groups and generators, which KiCad draws only when selected, are checked
 /// selected: their boxes change the picture. Constraints hold no geometry and KiCad's view never
 /// holds one (`PCB_DRAW_PANEL_GAL::DisplayBoard` skips them), so there is nothing to draw.
-/// Only where `LEADFRAME_REQUIRE_RENDER` is set (the render job, CI's `test` job).
+/// Only where `LEADFRAME_REQUIRE_RENDER` is set (CI's `test` job, once); a plain `cargo test`
+/// skips it. To run it: `LEADFRAME_REQUIRE_RENDER=1 cargo test -j 8 -p lf-render --test render
+/// every_item_type_draws`.
 #[test]
 fn every_item_type_draws() {
     use std::collections::{BTreeMap, BTreeSet};

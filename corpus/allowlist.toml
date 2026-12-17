@@ -234,13 +234,13 @@
 # Layers on which `cargo xtask render-check` lets the mask for text in a font the oracle's
 # machine lacks hide more than 10% of what is drawn, by board and then by layer: the raised cap
 # and why. The rest of the layer is still compared at the usual tolerance. An entry whose layer
-# stays within 10% fails the check, as does one above 90%. Each is the share measured plus two
-# points, rounded up, so it fails when more of a layer is masked than was.
+# stays within 10% fails the check, as does one above 90%. Each is the share measured on leto plus four
+# points (CI's substitute fonts differ), rounded up, never above 90%; so it fails when more of a layer is masked than was.
 [font_cap."vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb"]
-"F.Silkscreen" = { cap = 0.62, reason = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed (60% masked)" }
-"B.Silkscreen" = { cap = 0.76, reason = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed (73% masked)" }
+"F.Silkscreen" = { cap = 0.64, reason = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed (60% masked)" }
+"B.Silkscreen" = { cap = 0.78, reason = "text in Ubuntu Sans, which Fedora doesn't package and the board doesn't embed (73% masked)" }
 
 [font_cap."vendor/kicad/qa/data/pcbnew/issue14549.kicad_pcb"]
-"F.Silkscreen" = { cap = 0.51, reason = "text in Calibri, a proprietary font the board doesn't embed (49% masked)" }
+"F.Silkscreen" = { cap = 0.53, reason = "text in Calibri, a proprietary font the board doesn't embed (49% masked)" }
 "B.Silkscreen" = { cap = 0.90, reason = "text in Calibri, a proprietary font the board doesn't embed (88% masked)" }
-"B.Mask" = { cap = 0.13, reason = "text in Calibri, a proprietary font the board doesn't embed (11% masked)" }
+"B.Mask" = { cap = 0.15, reason = "text in Calibri, a proprietary font the board doesn't embed (11% masked)" }
