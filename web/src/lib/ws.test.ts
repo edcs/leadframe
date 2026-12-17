@@ -5,7 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import init, { Viewer } from './wasm/lf_wasm.js';
 import { BoardStore } from './stores';
-import { FakeSocket } from './testing';
+import { FakeSocket, MemoryStorage } from './testing';
 import { LiveConnection } from './ws';
 
 const DIR = new URL('./wasm/', import.meta.url);
@@ -55,7 +55,7 @@ beforeEach(() => {
   viewer = Viewer.headless(800, 600);
   socket = new FakeSocket();
   conn = new LiveConnection({ url: 'ws://x/ws', open: () => socket });
-  store = new BoardStore({ viewer, link: conn });
+  store = new BoardStore({ viewer, link: conn, storage: new MemoryStorage() });
   conn.onFrame = (frame) => store.handleFrame(frame);
   conn.connect();
   socket.onopen?.({});

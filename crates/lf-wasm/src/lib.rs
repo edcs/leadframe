@@ -287,8 +287,15 @@ impl Viewer {
         inspect::set_view_options(&mut self.replica, json).map_err(js_error)
     }
 
+    /// The view options now, as `set_view_options` takes them; `active_layer` is the layer's
+    /// name in the layer list, or `null` when none is set.
+    pub fn view_options(&self) -> Result<JsValue, JsValue> {
+        to_js(&inspect::view_options(&self.replica))
+    }
+
     /// Shows KiCad's layer preset `all`, `front`, `back`, `copper` or `inner_copper`. `back`
-    /// also shows the board from the back, as KiCad's does.
+    /// also shows the board from the back, as KiCad's does, and a preset without the active
+    /// layer makes its first layer the active one.
     pub fn apply_preset(&mut self, name: &str) -> Result<(), JsValue> {
         inspect::apply_preset(&mut self.replica, name).map_err(js_error)
     }

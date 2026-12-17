@@ -383,6 +383,16 @@ describe('inspection', () => {
     expect(viewer.snap(-1000, -1000, 6)).toBeUndefined();
   });
 
+  it('view_options reports a preset moving the active layer and the back view', () => {
+    const state = () => viewer.view_options() as { active_layer: string | null; from_back: boolean };
+    expect(state()).toMatchObject({ active_layer: null, from_back: false });
+    viewer.apply_preset('back');
+    // The demo names its copper layers for the user.
+    expect(state()).toEqual(expect.objectContaining({ active_layer: 'bottom_layer', from_back: true }));
+    viewer.apply_preset('front');
+    expect(state()).toEqual(expect.objectContaining({ active_layer: 'top_layer', from_back: false }));
+  });
+
   it('set_view_options changes only what it is given', () => {
     viewer.fit();
     const fp = findItems({ footprint: 'U3' }).items[0];

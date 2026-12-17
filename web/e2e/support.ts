@@ -159,3 +159,26 @@ export function spot(page: Page, reference: string): Promise<Spot> {
     return { x: f.x, y: f.y, angle: f.angle, px: r.left + s[0], py: r.top + s[1] };
   }, reference);
 }
+
+/** Two pads on different footprints whose centres a click on them snaps to, with the page
+ * point to click. */
+export function twoPads(page: Page) {
+  return page.evaluate(() => {
+    const { viewer } = (window as any).__leadframe;
+    const canvas = document.querySelector('canvas')!;
+    const r = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const found: { id: string; owner: string; x: number; y: number }[] = [];
+    for (const item of viewer.find(JSON.stringify({ kinds: ['pad'], limit: 2000 }), '').items) {
+      const p = item.position_mm;
+      const [px, py] = viewer.to_screen(p.x, p.y);
+      if (px < 20 || py < 20 || px > canvas.width - 20 || py > canvas.height - 20) continue;
+      const s = viewer.snap(px, py, 25 * dpr);
+      if (!s || Math.abs(s.x - p.x) > 1e-6 || Math.abs(s.y - p.y) > 1e-6) continue;
+      if (found.some((f) => f.owner === item.owner)) continue;
+      found.push({ id: item.id, owner: item.owner, x: r.left + px / dpr, y: r.top + py / dpr });
+      if (found.length === 2) return found;
+    }
+    throw new Error('no two pads to measure between');
+  });
+}

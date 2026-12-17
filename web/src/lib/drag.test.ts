@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { PointerController } from './drag';
 import { BoardStore } from './stores';
 import { CommandError } from './ws';
-import { FakeLink, FakeViewer } from './testing';
+import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 
 let viewer: FakeViewer;
 let link: FakeLink;
@@ -15,7 +15,7 @@ let pointer: PointerController;
 beforeEach(() => {
   viewer = new FakeViewer();
   link = new FakeLink();
-  store = new BoardStore({ viewer, link });
+  store = new BoardStore({ viewer, link, storage: new MemoryStorage() });
   store.handleFrame({ type: 'snapshot', board: 'b', revision: 7, text: '', text_variables: {} });
   pointer = new PointerController(viewer, store);
 });

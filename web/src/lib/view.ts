@@ -11,7 +11,10 @@ export interface ViewOptions {
   fromBack: boolean;
   /** The active layer's name; null is F.Cu. */
   activeLayer: string | null;
-  /** Pad numbers and the net names on pads. */
+  /** Pad numbers (KiCad's "Show pad numbers"). */
+  padNumbers: boolean;
+  /** Net names on pads, vias and tracks: KiCad's off / pads / tracks / both choice, where
+   * tracks covers the tracks' and the vias' names. */
   padNames: boolean;
   viaNames: boolean;
   trackNames: boolean;
@@ -22,6 +25,7 @@ export const DEFAULT_VIEW: ViewOptions = {
   zoneDisplay: 'filled',
   fromBack: false,
   activeLayer: null,
+  padNumbers: true,
   padNames: true,
   viaNames: true,
   trackNames: true,
@@ -35,12 +39,27 @@ export const ZONE_DISPLAYS: { id: ZoneDisplay; label: string }[] = [
 
 /** The viewer's names for the net-name layers, which its layer list carries. */
 export const NET_LAYERS = {
+  padNumbers: 'Pad numbers',
   padNames: 'Pad net names',
   viaNames: 'Via net names',
   trackNames: 'Track net names',
 } as const;
 
 /** KiCad's layer presets. Only the back one shows the board from the back. */
+/** KiCad's net name display choice, as the switches it comes to. */
+export const NET_NAME_MODES = [
+  { id: 'off', label: 'Off', pads: false, tracks: false },
+  { id: 'pads', label: 'Pads', pads: true, tracks: false },
+  { id: 'tracks', label: 'Tracks', pads: false, tracks: true },
+  { id: 'both', label: 'Pads and tracks', pads: true, tracks: true },
+] as const;
+export type NetNameMode = (typeof NET_NAME_MODES)[number]['id'];
+
+export function netNameMode(o: ViewOptions): NetNameMode {
+  const tracks = o.trackNames || o.viaNames;
+  return o.padNames ? (tracks ? 'both' : 'pads') : tracks ? 'tracks' : 'off';
+}
+
 export const PRESETS = [
   { id: 'all', label: 'All layers' },
   { id: 'front', label: 'Front layers' },
@@ -76,7 +95,7 @@ export function loadViewOptions(storage: StorageLike | null = browserStorage()):
   }
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return out;
   const r = raw as Record<string, unknown>;
-  for (const k of ['highContrast', 'fromBack', 'padNames', 'viaNames', 'trackNames'] as const) {
+  for (const k of ['highContrast', 'fromBack', 'padNumbers', 'padNames', 'viaNames', 'trackNames'] as const) {
     if (typeof r[k] === 'boolean') out[k] = r[k];
   }
   if (ZONE_DISPLAYS.some((z) => z.id === r.zoneDisplay)) out.zoneDisplay = r.zoneDisplay as ZoneDisplay;

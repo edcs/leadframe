@@ -212,29 +212,76 @@ fn netnames_layer_toggle() {
     let mut replica = Replica::new((800.0, 600.0));
     replica.load_snapshot(text, 1, "{}", "{}").unwrap();
     let names: Vec<String> = replica.layers().into_iter().map(|l| l.name).collect();
-    let tail: Vec<&str> = names[names.len() - 3..]
+    let tail: Vec<&str> = names[names.len() - 4..]
         .iter()
         .map(String::as_str)
         .collect();
-    assert_eq!(tail, ["Pad net names", "Via net names", "Track net names"]);
+    assert_eq!(
+        tail,
+        [
+            "Pad numbers",
+            "Pad net names",
+            "Via net names",
+            "Track net names"
+        ]
+    );
     assert!(replica.mask().shows(RenderLayer::PadNetnames));
-    replica.set_layer_visible("Pad net names", false).unwrap();
     replica.set_layer_visible("Track net names", false).unwrap();
     let mask = *replica.mask();
-    assert!(!mask.shows(RenderLayer::PadNetnames) && !mask.shows(RenderLayer::PadFrNetnames));
     assert!(!mask.shows(RenderLayer::TrackNetnames(lf_board::PcbLayerId::F_CU)));
     assert!(mask.shows(RenderLayer::ViaNetnames));
-    let pads = replica
-        .layers()
-        .into_iter()
-        .find(|l| l.name == "Pad net names")
-        .unwrap();
-    assert!(!pads.visible);
+    let flag = |replica: &Replica, name: &str| {
+        replica
+            .layers()
+            .into_iter()
+            .find(|l| l.name == name)
+            .unwrap()
+            .visible
+    };
+    replica.set_layer_visible("Pad net names", false).unwrap();
+    assert!(!flag(&replica, "Pad net names") && flag(&replica, "Pad numbers"));
     // They stay hidden when a snapshot replaces the board.
     replica.load_snapshot(text, 2, "{}", "{}").unwrap();
-    assert!(!replica.mask().shows(RenderLayer::PadNetnames));
+    assert!(!flag(&replica, "Pad net names") && !flag(&replica, "Track net names"));
     replica.set_layer_visible("Pad net names", true).unwrap();
-    assert!(replica.mask().shows(RenderLayer::PadNetnames));
+    assert!(flag(&replica, "Pad net names"));
+}
+
+/// Pad numbers and the net names on pads are separate switches, and stay as set when a
+/// snapshot replaces the board.
+#[test]
+fn pad_numbers_and_net_names_are_separate() {
+    use lf_render::RenderLayer;
+    let text = r#"(kicad_pcb (version 20261031) (generator "pcbnew") (generator_version "10.99")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "GND")
+  (gr_rect (start 0 0) (end 10 10) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-0000000000e1"))
+  (footprint "T:X" (layer "F.Cu") (uuid "00000000-0000-0000-0000-0000000000f1") (at 5 5)
+    (pad "1" smd rect (at 0 0) (size 2 1) (layers "F.Cu") (net 1 "GND") (uuid "00000000-0000-0000-0000-0000000000a1")))
+)
+"#;
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
+    while replica.camera().view_scale() < 20.0 {
+        replica.zoom_at(400.0, 300.0, 1.25).unwrap();
+    }
+    let height = |replica: &Replica| {
+        replica
+            .scene()
+            .mesh(RenderLayer::PadFrNetnames)
+            .and_then(|m| m.bounds())
+            .map(|b| b[3] - b[1])
+    };
+    let both = height(&replica).expect("the pad has its number and net name");
+    replica.set_layer_visible("Pad net names", false).unwrap();
+    let number = height(&replica).expect("the number stays");
+    assert_ne!(number, both);
+    replica.set_layer_visible("Pad numbers", false).unwrap();
+    assert_eq!(height(&replica), None);
+    replica.set_layer_visible("Pad net names", true).unwrap();
+    assert!(height(&replica).is_some_and(|h| h != both));
+    replica.load_snapshot(text, 2, "{}", "{}").unwrap();
+    assert!(height(&replica).is_some_and(|h| h != both));
 }
 
 /// The replica gives the scene its view: a track's name shows once zoomed in past its level,

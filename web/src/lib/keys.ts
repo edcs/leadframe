@@ -54,9 +54,10 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
     store.measure.toggle();
     return true;
   }
-  // Inactive Layer View Mode: KiCad's two-state toggle has no default key; its three-state
-  // cycle is H, which with two states is a toggle. Ctrl+H is the toggle's legacy key.
-  if (key === 'h' && !e.shiftKey && !(e.altKey ?? false)) {
+  // KiCad 11's default key for Inactive Layer View Mode is H, which cycles normal, dimmed and
+  // hidden; Leadframe has two states (normal, dimmed), so H toggles them. Ctrl+H is an alias.
+  // Cmd+H hides the window on a Mac, so it is left alone.
+  if (key === 'h' && !e.metaKey && !e.shiftKey && !(e.altKey ?? false)) {
     e.preventDefault();
     store.toggleHighContrast();
     return true;

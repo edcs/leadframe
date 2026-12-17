@@ -3,7 +3,19 @@
 // that records what it is sent.
 import type { FoundItem, FoundItems, Frame, ItemDetail, NetInfo, NetList } from './api';
 import type { HitSummary } from './selection';
+import type { StorageLike } from './view';
 import type { SocketLike } from './ws';
+
+/** Stands in for `localStorage`, so no test reads another's saved options. */
+export class MemoryStorage implements StorageLike {
+  items = new Map<string, string>();
+  getItem(key: string) {
+    return this.items.get(key) ?? null;
+  }
+  setItem(key: string, value: string) {
+    this.items.set(key, value);
+  }
+}
 
 export interface FakeFootprint {
   id: string;
@@ -60,8 +72,19 @@ export class FakeViewer {
   footprints() {
     return this.footprintList;
   }
+  /** The layers `layers` lists. */
+  layerNames = ['F.Cu'];
   layers() {
-    return [{ name: 'F.Cu', color: '#ff0000', visible: true }];
+    return this.layerNames.map((name) => ({ name, color: '#ff0000', visible: true }));
+  }
+  viewState: { active_layer: string | null; from_back: boolean } = {
+    active_layer: null,
+    from_back: false,
+  };
+  /** The layer the viewer makes active, by preset, as `Replica::apply_preset` does. */
+  presetActive: Record<string, string> = {};
+  view_options() {
+    return this.viewState;
   }
   pick(_x: number, _y: number) {
     return this.hit;
@@ -194,10 +217,15 @@ export class FakeViewer {
   viewOptions: Record<string, unknown>[] = [];
   presets: string[] = [];
   set_view_options(json: string) {
-    this.viewOptions.push(JSON.parse(json) as Record<string, unknown>);
+    const patch = JSON.parse(json) as Record<string, unknown>;
+    this.viewOptions.push(patch);
+    if ('from_back' in patch) this.viewState.from_back = patch.from_back as boolean;
+    if ('active_layer' in patch) this.viewState.active_layer = patch.active_layer as string | null;
   }
   apply_preset(name: string) {
     this.presets.push(name);
+    this.viewState.from_back = name === 'back';
+    if (this.presetActive[name]) this.viewState.active_layer = this.presetActive[name];
   }
   resize(_w: number, _h: number) {}
   render() {}

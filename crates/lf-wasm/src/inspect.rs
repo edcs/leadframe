@@ -615,6 +615,22 @@ fn layer_named(board: &Board, name: &str) -> Result<PcbLayerId, String> {
         .ok_or_else(|| format!("the board has no layer {name:?}"))
 }
 
+/// The view options as `set_view_options` takes them, with the active layer by its name in the
+/// layer list (`null` for none set).
+pub fn view_options(replica: &Replica) -> Value {
+    let view = replica.view();
+    json!({
+        "high_contrast": view.high_contrast,
+        "active_layer": view.active_layer.map(|id| replica.display_name(id)),
+        "zone_display": match view.zone_display {
+            ZoneDisplay::Filled => "filled",
+            ZoneDisplay::Outline => "outline",
+            ZoneDisplay::Hidden => "hidden",
+        },
+        "from_back": view.from_back,
+    })
+}
+
 /// Shows one of KiCad's layer presets: `all`, `front`, `back`, `copper` or `inner_copper`.
 pub fn apply_preset(replica: &mut Replica, name: &str) -> Result<(), String> {
     let preset = match name {
@@ -732,5 +748,30 @@ mod tests {
             assert_eq!(id, "00000000-0000-0000-0000-000000000001");
         }
         assert!(snapped(&r, 102.0, 102.0, 4.0).is_none());
+    }
+
+    /// `doApplyLayerPreset`: a preset without the active layer makes its first layer active;
+    /// one with it leaves it.
+    #[test]
+    fn a_preset_moves_the_active_layer_into_itself() {
+        let mut r = replica();
+        assert_eq!(view_options(&r)["active_layer"], Value::Null);
+        apply_preset(&mut r, "back").unwrap();
+        let v = view_options(&r);
+        assert_eq!(v["active_layer"], "B.Cu");
+        assert_eq!(v["from_back"], true);
+        // The back preset keeps B.Cu; "all" has it too.
+        apply_preset(&mut r, "all").unwrap();
+        assert_eq!(view_options(&r)["active_layer"], "B.Cu");
+        assert_eq!(view_options(&r)["from_back"], false);
+        // The front preset lacks B.Cu: F.Cu, its first layer, takes over.
+        apply_preset(&mut r, "front").unwrap();
+        assert_eq!(view_options(&r)["active_layer"], "F.Cu");
+        set_view_options(&mut r, r#"{"zone_display":"outline","high_contrast":true}"#).unwrap();
+        let v = view_options(&r);
+        assert_eq!(
+            (v["zone_display"].as_str(), v["high_contrast"].as_bool()),
+            (Some("outline"), Some(true))
+        );
     }
 }

@@ -971,7 +971,10 @@ fn only_the_view_shifts_a_left_aligned_text() {
         Scene::build_with_options(&board, &Default::default(), options)
     };
     let layer = RenderLayer::Board(PcbLayerId::F_SILKS);
-    let plotted = SceneOptions { as_plotted: true };
+    let plotted = SceneOptions {
+        as_plotted: true,
+        ..SceneOptions::default()
+    };
     let view = bounds_mm(&scene_of(false, SceneOptions::default()), layer)[0];
     let plot = bounds_mm(&scene_of(false, plotted), layer)[0];
     // 0.16 of a 0.5 mm pen.
@@ -1041,7 +1044,10 @@ fn a_knockout_is_laid_out_by_its_own_thickness() {
         Scene::build_with_options(
             &board,
             &Default::default(),
-            SceneOptions { as_plotted: true },
+            SceneOptions {
+                as_plotted: true,
+                ..SceneOptions::default()
+            },
         )
     };
     let layer = RenderLayer::Board(PcbLayerId::F_SILKS);
@@ -1211,7 +1217,10 @@ fn a_pad_opens_the_mask_by_its_margin_only_when_drawn_as_plotted() {
     let plotted = Scene::build_with_options(
         &board,
         &Default::default(),
-        SceneOptions { as_plotted: true },
+        SceneOptions {
+            as_plotted: true,
+            ..SceneOptions::default()
+        },
     );
     assert_eq!(bounds_mm(&plotted, mask), [4.4, 4.4, 5.6, 5.6]);
 }

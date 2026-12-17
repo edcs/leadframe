@@ -24,6 +24,15 @@
 
   let conn: LiveConnection | null = null;
 
+  /** The browser's storage, or none where it is blocked. */
+  function localStorageOrNull(): Storage | null {
+    try {
+      return localStorage;
+    } catch {
+      return null;
+    }
+  }
+
   const notice = $derived(store ? store.notice : null);
   const conflict = $derived(store ? store.conflict : null);
   const board = $derived(store ? store.board : null);
@@ -88,7 +97,7 @@
         command: (e: Envelope) =>
           conn ? conn.command(e) : Promise.reject(new Error('Not connected.')),
       };
-      const s = new BoardStore({ viewer, link });
+      const s = new BoardStore({ viewer, link, storage: localStorageOrNull() });
       store = s;
       start(s);
       // The test hook: dev builds, or a page opened with `?debug`.

@@ -6,7 +6,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FoundItems, Measured } from './api';
 import { formatDelta } from './measure';
 import { BoardStore, type ViewerLike } from './stores';
-import { FakeLink } from './testing';
+import { FakeLink, MemoryStorage } from './testing';
 import init, { Viewer } from './wasm/lf_wasm.js';
 
 const DIR = new URL('./wasm/', import.meta.url);
@@ -29,7 +29,7 @@ describe('the measure tool', () => {
 
   beforeEach(() => {
     viewer = Viewer.headless(800, 600);
-    store = new BoardStore({ viewer: viewer as unknown as ViewerLike, link: new FakeLink() });
+    store = new BoardStore({ viewer: viewer as unknown as ViewerLike, link: new FakeLink(), storage: new MemoryStorage() });
     store.handleFrame({ type: 'snapshot', board: 'b', revision: 0, text, text_variables: {} });
     viewer.fit();
     const found = viewer.find(JSON.stringify({ kinds: ['pad'], footprint: 'U3' }), '') as FoundItems;

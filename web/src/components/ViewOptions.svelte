@@ -1,6 +1,14 @@
 <script lang="ts">
   import type { BoardStore } from '../lib/stores';
-  import { NET_LAYERS, PRESETS, ZONE_DISPLAYS, type PresetId, type ViewOptions } from '../lib/view';
+  import {
+    NET_LAYERS,
+    NET_NAME_MODES,
+    netNameMode,
+    PRESETS,
+    ZONE_DISPLAYS,
+    type NetNameMode,
+    type ViewOptions,
+  } from '../lib/view';
 
   let { store }: { store: BoardStore } = $props();
   const options = store.viewOptions;
@@ -8,10 +16,21 @@
 
   const names = new Set<string>(Object.values(NET_LAYERS));
   const boardLayers = $derived($layers.filter((l) => !names.has(l.name)));
-  /** The top copper layer, the first in the list, stands for the unset active layer. */
-  const active = $derived($options.activeLayer ?? boardLayers[0]?.name ?? '');
+  /** The top copper layer, the first in the list, stands for an active layer that is unset or
+   * that this board lacks. */
+  const active = $derived(
+    boardLayers.some((l) => l.name === $options.activeLayer)
+      ? $options.activeLayer!
+      : (boardLayers[0]?.name ?? ''),
+  );
+  const netMode = $derived(netNameMode($options));
 
-  function toggle(key: 'highContrast' | 'fromBack' | 'padNames' | 'viaNames' | 'trackNames') {
+  function setNetMode(id: NetNameMode) {
+    const m = NET_NAME_MODES.find((x) => x.id === id)!;
+    store.setViewOptions({ padNames: m.pads, viaNames: m.tracks, trackNames: m.tracks });
+  }
+
+  function toggle(key: 'highContrast' | 'fromBack' | 'padNumbers') {
     return (e: Event & { currentTarget: HTMLInputElement }) =>
       store.setViewOptions({ [key]: e.currentTarget.checked } as Partial<ViewOptions>);
   }
@@ -20,21 +39,11 @@
 <section aria-label="View options">
   <h2>View</h2>
   <div class="body">
-    <label class="field">
-      <span>Preset</span>
-      <select
-        aria-label="Layer preset"
-        value=""
-        onchange={(e) => {
-          const id = e.currentTarget.value as PresetId;
-          if (id) store.applyPreset(id);
-          e.currentTarget.value = '';
-        }}
-      >
-        <option value="" disabled>Show…</option>
-        {#each PRESETS as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
-      </select>
-    </label>
+    <div class="presets" role="group" aria-label="Layer presets">
+      {#each PRESETS as p (p.id)}
+        <button type="button" onclick={() => store.applyPreset(p.id)}>{p.label}</button>
+      {/each}
+    </div>
     <fieldset>
       <legend>Zone display</legend>
       {#each ZONE_DISPLAYS as z (z.id)}
@@ -61,24 +70,31 @@
       </select>
     </label>
     <label class="check">
-      <input type="checkbox" checked={$options.highContrast} onchange={toggle('highContrast')} />
-      High contrast <kbd>Ctrl H</kbd>
+      <input
+        type="checkbox"
+        aria-keyshortcuts="H"
+        checked={$options.highContrast}
+        onchange={toggle('highContrast')}
+      />
+      High contrast <kbd aria-hidden="true">H</kbd>
     </label>
     <label class="check">
       <input type="checkbox" checked={$options.fromBack} onchange={toggle('fromBack')} />
       Back view
     </label>
     <label class="check">
-      <input type="checkbox" checked={$options.padNames} onchange={toggle('padNames')} />
-      Pad numbers and net names
+      <input type="checkbox" checked={$options.padNumbers} onchange={toggle('padNumbers')} />
+      Pad numbers
     </label>
-    <label class="check">
-      <input type="checkbox" checked={$options.viaNames} onchange={toggle('viaNames')} />
-      Via net names
-    </label>
-    <label class="check">
-      <input type="checkbox" checked={$options.trackNames} onchange={toggle('trackNames')} />
-      Track net names
+    <label class="field">
+      <span>Net names</span>
+      <select
+        aria-label="Net names"
+        value={netMode}
+        onchange={(e) => setNetMode(e.currentTarget.value as NetNameMode)}
+      >
+        {#each NET_NAME_MODES as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
+      </select>
     </label>
   </div>
 </section>
@@ -135,5 +151,10 @@
   }
   kbd {
     margin-left: auto;
+  }
+  .presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
   }
 </style>

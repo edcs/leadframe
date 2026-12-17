@@ -905,6 +905,32 @@ fn track_names_follow_the_viewport() {
     assert!(scene.mesh(RenderLayer::PadFrNetnames).is_none());
 }
 
+/// KiCad switches pad numbers (`m_DisplayPadNumbers`) and net names (`m_NetNames`) apart: with
+/// one off, the other stays and takes the room of both; with both off the pads have no names.
+#[test]
+fn pad_numbers_and_net_names_switch_apart() {
+    let board = netname_board();
+    let mut scene = Scene::build(&board);
+    scene.set_view(&board, mm_box(0.0, 0.0, 120.0, 120.0), 100.0);
+    let both = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("pad 1's names");
+    // Numbers only: one line, in the room of both.
+    assert!(scene.set_pad_text(&board, true, false));
+    let number = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("pad 1's number");
+    assert_ne!(number, both);
+    // Net names only.
+    assert!(scene.set_pad_text(&board, false, true));
+    let name = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("pad 1's net name");
+    assert_ne!(name, both);
+    assert_ne!(name, number);
+    // Neither: no names on the front pads at all.
+    assert!(scene.set_pad_text(&board, false, false));
+    assert!(scene.mesh(RenderLayer::PadFrNetnames).is_none());
+    assert!(!scene.set_pad_text(&board, false, false));
+    // Both again: as at first.
+    assert!(scene.set_pad_text(&board, true, true));
+    assert_eq!(bounds_mm(&scene, RenderLayer::PadFrNetnames), Some(both));
+}
+
 /// An edit to a pad drops its names and lays them out again for the view; a zoom out past an
 /// item's level drops its names.
 #[test]

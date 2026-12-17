@@ -4,18 +4,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { handleKey, type KeyLike } from './keys';
 import { BoardStore } from './stores';
-import { FakeLink, FakeViewer } from './testing';
-import { DEFAULT_VIEW, loadViewOptions, saveViewOptions, VIEW_KEY, type StorageLike } from './view';
-
-class MemoryStorage implements StorageLike {
-  items = new Map<string, string>();
-  getItem(key: string) {
-    return this.items.get(key) ?? null;
-  }
-  setItem(key: string, value: string) {
-    this.items.set(key, value);
-  }
-}
+import { FakeLink, FakeViewer, MemoryStorage } from './testing';
+import { DEFAULT_VIEW, loadViewOptions, netNameMode, saveViewOptions, VIEW_KEY } from './view';
 
 let viewer: FakeViewer;
 let storage: MemoryStorage;
@@ -67,10 +57,11 @@ describe('view options', () => {
     expect(() => saveViewOptions(DEFAULT_VIEW, null)).not.toThrow();
   });
 
-  it('drops a saved active layer the board does not have', () => {
+  it('keeps a saved active layer the board lacks, and leaves it out for the viewer', () => {
     storage.setItem(VIEW_KEY, JSON.stringify({ activeLayer: 'In9.Cu' }));
     const store = open();
-    expect(get(store.viewOptions).activeLayer).toBeNull();
+    expect(get(store.viewOptions).activeLayer).toBe('In9.Cu');
+    expect(JSON.parse(storage.getItem(VIEW_KEY)!).activeLayer).toBe('In9.Cu');
     expect(viewer.viewOptions.at(-1)).toMatchObject({ active_layer: null });
     store.setViewOptions({ activeLayer: 'F.Cu' });
     expect(viewer.viewOptions.at(-1)).toMatchObject({ active_layer: 'F.Cu' });
@@ -86,7 +77,30 @@ describe('view options', () => {
     expect(get(store.viewOptions).fromBack).toBe(false);
   });
 
-  it('Ctrl+H and H toggle high contrast, except in a text field', () => {
+  it('a preset moves the active layer as the viewer does, and high contrast follows it', () => {
+    viewer.layerNames = ['F.Cu', 'B.Cu'];
+    viewer.presetActive = { back: 'B.Cu' };
+    const store = open();
+    store.setViewOptions({ highContrast: true });
+    store.applyPreset('back');
+    expect(get(store.viewOptions)).toMatchObject({ activeLayer: 'B.Cu', highContrast: true });
+    expect(viewer.viewOptions.at(-1)).toMatchObject({ high_contrast: true, active_layer: 'B.Cu' });
+    expect(JSON.parse(storage.getItem(VIEW_KEY)!).activeLayer).toBe('B.Cu');
+  });
+
+  it('pad numbers and net names are separate, and the net-name choice is KiCad’s four', () => {
+    const store = open();
+    store.setViewOptions({ padNumbers: false });
+    expect(viewer.calls).toContain('set_layer_visible Pad numbers false');
+    expect(viewer.calls.at(-3)).toBe('set_layer_visible Pad net names true');
+    const o = get(store.viewOptions);
+    expect(netNameMode(o)).toBe('both');
+    expect(netNameMode({ ...o, padNames: false })).toBe('tracks');
+    expect(netNameMode({ ...o, viaNames: false, trackNames: false })).toBe('pads');
+    expect(netNameMode({ ...o, padNames: false, viaNames: false, trackNames: false })).toBe('off');
+  });
+
+  it('H and Ctrl+H toggle high contrast; Cmd+H, text fields and other modifiers do not', () => {
     const store = open();
     const key = (k: string, extra: Partial<KeyLike> = {}): KeyLike => ({
       key: k,
@@ -100,6 +114,9 @@ describe('view options', () => {
     expect(handleKey(key('h', { ctrlKey: true }), store)).toBe(true);
     expect(get(store.viewOptions).highContrast).toBe(true);
     expect(handleKey(key('h'), store)).toBe(true);
+    expect(get(store.viewOptions).highContrast).toBe(false);
+    expect(handleKey(key('h', { metaKey: true }), store)).toBe(false);
+    expect(handleKey(key('h', { shiftKey: true }), store)).toBe(false);
     expect(get(store.viewOptions).highContrast).toBe(false);
     expect(handleKey(key('h', { target: { tagName: 'INPUT', type: 'text' } }), store)).toBe(false);
     expect(handleKey(key('h', { target: { tagName: 'INPUT', type: 'checkbox' } }), store)).toBe(true);

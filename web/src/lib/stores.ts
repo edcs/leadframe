@@ -70,6 +70,9 @@ export interface ViewerLike {
   set_view_options(json: string): void;
   /** Shows one of KiCad's layer presets (and the back view, for the back preset). */
   apply_preset(name: string): void;
+  /** The view options as `set_view_options` takes them; `active_layer` is the layer's name in
+   * the layer list, null when none is set. */
+  view_options(): { active_layer: string | null; from_back: boolean };
   pick(px: number, py: number): string | undefined;
   /** What a click at a pixel selects, narrowed as KiCad narrows it. */
   selection_candidates(px: number, py: number): Candidates;
@@ -253,9 +256,10 @@ export class BoardStore {
    * `R` turns. */
   private selectedFrom: string | null = null;
 
-  private readonly storage: StorageLike | undefined;
+  private readonly storage: StorageLike | null;
 
-  constructor(options: { viewer: ViewerLike; link: Link; storage?: StorageLike }) {
+  /** `storage` keeps the view options: the browser's `localStorage`, or null for none. */
+  constructor(options: { viewer: ViewerLike; link: Link; storage: StorageLike | null }) {
     this.viewer = options.viewer;
     this.link = options.link;
     this.storage = options.storage;
@@ -769,29 +773,34 @@ export class BoardStore {
     this.setViewOptions({ highContrast: !get(this.viewOptions).highContrast });
   }
 
-  /** Shows one of KiCad's layer presets. The back preset shows the board from the back; the
-   * others show it from the front. */
+  /** Shows one of KiCad's layer presets. The viewer says what that did to the back view and
+   * the active layer: the back preset turns the board over, and a preset without the active
+   * layer makes its own first layer the active one. */
   applyPreset(id: PresetId): void {
     this.viewer.apply_preset(id);
-    this.viewOptions.set({ ...get(this.viewOptions), fromBack: id === 'back' });
+    const now = this.viewer.view_options();
+    this.viewOptions.set({
+      ...get(this.viewOptions),
+      fromBack: now.from_back,
+      activeLayer: now.active_layer,
+    });
     this.pushView(false);
   }
 
-  /** Gives the viewer the options, with an active layer the board lacks set aside. */
+  /** Gives the viewer the options. An active layer the board lacks is kept in the options,
+   * for a board that has it, and left out for the viewer. */
   private pushView(applyLayers = true): void {
-    let options = get(this.viewOptions);
+    const options = get(this.viewOptions);
     const names = this.viewer.layers().map((l) => l.name);
-    if (options.activeLayer !== null && !names.includes(options.activeLayer)) {
-      options = { ...options, activeLayer: null };
-      this.viewOptions.set(options);
-    }
+    const active =
+      options.activeLayer !== null && names.includes(options.activeLayer) ? options.activeLayer : null;
     saveViewOptions(options, this.storage);
     this.viewer.set_view_options(
       JSON.stringify({
         high_contrast: options.highContrast,
         zone_display: options.zoneDisplay,
         from_back: options.fromBack,
-        active_layer: options.activeLayer,
+        active_layer: active,
       }),
     );
     if (applyLayers) {

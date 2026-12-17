@@ -4,7 +4,7 @@ import { get } from 'svelte/store';
 
 import { handleKey, handleKeyUp, type KeyLike } from './keys';
 import { BoardStore } from './stores';
-import { FakeLink, FakeViewer } from './testing';
+import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 
 let viewer: FakeViewer;
 let link: FakeLink;
@@ -13,7 +13,7 @@ let store: BoardStore;
 beforeEach(() => {
   viewer = new FakeViewer();
   link = new FakeLink();
-  store = new BoardStore({ viewer, link });
+  store = new BoardStore({ viewer, link, storage: new MemoryStorage() });
   store.handleFrame({ type: 'snapshot', board: 'b', revision: 2, text: '', text_variables: {} });
 });
 
