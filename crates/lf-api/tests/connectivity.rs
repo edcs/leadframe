@@ -82,8 +82,11 @@ fn board(ws: &Workspace) -> &Board {
     &doc(ws).board
 }
 
+/// A copy of the board's engine, with its missing connections worked out.
 fn engine(ws: &Workspace) -> Connectivity {
-    doc(ws).connectivity().clone()
+    let mut engine = doc(ws).connectivity().clone();
+    engine.refresh_unconnected(board(ws));
+    engine
 }
 
 fn net(ws: &Workspace, n: u32) -> Option<String> {
@@ -351,5 +354,5 @@ fn a_stale_fill_is_kept() {
     // R4's pad leaves the zone's fill, which isn't filled again.
     run(&mut ws, mv("R4", 162.0, 130.0)).unwrap();
     assert_eq!(board(&ws).item(&id(ZONE)).cloned(), zone);
-    assert_eq!(doc(&ws).connectivity().unconnected_count(), count + 1);
+    assert_eq!(engine(&ws).unconnected_count(), count + 1);
 }

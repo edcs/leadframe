@@ -63,14 +63,14 @@ These figures come from a release build of `leadframe` on a Fedora machine with 
 | Action | Time |
 | --- | --- |
 | Open the board, with the lossy-save check | 3.5 s |
-| Move one small footprint | 35 ms |
-| A batch of 20 moves | 50 ms |
-| Undo that batch | 49 ms |
+| Move one small footprint | 5 ms |
+| A batch of 20 moves | 94 ms |
+| Undo that batch | 17 ms |
 | `find_items` over the whole board, 10,000 items | 26 ms |
 
 The server peaked at about 1,160 MiB while it opened the board and settled at about 450 MiB some 14 s later, once its allocator had handed freed memory back; about 40 MiB of that is the connectivity engine. It reached about 1,540 MiB while three `render_png` calls ran at once.
 
-Every edit brings the connectivity engine up to date and spreads nets, which takes about 10 ms for a part on the ground net. These figures were measured before an edit's refresh of the generated tables, such as drill charts, was made cheap; it took about 21 ms of each move then, so they overstate a move now. Building the engine takes about 0.4 s of the open time.
+Every edit brings the connectivity engine up to date and spreads nets. The missing connections of the nets it touched are worked out when something next asks for them, which takes about 10 ms for the ground net. The move, batch and undo figures are for capacitors with a pad on the ground net, the batch moving 20 of them, measured on 18 December 2026. Building the engine takes about 0.4 s of the open time.
 
 The command times are round trips over MCP to a local server. The query index that `find_items`, hit testing and selection use is built on its own thread alongside the open, from a copy of the board, and the first command that needs it waits for it. Timed side by side with the build before that change on 17 December 2026, on the same machine and headless, opening VCU118 took a median of 3,426 ms against 3,990 ms over five alternating runs; single runs varied by more than a second. The `find_items` figure is the query core's own, from `cargo test --release -p lf-inspect --test perf -- --ignored`. `cargo test --release -p lf-render --test render -- --ignored vcu118_footprint_move_time` times what a move costs the scene and the query index; with `LEADFRAME_PERF=1` it fails when the median passes 1.5 ms.
 

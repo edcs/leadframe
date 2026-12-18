@@ -22,7 +22,7 @@ use lf_geom::Vector2I;
 
 const CEILING: Duration = Duration::from_millis(750);
 
-/// The median time to follow the move of a small part.
+/// The median time to follow the move of a small part and work out its missing connections.
 const COMMIT_CEILING: Duration = Duration::from_millis(50);
 
 /// The median time, on one thread, to follow the largest part of a board taken away or put
@@ -245,6 +245,7 @@ fn moving_a_small_part_is_followed_in_time() {
                         b.move_items(&[part], Vector2I::new(step, 0)).unwrap();
                         let start = Instant::now();
                         c.commit(&mut b, &[part]);
+                        c.refresh_unconnected(&b);
                         start.elapsed()
                     })
                     .collect();
@@ -324,10 +325,12 @@ fn taking_away_and_putting_back_the_largest_part_is_followed_in_time() {
                 let items = take_away(&mut b, part);
                 let start = Instant::now();
                 c.commit(&mut b, &[part]);
+                c.refresh_unconnected(&b);
                 away.push(start.elapsed());
                 put_back(&mut b, &items);
                 let start = Instant::now();
                 c.commit(&mut b, &[part]);
+                c.refresh_unconnected(&b);
                 back.push(start.elapsed());
             }
             for (kind, mut times) in [("taking it away", away), ("putting it back", back)] {
