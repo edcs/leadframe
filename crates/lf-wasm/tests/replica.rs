@@ -1647,14 +1647,10 @@ fn the_local_tool_switches_a_pad_or_a_footprint() {
     r.toggle_local_ratsnest(Some(&fp.id)).unwrap();
     assert!(r.local_ratsnest_switched().is_empty());
     // With only the first pad switched, the footprint puts them all back.
+    assert!(fp_pads.len() > 1, "the part has more pads than its first");
     r.toggle_local_ratsnest(Some(&fp_pads[0].to_string()))
         .unwrap();
-    if fp_pads.len() > 1 {
-        r.toggle_local_ratsnest(Some(&fp_pads[1].to_string()))
-            .unwrap();
-        r.toggle_local_ratsnest(Some(&fp_pads[1].to_string()))
-            .unwrap();
-    }
+    assert_eq!(r.local_ratsnest_switched(), &HashSet::from([fp_pads[0]]));
     r.toggle_local_ratsnest(Some(&fp.id)).unwrap();
     assert!(r.local_ratsnest_switched().is_empty());
 
@@ -1668,10 +1664,9 @@ fn the_local_tool_switches_a_pad_or_a_footprint() {
     let track = r
         .board()
         .items()
-        .find_map(|(id, item)| matches!(item, BoardItem::Track(_)).then_some(*id));
-    if let Some(track) = track {
-        assert!(r.toggle_local_ratsnest(Some(&track.to_string())).is_err());
-    }
+        .find_map(|(id, item)| matches!(item, BoardItem::Track(_)).then_some(*id))
+        .expect("the board has a track");
+    assert!(r.toggle_local_ratsnest(Some(&track.to_string())).is_err());
     assert!(r.toggle_local_ratsnest(Some("not-an-id")).is_err());
 }
 

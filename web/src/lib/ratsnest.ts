@@ -1,16 +1,11 @@
+// Ported from KiCad: pcbnew/tools/board_inspection_tool.cpp (LocalRatsnestTool: the click handler, pads first and then footprints, and the finalize handler), pcbnew/tools/pcb_picker_tool.cpp (PCB_PICKER_TOOL::Main: Esc and another tool end it, a drag does nothing) @ 2608f6001b
+// Deliberate differences: the click finds the first pad under it, then the first footprint, from the viewer's hits, where KiCad's selection tool can ask which one; it leaves the selection alone, where KiCad's selects what it switched. No cursor shape of KiCad's bullseye: the board's crosshair stands in.
 // SPDX-License-Identifier: GPL-3.0-or-later
-// KiCad's Local Ratsnest tool (board_inspection_tool.cpp, LocalRatsnestTool): a click on a pad
-// switches its ratsnest lines, a click on a footprint switches all its pads, and a click on
-// nothing puts every pad back. Leaving the tool puts them back too; another tool starting
-// leaves them as they are. The switches live in the viewer, which says what each one does.
-//
-// Ported from KiCad: pcbnew/tools/board_inspection_tool.cpp (LocalRatsnestTool: the click
-// handler, pads first and then footprints, and the finalize handler), pcbnew/tools/pcb_picker_tool.cpp
-// (PCB_PICKER_TOOL::Main: Esc and another tool end it, a drag does nothing) @ 2608f6001b
-// Deliberate differences: the click finds the first pad under it, then the first footprint,
-// from the viewer's hits, where KiCad's selection tool can ask which one; it leaves the
-// selection alone, where KiCad's selects what it switched. No cursor shape of KiCad's
-// bullseye: the board's crosshair stands in.
+
+// KiCad's Local Ratsnest tool: a click on a pad switches its ratsnest lines, a click on a
+// footprint switches all its pads, and a click on nothing puts every pad back. Leaving the tool
+// puts them back too; another tool starting leaves them as they are. The switches live in the
+// viewer, which says what each one does.
 import { get, writable } from 'svelte/store';
 
 import type { HitSummary } from './selection';
@@ -69,20 +64,12 @@ export class LocalRatsnestTool {
       hits = [];
     }
     const hit = hits.find((h) => h.kind === 'pad') ?? hits.find((h) => h.kind === 'footprint');
-    try {
-      this.viewer.toggle_local_ratsnest(hit?.id ?? null);
-    } catch {
-      // An item gone since the hit test: nothing to switch.
-    }
+    this.viewer.toggle_local_ratsnest(hit?.id ?? null);
     this.changed();
   }
 
   private putBack(): void {
-    try {
-      this.viewer.toggle_local_ratsnest(null);
-    } catch {
-      // A viewer with no board yet: nothing is switched.
-    }
+    this.viewer.toggle_local_ratsnest(null);
     this.changed();
   }
 }

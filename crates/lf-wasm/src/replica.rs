@@ -1,9 +1,10 @@
-// Ported from KiCad: pcbnew/tools/board_inspection_tool.cpp (LocalRatsnestTool: the switch of a pad's and a footprint's lines), pcbnew/board.cpp (SetElementVisibility: LAYER_RATSNEST puts every switch back) @ 2608f6001b; the rest is Leadframe's browser replica of a board
+// Ported from KiCad: pcbnew/tools/board_inspection_tool.cpp (LocalRatsnestTool: the switch of a pad's and a footprint's lines), pcbnew/board.cpp (SetElementVisibility: LAYER_RATSNEST puts every switch back) @ 2608f6001b
 // Deliberate differences: the local ratsnest's switches are kept as the pads switched from the ratsnest's own setting, which KiCad's flags come to as it sets every flag whenever that setting changes. A change of the ratsnest mode puts them back, `All` to `Visible` too, as KiCad's appearance panel does. They are kept through every change set, undo and redo too, for the pads the board still has, where KiCad's undo puts the undone items' flags back; tracks and zones are never switched, as KiCad's tool switches only pads. A drag's lines leave none out: KiCad leaves out a switched pad only with "Show ratsnest of selection" off, and that is on by default and not offered here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The board the browser holds and the view onto it, without any of the JavaScript glue, so
-//! it can be tested on the host.
+//! it can be tested on the host. Leadframe's own, but for the local ratsnest's switches, which
+//! are ported.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
