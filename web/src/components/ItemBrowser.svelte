@@ -52,14 +52,14 @@
   const shownNets = $derived($onlyUnconnected ? $nets.filter((n) => n.unconnected > 0) : $nets);
 
   // The status bar asked for the missing connections: the search makes way for the Nets tab,
-  // and the focus goes to its first net.
+  // and the focus goes to the first net's list of missing connections.
   let seenRequest = $browseRequest;
   $effect(() => {
     if ($browseRequest === seenRequest) return;
     seenRequest = $browseRequest;
     query = '';
     results = null;
-    void tick().then(() => netsPanel?.querySelector<HTMLElement>('ul button')?.focus());
+    void tick().then(() => netsPanel?.querySelector<HTMLElement>('[data-browse-target]')?.focus());
   });
 
   const status = $derived(
@@ -100,7 +100,7 @@
   }
 </script>
 
-{#snippet netRow(net: NetInfo, key: string)}
+{#snippet netRow(net: NetInfo, key: string, first = false)}
   {@const open = $openNet === net.name && net.unconnected > 0}
   {@const hidden = $hiddenNets.has(net.name)}
   <div class="net-row" class:selected={$highlight?.net === net.name}>
@@ -112,6 +112,7 @@
         aria-label="Missing connections"
         aria-describedby="{key}-name"
         title="List the missing connections"
+        data-browse-target={first ? '' : undefined}
         onclick={() => toggleOpen(net.name)}>
         <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M3 1.5 7 5 3 8.5z" /></svg>
       </button>
@@ -141,7 +142,7 @@
       </svg>
     </button>
   </div>
-  {#if open}<UnconnectedList {store} net={net.name} id="{key}-missing" />{/if}
+  {#if open}<UnconnectedList {store} {net} id="{key}-missing" />{/if}
 {/snippet}
 
 <section aria-label="Item browser">
@@ -235,9 +236,9 @@
         {/if}
         <ul aria-label={$onlyUnconnected ? 'Nets with missing connections' : 'Nets'}>
           {#each shownNets.slice(0, LIMIT) as net, i (net.name)}
-            <li>{@render netRow(net, `net-${i}`)}</li>
+            <li>{@render netRow(net, `net-${i}`, i === 0)}</li>
           {:else}
-            <li class="empty">{$onlyUnconnected ? 'No missing connections.' : 'No nets on this board.'}</li>
+            <li class="empty">{$onlyUnconnected ? 'No missing connections' : 'No nets on this board.'}</li>
           {/each}
           {#if shownNets.length > LIMIT}
             <li class="empty">{shownNets.length - LIMIT} more. Search to find them.</li>

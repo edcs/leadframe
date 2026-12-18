@@ -163,6 +163,15 @@ const netsPanel = (page: Page) => page.locator('#panel-nets');
 const netRow = (page: Page, name: string) =>
   netsPanel(page).locator('.net-row').filter({ has: page.locator('.ref', { hasText: new RegExp(`^${name}$`) }) });
 
+/** Presses Tab, or Shift+Tab, until the control has the focus, a few times at most. */
+async function tabTo(page: Page, control: ReturnType<Page['locator']>, key = 'Tab') {
+  for (let i = 0; i < 12; i++) {
+    if (await control.evaluate((el) => el === document.activeElement)) break;
+    await page.keyboard.press(key);
+  }
+  await expect(control).toBeFocused();
+}
+
 /** Puts R4's pad 1 on the end of net C's track, by dragging its body. */
 async function joinR4(page: Page) {
   const from = await at(page, 100, 115);
@@ -271,30 +280,24 @@ test('every control works from the keyboard', async ({ page, served, agent }) =>
   await page.keyboard.press('Enter');
   await expect(disclose).toHaveAttribute('aria-expanded', 'true');
   // The net itself highlights.
-  await page.keyboard.press('Tab');
-  await expect(netRow(page, 'A').locator('button.net')).toBeFocused();
+  const net = netRow(page, 'A').getByRole('button', { name: /^A\b/ });
+  await tabTo(page, net);
   await page.keyboard.press('Enter');
-  await expect(netRow(page, 'A').locator('button.net')).toHaveAttribute('aria-pressed', 'true');
+  await expect(net).toHaveAttribute('aria-pressed', 'true');
   // The eye hides its lines.
-  await page.keyboard.press('Tab');
   const eye = netRow(page, 'A').getByRole('button', { name: 'Hide ratsnest lines' });
-  await expect(eye).toBeFocused();
+  await tabTo(page, eye);
   await page.keyboard.press(' ');
   await expect(eye).toHaveAttribute('aria-pressed', 'true');
   // Its missing connection moves the view.
-  await page.keyboard.press('Tab');
   const item = netsPanel(page).getByRole('list', { name: 'Missing connections of A' }).getByRole('button');
-  await expect(item).toBeFocused();
+  await tabTo(page, item);
   const before = await at(page, 110, 100);
   await page.keyboard.press('Enter');
   await expect.poll(async () => (await at(page, 110, 100)).x).not.toBe(before.x);
   // Back to the filter's button, and all nets.
-  await page.keyboard.press('Shift+Tab');
-  await page.keyboard.press('Shift+Tab');
-  await page.keyboard.press('Shift+Tab');
-  await page.keyboard.press('Shift+Tab');
   const all = netsPanel(page).getByRole('button', { name: 'Show all nets' });
-  await expect(all).toBeFocused();
+  await tabTo(page, all, 'Shift+Tab');
   await page.keyboard.press('Enter');
   await expect(netsPanel(page).getByRole('list', { name: 'Nets' })).toBeVisible();
   // The change is in the polite region's text.

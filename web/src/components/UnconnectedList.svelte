@@ -1,21 +1,19 @@
 <script lang="ts">
+  import type { NetInfo } from '../lib/api';
   import { unconnectedLabel } from '../lib/ratsnest';
   import type { BoardStore } from '../lib/stores';
 
-  let { store, net, id }: { store: BoardStore; net: string; id: string } = $props();
-  const revision = store.revision;
+  let { store, net, id }: { store: BoardStore; net: NetInfo; id: string } = $props();
 
   /** The most connections listed for one net. */
   const LIMIT = 300;
 
-  // Read again at each revision, as the board changes.
-  const items = $derived.by(() => {
-    void $revision;
-    return store.unconnectedOf(net);
-  });
+  // Read again only when the net's entry is new: the store replaces it when the net's
+  // missing connections change. Keyed by place, so after a change the focus stays on its row.
+  const items = $derived(store.unconnectedOf(net.name));
 </script>
 
-<ul {id} class="unconnected" aria-label="Missing connections of {net}">
+<ul {id} class="unconnected" aria-label="Missing connections of {net.name}">
   {#each items.slice(0, LIMIT) as item, i (i)}
     <li>
       <button onclick={() => store.goToUnconnected(item)} title="Show both ends and highlight the net">
@@ -23,7 +21,7 @@
       </button>
     </li>
   {:else}
-    <li class="empty">No missing connections.</li>
+    <li class="empty">No missing connections</li>
   {/each}
   {#if items.length > LIMIT}
     <li class="empty">{items.length - LIMIT} more.</li>

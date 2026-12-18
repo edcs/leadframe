@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { UnconnectedItem } from './api';
 import { PointerController } from './drag';
 import { handleKey, type KeyLike } from './keys';
-import { unconnectedLabel } from './ratsnest';
+import { unconnectedLabel, unconnectedStatus } from './ratsnest';
 import { BoardStore } from './stores';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 import { DEFAULT_VIEW, loadViewOptions, VIEW_KEY } from './view';
@@ -188,10 +188,43 @@ describe('the missing connections', () => {
     ];
     store.handleFrame({ type: 'snapshot', board: 'b', revision: 4, text: '', text_variables: {} });
     expect(get(store.unconnected)).toBe(3);
+    const vcc = get(store.nets)[1];
+    const listed = viewer.netsCalls;
     viewer.netList[0].unconnected = 0;
     store.handleFrame({ type: 'change_set', board: 'b', revision: 5, origin: { kind: 'browser', client: 'me' }, items: [] });
     expect(get(store.unconnected)).toBe(1);
     expect(get(store.nets).map((n) => n.unconnected)).toEqual([0, 1]);
+    // Only the changed net's entry is new: no net was listed again.
+    expect(viewer.netsCalls).toBe(listed);
+    expect(get(store.nets)[1]).toBe(vcc);
+    // A net whose connections moved gets a new entry with the same count.
+    viewer.moved = ['VCC'];
+    store.handleFrame({ type: 'change_set', board: 'b', revision: 6, origin: { kind: 'browser', client: 'me' }, items: [] });
+    expect(get(store.nets)[1]).not.toBe(vcc);
+    expect(get(store.nets)[1].unconnected).toBe(1);
+    expect(viewer.netsCalls).toBe(listed);
+  });
+
+  it('a change set that brings a net reads the list again', () => {
+    viewer.netList.push({ name: 'NEW', classes: ['Default'], pads: 1, tracks: 0, vias: 0, unconnected: 1 });
+    store.handleFrame({ type: 'change_set', board: 'b', revision: 5, origin: { kind: 'browser', client: 'me' }, items: [] });
+    expect(get(store.nets).map((n) => n.name)).toEqual(['GND', 'VCC', 'NEW']);
+    expect(get(store.unconnected)).toBe(1);
+  });
+
+  it('is unknown, and shows nothing, until the board is read', () => {
+    const s = new BoardStore({ viewer: new FakeViewer(), link, storage });
+    expect(get(s.unconnected)).toBe(null);
+    expect(unconnectedStatus(get(s.unconnected))).toBe('');
+    s.openBoard('b');
+    expect(get(s.unconnected)).toBe(null);
+    s.handleFrame({ type: 'snapshot', board: 'b', revision: 1, text: '', text_variables: {} });
+    expect(get(s.unconnected)).toBe(0);
+    expect(unconnectedStatus(get(s.unconnected))).toBe('No missing connections');
+    expect(unconnectedStatus(12)).toBe('12 unconnected');
+    // Another board's counts are unknown again until it is read.
+    s.openBoard('other');
+    expect(get(s.unconnected)).toBe(null);
   });
 
   it('is 0 for a board without nets', () => {
@@ -240,7 +273,7 @@ describe('the missing connections', () => {
     expect(viewer.hiddenNets.at(-1)).toEqual([]);
     expect(get(store.openNet)).toBe(null);
     expect(get(store.onlyUnconnected)).toBe(false);
-    expect(get(store.unconnected)).toBe(0);
+    expect(get(store.unconnected)).toBe(null);
   });
 
   it('browsing the missing connections opens the nets that have some', () => {
@@ -263,12 +296,10 @@ describe('the missing connections', () => {
   });
 
   it('goToUnconnected with both ends on one spot', () => {
+    // The viewer's `show_box` widens it to 5 mm about the spot (checked in the replica's tests).
     store.goToUnconnected(missing('GND', [10, 20], [10, 20]));
-    const [x1, y1, x2, y2] = viewer.boxes.at(-1)!;
-    expect(x2 - x1).toBeGreaterThanOrEqual(5);
-    expect(y2 - y1).toBeGreaterThanOrEqual(5);
-    expect((x1 + x2) / 2).toBeCloseTo(10);
-    expect((y1 + y2) / 2).toBeCloseTo(20);
+    expect(viewer.boxes.at(-1)).toEqual([10, 20, 10, 20]);
+    expect(get(store.highlight)).toEqual({ net: 'GND' });
   });
 
   it('lists a net\'s missing connections, and none for a net the board lacks', () => {
