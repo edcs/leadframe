@@ -21,6 +21,8 @@ const board = f.board ?? 'pic_programmer.kicad_pcb';
 const ref = f.ref ?? 'C1';
 const LINES_UPDATES = 48;
 const LINES_P95_MS = 4;
+/** How long the quick presses may take to be applied and shown. */
+const SETTLED_MS = 30000;
 let failed = false;
 const check = (name, ok, detail = '') => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name} ${detail}`);
@@ -46,13 +48,21 @@ try {
   const sb = await status(b);
   check('the other browser shows rev 1 and a browser origin', sb.rev === 'rev 1' && sb.origin === 'browser', JSON.stringify(sb));
 
+  const unturned = (await footprint(a, ref)).angle;
   await a.keyboard.press('r');
   await a.waitForTimeout(500);
   check('R turned it on both', (await footprint(a, ref)).angle === (await footprint(b, ref)).angle);
   await a.keyboard.press('r');
   await a.keyboard.press('r');
-  await a.waitForTimeout(1500);
-  check('quick presses both applied', (await status(a)).rev === 'rev 4', JSON.stringify(await status(a)));
+  // This checks that both presses are applied, not how fast: other checks time the board.
+  const idle = await settled(a, SETTLED_MS);
+  const turned = await footprint(a, ref);
+  const sa = await status(a);
+  check(
+    'quick presses both applied',
+    idle && sa.rev === 'rev 4' && turned.angle === normaliseAngle(unturned + 270),
+    JSON.stringify({ idle, ...sa, from: unturned, angle: turned.angle }),
+  );
   await a.keyboard.press('Control+z');
   await a.waitForTimeout(500);
   check('Ctrl+Z undid on both', (await footprint(a, ref)).angle === (await footprint(b, ref)).angle);
@@ -63,6 +73,41 @@ try {
   await browser.close();
 }
 process.exit(failed ? 1 : 0);
+
+/**
+ * Waits until the page's store has no command in flight and shows the newest revision a result
+ * announced, for at most `ms`. True when it does.
+ */
+function settled(page, ms) {
+  return page.evaluate(async (ms) => {
+    const { store } = window.__leadframe;
+    const deadline = performance.now() + ms;
+    const shown = () => {
+      let revision = 0;
+      store.revision.subscribe((r) => (revision = r))();
+      return revision;
+    };
+    while (performance.now() < deadline) {
+      const tail = store.tail;
+      const left = Math.max(0, deadline - performance.now());
+      const done = await Promise.race([
+        tail.then(() => true),
+        new Promise((resolve) => setTimeout(() => resolve(false), left)),
+      ]);
+      if (!done) return false;
+      if (store.tail === tail && shown() >= store.announced) return true;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return false;
+  }, ms);
+}
+
+/** An angle in degrees in (-180, 180], as the store sends it. */
+function normaliseAngle(degrees) {
+  let a = ((degrees % 360) + 360) % 360;
+  if (a > 180) a -= 360;
+  return a;
+}
 
 /**
  * Zooms in on a footprint, about its anchor, until a press there drags it: a click on the anchor
