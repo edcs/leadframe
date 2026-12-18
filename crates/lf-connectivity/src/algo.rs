@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/connectivity/connectivity_algo.cpp (CN_CONNECTIVITY_ALGO::Build, Add, searchConnections, SearchClusters, PropagateNets, propagateConnections, updateJumperPads, CN_VISITOR, ItemsTouchOnLayer, flashingFor), pcbnew/connectivity/connectivity_items.cpp (CN_CLUSTER::Add) @ 2608f6001b
-// Deliberate differences: (1) The vias that may take a zone's net aren't collected during the search: they are found from their contacts after it, which gives the same ones when a whole board is searched. (2) KiCad lets each of two items look for the other and skips one of the searches by address and by a flag the search itself clears, so either of the pair can be `aItemA`, or both in turn. Here the later item in rank looks for the earlier one, whose shape is `shapeA`, which is the search KiCad always makes on one thread. (3) An item's contacts are kept in order of rank, where KiCad keeps them by address. (4) KiCad goes through the layers two items share in order of number and stops at the first they touch on. Here the copper ones come first, as the shapes on the others are built only when they are needed; the answer is the same in any order. As in KiCad every shared layer counts, not only copper: two items whose copper is apart are joined where their solder mask openings meet, as long as their boxes, which leave the openings out, overlap too. (5) The threads are scoped ones that take blocks of items in turn, and their results are put in order at the end; a wasm32 build uses none. (6) No progress reports, and no `FP_JUST_ADDED`, which only an edit sets. (7) The jumper pads are joined after the search instead of before it, as the contacts are put in order in one go. (8) `SearchClusters` has only its `CSM_PROPAGATE` mode, over every net, and clusters on one net stay in order of their first items, where KiCad's sort isn't a stable one. (9) Spreading changes the nodes' nets only. `data.rs` puts them on the board.
+// Deliberate differences: (1) The vias that may take a zone's net aren't collected during the search: they are found from their contacts after it, which gives the same ones when a whole board is searched. (2) KiCad lets each of two items look for the other and skips one of the searches by address and by a flag the search itself clears, so either of the pair can be `aItemA`, or both in turn. Here the later item in rank looks for the earlier one, whose shape is `shapeA`, which is the search KiCad always makes on one thread. (3) An item's contacts are kept in order of rank, where KiCad keeps them by address. (4) KiCad goes through the layers two items share in order of number and stops at the first they touch on. Here the copper ones come first, as the shapes on the others are built only when they are needed; the answer is the same in any order. As in KiCad every shared layer counts, not only copper: two items whose copper is apart are joined where their solder mask openings meet, as long as their boxes, which leave the openings out, overlap too. (5) The threads are scoped ones that take blocks of items in turn, and their results are put in order at the end; a wasm32 build uses none. (6) No progress reports, and no `FP_JUST_ADDED`, which only an edit sets. (7) The jumper pads are joined after the search instead of before it, as the contacts are put in order in one go. (8) `SearchClusters` has no `CSM_CONNECTIVITY_CHECK` mode and goes over every net, and clusters on one net stay in order of their first items, where KiCad's sort isn't a stable one. (9) Spreading changes the nodes' nets only. `data.rs` puts them on the board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Building the node list from a board, finding what touches what, and spreading nets.
@@ -97,6 +97,11 @@ impl<'a> NetCodes<'a> {
     pub fn name(&self, net: NetCode) -> Option<&'a str> {
         let place = net.0.checked_sub(1)?;
         self.names.get(place as usize).copied()
+    }
+
+    /// The name of each net, from number 1.
+    pub fn names(&self) -> impl Iterator<Item = &'a str> {
+        self.names.iter().copied()
     }
 }
 
@@ -406,7 +411,7 @@ pub(crate) struct Cluster {
     /// The nodes, in order of rank.
     pub items: Vec<u32>,
     /// The net the cluster takes, 0 when none of its items has one.
-    origin_net: NetCode,
+    pub origin_net: NetCode,
     has_origin_pad: bool,
     net_ranks: FxHashMap<NetCode, u32>,
     /// Two of its pads disagree.
@@ -440,12 +445,28 @@ impl Cluster {
     }
 }
 
-/// `SearchClusters( CSM_PROPAGATE, exclude_zones )`: the clusters whatever the nets, in order
-/// of origin net.
-pub(crate) fn search_clusters(nodes: &[Node], exclude_zones: bool) -> Vec<Cluster> {
+/// What a cluster's items are joined by: `CLUSTER_SEARCH_MODE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Follow {
+    /// `CSM_PROPAGATE`: copper, whatever the nets.
+    Copper { exclude_zones: bool },
+    /// `CSM_RATSNEST`: the copper of one net. Items without a net take no part.
+    Ratsnest,
+}
+
+/// `SearchClusters`: the clusters, in order of origin net.
+pub(crate) fn search_clusters(nodes: &[Node], follow: Follow) -> Vec<Cluster> {
     const NONE: u32 = u32::MAX;
-    let takes_part =
-        |n: &Node| n.valid && !(exclude_zones && matches!(n.kind, NodeKind::Zone { .. }));
+    let takes_part = |n: &Node| {
+        n.valid
+            && match follow {
+                Follow::Copper { exclude_zones } => {
+                    !(exclude_zones && matches!(n.kind, NodeKind::Zone { .. }))
+                }
+                Follow::Ratsnest => n.net != NetCode(0),
+            }
+    };
+    let joins = |a: &Node, b: &Node| follow != Follow::Ratsnest || a.net == b.net;
     let mut members: Vec<u32> = (0..nodes.len() as u32)
         .filter(|n| takes_part(&nodes[*n as usize]))
         .collect();
@@ -458,10 +479,11 @@ pub(crate) fn search_clusters(nodes: &[Node], exclude_zones: bool) -> Vec<Cluste
 
     let mut forest = UnionFind::new(members.len());
     for (member, n) in members.iter().enumerate() {
-        for neighbour in &nodes[*n as usize].contacts {
-            let neighbour = member_of[*neighbour as usize];
-            if neighbour != NONE {
-                forest.unite(member as u32, neighbour);
+        let node = &nodes[*n as usize];
+        for neighbour in &node.contacts {
+            let place = member_of[*neighbour as usize];
+            if place != NONE && joins(node, &nodes[*neighbour as usize]) {
+                forest.unite(member as u32, place);
             }
         }
     }
@@ -513,7 +535,10 @@ pub(crate) fn propagate_nets(board: &Board, nodes: &mut [Node]) {
             nodes[n].net = net;
         }
     }
-    for cluster in search_clusters(nodes, true) {
+    let without_zones = Follow::Copper {
+        exclude_zones: true,
+    };
+    for cluster in search_clusters(nodes, without_zones) {
         // Where pads disagree there is no telling what was meant, so nothing changes.
         if cluster.conflicting || cluster.origin_net == NetCode(0) {
             continue;

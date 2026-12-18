@@ -8,7 +8,7 @@ use crate::angle::EdaAngle;
 use crate::units::{ki_round, rescale, rounded_hypot};
 
 /// `VECTOR2I::SquaredDistance`, held at the top of the 64-bit range.
-pub(crate) fn pt_dist_sq(a: Vector2I, b: Vector2I) -> i64 {
+pub fn pt_dist_sq(a: Vector2I, b: Vector2I) -> i64 {
     let dx = i128::from(a.x) - i128::from(b.x);
     let dy = i128::from(a.y) - i128::from(b.y);
     (dx * dx + dy * dy).min(i128::from(i64::MAX)) as i64

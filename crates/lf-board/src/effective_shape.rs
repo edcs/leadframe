@@ -453,12 +453,12 @@ fn rect_like_shapes(
 
     if r != 0 {
         let width = r.wrapping_mul(2);
+        // At the largest radius some of the corners meet, and the chain has dropped those that
+        // repeat. `CPoint` starts again after the last point.
+        let corner = |i: usize| corners.points[i % corners.points.len()];
         for i in 0..4 {
-            if corners.points.len() < 4 {
-                break;
-            }
             out.push(Shape::Segment {
-                seg: Seg::new(corners.points[i], corners.points[(i + 1) % 4]),
+                seg: Seg::new(corner(i), corner((i + 1) % 4)),
                 width,
             });
         }
