@@ -14,7 +14,7 @@ use lf_inspect::{
     ResolvedFrame, SelectOptions, item_net, item_properties, kind_name, missing_connections,
     net_list_with, unconnected_item,
 };
-use lf_render::{Emphasis, HighContrast, LayerPreset, ViewOptions, ZoneDisplay};
+use lf_render::{Emphasis, HighContrast, LayerPreset, RatsnestMode, ViewOptions, ZoneDisplay};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -703,11 +703,14 @@ struct ViewJson {
     active_layer: Option<Option<String>>,
     zone_display: Option<Zones>,
     from_back: Option<bool>,
+    ratsnest: Option<RatsnestMode>,
+    ratsnest_curved: Option<bool>,
 }
 
-/// Changes the view options: `{high_contrast, active_layer, zone_display, from_back}`. A field
-/// left out keeps its value; `active_layer: null` goes back to F.Cu. `zone_display` is
-/// `filled`, `outline` or `hidden`.
+/// Changes the view options: `{high_contrast, active_layer, zone_display, from_back, ratsnest,
+/// ratsnest_curved}`. A field left out keeps its value; `active_layer: null` goes back to F.Cu.
+/// `zone_display` is `filled`, `outline` or `hidden`, and `ratsnest` `all`, `visible` or
+/// `none`.
 pub fn set_view_options(replica: &mut Replica, json: &str) -> Result<(), String> {
     let v: ViewJson = serde_json::from_str(json).map_err(|e| format!("not view options: {e}"))?;
     let mut view = *replica.view();
@@ -728,6 +731,12 @@ pub fn set_view_options(replica: &mut Replica, json: &str) -> Result<(), String>
     }
     if let Some(back) = v.from_back {
         view.from_back = back;
+    }
+    if let Some(mode) = v.ratsnest {
+        view.ratsnest = mode;
+    }
+    if let Some(curved) = v.ratsnest_curved {
+        view.ratsnest_curved = curved;
     }
     replica.set_view(view);
     Ok(())
@@ -759,6 +768,12 @@ pub fn view_options(replica: &Replica) -> Value {
             ZoneDisplay::Hidden => "hidden",
         },
         "from_back": view.from_back,
+        "ratsnest": match view.ratsnest {
+            RatsnestMode::All => "all",
+            RatsnestMode::Visible => "visible",
+            RatsnestMode::None => "none",
+        },
+        "ratsnest_curved": view.ratsnest_curved,
     })
 }
 
@@ -1030,5 +1045,27 @@ mod tests {
         assert_eq!(view_options(&r)["high_contrast"], "hidden");
         set_view_options(&mut r, r#"{"high_contrast":false}"#).unwrap();
         assert_eq!(view_options(&r)["high_contrast"], "normal");
+    }
+
+    #[test]
+    fn the_ratsnest_options_change_and_are_reported() {
+        let mut r = replica();
+        let v = view_options(&r);
+        assert_eq!(
+            (&v["ratsnest"], &v["ratsnest_curved"]),
+            (&json!("none"), &json!(false))
+        );
+        set_view_options(&mut r, r#"{"ratsnest":"visible","ratsnest_curved":true}"#).unwrap();
+        assert_eq!(r.view().ratsnest, RatsnestMode::Visible);
+        let v = view_options(&r);
+        assert_eq!(
+            (&v["ratsnest"], &v["ratsnest_curved"]),
+            (&json!("visible"), &json!(true))
+        );
+        // Left out, they keep their values.
+        set_view_options(&mut r, r#"{"ratsnest":"all"}"#).unwrap();
+        assert_eq!(view_options(&r)["ratsnest"], "all");
+        assert_eq!(view_options(&r)["ratsnest_curved"], true);
+        assert!(set_view_options(&mut r, r#"{"ratsnest":"some"}"#).is_err());
     }
 }

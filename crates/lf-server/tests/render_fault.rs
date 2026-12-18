@@ -32,6 +32,7 @@ fn render() -> Envelope {
         zone_display: None,
         net_names: None,
         overlay: None,
+        ratsnest: None,
     })
 }
 

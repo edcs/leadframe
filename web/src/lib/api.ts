@@ -502,6 +502,10 @@ export type Envelope = ({
    */
   px?: number | null;
   /**
+   * Draw the ratsnest: a line for each missing connection, as `list_unconnected` lists them, in KiCad's colour. Default false.
+   */
+  ratsnest?: boolean | null;
+  /**
    * How many millimetres the picture's width covers, up to 2000. Left out, the whole board fits.
    */
   width_mm?: number | null;
@@ -1731,6 +1735,10 @@ export type RenderPngCommand = {
    * The length in pixels of the picture's longer side, 1 to 4096. Default 1024.
    */
   px?: number | null;
+  /**
+   * Draw the ratsnest: a line for each missing connection, as `list_unconnected` lists them, in KiCad's colour. Default false.
+   */
+  ratsnest?: boolean | null;
   /**
    * How many millimetres the picture's width covers, up to 2000. Left out, the whole board fits.
    */

@@ -57,16 +57,26 @@ pub(crate) enum Class {
 const SELECT_FACTOR: f64 = 0.5;
 
 /// `COLOR4D::GetBrightness`: the weighted W3C formula.
-fn brightness(c: Color) -> f64 {
+pub(crate) fn brightness(c: Color) -> f64 {
     c.r * 0.299 + c.g * 0.587 + c.b * 0.117
 }
 
 /// `COLOR4D::Brightened`.
-fn brightened(c: Color, f: f64) -> Color {
+pub(crate) fn brightened(c: Color, f: f64) -> Color {
     Color {
         r: c.r * (1.0 - f) + f,
         g: c.g * (1.0 - f) + f,
         b: c.b * (1.0 - f) + f,
+        a: c.a,
+    }
+}
+
+/// `COLOR4D::Darkened`.
+pub(crate) fn darkened(c: Color, f: f64) -> Color {
+    Color {
+        r: c.r * (1.0 - f),
+        g: c.g * (1.0 - f),
+        b: c.b * (1.0 - f),
         a: c.a,
     }
 }

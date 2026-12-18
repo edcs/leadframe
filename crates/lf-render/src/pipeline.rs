@@ -40,6 +40,10 @@
 //! through a second view uniform, the camera moved back by the shift, so a drag frame of the
 //! same items uploads nothing.
 //!
+//! The ratsnest (see [`crate::ratsnest`]) draws above every layer with a pipeline of its own,
+//! whose vertices carry their offset from the line in pixels: its static and dynamic lines
+//! are uploaded when they change, and never for a pan or a zoom.
+//!
 //! Reference images draw on their bitmap layers as textured quads, with a pipeline of their
 //! own that WebGL2 can run: an RGBA8 texture per image, sampled nearest as KiCad's OpenGL GAL
 //! does, with no mipmaps, uploaded once per image stamp.
@@ -57,6 +61,10 @@ use crate::emphasis::{Class, Emphasis, Resolved, emphasis_color, group_text_size
 use crate::layers::{LayerMask, RenderLayer, draw_order};
 use crate::mesh_split;
 use crate::overlay::Overlay;
+use crate::ratsnest::{
+    LineMesh, LineVertex, Ratsnest, RatsnestMode, StaticKey, dynamic_mesh, line_colors,
+    static_mesh, visible_copper,
+};
 use crate::scene::{IndexOrder, LayerMesh, LodRuns, Scene, SceneImage};
 use crate::tessellate::{NO_OFFSET, Offset};
 use crate::view_options::{ViewOptions, ZoneDisplay, fill_borders, layer_color};
@@ -102,6 +110,122 @@ struct Draw {
 fn overlay_depth(k: usize, runs: usize, groups: u32) -> f32 {
     let top = 1.0 / (groups as f32 + 3.0);
     top * (1.0 - (k as f32 + 1.0) / (runs as f32 + 1.0))
+}
+
+/// The uniform slots the ratsnest takes after the overlay's: the static lines, the highlighted
+/// net's static lines and the dynamic lines.
+const RATSNEST_SLOTS: usize = 3;
+
+/// The depth of the ratsnest's slot `k` (see [`RATSNEST_SLOTS`]), over a draw list spanning
+/// `groups` layers: above the last layer and below the groups' boxes, each slot nearer than
+/// the one before, so the highlighted net's lines show whole where plain lines cross them.
+fn ratsnest_depth(k: usize, groups: u32) -> f32 {
+    let above = 0.4 + 0.15 * k as f32;
+    1.0 - (groups as f32 + above) / (groups as f32 + 3.0)
+}
+
+/// Ratsnest lines on the GPU. The buffers are kept, and written again when new lines fit in
+/// them, so a drag's lines don't make new buffers every frame.
+#[derive(Default)]
+struct GpuLines {
+    vertices: Option<wgpu::Buffer>,
+    indices: Option<wgpu::Buffer>,
+    count: u32,
+    /// For the static lines: the indices of the plain lines, before those of the highlighted
+    /// net.
+    plain: u32,
+}
+
+impl GpuLines {
+    /// Puts `mesh` on the GPU, in buffers of at most `limit` bytes. Lines that need a larger
+    /// one draw nothing, and say so.
+    fn write(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mesh: &LineMesh,
+        plain: u32,
+        limit: u64,
+    ) {
+        self.count = mesh.indices.len() as u32;
+        self.plain = plain;
+        if mesh.indices.is_empty() {
+            return;
+        }
+        let vertices: &[u8] = bytemuck::cast_slice(&mesh.vertices);
+        let indices: &[u8] = bytemuck::cast_slice(&mesh.indices);
+        if vertices.len() as u64 > limit || indices.len() as u64 > limit {
+            report("the ratsnest's lines are too many for one buffer");
+            self.count = 0;
+            return;
+        }
+        let usage = wgpu::BufferUsages::VERTEX;
+        write_or_grow(
+            &mut self.vertices,
+            (device, queue),
+            "ratsnest vertices",
+            vertices,
+            usage,
+            limit,
+        );
+        let usage = wgpu::BufferUsages::INDEX;
+        write_or_grow(
+            &mut self.indices,
+            (device, queue),
+            "ratsnest indices",
+            indices,
+            usage,
+            limit,
+        );
+    }
+
+    /// Draws indices `range`, in the uniform at `offset`.
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        group: &wgpu::BindGroup,
+        offset: u32,
+        range: Range<u32>,
+    ) {
+        let (Some(vertices), Some(indices)) = (&self.vertices, &self.indices) else {
+            return;
+        };
+        if range.is_empty() {
+            return;
+        }
+        pass.set_bind_group(1, group, &[offset]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(range, 0, 0..1);
+    }
+}
+
+/// Writes `bytes` (a whole number of four-byte words, at most `limit`) into the buffer in
+/// `slot`, or into a new one with room to spare, up to `limit`, when it has none or they don't
+/// fit.
+fn write_or_grow(
+    slot: &mut Option<wgpu::Buffer>,
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
+    label: &str,
+    bytes: &[u8],
+    usage: wgpu::BufferUsages,
+    limit: u64,
+) {
+    let len = bytes.len() as u64;
+    match slot {
+        Some(buffer) if buffer.size() >= len => queue.write_buffer(buffer, 0, bytes),
+        _ => {
+            let room = len.next_power_of_two().min(limit).max(len);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: room.max(wgpu::COPY_BUFFER_ALIGNMENT),
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, bytes);
+            *slot = Some(buffer);
+        }
+    }
 }
 
 /// A buffer of `count` zero offsets (wgpu clears a new buffer), for the chunks of fills alone.
@@ -527,6 +651,19 @@ pub struct Renderer {
     overlay: Overlay,
     /// The overlay's runs on the GPU, and the zoom and side they were built for.
     overlay_runs: Option<OverlayRuns>,
+    /// The ratsnest's lines, and a count of the changes to its static and its dynamic lines
+    /// (hidden nets count for both).
+    ratsnest: Ratsnest,
+    ratsnest_generation: (u64, u64),
+    ratsnest_pipeline: wgpu::RenderPipeline,
+    /// The static lines on the GPU, and what they were built for.
+    static_lines: GpuLines,
+    static_key: Option<StaticKey>,
+    /// The dynamic lines on the GPU, and the generation and shape they were built for.
+    dynamic_lines: GpuLines,
+    dynamic_key: Option<(u64, bool)>,
+    /// How many times the static and the dynamic lines were uploaded, for tests.
+    ratsnest_uploads: (u64, u64),
     /// Scene layers' meshes and their forms uploaded whole, for [`Renderer::uploads_since`].
     layer_uploads: std::cell::Cell<u64>,
     /// For tests: the largest buffer the renderer makes, below the device's limit.
@@ -718,6 +855,15 @@ impl Renderer {
             })
         };
         let pipeline = board_pipeline("vs_main", &buffers);
+        // A ratsnest vertex: its point on the line and its offset in pixels, side by side.
+        let ratsnest_pipeline = board_pipeline(
+            "vs_ratsnest",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<LineVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+            })],
+        );
         let zeros = zero_offsets(&device, 1);
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -831,6 +977,14 @@ impl Renderer {
             image_uploads: 0,
             overlay: Overlay::default(),
             overlay_runs: None,
+            ratsnest: Ratsnest::default(),
+            ratsnest_generation: (0, 0),
+            ratsnest_pipeline,
+            static_lines: GpuLines::default(),
+            static_key: None,
+            dynamic_lines: GpuLines::default(),
+            dynamic_key: None,
+            ratsnest_uploads: (0, 0),
             layer_uploads: std::cell::Cell::new(0),
             buffer_limit: None,
             preview_meshes: HashMap::new(),
@@ -849,6 +1003,83 @@ impl Renderer {
         if overlay != self.overlay {
             self.overlay = overlay;
             self.overlay_runs = None;
+        }
+    }
+
+    /// Sets the ratsnest lines, drawn from the next frame on as the view options' `ratsnest`
+    /// mode asks. Only the set of lines that changed is uploaded again: the dynamic lines
+    /// alone during a drag.
+    pub fn set_ratsnest(&mut self, ratsnest: Ratsnest) {
+        let hidden = ratsnest.hidden_nets != self.ratsnest.hidden_nets;
+        if hidden || ratsnest.lines != self.ratsnest.lines {
+            self.ratsnest_generation.0 += 1;
+        }
+        if hidden || ratsnest.dynamic != self.ratsnest.dynamic {
+            self.ratsnest_generation.1 += 1;
+        }
+        self.ratsnest = ratsnest;
+    }
+
+    /// For tests: how many times the static and the dynamic ratsnest lines have been uploaded.
+    #[doc(hidden)]
+    pub fn ratsnest_uploads(&self) -> (u64, u64) {
+        self.ratsnest_uploads
+    }
+
+    /// Keeps the ratsnest's lines on the GPU built for the options, the shown layers and the
+    /// highlighted net. The camera plays no part, so a pan or a zoom uploads nothing.
+    fn update_ratsnest(&mut self, opts: &ViewOptions, visible: &LayerMask, emphasis: &Emphasis) {
+        let shown = (opts.ratsnest == RatsnestMode::Visible).then(|| visible_copper(opts, visible));
+        let current = self.static_key.as_ref().is_some_and(|k| {
+            k.generation == self.ratsnest_generation.0
+                && k.curved == opts.ratsnest_curved
+                && k.visible == shown
+                && k.highlight.as_deref() == emphasis.net()
+        });
+        if !current {
+            let key = StaticKey {
+                generation: self.ratsnest_generation.0,
+                curved: opts.ratsnest_curved,
+                visible: shown,
+                highlight: emphasis.net().map(str::to_string),
+            };
+            let (mesh, plain) = static_mesh(&self.ratsnest, &key);
+            let limit = self.limit();
+            self.static_lines
+                .write(&self.device, &self.queue, &mesh, plain, limit);
+            self.static_key = Some(key);
+            self.ratsnest_uploads.0 += 1;
+        }
+        let key = (self.ratsnest_generation.1, opts.ratsnest_curved);
+        if self.dynamic_key != Some(key) {
+            let mesh = dynamic_mesh(&self.ratsnest, opts.ratsnest_curved);
+            let count = mesh.indices.len() as u32;
+            let limit = self.limit();
+            self.dynamic_lines
+                .write(&self.device, &self.queue, &mesh, count, limit);
+            self.dynamic_key = Some(key);
+            self.ratsnest_uploads.1 += 1;
+        }
+    }
+
+    /// Writes the ratsnest's uniforms into the slots from `base`, for a draw list spanning
+    /// `groups` layers. `dimStatic`: the static lines fade while there are dynamic lines or a
+    /// highlighted net.
+    fn write_ratsnest_uniforms(&mut self, base: usize, groups: u32, highlight: bool) {
+        let dim = !self.ratsnest.dynamic.is_empty() || highlight;
+        let colors = line_colors(self.theme.ratsnest, self.theme.background, dim);
+        let slots = [colors.plain, colors.highlighted, colors.dynamic];
+        for (k, color) in slots.into_iter().enumerate() {
+            let uniform = LayerUniform {
+                color: self.surface_color(color),
+                depth: ratsnest_depth(k, groups),
+                _pad: [0.0; 3],
+            };
+            self.queue.write_buffer(
+                &self.layer_buffer,
+                (base + k) as u64 * self.layer_stride,
+                bytemuck::bytes_of(&uniform),
+            );
         }
     }
 
@@ -939,10 +1170,15 @@ impl Renderer {
         self.update_preview(scene, emphasis, opts.zone_display, opts.from_back);
         self.update_blanks(scene);
         self.update_overlay(&camera);
-        // Room for the overlay's uniforms after the draw list's and the groups' boxes'.
+        let ratsnest = opts.ratsnest != RatsnestMode::None;
+        if ratsnest {
+            self.update_ratsnest(opts, visible, emphasis);
+        }
+        // Room for the overlay's and the ratsnest's uniforms after the draw list's and the
+        // groups' boxes'.
         let overlay_slots = self.overlay_runs.as_ref().map_or(0, |o| o.runs.len());
         if let Some(d) = &self.draws {
-            self.reserve_layer_uniforms(d.list.len() + 1 + overlay_slots);
+            self.reserve_layer_uniforms(d.list.len() + 1 + overlay_slots + RATSNEST_SLOTS);
         }
         self.orders
             .entry(opts.active())
@@ -998,6 +1234,11 @@ impl Renderer {
                 (overlay_base + k) as u64 * self.layer_stride,
                 bytemuck::bytes_of(&uniform),
             );
+        }
+        // The ratsnest's, after the overlay's.
+        let ratsnest_base = overlay_base + colors.len();
+        if ratsnest {
+            self.write_ratsnest_uniforms(ratsnest_base, groups, emphasis.net().is_some());
         }
         self.write_view_uniform(&camera);
         // A drag preview's copies, drawn where the preview last drew them, shift on the GPU.
@@ -1140,6 +1381,23 @@ impl Renderer {
                         }
                     }
                 }
+            }
+            // The ratsnest, above every layer: the static lines, plain and then the highlighted
+            // net's, and the dynamic lines over them.
+            if ratsnest && (self.static_lines.count > 0 || self.dynamic_lines.count > 0) {
+                pass.set_pipeline(&self.ratsnest_pipeline);
+                bound = false;
+                let slot = |k: usize| ((ratsnest_base + k) as u64 * self.layer_stride) as u32;
+                let lines = &self.static_lines;
+                lines.draw(&mut pass, &self.layer_group, slot(0), 0..lines.plain);
+                lines.draw(
+                    &mut pass,
+                    &self.layer_group,
+                    slot(1),
+                    lines.plain..lines.count,
+                );
+                let lines = &self.dynamic_lines;
+                lines.draw(&mut pass, &self.layer_group, slot(2), 0..lines.count);
             }
             if let Some(chunks) = self
                 .group_boxes
@@ -2227,10 +2485,10 @@ impl Renderer {
     }
 
     /// Writes the uniforms of a draw list spanning `groups` layers, with a slot to spare
-    /// after it for the groups' boxes and one for each of the overlay's runs.
+    /// after it for the groups' boxes, one for each of the overlay's runs and the ratsnest's.
     fn write_layer_uniforms(&mut self, list: &[Draw], groups: u32) {
         let overlay = self.overlay_runs.as_ref().map_or(0, |o| o.runs.len());
-        self.reserve_layer_uniforms(list.len() + 1 + overlay);
+        self.reserve_layer_uniforms(list.len() + 1 + overlay + RATSNEST_SLOTS);
         let stride = self.layer_stride as usize;
         let mut bytes = vec![0u8; stride * list.len()];
         for (k, draw) in list.iter().enumerate() {

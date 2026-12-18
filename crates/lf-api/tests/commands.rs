@@ -629,6 +629,7 @@ fn render_png_needs_the_server() {
                 zone_display: None,
                 net_names: None,
                 overlay: None,
+                ratsnest: None,
             }
         )),
         ErrorCode::Unsupported
