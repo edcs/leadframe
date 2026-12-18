@@ -135,13 +135,13 @@ export class PointerController {
         ? {
             id: fp.id,
             grab: { x: at.x - fp.x, y: at.y - fp.y },
-            revision: this.store.expectedRevision(),
+            revision: this.store.pressRevision(),
             last: null,
           }
         : null,
       group:
         groupId !== null
-          ? { id: groupId, start: at, revision: this.store.expectedRevision(), last: null }
+          ? { id: groupId, start: at, revision: this.store.pressRevision(), last: null }
           : null,
     };
   }

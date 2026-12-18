@@ -251,6 +251,11 @@ export class BoardStore {
   /** The revisions this client's conditional commands made, each with the revision it
    * expected, for the board shown now. */
   private own = new Map<number, number>();
+  /** The revision the drag pressed last was pressed at, until its drop walks `own` from it:
+   * one pointer makes one drag at a time, so a new press ends the one before. */
+  private pressed: number | null = null;
+  /** The revisions drops are walking `own` from now, each with how many walks. */
+  private walking = new Map<number, number>();
   /** Bumped when a snapshot or a board switch resets `announced`; results sent before it are stale. */
   private generation = 0;
   /** The board last asked for, as it was asked for. */
@@ -377,6 +382,7 @@ export class BoardStore {
     // board never reaches.
     this.announced = frame.revision;
     this.own.clear();
+    this.pressed = null;
     this.generation++;
     this.conflict.set(false);
     // Edits move footprints and turn them; they never change what nets there are.
@@ -465,6 +471,7 @@ export class BoardStore {
     this.requested = name;
     this.announced = 0;
     this.own.clear();
+    this.pressed = null;
     this.generation++;
     this.revision.set(0);
     this.board.set(name);
@@ -942,8 +949,26 @@ export class BoardStore {
     if (typeof revision === 'number' && generation === this.generation) {
       this.announced = Math.max(this.announced, revision);
       if (expected !== undefined) this.own.set(revision, expected);
+      this.pruneOwn();
     }
     return result;
+  }
+
+  /** Forgets the revisions no drop can still walk to: a drag pressed later expects at least
+   * the newest announced revision, so only a drag pressed or dropping now needs older ones. */
+  private pruneOwn(): void {
+    let floor = this.announced;
+    if (this.pressed !== null) floor = Math.min(floor, this.pressed);
+    for (const r of this.walking.keys()) floor = Math.min(floor, r);
+    for (const r of this.own.keys()) if (r <= floor) this.own.delete(r);
+  }
+
+  /** The revision a drag pressed now expects, held so the revisions this client makes during
+   * the drag stay known until its drop (see `revisionAfterOwn`). */
+  pressRevision(): number {
+    const revision = this.expectedRevision();
+    this.pressed = revision;
+    return revision;
   }
 
   /** The revision a drag pressed at `revision` can expect at its drop: moved past each
@@ -951,10 +976,18 @@ export class BoardStore {
    * commands queued now have their results. A change by anyone else in between keeps it, so
    * the drop conflicts as it should. */
   async revisionAfterOwn(revision: number): Promise<number> {
-    await this.tail;
-    let r = revision;
-    while (this.own.get(r + 1) === r) r++;
-    return r;
+    if (this.pressed === revision) this.pressed = null;
+    this.walking.set(revision, (this.walking.get(revision) ?? 0) + 1);
+    try {
+      await this.tail;
+      let r = revision;
+      while (this.own.get(r + 1) === r) r++;
+      return r;
+    } finally {
+      const left = (this.walking.get(revision) ?? 1) - 1;
+      if (left > 0) this.walking.set(revision, left);
+      else this.walking.delete(revision);
+    }
   }
 
   move(id: string, x: number, y: number, expected?: number): Promise<unknown> {

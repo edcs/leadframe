@@ -418,23 +418,35 @@ impl DrillMarks {
 }
 
 /// `drawDrillSymbol`: a pad's or via's marks on the drill symbol layer of each map, from the
-/// board's resolved marks.
+/// board's resolved marks. A drag preview's moved hole draws them moved with it.
 pub(super) fn draw_drill_symbols(ctx: &Context, sink: &mut Sink, hole: &ItemId) {
     let Some(entries) = ctx.drill.by_item.get(hole) else {
         return;
+    };
+    // The marks were resolved where the hole stands on the board.
+    let moved_by = match ctx.moved {
+        Some(moved) if moved.contains_key(hole) => ctx.moved_by,
+        _ => Vector2I::default(),
     };
     // The marks are placed in the board frame.
     let previous = sink.transform.take();
     for map in &ctx.drill.maps {
         sink.draw(RenderLayer::DrillSymbol(map.layer), |m| {
-            draw_drill_marks(ctx, m, map, entries)
+            draw_drill_marks(ctx, m, map, entries, moved_by)
         });
     }
     sink.transform = previous;
 }
 
-/// `drawDrillMarks`: each entry's mark that `map` covers, moved by the map's offset.
-fn draw_drill_marks(ctx: &Context, m: &mut Mesh, map: &DrillMap, entries: &[DrillSymbolEntry]) {
+/// `drawDrillMarks`: each entry's mark that `map` covers, moved by the map's offset and by
+/// `moved_by`, a drag preview's offset for a hole it moves.
+fn draw_drill_marks(
+    ctx: &Context,
+    m: &mut Mesh,
+    map: &DrillMap,
+    entries: &[DrillSymbolEntry],
+    moved_by: Vector2I,
+) {
     let width = f64::from(ctx.drill.symbol_width);
     let symbol_size = map.symbol_size;
     let radius = symbol_size / 2;
@@ -443,7 +455,7 @@ fn draw_drill_marks(ctx: &Context, m: &mut Mesh, map: &DrillMap, entries: &[Dril
             continue;
         }
         // The mark is displaced from the hole it reports.
-        let pos = entry.position + map.offset;
+        let pos = entry.position + map.offset + moved_by;
         let p = point(pos);
         if entry.symbol.mark_mode == DrillMarkMode::Shape {
             let shape = curated_shape(entry.symbol.shape_index);

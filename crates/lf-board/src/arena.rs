@@ -14,7 +14,8 @@ use crate::{BoardItem, ItemId};
 pub struct Arena {
     items: BTreeMap<ItemId, BoardItem>,
     /// The IDs of the drill charts, so finding the generated tables doesn't search every item.
-    /// Callers must not change an item's kind through `get_mut` (or `Board::item_mut`): use `replace`, which keeps this set right.
+    /// Callers must not change an item's kind through `get_mut` (or `Board::item_mut`): use
+    /// `replace`, which keeps this set right.
     charts: BTreeSet<ItemId>,
 }
 

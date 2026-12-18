@@ -476,12 +476,14 @@ impl Scene {
             copies,
             owners,
             names,
+            drawn_offset,
             ..
         } = &mut p;
         layers.clear();
         images.clear();
         names.clear();
         ctx.moved = Some(copies);
+        ctx.moved_by = *drawn_offset;
         for owner in owners.iter() {
             let Some(item) = copies.get(owner) else {
                 continue;
