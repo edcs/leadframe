@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use lf_board::net_settings::{CompiledNetSettings, NetSettings};
-use lf_board::{Board, BoardChild, BoardItem, Flashing, Footprint, ItemId, LayerSet, PcbLayerId};
+use lf_board::{
+    Board, BoardChild, BoardItem, Flashing, Footprint, ItemId, LayerSet, PadAttrib, PcbLayerId,
+};
 use lf_geom::flatten::chain_points;
 use lf_geom::{IU_PER_MM, Vector2I};
 
@@ -571,26 +573,30 @@ impl Inspector {
         &self.flashing
     }
 
-    /// `layers` less the copper layers `id` has no copper on, when it is a pad or a via.
+    /// `layers` less the copper layers `id` has no copper on, when it is a plated pad or a via:
+    /// where `GetEffectiveShape` asks `FlashLayer`. Any other pad keeps its shape on every
+    /// layer it is on.
     pub(crate) fn with_copper(&self, board: &Board, id: &ItemId, layers: LayerSet) -> LayerSet {
-        let has_copper: Box<dyn Fn(PcbLayerId) -> bool> = match board.item(id) {
-            Some(BoardItem::Pad(pad)) => {
+        let keep = |has_copper: &dyn Fn(PcbLayerId) -> bool| {
+            let mut out = LayerSet(layers.0 & !LayerSet::all_cu_mask().0);
+            for layer in LayerSet(layers.0 & LayerSet::all_cu_mask().0).seq() {
+                if has_copper(layer) {
+                    out.set(layer);
+                }
+            }
+            out
+        };
+        match board.item(id) {
+            Some(BoardItem::Pad(pad)) if pad.attribute() == PadAttrib::Pth => {
                 let t = self.owner(id).and_then(|o| match board.item(o) {
                     Some(BoardItem::Footprint(fp)) => Some(&fp.transform),
                     _ => None,
                 });
-                Box::new(self.flashing.pad_copper(id, pad, t))
+                keep(&self.flashing.pad_copper(id, pad, t))
             }
-            Some(BoardItem::Via(via)) => Box::new(self.flashing.via_copper(id, via)),
-            _ => return layers,
-        };
-        let mut out = LayerSet(layers.0 & !LayerSet::all_cu_mask().0);
-        for layer in LayerSet(layers.0 & LayerSet::all_cu_mask().0).seq() {
-            if has_copper(layer) {
-                out.set(layer);
-            }
+            Some(BoardItem::Via(via)) => keep(&self.flashing.via_copper(id, via)),
+            _ => layers,
         }
-        out
     }
 
     /// [`crate::item_geometry`], with the owner from the index and the project's text

@@ -386,3 +386,53 @@ fn unreadable_reference_image_is_an_approximate_square() {
     assert!((corners[1].x - corners[0].x - 25.4).abs() < 1e-6);
     assert!((corners[3].y - corners[0].y - 50.8).abs() < 1e-6);
 }
+
+/// A four-layer board with a footprint holding a plated pad that removes its unused inner
+/// layers and nothing connects to, and an unplated hole as big as its pad.
+const HOLES: &str = r#"(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0")
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal)
+    (1 "F.Mask" user) (3 "B.Mask" user))
+  (footprint "Test:H" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000010") (at 0 0)
+    (pad "1" thru_hole circle (at 0 0) (size 1.2 1.2) (drill 0.6) (layers "*.Cu" "*.Mask")
+      (remove_unused_layers yes) (keep_end_layers yes)
+      (uuid "00000000-0000-0000-0000-000000000011"))
+    (pad "" np_thru_hole circle (at 5 0) (size 3 3) (drill 3) (layers "*.Cu" "*.Mask")
+      (uuid "00000000-0000-0000-0000-000000000012"))))
+"#;
+
+fn pad_layers(geometry: Option<Geometry>) -> Vec<String> {
+    let Some(Geometry::Pad { shapes, .. }) = geometry else {
+        panic!("a pad gives pad geometry");
+    };
+    shapes.into_iter().flat_map(|s| s.layers).collect()
+}
+
+#[test]
+fn an_unplated_hole_as_big_as_its_pad_keeps_its_shapes() {
+    let board = lf_pcb_io::read_board(HOLES).expect("the test board reads");
+    let frame = Frame::default().resolve(&board);
+    let c = lf_connectivity::Connectivity::build(&board);
+    let inspector = lf_inspect::Inspector::with_text_variables(
+        &board,
+        c.flashing(),
+        Default::default(),
+        Default::default(),
+    );
+    let hole = Kiid::parse("00000000-0000-0000-0000-000000000012").unwrap();
+    // `GetEffectiveShape` asks `FlashLayer` of a plated pad alone: the hole keeps its shapes
+    // on all its copper layers (`*.Cu`), with the engine's answer or without.
+    let with_engine = pad_layers(inspector.geometry(&board, &hole, &frame, &opts()));
+    for layer in ["F.Cu", "B.Cu", "In1.Cu", "In2.Cu"] {
+        assert!(with_engine.iter().any(|l| l == layer), "{with_engine:?}");
+    }
+    assert_eq!(
+        pad_layers(item_geometry(&board, &hole, &frame, &opts())),
+        with_engine
+    );
+    // The plated pad has copper on its outer layers only.
+    let pad = Kiid::parse("00000000-0000-0000-0000-000000000011").unwrap();
+    assert_eq!(
+        pad_layers(inspector.geometry(&board, &pad, &frame, &opts())),
+        ["F.Cu", "B.Cu"]
+    );
+}

@@ -445,3 +445,36 @@ fn measure_ignores_copper_that_is_not_there() {
     // On In1.Cu its ring is there.
     close(gap(&m(4, PcbLayerId::IN1_CU)), 1.0 - 0.1 - 0.3);
 }
+
+/// A four-layer board with a footprint at the origin holding a plated pad, 1.2 mm over a
+/// 0.6 mm hole, that removes its unused inner layers and nothing connects to; and a track on
+/// In2.Cu, starting two millimetres to its right.
+const UNUSED_PAD: &str = r#"(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0")
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal))
+  (footprint "Test:H" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000010") (at 0 0)
+    (pad "1" thru_hole circle (at 0 0) (size 1.2 1.2) (drill 0.6) (layers "*.Cu")
+      (remove_unused_layers yes) (keep_end_layers yes)
+      (uuid "00000000-0000-0000-0000-000000000011")))
+  (segment (start 2 0) (end 5 0) (width 0.2) (layer "In2.Cu") (net "B")
+    (uuid "00000000-0000-0000-0000-000000000003")))
+"#;
+
+#[test]
+fn measure_takes_a_plated_pad_without_copper_as_its_hole() {
+    let board = read(UNUSED_PAD);
+    let frame = page(&board);
+    let c = lf_connectivity::Connectivity::build(&board);
+    let inspector = Inspector::with_text_variables(
+        &board,
+        c.flashing(),
+        NetSettings::default(),
+        Default::default(),
+    );
+    let m = inspector
+        .measure(&board, &item(0x11), &item(3), Some(PcbLayerId(6)), &frame)
+        .unwrap();
+    close(gap(&m), 2.0 - 0.1 - 0.3);
+    // Without the engine's answer the pad has copper there.
+    let m = measure(&board, &item(0x11), &item(3), Some(PcbLayerId(6)), &frame).unwrap();
+    close(gap(&m), 2.0 - 0.1 - 0.6);
+}

@@ -172,9 +172,10 @@ fn a_hairline_and_a_point_are_visible() {
 }
 
 /// Times a scene build of the largest board in KiCad's test data, with its connectivity's
-/// copper layers as the editor draws it: run it in release with `--ignored`. With `LEADFRAME_PERF` set it also fails when a build takes 10 s or more, or
-/// when updating one item takes 50 ms or more. Those are generous ceilings for a release
-/// build; debug builds only print.
+/// copper layers as the editor draws it: run it in release with `--ignored`. With
+/// `LEADFRAME_PERF` set it also fails when a build takes 10 s or more, or when updating one
+/// item takes 50 ms or more. Those are generous ceilings for a release build; debug builds
+/// only print.
 #[test]
 #[ignore = "a timing run on a 46 MB board; run in release with --ignored"]
 fn vcu118_scene_build_time() {

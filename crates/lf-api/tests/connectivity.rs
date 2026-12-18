@@ -397,6 +397,10 @@ fn a_change_set_lists_the_nets_the_board_gained() {
 const UNUSED_LAYERS: &str = "unused_layers.kicad_pcb";
 const VIA: u32 = 1;
 const VIA_TRACK: u32 = 2;
+/// H1's plated pad, which removes its unused layers and nothing connects to.
+const HOLE_PAD: u32 = 11;
+/// H1's unplated hole, as big as its pad.
+const HOLE: u32 = 12;
 
 fn unused_layers(name: &str) -> Workspace {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -459,6 +463,17 @@ fn get_item_lists_copper_layers() {
     assert_eq!(
         found["items"][0]["layers"],
         serde_json::json!(["F.Cu", "B.Cu", "In1.Cu", "In2.Cu"])
+    );
+    // A plated pad that removes its unused layers, with nothing connected, keeps its outer
+    // copper; an unplated hole as big as its pad has none, as KiCad draws none for it.
+    let pad = get_item(&mut ws, HOLE_PAD);
+    assert_eq!(pad["copper_layers"], serde_json::json!(["F.Cu", "B.Cu"]));
+    let hole = get_item(&mut ws, HOLE);
+    assert_eq!(hole["copper_layers"], serde_json::json!([]));
+    // `geometry` still gives the hole its shape on its copper layers.
+    assert!(
+        !hole["geometry"]["shapes"].as_array().unwrap().is_empty(),
+        "{hole}"
     );
     // A track has no `copper_layers`.
     let track = get_item(&mut ws, VIA_TRACK);

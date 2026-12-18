@@ -443,3 +443,58 @@ fn a_via_without_copper_is_not_hit_on_that_layer() {
     assert_eq!(hits.len(), 1);
     assert!(!hits[0].on_active_layer);
 }
+
+#[test]
+fn an_unplated_hole_as_big_as_its_pad_is_on_its_copper_layers() {
+    let board = lf_pcb_io::read_board(
+        r#"(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user))
+  (footprint "Test:H" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000010") (at 0 0)
+    (pad "" np_thru_hole circle (at 0 0) (size 3 3) (drill 3) (layers "*.Cu" "*.Mask")
+      (uuid "00000000-0000-0000-0000-000000000012"))))"#,
+    )
+    .expect("the test board reads");
+    let c = lf_connectivity::Connectivity::build(&board);
+    let inspector = Inspector::with_text_variables(
+        &board,
+        c.flashing(),
+        NetSettings::default(),
+        Default::default(),
+    );
+    let hole = Kiid::parse("00000000-0000-0000-0000-000000000012").unwrap();
+    let only_f_cu = opts(BTreeSet::from([PcbLayerId::F_CU]), PcbLayerId::F_CU, 0.0);
+    let hits = inspector.hits(&board, pt(1.0, 0.0), &only_f_cu);
+    assert_eq!(hits[0].id, hole);
+    assert!(hits[0].on_active_layer);
+}
+
+#[test]
+fn a_via_is_hit_on_a_layer_once_a_track_brings_its_copper() {
+    let mut board = lf_pcb_io::read_board(
+        &UNUSED_LAYERS.replace("(start 0 0) (end 5 0)", "(start 0 10) (end 5 10)"),
+    )
+    .expect("the test board reads");
+    let mut c = lf_connectivity::Connectivity::build(&board);
+    let mut inspector = Inspector::with_text_variables(
+        &board,
+        c.flashing(),
+        NetSettings::default(),
+        Default::default(),
+    );
+    let via = Kiid::parse("00000000-0000-0000-0000-000000000001").unwrap();
+    let track = Kiid::parse("00000000-0000-0000-0000-000000000002").unwrap();
+    let in1 = opts(
+        BTreeSet::from([PcbLayerId::IN1_CU]),
+        PcbLayerId::IN1_CU,
+        0.0,
+    );
+    let at = pt(-0.25, 0.0);
+    assert!(inspector.hit_test(&board, at, &in1).is_empty());
+
+    board.move_items(&[track], pt(0.0, -10.0)).unwrap();
+    c.update(&board, &[track]);
+    let mut ids = vec![track];
+    ids.extend(c.take_flash_changes());
+    inspector.update(&board, c.flashing(), &ids);
+    assert_eq!(inspector.hit_test(&board, at, &in1), [via]);
+}

@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (collectAtPoint, FilterCollectorForHierarchy with aMultiselect false, GuessSelectionCandidates, hitTestDistance), pcbnew/pcb_group.cpp (getClosestGroup, getNestedGroup), and the GetCoverageArea overrides: pcbnew/board_item.cpp, pcbnew/footprint.cpp (GetCoverageArea, CoverageRatio), pcbnew/pad.cpp, pcbnew/pcb_shape.cpp, pcbnew/pcb_text.cpp, pcbnew/pcb_textbox.cpp, pcbnew/pcb_track.cpp, pcbnew/zone.cpp, pcbnew/pcb_group.cpp @ 2608f6001b
-// Deliberate differences: no group is ever entered, and nothing is filtered by the selection filter or locks. `pruneObscuredSelectionCandidates` is left out, as KiCad's default visibility ratio of 1 leaves it out. Table cells aren't separate items, so a table is measured on its box. Distances and areas are taken on `crate::hit`'s shapes: a text is its box (grown by the margin for its area) rather than its glyphs, a pad's area is its largest layer's, a shape's area adds its pieces without removing their overlaps, and a stroke's is its length times its width plus its round ends. A footprint's coverage ratio is sampled on a 48 by 48 grid over its hull rather than computed by polygon booleans: the index keeps each footprint's samples, those its pads cover and its texts' shapes, so a click only adds the texts (grown by its margin) and the other hits; and the count stops once it passes the 0.70 KiCad compares it with. `FilterCollectorForFootprints` isn't ported: it acts only on a footprint whose own layer is hidden, which the hit test already leaves out, or outside the high-contrast layers, which goes unfiltered here (its direct-hit rule applies only to such footprints too). The groups each hit was promoted to remember the hit the narrowing picks among their hits (`Candidates::promoted`), which KiCad doesn't need: a drag moves the whole group, as in KiCad, but turning a selected group turns the footprint under the click. Where the narrowing leaves a group more than one hit, it remembers the one with the smallest coverage area, where KiCad would ask with a menu. Markers don't exist here.
+// Deliberate differences: no group is ever entered, and nothing is filtered by the selection filter or locks. `pruneObscuredSelectionCandidates` is left out, as KiCad's default visibility ratio of 1 leaves it out. Table cells aren't separate items, so a table is measured on its box. Distances and areas are taken on `crate::hit`'s shapes: a text is its box (grown by the margin for its area) rather than its glyphs, a pad's area is its largest layer's, a shape's area adds its pieces without removing their overlaps, and a stroke's is its length times its width plus its round ends. A footprint's coverage ratio is sampled on a 48 by 48 grid over its hull rather than computed by polygon booleans: the index keeps each footprint's samples, those its pads cover and its texts' shapes, so a click only adds the texts (grown by its margin) and the other hits; and the count stops once it passes the 0.70 KiCad compares it with. `FilterCollectorForFootprints` isn't ported: it acts only on a footprint whose own layer is hidden, which the hit test already leaves out, or outside the high-contrast layers, which goes unfiltered here (its direct-hit rule applies only to such footprints too). The groups each hit was promoted to remember the hit the narrowing picks among their hits (`Candidates::promoted`), which KiCad doesn't need: a drag moves the whole group, as in KiCad, but turning a selected group turns the footprint under the click. Where the narrowing leaves a group more than one hit, it remembers the one with the smallest coverage area, where KiCad would ask with a menu. Markers don't exist here. The active-layer preference takes a plated pad's or via's layers less those it has no copper on, as hit testing does (`crate::hit`), where KiCad's `IsOnLayer` takes its whole span.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What a click selects. The hit test gives every item under the point; the selection tool
@@ -270,7 +270,7 @@ impl Inspector {
         if items.len() > 1 {
             let off: Vec<ItemId> = items
                 .iter()
-                .filter(|id| !self.is_on_layer(id, active))
+                .filter(|id| !self.is_on_layer(board, id, active))
                 .copied()
                 .collect();
             if off.len() < items.len() {
@@ -279,12 +279,14 @@ impl Inspector {
         }
     }
 
-    /// `IsOnLayer`: a footprint by its children's layers, anything else by its layer set.
-    fn is_on_layer(&self, id: &ItemId, layer: PcbLayerId) -> bool {
+    /// `IsOnLayer`: a footprint by its children's layers, anything else by its layer set, less
+    /// the copper layers a plated pad or a via has no copper on, as hit testing takes them.
+    fn is_on_layer(&self, board: &Board, id: &ItemId, layer: PcbLayerId) -> bool {
         if let Some(cache) = self.footprint_cache(id) {
             return cache.layers.contains(layer);
         }
-        self.entry(id).is_some_and(|e| e.layers.contains(layer))
+        self.entry(id)
+            .is_some_and(|e| self.with_copper(board, id, e.layers).contains(layer))
     }
 
     /// `ZONE::HitTestForEdge`.

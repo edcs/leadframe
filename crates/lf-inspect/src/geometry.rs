@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_track.cpp (PCB_TRACK::GetEffectiveShape, PCB_ARC::GetEffectiveShape, PCB_VIA::GetEffectiveShape), pcbnew/pad.cpp (PAD::GetEffectiveShape, GetEffectiveHoleShape, through lf_board::pad_shape), pcbnew/pcb_shape.cpp and common/eda_shape.cpp (PCB_SHAPE::GetEffectiveShape, EDA_SHAPE::MakeEffectiveShapes), pcbnew/zone.cpp (ZONE::GetEffectiveShape), pcbnew/footprint.cpp (FOOTPRINT::BuildCourtyardCaches), pcbnew/pcb_text.cpp and common/eda_text.cpp (EDA_TEXT::TextHitTest's box, GetTextBox, GetDrawRotation), pcbnew/pcb_textbox.cpp (PCB_TEXTBOX::GetEffectiveShape), pcbnew/pcb_table.cpp (PCB_TABLE::GetEffectiveShape), pcbnew/pcb_drill_map.cpp (GetBoardOutlines, as PCB_PAINTER draws a map), pcbnew/pcb_point.cpp (PCB_POINT::GetEffectiveShape), pcbnew/pcb_target.cpp (PCB_TARGET::GetEffectiveShape), pcbnew/pcb_reference_image.cpp and common/reference_image.cpp and common/bitmap_base.cpp (GetSize, updatePixelSizeInIU), pcbnew/pcb_barcode.cpp (AssembleBarcode's placement), pcbnew/pcb_dimension.cpp (PCB_DIMENSION_BASE::GetEffectiveShape's shapes) @ 2608f6001b
-// Deliberate differences: geometry comes back as plain shapes in millimetres in the caller's frame, not as SHAPE objects. Arcs, circles in outlines, beziers and ellipses are flattened at the board's maximum error through `lf_geom::flatten`, the renderer's own cutting, beziers and ellipses in even steps. A custom pad isn't merged into one polygon: its anchor and each primitive come back as separate polygons (a segment, arc or bezier primitive as ovals along it, a circle as its outer edge, a rectangle or polygon as its outline without its stroke). A footprint's courtyard chains its shapes with KiCad's 0.02 mm epsilon, but a side whose shapes don't close comes back empty; the chaining and the holes are `crate::chain`'s. Its shapes are flattened on the board as the board outline's are (`crate::outline::flatten_shape`, each chord within the board's maximum error), so the two agree on the same curve, and a polygon shape gives its outlines without their holes. A text's box is measured with the stroke font, or from its cached outline glyphs when the cache matches the text shown. A text box is its drawn corners (`GetCorners`, turned by its text angle) at its border's width, where KiCad's effective shape is its unturned box and its text. A table is the box around all its cells' corners at its outside border's width, without its inner separators. A reference image is its turned quad rather than the axis-aligned box around it, and its size and resolution come from `crate::image_header`; one whose header can't be read (a format other than PNG or JPEG, or a broken file, which KiCad refuses to load) is a 10 mm square times its scale, the labelled outline the renderer draws for it. An image is approximate when `crate::image_decode` can't decode it within its limits, the check the renderer draws by. A barcode is its width-by-height quad, a stand-in (see `is_approximate`). Groups, generators and constraints have no geometry of their own (`none`). A drill map is the board outline it draws, moved by its offset, at the drill symbol width, as polygons without holes (an outline and its cutouts each a polygon); its marks on the holes aren't part of it. A dimension carries its value and units, and the shapes `lf_board::pcb_dimension_update` works out from it (its text is a separate item in KiCad's effective shape and isn't repeated here). A pad's shapes are on the copper layers it has copper on (`FlashLayer`), from the connectivity engine's answer an `Inspector` holds; without one (`item_geometry`), on every layer it may have copper on.
+// Deliberate differences: geometry comes back as plain shapes in millimetres in the caller's frame, not as SHAPE objects. Arcs, circles in outlines, beziers and ellipses are flattened at the board's maximum error through `lf_geom::flatten`, the renderer's own cutting, beziers and ellipses in even steps. A custom pad isn't merged into one polygon: its anchor and each primitive come back as separate polygons (a segment, arc or bezier primitive as ovals along it, a circle as its outer edge, a rectangle or polygon as its outline without its stroke). A footprint's courtyard chains its shapes with KiCad's 0.02 mm epsilon, but a side whose shapes don't close comes back empty; the chaining and the holes are `crate::chain`'s. Its shapes are flattened on the board as the board outline's are (`crate::outline::flatten_shape`, each chord within the board's maximum error), so the two agree on the same curve, and a polygon shape gives its outlines without their holes. A text's box is measured with the stroke font, or from its cached outline glyphs when the cache matches the text shown. A text box is its drawn corners (`GetCorners`, turned by its text angle) at its border's width, where KiCad's effective shape is its unturned box and its text. A table is the box around all its cells' corners at its outside border's width, without its inner separators. A reference image is its turned quad rather than the axis-aligned box around it, and its size and resolution come from `crate::image_header`; one whose header can't be read (a format other than PNG or JPEG, or a broken file, which KiCad refuses to load) is a 10 mm square times its scale, the labelled outline the renderer draws for it. An image is approximate when `crate::image_decode` can't decode it within its limits, the check the renderer draws by. A barcode is its width-by-height quad, a stand-in (see `is_approximate`). Groups, generators and constraints have no geometry of their own (`none`). A drill map is the board outline it draws, moved by its offset, at the drill symbol width, as polygons without holes (an outline and its cutouts each a polygon); its marks on the holes aren't part of it. A dimension carries its value and units, and the shapes `lf_board::pcb_dimension_update` works out from it (its text is a separate item in KiCad's effective shape and isn't repeated here). A plated pad's shapes are on the copper layers it has copper on (`FlashLayer`), from the connectivity engine's answer an `Inspector` holds; without one (`item_geometry`), on every layer it may have copper on.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Item geometry: each item's exact shape, in millimetres in a coordinate frame.
@@ -16,8 +16,8 @@ use lf_board::pcb_text::{scaled_size, scaled_thickness};
 use lf_board::text_vars::{TextEnv, shown_text};
 use lf_board::{
     Barcode, Board, BoardChild, BoardItem, DimUnits, Dimension, DrillMap, EdaText, Flashing,
-    Footprint, ItemId, LayerSet, Pad, PcbLayerId, ReferenceImage, Shape, ShapeKind, Table, Text,
-    TextBox, Zone,
+    Footprint, ItemId, LayerSet, Pad, PadAttrib, PcbLayerId, ReferenceImage, Shape, ShapeKind,
+    Table, Text, TextBox, Zone,
 };
 use lf_geom::arc::calc_arc_center;
 use lf_geom::flatten::{arc_points, bezier_points, chain_points};
@@ -713,8 +713,9 @@ fn zone_geometry(
     }
 }
 
-/// `PAD::GetEffectiveShape` on each copper layer it has copper on (`has_copper`, which
-/// `PAD::FlashLayer` answers), layers with the same shape together, and the hole.
+/// `PAD::GetEffectiveShape` on each copper layer, layers with the same shape together, and
+/// the hole. A plated pad's are only on the layers it has copper on (`has_copper`, which
+/// `PAD::FlashLayer` answers); `GetEffectiveShape` asks it of no other pad.
 fn pad_geometry(
     ctx: &Ctx,
     pad: &Pad,
@@ -729,7 +730,7 @@ fn pad_geometry(
     } else {
         copper
             .iter()
-            .filter(|l| has_copper(**l))
+            .filter(|l| pad.attribute() != PadAttrib::Pth || has_copper(**l))
             .map(|l| (*l, vec![*l]))
             .collect()
     };
