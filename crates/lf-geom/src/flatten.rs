@@ -5,6 +5,7 @@
 //! Curves as straight pieces: arcs, beziers, ellipses, and chains and polygon sets that hold
 //! arcs. The renderer draws these points and the query core measures them, so the two agree.
 
+use crate::maths;
 use crate::shape_polygon::get_arc_to_segment_count;
 use crate::{EdaAngle, ShapeLineChain, ShapePolySet, Vector2I, ki_round};
 
@@ -38,8 +39,8 @@ impl ArcGeom {
     pub fn point_at(&self, t: f64) -> Point {
         let a = self.start + self.sweep * t;
         (
-            self.center.0 + self.radius * a.cos(),
-            self.center.1 + self.radius * a.sin(),
+            self.center.0 + self.radius * maths::cos(a),
+            self.center.1 + self.radius * maths::sin(a),
         )
     }
 
@@ -77,7 +78,7 @@ impl ArcGeom {
     /// between the ends, when it is the short way round from start to end.
     pub fn track(start: Point, mid: Point, end: Point) -> Option<ArcGeom> {
         let arc = ArcGeom::through(start, mid, end)?;
-        let angle = |p: Point| (p.1 - arc.center.1).atan2(p.0 - arc.center.0);
+        let angle = |p: Point| maths::atan2(p.1 - arc.center.1, p.0 - arc.center.0);
         // `EDA_ANGLE::Normalize180`: into (-180°, 180°].
         let half = |a: f64| {
             let pi = std::f64::consts::PI;
@@ -91,12 +92,12 @@ impl ArcGeom {
     /// The arc about a known `center` from `start` through `mid` to `end`. Equal ends make a
     /// full circle.
     pub fn around(center: Point, start: Point, mid: Point, end: Point) -> Option<ArcGeom> {
-        let radius = (start.0 - center.0).hypot(start.1 - center.1);
+        let radius = maths::hypot(start.0 - center.0, start.1 - center.1);
         if !positive(radius) || !radius.is_finite() {
             return None;
         }
         let tau = std::f64::consts::TAU;
-        let angle = |p: Point| (p.1 - center.1).atan2(p.0 - center.0);
+        let angle = |p: Point| maths::atan2(p.1 - center.1, p.0 - center.0);
         let a0 = angle(start);
         let span = (angle(end) - a0).rem_euclid(tau);
         let to_mid = (angle(mid) - a0).rem_euclid(tau);
@@ -189,7 +190,7 @@ pub fn poly_contours(set: &ShapePolySet, max_error: i32) -> Vec<Vec<Point>> {
 pub fn bezier_points(p: [Point; 4], max_error: i32) -> Vec<Point> {
     let hull: f64 = p
         .windows(2)
-        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+        .map(|w| maths::hypot(w[1].0 - w[0].0, w[1].1 - w[0].1))
         .sum();
     let steps = ((hull / f64::from(max_error.max(1))).sqrt().ceil() as usize).clamp(2, 512);
     (0..=steps)
@@ -227,13 +228,13 @@ pub fn ellipse_points(
     let (cr, sr) = {
         // `RotatePoint` turns counter-clockwise on a Y-down screen.
         let r = -rotation.0.to_radians();
-        (r.cos(), r.sin())
+        (maths::cos(r), maths::sin(r))
     };
     let count = if arc.is_some() { segs + 1 } else { segs };
     (0..count)
         .map(|k| {
             let t = (t0 + (t1 - t0) * k as f64 / segs as f64).to_radians();
-            let (x, y) = (a * t.cos(), b * t.sin());
+            let (x, y) = (a * maths::cos(t), b * maths::sin(t));
             (c.0 + x * cr - y * sr, c.1 + x * sr + y * cr)
         })
         .collect()

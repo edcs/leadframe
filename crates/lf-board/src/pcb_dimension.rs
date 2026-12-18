@@ -2,6 +2,7 @@
 // Deliberate differences: a dimension keeps the values its file holds and the ones `Update` works out that the file stores again: the measured value, the text and the text's place and angle. The shapes `Update` draws (extension lines, the crossbar with its knockout around the text, arrows) aren't kept, since no file stores them; `pcb_dimension_update` works them out when they are needed. A dimension on the board is moved but never turned or flipped, so `Rotate` and the board-level `Flip` aren't ported; a dimension in a footprint is moved, turned and flipped with its footprint. The user units a dimension in automatic mode takes are millimetres, which is what a board read from a file has. The text's size and thickness follow the footprint's scale as `PCB_TEXT::GetTextSize` and `GetTextThickness` do, though the footprint's scale isn't baked into other children.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use lf_geom::maths;
 use std::cmp::Ordering;
 
 use lf_geom::{
@@ -493,7 +494,7 @@ impl Dimension {
         let d = (e.0 - s.0, e.1 - s.1);
         let mut out = vec![s, e, d];
         let unit = |v: (f64, f64)| {
-            let len = v.0.hypot(v.1);
+            let len = maths::hypot(v.0, v.1);
             if len == 0.0 {
                 (0.0, 0.0)
             } else {

@@ -13,7 +13,7 @@ use lf_board::{
     Board, BoardItem, Flash, Flashing, Footprint, ItemId, LayerSet, PadAttrib, PcbLayerId, Track,
     UnconnectedLayerMode, effective_shape, pad_flashes, via_flashes,
 };
-use lf_geom::{Circle, Seg, Shape, Vector2I, ki_round};
+use lf_geom::{Circle, Seg, Shape, Vector2I, ki_round, maths};
 
 use crate::algo::{
     Algo, Build, Follow, Followed, flashes_conditionally, in_blocks, propagate_nets,
@@ -827,7 +827,7 @@ fn min_dist(board: &Board, item: &BoardItem, p: Vector2I) -> i32 {
             f64::from(q.x) - f64::from(p.x),
             f64::from(q.y) - f64::from(p.y),
         );
-        dx.hypot(dy) as i32
+        maths::hypot(dx, dy) as i32
     };
     match item {
         BoardItem::Track(track) => to(track.start).min(to(track.end)),

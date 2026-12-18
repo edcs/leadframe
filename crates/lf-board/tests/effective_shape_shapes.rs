@@ -9,6 +9,8 @@
 
 use std::path::Path;
 
+use lf_geom::maths;
+
 use lf_board::padstack::{DrillShape, PadShape};
 use lf_board::stroke_params::{LineEnding, LineEndingStyle, Stroke};
 use lf_board::{
@@ -187,7 +189,7 @@ fn a_circle_ending_is_a_closed_ring_of_points() {
     assert_eq!(parts.len(), 3);
     let (a, b) = (s.start, s.end);
     // The body is cut back by half the circle's 3 mm length at each end.
-    let len = f64::from(b.x - a.x).hypot(f64::from(b.y - a.y)).round();
+    let len = maths::hypot(f64::from(b.x - a.x), f64::from(b.y - a.y)).round();
     let dir = (f64::from(b.x - a.x) / len, f64::from(b.y - a.y) / len);
     let cut = |k: f64| v((dir.0 * k).round() as i32, (dir.1 * k).round() as i32);
     assert_eq!(
@@ -209,8 +211,9 @@ fn an_arc_with_arrows_is_cut_back_along_its_length() {
         Shape::Arc { arc, width } => {
             assert_eq!(*width, 600_000);
             // Three millimetres along the arc, which is a little less as a chord.
-            let chord =
-                |p: Vector2I, q: Vector2I| f64::from(p.x - q.x).hypot(f64::from(p.y - q.y)) / 1e6;
+            let chord = |p: Vector2I, q: Vector2I| {
+                maths::hypot(f64::from(p.x - q.x), f64::from(p.y - q.y)) / 1e6
+            };
             for d in [chord(arc.start, s.start), chord(arc.end, s.end)] {
                 assert!((2.9..3.0).contains(&d), "cut back by {d} mm");
             }
@@ -589,11 +592,11 @@ fn sector_chain(sweep: f64) -> ShapeLineChain {
 /// Whether a probe is clearly inside the sector, clearly outside, or too near an edge to say.
 fn sector_answer(sweep: f64, p: Vector2I) -> Option<bool> {
     let (x, y) = (f64::from(p.x) / 1e6, f64::from(p.y) / 1e6);
-    let r = x.hypot(y);
+    let r = maths::hypot(x, y);
     if (r - 10.0).abs() < 0.1 || r < 0.2 || x.abs() < 0.1 || y.abs() < 0.1 {
         return None;
     }
-    let mut angle = y.atan2(x).to_degrees();
+    let mut angle = maths::atan2(y, x).to_degrees();
     if angle < 0.0 {
         angle += 360.0;
     }

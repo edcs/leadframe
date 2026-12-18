@@ -17,7 +17,7 @@ use lf_board::{
     Shape as PcbShape, ShapeKind, Via, Zone, bounding_box, effective_shape,
 };
 use lf_geom::arc::calc_arc_center;
-use lf_geom::{BezierPoly, Shape, Vector2I, ki_round, polyline_of};
+use lf_geom::{BezierPoly, Shape, Vector2I, ki_round, maths, polyline_of};
 
 use crate::rtree::Bounds;
 use crate::zone_fill::ZoneFill;
@@ -469,7 +469,7 @@ pub(crate) fn connection_points(s: &PcbShape, max_error: i32) -> Vec<Vector2I> {
     }
     let v = Vector2I::new;
     let e = &s.ellipse;
-    let (phi_sin, phi_cos) = e.rotation.as_radians().sin_cos();
+    let (phi_sin, phi_cos) = maths::sin_cos(e.rotation.as_radians());
     match s.kind {
         ShapeKind::Circle => {
             // `GetRadius`: at least 1.
@@ -500,8 +500,8 @@ pub(crate) fn connection_points(s: &PcbShape, max_error: i32) -> Vec<Vector2I> {
         }
         ShapeKind::EllipseArc => {
             let at = |theta: f64| {
-                let lx = f64::from(e.major_radius) * theta.cos();
-                let ly = f64::from(e.minor_radius) * theta.sin();
+                let lx = f64::from(e.major_radius) * maths::cos(theta);
+                let ly = f64::from(e.minor_radius) * maths::sin(theta);
                 e.center
                     + v(
                         ki_round(lx * phi_cos - ly * phi_sin),

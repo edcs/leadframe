@@ -6,6 +6,7 @@
 
 use crate::angle::EdaAngle;
 use crate::box2::Box2I;
+use crate::maths;
 use crate::poly::ShapeLineChain;
 use crate::units::ki_round;
 use crate::vector::Vector2I;
@@ -92,8 +93,8 @@ impl ShapeEllipse {
     /// `updateCache`.
     fn update_cache(&mut self) {
         let rot_rad = self.rotation.as_radians();
-        self.sin_rot = rot_rad.sin();
-        self.cos_rot = rot_rad.cos();
+        self.sin_rot = maths::sin(rot_rad);
+        self.cos_rot = maths::cos(rot_rad);
     }
 
     /// `sweepRange`: the parameter range, in radians.
@@ -133,7 +134,7 @@ impl ShapeEllipse {
         let (sin, cos) = (self.sin_rot, self.cos_rot);
         let (x0, y0, x1, y1) = if self.is_arc {
             let eval = |theta: f64| {
-                let (ct, st) = (theta.cos(), theta.sin());
+                let (ct, st) = (maths::cos(theta), maths::sin(theta));
                 (a * ct * cos - b * st * sin, a * ct * sin + b * st * cos)
             };
             let (p0, p1) = (
@@ -142,8 +143,8 @@ impl ShapeEllipse {
             );
             let (mut x0, mut x1) = (p0.0.min(p1.0), p0.0.max(p1.0));
             let (mut y0, mut y1) = (p0.1.min(p1.1), p0.1.max(p1.1));
-            let theta_x = (-b * sin).atan2(a * cos);
-            let theta_y = (b * cos).atan2(a * sin);
+            let theta_x = maths::atan2(-b * sin, a * cos);
+            let theta_y = maths::atan2(b * cos, a * sin);
             let pi = std::f64::consts::PI;
             for c in [theta_x, theta_x + pi, theta_y, theta_y + pi] {
                 if self.is_angle_in_sweep(c) {
@@ -178,8 +179,8 @@ impl ShapeEllipse {
         let (sin_rot, cos_rot) = (self.sin_rot, self.cos_rot);
 
         let eval = move |theta: f64| -> Vector2I {
-            let lx = a * theta.cos();
-            let ly = b * theta.sin();
+            let lx = a * maths::cos(theta);
+            let ly = b * maths::sin(theta);
             let wx = lx * cos_rot - ly * sin_rot;
             let wy = lx * sin_rot + ly * cos_rot;
             Vector2I::new(ki_round(cx + wx), ki_round(cy + wy))

@@ -10,7 +10,7 @@ mod support;
 
 use lf_board::{Board, BoardItem, ItemId};
 use lf_connectivity::{Connectivity, End, Unconnected};
-use lf_geom::Vector2I;
+use lf_geom::{Vector2I, maths};
 use support::{board, footprint, id, line, pad, smd, square, track, vendor, via, zone};
 
 fn mm(v: f64) -> i32 {
@@ -422,7 +422,7 @@ fn lines_across_the_whole_range() {
     // The middle one is nearer each corner than the corners are to each other.
     assert_eq!(pairs(&b, 0..52), [(11, 51), (21, 51), (31, 51), (41, 51)]);
     let longest = c.unconnected().map(Unconnected::length).max();
-    let expected = (2146.0_f64.hypot(2147.0) * 1e6).round() as i64;
+    let expected = (maths::hypot(2146.0, 2147.0) * 1e6).round() as i64;
     assert!(
         longest.is_some_and(|l| (l - expected).abs() <= 1),
         "{longest:?}"

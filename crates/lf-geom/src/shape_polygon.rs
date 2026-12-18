@@ -6,6 +6,7 @@
 //! rectangles.
 
 use crate::arc::angle_of_vector;
+use crate::maths;
 use crate::{EdaAngle, Seg, Vector2I, ki_round};
 
 /// `RECT_CHAMFER_POSITIONS`: which corners of a rectangle are chamfered, as bits.
@@ -67,7 +68,7 @@ pub fn get_arc_to_segment_count(radius: i32, error_max: i32, arc_angle: f64) -> 
     // Error relative to the radius value.
     let rel_error = f64::from(error_max) / f64::from(radius);
     // Minimal arc increment in degrees.
-    let mut arc_increment = 180.0 / std::f64::consts::PI * (1.0 - rel_error).acos() * 2.0;
+    let mut arc_increment = 180.0 / std::f64::consts::PI * maths::acos(1.0 - rel_error) * 2.0;
     // Ensure a minimal arc increment reasonable value for a circle (360.0 degrees). For very
     // small radius values, this is mandatory.
     arc_increment = arc_increment.min(360.0 / MIN_SEGCOUNT_FOR_CIRCLE);
@@ -82,7 +83,7 @@ pub fn circle_to_end_segment_delta_radius(radius: i32, seg_count: i32) -> i32 {
     // The minimal seg count is 3, otherwise we cannot calculate the result.
     let seg_count = if seg_count <= 2 { 3 } else { seg_count };
     let alpha = std::f64::consts::PI / f64::from(seg_count);
-    ki_round((f64::from(radius) * (1.0 - 1.0 / alpha.cos())).abs())
+    ki_round((f64::from(radius) * (1.0 - 1.0 / maths::cos(alpha))).abs())
 }
 
 /// `rescale( a, b, c )`: `a * b / c`, rounded half away from zero, in wide integers.
@@ -97,7 +98,7 @@ fn rescale(a: i128, b: i128, c: i128) -> i128 {
 
 /// `VECTOR2I::EuclideanNorm`: the length, rounded to the nearest integer.
 fn euclidean_norm(v: Vector2I) -> i32 {
-    ki_round(f64::from(v.x).hypot(f64::from(v.y)))
+    ki_round(maths::hypot(f64::from(v.x), f64::from(v.y)))
 }
 
 /// `VECTOR2I::Perpendicular`.
@@ -316,8 +317,8 @@ fn corner_list_to_polygon(
                     + f64::from(incoming.y) * f64::from(outgoing.y);
                 let cos_den =
                     f64::from(euclidean_norm(incoming)) * f64::from(euclidean_norm(outgoing));
-                let angle = (cos_num / cos_den).acos();
-                tan_angle2 = ((std::f64::consts::PI - angle) / 2.0).tan();
+                let angle = maths::acos(cos_num / cos_den);
+                tan_angle2 = maths::tan((std::f64::consts::PI - angle) / 2.0);
                 end_angle = angle.to_degrees();
             }
 
@@ -455,7 +456,7 @@ pub fn transform_trapezoid_to_polygon(
             // A horizontal trapezoid.
             let slope = f64::from(delta_x) / f64::from(size.x);
             let y_shrink = ki_round(
-                f64::from(size.x).hypot(f64::from(delta_x)) * f64::from(inflate)
+                maths::hypot(f64::from(size.x), f64::from(delta_x)) * f64::from(inflate)
                     / f64::from(size.x),
             );
             size.y = 1.max(size.y.wrapping_add(y_shrink));
@@ -475,7 +476,7 @@ pub fn transform_trapezoid_to_polygon(
             // A vertical trapezoid.
             let slope = f64::from(delta_y) / f64::from(size.y);
             let x_shrink = ki_round(
-                f64::from(size.y).hypot(f64::from(delta_y)) * f64::from(inflate)
+                maths::hypot(f64::from(size.y), f64::from(delta_y)) * f64::from(inflate)
                     / f64::from(size.y),
             );
             size.x = 1.max(size.x.wrapping_add(x_shrink));
@@ -608,7 +609,7 @@ mod tests {
         assert_eq!(pts.len(), 32);
         // Every vertex is on the circle, so the error is inside.
         for p in pts {
-            let r = f64::from(p.x).hypot(f64::from(p.y));
+            let r = maths::hypot(f64::from(p.x), f64::from(p.y));
             assert!((r - 1e6).abs() <= 1.0);
         }
     }
@@ -667,8 +668,10 @@ mod tests {
             );
         }
         assert!(grown.iter().all(|p| {
-            let past = (f64::from(p.x.abs() - 1_000_000).max(0.0))
-                .hypot(f64::from(p.y.abs() - 500_000).max(0.0));
+            let past = maths::hypot(
+                f64::from(p.x.abs() - 1_000_000).max(0.0),
+                f64::from(p.y.abs() - 500_000).max(0.0),
+            );
             past <= 105_100.0
         }));
         let rounded =
@@ -699,7 +702,7 @@ mod tests {
             for i in 0..4 {
                 let (a, b) = (corners[i], corners[(i + 1) % 4]);
                 let (ux, uy) = (f64::from(b.x - a.x), f64::from(b.y - a.y));
-                let length = ux.hypot(uy);
+                let length = maths::hypot(ux, uy);
                 for p in &grown {
                     let (px, py) = (f64::from(p.x - a.x), f64::from(p.y - a.y));
                     let past = (px * uy - py * ux) / length;

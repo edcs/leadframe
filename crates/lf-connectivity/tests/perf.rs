@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use lf_board::{Board, BoardChild, BoardItem, ItemId};
 use lf_connectivity::{Connectivity, NetChange};
-use lf_geom::Vector2I;
+use lf_geom::{Vector2I, maths};
 
 const CEILING: Duration = Duration::from_millis(750);
 
@@ -134,7 +134,7 @@ fn interleaved_combs_build_in_time() {
         ("horizontal", 90.0),
         ("45 degree", 45.0),
     ] {
-        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (sin, cos) = maths::sin_cos(degrees.to_radians());
         let turned = |points: &[(f64, f64)]| -> Vec<(f64, f64)> {
             let to_nm = |v: f64| (v * 1e6).round() / 1e6;
             points

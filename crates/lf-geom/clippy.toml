@@ -1,0 +1,18 @@
+# The connectivity engine and the shapes it uses must give the same bits on the server and in the
+# browser, so their maths goes through `lf_geom::maths`, which is the same on every target.
+disallowed-methods = [
+    { path = "f64::sin", reason = "use lf_geom::maths::sin" },
+    { path = "f64::cos", reason = "use lf_geom::maths::cos" },
+    { path = "f64::sin_cos", reason = "use lf_geom::maths::sin_cos" },
+    { path = "f64::tan", reason = "use lf_geom::maths::tan" },
+    { path = "f64::asin", reason = "add it to lf_geom::maths" },
+    { path = "f64::acos", reason = "use lf_geom::maths::acos" },
+    { path = "f64::atan", reason = "add it to lf_geom::maths" },
+    { path = "f64::atan2", reason = "use lf_geom::maths::atan2" },
+    { path = "f64::hypot", reason = "use lf_geom::maths::hypot" },
+    { path = "f64::powf", reason = "use lf_geom::maths::pow" },
+    { path = "f64::exp", reason = "add it to lf_geom::maths" },
+    { path = "f64::ln", reason = "add it to lf_geom::maths" },
+    { path = "f64::log10", reason = "add it to lf_geom::maths" },
+    { path = "f64::cbrt", reason = "add it to lf_geom::maths" },
+]

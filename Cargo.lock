@@ -1058,6 +1058,9 @@ dependencies = [
 [[package]]
 name = "lf-geom"
 version = "0.0.0"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "lf-inspect"
