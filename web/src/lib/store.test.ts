@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { get } from 'svelte/store';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BoardStore } from './stores';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
@@ -251,6 +251,50 @@ describe('conditional commands', () => {
     store.handleFrame(set(3));
     await Promise.all([first, second]);
     expect(link.commands.map((c) => c.expected_revision)).toEqual([2, 3]);
+  });
+
+  describe('with a slow server', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    // Each result comes 600 ms after its command, past the wait for a change set, and no
+    // change set comes at all.
+    const slow = () => {
+      link.reply = (envelope) =>
+        new Promise((done) =>
+          setTimeout(() => done({ revision: Number(envelope.expected_revision) + 1, changed: [{}] }), 600),
+        );
+    };
+
+    it('turns twice for two quick presses', async () => {
+      store.handleFrame({ type: 'snapshot', board: 'x.kicad_pcb', revision: 2, text: '', text_variables: {} });
+      store.select('a');
+      slow();
+      const first = store.rotateSelected();
+      const second = store.rotateSelected();
+      await vi.advanceTimersByTimeAsync(5000);
+      await Promise.all([first, second]);
+      expect(link.commands.map((c) => [c.expected_revision, c.angle])).toEqual([
+        [2, 90],
+        [3, 180],
+      ]);
+    });
+
+    it('builds on the angle shown once the change set has come', async () => {
+      store.handleFrame({ type: 'snapshot', board: 'x.kicad_pcb', revision: 2, text: '', text_variables: {} });
+      store.select('a');
+      slow();
+      const first = store.rotateSelected();
+      await vi.advanceTimersByTimeAsync(1000);
+      await first;
+      // Someone else turned it further before the change set was shown.
+      viewer.footprintList[0].angle = 180;
+      store.handleFrame(set(3));
+      const second = store.rotateSelected();
+      await vi.advanceTimersByTimeAsync(1000);
+      await second;
+      expect(link.commands.map((c) => c.angle)).toEqual([90, -90]);
+    });
   });
 
   it('gives up waiting after a short time and uses the announced revision', async () => {
