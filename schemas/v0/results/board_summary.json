@@ -191,6 +191,12 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "unconnected": {
+      "description": "The number of missing connections: the lines KiCad's ratsnest draws, which `list_unconnected` lists.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
     }
   },
   "required": [
@@ -202,6 +208,7 @@
     "counts",
     "raw_nodes",
     "nets",
+    "unconnected",
     "aux_origin_mm",
     "grid_origin_mm",
     "project_loaded"

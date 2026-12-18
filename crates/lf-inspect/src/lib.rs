@@ -31,7 +31,11 @@ pub use geometry::{
 pub use hit::{Hit, HitOptions};
 pub use index::Inspector;
 pub use measure::{Delta, MeasureError, MeasureTarget, Measurement, anchor, measure};
-pub use nets::{NetInfo, NetList, net_list, net_list_with};
+pub use nets::{
+    ConnectedItem, ConnectedList, ConnectionError, NetInfo, NetList, UnconnectedEnd,
+    UnconnectedItem, UnconnectedList, connected_list, missing_connections, net_list, net_list_with,
+    pad_by_ref, unconnected_item, unconnected_list,
+};
 pub use outline::{
     BoardOutline, EdgeShape, Hole, HoleClass, HoleDrill, OpenSegment, Outline, OutlineError,
     OutlineOptions, board_outline, board_polygon_rings,

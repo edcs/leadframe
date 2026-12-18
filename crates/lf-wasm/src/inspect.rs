@@ -11,7 +11,8 @@ use lf_board::{Board, BoardItem, ItemId, Kiid, PcbLayerId};
 use lf_geom::{EdaAngle, Vector2I};
 use lf_inspect::{
     Frame, GeometryOptions, HitOptions, MeasureError, MeasureTarget, PointMm, Query, QueryError,
-    ResolvedFrame, SelectOptions, item_net, item_properties, kind_name, net_list_with,
+    ResolvedFrame, SelectOptions, item_net, item_properties, kind_name, missing_connections,
+    net_list_with, unconnected_item,
 };
 use lf_render::{Emphasis, HighContrast, LayerPreset, ViewOptions, ZoneDisplay};
 use serde::Deserialize;
@@ -296,6 +297,7 @@ pub fn nets_matching(replica: &Replica, contains: &str) -> Result<Value, String>
     let inspector = replica.scene().inspector(board);
     to_value(&net_list_with(
         board,
+        replica.connectivity(),
         |n| inspector.net_classes(n),
         None,
         Some(contains),
@@ -306,13 +308,35 @@ pub fn nets_matching(replica: &Replica, contains: &str) -> Result<Value, String>
 pub fn nets(replica: &Replica, filter: Option<&str>) -> Result<Value, String> {
     let board = replica.board();
     let inspector = replica.scene().inspector(board);
-    let list = net_list_with(board, |n| inspector.net_classes(n), filter, None);
+    let list = net_list_with(
+        board,
+        replica.connectivity(),
+        |n| inspector.net_classes(n),
+        filter,
+        None,
+    );
     if let Some(name) = filter
         && list.nets.is_empty()
     {
         return Err(format!("no net is called {name:?}"));
     }
     to_value(&list)
+}
+
+/// `list_unconnected`'s entries, every one, in page millimetres: the board's missing
+/// connections, or those of the net `net`, from the replica's own engine. A net the board
+/// lacks is an error.
+pub fn unconnected(replica: &Replica, net: Option<&str>) -> Result<Value, String> {
+    let board = replica.board();
+    let connectivity = replica.connectivity();
+    let inspector = replica.scene().inspector(board);
+    let page = Frame::default().resolve(board);
+    let lines = missing_connections(board, connectivity, net, None).map_err(|e| e.to_string())?;
+    let items: Vec<_> = lines
+        .iter()
+        .map(|line| unconnected_item(board, connectivity, inspector, line, &page))
+        .collect();
+    to_value(&items)
 }
 
 /// One end of a measurement: a point `[x, y]` or an item's UUID or footprint reference.

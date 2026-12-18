@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 pub use lf_inspect::frame::{BoxMm, PointMm, ResolvedFrame};
 pub use lf_inspect::{
-    BoardOutline, Found, FoundItem, Frame, Geometry, Measurement, NetInfo, NetList, Property,
+    BoardOutline, ConnectedItem, ConnectedList, Found, FoundItem, Frame, Geometry, Measurement,
+    NetInfo, NetList, Property, UnconnectedEnd, UnconnectedItem, UnconnectedList,
 };
 
 /// An open board. Returned by `open_board`, and listed by `list_open`.
@@ -109,6 +110,9 @@ pub struct BoardSummary {
     pub raw_nodes: usize,
     /// The number of nets.
     pub nets: usize,
+    /// The number of missing connections: the lines KiCad's ratsnest draws, which
+    /// `list_unconnected` lists.
+    pub unconnected: usize,
     pub aux_origin_mm: PointMm,
     pub grid_origin_mm: PointMm,
     pub project_loaded: bool,

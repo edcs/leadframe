@@ -636,8 +636,8 @@ async fn a_point_origin_off_the_board_is_invalid() {
 }
 
 /// Every command an older client knows, sent without a frame, answers with the same text it
-/// did before frames and the query commands came. `get_item` gains fields of its own, so its
-/// answer is compared without them. Set `LEADFRAME_BLESS=1` to write the expected answers.
+/// did before frames and the query commands came. `get_item` and `board_summary` gain fields
+/// of their own, so their answers are compared without them. Set `LEADFRAME_BLESS=1` to write the expected answers.
 #[tokio::test]
 async fn old_clients_unchanged() {
     let dir = scratch("old_clients_unchanged");
@@ -702,6 +702,11 @@ async fn old_clients_unchanged() {
             ] {
                 value.as_object_mut().unwrap().remove(key);
             }
+            text = value.to_string();
+        }
+        if tool == "board_summary" && !error {
+            let mut value: Value = serde_json::from_str(&text).unwrap();
+            value.as_object_mut().unwrap().remove("unconnected");
             text = value.to_string();
         }
         answers.push(json!({"tool": tool, "arguments": arguments, "text": text}));

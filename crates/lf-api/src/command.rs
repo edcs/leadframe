@@ -351,6 +351,68 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tolerance_mm: Option<f64>,
     },
+    /// List the board's missing connections: the lines of KiCad's ratsnest, each between two
+    /// parts of one net that copper doesn't join yet. They come in net-name order, then
+    /// shortest first, at most `limit` of them (500 by default, at most 10000), with `total`,
+    /// how many matched, and `truncated` true when more matched than `limit` let through.
+    ///
+    /// Each entry has its `net`, `length_mm` (the straight distance between its ends) and its
+    /// two ends, `from` and `to`. Each end has the item's `id`, `kind`, `ref` (`REF.PAD`, such
+    /// as `U3.2`, for a pad, else null), `position_mm`, where the line ends, and `layers`, in
+    /// the envelope's `frame`, which the result echoes with the `revision`.
+    ///
+    /// `net` keeps one net's; `footprint` keeps those with an end on one of its pads. Zone fills
+    /// count as they are: a fill that is out of date can leave a connection missing, or make
+    /// one.
+    ///
+    /// Errors: `not_found` (a net the board lacks, or no such footprint), `ambiguous_ref` (for
+    /// `footprint`), `invalid_argument` (a `limit` over 10000, or a `footprint` that names
+    /// another kind of item).
+    ListUnconnected {
+        /// One net's exact name: only its missing connections.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
+        /// A footprint, by UUID or by a reference designator only one footprint has: the
+        /// missing connections with an end on one of its pads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footprint: Option<String>,
+        /// The most entries to return: 500 by default, at most 10000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    /// List what an item is joined to through copper: a pad, track, arc, via, copper shape or
+    /// zone. It follows copper across nets, as KiCad's Select/Expand Connection does, so an
+    /// entry can be on another net than the item. It doesn't find shorts: two items that touch
+    /// but whose nets can't change, such as overlapping pads on different nets, aren't joined,
+    /// and nothing beyond either is found through them.
+    ///
+    /// `direct: true` gives only what touches the item, which includes the pads that a jumper
+    /// joins a pad to (a footprint's jumper pad groups, or its pads sharing a number when the
+    /// footprint says those are jumpers). `exclude_zones: true` follows no path through a zone
+    /// and lists no zone. Zone fills count as they are, even when out of date.
+    ///
+    /// Returns the item's UUID as `id`, the `revision`, `total`, `truncated` and `items`, at
+    /// most `limit` of them (500 by default, at most 10000), in the engine's order: zones,
+    /// then tracks, arcs and vias, then pads, then copper shapes. Each has its `id`, `kind`,
+    /// `ref` (`REF.PAD` for a pad, else null), `net` and `layers`.
+    ///
+    /// Errors: `not_found` (no such item, footprint or pad), `ambiguous_ref` (a reference more
+    /// than one footprint has, or a pad number two of its pads share; the message lists their
+    /// UUIDs), `invalid_argument` (an item of another kind, such as a footprint or a text, or a
+    /// `limit` over 10000).
+    ListConnected {
+        /// A UUID, or a pad as `REF.PAD`, such as `U3.2`, split at the last dot.
+        id: String,
+        /// Only what touches the item. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direct: Option<bool>,
+        /// Follow no path through a zone. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exclude_zones: Option<bool>,
+        /// The most items to return: 500 by default, at most 10000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
 }
 
 /// One end of a `measure`: a point or an item.
@@ -564,7 +626,22 @@ impl Command {
             Command::ListNets { .. } => "list_nets",
             Command::Measure { .. } => "measure",
             Command::BoardOutline { .. } => "board_outline",
+            Command::ListUnconnected { .. } => "list_unconnected",
+            Command::ListConnected { .. } => "list_connected",
         }
+    }
+
+    /// Whether the command changes the board: an edit, an undo or a redo, or a batch of edits.
+    pub fn edits(&self) -> bool {
+        matches!(
+            self,
+            Command::MoveFootprint { .. }
+                | Command::RotateFootprint { .. }
+                | Command::MoveGroup { .. }
+                | Command::Batch { .. }
+                | Command::Undo
+                | Command::Redo
+        )
     }
 
     /// Whether the command takes or returns coordinates, so that the envelope's `frame`
@@ -575,7 +652,7 @@ impl Command {
 }
 
 /// The commands the envelope's `frame` applies to; the rest ignore it.
-pub const FRAME_COMMANDS: [&str; 11] = [
+pub const FRAME_COMMANDS: [&str; 12] = [
     "board_summary",
     "list_footprints",
     "get_item",
@@ -587,6 +664,7 @@ pub const FRAME_COMMANDS: [&str; 11] = [
     "find_items",
     "measure",
     "board_outline",
+    "list_unconnected",
 ];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher

@@ -25,8 +25,9 @@ pub use dispatch::{Outcome, Workspace, board_info, locate_board, resolve, resolv
 pub use document::Document;
 pub use error::{ApiError, ErrorCode};
 pub use result::{
-    BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangedItem, FieldInfo, FootprintDetail,
-    FootprintList, FootprintSummary, FoundItems, Frame, ItemDetail, ItemSummary, LayerInfo,
-    Measured, Mutation, NetInfo, NetList, OpenBoards, OutlineResult, PadInfo, PointMm, ReadWarning,
-    RenderedPng, ResolvedFrame, Saved,
+    BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangedItem, ConnectedItem, ConnectedList,
+    FieldInfo, FootprintDetail, FootprintList, FootprintSummary, FoundItems, Frame, ItemDetail,
+    ItemSummary, LayerInfo, Measured, Mutation, NetInfo, NetList, OpenBoards, OutlineResult,
+    PadInfo, PointMm, ReadWarning, RenderedPng, ResolvedFrame, Saved, UnconnectedEnd,
+    UnconnectedItem, UnconnectedList,
 };

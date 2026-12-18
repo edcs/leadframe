@@ -16,8 +16,9 @@ use lf_board::{Board, BoardChild, BoardError, BoardItem, ItemId, Kiid};
 use lf_commit::{Change, Commit, Origin, apply, revert};
 use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
 use lf_inspect::{
-    Frame, GeometryOptions, HoleClass, KINDS, MeasureError, MeasureTarget, OutlineOptions, PointMm,
-    Query, QueryError, ResolvedFrame, board_outline, item_net, item_properties, net_list_with,
+    ConnectionError, Frame, GeometryOptions, HoleClass, KINDS, MeasureError, MeasureTarget,
+    OutlineOptions, PointMm, Query, QueryError, ResolvedFrame, board_outline, connected_list,
+    item_net, item_properties, net_list_with, pad_by_ref, unconnected_list,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -302,6 +303,12 @@ impl Document {
             return Err(ApiError::revision_mismatch(expected, current));
         }
 
+        // Anything but an edit answers for the board as it is, so the missing connections that
+        // edits left to be worked out are worked out first, once. Nothing is left after that.
+        if !command.edits() {
+            self.refresh_unconnected();
+        }
+
         // Commands without coordinates ignore the frame.
         let frame = frame.filter(|_| command.uses_frame());
         let at = InFrame::given(&self.board, frame)?;
@@ -309,7 +316,7 @@ impl Document {
             Command::OpenBoard { .. } | Command::ListOpen => Err(ApiError::unsupported(
                 "open_board and list_open go to the workspace, not to one board",
             )),
-            Command::BoardSummary => Ok((to_json(&self.summary(&at))?, None)),
+            Command::BoardSummary => Ok((to_json(&self.summary(&at)?)?, None)),
             Command::ListFootprints { filter } => {
                 Ok((to_json(&self.footprints(filter.as_deref(), &at))?, None))
             }
@@ -491,6 +498,7 @@ impl Document {
                 let inspector = self.inspector();
                 let list = net_list_with(
                     &self.board,
+                    self.unconnected_engine()?,
                     |n| inspector.net_classes(n),
                     net.as_deref(),
                     name_contains.as_deref(),
@@ -500,6 +508,54 @@ impl Document {
                 {
                     return Err(ApiError::not_found(format!("no net is called {name:?}")));
                 }
+                Ok((to_json(&list)?, None))
+            }
+            Command::ListUnconnected {
+                net,
+                footprint,
+                limit,
+            } => {
+                let pads = match footprint {
+                    Some(f) => match self.board.item(&self.resolve_footprint(&f)?) {
+                        Some(BoardItem::Footprint(fp)) => Some(fp.pads.iter().copied().collect()),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                let list = unconnected_list(
+                    &self.board,
+                    self.unconnected_engine()?,
+                    self.inspector(),
+                    net.as_deref(),
+                    pads.as_ref(),
+                    limit,
+                    self.revision(),
+                    (at.echo.unwrap_or_default(), &at.resolved),
+                )
+                .map_err(|e| connection_error(&e))?;
+                Ok((to_json(&list)?, None))
+            }
+            Command::ListConnected {
+                id,
+                direct,
+                exclude_zones,
+                limit,
+            } => {
+                let key = match pad_by_ref(&self.board, &id).map_err(|e| connection_error(&e))? {
+                    Some(pad) => pad,
+                    None => resolve(&self.board, &id)?,
+                };
+                let list = connected_list(
+                    &self.board,
+                    &self.connectivity,
+                    self.inspector(),
+                    &key,
+                    direct.unwrap_or(false),
+                    exclude_zones.unwrap_or(false),
+                    limit,
+                    self.revision(),
+                )
+                .map_err(|e| connection_error(&e))?;
                 Ok((to_json(&list)?, None))
             }
         }
@@ -864,7 +920,7 @@ impl Document {
         }
     }
 
-    fn summary(&self, at: &InFrame) -> BoardSummary {
+    fn summary(&self, at: &InFrame) -> Result<BoardSummary, ApiError> {
         let board = &self.board;
         let layers = board
             .layers
@@ -885,7 +941,7 @@ impl Document {
         }
         let aux = board.design_settings.aux_origin;
         let grid = board.design_settings.grid_origin;
-        BoardSummary {
+        Ok(BoardSummary {
             board: self.key.clone(),
             revision: self.revision(),
             dirty: self.dirty,
@@ -896,11 +952,12 @@ impl Document {
             raw_nodes: board.raw_node_count(),
             // The unconnected net (code 0, no name) isn't a net.
             nets: board.nets.iter().filter(|n| !n.name.is_empty()).count(),
+            unconnected: self.unconnected_engine()?.unconnected_count(),
             aux_origin_mm: at.resolved.to_frame(Vector2I::new(aux.0, aux.1)),
             grid_origin_mm: at.resolved.to_frame(Vector2I::new(grid.0, grid.1)),
             project_loaded: self.project.is_some(),
             frame: at.echo,
-        }
+        })
     }
 
     fn footprints(&self, filter: Option<&str>, at: &InFrame) -> FootprintList {
@@ -1093,6 +1150,20 @@ fn query_error(e: &QueryError) -> ApiError {
         }
         _ => ApiError::invalid(e.to_string()),
     }
+}
+
+/// A `list_unconnected` or `list_connected` that can't answer, as the error it gives.
+fn connection_error(e: &ConnectionError) -> ApiError {
+    let code = match e {
+        ConnectionError::LimitTooLarge(_) | ConnectionError::NotCopper(..) => {
+            ErrorCode::InvalidArgument
+        }
+        ConnectionError::UnknownNet(_) | ConnectionError::UnknownItem(_) => ErrorCode::NotFound,
+        ConnectionError::AmbiguousRef(..) | ConnectionError::SharedPadNumber(..) => {
+            ErrorCode::AmbiguousRef
+        }
+    };
+    ApiError::new(code, e.to_string())
 }
 
 fn board_error(e: &BoardError) -> ApiError {

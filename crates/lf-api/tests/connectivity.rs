@@ -479,3 +479,448 @@ fn get_item_lists_copper_layers() {
     let track = get_item(&mut ws, VIA_TRACK);
     assert!(track.get("copper_layers").is_none(), "{track}");
 }
+
+const PCBNEW_DATA: &str = "../../vendor/kicad/qa/data/pcbnew";
+
+/// A board from KiCad's test data, opened where it lies. Nothing here writes to it.
+fn vendor_board(file: &str) -> Workspace {
+    let mut ws = Workspace::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(PCBNEW_DATA));
+    run(&mut ws, Command::OpenBoard { path: file.into() }).unwrap();
+    ws
+}
+
+fn list_unconnected(net: Option<&str>, footprint: Option<&str>, limit: Option<usize>) -> Command {
+    Command::ListUnconnected {
+        net: net.map(str::to_string),
+        footprint: footprint.map(str::to_string),
+        limit,
+    }
+}
+
+fn list_connected(id: &str, direct: Option<bool>, exclude_zones: Option<bool>) -> Command {
+    Command::ListConnected {
+        id: id.into(),
+        direct,
+        exclude_zones,
+        limit: None,
+    }
+}
+
+/// The `ref`s of an entry's two ends.
+fn end_refs(item: &Value) -> [String; 2] {
+    ["from", "to"].map(|end| item[end]["ref"].as_str().unwrap_or("").to_string())
+}
+
+#[test]
+fn lists_every_missing_connection() {
+    let mut ws = vendor_board("issue16182.kicad_pcb");
+    let (list, set) = run(&mut ws, list_unconnected(None, None, None)).unwrap();
+    assert!(set.is_none());
+    assert_eq!(list["total"], 16, "{list}");
+    assert_eq!(list["truncated"], false);
+    assert_eq!(list["revision"], 0);
+    assert_eq!(
+        list["frame"],
+        serde_json::json!({"origin": "page", "y_up": false})
+    );
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 16);
+    let pair = items.iter().find(|item| {
+        let mut refs = end_refs(item);
+        refs.sort();
+        item["net"] == "GND" && refs == ["SW202.2", "U103.1"]
+    });
+    assert!(pair.is_some(), "{list}");
+    // In net-name order, then by length; each length is the straight line between the ends.
+    let keys: Vec<(String, f64)> = items
+        .iter()
+        .map(|i| {
+            (
+                i["net"].as_str().unwrap().to_string(),
+                i["length_mm"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        keys.is_sorted_by(|a, b| a.0 < b.0 || (a.0 == b.0 && a.1 <= b.1)),
+        "{keys:?}"
+    );
+    for item in items {
+        let at = |end: &str| {
+            let p = &item[end]["position_mm"];
+            (p["x"].as_f64().unwrap(), p["y"].as_f64().unwrap())
+        };
+        let ((x0, y0), (x1, y1)) = (at("from"), at("to"));
+        let length = item["length_mm"].as_f64().unwrap();
+        assert!(((x1 - x0).hypot(y1 - y0) - length).abs() < 1e-6, "{item}");
+        for end in ["from", "to"] {
+            assert!(item[end]["id"].is_string(), "{item}");
+            assert!(item[end]["kind"].is_string(), "{item}");
+            assert!(
+                !item[end]["layers"].as_array().unwrap().is_empty(),
+                "{item}"
+            );
+        }
+    }
+    // The board's count and each net's agree with the list.
+    let (summary, _) = run(&mut ws, Command::BoardSummary).unwrap();
+    assert_eq!(summary["unconnected"], 16);
+    let (nets, _) = run(
+        &mut ws,
+        Command::ListNets {
+            net: None,
+            name_contains: None,
+        },
+    )
+    .unwrap();
+    let gnd = nets["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["name"] == "GND")
+        .unwrap();
+    let on_gnd = items.iter().filter(|i| i["net"] == "GND").count();
+    assert_eq!(gnd["unconnected"], on_gnd);
+    let sum: u64 = nets["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["unconnected"].as_u64().unwrap())
+        .sum();
+    assert_eq!(sum, 16);
+}
+
+#[test]
+fn filters_by_net_and_by_footprint() {
+    let mut ws = vendor_board("issue16182.kicad_pcb");
+    let all = run(&mut ws, list_unconnected(None, None, None)).unwrap().0;
+    let all = all["items"].as_array().unwrap().clone();
+
+    let gnd = run(&mut ws, list_unconnected(Some("GND"), None, None))
+        .unwrap()
+        .0;
+    let expected: Vec<&Value> = all.iter().filter(|i| i["net"] == "GND").collect();
+    assert!(!expected.is_empty());
+    assert_eq!(gnd["total"], expected.len());
+    assert_eq!(
+        gnd["items"].as_array().unwrap().iter().collect::<Vec<_>>(),
+        expected
+    );
+
+    let u103 = run(&mut ws, list_unconnected(None, Some("U103"), None))
+        .unwrap()
+        .0;
+    let expected: Vec<&Value> = all
+        .iter()
+        .filter(|i| end_refs(i).iter().any(|r| r.starts_with("U103.")))
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(u103["total"], expected.len());
+    assert_eq!(
+        u103["items"].as_array().unwrap().iter().collect::<Vec<_>>(),
+        expected
+    );
+
+    // Both filters must hold.
+    let both = run(&mut ws, list_unconnected(Some("GND"), Some("U103"), None))
+        .unwrap()
+        .0;
+    assert!(
+        both["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["net"] == "GND" && end_refs(i).iter().any(|r| r.starts_with("U103.")))
+    );
+
+    let error = run(&mut ws, list_unconnected(Some("NO_SUCH_NET"), None, None)).unwrap_err();
+    assert_eq!(error.code, lf_api::ErrorCode::NotFound, "{error:?}");
+    let error = run(&mut ws, list_unconnected(None, Some("U999"), None)).unwrap_err();
+    assert_eq!(error.code, lf_api::ErrorCode::NotFound, "{error:?}");
+}
+
+#[test]
+fn limit_truncates_and_keeps_the_total() {
+    let mut ws = vendor_board("issue16182.kicad_pcb");
+    let all = run(&mut ws, list_unconnected(None, None, None)).unwrap().0;
+    let some = run(&mut ws, list_unconnected(None, None, Some(3)))
+        .unwrap()
+        .0;
+    assert_eq!(some["total"], 16);
+    assert_eq!(some["truncated"], true);
+    assert_eq!(
+        some["items"].as_array().unwrap()[..],
+        all["items"].as_array().unwrap()[..3]
+    );
+    let exact = run(&mut ws, list_unconnected(None, None, Some(16)))
+        .unwrap()
+        .0;
+    assert_eq!(exact["truncated"], false);
+    let error = run(&mut ws, list_unconnected(None, None, Some(10_001))).unwrap_err();
+    assert_eq!(error.code, lf_api::ErrorCode::InvalidArgument, "{error:?}");
+}
+
+/// A board with a path of copper and a zone; see the fixture.
+const COPPER_PATH: &str = "copper_path.kicad_pcb";
+const R1_PAD: u32 = 2;
+const R2_PAD: u32 = 4;
+const R6_PAD: u32 = 6;
+const R4_PAD: u32 = 8;
+const R5_PAD: u32 = 10;
+const J1_PADS: [u32; 2] = [12, 13];
+const JP1_PADS: [u32; 2] = [15, 16];
+const PATH_TRACK: u32 = 20;
+const PATH_VIA: u32 = 21;
+const PATH_ZONE: u32 = 30;
+const NOTE: u32 = 40;
+
+fn copper_path(name: &str) -> Workspace {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-connectivity")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(
+        fixture_path().with_file_name(COPPER_PATH),
+        dir.join(COPPER_PATH),
+    )
+    .unwrap();
+    let mut ws = Workspace::new(dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: COPPER_PATH.into(),
+        },
+    )
+    .unwrap();
+    ws
+}
+
+#[test]
+fn positions_are_in_the_frame() {
+    let mut ws = copper_path("positions_are_in_the_frame");
+    let page = run(&mut ws, list_unconnected(None, None, None)).unwrap().0;
+    assert_eq!(page["total"], 2, "{page}");
+    let frame: lf_api::Frame =
+        serde_json::from_value(serde_json::json!({"origin": "grid", "y_up": true})).unwrap();
+    let framed = ws
+        .execute(
+            Envelope::new(list_unconnected(None, None, None)).in_frame(frame),
+            agent(),
+        )
+        .unwrap()
+        .0;
+    assert_eq!(
+        framed["frame"],
+        serde_json::json!({"origin": "grid", "y_up": true})
+    );
+    // The grid origin is at (50, 60).
+    for (a, b) in page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(framed["items"].as_array().unwrap())
+    {
+        for end in ["from", "to"] {
+            let (p, f) = (&a[end]["position_mm"], &b[end]["position_mm"]);
+            assert_eq!(f["x"].as_f64().unwrap(), p["x"].as_f64().unwrap() - 50.0);
+            assert_eq!(f["y"].as_f64().unwrap(), 60.0 - p["y"].as_f64().unwrap());
+        }
+        assert_eq!(a["length_mm"], b["length_mm"]);
+    }
+    // R6's pad is 20 mm from R1's.
+    let a = &page["items"][0];
+    assert_eq!(a["net"], "A");
+    assert_eq!(a["length_mm"], 20.0);
+    assert!(end_refs(a).contains(&"R6.1".to_string()), "{a}");
+    assert!(
+        [&a["from"]["id"], &a["to"]["id"]].contains(&&Value::from(id(R6_PAD).to_string())),
+        "{a}"
+    );
+    assert_eq!(page["items"][1]["net"], "G");
+}
+
+/// The IDs a `list_connected` result lists, sorted.
+fn connected_ids(result: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn connected_follows_copper() {
+    let mut ws = copper_path("connected_follows_copper");
+    let pad = id(R1_PAD).to_string();
+    let all = run(&mut ws, list_connected(&pad, None, None)).unwrap().0;
+    assert_eq!(all["id"], pad);
+    assert_eq!(all["total"], 3);
+    assert_eq!(all["truncated"], false);
+    assert_eq!(
+        connected_ids(&all),
+        names(&[PATH_TRACK, PATH_VIA, R2_PAD]),
+        "{all}"
+    );
+    let r2 = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == id(R2_PAD).to_string())
+        .unwrap();
+    assert_eq!(r2["kind"], "pad");
+    assert_eq!(r2["ref"], "R2.1");
+    assert_eq!(r2["net"], "A");
+    assert_eq!(r2["layers"], serde_json::json!(["B.Cu"]));
+    let via = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == id(PATH_VIA).to_string())
+        .unwrap();
+    assert_eq!(via["kind"], "via");
+    assert_eq!(via["ref"], Value::Null);
+
+    let direct = run(&mut ws, list_connected(&pad, Some(true), None))
+        .unwrap()
+        .0;
+    assert_eq!(connected_ids(&direct), names(&[PATH_TRACK]), "{direct}");
+
+    // R4's pad reaches R5's through the zone alone.
+    let r4 = id(R4_PAD).to_string();
+    let through = run(&mut ws, list_connected(&r4, None, None)).unwrap().0;
+    assert_eq!(
+        connected_ids(&through),
+        names(&[PATH_ZONE, R5_PAD]),
+        "{through}"
+    );
+    let without = run(&mut ws, list_connected(&r4, None, Some(true)))
+        .unwrap()
+        .0;
+    assert_eq!(without["total"], 0, "{without}");
+    // The zone itself can be asked about.
+    let zone = run(
+        &mut ws,
+        list_connected(&id(PATH_ZONE).to_string(), None, None),
+    )
+    .unwrap()
+    .0;
+    assert_eq!(connected_ids(&zone), names(&[R4_PAD, R5_PAD]), "{zone}");
+
+    // Pads a jumper joins touch directly.
+    let jumper = id(JP1_PADS[0]).to_string();
+    let direct = run(&mut ws, list_connected(&jumper, Some(true), None))
+        .unwrap()
+        .0;
+    assert_eq!(connected_ids(&direct), names(&[JP1_PADS[1]]), "{direct}");
+
+    let limited = run(
+        &mut ws,
+        Command::ListConnected {
+            id: pad.clone(),
+            direct: None,
+            exclude_zones: None,
+            limit: Some(1),
+        },
+    )
+    .unwrap()
+    .0;
+    assert_eq!(limited["total"], 3);
+    assert_eq!(limited["truncated"], true);
+    assert_eq!(limited["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn connected_takes_ref_dot_pad() {
+    let mut ws = copper_path("connected_takes_ref_dot_pad");
+    let by_ref = run(&mut ws, list_connected("R1.1", None, None)).unwrap().0;
+    let by_id = run(&mut ws, list_connected(&id(R1_PAD).to_string(), None, None))
+        .unwrap()
+        .0;
+    assert_eq!(by_ref, by_id);
+    assert_eq!(by_ref["id"], id(R1_PAD).to_string());
+
+    // J1 has two pads numbered 1.
+    let error = run(&mut ws, list_connected("J1.1", None, None)).unwrap_err();
+    assert_eq!(error.code, lf_api::ErrorCode::AmbiguousRef, "{error:?}");
+    for pad in J1_PADS {
+        assert!(error.message.contains(&id(pad).to_string()), "{error:?}");
+    }
+    let error = run(&mut ws, list_connected(&id(NOTE).to_string(), None, None)).unwrap_err();
+    assert_eq!(error.code, lf_api::ErrorCode::InvalidArgument, "{error:?}");
+    let error = run(&mut ws, list_connected("R1", None, None)).unwrap_err();
+    assert_eq!(error.code, lf_api::ErrorCode::InvalidArgument, "{error:?}");
+    for unknown in ["00000000-0000-4000-8000-000000000099", "R9.1", "R1.7"] {
+        let error = run(&mut ws, list_connected(unknown, None, None)).unwrap_err();
+        assert_eq!(
+            error.code,
+            lf_api::ErrorCode::NotFound,
+            "{unknown}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_board_with_no_nets_lists_nothing() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-connectivity/a_board_with_no_nets_lists_nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("bare.kicad_pcb"),
+        r#"(kicad_pcb (version 20240108) (generator "test") (generator_version "8.0")
+  (general (thickness 1.6) (legacy_teardrops no))
+  (paper "A4")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0))
+  (segment (start 10 10) (end 20 10) (width 0.25) (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000000001"))
+)"#,
+    )
+    .unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "bare.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let list = run(&mut ws, list_unconnected(None, None, None)).unwrap().0;
+    assert_eq!(list["total"], 0);
+    assert_eq!(list["items"], serde_json::json!([]));
+    let summary = run(&mut ws, Command::BoardSummary).unwrap().0;
+    assert_eq!(summary["unconnected"], 0);
+}
+
+#[test]
+fn counts_follow_a_move() {
+    let mut ws = opened("counts_follow_a_move");
+    let count = |ws: &mut Workspace| -> (u64, u64, u64) {
+        let summary = run(ws, Command::BoardSummary).unwrap().0;
+        let nets = run(
+            ws,
+            Command::ListNets {
+                net: Some("D".into()),
+                name_contains: None,
+            },
+        )
+        .unwrap()
+        .0;
+        let list = run(ws, list_unconnected(Some("D"), None, None)).unwrap().0;
+        (
+            summary["unconnected"].as_u64().unwrap(),
+            nets["nets"][0]["unconnected"].as_u64().unwrap(),
+            list["total"].as_u64().unwrap(),
+        )
+    };
+    let (before, on_d, listed) = count(&mut ws);
+    assert_eq!((on_d, listed), (0, 0));
+    // R4's pad leaves the zone's fill.
+    run(&mut ws, mv("R4", 162.0, 130.0)).unwrap();
+    assert_eq!(count(&mut ws), (before + 1, 1, 1));
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(count(&mut ws), (before, 0, 0));
+}

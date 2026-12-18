@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "ConnectedItem": {
+      "description": "An item that copper joins to the one asked about.",
+      "properties": {
+        "id": {
+          "description": "The item's UUID.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The item's kind, as `find_items` names it.",
+          "type": "string"
+        },
+        "layers": {
+          "description": "The layers the item is on, as `find_items` gives them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "net": {
+          "description": "Its net, which can differ from the net of the item asked about.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ref": {
+          "description": "For a pad, `REF.PAD`, such as `U3.2`; null for anything else.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "layers"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `list_connected`.",
+  "properties": {
+    "id": {
+      "description": "The UUID of the item asked about.",
+      "type": "string"
+    },
+    "items": {
+      "description": "In the order of KiCad's connectivity engine: zones, then tracks, arcs and vias, then pads, then copper shapes.",
+      "items": {
+        "$ref": "#/$defs/ConnectedItem"
+      },
+      "type": "array"
+    },
+    "revision": {
+      "description": "The board's revision the items were found in.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "total": {
+      "description": "How many items are joined to it, `limit` aside.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "truncated": {
+      "description": "More were joined than `limit` let through.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "revision",
+    "id",
+    "total",
+    "truncated",
+    "items"
+  ],
+  "title": "ConnectedList",
+  "type": "object"
+}

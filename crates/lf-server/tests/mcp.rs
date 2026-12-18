@@ -234,7 +234,7 @@ async fn the_tool_list_matches_the_schema_files() {
     let index = read("index.json");
     let commands = index["commands"].as_array().unwrap();
     assert_eq!(tools.len(), commands.len());
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 19);
     for (tool, command) in tools.iter().zip(commands) {
         assert_eq!(tool["name"], command["name"]);
         assert_eq!(tool["description"], command["description"]);
@@ -258,6 +258,63 @@ async fn the_tool_list_matches_the_schema_files() {
         );
     }
     assert!(tools.iter().any(|t| t["name"] == "render_png"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_connectivity_tools_answer_with_structured_content() {
+    let dir = scratch("the_connectivity_tools_answer_with_structured_content");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::connect(server.local_addr(), "t").await;
+    let reply = mcp.rpc("tools/list", json!({})).await;
+    let tools = reply["result"]["tools"].as_array().unwrap().clone();
+    let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap().clone();
+    let unconnected = tool("list_unconnected");
+    for field in ["net", "footprint", "limit", "frame"] {
+        assert!(
+            unconnected["inputSchema"]["properties"][field].is_object(),
+            "{field}"
+        );
+    }
+    let connected = tool("list_connected");
+    for field in ["id", "direct", "exclude_zones", "limit"] {
+        assert!(
+            connected["inputSchema"]["properties"][field].is_object(),
+            "{field}"
+        );
+    }
+    assert_eq!(connected["inputSchema"]["required"], json!(["id"]));
+    let description = connected["description"].as_str().unwrap();
+    assert!(description.contains("across nets"), "{description}");
+    assert!(description.contains("doesn't find shorts"), "{description}");
+
+    let opened = mcp.call("open_board", json!({"path": BOARD})).await;
+    assert_eq!(opened["isError"], false, "{opened}");
+    let result = mcp.call("list_unconnected", json!({"limit": 2})).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let list = &result["structuredContent"];
+    assert_eq!(list, &text_json(&result));
+    assert!(list["total"].is_u64(), "{list}");
+    assert!(list["items"].as_array().unwrap().len() <= 2);
+    let summary = mcp.call("board_summary", json!({})).await;
+    assert_eq!(summary["structuredContent"]["unconnected"], list["total"]);
+
+    // A pad by `REF.PAD`: the first footprint's first pad.
+    let footprints = mcp.call("list_footprints", json!({})).await;
+    let first = &footprints["structuredContent"]["footprints"][0];
+    let item = mcp.call("get_item", json!({"id": first["id"]})).await;
+    let pad = &item["structuredContent"]["footprint"]["pads"][0];
+    let name = format!(
+        "{}.{}",
+        first["reference"].as_str().unwrap(),
+        pad["number"].as_str().unwrap()
+    );
+    let result = mcp.call("list_connected", json!({"id": name})).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let list = &result["structuredContent"];
+    assert_eq!(list, &text_json(&result));
+    assert_eq!(list["id"], pad["id"]);
+    assert!(list["total"].is_u64(), "{list}");
     server.shutdown().await;
 }
 
@@ -436,7 +493,7 @@ async fn the_bridge_relays_initialize_and_tools_list() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "leadframe");
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 19);
     assert_eq!(lines[2]["result"]["isError"], false);
 
     // A server that isn't there gives the client an error for its request, not silence.
