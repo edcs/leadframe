@@ -213,6 +213,12 @@ pub struct ItemDetail {
     /// The classes of the item's net, for an item that carries a net.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub net_classes: Option<Vec<String>>,
+    /// For a pad or a via, the copper layers it really has copper on. One that removes its
+    /// unused layers has none on a layer where nothing connects to it, though it is still on
+    /// that layer (`layers` in `find_items` lists it there). An unplated pad no bigger than its
+    /// round or oval hole has none, though its geometry keeps its shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copper_layers: Option<Vec<String>>,
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,

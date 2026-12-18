@@ -296,13 +296,7 @@ fn draw_pad_netname(
     // `PAD::IsNoConnectPad` and `PAD::IsFreePad` mark the pad whatever `m_NetNames` says.
     if is_no_connect(pad) {
         netname = "x".to_string();
-    } else if pad
-        .net
-        .as_deref()
-        .map(short_netname)
-        .is_some_and(|s| s.starts_with("unconnected-("))
-        && pad.pin_type == "free"
-    {
+    } else if pad.is_free_pad() {
         netname = "*".to_string();
     }
     if ctx.options.hide_pad_numbers {

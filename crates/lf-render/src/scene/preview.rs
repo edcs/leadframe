@@ -466,7 +466,8 @@ impl Scene {
         self.preview_draws += 1;
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
-        let mut ctx = Context::new(board, &vars, &drill, self.options);
+        let options = self.options.clone();
+        let mut ctx = Context::new(board, &vars, &drill, &options);
         if let Some(display) = self.names.take_display() {
             let _ = ctx.display_names.set(display);
         }

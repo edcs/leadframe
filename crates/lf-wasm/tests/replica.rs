@@ -1130,3 +1130,45 @@ fn a_change_set_that_brings_two_nets_numbers_them_as_the_server_does() {
     assert_eq!(lines(replica.connectivity()), lines(&engine));
     assert_eq!(lines(&engine).len(), 2);
 }
+
+/// The browser's `describe` gives the copper layers the server's `get_item` gives, when the
+/// board opens and after an edit.
+#[test]
+fn describe_lists_the_copper_layers_get_item_does() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "unused_layers.kicad_pcb");
+    let ids = [1, 2, 11, 12].map(|n| format!("00000000-0000-4000-8000-{n:012}"));
+    let check = |pair: &mut Pair, when: &str| {
+        for id in &ids {
+            let (server, _) = pair
+                .ws
+                .execute(
+                    Envelope::new(Command::GetItem {
+                        id: id.clone(),
+                        include_fill: None,
+                    }),
+                    agent(),
+                )
+                .unwrap();
+            let browser = lf_wasm::inspect::describe(&pair.replica, id, "").unwrap();
+            assert_eq!(
+                browser.get("copper_layers"),
+                server.get("copper_layers"),
+                "{id} {when}"
+            );
+            // Pads and vias have the field; the track has none.
+            let is_track = id.ends_with("000000000002");
+            assert_eq!(browser.get("copper_layers").is_none(), is_track, "{id}");
+        }
+    };
+    check(&mut pair, "on open");
+    // H1's plated pad onto the via's track on In1.Cu.
+    assert!(
+        pair.edit(Command::MoveFootprint {
+            id: "H1".into(),
+            x: 102.0,
+            y: 100.0,
+        })
+        .is_some()
+    );
+    check(&mut pair, "after the move");
+}

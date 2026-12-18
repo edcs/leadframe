@@ -316,7 +316,7 @@ fn map_is_hit_at_its_marks_and_nowhere_else() {
     let offset = Vector2I::new(mm_to_iu(50.0), mm_to_iu(40.0));
     set_map(&mut board, &id, |m| m.offset = offset);
     let mut inspector = inspector;
-    inspector.update(&board, &[id]);
+    inspector.update(&board, &lf_board::Flashing::default(), &[id]);
     assert!(!map_hit(&inspector, &board, &id, hole));
     assert!(map_hit(&inspector, &board, &id, hole + offset));
 }
@@ -575,7 +575,7 @@ fn moving_a_map_updates_the_hole_view_bounds() {
 
     let offset = Vector2I::new(mm_to_iu(100.0), mm_to_iu(80.0));
     set_map(&mut board, &id, |m| m.offset = offset);
-    inspector.update(&board, &[id]);
+    inspector.update(&board, &lf_board::Flashing::default(), &[id]);
 
     // The layer set has not changed, only the offset, and the placements have to notice that
     // or the marks are culled where they now are; the map is hit there too.

@@ -934,6 +934,10 @@ export type ItemDetail = {
    * True when the shape is a stand-in: a barcode, a reference image that isn't a PNG or JPEG it can decode (one too large included), drawn as a labelled outline, or text in an outline font the file doesn't carry, measured with the stroke font.
    */
   approximate?: boolean | null;
+  /**
+   * For a pad or a via, the copper layers it really has copper on. One that removes its unused layers has none on a layer where nothing connects to it, though it is still on that layer (`layers` in `find_items` lists it there). An unplated pad no bigger than its round or oval hole has none, though its geometry keeps its shape.
+   */
+  copper_layers?: string[] | null;
   footprint?: FootprintDetail | null;
   /**
    * The frame the coordinates are in, when the command was given one.

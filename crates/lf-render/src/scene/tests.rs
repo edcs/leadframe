@@ -207,13 +207,13 @@ fn a_drill_map_follows_the_board_outline() {
     // The 0.2 mm outline round a 20 mm board moved 100 mm right.
     assert!((right(&scene).unwrap() - 120.1).abs() < 1e-4);
     board.replace_item(&id(1), edge_rect(30.0)).unwrap();
-    scene.update_items(&board, &[id(1)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(1)]);
     assert!((right(&scene).unwrap() - 130.1).abs() < 1e-4);
     // A renderer reads the change from the scene's generation.
     assert_ne!(scene.generation(), built);
     // With no closed outline the map draws nothing.
     board.remove_item(&id(1));
-    scene.update_items(&board, &[id(1)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(1)]);
     assert_eq!(right(&scene), None);
 }
 
@@ -247,17 +247,17 @@ fn holes_redraw_their_marks_when_the_map_or_the_hole_changes() {
     // No map, no marks.
     assert_eq!(centre(&scene), None);
     board.add_item(id(2), map(50.0)).unwrap();
-    scene.update_items(&board, &[id(2)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(2)]);
     assert_eq!(centre(&scene), Some((60.0, 0.0)));
     // Moving the map moves every mark; moving the hole moves its own.
     board.replace_item(&id(2), map(20.0)).unwrap();
-    scene.update_items(&board, &[id(2)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(2)]);
     assert_eq!(centre(&scene), Some((30.0, 0.0)));
     board.replace_item(&id(1), via(5.0)).unwrap();
-    scene.update_items(&board, &[id(1)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(1)]);
     assert_eq!(centre(&scene), Some((25.0, 0.0)));
     board.remove_item(&id(2));
-    scene.update_items(&board, &[id(2)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(2)]);
     assert_eq!(centre(&scene), None);
 }
 
@@ -412,12 +412,12 @@ fn an_image_is_redrawn_only_when_it_changes() {
     let stamp = scene.images()[0].stamp;
     assert_eq!(scene.images()[0].opacity, 0.5);
     assert_eq!(&scene.images()[0].rgba[..4], &[0, 128, 255, 255]);
-    scene.update_items(&board, &[id(2)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(2)]);
     assert_eq!(scene.images()[0].stamp, stamp);
-    scene.update_items(&board, &[id(1)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(1)]);
     assert_ne!(scene.images()[0].stamp, stamp);
     board.remove_item(&id(1));
-    scene.update_items(&board, &[id(1)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(1)]);
     assert!(scene.images().is_empty());
 }
 
@@ -657,7 +657,7 @@ fn a_decode_is_kept_while_an_image_uses_it() {
         .unwrap();
     let mut scene = Scene::build(&board);
     let first = scene.images()[0].rgba.clone();
-    scene.update_items(&board, &[id(1)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(1)]);
     assert!(std::sync::Arc::ptr_eq(&first, &scene.images()[0].rgba));
     // Rebuilt for new variables, the scene keeps its decodes.
     let vars = std::collections::BTreeMap::from([("A".to_string(), "1".to_string())]);
@@ -665,7 +665,7 @@ fn a_decode_is_kept_while_an_image_uses_it() {
     assert!(std::sync::Arc::ptr_eq(&first, &scene.images()[0].rgba));
     assert_eq!(scene.decoded.len(), 1);
     board.remove_item(&id(1));
-    scene.update_items(&board, &[id(1)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(1)]);
     assert!(scene.decoded.is_empty());
 }
 
@@ -991,7 +991,7 @@ fn names_follow_edits_and_zoom() {
     board
         .set_footprint_position(&fp_id, pt(15.0, 10.0))
         .expect("the footprint moves");
-    scene.update_items(&board, &[fp_id]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[fp_id]);
     let after = bounds_mm(&scene, RenderLayer::PadFrNetnames).expect("pad 1's names");
     assert!(
         (after[0] - before[0] - 5.0).abs() < 1e-3,
@@ -1371,7 +1371,7 @@ fn edit_during_job_names_current() {
     };
     t.start = pt(0.0, 35.0);
     t.end = pt(100.0, 35.0);
-    scene.update_items(&board, &[track]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[track]);
     step_to_idle(&mut scene, &board, std::time::Duration::ZERO);
     let mut fresh = Scene::build(&board);
     fresh.lay_out_now(&board, viewport, scale);
@@ -1491,7 +1491,7 @@ fn repeated_edits_during_job_still_finish() {
         };
         t.start = Vector2I::new(start.x, start.y + dy);
         t.end = Vector2I::new(end.x, end.y + dy);
-        scene.update_items(&board, &[track]);
+        scene.update_items(&board, &lf_board::Flashing::default(), &[track]);
         if scene.step_pieces(&board, pieces) == super::StepResult::Swapped {
             steps = Some(i + 1);
             break;
@@ -1500,7 +1500,7 @@ fn repeated_edits_during_job_still_finish() {
     let steps = steps.unwrap_or_else(|| panic!("the layout never finished in {limit} steps"));
     println!("swapped after {steps} edited steps of {pieces} pieces");
     let mut fresh = base.clone();
-    fresh.update_items(&board, &[track]);
+    fresh.update_items(&board, &lf_board::Flashing::default(), &[track]);
     fresh.lay_out_now(&board, viewport, scale);
     assert!(live_names(&scene) == live_names(&fresh));
 }
@@ -1665,7 +1665,7 @@ fn moving_a_footprint_keeps_marks_equal_to_rebuild() {
         board
             .set_footprint_position(&fp, Vector2I::new(at.x + mm_to_iu(1.5), at.y))
             .expect("the move fits");
-        scene.update_items(&board, &[fp]);
+        scene.update_items(&board, &lf_board::Flashing::default(), &[fp]);
         assert_marks_match_rebuild(&scene, &board);
     }
 }
@@ -1703,7 +1703,7 @@ fn resizing_a_hole_reassigns_symbols() {
 
     // The largest becomes the smallest: every group's mark moves up one.
     board.replace_item(&id(3), via(10.0, 0.1)).unwrap();
-    scene.update_items(&board, &[id(3)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(3)]);
     assert_marks_match_rebuild(&scene, &board);
     assert_eq!([1, 2, 3].map(|n| shape_of(&scene, n)), [1, 2, 0]);
     // The other 0.3 mm via shares its group, so its mark moved with it.
@@ -1711,13 +1711,13 @@ fn resizing_a_hole_reassigns_symbols() {
 
     // A hole added in the middle, a hole removed, and one that joins an existing group.
     board.add_item(id(5), via(20.0, 0.25)).unwrap();
-    scene.update_items(&board, &[id(5)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(5)]);
     assert_marks_match_rebuild(&scene, &board);
     board.remove_item(&id(1));
-    scene.update_items(&board, &[id(1)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(1)]);
     assert_marks_match_rebuild(&scene, &board);
     board.replace_item(&id(5), via(20.0, 0.3)).unwrap();
-    scene.update_items(&board, &[id(5)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(5)]);
     assert_marks_match_rebuild(&scene, &board);
     assert_eq!(
         scene.drill.entries(&id(5))[0].symbol,
@@ -1812,7 +1812,8 @@ impl HoleBoard {
     /// Reports a change to `ids` and checks the marks against a rebuild.
     fn changed(&mut self, ids: &[u8]) {
         let ids: Vec<Kiid> = ids.iter().map(|n| id(*n)).collect();
-        self.scene.update_items(&self.board, &ids);
+        self.scene
+            .update_items(&self.board, &lf_board::Flashing::default(), &ids);
         assert_marks_match_rebuild(&self.scene, &self.board);
     }
 
@@ -2338,4 +2339,103 @@ fn back_view_outline_text_box_reflects_its_glyphs() {
             );
         }
     }
+}
+
+/// A four-layer board with a through via at the origin that removes its unused inner layers,
+/// a track of its net on In1.Cu ending at `track_y` mm below it (0 ends on the via), and a
+/// track of another net on In2.Cu a millimetre to its right.
+fn unused_layers_board(track_y: f64) -> Board {
+    let text = format!(
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")
+         (general (thickness 1.6)) (paper \"A4\")
+         (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal)
+                 (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+         (via (at 0 0) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\")
+              (remove_unused_layers yes) (keep_end_layers yes) (net \"A\")
+              (uuid \"00000000-0000-4000-8000-000000000001\"))
+         (segment (start 0 {track_y}) (end 5 {track_y}) (width 0.2) (layer \"In1.Cu\") (net \"A\")
+              (uuid \"00000000-0000-4000-8000-000000000002\"))
+         (segment (start 1 0) (end 5 0) (width 0.2) (layer \"In2.Cu\") (net \"B\")
+              (uuid \"00000000-0000-4000-8000-000000000003\")))"
+    );
+    lf_pcb_io::read_board(&text).expect("the board reads")
+}
+
+fn unused_layers_id(n: u32) -> Kiid {
+    Kiid::parse(&format!("00000000-0000-4000-8000-{n:012}")).unwrap()
+}
+
+/// Whether the via draws a ring on `layer`.
+fn has_ring(scene: &Scene, layer: PcbLayerId) -> bool {
+    scene
+        .mesh(RenderLayer::ViaCopper(layer))
+        .is_some_and(|m| !triangles_of(m, unused_layers_id(1)).is_empty())
+}
+
+fn flashing_scene(board: &Board, c: &lf_connectivity::Connectivity) -> Scene {
+    Scene::build_with_options(
+        board,
+        &std::collections::BTreeMap::new(),
+        super::SceneOptions {
+            flashing: c.flashing().clone(),
+            ..super::SceneOptions::default()
+        },
+    )
+}
+
+const IN2_CU: PcbLayerId = PcbLayerId(6);
+
+#[test]
+fn an_unused_ring_is_not_drawn() {
+    let board = unused_layers_board(0.0);
+    let c = lf_connectivity::Connectivity::build(&board);
+    let scene = flashing_scene(&board, &c);
+    for layer in [PcbLayerId::F_CU, PcbLayerId::IN1_CU, PcbLayerId::B_CU] {
+        assert!(has_ring(&scene, layer), "{layer:?}");
+    }
+    assert!(!has_ring(&scene, IN2_CU));
+}
+
+#[test]
+fn the_ring_comes_back_when_a_track_arrives() {
+    let mut board = unused_layers_board(10.0);
+    let mut c = lf_connectivity::Connectivity::build(&board);
+    let mut scene = flashing_scene(&board, &c);
+    assert!(!has_ring(&scene, PcbLayerId::IN1_CU));
+
+    let track = unused_layers_id(2);
+    board.move_items(&[track], pt(0.0, -10.0)).unwrap();
+    c.update(&board, &[track]);
+    let mut ids = vec![track];
+    ids.extend(c.take_flash_changes());
+    assert_eq!(ids, [track, unused_layers_id(1)]);
+    scene.update_items(&board, c.flashing(), &ids);
+    assert!(has_ring(&scene, PcbLayerId::IN1_CU));
+    assert!(!has_ring(&scene, IN2_CU));
+}
+
+#[test]
+fn a_dragged_via_keeps_its_rings_until_the_drop() {
+    let mut board = unused_layers_board(0.0);
+    let mut c = lf_connectivity::Connectivity::build(&board);
+    let mut scene = flashing_scene(&board, &c);
+    let via = unused_layers_id(1);
+    // Dragged off its track, the copy keeps the ring on In1.Cu.
+    scene.set_preview(&board, &[via], pt(0.0, -10.0));
+    let in1 = RenderLayer::ViaCopper(PcbLayerId::IN1_CU);
+    let copy = |scene: &Scene| {
+        let p = scene.preview().unwrap();
+        p.mesh(in1)
+            .is_some_and(|m| !triangles_of(m, via).is_empty())
+    };
+    assert!(copy(&scene));
+    // The drop: the ring goes once the change arrives.
+    scene.clear_preview();
+    board.move_items(&[via], pt(0.0, -10.0)).unwrap();
+    c.update(&board, &[via]);
+    let mut ids = vec![via];
+    ids.extend(c.take_flash_changes());
+    scene.update_items(&board, c.flashing(), &ids);
+    assert!(!has_ring(&scene, PcbLayerId::IN1_CU));
+    assert!(has_ring(&scene, PcbLayerId::F_CU));
 }

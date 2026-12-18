@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw for PCB_TRACK, PCB_ARC, PCB_VIA, PAD, PCB_SHAPE and ZONE; getLineThickness), pcbnew/pad.cpp (PAD::ViewGetLayers, PAD::FlashLayer), pcbnew/pcb_track.cpp (PCB_VIA::ViewGetLayers, PCB_TRACK::ViewGetLayers), pcbnew/zone.cpp (ZONE::ViewGetLayers), include/advanced_config.h and common/advanced_config.cpp (m_HoleWallThickness, m_HoleWallPaintingMultiplier) @ 2608f6001b
-// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the drill marks of the holes it touches again (when the board has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; of the generators, only a via-stitching area draws anything of its own (its outline). A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Dashed and dotted lines are cut by the `dashes` module, hatch fills aren't drawn, and line endings are drawn by the `line_ending` module. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. FlashLayer has no connectivity: a pad or via whose unconnected layers are removed keeps its outer layers and drops the inner ones. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt. A drag preview draws moved copies of the dragged items into meshes of its own (the `preview` module), leaving the scene's as they are, where KiCad's move tool moves the items themselves.
+// Deliberate differences: the scene holds triangles, one mesh per drawing layer, rather than GAL calls, so curves are cut into straight pieces at the board's maximum error. Text, fields and dimension text are drawn by the `text` module, a dimension's shapes by the `dimension` module, text boxes, tables and drill charts by the `table` module, and points, targets, drill maps and the drill marks pads and vias draw for them by the `marker` module. Every update resolves the drill marks of the holes it touches again (when the board has a drill map) and draws again the pads and vias whose marks changed, where KiCad rebuilds its cache when the board's drill generation moves. Pad numbers and the net names of pads, vias and tracks are drawn by the `netname` module for the view `Scene::set_view` gives, each item's tagged with its level of detail. Reference images are drawn by the `image` module, each decode kept by a hash of the image's bytes until no image on the board uses it, and barcodes by the `barcode` module; of the generators, only a via-stitching area draws anything of its own (its outline). A drill map is drawn again whenever what an update rebuilds drew on Edge.Cuts, where KiCad watches the board outline's generation. Dashed and dotted lines are cut by the `dashes` module, hatch fills aren't drawn, and line endings are drawn by the `line_ending` module. A zone's outline is stroked on a layer of its own (a rule area's on another), and a teardrop's fill too, so the zone display mode can move or hide them without a rebuild; zone hatch lines aren't drawn. Each footprint child's triangles are filed under its own id as well as the footprint's, and the scene keeps the net of each item on copper, so a selection or net highlight picks them out without a rebuild. Blind and buried via holes draw in one colour rather than KiCad's two half circles, and a via's solder-mask opening takes the board's mask expansion, as no DRC rules are evaluated. A pad's or via's copper layers (`FlashLayer`) are the connectivity engine's answer the scene is given (`SceneOptions::flashing`); what an update doesn't draw again keeps the layers it was drawn with, so a dragged item keeps its own until the drop. A footprint's drawings are tessellated in its library frame and then moved, so a footprint scaled differently along its axes stretches its line widths too. Bezier curves and ellipses are cut into even steps. A removed item's triangles are blanked in place and compacted later, rather than the layer being rebuilt. A drag preview draws moved copies of the dragged items into meshes of its own (the `preview` module), leaving the scene's as they are, where KiCad's move tool moves the items themselves.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The scene: a triangle mesh per drawing layer, built from the board model, with a record
@@ -9,11 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use lf_board::padstack::{
-    DrillShape, PadShape, UnconnectedLayerMode, is_back_layer, is_front_layer,
-};
+use lf_board::padstack::{PadShape, is_back_layer, is_front_layer};
 use lf_board::{
-    Board, BoardChild, BoardItem, FillMode, Footprint, ItemId, LayerSet, Pad, PadAttrib,
+    Board, BoardChild, BoardItem, FillMode, Flashing, Footprint, ItemId, LayerSet, Pad, PadAttrib,
     PcbLayerId, Shape, ShapeKind, TitleBlock, Track, Via, Zone, ZoneBorderDisplayStyle,
 };
 mod barcode;
@@ -376,15 +374,16 @@ pub struct Scene {
     /// A stamp taken whenever the scene may have changed, from the same counter as the mesh
     /// stamps, so no two scenes or states share one.
     generation: u64,
-    options: SceneOptions,
+    /// Shared with the contexts that draw, so they needn't copy the flashing.
+    options: Arc<SceneOptions>,
     /// The drag preview, if one is set.
     preview: Option<Preview>,
     /// How many times preview copies have been drawn.
     preview_draws: u64,
 }
 
-/// Ways a scene may draw other than as KiCad's view does.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Ways a scene may draw other than as KiCad's view does, and the connectivity it draws with.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SceneOptions {
     /// Draw as KiCad's plotter does where it differs from the view, for comparing with a plot;
     /// the editor never sets it. The plot opens the solder mask over a pad by its mask margin
@@ -402,6 +401,10 @@ pub struct SceneOptions {
     /// via still shows the copper layers it spans. Change it with
     /// [`Scene::set_via_net_names`].
     pub hide_via_net_names: bool,
+    /// The copper layers of the pads and vias whose copper depends on what connects to them,
+    /// from the connectivity engine (`Connectivity::flashing`). A pad or via it doesn't hold
+    /// has copper on every layer it may have it on. [`Scene::update_items`] keeps it current.
+    pub flashing: Flashing,
 }
 
 impl Scene {
@@ -424,7 +427,7 @@ impl Scene {
         text_variables: &BTreeMap<String, String>,
         options: SceneOptions,
     ) -> Scene {
-        Scene::build_with_cache(board, text_variables, HashMap::new(), options)
+        Scene::build_with_cache(board, text_variables, HashMap::new(), Arc::new(options))
     }
 
     /// Builds the scene, reusing the decoded images in `decoded`; those no image on the board
@@ -433,7 +436,7 @@ impl Scene {
         board: &Board,
         text_variables: &BTreeMap<String, String>,
         decoded: HashMap<u64, Arc<Decoded>>,
-        options: SceneOptions,
+        options: Arc<SceneOptions>,
     ) -> Scene {
         let mut scene = Scene {
             generation: next_stamp(),
@@ -456,7 +459,8 @@ impl Scene {
         };
         let vars = scene.text_variables.clone();
         let drill = scene.drill.clone();
-        let ctx = Context::new(board, &vars, &drill, scene.options);
+        let options = scene.options.clone();
+        let ctx = Context::new(board, &vars, &drill, &options);
         for child in &board.children {
             if let BoardChild::Item(id) = child {
                 scene.add_owner(&ctx, *id);
@@ -494,7 +498,7 @@ impl Scene {
             let decoded = std::mem::take(&mut self.decoded);
             let view = self.names.view();
             let preview = self.preview.take();
-            *self = Scene::build_with_cache(board, text_variables, decoded, self.options);
+            *self = Scene::build_with_cache(board, text_variables, decoded, self.options.clone());
             self.preview = preview;
             if let Some(mut inspector) = inspector {
                 inspector.set_text_variables(board, text_variables.clone());
@@ -535,12 +539,17 @@ impl Scene {
     /// footprint only. An id may be a top-level item or a footprint's child (which rebuilds the
     /// whole footprint), and may name an item that is new or has gone.
     ///
+    /// `flashing` is the connectivity engine's after the change: `ids` should name the pads
+    /// and vias whose copper layers it changed (`Connectivity::take_flash_changes`) as well.
+    /// What is drawn again takes its copper layers from it; the rest, a preview's copies
+    /// included, keeps those it was drawn with.
+    ///
     /// When the update commits a previewed move, call [`Scene::clear_preview`] first: a
     /// preview left set reads its copies again from the moved board and moves the items twice.
-    pub fn update_items(&mut self, board: &Board, ids: &[ItemId]) {
+    pub fn update_items(&mut self, board: &Board, flashing: &Flashing, ids: &[ItemId]) {
         self.generation = next_stamp();
         if let Some(inspector) = self.inspector.get_mut() {
-            inspector.update(board, ids);
+            inspector.update(board, flashing, ids);
         }
         let mut owners = BTreeSet::new();
         let mut unknown = Vec::new();
@@ -614,6 +623,20 @@ impl Scene {
             }
         }
 
+        // What is drawn again takes its copper layers from the engine.
+        let options = Arc::make_mut(&mut self.options);
+        for id in ids {
+            options.flashing.copy_from(flashing, id);
+        }
+        for owner in &owners {
+            options.flashing.copy_from(flashing, owner);
+            if let Some(BoardItem::Footprint(fp)) = board.item(owner) {
+                for pad in &fp.pads {
+                    options.flashing.copy_from(flashing, pad);
+                }
+            }
+        }
+
         let mut touched = self.redraw(board, &owners);
         // A drill map draws the board outline, so it is drawn again when Edge.Cuts change.
         if touched.contains(&RenderLayer::Board(PcbLayerId::EDGE_CUTS)) {
@@ -639,7 +662,7 @@ impl Scene {
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
         self.names
-            .refresh(&Context::new(board, &vars, &drill, self.options));
+            .refresh(&Context::new(board, &vars, &drill, &self.options));
         self.refresh_preview(board);
     }
 
@@ -697,7 +720,7 @@ impl Scene {
     }
 
     fn step_until(&mut self, board: &Board, now: &dyn Fn() -> f64, deadline: f64) -> StepResult {
-        let ctx = Context::new(board, &self.text_variables, &self.drill, self.options);
+        let ctx = Context::new(board, &self.text_variables, &self.drill, &self.options);
         if let Some(display) = self.names.take_display() {
             let _ = ctx.display_names.set(display);
         }
@@ -749,13 +772,14 @@ impl Scene {
         {
             return false;
         }
-        self.options.hide_pad_numbers = hide_numbers;
-        self.options.hide_pad_net_names = hide_names;
+        let options = Arc::make_mut(&mut self.options);
+        options.hide_pad_numbers = hide_numbers;
+        options.hide_pad_net_names = hide_names;
         self.names.forget_pads();
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
         self.names
-            .refresh(&Context::new(board, &vars, &drill, self.options));
+            .refresh(&Context::new(board, &vars, &drill, &self.options));
         self.generation = next_stamp();
         self.refresh_preview(board);
         true
@@ -767,13 +791,13 @@ impl Scene {
         if self.options.hide_via_net_names == !net_names {
             return false;
         }
-        self.options.hide_via_net_names = !net_names;
+        Arc::make_mut(&mut self.options).hide_via_net_names = !net_names;
         // Vias note themselves as pads do, so this lays their names out again too.
         self.names.forget_pads();
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
         self.names
-            .refresh(&Context::new(board, &vars, &drill, self.options));
+            .refresh(&Context::new(board, &vars, &drill, &self.options));
         self.generation = next_stamp();
         self.refresh_preview(board);
         true
@@ -826,7 +850,8 @@ impl Scene {
         }
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
-        let ctx = Context::new(board, &vars, &drill, self.options);
+        let options = self.options.clone();
+        let ctx = Context::new(board, &vars, &drill, &options);
         for owner in top_level {
             let drawn = self.add_owner(&ctx, owner);
             touched.extend(drawn);
@@ -845,6 +870,7 @@ impl Scene {
         self.inspector.get_or_init(|| {
             Inspector::with_text_variables(
                 board,
+                &self.options.flashing,
                 NetSettings::default(),
                 self.text_variables.clone(),
             )
@@ -1178,7 +1204,7 @@ struct Context<'a> {
     drill: &'a marker::DrillMarks,
     /// The nets' display names, worked out the first time a net name is drawn.
     display_names: std::cell::OnceCell<netname::DisplayNames>,
-    options: SceneOptions,
+    options: &'a SceneOptions,
     /// Items drawn in place of the board's: a drag preview's moved copies.
     moved: Option<&'a HashMap<ItemId, BoardItem>>,
     /// The offset the moved copies are drawn at, which their holes' drill marks, resolved on
@@ -1191,7 +1217,7 @@ impl<'a> Context<'a> {
         board: &'a Board,
         variables: &'a BTreeMap<String, String>,
         drill: &'a marker::DrillMarks,
-        options: SceneOptions,
+        options: &'a SceneOptions,
     ) -> Context<'a> {
         let mut enabled = LayerSet::new();
         for (layer, _) in board.layers.iter() {
@@ -1503,21 +1529,6 @@ fn draw_track(ctx: &Context, sink: &mut Sink, track: &Track, mid: Option<Vector2
     netname::note_track(sink, track, mid);
 }
 
-/// `PCB_VIA::FlashLayer` without connectivity.
-fn via_flashes(via: &Via, layer: PcbLayerId) -> bool {
-    let (top, bottom) = via.layer_pair();
-    match via.padstack.unconnected_layer_mode {
-        UnconnectedLayerMode::KeepAll => true,
-        UnconnectedLayerMode::StartEndOnly => layer == top || layer == bottom,
-        UnconnectedLayerMode::RemoveAll | UnconnectedLayerMode::RemoveExceptStartAndEnd => {
-            layer == top
-                || layer == bottom
-                || layer == PcbLayerId::F_CU
-                || layer == PcbLayerId::B_CU
-        }
-    }
-}
-
 /// `draw( const PCB_VIA* )`: the annular ring on each copper layer it flashes, the mask
 /// opening on each side it isn't tented, the hole wall and the hole.
 fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
@@ -1526,8 +1537,9 @@ fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
     // project file's class assignments aren't part of the board model.
     let netclass = &ctx.board.design_settings.net_settings.default_netclass;
     let drill = f64::from(via.drill_value((netclass.via_drill, netclass.microvia_drill)));
+    let has_copper = ctx.options.flashing.via_copper(&sink.item, via);
     for layer in via.copper_layers(ctx.copper_count) {
-        if !ctx.enabled.contains(layer) || !via_flashes(via, layer) {
+        if !ctx.enabled.contains(layer) || !has_copper(layer) {
             continue;
         }
         let width = f64::from(via.width(layer));
@@ -1583,41 +1595,13 @@ fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
     });
 }
 
-/// `PAD::FlashLayer` without connectivity, for a copper layer.
-fn pad_flashes_copper(pad: &Pad, layer: PcbLayerId, t: Option<&TransformTrs>) -> bool {
-    match pad.attribute() {
-        PadAttrib::Npth => {
-            let shape = pad.shape(layer);
-            let size = pad.size(layer, t);
-            let drill = pad.drill_size(t);
-            let centred = pad.offset(layer, t) == Vector2I::new(0, 0);
-            let hole = pad.padstack.drill.shape;
-            !(centred
-                && ((shape == PadShape::Circle && hole == DrillShape::Circle && drill.x >= size.x)
-                    || (shape == PadShape::Oval
-                        && hole == DrillShape::Oblong
-                        && drill.x >= size.x
-                        && drill.y >= size.y)))
-        }
-        PadAttrib::Pth => match pad.padstack.unconnected_layer_mode {
-            UnconnectedLayerMode::KeepAll => true,
-            UnconnectedLayerMode::StartEndOnly => {
-                layer == pad.padstack.drill.start || layer == pad.padstack.drill.end
-            }
-            UnconnectedLayerMode::RemoveAll | UnconnectedLayerMode::RemoveExceptStartAndEnd => {
-                layer == PcbLayerId::F_CU || layer == PcbLayerId::B_CU
-            }
-        },
-        _ => true,
-    }
-}
-
 /// `draw( const PAD* )`: the hole and its wall, the shape on each copper layer it flashes,
 /// and the shape on its technical layers, grown by the paste margin on paste layers.
 fn draw_pad(ctx: &Context, sink: &mut Sink, pad: &Pad, fp: Option<&Footprint>) {
     let t = fp.map(|f| f.transform);
     let t = t.as_ref();
     let layers = pad.layer_set();
+    let has_copper = ctx.options.flashing.pad_copper(&sink.item, pad, t);
     // The holes and copper drawn make the pad's box, which places its number and net name.
     let outer = sink
         .extent
@@ -1652,7 +1636,7 @@ fn draw_pad(ctx: &Context, sink: &mut Sink, pad: &Pad, fp: Option<&Footprint>) {
 
     // Copper.
     for layer in (LayerSet(layers.0 & LayerSet::all_cu_mask().0 & ctx.enabled.0)).seq() {
-        if pad_flashes_copper(pad, layer, t) {
+        if has_copper(layer) {
             draw_pad_shape(
                 ctx,
                 sink,
@@ -1688,7 +1672,7 @@ fn draw_pad(ctx: &Context, sink: &mut Sink, pad: &Pad, fp: Option<&Footprint>) {
             && pad.attribute() == PadAttrib::Pth
             && layer != PcbLayerId::F_MASK
             && layer != PcbLayerId::B_MASK
-            && !pad_flashes_copper(pad, cu, t)
+            && !has_copper(cu)
         {
             continue;
         }

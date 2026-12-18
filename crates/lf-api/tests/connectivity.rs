@@ -391,3 +391,91 @@ fn a_change_set_lists_the_nets_the_board_gained() {
     assert!(next.nets.is_empty());
     assert!(serde_json::to_value(&next).unwrap().get("nets").is_none());
 }
+
+/// A four-layer board with a via that removes its unused inner layers, and a track on In1.Cu
+/// that ends on it.
+const UNUSED_LAYERS: &str = "unused_layers.kicad_pcb";
+const VIA: u32 = 1;
+const VIA_TRACK: u32 = 2;
+/// H1's plated pad, which removes its unused layers and nothing connects to.
+const HOLE_PAD: u32 = 11;
+/// H1's unplated hole, as big as its pad.
+const HOLE: u32 = 12;
+
+fn unused_layers(name: &str) -> Workspace {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-connectivity")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(
+        fixture_path().with_file_name(UNUSED_LAYERS),
+        dir.join(UNUSED_LAYERS),
+    )
+    .unwrap();
+    let mut ws = Workspace::new(dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: UNUSED_LAYERS.into(),
+        },
+    )
+    .unwrap();
+    ws
+}
+
+fn get_item(ws: &mut Workspace, n: u32) -> Value {
+    run(
+        ws,
+        Command::GetItem {
+            id: id(n).to_string(),
+            include_fill: None,
+        },
+    )
+    .unwrap()
+    .0
+}
+
+#[test]
+fn get_item_lists_copper_layers() {
+    let mut ws = unused_layers("get_item_lists_copper_layers");
+    let via = get_item(&mut ws, VIA);
+    assert_eq!(
+        via["copper_layers"],
+        serde_json::json!(["F.Cu", "B.Cu", "In1.Cu"])
+    );
+    // `layers` keeps its meaning: the via is still found on a layer it has no copper on.
+    let found = run(
+        &mut ws,
+        Command::FindItems {
+            kinds: Some(vec!["via".into()]),
+            layers: Some(vec!["In2.Cu".into()]),
+            nets: None,
+            footprint: None,
+            text: None,
+            area: None,
+            limit: None,
+        },
+    )
+    .unwrap()
+    .0;
+    assert_eq!(found["items"][0]["id"], id(VIA).to_string());
+    assert_eq!(
+        found["items"][0]["layers"],
+        serde_json::json!(["F.Cu", "B.Cu", "In1.Cu", "In2.Cu"])
+    );
+    // A plated pad that removes its unused layers, with nothing connected, keeps its outer
+    // copper; an unplated hole as big as its pad has none, as KiCad draws none for it.
+    let pad = get_item(&mut ws, HOLE_PAD);
+    assert_eq!(pad["copper_layers"], serde_json::json!(["F.Cu", "B.Cu"]));
+    let hole = get_item(&mut ws, HOLE);
+    assert_eq!(hole["copper_layers"], serde_json::json!([]));
+    // `geometry` still gives the hole its shape on its copper layers.
+    assert!(
+        !hole["geometry"]["shapes"].as_array().unwrap().is_empty(),
+        "{hole}"
+    );
+    // A track has no `copper_layers`.
+    let track = get_item(&mut ws, VIA_TRACK);
+    assert!(track.get("copper_layers").is_none(), "{track}");
+}

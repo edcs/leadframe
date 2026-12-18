@@ -308,6 +308,39 @@ impl Flashing {
         self.layers.get(id).copied()
     }
 
+    /// Takes `other`'s layers for `id`, or forgets them when `other` has none.
+    pub fn copy_from(&mut self, other: &Flashing, id: &ItemId) {
+        match other.get(id) {
+            Some(layers) => self.set(*id, layers),
+            None => self.remove(id),
+        }
+    }
+
+    /// Whether the pad `id` has copper on a copper layer: one layer of
+    /// [`Flashing::copper_layers`] at a time, without building the set, and `id` looked up once.
+    /// `fp` is its footprint's transform.
+    pub fn pad_copper<'a>(
+        &self,
+        id: &ItemId,
+        pad: &'a Pad,
+        fp: Option<&'a TransformTrs>,
+    ) -> impl Fn(PcbLayerId) -> bool + 'a {
+        let set = self.get(id);
+        move |layer| match set {
+            Some(on) => on.contains(layer),
+            None => pad_flashes(pad, fp, layer, || true),
+        }
+    }
+
+    /// [`Flashing::pad_copper`] for a via.
+    pub fn via_copper<'a>(&self, id: &ItemId, via: &'a Via) -> impl Fn(PcbLayerId) -> bool + 'a {
+        let set = self.get(id);
+        move |layer| match set {
+            Some(on) => on.contains(layer),
+            None => via_flashes(via, layer, || true),
+        }
+    }
+
     /// The copper layers `id` really has copper on. A pad or via missing from the map gets
     /// every layer it may flash, `aOnlyCheckIfPermitted`.
     pub fn copper_layers(&self, board: &Board, id: &ItemId) -> LayerSet {

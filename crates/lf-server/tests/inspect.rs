@@ -693,7 +693,13 @@ async fn old_clients_unchanged() {
         let mut text = text.replace(root, "$ROOT");
         if tool == "get_item" && !error {
             let mut value: Value = serde_json::from_str(&text).unwrap();
-            for key in ["geometry", "properties", "approximate", "net_classes"] {
+            for key in [
+                "geometry",
+                "properties",
+                "approximate",
+                "net_classes",
+                "copper_layers",
+            ] {
                 value.as_object_mut().unwrap().remove(key);
             }
             text = value.to_string();

@@ -963,6 +963,9 @@ fn check_board(
     let bytes = fs::read(&path).map_err(|e| format!("reading it: {e}"))?;
     let text = String::from_utf8(bytes.clone()).map_err(|e| format!("not UTF-8: {e}"))?;
     let mut board = lf_pcb_io::read_board(&text).map_err(|e| format!("reading it: {e}"))?;
+    // KiCad builds the board's connectivity when it loads it, and draws a pad's or via's
+    // copper where that has it.
+    let (connectivity, _) = lf_connectivity::Connectivity::load(&mut board);
     // As `PCB_PLOTTER` does before it plots: KiCad's picture shows generated tables rebuilt.
     board.refresh_generated_tables();
     tally
@@ -996,6 +999,7 @@ fn check_board(
         text_variables,
         theme: offscreen::coverage_theme(),
         as_plotted: true,
+        flashing: connectivity.flashing().clone(),
         ..Options::default()
     };
     let mut scene = offscreen::scene(&board, &opts);
