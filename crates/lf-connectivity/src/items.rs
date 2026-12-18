@@ -42,6 +42,8 @@ pub(crate) enum NodeKind {
     Zone {
         layer: PcbLayerId,
         fill: Arc<ZoneFill>,
+        /// Its place among the zone's islands on the layer.
+        island: u32,
     },
     Pad,
     Track,
@@ -76,6 +78,28 @@ pub(crate) struct Node {
     /// `m_connected`: the nodes it touches, and the pads a jumper joins it to, in order of rank.
     /// A jumper pad can be among its own, as in KiCad.
     pub contacts: Vec<u32>,
+}
+
+impl Node {
+    /// The node without its contacts.
+    pub fn detached(&self) -> Node {
+        Node {
+            id: self.id,
+            footprint: self.footprint,
+            kind: self.kind.clone(),
+            rank: self.rank,
+            valid: self.valid,
+            can_change_net: self.can_change_net,
+            free_pad: self.free_pad,
+            net: self.net,
+            start_layer: self.start_layer,
+            end_layer: self.end_layer,
+            layers: self.layers,
+            bounds: self.bounds,
+            anchors: self.anchors.clone(),
+            contacts: Vec::new(),
+        }
+    }
 }
 
 /// `CopperLayerToOrdinal`: a layer that isn't copper gives 0.
@@ -354,6 +378,7 @@ impl Source<'_> {
         node.kind = NodeKind::Zone {
             layer,
             fill: Arc::new(fill),
+            island: self.island.map_or(0, |(_, i)| i as u32),
         };
     }
 }

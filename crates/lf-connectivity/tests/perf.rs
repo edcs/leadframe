@@ -4,7 +4,9 @@
 
 //! In a release build, the contacts of VCU118 and of vme-wren must be found, and their nets
 //! spread, well within the time a board takes to load, and be the same for any number of
-//! threads. Large fills with many teeth must not take long either.
+//! threads. Large fills with many teeth must not take long either, moving a small part must be
+//! followed quickly, and taking away or putting back the largest part must not look through the
+//! whole board for each pad.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -12,10 +14,22 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use lf_board::Board;
+use std::collections::HashMap;
+
+use lf_board::{Board, BoardChild, BoardItem, ItemId};
 use lf_connectivity::{Connectivity, NetChange};
+use lf_geom::Vector2I;
 
 const CEILING: Duration = Duration::from_millis(750);
+
+/// The median time to follow the move of a small part.
+const COMMIT_CEILING: Duration = Duration::from_millis(50);
+
+/// The median time, on one thread, to follow the largest part of a board taken away or put
+/// back. It guards against looking through the whole board for each pad again. Most of the time
+/// goes on the missing connections of every net the part touches, which KiCad works out again
+/// too.
+const WHOLE_PART_CEILING: Duration = Duration::from_millis(250);
 
 const BOARDS: [&str; 2] = [
     "qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
@@ -147,5 +161,189 @@ fn interleaved_combs_build_in_time() {
             cfg!(debug_assertions) || degrees == 45.0 || elapsed < CEILING,
             "{label} teeth took {elapsed:?}"
         );
+    }
+}
+
+/// A part and the nets of its two pads.
+type TwoPads = (ItemId, [String; 2]);
+
+/// The parts with two pads that have copper, in the board's order, and how many pads each net
+/// has.
+fn two_pad_parts(board: &Board) -> (Vec<TwoPads>, HashMap<String, usize>) {
+    let mut pads_on: HashMap<String, usize> = HashMap::new();
+    let mut parts = Vec::new();
+    for child in &board.children {
+        let BoardChild::Item(id) = child else {
+            continue;
+        };
+        let Some(BoardItem::Footprint(fp)) = board.item(id) else {
+            continue;
+        };
+        let nets: Vec<String> = fp
+            .pads
+            .iter()
+            .filter_map(|p| board.item(p))
+            .filter(|p| matches!(p, BoardItem::Pad(pad) if pad.layer_set().0 & lf_board::LayerSet::all_cu_mask().0 != 0))
+            .map(|p| p.net().unwrap_or("").to_string())
+            .collect();
+        for net in &nets {
+            *pads_on.entry(net.clone()).or_default() += 1;
+        }
+        if let [a, b] = &nets[..] {
+            parts.push((*id, [a.clone(), b.clone()]));
+        }
+    }
+    (parts, pads_on)
+}
+
+/// Run with `cargo test --release -p lf-connectivity --test perf -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads boards of tens of megabytes; run it in release"]
+fn moving_a_small_part_is_followed_in_time() {
+    for path in BOARDS {
+        let board = support::vendor(path);
+        let (parts, pads_on) = two_pad_parts(&board);
+        // The ground net has the most pads.
+        let ground = pads_on
+            .iter()
+            .filter(|(net, _)| !net.is_empty())
+            .max_by_key(|(net, count)| (**count, std::cmp::Reverse((*net).clone())))
+            .map(|(net, _)| net.clone())
+            .expect("a net");
+        let few = |net: &String| !net.is_empty() && pads_on[net] <= 10;
+        let signal = parts
+            .iter()
+            .find(|(_, nets)| nets.iter().all(few))
+            .expect("a part on signal nets");
+        let grounded = parts
+            .iter()
+            .find(|(_, nets)| nets.contains(&ground) && nets.iter().any(few))
+            .expect("a part on the ground net");
+        println!(
+            "{path}: signal part on {:?}, ground part on {:?}, ground net {ground} with {} pads",
+            signal.1, grounded.1, pads_on[&ground]
+        );
+
+        type Load = fn(&mut Board) -> (Connectivity, Vec<NetChange>);
+        let loads: [(&str, Load); 2] = [
+            ("one thread", |b| Connectivity::load_on(b, 1)),
+            ("default threads", Connectivity::load),
+        ];
+        for (label, load) in loads {
+            let mut b = board.clone();
+            let start = Instant::now();
+            let (mut c, _) = load(&mut b);
+            println!(
+                "{path}, load, {label}: {:.0} ms",
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+            for (kind, part) in [("signal", signal.0), ("ground", grounded.0)] {
+                let mut times: Vec<Duration> = (0..50)
+                    .map(|i| {
+                        // A tenth of a millimetre back and forth.
+                        let step = if i % 2 == 0 { 100_000 } else { -100_000 };
+                        b.move_items(&[part], Vector2I::new(step, 0)).unwrap();
+                        let start = Instant::now();
+                        c.commit(&mut b, &[part]);
+                        start.elapsed()
+                    })
+                    .collect();
+                times.sort_unstable();
+                let (median, worst) = (times[times.len() / 2], times[times.len() - 1]);
+                println!(
+                    "{path}, commit, {kind} part, {label}: median {:.2} ms, worst {:.2} ms",
+                    median.as_secs_f64() * 1000.0,
+                    worst.as_secs_f64() * 1000.0
+                );
+                assert!(
+                    cfg!(debug_assertions) || median < COMMIT_CEILING,
+                    "{path}: following a {kind} part took {median:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Takes a part and everything it owns off the board.
+fn take_away(board: &mut Board, part: ItemId) -> Vec<(ItemId, BoardItem)> {
+    let item = board.item(&part).cloned().expect("the part is there");
+    let mut gone: Vec<(ItemId, BoardItem)> = Board::referenced_ids(&item)
+        .into_iter()
+        .filter_map(|id| Some((id, board.remove_owned_item(&id)?)))
+        .collect();
+    gone.push((part, board.remove_item(&part).unwrap()));
+    gone
+}
+
+/// Puts back what [`take_away`] took, the part last, at the end of the board's list.
+fn put_back(board: &mut Board, items: &[(ItemId, BoardItem)]) {
+    let (part, owned) = items.split_last().unwrap();
+    for (id, item) in owned {
+        board.add_owned_item(*id, item.clone()).unwrap();
+    }
+    board.add_item(part.0, part.1.clone()).unwrap();
+}
+
+/// Run with `cargo test --release -p lf-connectivity --test perf -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads boards of tens of megabytes; run it in release"]
+fn taking_away_and_putting_back_the_largest_part_is_followed_in_time() {
+    for path in BOARDS {
+        let board = support::vendor(path);
+        let largest = board
+            .children
+            .iter()
+            .filter_map(|c| match c {
+                BoardChild::Item(id) => match board.item(id) {
+                    Some(BoardItem::Footprint(fp)) => Some((fp.pads.len(), *id)),
+                    _ => None,
+                },
+                BoardChild::Raw(_) => None,
+            })
+            .max_by_key(|(pads, _)| *pads)
+            .expect("a part");
+        println!("{path}: the largest part has {} pads", largest.0);
+        let part = largest.1;
+        let mut slow = Vec::new();
+
+        type Load = fn(&mut Board) -> (Connectivity, Vec<NetChange>);
+        let loads: [(&str, Load); 2] = [
+            ("one thread", |b| Connectivity::load_on(b, 1)),
+            ("default threads", Connectivity::load),
+        ];
+        for (label, load) in loads {
+            let mut b = board.clone();
+            let start = Instant::now();
+            let (mut c, _) = load(&mut b);
+            println!(
+                "{path}, load, {label}: {:.0} ms",
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+            let (mut away, mut back) = (Vec::new(), Vec::new());
+            for _ in 0..50 {
+                let items = take_away(&mut b, part);
+                let start = Instant::now();
+                c.commit(&mut b, &[part]);
+                away.push(start.elapsed());
+                put_back(&mut b, &items);
+                let start = Instant::now();
+                c.commit(&mut b, &[part]);
+                back.push(start.elapsed());
+            }
+            for (kind, mut times) in [("taking it away", away), ("putting it back", back)] {
+                times.sort_unstable();
+                let (median, worst) = (times[times.len() / 2], times[times.len() - 1]);
+                println!(
+                    "{path}, commit, {kind}, {label}: median {:.2} ms, worst {:.2} ms",
+                    median.as_secs_f64() * 1000.0,
+                    worst.as_secs_f64() * 1000.0
+                );
+                if !cfg!(debug_assertions) && label == "one thread" && median >= WHOLE_PART_CEILING
+                {
+                    slow.push(format!("{kind}, {label}: {median:?}"));
+                }
+            }
+        }
+        assert!(slow.is_empty(), "{path}: {slow:?}");
     }
 }

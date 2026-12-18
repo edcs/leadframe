@@ -302,6 +302,11 @@ impl Flashing {
         self.layers.remove(id);
     }
 
+    /// The layers set for `id`, if any are.
+    pub fn get(&self, id: &ItemId) -> Option<LayerSet> {
+        self.layers.get(id).copied()
+    }
+
     /// The copper layers `id` really has copper on. A pad or via missing from the map gets
     /// every layer it may flash, `aOnlyCheckIfPermitted`.
     pub fn copper_layers(&self, board: &Board, id: &ItemId) -> LayerSet {
