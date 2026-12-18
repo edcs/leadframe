@@ -931,6 +931,32 @@ fn pad_numbers_and_net_names_switch_apart() {
     assert_eq!(bounds_mm(&scene, RenderLayer::PadFrNetnames), Some(both));
 }
 
+/// `draw( const PCB_VIA* )` reads `m_NetNames` for the net name only: with net names off, a
+/// blind via still shows the copper layers it spans, alone and centred, and a through via
+/// shows nothing.
+#[test]
+fn hidden_via_net_names_keep_a_blind_vias_layer_pair() {
+    let text = r#"(kicad_pcb (version 20261031) (generator "pcbnew") (generator_version "10.99")
+(layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal))
+(net 1 "SIG")
+(via blind (at 10 10) (size 1) (drill 0.4) (layers "F.Cu" "In1.Cu") (net 1) (uuid "00000000-0000-0000-0000-0000000000b1"))
+(via (at 20 10) (size 1) (drill 0.4) (layers "F.Cu" "B.Cu") (net 1) (uuid "00000000-0000-0000-0000-0000000000b2")))"#;
+    let board = lf_pcb_io::read_board(text).expect("the board reads");
+    let mut scene = Scene::build(&board);
+    scene.lay_out_now(&board, mm_box(0.0, 0.0, 30.0, 20.0), 100.0);
+    let both = bounds_mm(&scene, RenderLayer::ViaNetnames).expect("the vias' names");
+    // Both vias carry names: the through via's reaches past x 19.
+    assert!(both[2] > 19.0, "{both:?}");
+    assert!(scene.set_via_net_names(&board, false));
+    let pair = bounds_mm(&scene, RenderLayer::ViaNetnames).expect("the blind via's layers");
+    assert!(pair[2] < 11.0, "only the blind via: {pair:?}");
+    // Its one line is centred on the via.
+    assert!(((pair[1] + pair[3]) / 2.0 - 10.0).abs() < 0.05, "{pair:?}");
+    assert!(!scene.set_via_net_names(&board, false));
+    assert!(scene.set_via_net_names(&board, true));
+    assert_eq!(bounds_mm(&scene, RenderLayer::ViaNetnames), Some(both));
+}
+
 /// KiCad marks a no-connect pad "x" and a free pad "*" whatever `m_NetNames` says, so hiding
 /// the pads' net names (and their numbers) keeps the markers.
 #[test]

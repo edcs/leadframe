@@ -77,7 +77,7 @@ export interface ViewerLike {
   /** What a click at a pixel selects, narrowed as KiCad narrows it. */
   selection_candidates(px: number, py: number): Candidates;
   /** Every item under a pixel. */
-  hits(px: number, py: number): HitSummary[];
+  hits(px: number, py: number, tolerancePx?: number): HitSummary[];
   /** `get_item`'s fields for an item, in a frame (`''` for the page frame). Throws for an
    * item the board doesn't have. */
   describe(id: string, frameJson: string): Described;
@@ -831,14 +831,16 @@ export class BoardStore {
 
   /** Shows one of KiCad's layer presets. The viewer says what that did to the back view and
    * the active layer: the back preset turns the board over, and a preset without the active
-   * layer makes its own first layer the active one. */
+   * layer makes its own first layer the active one. A preset that leaves the viewer with no
+   * active layer keeps the saved one, which may be a layer this board lacks. */
   applyPreset(id: PresetId): void {
     this.viewer.apply_preset(id);
     const now = this.viewer.view_options();
+    const saved = get(this.viewOptions);
     this.viewOptions.set({
-      ...get(this.viewOptions),
+      ...saved,
       fromBack: now.from_back,
-      activeLayer: now.active_layer,
+      activeLayer: now.active_layer ?? saved.activeLayer,
     });
     this.pushView(false);
   }

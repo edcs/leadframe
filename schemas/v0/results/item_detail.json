@@ -55,7 +55,7 @@
       "properties": {
         "offset_mm": {
           "$ref": "#/$defs/PointMm",
-          "description": "How far the pad's shape sits from its hole, in the pad's own axes before it turns."
+          "description": "How far the pad's shape sits from its hole, in the pad's own axes before it turns, with Y down whatever the frame."
         },
         "shape": {
           "description": "`none` (no hole, as for an SMD pad), `circle` or `oblong`.",

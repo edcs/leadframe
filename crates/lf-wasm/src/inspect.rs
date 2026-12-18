@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: the anchors of a pad, a via, a track, a drawn shape, a point and a footprint; BestSnapAnchor: the nearest anchor within the snap radius, found among the items near the cursor as queryVisible does), pcbnew/pcb_selection_tool.cpp (selectPoint: the items under the cursor, through lf_inspect's hit test, and the narrowing collectAtPoint does, through lf_inspect's port of GuessSelectionCandidates), pcbnew/collectors.h (GENERAL_COLLECTOR_GUIDE: m_accuracy = KiROUND( 5 * m_onePixelInIU ), the hit tolerance) @ 2608f6001b
-// Deliberate differences: a pad snaps by its centre and by the outline anchors of a circle (quadrants), an oval (cap tips and side midpoints) and a rectangle-like shape (corners and edge midpoints, the trapezoid's delta and the chamfers and rounding ignored); a custom pad's outline points and a pad's or footprint's hole points aren't ported. A footprint snaps by its origin only, not by the centre of its box. A table, a drill map, a text box, a dimension and a zone don't snap. KiCad's magnetic settings, selection filter, high-contrast filter and grid and construction-geometry snaps aren't ported; an item snaps when one of its layers is shown. A polygon's nearest point on its outline isn't an anchor. A hit's label is Leadframe's own.
+// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: the anchors of a pad, a via, a track, a drawn shape, a point and a footprint; GetArcAnchors; BestSnapAnchor: the nearest anchor within the snap radius, found among the items near the cursor as queryVisible does), libs/kimath/src/geometry/oval.cpp (KIGEOM::GetOvalKeyPoints), libs/kimath/src/geometry/shape_utils.cpp (KIGEOM::GetCircleKeyPoints), libs/kimath/src/geometry/shape_segment.cpp (SHAPE_SEGMENT::BySizeAndCenter), pcbnew/pcb_selection_tool.cpp (selectPoint: the items under the cursor, through lf_inspect's hit test, and the narrowing collectAtPoint does, through lf_inspect's port of GuessSelectionCandidates), pcbnew/collectors.h (GENERAL_COLLECTOR_GUIDE: m_accuracy = KiROUND( 5 * m_onePixelInIU ), the hit tolerance) @ 2608f6001b
+// Deliberate differences: a pad's outline anchors come from its F.Cu shape only, not from each of its padstack's layers; a custom pad's outline points and a pad's hole points aren't ported. A footprint snaps by its origin only, not by the centre of its box. A table, a drill map, a text box, a dimension and a zone don't snap. KiCad's magnetic settings, selection filter, high-contrast filter and grid and construction-geometry snaps aren't ported; an item snaps when one of its layers is shown. A polygon's nearest point on its outline isn't an anchor. A hit's label is Leadframe's own.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the viewer answers about the board under it: the items under a pixel, an item's
@@ -8,7 +8,7 @@
 //! shapes: `describe` carries what `get_item` does, less the board file text.
 
 use lf_board::{Board, BoardItem, ItemId, Kiid, PcbLayerId};
-use lf_geom::Vector2I;
+use lf_geom::{EdaAngle, Vector2I};
 use lf_inspect::{
     Frame, GeometryOptions, HitOptions, MeasureError, MeasureTarget, PointMm, Query, QueryError,
     ResolvedFrame, SelectOptions, item_net, item_properties, kind_name, net_list_with,
@@ -141,13 +141,23 @@ fn label(replica: &Replica, id: &ItemId, item: &BoardItem) -> String {
 
 /// `[{id, kind, label}]`: the items under a canvas pixel, those on the active layer first, then
 /// the rest, each in the order KiCad visits the board.
-pub fn hits(replica: &Replica, px: f64, py: f64) -> Result<Value, String> {
+pub fn hits(
+    replica: &Replica,
+    px: f64,
+    py: f64,
+    tolerance_px: Option<f64>,
+) -> Result<Value, String> {
+    let tolerance = match tolerance_px {
+        None => hit_tolerance(replica),
+        Some(t) if t.is_finite() && t >= 0.0 => t * replica.pixel_ratio(),
+        Some(_) => return Err("the hit tolerance must be zero or more pixels".into()),
+    };
     if !px.is_finite() || !py.is_finite() {
         return Ok(json!([]));
     }
     let board = replica.board();
     let at = board_point(replica, px, py)?;
-    let opts = hit_options(replica, hit_tolerance(replica));
+    let opts = hit_options(replica, tolerance);
     let list: Vec<Value> = replica
         .scene()
         .inspector(board)
@@ -372,33 +382,107 @@ fn rect_anchors(out: &mut Vec<Vector2I>, corners: [Vector2I; 4]) {
     out.push(mid(corners[0], corners[2]));
 }
 
-/// A pad's snap points: its centre, and its outline's key points.
+/// `SEG::Center`: `A + ( B - A ) / 2`, each half rounded toward zero.
+fn seg_center(a: Vector2I, b: Vector2I) -> Vector2I {
+    let half = |a: i32, b: i32| (i64::from(a) + (i64::from(b) - i64::from(a)) / 2) as i32;
+    Vector2I::new(half(a.x, b.x), half(a.y, b.y))
+}
+
+/// `KIGEOM::GetOvalKeyPoints( SHAPE_SEGMENT::BySizeAndCenter( size, centre, rotation ), flags )`
+/// with `handlePadShape`'s flags: the centre, the cap tips, the side midpoints and, when the
+/// oval isn't square-on, the points where each cap meets a horizontal or vertical tangent.
+fn oval_key_points(out: &mut Vec<Vector2I>, size: Vector2I, centre: Vector2I, rotation: EdaAngle) {
+    // `BySizeAndCenter`: the major axis without its end caps.
+    let (width, seg_vec) = if size.x > size.y {
+        (size.y, Vector2I::new(size.x - size.y, 0))
+    } else {
+        (size.x, Vector2I::new(0, size.y - size.x))
+    };
+    let seg_vec = seg_vec.rotate(rotation);
+    let half_seg = Vector2I::new(seg_vec.x / 2, seg_vec.y / 2);
+    let (a, b) = (centre - half_seg, centre + half_seg);
+    let axis = b - a;
+
+    let half_width = width / 2;
+    let half_len = (axis.euclidean_norm() + width) / 2;
+    let rotation =
+        lf_geom::arc::angle_of_vector(f64::from(axis.x), f64::from(axis.y)) - EdaAngle::ANGLE_90;
+
+    // Points on an unturned oval at the origin, its long axis along Y.
+    let mut pts = vec![
+        Vector2I::new(0, 0),
+        Vector2I::new(half_width, 0),
+        Vector2I::new(-half_width, 0),
+        Vector2I::new(0, half_len),
+        Vector2I::new(0, -half_len),
+    ];
+    let d_centre_to_cap_centre = half_len - half_width;
+    if !rotation.is_cardinal() {
+        let cap_radial = Vector2I::new(0, half_width);
+        let mut radial_line_rotation = rotation;
+        radial_line_rotation.normalize90();
+        let to_x_axis = cap_radial.rotate(radial_line_rotation);
+        radial_line_rotation = radial_line_rotation - EdaAngle::ANGLE_90;
+        radial_line_rotation.normalize90();
+        let to_y_axis = cap_radial.rotate(radial_line_rotation);
+        let cap = Vector2I::new(0, d_centre_to_cap_centre);
+        let other_cap = Vector2I::new(0, -d_centre_to_cap_centre);
+        pts.extend([
+            cap + to_y_axis,
+            cap + to_x_axis,
+            other_cap - to_y_axis,
+            other_cap - to_x_axis,
+        ]);
+    }
+    let oval_centre = seg_center(a, b);
+    out.extend(pts.into_iter().map(|p| p.rotate(-rotation) + oval_centre));
+}
+
+/// A pad's snap points, `handlePadShape`'s when snapping to it (`aFrom` false): its centre, and
+/// its outline's key points on the front copper layer.
 fn pad_anchors(out: &mut Vec<Vector2I>, pad: &lf_board::Pad, t: Option<&lf_geom::TransformTrs>) {
     use lf_board::padstack::PadShape;
     let layer = PcbLayerId::F_CU;
-    let c = pad.position(t);
-    out.push(c);
+    let position = pad.position(t);
+    out.push(position);
     let size = pad.size(layer, t);
     let angle = pad.orientation(t);
-    let at = |x: i32, y: i32| c + Vector2I::new(x, y).rotate(angle);
-    let (hx, hy) = (size.x / 2, size.y / 2);
+    let shape_pos = lf_board::pad_shape::shape_pos(pad, layer, t);
     match pad.shape(layer) {
-        PadShape::Circle => {
-            for p in [(-hx, 0), (hx, 0), (0, -hx), (0, hx)] {
-                out.push(at(p.0, p.1));
+        shape @ (PadShape::Circle | PadShape::Oval) => {
+            if shape == PadShape::Circle || size.x == size.y {
+                // `GetCircleKeyPoints`: the quadrants, which don't turn with the pad.
+                let r = size.x / 2;
+                for d in [(0, r), (r, 0), (0, -r), (-r, 0)] {
+                    out.push(shape_pos + Vector2I::new(d.0, d.1));
+                }
+            } else {
+                // KiCad builds the oval about the pad's position, not `ShapePos`.
+                oval_key_points(out, size, position, angle);
             }
         }
-        PadShape::Oval => {
-            // The caps' tips and the sides' midpoints, along the long axis.
-            for p in [(-hx, 0), (hx, 0), (0, -hy), (0, hy)] {
-                out.push(at(p.0, p.1));
-            }
-        }
-        PadShape::Rectangle
+        shape @ (PadShape::Rectangle
         | PadShape::Trapezoid
         | PadShape::RoundRect
-        | PadShape::ChamferedRect => {
-            rect_anchors(out, [at(-hx, hy), at(hx, hy), at(hx, -hy), at(-hx, -hy)]);
+        | PadShape::ChamferedRect) => {
+            let (hx, hy) = (size.x / 2, size.y / 2);
+            let trap = if shape == PadShape::Trapezoid {
+                let d = pad.padstack.trapezoid_delta_size(layer);
+                Vector2I::new(d.x / 2, d.y / 2)
+            } else {
+                Vector2I::new(0, 0)
+            };
+            let corners = [
+                Vector2I::new(-hx - trap.y, hy + trap.x),
+                Vector2I::new(hx + trap.y, hy - trap.x),
+                Vector2I::new(hx - trap.y, -hy + trap.x),
+                Vector2I::new(-hx + trap.y, -hy - trap.x),
+            ]
+            .map(|p| p.rotate(angle) + shape_pos);
+            for i in 0..4 {
+                out.push(corners[i]);
+                out.push(seg_center(corners[i], corners[(i + 1) % 4]));
+            }
         }
         PadShape::Custom => {}
     }
@@ -476,7 +560,9 @@ fn anchors(replica: &Replica, id: &ItemId, item: &BoardItem) -> Vec<Vector2I> {
         BoardItem::Pad(pad) => pad_anchors(&mut out, pad, t),
         BoardItem::Via(via) => out.push(via.position),
         BoardItem::Track(track) => out.extend([track.start, track.end]),
-        BoardItem::Arc(arc) => out.extend([arc.track.start, arc.track.end]),
+        // `GetArcAnchors`: the middle snaps; the centre is an `ORIGIN` anchor only, as is a
+        // straight track's centre, and `BestSnapAnchor` takes `SNAPPABLE` ones.
+        BoardItem::Arc(arc) => out.extend([arc.track.start, arc.track.end, arc.mid]),
         BoardItem::Shape(shape) => shape_anchors(&mut out, shape, t),
         BoardItem::Point(point) => out.push(point.position(t)),
         _ => {}
@@ -711,7 +797,7 @@ mod tests {
         let mut r = replica();
         r.fit();
         let [px, py] = r.to_screen(70.0, 50.0).unwrap();
-        let raw = hits(&r, px, py).unwrap();
+        let raw = hits(&r, px, py, None).unwrap();
         assert_eq!(raw.as_array().unwrap().len(), 2, "{raw}");
         let c = selection_candidates(&r, px, py).unwrap();
         let items = c["items"].as_array().unwrap();
@@ -764,6 +850,123 @@ mod tests {
             assert_eq!(id, "00000000-0000-0000-0000-000000000001");
         }
         assert!(snapped(&r, 102.0, 102.0, 4.0).is_none());
+    }
+
+    /// Pads, an arc track and a straight track for `computeAnchors`: a rectangle pad with a shape
+    /// offset, an oval turned 30 degrees and a circle turned 45.
+    const ANCHOR_BOARD: &str = r#"(kicad_pcb (version 20240108) (generator "test") (generator_version "8.0")
+  (general (thickness 1.6) (legacy_teardrops no))
+  (paper "A4")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user) (44 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (footprint "Test:X" (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000002") (at 50 50)
+    (property "Reference" "R1" (at 0 -2 0) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-000000000003"))
+    (property "Value" "X" (at 0 2 0) (layer "F.Fab") (uuid "00000000-0000-0000-0000-000000000004"))
+    (pad "1" smd rect (at 0 0) (size 2 1) (drill (offset 1 0)) (layers "F.Cu" "F.Mask") (uuid "00000000-0000-0000-0000-000000000005"))
+    (pad "2" smd oval (at 10 0 30) (size 3 1) (layers "F.Cu" "F.Mask") (uuid "00000000-0000-0000-0000-000000000006"))
+    (pad "3" smd circle (at 20 0 45) (size 1 1) (layers "F.Cu" "F.Mask") (uuid "00000000-0000-0000-0000-000000000007"))
+  )
+  (arc (start 100 50) (mid 102 52) (end 104 50) (width 0.2) (layer "F.Cu") (net 0) (uuid "00000000-0000-0000-0000-000000000008"))
+  (segment (start 100 60) (end 104 60) (width 0.2) (layer "F.Cu") (net 0) (uuid "00000000-0000-0000-0000-000000000009"))
+)"#;
+
+    /// The anchors of the item with this UUID, in millimetres.
+    fn anchors_mm(r: &Replica, uuid: &str) -> Vec<(f64, f64)> {
+        let id = resolve(r.board(), uuid).unwrap();
+        let item = r.board().item(&id).unwrap();
+        anchors(r, &id, item)
+            .into_iter()
+            .map(|p| {
+                (
+                    f64::from(p.x) / lf_geom::IU_PER_MM,
+                    f64::from(p.y) / lf_geom::IU_PER_MM,
+                )
+            })
+            .collect()
+    }
+
+    fn has(anchors: &[(f64, f64)], at: (f64, f64)) -> bool {
+        anchors
+            .iter()
+            .any(|a| (a.0 - at.0).abs() < 2e-6 && (a.1 - at.1).abs() < 2e-6)
+    }
+
+    fn anchor_replica() -> Replica {
+        let mut r = Replica::new((800.0, 600.0));
+        r.load_snapshot(ANCHOR_BOARD, 0, "{}", "{}")
+            .expect("the board loads");
+        r
+    }
+
+    /// `handlePadShape`: a rectangle's corners and edge midpoints are around `ShapePos`, so a
+    /// shape offset moves them; the centre anchor stays at the pad's position (the hole).
+    #[test]
+    fn a_pad_outline_snaps_around_its_shape_position() {
+        let r = anchor_replica();
+        let a = anchors_mm(&r, "00000000-0000-0000-0000-000000000005");
+        assert!(has(&a, (50.0, 50.0)), "the pad centre: {a:?}");
+        for p in [
+            (50.0, 50.5),
+            (51.0, 50.5),
+            (52.0, 50.5),
+            (52.0, 50.0),
+            (52.0, 49.5),
+            (51.0, 49.5),
+            (50.0, 49.5),
+        ] {
+            assert!(has(&a, p), "{p:?} in {a:?}");
+        }
+        assert!(!has(&a, (49.0, 50.5)), "a corner about the hole: {a:?}");
+        // The rectangle's own centre isn't an anchor in KiCad.
+        assert!(!has(&a, (51.0, 50.0)), "{a:?}");
+    }
+
+    /// `GetOvalKeyPoints` with `OVAL_CARDINAL_EXTREMES`: a turned oval also snaps where its caps
+    /// meet a horizontal or vertical tangent; a circle's quadrants don't turn with the pad.
+    #[test]
+    fn a_turned_oval_snaps_at_its_caps_extremes() {
+        let r = anchor_replica();
+        let a = anchors_mm(&r, "00000000-0000-0000-0000-000000000006");
+        let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+        // The long axis runs along (cos 30, -sin 30) with Y down; the cap centres are 1 mm out.
+        let cap = |k: f64| (60.0 + k * c, 50.0 - k * s);
+        let (tip, side) = (cap(1.5), (60.0 - 0.5 * s, 50.0 - 0.5 * c));
+        for p in [
+            (60.0, 50.0),
+            tip,
+            cap(-1.5),
+            side,
+            (cap(1.0).0 + 0.5, cap(1.0).1),
+            (cap(1.0).0, cap(1.0).1 - 0.5),
+            (cap(-1.0).0 - 0.5, cap(-1.0).1),
+            (cap(-1.0).0, cap(-1.0).1 + 0.5),
+        ] {
+            assert!(has(&a, p), "{p:?} in {a:?}");
+        }
+        let a = anchors_mm(&r, "00000000-0000-0000-0000-000000000007");
+        for p in [
+            (70.0, 50.0),
+            (70.5, 50.0),
+            (69.5, 50.0),
+            (70.0, 50.5),
+            (70.0, 49.5),
+        ] {
+            assert!(has(&a, p), "{p:?} in {a:?}");
+        }
+    }
+
+    /// `GetArcAnchors`: an arc track snaps at its middle too, but not at its centre (an `ORIGIN`
+    /// anchor only); a straight track's centre is `ORIGIN` only, so it isn't a snap point.
+    #[test]
+    fn an_arc_track_snaps_at_its_middle() {
+        let r = anchor_replica();
+        let a = anchors_mm(&r, "00000000-0000-0000-0000-000000000008");
+        assert!(has(&a, (100.0, 50.0)) && has(&a, (104.0, 50.0)), "{a:?}");
+        assert!(has(&a, (102.0, 52.0)), "the arc's middle: {a:?}");
+        assert!(!has(&a, (102.0, 50.0)), "the arc's centre: {a:?}");
+        let a = anchors_mm(&r, "00000000-0000-0000-0000-000000000009");
+        assert_eq!(a, vec![(100.0, 60.0), (104.0, 60.0)]);
     }
 
     /// `doApplyLayerPreset`: a preset without the active layer makes its first layer active;

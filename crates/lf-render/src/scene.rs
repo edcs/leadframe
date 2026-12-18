@@ -397,6 +397,10 @@ pub struct SceneOptions {
     pub hide_pad_numbers: bool,
     /// Leave net names out of the pads' names (`m_NetNames` without pads).
     pub hide_pad_net_names: bool,
+    /// Leave net names out of the vias' names (`m_NetNames` off); a blind, buried or micro
+    /// via still shows the copper layers it spans. Change it with
+    /// [`Scene::set_via_net_names`].
+    pub hide_via_net_names: bool,
 }
 
 impl Scene {
@@ -746,6 +750,24 @@ impl Scene {
         }
         self.options.hide_pad_numbers = hide_numbers;
         self.options.hide_pad_net_names = hide_names;
+        self.names.forget_pads();
+        let vars = self.text_variables.clone();
+        let drill = self.drill.clone();
+        self.names
+            .refresh(&Context::new(board, &vars, &drill, self.options));
+        self.generation = next_stamp();
+        self.refresh_preview(board);
+        true
+    }
+
+    /// Shows or hides the net names the vias carry (`m_NetNames`); a blind, buried or micro
+    /// via keeps its layer pair either way, as KiCad's does. Gives whether anything changed.
+    pub fn set_via_net_names(&mut self, board: &Board, net_names: bool) -> bool {
+        if self.options.hide_via_net_names == !net_names {
+            return false;
+        }
+        self.options.hide_via_net_names = !net_names;
+        // Vias note themselves as pads do, so this lays their names out again too.
         self.names.forget_pads();
         let vars = self.text_variables.clone();
         let drill = self.drill.clone();
@@ -1785,11 +1807,13 @@ fn draw_pad_shape(
                 ..TransformTrs::default()
             };
             sink.transform = Some(frame);
+            let scale = pad.primitive_lib_scale(fp_t);
             for primitive in pad.padstack.primitives(layer) {
                 if primitive.is_proxy_item {
                     continue;
                 }
-                let mut shape = primitive.shape.clone();
+                let mut shape =
+                    lf_board::pad_shape::rebake_primitive(&primitive.shape, scale, ctx.max_error);
                 // Primitives fill whatever their own fill says and draw on the pad's layer.
                 shape.layer = layer;
                 draw_shape_on(ctx, sink, &shape, target);

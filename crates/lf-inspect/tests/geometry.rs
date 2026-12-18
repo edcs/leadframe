@@ -53,6 +53,34 @@ fn geometry_track() {
     assert_eq!(json["length_mm"], 10.0);
 }
 
+/// `PCB_TARGET::GetEffectiveShape`: a solid circle of half the target's size, whatever its
+/// line width and shape.
+#[test]
+fn geometry_target_is_a_disc_of_half_its_size() {
+    let mut board = empty_board();
+    let id = Kiid::from_bytes([1; 16]);
+    let target = lf_board::Target {
+        pos: Vector2I::new(mm_to_iu(10.0), mm_to_iu(5.0)),
+        size: mm_to_iu(5.0),
+        width: mm_to_iu(0.15),
+        layer: PcbLayerId::EDGE_CUTS,
+        ..lf_board::Target::default()
+    };
+    board
+        .add_item(id, BoardItem::Target(Box::new(target)))
+        .unwrap();
+    let frame = Frame::default().resolve(&board);
+    assert_eq!(
+        item_geometry(&board, &id, &frame, &opts()),
+        Some(Geometry::Circle {
+            center: PointMm { x: 10.0, y: 5.0 },
+            radius_mm: 2.5,
+            width_mm: 0.0,
+            filled: true,
+        })
+    );
+}
+
 #[test]
 fn arc_track_length_is_its_radius_times_its_angle() {
     let board = lf_pcb_io::read_board(

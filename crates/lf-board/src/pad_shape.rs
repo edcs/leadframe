@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pad.cpp (PAD::TransformShapeToPolygon, PAD::ShapePos, PAD::IsRound, PAD::IsRoundDrill, PAD::BuildEffectiveShapes for the hole, PAD::MergePrimitivesAsPolygon for the anchor, PAD::GetSolderPasteMargin, PAD::GetSolderMaskExpansion), pcbnew/padstack.cpp (PADSTACK::RoundRectRadius) @ 2608f6001b
-// Deliberate differences: a pad reads its board-frame values through its footprint's transform, as the board model gives them. Only ERROR_INSIDE is ported. A custom pad isn't merged into one polygon: its anchor comes back as a polygon and its primitives are drawn one by one (they share a colour and a depth, so the overlap doesn't show), and a margin on a custom pad isn't applied. GetSolderPasteMargin and GetSolderMaskExpansion don't evaluate DRC rules, which a board file alone doesn't carry.
+// Ported from KiCad: pcbnew/pad.cpp (PAD::TransformShapeToPolygon, PAD::ShapePos, PAD::IsRound, PAD::IsRoundDrill, PAD::BuildEffectiveShapes for the hole, PAD::MergePrimitivesAsPolygon for the anchor, PAD::GetSolderPasteMargin, PAD::GetSolderMaskExpansion, PAD::rebakePrimitiveToFootprint), pcbnew/padstack.cpp (PADSTACK::RoundRectRadius), pcbnew/pcb_shape.cpp (PCB_SHAPE::RebakeWithScale, rebakeFromTransform, transformPolyVertices) @ 2608f6001b
+// Deliberate differences: a pad reads its board-frame values through its footprint's transform, as the board model gives them. Only ERROR_INSIDE is ported. A custom pad isn't merged into one polygon: its anchor comes back as a polygon and its primitives are drawn one by one (they share a colour and a depth, so the overlap doesn't show), and a margin on a custom pad isn't applied. GetSolderPasteMargin and GetSolderMaskExpansion don't evaluate DRC rules, which a board file alone doesn't carry. A custom pad's primitives are rebaked for the footprint's scale when drawn or measured rather than kept rebaked; an ellipse primitive scaled unevenly always becomes a polygon, where KiCad keeps an axis-aligned one an ellipse of the same curve, and a polygon's arcs scaled unevenly move by their three points.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The polygon of a pad's shape on a layer, its hole, and its paste margin.
@@ -255,4 +255,241 @@ pub fn solder_paste_margin(
         m.y = m.y.max(-size.y / 2);
     }
     m
+}
+
+/// `PCB_SHAPE::RebakeWithScale`: a custom pad's primitive, kept in the pad's frame at the
+/// library's size, as the scale `(sx, sy)` puts it (`PAD::GetPrimitiveLibScale`). The line
+/// width stays: `PCB_SHAPE::GetWidth` doesn't scale a pad's primitive. A circle or arc scaled
+/// unevenly becomes an ellipse or an elliptical arc, and an ellipse scaled unevenly a polygon
+/// through its points (where KiCad keeps an axis-aligned one an ellipse, the same curve).
+pub fn rebake_primitive(
+    shape: &crate::Shape,
+    (sx, sy): (f64, f64),
+    max_error: i32,
+) -> crate::Shape {
+    use crate::ShapeKind;
+    use lf_geom::arc::{angle_of_vector, calc_arc_center};
+    let xform = TransformTrs {
+        scale_x: sx,
+        scale_y: sy,
+        ..TransformTrs::default()
+    };
+    let mut out = shape.clone();
+    if xform.has_unit_scale() {
+        return out;
+    }
+    let uniform = xform.is_uniform_scale();
+    let apply = |p: Vector2I| xform.apply(p);
+    let polyline = |out: &mut crate::Shape, points: Vec<(f64, f64)>, closed: bool| {
+        let chain = lf_geom::ShapeLineChain::from_points(
+            points
+                .into_iter()
+                .map(|(x, y)| apply(Vector2I::new(ki_round(x), ki_round(y))))
+                .collect(),
+            closed,
+        );
+        let mut poly = lf_geom::ShapePolySet::new();
+        poly.add_outline(chain);
+        out.kind = ShapeKind::Poly;
+        out.poly = poly;
+    };
+    match shape.kind {
+        ShapeKind::Circle => {
+            if uniform {
+                out.start = apply(shape.start);
+                out.end = apply(shape.end);
+            } else {
+                let r = f64::from((shape.end - shape.start).euclidean_norm());
+                let (mut major, mut minor) = (ki_round(r * sx).abs(), ki_round(r * sy).abs());
+                let mut rotation = EdaAngle::ANGLE_0;
+                if minor > major {
+                    std::mem::swap(&mut major, &mut minor);
+                    rotation = rotation + EdaAngle::ANGLE_90;
+                }
+                out.kind = ShapeKind::Ellipse;
+                out.ellipse.center = apply(shape.start);
+                out.ellipse.major_radius = major;
+                out.ellipse.minor_radius = minor;
+                out.ellipse.rotation = rotation;
+            }
+        }
+        ShapeKind::Arc => {
+            if uniform {
+                out.start = apply(shape.start);
+                out.arc_mid = apply(shape.arc_mid);
+                out.end = apply(shape.end);
+            } else {
+                let centre = calc_arc_center(shape.start, shape.arc_mid, shape.end);
+                let r = f64::from((shape.start - centre).euclidean_norm());
+                let (mut major, mut minor) = (ki_round(r * sx).abs(), ki_round(r * sy).abs());
+                let mut rotation = EdaAngle::ANGLE_0;
+                let angle = |p: Vector2I| {
+                    let d = p - centre;
+                    angle_of_vector(f64::from(d.x), f64::from(d.y))
+                };
+                let (mut start, mid, mut end) =
+                    (angle(shape.start), angle(shape.arc_mid), angle(shape.end));
+                let wrap = |mut a: EdaAngle, base: EdaAngle| {
+                    while a < base {
+                        a = a + EdaAngle::ANGLE_360;
+                    }
+                    a
+                };
+                if wrap(mid, start) > wrap(end, start) {
+                    std::mem::swap(&mut start, &mut end);
+                }
+                while end < start {
+                    end = end + EdaAngle::ANGLE_360;
+                }
+                if minor > major {
+                    std::mem::swap(&mut major, &mut minor);
+                    rotation = rotation + EdaAngle::ANGLE_90;
+                    start = start - EdaAngle::ANGLE_90;
+                    end = end - EdaAngle::ANGLE_90;
+                }
+                out.kind = ShapeKind::EllipseArc;
+                out.ellipse.center = apply(centre);
+                out.ellipse.major_radius = major;
+                out.ellipse.minor_radius = minor;
+                out.ellipse.rotation = rotation;
+                out.ellipse.start_angle = start;
+                out.ellipse.end_angle = end;
+            }
+        }
+        ShapeKind::Ellipse | ShapeKind::EllipseArc => {
+            let arc = shape.kind == ShapeKind::EllipseArc;
+            if uniform {
+                let s = sx.abs();
+                out.ellipse.center = apply(shape.ellipse.center);
+                out.ellipse.major_radius = ki_round(f64::from(shape.ellipse.major_radius) * s);
+                out.ellipse.minor_radius = ki_round(f64::from(shape.ellipse.minor_radius) * s);
+            } else {
+                polyline(&mut out, shape.ellipse.points(arc, max_error), !arc);
+            }
+        }
+        ShapeKind::Rectangle => {
+            // A scale alone keeps the rectangle square-on.
+            let (c1, c3) = (apply(shape.start), apply(shape.end));
+            if shape.corner_radius == 0 || uniform {
+                out.start = Vector2I::new(c1.x.min(c3.x), c1.y.min(c3.y));
+                out.end = Vector2I::new(c1.x.max(c3.x), c1.y.max(c3.y));
+                out.corner_radius = ki_round(
+                    f64::from(shape.corner_radius) * if uniform { sx } else { (sx + sy) / 2.0 },
+                );
+            } else {
+                let (s, e) = (shape.start, shape.end);
+                let centre = Vector2I::new(
+                    ((i64::from(s.x) + i64::from(e.x)) / 2) as i32,
+                    ((i64::from(s.y) + i64::from(e.y)) / 2) as i32,
+                );
+                let size = Vector2I::new((e.x - s.x).abs(), (e.y - s.y).abs());
+                let rounded = transform_round_chamfered_rect_to_polygon(
+                    RectPlacement {
+                        position: centre,
+                        size,
+                        rotation: EdaAngle::ANGLE_0,
+                    },
+                    shape.corner_radius,
+                    (0.0, 0),
+                    0,
+                    max_error,
+                );
+                polyline(
+                    &mut out,
+                    rounded
+                        .into_iter()
+                        .map(|p| (f64::from(p.x), f64::from(p.y)))
+                        .collect(),
+                    true,
+                );
+                out.start = c1;
+                out.end = c3;
+            }
+        }
+        ShapeKind::Poly => {
+            // `transformPolyVertices`: each vertex, and each arc's three points.
+            for i in 0..out.poly.polys.len() {
+                for chain in &mut out.poly.polys[i] {
+                    chain.for_each_point_mut(&mut |p| *p = apply(*p));
+                }
+            }
+        }
+        ShapeKind::Segment | ShapeKind::Bezier => {
+            out.start = apply(shape.start);
+            out.end = apply(shape.end);
+            out.bezier_c1 = apply(shape.bezier_c1);
+            out.bezier_c2 = apply(shape.bezier_c2);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod rebake_tests {
+    use super::*;
+    use crate::{Shape, ShapeKind};
+
+    fn circle() -> Shape {
+        Shape {
+            kind: ShapeKind::Circle,
+            start: Vector2I::new(1_000_000, 0),
+            end: Vector2I::new(2_000_000, 0),
+            ..Shape::default()
+        }
+    }
+
+    /// `rebakeFromTransform`: a circle scaled evenly stays a circle; unevenly it becomes an
+    /// ellipse whose major axis is the longer one, turned 90 degrees when that is Y.
+    #[test]
+    fn a_circle_scaled_unevenly_is_an_ellipse() {
+        let even = rebake_primitive(&circle(), (2.0, 2.0), 1000);
+        assert_eq!(
+            (even.kind, even.start, even.end),
+            (
+                ShapeKind::Circle,
+                Vector2I::new(2_000_000, 0),
+                Vector2I::new(4_000_000, 0)
+            )
+        );
+        let wide = rebake_primitive(&circle(), (2.0, 1.0), 1000);
+        assert_eq!(wide.kind, ShapeKind::Ellipse);
+        assert_eq!(wide.ellipse.center, Vector2I::new(2_000_000, 0));
+        assert_eq!(
+            (wide.ellipse.major_radius, wide.ellipse.minor_radius),
+            (2_000_000, 1_000_000)
+        );
+        assert_eq!(wide.ellipse.rotation, EdaAngle::ANGLE_0);
+        let tall = rebake_primitive(&circle(), (1.0, 2.0), 1000);
+        assert_eq!(
+            (tall.ellipse.major_radius, tall.ellipse.minor_radius),
+            (2_000_000, 1_000_000)
+        );
+        assert_eq!(tall.ellipse.rotation, EdaAngle::ANGLE_90);
+        // The width stays, and no scale changes nothing.
+        assert_eq!(wide.stroke.width, circle().stroke.width);
+        assert_eq!(rebake_primitive(&circle(), (1.0, 1.0), 1000), circle());
+    }
+
+    #[test]
+    fn an_arc_scaled_unevenly_is_an_elliptical_arc() {
+        let arc = Shape {
+            kind: ShapeKind::Arc,
+            start: Vector2I::new(1_000_000, 0),
+            arc_mid: Vector2I::new(0, 1_000_000),
+            end: Vector2I::new(-1_000_000, 0),
+            ..Shape::default()
+        };
+        let e = rebake_primitive(&arc, (2.0, 1.0), 1000);
+        assert_eq!(e.kind, ShapeKind::EllipseArc);
+        assert_eq!(
+            (e.ellipse.major_radius, e.ellipse.minor_radius),
+            (2_000_000, 1_000_000)
+        );
+        assert_eq!(
+            (e.ellipse.start_angle, e.ellipse.end_angle),
+            (EdaAngle(0.0), EdaAngle(180.0))
+        );
+        let even = rebake_primitive(&arc, (3.0, 3.0), 1000);
+        assert_eq!(even.arc_mid, Vector2I::new(0, 3_000_000));
+    }
 }

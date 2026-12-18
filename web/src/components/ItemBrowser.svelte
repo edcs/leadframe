@@ -6,6 +6,7 @@
   const nets = store.nets;
   const selection = store.selection;
   const highlight = store.highlight;
+  const revision = store.revision;
 
   const TABS = [
     { id: 'footprints', label: 'Footprints' },
@@ -25,9 +26,10 @@
   let results = $state<SearchResults | null>(null);
   const DEBOUNCE_MS = 150;
 
-  // A search scans the board, so it waits for a pause in the typing; it runs again when the
-  // board's footprints change.
+  // A search scans the board, so it waits for a pause in the typing; it runs again at each
+  // revision, and when the footprint list is read again (a snapshot of another board).
   $effect(() => {
+    void $revision;
     void $footprints;
     const q = query;
     if (!q.trim()) {

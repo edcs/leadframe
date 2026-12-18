@@ -4,6 +4,7 @@
   import { PointerController } from '../lib/drag';
   import { FrameLoop } from '../lib/frameloop';
   import { handleKey, handleKeyUp } from '../lib/keys';
+  import { watchPixelRatio } from '../lib/pixelratio';
   import MeasureOverlay from './MeasureOverlay.svelte';
   import PickList from './PickList.svelte';
   import SelectionMarker from './SelectionMarker.svelte';
@@ -149,6 +150,8 @@
     oncanvas(canvas);
     const observer = new ResizeObserver(size);
     observer.observe(host);
+    // A move to a display with another pixel ratio resizes nothing in CSS pixels.
+    const unwatch = watchPixelRatio(window, size);
     // The time each render took, for measuring: window.__lfFrames.
     const times: number[] = ((window as unknown as { __lfFrames?: number[] }).__lfFrames = []);
     loop.onRender = (ms: number) => {
@@ -164,6 +167,7 @@
     return () => {
       cancelAnimationFrame(raf);
       observer.disconnect();
+      unwatch();
     };
   });
 </script>

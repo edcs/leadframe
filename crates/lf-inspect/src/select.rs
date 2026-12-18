@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (collectAtPoint, FilterCollectorForHierarchy with aMultiselect false, GuessSelectionCandidates, hitTestDistance), pcbnew/pcb_group.cpp (getClosestGroup, getNestedGroup), and the GetCoverageArea overrides: pcbnew/board_item.cpp, pcbnew/footprint.cpp (GetCoverageArea, CoverageRatio), pcbnew/pad.cpp, pcbnew/pcb_shape.cpp, pcbnew/pcb_text.cpp, pcbnew/pcb_textbox.cpp, pcbnew/pcb_track.cpp, pcbnew/zone.cpp, pcbnew/pcb_group.cpp @ 2608f6001b
-// Deliberate differences: no group is ever entered, and nothing is filtered by the selection filter or locks. `pruneObscuredSelectionCandidates` is left out, as KiCad's default visibility ratio of 1 leaves it out. Table cells aren't separate items, so a table is measured on its box. Distances and areas are taken on `crate::hit`'s shapes: a text is its box (grown by the margin for its area) rather than its glyphs, a pad's area is its largest layer's, a shape's area adds its pieces without removing their overlaps, and a stroke's is its length times its width plus its round ends. A footprint's coverage ratio is sampled on a 48 by 48 grid over its hull rather than computed by polygon booleans: the index keeps each footprint's samples, those its pads cover and its texts' shapes, so a click only adds the texts (grown by its margin) and the other hits; and the count stops once it passes the 0.70 KiCad compares it with. `FilterCollectorForFootprints` isn't ported: it acts only on a footprint whose own layer is hidden, which the hit test already leaves out, or outside the high-contrast layers, which goes unfiltered here (its direct-hit rule applies only to such footprints too). The groups each hit was promoted to remember the hit (`Candidates::promoted`), which KiCad doesn't need: there a drag moves the whole group, while Leadframe moves only footprints and moves the footprint under the click. Markers don't exist here.
+// Deliberate differences: no group is ever entered, and nothing is filtered by the selection filter or locks. `pruneObscuredSelectionCandidates` is left out, as KiCad's default visibility ratio of 1 leaves it out. Table cells aren't separate items, so a table is measured on its box. Distances and areas are taken on `crate::hit`'s shapes: a text is its box (grown by the margin for its area) rather than its glyphs, a pad's area is its largest layer's, a shape's area adds its pieces without removing their overlaps, and a stroke's is its length times its width plus its round ends. A footprint's coverage ratio is sampled on a 48 by 48 grid over its hull rather than computed by polygon booleans: the index keeps each footprint's samples, those its pads cover and its texts' shapes, so a click only adds the texts (grown by its margin) and the other hits; and the count stops once it passes the 0.70 KiCad compares it with. `FilterCollectorForFootprints` isn't ported: it acts only on a footprint whose own layer is hidden, which the hit test already leaves out, or outside the high-contrast layers, which goes unfiltered here (its direct-hit rule applies only to such footprints too). The groups each hit was promoted to remember the hit the narrowing picks among their hits (`Candidates::promoted`), which KiCad doesn't need: a drag moves the whole group, as in KiCad, but turning a selected group turns the footprint under the click. Markers don't exist here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What a click selects. The hit test gives every item under the point; the selection tool
@@ -33,8 +33,9 @@ pub struct SelectOptions {
 pub struct Candidates {
     pub items: Vec<ItemId>,
     pub more: Vec<ItemId>,
-    /// For each group a hit was promoted to, the first hit it stands for: what the click
-    /// actually landed on, such as a footprint of the group.
+    /// For each group a hit was promoted to, the hit it stands for: what the click actually
+    /// landed on, such as a footprint of the group. With several, the one the narrowing picks
+    /// among them, or the smallest of those it leaves.
     pub promoted: BTreeMap<ItemId, ItemId>,
 }
 
@@ -60,7 +61,27 @@ impl Inspector {
         opts: &SelectOptions,
     ) -> Candidates {
         let mut items = self.hit_test(board, at, &opts.hit);
-        let promoted = self.filter_collector_for_hierarchy(board, &mut items);
+        let stands_for = self.filter_collector_for_hierarchy(board, &mut items);
+        // Each group stands for the hit the narrowing picks among those it was promoted
+        // from, so a drag or a turn acts on what the click landed on, not on the first hit
+        // the index happened to give.
+        let promoted = stands_for
+            .into_iter()
+            .map(|(group, mut hits)| {
+                if hits.len() > 1 {
+                    self.guess_selection_candidates(board, at, opts, &mut hits, &mut Vec::new());
+                }
+                // Where the narrowing would still ask, the smallest of what it leaves.
+                let tolerance = opts.hit.tolerance_iu;
+                let hit = hits
+                    .iter()
+                    .copied()
+                    .map(|id| (self.coverage_area(board, &id, tolerance, 0), id))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, id)| id);
+                (group, hit.unwrap_or(hits[0]))
+            })
+            .collect();
         let mut more = Vec::new();
         if items.len() > 1 {
             self.guess_selection_candidates(board, at, opts, &mut items, &mut more);
@@ -74,12 +95,13 @@ impl Inspector {
 
     /// `FilterCollectorForHierarchy( aCollector, false )` with no group entered: an item in a
     /// group (an item in a footprint by its footprint's group) gives way to the top-level
-    /// group, unless it is a via stitching area's via, which is selected alone.
+    /// group, unless it is a via stitching area's via, which is selected alone. Gives each
+    /// group's hits, in the order they were found.
     fn filter_collector_for_hierarchy(
         &self,
         board: &Board,
         items: &mut Vec<ItemId>,
-    ) -> BTreeMap<ItemId, ItemId> {
+    ) -> BTreeMap<ItemId, Vec<ItemId>> {
         let mut groups: Vec<ItemId> = Vec::new();
         let mut promoted = BTreeMap::new();
         items.retain(|id| {
@@ -105,7 +127,7 @@ impl Inspector {
             if !groups.contains(&top) {
                 groups.push(top);
             }
-            promoted.entry(top).or_insert(*id);
+            promoted.entry(top).or_insert_with(Vec::new).push(*id);
             false
         });
         for g in groups {
@@ -515,6 +537,25 @@ pub(crate) struct CoverGrid {
 }
 
 impl CoverGrid {
+    /// The bytes it holds on the heap, besides its own size.
+    #[cfg(test)]
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let prim = |p: &Prim| match p {
+            Prim::Stroke { points, .. } => points.capacity() * size_of::<P>(),
+            Prim::Fill { rings, .. } => {
+                rings.capacity() * size_of::<Vec<P>>()
+                    + rings
+                        .iter()
+                        .map(|r| r.capacity() * size_of::<P>())
+                        .sum::<usize>()
+            }
+            _ => 0,
+        };
+        (self.inside.capacity() + self.pads.capacity()) * size_of::<u64>()
+            + self.texts.capacity() * size_of::<Prim>()
+            + self.texts.iter().map(prim).sum::<usize>()
+    }
+
     /// The samples of `hull`, with `pads` marked.
     pub(crate) fn new(hull: &[P], pads: &[Prim], texts: Vec<Prim>, max_error: i32) -> CoverGrid {
         let words = (COVER_SAMPLES * COVER_SAMPLES).div_ceil(64);
