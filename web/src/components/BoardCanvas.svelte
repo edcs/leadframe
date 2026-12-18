@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
 
   import { PointerController } from '../lib/drag';
+  import { FrameLoop } from '../lib/frameloop';
   import { handleKey, handleKeyUp } from '../lib/keys';
   import MeasureOverlay from './MeasureOverlay.svelte';
   import PickList from './PickList.svelte';
@@ -97,6 +98,7 @@
     canvas.height = Math.max(1, Math.round(r.height * dpr));
     viewer?.set_pixel_ratio(dpr);
     viewer?.resize(canvas.width, canvas.height);
+    loop.mark();
     store?.invalidate();
   }
 
@@ -109,11 +111,16 @@
     if (store) store.pixelRatio = dpr;
   });
 
-  // A change of the picture marks it dirty; the animation frame draws it.
-  let dirty = true;
+  /** The time the frame loop gives the net-name layout each frame, in milliseconds. */
+  const NAME_BUDGET_MS = 4;
+
+  // A change of the picture marks it dirty and leaves name layout pending; the animation
+  // frame draws it and steps the layout. Zoom, pan, resize and fit each invalidate the store,
+  // and a change set applied from the server does too, so each reaches here.
+  const loop = new FrameLoop(() => viewer, NAME_BUDGET_MS);
   $effect(() => {
     if (!redraw) return;
-    return redraw.subscribe(() => (dirty = true));
+    return redraw.subscribe(() => loop.mark());
   });
 
   onMount(() => {
@@ -123,15 +130,14 @@
     observer.observe(host);
     // The time each render took, for measuring: window.__lfFrames.
     const times: number[] = ((window as unknown as { __lfFrames?: number[] }).__lfFrames = []);
+    loop.onRender = (ms: number) => {
+      times.push(ms);
+      if (times.length > 600) times.shift();
+    };
     let raf = 0;
     function tick() {
       raf = requestAnimationFrame(tick);
-      if (!dirty || !viewer) return;
-      dirty = false;
-      const t = performance.now();
-      viewer.render();
-      times.push(performance.now() - t);
-      if (times.length > 600) times.shift();
+      loop.tick();
     }
     raf = requestAnimationFrame(tick);
     return () => {

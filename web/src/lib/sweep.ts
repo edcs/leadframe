@@ -36,7 +36,7 @@ export interface SweepEnv {
   viewer: {
     zoom_at(x: number, y: number, factor: number): void;
     /** Later viewers: returns true when it did any work. */
-    step?: (...args: unknown[]) => unknown;
+    step?: (budgetMs: number) => unknown;
   };
   rect(): { left: number; top: number; width: number; height: number };
   movePointer(clientX: number, clientY: number): void;
@@ -127,7 +127,7 @@ async function sweep(opts: SweepOptions, env: SweepEnv): Promise<SweepResult> {
     }
   };
   if (step) {
-    viewer.step = function (...a: unknown[]) {
+    viewer.step = function (...a: [number]) {
       stepCalls++;
       const t = env.now();
       const r = step.apply(viewer, a);
