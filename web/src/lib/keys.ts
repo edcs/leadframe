@@ -90,7 +90,7 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
   }
   if (key === ' ') {
     if (spaceIsTheElements(e.target)) return false;
-    // The page doesn't scroll; the release sets the local origin (see `handleKeyUp`).
+    // The page doesn't scroll; the press sets the local origin, and a pan puts it back.
     e.preventDefault();
     if (!e.repeat) store.spacePressed();
     return true;
@@ -108,14 +108,11 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
   return false;
 }
 
-/** Runs what a key's release does. Space's release sets the local origin under the pointer,
- * KiCad's Reset Local Coordinates; on its release rather than its press, so that Space held
- * to pan with a drag doesn't move it. */
+/** Runs what a key's release does. Space's press already set the local origin, as KiCad's
+ * Reset Local Coordinates does; the release only ends the press, which a pan may have taken. */
 export function handleKeyUp(e: KeyLike, store: BoardStore): void {
   if (e.key !== ' ') return;
-  if (spaceIsTheElements(e.target)) {
-    store.spacePanned();
-    return;
-  }
+  // Whatever has the focus, the release only ends the press. A pan says so itself
+  // (`spacePanned`, from the drag), so a release in a field doesn't undo the origin.
   store.spaceReleased();
 }

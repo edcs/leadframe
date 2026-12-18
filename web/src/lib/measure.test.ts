@@ -4,7 +4,7 @@ import { get } from 'svelte/store';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { FoundItems, Measured } from './api';
-import { formatDelta } from './measure';
+import { formatDelta, snapped45 } from './measure';
 import { BoardStore, type ViewerLike } from './stores';
 import { FakeLink, MemoryStorage } from './testing';
 import init, { Viewer } from './wasm/lf_wasm.js';
@@ -93,6 +93,117 @@ describe('the measure tool', () => {
     // Off, clicks are not its.
     store.measure.click(...near(pads[0].x, pads[0].y));
     expect(get(store.measure.ruler)).toBeNull();
+  });
+
+  it('shift_constrains_to_45_degrees: the end goes onto the nearest 0, 45 or 90 degree line', () => {
+    const [a, b] = [pads[0], pads.at(-1)!];
+    store.measure.start();
+    store.measure.click(...near(a.x, a.y));
+    store.setShift(true);
+    const at = (x: number, y: number) => [...viewer.to_screen(x, y)] as [number, number];
+    store.measure.move(...at(a.x + 7, a.y + 5));
+    const r = get(store.measure.ruler)!;
+    // KiCad's GetVectorSnapped45 keeps neither the length nor the pointer's smaller offset.
+    expect(Math.abs(r.to.x - r.from.x)).toBeCloseTo(Math.abs(r.to.y - r.from.y), 6);
+    expect(Math.abs(r.delta!.angle_deg) % 45).toBeCloseTo(0, 6);
+    // A shallow offset goes flat, a steep one straight.
+    store.measure.move(...at(a.x + 9, a.y + 1));
+    expect(get(store.measure.ruler)!.to.y).toBeCloseTo(get(store.measure.ruler)!.from.y, 6);
+    store.measure.move(...at(a.x + 1, a.y - 9));
+    expect(get(store.measure.ruler)!.to.x).toBeCloseTo(get(store.measure.ruler)!.from.x, 6);
+    // The second click keeps it; releasing Shift mid-ruler lets the end follow the pointer.
+    store.measure.click(...at(a.x + 7, a.y + 5));
+    expect(Math.abs(get(store.measure.ruler)!.delta!.angle_deg) % 45).toBeCloseTo(0, 6);
+    store.measure.click(...near(b.x, b.y));
+    store.measure.move(...at(a.x + 7, a.y + 5));
+    store.setShift(false);
+    const free = get(store.measure.ruler)!;
+    expect(Math.abs(free.to.x - free.from.x)).not.toBeCloseTo(Math.abs(free.to.y - free.from.y), 3);
+    expect(snapped45({ x: -4, y: 3 })).toEqual({ x: -4, y: 4 });
+    expect(snapped45({ x: 4, y: -9 })).toEqual({ x: 0, y: -9 });
+  });
+
+  it('shift_turns_off_anchor_snap: the ends are the points under the pointer', () => {
+    const a = pads[0];
+    const [px, py] = near(a.x, a.y);
+    store.measure.start();
+    store.setShift(true);
+    store.measure.click(px, py);
+    const raw = viewer.cursor(px, py, '') as { x: number; y: number };
+    const r = get(store.measure.ruler)!;
+    expect(r.from.x).toBeCloseTo(raw.x, 6);
+    expect(Math.hypot(r.from.x - a.x, r.from.y - a.y)).toBeGreaterThan(1e-4);
+    // The end too: with Shift held it is the raw point, without it the anchor.
+    const [qx, qy] = near(pads.at(-1)!.x, pads.at(-1)!.y);
+    const rawEnd = viewer.cursor(qx, qy, '') as { x: number; y: number };
+    store.setShift(false);
+    store.measure.leave();
+    store.measure.start();
+    store.setShift(true);
+    store.measure.click(px, py);
+    store.measure.move(qx, qy);
+    expect(get(store.measure.ruler)!.to.x - get(store.measure.ruler)!.from.x).not.toBeCloseTo(
+      pads.at(-1)!.x - a.x,
+      4,
+    );
+    store.setShift(false);
+    store.measure.leave();
+    store.measure.start();
+    store.measure.click(px, py);
+    expect(get(store.measure.ruler)!.from.x).toBeCloseTo(a.x, 6);
+    store.measure.move(qx, qy);
+    expect(get(store.measure.ruler)!.to.x).toBeCloseTo(pads.at(-1)!.x, 6);
+    expect(Math.abs(rawEnd.x - pads.at(-1)!.x)).toBeGreaterThan(1e-4);
+  });
+
+  it('space_sets_origin_at_press_at_snapped_point: pressed, not released, and snapped', () => {
+    const [a, b] = [pads[0], pads.at(-1)!];
+    store.pointerAt({ x: near(a.x, a.y)[0], y: near(a.x, a.y)[1] });
+    store.spacePressed();
+    const o = get(store.localOrigin)!;
+    expect(o.x).toBeCloseTo(a.x, 5);
+    expect(o.y).toBeCloseTo(a.y, 5);
+    // The pointer moving on before the release changes nothing.
+    store.pointerAt({ x: near(b.x, b.y)[0], y: near(b.x, b.y)[1] });
+    store.spaceReleased();
+    expect(get(store.localOrigin)!.x).toBeCloseTo(a.x, 5);
+    // KiCad binds only plain Space to the reset, so Shift matters only while the measure
+    // tool is on: then the origin takes the point under the pointer unsnapped.
+    store.setShift(true);
+    store.spacePressed();
+    expect(get(store.localOrigin)!.x).toBeCloseTo(b.x, 5);
+    store.spaceReleased();
+    store.measure.start();
+    store.spacePressed();
+    const raw = viewer.cursor(...near(b.x, b.y), '') as { x: number; y: number };
+    expect(get(store.localOrigin)!.x).toBeCloseTo(raw.x, 5);
+    store.spaceReleased();
+    store.measure.leave();
+    // A press that turns into a pan puts the earlier origin back.
+    store.setShift(false);
+    store.spacePressed();
+    store.spacePanned();
+    expect(get(store.localOrigin)!.x).toBeCloseTo(raw.x, 5);
+  });
+
+  it('status_bar_shows_both_coordinates: the pointer in the frame and from the local origin', () => {
+    const [a, b] = [pads[0], pads.at(-1)!];
+    store.pointerAt({ x: near(a.x, a.y)[0], y: near(a.x, a.y)[1] });
+    expect(get(store.localCursor)).toBeNull();
+    store.spacePressed();
+    store.spaceReleased();
+    store.pointerAt({ x: near(b.x, b.y)[0], y: near(b.x, b.y)[1] });
+    const abs = get(store.cursor)!;
+    const rel = get(store.localCursor)!;
+    expect(rel.dx).toBeCloseTo(abs.x - a.x, 4);
+    expect(rel.dy).toBeCloseTo(abs.y - a.y, 4);
+    expect(rel.dist).toBeCloseTo(Math.hypot(rel.dx, rel.dy), 6);
+    // The offset is the pointer's own distance from the anchor Space snapped to.
+    expect(Math.abs(rel.dx)).toBeGreaterThan(0.1);
+    expect(rel.dx).toBeCloseTo(abs.x - get(store.localOrigin)!.x, 4);
+    // Y up flips the offset's Y, as the absolute one.
+    store.setYUp(true);
+    expect(get(store.localCursor)!.dy).toBeCloseTo(-rel.dy, 6);
   });
 
   it('formats the readout as KiCad’s ruler lists it', () => {

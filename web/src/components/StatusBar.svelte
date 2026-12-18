@@ -1,3 +1,8 @@
+<!--
+  Ported from KiCad: pcbnew/pcb_base_frame.cpp (PCB_BASE_FRAME::UpdateStatusBar)
+  Deliberate differences: the relative `dx dy dist` shows only while a local origin is set
+  (KiCad always shows it, from 0,0); the absolute x y is in the chosen frame.
+-->
 <script lang="ts">
   import { choiceOf, FRAME_NAMES, type FrameChoice } from '../lib/frame';
   import type { BoardStore } from '../lib/stores';
@@ -6,6 +11,7 @@
   const revision = store.revision;
   const label = store.originLabel;
   const cursor = store.cursor;
+  const local = store.localCursor;
   const connection = store.connection;
   const board = store.board;
   const frame = store.frame;
@@ -24,6 +30,12 @@
     <span class="mono cursor-x">x {$cursor.x.toFixed(3)}</span>
     <span class="mono cursor-y">y {$cursor.y.toFixed(3)}</span>
     <span class="unit">mm</span>
+    {#if $local}
+      <span class="mono local-dx">dx {$local.dx.toFixed(3)}</span>
+      <span class="mono local-dy">dy {$local.dy.toFixed(3)}</span>
+      <span class="mono local-dist">dist {$local.dist.toFixed(3)}</span>
+      <span class="unit">mm</span>
+    {/if}
   {/if}
   <label class="frame">
     <span>Origin</span>
