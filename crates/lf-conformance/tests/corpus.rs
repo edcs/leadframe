@@ -196,13 +196,14 @@ fn with_stamped_header(text: &str) -> Option<String> {
 /// `out` with the four header lines of `input`. The corpus boards were saved by whichever KiCad
 /// build the vendored tree was at, so their `generator_version` can differ from the one the
 /// writer stamps; the stamped header is checked against the oracle's instead.
-fn with_header_of(input: &str, out: String) -> String {
+fn with_header_of(board: &str, input: &str, out: String) -> String {
     let header: Vec<&str> = input.splitn(5, '\n').take(4).collect();
-    let body = out.splitn(5, '\n').nth(4);
-    match (header.len() == 4, body) {
-        (true, Some(body)) => format!("{}\n{body}", header.join("\n")),
-        _ => out,
-    }
+    assert_eq!(header.len(), 4, "{board}: fewer than four header lines");
+    let body = out
+        .splitn(5, '\n')
+        .nth(4)
+        .unwrap_or_else(|| panic!("{board}: the writer's output has no body after its header"));
+    format!("{}\n{body}", header.join("\n"))
 }
 
 /// The local stand-in for the oracle. A board KiCad saved at the current file version is
@@ -221,7 +222,13 @@ fn board_writer_keeps_current_version_boards() {
         // A board an earlier KiCad saved can have its zones in another order, which KiCad 11
         // changes on its next save: the writer is expected to give the zones in KiCad 11's.
         let sorted_like_kicad_11 = |text: &str| -> Result<String, String> {
-            let out = with_header_of(text, board_writer(text)?);
+            let written = board_writer(text)?;
+            assert!(
+                written.starts_with(&stamped_header()),
+                "{}: the writer's header isn't the stamped one",
+                entry.path
+            );
+            let out = with_header_of(&entry.path, text, written);
             Ok(if out == sort_zones(text) {
                 text.to_string()
             } else {
