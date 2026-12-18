@@ -390,14 +390,13 @@ pub const WARN_EMBEDDED_FONT_NOT_SAVED: &str = "embedded_font_not_saved";
 /// load change on purpose ([`lf_pcb_io::normalise_as_saved`]) doesn't count, and nor does the
 /// order of the lists the writer sorts.
 ///
-/// The round trip goes through [`lf_pcb_io::write_board_transport`], which writes every arena
-/// key as the item's UUID, so items the file gave no UUID come back under the keys they have
-/// now rather than keys made up in a different read order. Each item's file UUID is then put
-/// back, so the comparison sees what a saved file holds. The transport text differs from the
-/// saved file only in those UUIDs and in the order of the items, which the comparison ignores,
-/// and writing it fails exactly when saving would.
+/// The round trip goes through [`lf_pcb_io::write_board_keyed`], which writes every arena key
+/// as the item's UUID, so items the file gave no UUID come back under the keys they have now
+/// rather than keys made up in a different read order. Each item's file UUID is then put back,
+/// so the comparison sees what a saved file holds. That text differs from the saved file only
+/// in those UUIDs, and writing it fails exactly when saving would.
 pub fn lossy_reason(board: &Board) -> Option<String> {
-    let text = match lf_pcb_io::write_board_transport(board) {
+    let text = match lf_pcb_io::write_board_keyed(board) {
         Ok(text) => text,
         Err(e) => return Some(e.to_string()),
     };

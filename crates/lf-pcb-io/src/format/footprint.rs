@@ -702,7 +702,7 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
             }
         }
         // `std::set<PAD*, FOOTPRINT::cmp_pads>`. Text for transport keeps the footprint's order.
-        let pads = if crate::writer::transport_ids() {
+        let pads = if crate::writer::replica_text() {
             pads
         } else {
             stable_sort(pads, &|a: &(&Pad, ItemId), b: &(&Pad, ItemId)| {
@@ -744,7 +744,7 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
         })
         .collect();
     raw.append(&mut children);
-    let sorted = if crate::writer::transport_ids() {
+    let sorted = if crate::writer::replica_text() {
         raw
     } else {
         stable_sort(raw, &|a: &Child, b: &Child| cmp_children(a, b, t))

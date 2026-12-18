@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatHeader, formatGeneral, formatBoardLayers, formatSetup, formatDrillSymbolProfile, formatProperties, formatVariants, format( const ZONE_LAYER_PROPERTIES& ), the net chains block of format( const BOARD* )), common/page_info.cpp (PAGE_INFO::Format), common/title_block.cpp (TITLE_BLOCK::Format), common/io/kicad/kicad_io_utils.cpp (FormatBool) @ 2608f6001b
-// Deliberate differences: KiCad prints each section to the output formatter; these functions build the section's node and the board writer prettifies the whole tree. A net's terminal pad counts as present when the net holds the pad's UUID, because pads aren't looked up while the nets are typed apart from the items.
+// Deliberate differences: KiCad prints each section to the output formatter; these functions build the section's node and the board writer prettifies the whole tree. A net's terminal pad counts as present when the net holds the pad's UUID, because pads aren't looked up while the nets are typed apart from the items. Text for a replica (`write_board_transport`) carries a legacy board's own net classes as `(net_class ...)` sections, which a save leaves to the project file.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writers for the board-level sections.
@@ -330,6 +330,49 @@ fn format_variants(board: &Board) -> Option<Node> {
 
 /// The `(net_chains ...)` block at the end of `format( const BOARD* )`: nets grouped by chain
 /// name, the chains in `ValueStringCompare` order. `None` when nothing is worth saving.
+/// Text for transport only: the board's own net classes, which only a legacy file carries,
+/// as the legacy `(net_class ...)` sections that the reader reads at any version. A save leaves
+/// them to the project file, so a reader of the saved text would lose them, and with them the
+/// drill a via without its own takes from its net's class. Nothing when the board has the
+/// default settings.
+pub(crate) fn format_transport_net_classes(board: &Board) -> Vec<Node> {
+    let settings = &board.design_settings.net_settings;
+    if *settings == lf_board::NetSettings::default() {
+        return Vec::new();
+    }
+    let classes = std::iter::once(&settings.default_netclass).chain(&settings.netclasses);
+    classes
+        .map(|class| {
+            let mut items = vec![
+                sym("net_class"),
+                text(&class.name),
+                text(&class.description),
+            ];
+            let values = [
+                ("clearance", class.clearance),
+                ("trace_width", class.track_width),
+                ("via_dia", class.via_diameter),
+                ("via_drill", class.via_drill),
+                ("uvia_dia", class.microvia_diameter),
+                ("uvia_drill", class.microvia_drill),
+                ("diff_pair_width", class.diff_pair_width),
+                ("diff_pair_gap", class.diff_pair_gap),
+            ];
+            for (name, value) in values {
+                if let Some(v) = value {
+                    items.push(list(name, vec![num(v)]));
+                }
+            }
+            for (net, of) in &settings.netclass_patterns {
+                if *of == class.name {
+                    items.push(list("add_net", vec![text(net)]));
+                }
+            }
+            Node::List(items)
+        })
+        .collect()
+}
+
 pub(crate) fn format_net_chains(board: &Board) -> Option<Node> {
     struct Chain<'a> {
         name: String,

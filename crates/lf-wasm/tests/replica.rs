@@ -667,6 +667,7 @@ fn random_edits(dir: &str, file: &str, seed: u64) {
     pair.assert_agree(&format!("{file}: the snapshot"));
     let mut numbers = Numbers(seed);
     let (mut taken, mut nets_changed, mut lines_changed) = (0, 0, 0);
+    let mut odd_turns = 0;
     for step in 0..50 {
         let footprints = pair.replica.footprints();
         let fp = &footprints[numbers.below(footprints.len())];
@@ -674,9 +675,10 @@ fn random_edits(dir: &str, file: &str, seed: u64) {
         let command = match numbers.below(10) {
             0 if history.can_undo() => Command::Undo,
             1 if history.can_redo() => Command::Redo,
-            2 => Command::RotateFootprint {
+            // A right angle, and two that aren't, whose pads land between nanometres.
+            2 | 7 => Command::RotateFootprint {
                 id: fp.id.clone(),
-                angle: fp.angle + 90.0,
+                angle: fp.angle + [90.0, 37.0, 45.0][numbers.below(3)],
             },
             3 => {
                 let other = &footprints[numbers.below(footprints.len())];
@@ -708,6 +710,9 @@ fn random_edits(dir: &str, file: &str, seed: u64) {
             },
         };
         let what = format!("{file}: step {step}, {command:?}");
+        if let Command::RotateFootprint { angle, .. } = &command {
+            odd_turns += usize::from(angle.rem_euclid(90.0) != 0.0);
+        }
         let lines = pair.replica.connectivity().unconnected_count();
         if let Some(others) = pair.edit(command) {
             taken += 1;
@@ -718,7 +723,11 @@ fn random_edits(dir: &str, file: &str, seed: u64) {
     }
     println!(
         "{file}: {taken} edits taken, {nets_changed} changed nets, {lines_changed} changed the \
-         count of missing connections"
+         count of missing connections, {odd_turns} turns that aren't right angles"
+    );
+    assert!(
+        odd_turns >= 2,
+        "{file}: too few turns that aren't right angles"
     );
     assert!(lines_changed >= 10, "{file}: the edits changed too little");
     assert!(
@@ -747,7 +756,7 @@ fn replica_and_document_agree() {
     random_edits(
         "../../vendor/kicad/qa/data/pcbnew",
         "issue22267.kicad_pcb",
-        0x5eed_0901,
+        0x5eed_0905,
     );
     random_edits(
         "../../vendor/kicad/qa/data/pcbnew/issue24312",
@@ -884,32 +893,6 @@ fn the_snapshot_puts_the_nets_in_the_servers_order() {
     assert!(replica.load_snapshot(&text, 3, "{}", "{}", "{").is_err());
 }
 
-/// Boards whose snapshot gives the replica a different engine from the server's, and why. The
-/// transport text is a saved file's, and reading a saved file back changes these items as it
-/// does in KiCad, where the server keeps them as it read them.
-const SNAPSHOT_GAPS: [(&str, &str); 5] = [
-    (
-        "demos/cm5_minima/CM5_MINIMA_3.kicad_pcb",
-        "pads on F&B.Cu are written as *.Cu",
-    ),
-    (
-        "qa/data/pcbnew/issue11814.kicad_pcb",
-        "pads on F&B.Cu are written as *.Cu",
-    ),
-    (
-        "qa/data/pcbnew/issue12609.kicad_pcb",
-        "pads on F&B.Cu are written as *.Cu",
-    ),
-    (
-        "qa/data/pcbnew/issue12964/issue12964.kicad_pcb",
-        "vias that remove unconnected layers read back with no zone connection",
-    ),
-    (
-        "qa/data/pcbnew/issue6039.kicad_pcb",
-        "vias that remove unconnected layers read back with no zone connection",
-    ),
-];
-
 fn boards_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         let path = entry.path();
@@ -922,9 +905,12 @@ fn boards_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 /// Every board in KiCad's demos and test data, opened as the server opens it: the replica's
-/// engine from the snapshot is the server's, but on the boards [`SNAPSHOT_GAPS`] lists.
+/// engine from the snapshot is the server's.
 #[test]
-#[ignore = "reads every board in KiCad's test data; run it in release"]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "reads every board in KiCad's test data; checked in a release build"
+)]
 fn the_snapshot_agrees_on_the_corpus() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad");
     let mut files = Vec::new();
@@ -946,35 +932,122 @@ fn the_snapshot_agrees_on_the_corpus() {
         compared += 1;
         if replica.connectivity() != doc.connectivity() {
             let name = file.strip_prefix(&root).unwrap().display().to_string();
-            differ.push(name);
+            let why = replica
+                .connectivity()
+                .difference(doc.connectivity(), replica.board());
+            let why: String = why.unwrap_or_default().chars().take(300).collect();
+            differ.push(format!("{name}: {why}"));
         }
     }
-    let known: Vec<&str> = SNAPSHOT_GAPS.iter().map(|(name, _)| *name).collect();
     println!("{compared} boards compared");
     assert!(compared > 300, "only {compared} boards were compared");
-    assert_eq!(differ, known, "the boards whose snapshot differs");
+    assert!(differ.is_empty(), "the snapshot differs: {differ:#?}");
 }
 
-/// A footprint turned by an angle that isn't a right angle: the transport text gives its pads'
-/// library positions as KiCad's file does, in the footprint's frame, and reading them back can
-/// round a nanometre away from the server's, as a save and load does in KiCad.
+/// Footprints turned again and again by angles that aren't right angles: a saved file gives a
+/// pad's position in the footprint's frame, which reads back a nanometre away, so the transport
+/// text has to carry the pad's own library position.
 #[test]
-#[ignore = "fails: the transport text rounds a pad's library position after such a turn"]
 fn a_turn_that_is_not_a_right_angle() {
-    let mut pair = Pair::open(
-        "../../vendor/kicad/qa/data/pcbnew/issue24312",
-        "issue24312.kicad_pcb",
-    );
-    for turn in 1..=4 {
-        for fp in pair.replica.footprints() {
-            pair.edit(Command::RotateFootprint {
-                id: fp.id.clone(),
-                angle: fp.angle + 37.0,
-            });
-            pair.assert_agree(&format!(
-                "{} turned by 37 degrees {turn} times",
-                fp.reference
-            ));
+    for (dir, file) in [
+        (
+            "../../vendor/kicad/qa/data/pcbnew/issue24312",
+            "issue24312.kicad_pcb",
+        ),
+        (
+            "../../vendor/kicad/demos/pic_programmer",
+            "pic_programmer.kicad_pcb",
+        ),
+    ] {
+        let mut pair = Pair::open(dir, file);
+        for (turn, angle) in [37.0, 45.0, 37.0, 45.0].into_iter().enumerate() {
+            for fp in pair.replica.footprints() {
+                pair.edit(Command::RotateFootprint {
+                    id: fp.id.clone(),
+                    angle: fp.angle + angle,
+                });
+                pair.assert_agree(&format!(
+                    "{file}: {} turned by {angle} degrees, turn {turn}",
+                    fp.reference
+                ));
+            }
         }
     }
+}
+
+/// A board with four copper layers, a via with no drill of its own on no net, a track on In1.Cu
+/// that ends 0.4 mm from it, and a part far away with a pad on POWER. The default class drills
+/// 0.2 mm and POWER's class 1.0 mm, so the via's hole reaches the track only on POWER.
+fn drill_less_via_board() -> lf_board::Board {
+    let uuid = |n: u32| format!("(uuid \"00000000-0000-4000-8000-{n:012}\")");
+    let text = format!(
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")
+         (general (thickness 1.6)) (paper \"A4\")
+         (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal)
+                 (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+         (net_class \"Default\" \"\" (via_drill 0.2))
+         (net_class \"Wide\" \"\" (via_drill 1.0) (add_net \"POWER\"))
+         (via (at 0 0) (size 1.2) (layers \"F.Cu\" \"B.Cu\")
+           (remove_unused_layers yes) (keep_end_layers yes) {})
+         (segment (start 0.4 0) (end 5 0) (width 0.2) (layer \"In1.Cu\") {})
+         (footprint \"lib:part\" (layer \"F.Cu\") {} (at -20 0)
+           (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"POWER\") {})))",
+        uuid(1),
+        uuid(2),
+        uuid(10),
+        uuid(11)
+    );
+    read_board(&text).unwrap()
+}
+
+/// A via with no drill of its own takes its net class's, so when a commit on the server gives it
+/// a new net its hole changes. KiCad doesn't search the via again in that commit, and the
+/// server, which follows KiCad, keeps the contacts it found with its old hole. The replica gets
+/// the via's new text in the change set and searches it again, as every item a change set
+/// names, so it finds the contacts of the new hole: the two engines differ until the server
+/// searches the via or the track again. This pins both sides.
+#[test]
+fn a_via_with_its_net_class_drill_differs_after_a_net_change() {
+    let via = key("00000000-0000-4000-8000-000000000001");
+    let track = key("00000000-0000-4000-8000-000000000002");
+    let part = key("00000000-0000-4000-8000-000000000010");
+    let pad = key("00000000-0000-4000-8000-000000000011");
+
+    let mut server = drill_less_via_board();
+    let (mut engine, changes) = Connectivity::load(&mut server);
+    assert!(changes.is_empty());
+    let (text, nets) = snapshot_of(&server);
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 1, "{}", "{}", &nets).unwrap();
+    assert!(replica.connectivity() == &engine, "the snapshot differs");
+
+    // The part lands on the via, which takes POWER and, with it, a 1.0 mm hole.
+    server
+        .move_items(&[part], lf_geom::Vector2I::new(20_000_000, 0))
+        .unwrap();
+    let changes = engine.commit(&mut server, &[part]);
+    engine.refresh_unconnected(&server);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].id, via);
+    let set = json!({"revision": 2, "items": [item(&server, &part), item(&server, &via)]});
+    assert!(replica.apply_change_set(&set.to_string()).unwrap());
+    assert_eq!(replica.board().item(&via).unwrap().net(), Some("POWER"));
+
+    // The server keeps the old hole's contacts; the replica has the new hole's.
+    assert_eq!(engine.touching(&via), [pad]);
+    assert_eq!(replica.connectivity().touching(&via), [track, pad]);
+    let fresh = Connectivity::build(&server);
+    assert!(
+        replica.connectivity() == &fresh,
+        "the replica isn't a fresh build"
+    );
+    assert!(replica.connectivity() != &engine);
+
+    // Searching the track again on the server puts it level with the replica.
+    engine.update(&server, &[track]);
+    engine.refresh_unconnected(&server);
+    assert!(
+        replica.connectivity() == &engine,
+        "the server didn't catch up"
+    );
 }

@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_TRACK, parseARC, parsePCB_VIA, parseViastack, parseFrontBackOptBool, parseOptBool, parseDrillSpanBody, parsePostMachining, parseTEARDROP_PARAMETERS, parseLayersForCuItemWithSoldermask, lookUpLayer) @ 2608f6001b
-// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A track or arc on a layer that isn't copper is dropped (the parser returns null, and the board never gets it), which is `Parsed::Dropped` here. A via's zone-layer overrides are set from the board's copper layer count in the read context, which stands for `BoardCopperLayerCount()`. A bare flag symbol such as `free` reads as `parseMaybeAbsentBool( true )` does.
+// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A track or arc on a layer that isn't copper is dropped (the parser returns null, and the board never gets it), which is `Parsed::Dropped` here. A via's zone-layer overrides are set from the board's copper layer count in the read context, which stands for `BoardCopperLayerCount()`. A bare flag symbol such as `free` reads as `parseMaybeAbsentBool( true )` does. It also reads a via's `transport_zone_layers`, which only text for a replica holds and KiCad doesn't know.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lf_board::padstack::DrillSpan;
@@ -332,6 +332,36 @@ pub(crate) fn parse_post_machining(
 }
 
 /// `lookUpLayer( m_layerIndices, true )`: "UNDEFINED" is allowed.
+/// `(transport_zone_layers (flashed N ...) (no_connection N ...))`, which only text for
+/// transport holds: the item's zone-layer overrides exactly, by layer number. Every layer not
+/// listed has none.
+pub(crate) fn parse_transport_zone_layers(
+    args: &[Node],
+    mut set: impl FnMut(PcbLayerId, ZoneLayerOverride),
+    section: &str,
+) -> Result<(), ReadError> {
+    for id in 0..PcbLayerId::COUNT {
+        set(PcbLayerId(id), ZoneLayerOverride::None);
+    }
+    for child in args {
+        let (head, layers) = child_list(child, section)?;
+        let value = match head {
+            "flashed" => ZoneLayerOverride::ForceFlashed,
+            "no_connection" => ZoneLayerOverride::ForceNoZoneConnection,
+            _ => return Err(bad(section, format!("unexpected `{head}` in zone layers"))),
+        };
+        for layer in layers {
+            let id = int(Some(layer), section, "a layer number")?;
+            let layer = PcbLayerId(id);
+            if !(0..PcbLayerId::COUNT).contains(&id) || !is_copper_layer(layer) {
+                return Err(bad(section, format!("{id} is not a copper layer")));
+            }
+            set(layer, value);
+        }
+    }
+    Ok(())
+}
+
 fn look_up_layer_allow_undefined(ctx: &ReadContext, name: &str) -> PcbLayerId {
     match ctx.look_up_fixed_layer(name) {
         Some(layer) => layer,
@@ -500,6 +530,9 @@ pub(crate) fn parse_pcb_via(node: &Node, ctx: &mut ReadContext) -> Result<Via, R
                     }
                     via.set_zone_layer_override(layer, ZoneLayerOverride::ForceFlashed);
                 }
+            }
+            "transport_zone_layers" => {
+                parse_transport_zone_layers(args, |l, v| via.set_zone_layer_override(l, v), S)?
             }
             "padstack" => parse_viastack(args, &mut via, ctx)?,
             "teardrops" => parse_teardrop_parameters(args, &mut via.teardrop, S)?,

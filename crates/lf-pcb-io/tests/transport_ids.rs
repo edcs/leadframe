@@ -217,3 +217,112 @@ fn transport_text_keeps_the_boards_order() {
         );
     }
 }
+
+/// What decides a pad's or a via's copper, as the board holds it.
+fn copper_of(board: &Board) -> Vec<String> {
+    let overrides = |get: &dyn Fn(lf_board::PcbLayerId) -> lf_board::ZoneLayerOverride| {
+        (0..lf_board::PcbLayerId::COUNT)
+            .map(|l| (l, get(lf_board::PcbLayerId(l))))
+            .filter(|(_, o)| *o != lf_board::ZoneLayerOverride::None)
+            .collect::<Vec<_>>()
+    };
+    let mut out: Vec<String> = board
+        .items()
+        .filter_map(|(id, item)| match item {
+            BoardItem::Pad(p) => Some(format!(
+                "{id} pad {:?} {:?} {:?} {:?}",
+                p.layer_set(),
+                p.lib_pos,
+                p.lib_orientation,
+                overrides(&|l| p.zone_layer_override(l))
+            )),
+            BoardItem::Via(v) => Some(format!(
+                "{id} via {} {:?}",
+                v.drill(),
+                overrides(&|l| v.zone_layer_override(l))
+            )),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// A save writes some things as KiCad's file has them, and reading the file back changes them:
+/// pads on the outer copper pair come back on every copper layer, a via or pad that removes
+/// unconnected layers comes back with no zone connection on its other layers, and a pad's
+/// position in a turned footprint can round a nanometre away. Text for transport gives the
+/// reader the board as it is.
+#[test]
+fn transport_text_gives_the_reader_the_boards_copper() {
+    let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad");
+    for file in [
+        "demos/cm5_minima/CM5_MINIMA_3.kicad_pcb",
+        "qa/data/pcbnew/issue11814.kicad_pcb",
+        "qa/data/pcbnew/issue12609.kicad_pcb",
+        "qa/data/pcbnew/issue12964/issue12964.kicad_pcb",
+        "qa/data/pcbnew/issue6039.kicad_pcb",
+        "qa/data/pcbnew/issue25955/issue25955.kicad_pcb",
+        "qa/data/pcbnew/issue24312/issue24312.kicad_pcb",
+    ] {
+        let path = vendor.join(file);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            panic!("{file} is missing");
+        };
+        let mut board = read_board(&text).unwrap();
+        // Turn every footprint by an angle that isn't a right angle.
+        let fps = footprints(&board);
+        for (n, fp) in fps.iter().enumerate() {
+            let BoardItem::Footprint(f) = board.item(fp).unwrap() else {
+                unreachable!()
+            };
+            let centre = f.position();
+            let angle = if n % 2 == 0 { 37.0 } else { 45.0 };
+            for _ in 0..3 {
+                board
+                    .rotate_footprint(fp, centre, lf_geom::EdaAngle(angle))
+                    .unwrap();
+            }
+        }
+        let saved = read_board(&write_board(&board).unwrap()).unwrap();
+        let sent = read_board(&write_board_transport(&board).unwrap()).unwrap();
+        assert_eq!(copper_of(&sent), copper_of(&board), "{file}: the copper");
+        assert_eq!(
+            sent.design_settings.net_settings, board.design_settings.net_settings,
+            "{file}: the net classes"
+        );
+        // The save still changes what it always has.
+        assert!(
+            copper_of(&saved) != copper_of(&board)
+                || saved.design_settings.net_settings != board.design_settings.net_settings,
+            "{file}: a save changes nothing here"
+        );
+    }
+}
+
+/// A board with its own net classes, as only a legacy file has, and a via with no drill of its
+/// own: a save writes the default class's drill into the via and leaves the classes to the
+/// project, where text for transport keeps both.
+#[test]
+fn transport_text_keeps_net_classes_and_a_via_without_a_drill() {
+    let board = read_board(
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")
+         (general (thickness 1.6)) (paper \"A4\")
+         (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal)
+                 (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+         (net_class \"Default\" \"\" (via_drill 0.2))
+         (net_class \"Wide\" \"wide\" (clearance 0.3) (via_drill 1.0) (add_net \"POWER\"))
+         (via (at 0 0) (size 1.2) (layers \"F.Cu\" \"B.Cu\") (net \"POWER\")
+           (uuid \"00000000-0000-4000-8000-000000000001\")))",
+    )
+    .unwrap();
+    let sent = read_board(&write_board_transport(&board).unwrap()).unwrap();
+    assert_eq!(copper_of(&sent), copper_of(&board));
+    assert_eq!(
+        sent.design_settings.net_settings,
+        board.design_settings.net_settings
+    );
+    let saved = read_board(&write_board(&board).unwrap()).unwrap();
+    assert!(copper_of(&saved) != copper_of(&board));
+    assert!(saved.design_settings.net_settings != board.design_settings.net_settings);
+}

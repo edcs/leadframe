@@ -14,7 +14,7 @@ use lf_sexpr::Node;
 
 use crate::format::embedded_files::format_board_embedded;
 use crate::format::format_item;
-use crate::format::header::{format_header, format_net_chains};
+use crate::format::header::{format_header, format_net_chains, format_transport_net_classes};
 use crate::format::zone::compare_zones;
 use crate::raw::raw_sort_key;
 
@@ -144,6 +144,16 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
             layers: Vec::new(),
         });
     }
+    if replica_text() {
+        for node in format_transport_net_classes(board) {
+            keyed.push(Keyed {
+                key: (Section::Setup, None),
+                node,
+                item: None,
+                layers: Vec::new(),
+            });
+        }
+    }
     let mut last = (Section::General, None);
     for child in &board.children {
         let (key, node, item) = match child {
@@ -185,7 +195,7 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
     // Stable, so children that compare equal keep their order. Text for transport isn't sorted:
     // the header comes first and the children follow in the board's order, which the replica's
     // connectivity needs.
-    if !transport_ids() {
+    if !replica_text() {
         merge_sort_by(&mut keyed, |a, b| {
             a.key.cmp(&b.key).then_with(|| match (&a.item, &b.item) {
                 (Some(x), Some(y)) if a.key.0 == Section::Tracks => compare_tracks(x, y),
@@ -248,27 +258,44 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
     Ok(lf_sexpr::to_kicad_text(&Node::List(list)))
 }
 
+/// What the text being written is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// A file: what KiCad writes.
+    Save,
+    /// A saved file whose keys are written as UUIDs: see [`write_board_keyed`].
+    Keyed,
+    /// A replica: see [`write_board_transport`].
+    Replica,
+}
+
 thread_local! {
-    static TRANSPORT_IDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MODE: std::cell::Cell<Mode> = const { std::cell::Cell::new(Mode::Save) };
 }
 
-/// Whether the text being written is for transport: see [`write_board_transport`].
+/// Whether every arena key is written as its item's UUID: see [`write_board_keyed`].
 pub(crate) fn transport_ids() -> bool {
-    TRANSPORT_IDS.with(std::cell::Cell::get)
+    MODE.with(std::cell::Cell::get) != Mode::Save
 }
 
-/// Sets the transport mode and puts the old one back when dropped.
-struct TransportGuard(bool);
+/// Whether the text is for a replica, which reads the board as it is held rather than as a
+/// save and load would leave it: see [`write_board_transport`].
+pub(crate) fn replica_text() -> bool {
+    MODE.with(std::cell::Cell::get) == Mode::Replica
+}
+
+/// Sets the mode and puts the old one back when dropped.
+struct TransportGuard(Mode);
 
 impl TransportGuard {
-    fn on() -> TransportGuard {
-        TransportGuard(TRANSPORT_IDS.with(|t| t.replace(true)))
+    fn on(mode: Mode) -> TransportGuard {
+        TransportGuard(MODE.with(|t| t.replace(mode)))
     }
 }
 
 impl Drop for TransportGuard {
     fn drop(&mut self) {
-        TRANSPORT_IDS.with(|t| t.set(self.0));
+        MODE.with(|t| t.set(self.0));
     }
 }
 
@@ -293,7 +320,16 @@ pub(crate) fn as_written<'a>(item: &'a BoardItem, key: &ItemId) -> Cow<'a, Board
 /// are written in the board's order, a footprint's children and a group's members in theirs,
 /// so a reader of the text holds them in the same order.
 pub fn write_board_transport(board: &Board) -> Result<String, WriteError> {
-    let _guard = TransportGuard::on();
+    let _guard = TransportGuard::on(Mode::Replica);
+    write_board(board)
+}
+
+/// [`write_board`] with every item's arena key written as its `(uuid ...)`, as
+/// [`write_board_transport`] does, and otherwise the saved file: sorted, and with what a save
+/// changes when read back. For checking what a save would lose: a reader of this text gets
+/// the keys the board has now and the board a save and load would give.
+pub fn write_board_keyed(board: &Board) -> Result<String, WriteError> {
+    let _guard = TransportGuard::on(Mode::Keyed);
     write_board(board)
 }
 
@@ -312,7 +348,14 @@ pub fn item_to_sexpr_transport(board: &Board, id: &ItemId) -> Result<String, Wri
 /// footprint as [`item_to_sexpr_transport`] gives it, a pad or a field on its own, as the
 /// clipboard has it, carrying its key. An item KiCad writes nothing for gives an empty string.
 pub fn item_to_sexpr_in_transport(board: &Board, id: &ItemId) -> Result<String, WriteError> {
-    let _guard = TransportGuard::on();
+    let _guard = TransportGuard::on(Mode::Replica);
+    item_to_sexpr_in(board, id)
+}
+
+/// [`item_to_sexpr_in`] with the keys written as UUIDs, as [`write_board_keyed`] does for the
+/// whole board: the item as the saved file has it, under the keys the board has now.
+pub fn item_to_sexpr_in_keyed(board: &Board, id: &ItemId) -> Result<String, WriteError> {
+    let _guard = TransportGuard::on(Mode::Keyed);
     item_to_sexpr_in(board, id)
 }
 

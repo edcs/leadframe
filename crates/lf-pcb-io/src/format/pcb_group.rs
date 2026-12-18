@@ -39,7 +39,7 @@ pub(super) fn sorted_member_ids(
             file_uuid.unwrap_or(*m).as_string()
         })
         .collect();
-    if !transport {
+    if !crate::writer::replica_text() {
         ids.sort();
     }
     ids

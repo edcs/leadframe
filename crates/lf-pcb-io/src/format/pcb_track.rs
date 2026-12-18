@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_TRACK* ), isDefaultTeardropParameters, formatTeardropParameters), common/io/kicad/kicad_io_utils.cpp (FormatBool, FormatOptBool) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Without a board (an item on its own, as on the clipboard) a via is written as if the board had the full 32 copper layers, where KiCad refuses a via with no parent. The via's drill from the net class reads the board's default class.
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Without a board (an item on its own, as on the clipboard) a via is written as if the board had the full 32 copper layers, where KiCad refuses a via with no parent. The via's drill from the net class reads the board's default class. Text for a replica (`write_board_transport`) writes a via with no drill of its own without one, and its zone-layer overrides as `(transport_zone_layers ...)` in place of `zone_layer_connections`; a save writes neither.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `segment`, `arc` and `via`.
@@ -192,6 +192,37 @@ pub(crate) fn cu_stack(board: Option<&Board>) -> Vec<PcbLayerId> {
     }
 }
 
+/// Text for transport only: every zone-layer override an item holds, as
+/// `(transport_zone_layers (flashed N ...) (no_connection N ...))` with layer numbers.
+/// `zone_layer_connections` lists only the layers forced flashed, and its reader forces every
+/// other copper layer to no connection, so it can't give a reader the item's own overrides.
+/// `None` when the item holds none and a save would write no `zone_layer_connections`.
+pub(crate) fn transport_zone_layers(
+    get: impl Fn(PcbLayerId) -> ZoneLayerOverride,
+    saved_lists_them: bool,
+) -> Option<Node> {
+    let layers = |want: ZoneLayerOverride| -> Vec<Node> {
+        (0..PcbLayerId::COUNT)
+            .map(PcbLayerId)
+            .filter(|l| get(*l) == want)
+            .map(|l| Node::Number(l.0.to_string()))
+            .collect()
+    };
+    let flashed = layers(ZoneLayerOverride::ForceFlashed);
+    let none = layers(ZoneLayerOverride::ForceNoZoneConnection);
+    if flashed.is_empty() && none.is_empty() && !saved_lists_them {
+        return None;
+    }
+    let mut items = vec![sym("transport_zone_layers")];
+    if !flashed.is_empty() {
+        items.push(list("flashed", flashed));
+    }
+    if !none.is_empty() {
+        items.push(list("no_connection", none));
+    }
+    Some(Node::List(items))
+}
+
 /// `format( const PCB_TRACK* )` for a via.
 pub(crate) fn format_via(via: &Via, board: Option<&Board>) -> Node {
     let mut items = vec![sym("via")];
@@ -208,17 +239,21 @@ pub(crate) fn format_via(via: &Via, board: Option<&Board>) -> Node {
     items.push(list("size", vec![num(via.width(PcbLayerId::F_CU))]));
 
     // Old boards were using UNDEFINED_DRILL_DIAMETER for the via drill when it was the net
-    // class value; recent boards always set it, and the value is always stored.
-    let drill = if via.drill() != UNDEFINED_DRILL_DIAMETER {
-        via.drill()
-    } else {
-        let class = board.map(|b| &b.design_settings.net_settings.default_netclass);
-        via.drill_value((
-            class.and_then(|c| c.via_drill),
-            class.and_then(|c| c.microvia_drill),
-        ))
-    };
-    items.push(list("drill", vec![num(drill)]));
+    // class value; recent boards always set it, and the value is always stored. Text for
+    // transport leaves such a via without a drill, so a reader takes its net class's, as the
+    // board it was written from does.
+    if !(crate::writer::replica_text() && via.drill() == UNDEFINED_DRILL_DIAMETER) {
+        let drill = if via.drill() != UNDEFINED_DRILL_DIAMETER {
+            via.drill()
+        } else {
+            let class = board.map(|b| &b.design_settings.net_settings.default_netclass);
+            via.drill_value((
+                class.and_then(|c| c.via_drill),
+                class.and_then(|c| c.microvia_drill),
+            ))
+        };
+        items.push(list("drill", vec![num(drill)]));
+    }
 
     let padstack = &via.padstack;
     items.extend(format_secondary_drill(
@@ -263,7 +298,12 @@ pub(crate) fn format_via(via: &Via, board: Option<&Board>) -> Node {
         items.push(boolean("free", true));
     }
 
-    if via.remove_unconnected() {
+    if crate::writer::replica_text() {
+        items.extend(transport_zone_layers(
+            |l| via.zone_layer_override(l),
+            via.remove_unconnected(),
+        ));
+    } else if via.remove_unconnected() {
         let flashed = cu_stack(board)
             .into_iter()
             .filter(|l| via.zone_layer_override(*l) == ZoneLayerOverride::ForceFlashed)

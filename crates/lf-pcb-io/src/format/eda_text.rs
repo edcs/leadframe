@@ -1,5 +1,5 @@
 // Ported from KiCad: common/eda_text.cpp (EDA_TEXT::Format), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatLayer, formatLayers, formatPolyPts, formatRenderCache), common/io/kicad/kicad_io_utils.cpp (FormatUuid, FormatCustomProperties) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; these functions build the node and the board writer prettifies the whole tree. A render cache is written from the glyphs the item holds, where KiCad lays the text out again. Text colour and hyperlink are never written, as `CTL_OMIT_COLOR` and `CTL_OMIT_HYPERLINK` say for items in a board file, and they aren't in the model.
+// Deliberate differences: KiCad prints to the output formatter; these functions build the node and the board writer prettifies the whole tree. A render cache is written from the glyphs the item holds, where KiCad lays the text out again. Text colour and hyperlink are never written, as `CTL_OMIT_COLOR` and `CTL_OMIT_HYPERLINK` say for items in a board file, and they aren't in the model. Text for a replica (`write_board_transport`) names `F.Cu` and `B.Cu` for an item other than a zone on the outer pair, where a save writes `*.Cu`, which reads back on every copper layer.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The pieces every drawing item writes: text effects, layers, polygon points, UUID and
@@ -103,7 +103,11 @@ pub(super) fn format_layers_for(
             // of the board enabled, and we don't want to output those if we already output
             // the wildcard.
             mask.0 &= !cu_all.0;
-        } else if mask.0 & cu_board_mask.0 == fr_bk.0 {
+        } else if mask.0 & cu_board_mask.0 == fr_bk.0 && (is_zone || !crate::writer::replica_text())
+        {
+            // An item other than a zone on the outer pair is written `*.Cu`, which reads back on
+            // every copper layer. Text for transport names the two layers instead, so a reader
+            // gets the item's own layers.
             names.push(if is_zone { "F&B.Cu" } else { "*.Cu" }.into());
             mask.0 &= !fr_bk.0;
         }
