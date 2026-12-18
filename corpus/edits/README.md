@@ -50,8 +50,10 @@ field names. A request's document is filled in when it leaves it out. An `Update
 names its item by `id` and gives only the fields that change: it is laid over the item as
 `GetItemsById` returns it, tables merged key by key and anything else replaced. The API reads
 every point of a footprint's children as absolute, so when an item moves a footprint's
-`position` and gives no `definition`, the points of its children and fields move by the same
-offset, as the board editor's move does.
+`position` and gives no `definition`, the board points of its children and fields move by the
+same offset, as the board editor's move does. A pad's custom shapes are relative to the pad and
+stay put. Only child types the tool knows are moved; a footprint with any other kind of child
+is refused, naming the type.
 
 Leadframe commands are envelopes as the public interface takes them, run in order on the
 `before` board. When the edit adds items, each side makes up its own UUIDs: with

@@ -323,10 +323,16 @@ const POINT_FIELDS: [&str; 11] = [
     "point",
 ];
 
-/// When `patch` moves a footprint and gives no `definition`, moves every point of the
+/// When `patch` moves a footprint and gives no `definition`, moves the board points of the
 /// footprint's children and fields in `whole` by the same offset, as the board editor's move
 /// does (`FOOTPRINT::SetPosition`). `FOOTPRINT::Deserialize` sets the position and then reads
 /// every child at the absolute point it is given, so without this the children would stay put.
+///
+/// Only the child types listed here are moved, each in the parts that hold board points: a
+/// pad's `position` only, since its pad stack's custom shapes are relative to the pad
+/// (`PAD::m_padStack`, written and read unchanged by `PADSTACK::Serialize`). Any other child
+/// type is refused, so a footprint the tool hasn't been taught can't be sent with its parts
+/// half moved.
 fn carry_children(whole: &mut Value, patch: &Value) -> anyhow::Result<()> {
     const FOOTPRINT: &str = "type.googleapis.com/kiapi.board.types.FootprintInstance";
     let (Some(to), Some(from)) = (patch.get("position"), whole.get("position").cloned()) else {
@@ -346,9 +352,48 @@ fn carry_children(whole: &mut Value, patch: &Value) -> anyhow::Result<()> {
     };
     let dx = coord(to, "x_nm")? - coord(&from, "x_nm")?;
     let dy = coord(to, "y_nm")? - coord(&from, "y_nm")?;
-    if let Value::Object(fields) = whole {
-        for (key, value) in fields.iter_mut().filter(|(k, _)| *k != "position") {
-            shift_points(key, value, dx, dy)?;
+    let Value::Object(fields) = whole else {
+        return Ok(());
+    };
+    for (key, value) in fields.iter_mut() {
+        if key.ends_with("_field") {
+            shift_points(
+                "text",
+                value.get_mut("text").unwrap_or(&mut Value::Null),
+                dx,
+                dy,
+            )?;
+        }
+    }
+    let items = fields
+        .get_mut("definition")
+        .and_then(|d| d.get_mut("items"))
+        .and_then(Value::as_array_mut);
+    for item in items.into_iter().flatten() {
+        let kind = item
+            .get("@type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let parts: &[&str] = match kind.as_str() {
+            "kiapi.board.types.Pad" | "kiapi.board.types.ReferencePoint" => &["position"],
+            "kiapi.board.types.BoardGraphicShape" => &["shape"],
+            "kiapi.board.types.BoardText" | "kiapi.board.types.Field" => &["text"],
+            "kiapi.board.types.BoardTextBox" => &["textbox"],
+            "kiapi.board.types.Zone" => &["outline", "filled_polygons"],
+            "kiapi.board.types.Group" | "kiapi.board.types.Footprint3DModel" => &[],
+            other => bail!(
+                "a footprint child of type {other:?} can't be moved yet: kicad-refs only moves \
+                 the children of footprints whose types it knows the board points of"
+            ),
+        };
+        for part in parts {
+            if let Some(value) = item.get_mut(*part) {
+                shift_points(part, value, dx, dy)?;
+            }
         }
     }
     Ok(())
@@ -455,12 +500,28 @@ mod tests {
             "position": {"x_nm": 10, "y_nm": 20},
             "reference_field": {"text": {"position": {"x_nm": 11, "y_nm": 21}}},
             "definition": {"items": [
-                {"position": {"x_nm": 12, "y_nm": 22}, "pad_stack": {"size": {"x_nm": 5, "y_nm": 5}}},
-                {"polygon": {"polygons": [{"outline": {"nodes": [{"point": {"x_nm": 1}}]}}]}},
+                {
+                    "@type": "type.googleapis.com/kiapi.board.types.Pad",
+                    "position": {"x_nm": 12, "y_nm": 22},
+                    "pad_stack": {
+                        "size": {"x_nm": 5, "y_nm": 5},
+                        "copper_layers": [{"custom_shapes": [{"shape": {"segment": {"start": {"x_nm": 1, "y_nm": 2}, "end": {"x_nm": 3}}}}]}],
+                    },
+                },
+                {
+                    "@type": "type.googleapis.com/kiapi.board.types.BoardGraphicShape",
+                    "shape": {"polygon": {"polygons": [{"outline": {"nodes": [{"point": {"x_nm": 1}}]}}]}},
+                },
             ]},
         });
         let patch = json!({"@type": fp, "position": {"x_nm": 110, "y_nm": 20}});
         carry_children(&mut whole, &patch).unwrap();
+        let custom = json!({"segment": {"start": {"x_nm": 1, "y_nm": 2}, "end": {"x_nm": 3}}});
+        assert_eq!(
+            whole["definition"]["items"][0]["pad_stack"]["copper_layers"][0]["custom_shapes"][0]["shape"],
+            custom,
+            "a pad's custom shapes are relative to the pad and stay put"
+        );
         assert_eq!(whole["position"], json!({"x_nm": 10, "y_nm": 20}));
         assert_eq!(
             whole["reference_field"]["text"]["position"],
@@ -470,9 +531,22 @@ mod tests {
         assert_eq!(items[0]["position"], json!({"x_nm": 112, "y_nm": 22}));
         assert_eq!(items[0]["pad_stack"]["size"], json!({"x_nm": 5, "y_nm": 5}));
         assert_eq!(
-            items[1]["polygon"]["polygons"][0]["outline"]["nodes"][0]["point"],
+            items[1]["shape"]["polygon"]["polygons"][0]["outline"]["nodes"][0]["point"],
             json!({"x_nm": 101, "y_nm": 0})
         );
+    }
+
+    #[test]
+    fn a_footprint_move_refuses_a_child_type_it_has_not_vetted() {
+        let fp = "type.googleapis.com/kiapi.board.types.FootprintInstance";
+        let mut whole = json!({
+            "@type": fp,
+            "position": {"x_nm": 0, "y_nm": 0},
+            "definition": {"items": [{"@type": "type.googleapis.com/kiapi.board.types.Dimension"}]},
+        });
+        let patch = json!({"@type": fp, "position": {"x_nm": 1, "y_nm": 0}});
+        let err = carry_children(&mut whole, &patch).unwrap_err().to_string();
+        assert!(err.contains("kiapi.board.types.Dimension"), "{err}");
     }
 
     #[test]

@@ -36,6 +36,9 @@ const START_FOR: Duration = Duration::from_secs(60);
 /// How long one reply may take.
 const REPLY_FOR: Duration = Duration::from_secs(120);
 
+/// The largest reply read, so a corrupt length can't ask for all the memory there is.
+const MAX_REPLY: u64 = 256 << 20;
+
 const NNG_REQ0: u16 = 0x30;
 const NNG_REP0: u16 = 0x31;
 
@@ -104,7 +107,8 @@ fn collect_protos(base: &Path, dir: &Path, out: &mut Vec<String>) -> anyhow::Res
 
 impl KicadApi {
     /// Starts `kicad-cli-nightly api-server --socket <target/tmp/kicad-refs/<pid>.sock>` with
-    /// `board` pre-loaded and TMPDIR in target/tmp, and waits for `GetVersion`.
+    /// `board` pre-loaded and TMPDIR in target/tmp, and waits for `GetVersion`. The server's
+    /// output goes to `target/tmp/kicad-refs/<board's directory name>.log`.
     pub fn start(board: &Path) -> anyhow::Result<KicadApi> {
         let root = workspace_root();
         let pool = descriptor_pool(&root)?;
@@ -119,7 +123,13 @@ impl KicadApi {
             );
         }
         fs::remove_file(&socket).ok();
-        let log_path = dir.join(format!("{}.log", std::process::id()));
+        // The log is named after the directory the board sits in (kicad-refs gives each pair
+        // its own), so every pair's log is kept after a run.
+        let label = board
+            .parent()
+            .and_then(Path::file_name)
+            .map_or_else(|| "api-server".into(), |n| n.to_string_lossy().into_owned());
+        let log_path = dir.join(format!("{label}.log"));
         let log = fs::File::create(&log_path)?;
         let mut child = Command::new(KICAD_CLI)
             .arg("api-server")
@@ -246,7 +256,17 @@ impl KicadApi {
         self.stream
             .read_exact(&mut head)
             .with_context(|| format!("reading the reply to {name}"))?;
-        let len = u64::from_be_bytes(head[1..9].try_into().unwrap()) as usize;
+        if head[0] != 1 {
+            bail!(
+                "the reply to {name} has message type {:#04x}, not 0x01",
+                head[0]
+            );
+        }
+        let len = u64::from_be_bytes(head[1..9].try_into().unwrap());
+        if len > MAX_REPLY {
+            bail!("the reply to {name} claims {len} bytes, more than {MAX_REPLY}");
+        }
+        let len = len as usize;
         let mut reply = vec![0u8; len];
         self.stream.read_exact(&mut reply)?;
         if reply.len() < 4 || u32::from_be_bytes(reply[..4].try_into().unwrap()) != id {
