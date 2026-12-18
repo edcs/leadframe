@@ -212,7 +212,7 @@ impl ShapeLineChain {
     }
 
     /// `IsArcSegment`.
-    fn is_arc_segment(&self, segment: usize) -> bool {
+    pub(crate) fn is_arc_segment(&self, segment: usize) -> bool {
         let mut next = segment + 1;
         if next + 1 > self.shapes.len() {
             if next == self.shapes.len() && self.closed && self.is_shared_pt(0) {

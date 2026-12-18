@@ -31,6 +31,11 @@ fn dist_sq(a: V2D, b: V2D) -> f64 {
     dx * dx + dy * dy
 }
 
+/// `EDA_ANGLE( const VECTOR2L& )`: the direction of a vector of 64-bit components.
+pub(crate) fn vec_angle(d: (i64, i64)) -> EdaAngle {
+    angle_of_vector(d.0 as f64, d.1 as f64)
+}
+
 /// `EDA_ANGLE( const VECTOR2D& )`: the direction of a vector, exact on the axes and diagonals.
 pub fn angle_of_vector(x: f64, y: f64) -> EdaAngle {
     if x == 0.0 && y == 0.0 {
@@ -49,7 +54,7 @@ pub fn angle_of_vector(x: f64, y: f64) -> EdaAngle {
 }
 
 /// `VECTOR2D::Resize` for doubles.
-fn resize(v: V2D, new_length: f64) -> V2D {
+pub(crate) fn resize(v: V2D, new_length: f64) -> V2D {
     let (x, y) = v;
     if x == 0.0 && y == 0.0 {
         return (0.0, 0.0);

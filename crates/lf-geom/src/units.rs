@@ -1,4 +1,4 @@
-// Ported from KiCad: common/eda_units.cpp, libs/kimath/include/math/util.h, libs/kimath/src/math/util.cpp (rescale, RoundedHypotWide), common/string_utils.cpp (FormatDouble2Str) @ 2608f6001b
+// Ported from KiCad: common/eda_units.cpp, libs/kimath/include/math/util.h, libs/kimath/src/math/util.cpp (rescale, RoundedHypotWide, isqrt), common/string_utils.cpp (FormatDouble2Str) @ 2608f6001b
 // Deliberate differences: KiROUND is fixed to f64 -> i32 and saturates without logging; the C++ overflow log is dropped. `rescale` works in 128-bit integers on every platform, as the C++ does where the compiler has them, and a zero denominator gives 0 rather than a division fault. `RoundedHypot` always takes the exact wide path; both of KiCad's paths give the same nearest integer. fmt's {:.10g} is reimplemented because Rust has no %g. Only the DISTANCE data type is ported (1 mm = 1e6 IU).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -142,4 +142,39 @@ pub fn rounded_hypot(x: i64, y: i64) -> u64 {
 /// Port of `EDA_UNIT_UTILS::FormatAngle`, which formats degrees with `{:.10g}`.
 pub fn format_angle(deg: f64) -> String {
     format_g(deg, 10)
+}
+
+/// `isqrt`: the exact floor of the square root of a non-negative value, with the answer held
+/// at the root of `i64::MAX`, as KiCad's is.
+pub(crate) fn isqrt(v: i64) -> i64 {
+    const SQRT_MAX: i64 = 3_037_000_499;
+    if v < 0 {
+        return SQRT_MAX;
+    }
+    let mut r = ((v as f64).sqrt() as i64).min(SQRT_MAX);
+    while r < SQRT_MAX && r * r < v {
+        r += 1;
+    }
+    while r > SQRT_MAX || r * r > v {
+        r -= 1;
+    }
+    r
+}
+
+#[cfg(test)]
+mod isqrt_tests {
+    use super::isqrt;
+
+    #[test]
+    fn the_root_of_the_largest_value_is_bounded() {
+        assert_eq!(isqrt(i64::MAX), 3_037_000_499);
+        assert_eq!(isqrt(i64::MAX - 1), 3_037_000_499);
+        assert_eq!(isqrt(3_037_000_499 * 3_037_000_499), 3_037_000_499);
+        assert_eq!(isqrt(3_037_000_499 * 3_037_000_499 - 1), 3_037_000_498);
+        assert_eq!(isqrt(0), 0);
+        assert_eq!(isqrt(1), 1);
+        assert_eq!(isqrt(15), 3);
+        assert_eq!(isqrt(16), 4);
+        assert_eq!(isqrt(-1), 3_037_000_499);
+    }
 }

@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/src/convert_basic_shapes_to_polygon.cpp and libs/kimath/include/convert_basic_shapes_to_polygon.h (RECT_CHAMFER_POSITIONS, TransformCircleToPolygon for a SHAPE_LINE_CHAIN, TransformOvalToPolygon, ROUNDED_CORNER, CornerListToPolygon, CornerListRemoveDuplicates, TransformTrapezoidToPolygon, TransformRoundChamferedRectToPolygon), libs/kimath/src/geometry/geometry_utils.cpp (GetArcToSegmentCount, MIN_SEGCOUNT_FOR_CIRCLE), libs/kimath/include/math/vector2d.h (VECTOR2I::Resize, Perpendicular, EuclideanNorm), libs/kimath/src/geometry/seg.cpp (SEG::ReflectPoint), libs/kimath/include/math/util.h (rescale) @ 2608f6001b
+// Ported from KiCad: libs/kimath/src/convert_basic_shapes_to_polygon.cpp and libs/kimath/include/convert_basic_shapes_to_polygon.h (RECT_CHAMFER_POSITIONS, TransformCircleToPolygon for a SHAPE_LINE_CHAIN, TransformOvalToPolygon, ROUNDED_CORNER, CornerListToPolygon, CornerListRemoveDuplicates, TransformTrapezoidToPolygon, TransformRoundChamferedRectToPolygon), libs/kimath/src/geometry/geometry_utils.cpp (GetArcToSegmentCount, CircleToEndSegmentDeltaRadius, MIN_SEGCOUNT_FOR_CIRCLE), libs/kimath/include/math/vector2d.h (VECTOR2I::Resize, Perpendicular, EuclideanNorm), libs/kimath/src/geometry/seg.cpp (SEG::ReflectPoint), libs/kimath/include/math/util.h (rescale) @ 2608f6001b
 // Deliberate differences: only ERROR_INSIDE is ported, which is what the painter asks for, so the corner rounding never moves its error outside. TransformOvalToPolygon skips its final BooleanIntersection with the segment's box: with the error inside, every vertex is already within the box, so the intersection changes nothing. A polygon is returned as one outline, a Vec of points, rather than appended to a SHAPE_POLY_SET. `rescale` rounds in i128, and `RoundedHypot` is a rounded `f64::hypot`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -33,6 +33,15 @@ pub fn get_arc_to_segment_count(radius: i32, error_max: i32, arc_angle: f64) -> 
     let seg_count = ki_round(arc_angle.abs() / arc_increment);
     // Ensure at least two segments are used for algorithmic safety.
     seg_count.max(2)
+}
+
+/// `CircleToEndSegmentDeltaRadius`: how far the ends of the segments of a circle cut into
+/// `seg_count` pieces lie outside the circle that touches their middles.
+pub fn circle_to_end_segment_delta_radius(radius: i32, seg_count: i32) -> i32 {
+    // The minimal seg count is 3, otherwise we cannot calculate the result.
+    let seg_count = if seg_count <= 2 { 3 } else { seg_count };
+    let alpha = std::f64::consts::PI / f64::from(seg_count);
+    ki_round((f64::from(radius) * (1.0 - 1.0 / alpha.cos())).abs())
 }
 
 /// `rescale( a, b, c )`: `a * b / c`, rounded half away from zero, in wide integers.

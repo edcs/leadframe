@@ -1,5 +1,5 @@
-// Ported from KiCad: libs/kimath/include/geometry/seg.h, libs/kimath/src/geometry/seg.cpp (Intersect, intersects, checkCollinearOverlap, Contains, SquaredDistance, LineProject) @ 2608f6001b
-// Deliberate differences: only the queries a dimension's knockout needs, and `Intersect` only for segments, not lines, with their end points counted. Cross and dot products are worked in 128 bits, where the C++ works in 64 and could overflow on coordinates near the ends of the `int` range; the sum in the middle of a collinear overlap is worked in 64 bits for the same reason. A point past the `int` range is clamped back into it.
+// Ported from KiCad: libs/kimath/include/geometry/seg.h, libs/kimath/src/geometry/seg.cpp (Intersect, intersects, checkCollinearOverlap, Contains, SquaredDistance, LineProject, NearestPoint, Collide, ApproxCollinear, mutualDistanceSquared) @ 2608f6001b
+// Deliberate differences: only the queries a dimension's knockout needs, and `Intersect` only for segments, not lines, with their end points counted. Cross and dot products are worked in 128 bits, where the C++ works in 64 and could overflow on coordinates near the ends of the `int` range; the sum in the middle of a collinear overlap is worked in 64 bits for the same reason. A point past the `int` range is clamped back into it. `NearestPoint` and the mutual distances are worked in 128 bits too, so a segment spanning the `int` range keeps its answer where the C++ wraps; `Collide` leaves out the distance it reports.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `SEG`: a line segment between two points.
@@ -22,9 +22,83 @@ fn cross(a: (i128, i128), b: (i128, i128)) -> i128 {
     a.0 * b.1 - a.1 * b.0
 }
 
+/// `SEG::Square( int )`.
+pub(crate) fn int_sq(a: i32) -> i64 {
+    i64::from(a) * i64::from(a)
+}
+
 /// A 64-bit coordinate narrowed to an `int`.
-fn narrow(v: i64) -> i32 {
+pub(crate) fn narrow(v: i64) -> i32 {
     v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+/// `rescale` on 128-bit values, rounded half away from zero and exact whatever the size of
+/// the product (it is worked in 256 bits when it passes 128). The quotient is held at the top
+/// of the 128-bit range.
+fn rescale_exact(n: i128, v: i128, d: i128) -> i128 {
+    if d == 0 {
+        return 0;
+    }
+    if let Some(product) = n.checked_mul(v) {
+        // Half away from zero, without adding to a product that may sit at the limit.
+        let q = product / d;
+        let r = product % d;
+        let up = r.unsigned_abs() >= d.unsigned_abs() - d.unsigned_abs() / 2;
+        return match (up, (product < 0) ^ (d < 0)) {
+            (false, _) => q,
+            (true, false) => q + 1,
+            (true, true) => q - 1,
+        };
+    }
+    rescale_wide_product(n, v, d)
+}
+
+/// The 256-bit path of [`rescale_exact`].
+fn rescale_wide_product(n: i128, v: i128, d: i128) -> i128 {
+    let negative = (n < 0) ^ (v < 0) ^ (d < 0);
+    let (a, b, c) = (n.unsigned_abs(), v.unsigned_abs(), d.unsigned_abs());
+    let (hi, lo) = mul_wide(a, b);
+    let (lo, carry) = lo.overflowing_add(c / 2);
+    let hi = hi + u128::from(carry);
+    let q = i128::try_from(div_wide(hi, lo, c)).unwrap_or(i128::MAX);
+    if negative { -q } else { q }
+}
+
+/// The 256-bit product of two 128-bit values, as high and low halves.
+fn mul_wide(a: u128, b: u128) -> (u128, u128) {
+    let mask = u128::from(u64::MAX);
+    let (a0, a1) = (a & mask, a >> 64);
+    let (b0, b1) = (b & mask, b >> 64);
+    let (p00, p01, p10, p11) = (a0 * b0, a0 * b1, a1 * b0, a1 * b1);
+    let mid = (p00 >> 64) + (p01 & mask) + (p10 & mask);
+    let lo = (p00 & mask) | (mid << 64);
+    let hi = p11 + (p01 >> 64) + (p10 >> 64) + (mid >> 64);
+    (hi, lo)
+}
+
+/// A 256-bit value over a 128-bit divisor, held at `u128::MAX` when the quotient is wider.
+fn div_wide(hi: u128, lo: u128, d: u128) -> u128 {
+    let mut rem: u128 = 0;
+    let mut quotient: u128 = 0;
+    for bit in (0..256).rev() {
+        let next = if bit >= 128 {
+            (hi >> (bit - 128)) & 1
+        } else {
+            (lo >> bit) & 1
+        };
+        // `rem < d` always, so the shift only passes 128 bits when `d` does.
+        let top = rem >> 127;
+        rem = (rem << 1) | next;
+        let fits = top == 0;
+        if !fits || rem >= d {
+            rem = rem.wrapping_sub(d);
+            if bit >= 128 {
+                return u128::MAX;
+            }
+            quotient |= 1 << bit;
+        }
+    }
+    quotient
 }
 
 /// `rescale` on 128-bit values that fit in 64.
@@ -167,6 +241,133 @@ impl Seg {
         g.round() as i64
     }
 
+    /// `SquaredLength`.
+    fn squared_length(&self) -> i128 {
+        let d = (
+            wide(self.b).0 - wide(self.a).0,
+            wide(self.b).1 - wide(self.a).1,
+        );
+        d.0 * d.0 + d.1 * d.1
+    }
+
+    /// `NearestPoint( const VECTOR2I& )`: the point of the segment nearest to `p`.
+    pub fn nearest_point(&self, p: Vector2I) -> Vector2I {
+        let d = (
+            wide(self.b).0 - wide(self.a).0,
+            wide(self.b).1 - wide(self.a).1,
+        );
+        let l_squared = d.0 * d.0 + d.1 * d.1;
+        if l_squared == 0 {
+            return self.a;
+        }
+        let pa = (wide(p).0 - wide(self.a).0, wide(p).1 - wide(self.a).1);
+        let t = d.0 * pa.0 + d.1 * pa.1;
+        if t < 0 {
+            self.a
+        } else if t > l_squared {
+            self.b
+        } else {
+            let xp = rescale_exact(t, d.0, l_squared);
+            let yp = rescale_exact(t, d.1, l_squared);
+            Vector2I::new(
+                narrow(
+                    (i128::from(self.a.x) + xp).clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+                        as i64,
+                ),
+                narrow(
+                    (i128::from(self.a.y) + yp).clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+                        as i64,
+                ),
+            )
+        }
+    }
+
+    /// `SquaredDistance( const SEG& )`: the squared distance between the two segments, as the
+    /// nearest of the four end-point pairs. A pair that crosses is 0.
+    pub fn squared_distance_to(&self, other: &Seg) -> i64 {
+        if self.a == self.b {
+            return other.squared_distance(self.a);
+        }
+        if other.a == other.b {
+            return self.squared_distance(other.a);
+        }
+        if self.intersect(other).is_some() {
+            return 0;
+        }
+        let gap = |p: Vector2I, q: Vector2I| {
+            let (p, q) = (wide(p), wide(q));
+            let (dx, dy) = (p.0 - q.0, p.1 - q.1);
+            (dx * dx + dy * dy).min(i128::from(i64::MAX)) as i64
+        };
+        [
+            gap(other.nearest_point(self.a), self.a),
+            gap(other.nearest_point(self.b), self.b),
+            gap(self.nearest_point(other.a), other.a),
+            gap(self.nearest_point(other.b), other.b),
+        ]
+        .into_iter()
+        .min()
+        .unwrap_or(i64::MAX)
+    }
+
+    /// `Collide( aSeg, aClearance )`: whether the segments touch or lie closer than
+    /// `clearance`. A negative clearance never collides.
+    pub fn collide(&self, other: &Seg, clearance: i32) -> bool {
+        if clearance < 0 {
+            return false;
+        }
+        let clearance_sq = i64::from(clearance) * i64::from(clearance);
+        if self.a == self.b {
+            let d = other.squared_distance(self.a);
+            return d == 0 || d < clearance_sq;
+        }
+        if other.a == other.b {
+            let d = self.squared_distance(other.a);
+            return d == 0 || d < clearance_sq;
+        }
+        if self.intersect(other).is_some() {
+            return true;
+        }
+        let dists = [
+            self.squared_distance(other.a),
+            self.squared_distance(other.b),
+            other.squared_distance(self.a),
+            other.squared_distance(self.b),
+        ];
+        dists.contains(&0) || dists.into_iter().min().is_some_and(|d| d < clearance_sq)
+    }
+
+    /// `mutualDistanceSquared`: the signed squared distances of the shorter segment's end
+    /// points from the line through the longer one. `None` when the longer one is a point.
+    fn mutual_distance_squared(&self, other: &Seg) -> Option<(i128, i128)> {
+        let (a, b) = if self.squared_length() < other.squared_length() {
+            (other, self)
+        } else {
+            (self, other)
+        };
+        let (aa, ab) = (wide(a.a), wide(a.b));
+        let p = aa.1 - ab.1;
+        let q = ab.0 - aa.0;
+        let r = -p * aa.0 - q * aa.1;
+        let l = p * p + q * q;
+        if l == 0 {
+            return None;
+        }
+        let det1 = p * wide(b.a).0 + q * wide(b.a).1 + r;
+        let det2 = p * wide(b.b).0 + q * wide(b.b).1 + r;
+        Some((
+            det1.signum() * rescale_exact(det1, det1, l),
+            det2.signum() * rescale_exact(det2, det2, l),
+        ))
+    }
+
+    /// `ApproxCollinear( aSeg, aDistanceThreshold )`.
+    pub fn approx_collinear(&self, other: &Seg, threshold: i32) -> bool {
+        let threshold_sq = i128::from(threshold) * i128::from(threshold);
+        self.mutual_distance_squared(other)
+            .is_some_and(|(d1, d2)| d1.abs() <= threshold_sq && d2.abs() <= threshold_sq)
+    }
+
     /// `Contains( aP, 3 )`: whether `p` is within the square root of 3 of the segment.
     pub fn contains(&self, p: Vector2I) -> bool {
         self.squared_distance(p) <= 3
@@ -214,6 +415,51 @@ mod tests {
         let a = Seg::new(v(0, 0), v(10, 0));
         assert_eq!(a.intersect(&Seg::new(v(4, 0), v(20, 0))), Some(v(7, 0)));
         assert_eq!(a.intersect(&Seg::new(v(0, 1), v(10, 1))), None);
+    }
+
+    #[test]
+    fn the_wide_rescale_agrees_with_the_narrow_one() {
+        // Products just under the 128-bit limit take the narrow path; both paths agree.
+        let big = i128::MAX / 3;
+        for (n, vv, d) in [
+            (big, 3, 7),
+            (-big, 3, 7),
+            (big, -3, -11),
+            (1 << 60, 1 << 66, 12_345_678_901),
+            (-(1 << 62), (1 << 64) + 5, 987_654_321_987),
+            (999, 1001, 2),
+            (-5, 1, 2),
+        ] {
+            assert_eq!(
+                rescale_exact(n, vv, d),
+                rescale_wide_product(n, vv, d),
+                "{n} {vv} {d}"
+            );
+        }
+        assert_eq!(rescale_exact(7, 3, 2), 11);
+        assert_eq!(rescale_exact(-7, 3, 2), -11);
+    }
+
+    #[test]
+    fn a_product_past_128_bits_is_worked_exactly() {
+        // 2^100 * 2^100 / 2^100 = 2^100; a product of 2^200 does not fit in 128 bits.
+        assert_eq!(rescale_exact(1 << 100, 1 << 100, 1 << 100), 1 << 100);
+        // (2^127 - 1)^2 / (2^127 - 1) = 2^127 - 1.
+        assert_eq!(rescale_exact(i128::MAX, i128::MAX, i128::MAX), i128::MAX);
+        // 10^30 * 10^30 / 10^25, rounded: exactly 10^35.
+        let e30: i128 = 10_i128.pow(30);
+        assert_eq!(rescale_exact(e30, e30, 10_i128.pow(25)), 10_i128.pow(35));
+        // (2^100 + 1)^2 = 2^200 + 2^101 + 1; over 2^101 that is 2^99 + 1 + a half, rounded up.
+        assert_eq!(
+            rescale_exact((1 << 100) + 1, (1 << 100) + 1, 1 << 101),
+            (1 << 99) + 1
+        );
+        assert_eq!(
+            rescale_exact(-((1 << 100) + 1), (1 << 100) + 1, 1 << 101),
+            -((1 << 99) + 1)
+        );
+        // A quotient past 128 bits is held at the top.
+        assert_eq!(rescale_exact(i128::MAX, i128::MAX, 3), i128::MAX);
     }
 
     #[test]

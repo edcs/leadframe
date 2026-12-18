@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/include/math/vector2d.h (with Resize, EuclideanNorm, SquaredEuclideanNorm), libs/kimath/src/trigo.cpp (RotatePoint) @ 2608f6001b
+// Ported from KiCad: libs/kimath/include/math/vector2d.h (with Resize, EuclideanNorm, SquaredEuclideanNorm, SquaredDistance), libs/kimath/src/trigo.cpp (RotatePoint) @ 2608f6001b
 // Deliberate differences: Only VECTOR2I, with the operators needed by board code; i32 arithmetic wraps explicitly where C++ ints would overflow.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,6 +6,21 @@
 
 use crate::angle::EdaAngle;
 use crate::units::{ki_round, rescale, rounded_hypot};
+
+/// `VECTOR2I::SquaredDistance`, held at the top of the 64-bit range.
+pub(crate) fn pt_dist_sq(a: Vector2I, b: Vector2I) -> i64 {
+    let dx = i128::from(a.x) - i128::from(b.x);
+    let dy = i128::from(a.y) - i128::from(b.y);
+    (dx * dx + dy * dy).min(i128::from(i64::MAX)) as i64
+}
+
+/// `a - b` in 64 bits, where the `int` subtraction could wrap.
+pub(crate) fn diff_i64(a: Vector2I, b: Vector2I) -> (i64, i64) {
+    (
+        i64::from(a.x) - i64::from(b.x),
+        i64::from(a.y) - i64::from(b.y),
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Vector2I {
