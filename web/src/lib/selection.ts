@@ -103,6 +103,13 @@ export function trackLength(geometry: Geometry | null | undefined): number | nul
   return null;
 }
 
+/** What the Properties panel says of several selected items: how many, and the length of
+ * their tracks and arcs to two decimals when they have some. */
+export function connectionNote(summary: { count: number; length: number }): string {
+  const count = `${summary.count} items selected`;
+  return summary.length > 0 ? `${count}, length ${summary.length.toFixed(2)} mm` : count;
+}
+
 /** Millimetres as the properties give them: up to four decimals, no trailing zeros. */
 function mm(v: number): string {
   return `${Number(v.toFixed(4))} mm`;

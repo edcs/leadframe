@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isPage } from '../lib/frame';
-  import { itemTitle, propertyRows } from '../lib/selection';
+  import { connectionNote, itemTitle, propertyRows } from '../lib/selection';
   import type { BoardStore } from '../lib/stores';
 
   let { store }: { store: BoardStore } = $props();
@@ -8,6 +8,7 @@
   const footprints = store.footprints;
   const selectedAt = store.selectedAt;
   const frame = store.frame;
+  const connectionSummary = store.connectionSummary;
 
   // A dragged footprint shows where it is drawn until the move lands; the preview is in page
   // millimetres, so only in the page frame.
@@ -28,6 +29,9 @@
   <h2>Properties</h2>
   {#if $detail}
     <h3>{title}</h3>
+    {#if $connectionSummary}
+      <p class="count" data-connection>{connectionNote($connectionSummary)}</p>
+    {/if}
     <div class="scroll">
       <dl>
         {#each rows as row, i (i)}
@@ -94,5 +98,9 @@
     margin: 0;
     padding: var(--sp-4) var(--sp-5);
     color: var(--text-faint);
+  }
+  p.count {
+    padding: var(--sp-2) var(--sp-5) 0;
+    color: var(--text-dim);
   }
 </style>

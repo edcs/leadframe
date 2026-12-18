@@ -6,6 +6,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FoundItems, Geometry, ItemDetail } from './api';
 import {
   choiceNote,
+  connectionNote,
   footprintOf,
   hitTitle,
   itemTitle,
@@ -14,6 +15,7 @@ import {
   trackLength,
   type PropertyRow,
 } from './selection';
+import { handleKey } from './keys';
 import { BoardStore, type ViewerLike } from './stores';
 import { FakeLink, MemoryStorage } from './testing';
 import init, { Viewer } from './wasm/lf_wasm.js';
@@ -110,6 +112,60 @@ describe('the selection on a live board', () => {
     expect(footprintOf(viewer as unknown as ViewerLike, track)).toBeNull();
   });
 
+  /** The tracks of the net that has the most. */
+  function busiestTracks(): FoundItems {
+    const nets = (viewer.nets(null) as { nets: { name: string; tracks: number }[] }).nets;
+    const net = nets.reduce((a, b) => (b.tracks > a.tracks ? b : a)).name;
+    return viewer.find(JSON.stringify({ kinds: ['track'], nets: [net] }), '') as FoundItems;
+  }
+
+  it('escape clears the connection with the selection', () => {
+    // A track of U1's pad's net, and a press: the connection grows along the copper.
+    const tracks = busiestTracks();
+    store.select(tracks.items[0].id);
+    let presses = 0;
+    while (get(store.connection).length === 0 && presses < 3) {
+      store.expandConnection();
+      presses++;
+    }
+    const connection = get(store.connection);
+    expect(connection.length).toBeGreaterThan(0);
+    expect(connection).not.toContain(tracks.items[0].id);
+    const summary = get(store.connectionSummary)!;
+    expect(summary.count).toBe(connection.length + 1);
+    // The length the press gives is the sum of the Segment Lengths the properties show.
+    const lengths = [tracks.items[0].id, ...connection].map((id) => trackLength(viewer.describe(id, '').geometry) ?? 0);
+    expect(summary.length).toBeGreaterThan(0);
+    expect(summary.length).toBeCloseTo(lengths.reduce((a, b) => a + b, 0), 9);
+    handleKey(
+      { key: 'Escape', ctrlKey: false, metaKey: false, shiftKey: false, target: null, preventDefault() {} },
+      store,
+    );
+    expect(get(store.selection)).toBeNull();
+    expect(get(store.connection)).toEqual([]);
+    expect(get(store.connectionSummary)).toBeNull();
+  });
+
+  it('the connection follows the board, and goes with its anchor', () => {
+    const tracks = busiestTracks();
+    store.select(tracks.items[0].id);
+    for (let i = 0; i < 3; i++) store.expandConnection();
+    const all = get(store.connection);
+    expect(all.length).toBeGreaterThan(1);
+    // A resync whose board lacks one of the connection's tracks drops it alone.
+    const segmentOf = (id: string) =>
+      [...text.matchAll(/^\t\(segment[\s\S]*?^\t\)$/gm)].map((m) => m[0]).find((b) => b.includes(`(uuid "${id}")`));
+    const gone = all.find((id) => segmentOf(id))!;
+    const without = text.replace(segmentOf(gone)!, '');
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 3, text: without, text_variables: {} });
+    expect(get(store.connection)).toEqual(all.filter((id) => id !== gone));
+    // Without the anchor, nothing is left.
+    const anchor = segmentOf(get(store.selection)!)!;
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 4, text: without.replace(anchor, ''), text_variables: {} });
+    expect(get(store.selection)).toBeNull();
+    expect(get(store.connection)).toEqual([]);
+  });
+
   it('names the selected item', () => {
     store.select(pad);
     expect(itemTitle(get(store.detail)!, get(store.footprints))).toBe('Pad U1.1');
@@ -130,6 +186,11 @@ describe('properties', () => {
     ],
     geometry: { type: 'segment', start: { x: 0, y: 0 }, end: { x: 3, y: 4 }, width_mm: 0.8, length_mm: 5 },
   };
+
+  it('says how many items are selected, and their length when they have one', () => {
+    expect(connectionNote({ count: 3, length: 12.345 })).toBe('3 items selected, length 12.35 mm');
+    expect(connectionNote({ count: 2, length: 0 })).toBe('2 items selected');
+  });
 
   it('shows each property with its unit, and a track’s length after its width', () => {
     expect(propertyRows(track)).toEqual([

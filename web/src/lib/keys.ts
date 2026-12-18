@@ -73,6 +73,12 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
     void store.rotateSelected();
     return true;
   }
+  // KiCad's Select Connection. The measure and local ratsnest tools pass it on, as KiCad's do.
+  if (key === 'u' && !e.shiftKey && !(e.altKey ?? false)) {
+    e.preventDefault();
+    store.expandConnection();
+    return true;
+  }
   if (key === 'f') {
     e.preventDefault();
     store.fit();
