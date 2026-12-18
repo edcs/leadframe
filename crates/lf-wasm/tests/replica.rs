@@ -1553,3 +1553,29 @@ fn a_turn_during_the_drag() {
     assert!(starts.iter().all(|a| turned.contains(a)));
     assert!(starts.iter().any(|a| !before.contains(a)));
 }
+
+/// The time the drag's lines took is one figure, the latest, not a sum that grows when nothing
+/// takes it, and it is 0 once taken until there is more.
+#[test]
+fn the_lines_time_is_the_latest_and_taken_once() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let (fp, _) = part_with_a_line(&pair.replica);
+    let mut longest: f64 = 0.0;
+    for i in 1..=200 {
+        pair.replica
+            .preview_move(&fp.id, fp.x + f64::from(i) * 0.05, fp.y)
+            .unwrap();
+        let start = lf_render::now_ms();
+        pair.replica
+            .preview_move(&fp.id, fp.x + f64::from(i) * 0.05, fp.y + 0.05)
+            .unwrap();
+        longest = longest.max(lf_render::now_ms() - start);
+    }
+    // Two hundred moves untaken: no more than the last move took.
+    let taken = pair.replica.take_lines_ms();
+    assert!(
+        (0.0..=longest).contains(&taken),
+        "{taken} ms, longest move {longest} ms"
+    );
+    assert_eq!(pair.replica.take_lines_ms(), 0.0);
+}

@@ -123,7 +123,9 @@ pub struct Replica {
     dynamic_generation: u64,
     /// The lines that follow the preview, made for its items.
     local: Option<Local>,
-    /// Milliseconds spent on the drag's lines since they were last asked for.
+    /// Milliseconds the latest work on the drag's lines took, until it is taken: one figure,
+    /// replaced by the next, as the renderer keeps its own, so it can't grow in a viewer that
+    /// never draws.
     lines_ms: f64,
 }
 
@@ -471,7 +473,7 @@ impl Replica {
         });
         self.refresh_ratsnest();
         self.refresh_dynamic();
-        self.lines_ms += now_ms() - start;
+        self.lines_ms = now_ms() - start;
     }
 
     /// Follows the scene's preview after it was set or ended: the drag's lines move with it,
@@ -485,7 +487,7 @@ impl Replica {
         if same {
             let start = now_ms();
             self.refresh_dynamic();
-            self.lines_ms += now_ms() - start;
+            self.lines_ms = now_ms() - start;
         } else {
             self.refresh_lines();
         }
@@ -535,8 +537,8 @@ impl Replica {
         self.dynamic_generation
     }
 
-    /// The milliseconds spent on the drag's lines since this was last asked, and starts the
-    /// count again.
+    /// The milliseconds the latest work on the drag's lines took, if none was taken since, and
+    /// 0 until there is more.
     pub fn take_lines_ms(&mut self) -> f64 {
         std::mem::take(&mut self.lines_ms)
     }

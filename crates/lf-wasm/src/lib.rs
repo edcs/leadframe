@@ -403,7 +403,7 @@ impl Viewer {
     }
 
     /// How long the last frame spent on the ratsnest's lines, in milliseconds: working out
-    /// the drag's lines in the moves since the frame before, handing the lines to the
+    /// the drag's lines at the latest move since the frame before, handing the lines to the
     /// renderer, and building and uploading them. For measuring.
     pub fn ratsnest_ms(&self) -> f64 {
         self.lines_ms
