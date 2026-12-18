@@ -193,6 +193,18 @@ fn with_stamped_header(text: &str) -> Option<String> {
     kicad_layout.then(|| format!("{}{}", stamped_header(), lines.next().unwrap_or("")))
 }
 
+/// `out` with the four header lines of `input`. The corpus boards were saved by whichever KiCad
+/// build the vendored tree was at, so their `generator_version` can differ from the one the
+/// writer stamps; the stamped header is checked against the oracle's instead.
+fn with_header_of(input: &str, out: String) -> String {
+    let header: Vec<&str> = input.splitn(5, '\n').take(4).collect();
+    let body = out.splitn(5, '\n').nth(4);
+    match (header.len() == 4, body) {
+        (true, Some(body)) => format!("{}\n{body}", header.join("\n")),
+        _ => out,
+    }
+}
+
 /// The local stand-in for the oracle. A board KiCad saved at the current file version is
 /// already its own oracle output, so the board writer must give back its bytes.
 #[test]
@@ -209,7 +221,7 @@ fn board_writer_keeps_current_version_boards() {
         // A board an earlier KiCad saved can have its zones in another order, which KiCad 11
         // changes on its next save: the writer is expected to give the zones in KiCad 11's.
         let sorted_like_kicad_11 = |text: &str| -> Result<String, String> {
-            let out = board_writer(text)?;
+            let out = with_header_of(text, board_writer(text)?);
             Ok(if out == sort_zones(text) {
                 text.to_string()
             } else {
