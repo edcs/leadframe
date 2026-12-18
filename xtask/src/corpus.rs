@@ -9,8 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lf_conformance::manifest::CURRENT_FORMAT_VERSION;
-use lf_conformance::oracle;
-use lf_conformance::{Allowlist, Entry, Manifest};
+use lf_conformance::{Allowlist, Entry, Manifest, drc, oracle};
 use lf_sexpr::Node;
 
 use crate::yaml;
@@ -142,6 +141,9 @@ pub fn run_oracle(root: &Path) -> Result<(), String> {
     let summary = oracle::run(root, &entries, &cli)?;
     if let Some(old) = &summary.cleared {
         println!("cleared output cached from {old}, which is no longer the installed KiCad");
+    }
+    if drc::prune(root, &cli)? > 0 {
+        println!("cleared DRC reports made by another KiCad or with other settings");
     }
     println!(
         "oracle {cli:?}: {} generated, {} already cached",

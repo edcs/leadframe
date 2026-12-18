@@ -10,6 +10,7 @@ publish = false
 lf-conformance = { path = "../crates/lf-conformance" }
 lf-sexpr = { path = "../crates/lf-sexpr" }
 lf-board = { path = "../crates/lf-board" }
+lf-connectivity = { path = "../crates/lf-connectivity" }
 lf-pcb-io = { path = "../crates/lf-pcb-io" }
 lf-api = { path = "../crates/lf-api" }
 serde_json = "1.0.157"

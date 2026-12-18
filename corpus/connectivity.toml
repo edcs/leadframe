@@ -1,0 +1,46 @@
+# The boards `cargo xtask connectivity-check --set ci` compares with kicad-cli's DRC report, as the
+# Oracle workflow runs it.
+
+boards = [
+  # The boards of corpus/render.toml.
+  "vendor/kicad/demos/cm5_minima/CM5_MINIMA_3.kicad_pcb",
+  "vendor/kicad/demos/complex_hierarchy/complex_hierarchy.kicad_pcb",
+  "vendor/kicad/demos/constraints/constraints.kicad_pcb",
+  "vendor/kicad/demos/ecc83/ecc83-pp.kicad_pcb",
+  "vendor/kicad/demos/ecc83/ecc83-pp_v2.kicad_pcb",
+  "vendor/kicad/demos/interf_u/interf_u.kicad_pcb",
+  "vendor/kicad/demos/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb",
+  "vendor/kicad/demos/kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213.kicad_pcb",
+  "vendor/kicad/demos/microwave/microwave.kicad_pcb",
+  "vendor/kicad/demos/multichannel/multichannel_mixer-unrouted.kicad_pcb",
+  "vendor/kicad/demos/multichannel/multichannel_mixer.kicad_pcb",
+  "vendor/kicad/demos/openair-max/One-Air-Max.kicad_pcb",
+  "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb",
+  "vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+  "vendor/kicad/demos/royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb",
+  "vendor/kicad/demos/sonde xilinx/sonde xilinx.kicad_pcb",
+  "vendor/kicad/demos/stickhub/StickHub.kicad_pcb",
+  "vendor/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pcb",
+  "vendor/kicad/demos/video/video.kicad_pcb",
+  "vendor/kicad/demos/vme-wren/vme-wren.kicad_pcb",
+  "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
+  "vendor/kicad/qa/data/pcbnew/prettifier/group_and_image.kicad_pcb",
+  "vendor/kicad/qa/data/pcbnew/issue25074/knockout_textbox.kicad_pcb",
+  "vendor/kicad/qa/data/pcbnew/tuning_generators_load_save.kicad_pcb",
+  "vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb",
+  "vendor/kicad/qa/data/pcbnew/issue7567.kicad_pcb",
+  # Boards of KiCad's own connectivity tests, with missing connections, dangling ends and zones.
+  "vendor/kicad/qa/data/pcbnew/issue22267.kicad_pcb",
+  "vendor/kicad/qa/data/pcbnew/issue17429.kicad_pcb",
+  "vendor/kicad/qa/data/pcbnew/issue16182.kicad_pcb",
+  "vendor/kicad/qa/data/pcbnew/issue8909.kicad_pcb",
+  "vendor/kicad/qa/data/pcbnew/issue24312/issue24312.kicad_pcb",
+  # Arcs.
+  "vendor/kicad/qa/data/pcbnew/tracks_arcs_vias.kicad_pcb",
+]
+
+# The nets on which a board passes only as a tie: KiCad draws other lines than Leadframe, as short and
+# as good. By board and then by net, for boards of any set, each with what differs. A tie that isn't
+# here fails the check, and so does an entry for a net that isn't one.
+[ties."vendor/kicad/qa/data/pcbnew/pns_regressions/boards/ultrasound.kicad_pcb"]
+"+HV" = "several track ends share a spot at (207.75, 118.75) and another at (209.75, 126), and the line of no length at each names other tracks in KiCad"

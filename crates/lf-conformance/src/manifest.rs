@@ -119,6 +119,10 @@ pub struct Allowlist {
     /// what is drawn) and why. The rest of the layer is still compared.
     #[serde(default)]
     pub font_cap: BTreeMap<String, BTreeMap<String, FontCap>>,
+    /// Nets on which `cargo xtask connectivity-check` lets a board differ from KiCad's DRC
+    /// report, by board and then by net (empty for items without one), each with why.
+    #[serde(default)]
+    pub connectivity_exceptions: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// How many items KiCad gives another net as it loads a board, with why.

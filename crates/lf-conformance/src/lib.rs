@@ -5,6 +5,7 @@
 //! Conformance harness that checks the port against kicad-cli.
 
 pub mod compare;
+pub mod drc;
 pub mod manifest;
 pub mod oracle;
 pub mod pending;
