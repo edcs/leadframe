@@ -44,6 +44,12 @@
 # Boards with a known conformance failure, mapped to the tracking issue URL.
 [known_failures]
 
+# Older boards that hold nets KiCad changes as it loads them, with how many items it changes.
+# Spreading nets changes nothing on any other board, so the checks fail when it does: the reader
+# or the writer lost a net.
+[nets_reassigned]
+"vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb" = { count = 1876, reason = "BOARD::BuildConnectivity runs CN_CONNECTIVITY_ALGO::PropagateNets, which gives every track, via and shape in a cluster the net of the cluster's pads" }
+
 # Current-format boards whose input doesn't convert to KiCad 11's output byte for byte yet.
 # `head` is where the board first differs from KiCad's output, and the test fails if it moves.
 # `class` is one of:
@@ -80,7 +86,6 @@
 "vendor/kicad/demos/royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb" = { class = "other", head = "kicad_pcb > footprint > dimension > gr_text > at", lines = 2, digest = "e85564ef12c71586", order = "9bd3580e40311291", reason = "KiCad writes a footprint dimension's text in the board frame but reads it back as the library frame (it formats the text as a gr_text, and reads one in a footprint with SetLibTextPos), so a dimension whose text position Update does not work out again (an aligned dimension in manual text mode, text_position_mode 2, or a radial dimension) moves when KiCad loads the file Leadframe wrote" }
 "vendor/kicad/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", lines = 4953, digest = "1da546284fe3742e", order = "740e22eb165cf04a", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported" }
 "vendor/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pcb" = { class = "other", head = "kicad_pcb > gr_text > render_cache > polygon > pts > xy", lines = 8599, digest = "099bf28ae9765ff3", order = "3593b9696c59baf9", reason = "KiCad lays the outline-font text out again and writes glyph polygons that differ from the ones the file holds; laying out a font is not ported. KiCad's resave caches outline-font glyphs when the board's font (FreeMono) is installed, as it is on the oracle machines" }
-"vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb" = { class = "other", head = "kicad_pcb > segment > start", lines = 2176, digest = "af809457877c0b60", order = "5e0505dc54629cfa", reason = "KiCad gives some tracks another net on load: BOARD::BuildConnectivity runs CONNECTIVITY_DATA::Build, which calls CN_CONNECTIVITY_ALGO::PropagateNets, and propagateConnections sets every track in a cluster to the net of the cluster's pad (for segment 3cfcce3c the file says GND and KiCad says 17N1576). Leadframe keeps the file's net" }
 "vendor/kicad/qa/data/pcbnew/issue12609.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue12831.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/issue1358.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > property > uuid", reason = "KiCad invents the UUID of a footprint field that has none or an invalid one" }

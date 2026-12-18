@@ -2,6 +2,8 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod spread;
+
 use lf_conformance::manifest::workspace_root;
 use std::collections::BTreeMap;
 
@@ -10,6 +12,7 @@ use lf_conformance::{
     Allowlist, Manifest, Outcome, check_oracle_idempotent_with, check_self_roundtrip,
     format_failure, oracle, raw_writer,
 };
+use spread::spread_expecting;
 
 fn manifest() -> Manifest {
     Manifest::load(&workspace_root()).expect("corpus/manifest.toml (run `cargo xtask corpus`)")
@@ -45,16 +48,20 @@ fn raw_self_roundtrip_current_format() {
 }
 
 /// The board reader and a save, as a writer function for the checks: an open and a save, as
-/// the oracle's upgrade job does, generated tables brought up to date.
+/// the oracle's upgrade job does, nets spread and generated tables brought up to date. No
+/// board here holds a net that spreading changes, so one that does has lost it on the way.
 fn board_writer(text: &str) -> Result<String, String> {
-    let board = lf_pcb_io::read_board(text).map_err(|e| e.to_string())?;
+    let mut board = lf_pcb_io::read_board(text).map_err(|e| e.to_string())?;
+    spread_expecting(&mut board, 0)?;
     lf_pcb_io::save_board(&board).map_err(|e| e.to_string())
 }
 
-/// The board reader and writer alone, the file format without a save's refresh: a KiCad-saved
-/// board may hold a generated table its save didn't rebuild.
+/// The board reader, the nets spread as on every load, and the writer: the file format without
+/// a save's refresh. A KiCad-saved board may hold a generated table its save didn't rebuild, but
+/// its nets are spread already.
 fn format_writer(text: &str) -> Result<String, String> {
-    let board = lf_pcb_io::read_board(text).map_err(|e| e.to_string())?;
+    let mut board = lf_pcb_io::read_board(text).map_err(|e| e.to_string())?;
+    spread_expecting(&mut board, 0)?;
     lf_pcb_io::write_board(&board).map_err(|e| e.to_string())
 }
 
@@ -101,6 +108,7 @@ fn input_conversion_matches_kicad() {
     let root = workspace_root();
     let pending = Allowlist::load(&root).unwrap().conversion_pending;
     let mut observed = BTreeMap::new();
+    let mut errors = Vec::new();
     let mut skipped = 0;
     for entry in manifest().current_format() {
         let input = std::fs::read(root.join(&entry.path)).unwrap();
@@ -114,12 +122,16 @@ fn input_conversion_matches_kicad() {
             .unwrap_or_default();
         let seen = match board_writer(&text) {
             Ok(ours) => Observation::observe(&expected, &ours, &text, raw_heads),
-            Err(_) => Observation::writer_failed(raw_heads),
+            Err(e) => {
+                errors.push(format!("{}: {e}", entry.path));
+                Observation::writer_failed(raw_heads)
+            }
         };
         observed.insert(entry.path.clone(), seen);
     }
     // The report comes first, so a failure still leaves it behind.
     report_conversion(&root, &observed, &pending);
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
     oracle::check_skips(skipped, oracle::require_oracle_from_env()).unwrap();
     if skipped == 0
         && let Err(e) = check_pending("conversion_pending", &pending, &observed)

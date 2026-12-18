@@ -92,6 +92,10 @@ pub struct Allowlist {
     /// Boards with a known conformance failure, mapped to the tracking issue URL.
     #[serde(default)]
     pub known_failures: BTreeMap<String, String>,
+    /// Older boards that hold nets KiCad changes as it loads them. Spreading nets changes
+    /// nothing on any other board.
+    #[serde(default)]
+    pub nets_reassigned: BTreeMap<String, NetsReassigned>,
     /// Current-format boards whose input doesn't convert to KiCad 11's output yet.
     #[serde(default)]
     pub conversion_pending: BTreeMap<String, Pending>,
@@ -115,6 +119,14 @@ pub struct Allowlist {
     /// what is drawn) and why. The rest of the layer is still compared.
     #[serde(default)]
     pub font_cap: BTreeMap<String, BTreeMap<String, FontCap>>,
+}
+
+/// How many items KiCad gives another net as it loads a board, with why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetsReassigned {
+    pub count: usize,
+    pub reason: String,
 }
 
 /// A raised cap on the share of a layer the missing-font mask may hide, with why.

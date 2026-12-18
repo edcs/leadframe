@@ -1,9 +1,10 @@
-// Ported from KiCad: pcbnew/connectivity/connectivity_algo.cpp (CN_CONNECTIVITY_ALGO::Build, Add, searchConnections, CN_VISITOR, ItemsTouchOnLayer, flashingFor) @ 2608f6001b
-// Deliberate differences: (1) `searchConnections` finds the contacts only. The vias that may take a zone's net aren't collected. (2) KiCad lets each of two items look for the other and skips one of the searches by address and by a flag the search itself clears, so either of the pair can be `aItemA`, or both in turn. Here the later item in rank looks for the earlier one, whose shape is `shapeA`, which is the search KiCad always makes on one thread. (3) An item's contacts are kept in order of rank, where KiCad keeps them by address. (4) KiCad goes through the layers two items share in order of number and stops at the first they touch on. Here the copper ones come first, as the shapes on the others are built only when they are needed; the answer is the same in any order. As in KiCad every shared layer counts, not only copper: two items whose copper is apart are joined where their solder mask openings meet, as long as their boxes, which leave the openings out, overlap too. (5) The threads are scoped ones that take blocks of items in turn, and their results are put in order at the end; a wasm32 build uses none. (6) No progress reports, and no `FP_JUST_ADDED`, which only an edit sets.
+// Ported from KiCad: pcbnew/connectivity/connectivity_algo.cpp (CN_CONNECTIVITY_ALGO::Build, Add, searchConnections, SearchClusters, PropagateNets, propagateConnections, updateJumperPads, CN_VISITOR, ItemsTouchOnLayer, flashingFor), pcbnew/connectivity/connectivity_items.cpp (CN_CLUSTER::Add) @ 2608f6001b
+// Deliberate differences: (1) The vias that may take a zone's net aren't collected during the search: they are found from their contacts after it, which gives the same ones when a whole board is searched. (2) KiCad lets each of two items look for the other and skips one of the searches by address and by a flag the search itself clears, so either of the pair can be `aItemA`, or both in turn. Here the later item in rank looks for the earlier one, whose shape is `shapeA`, which is the search KiCad always makes on one thread. (3) An item's contacts are kept in order of rank, where KiCad keeps them by address. (4) KiCad goes through the layers two items share in order of number and stops at the first they touch on. Here the copper ones come first, as the shapes on the others are built only when they are needed; the answer is the same in any order. As in KiCad every shared layer counts, not only copper: two items whose copper is apart are joined where their solder mask openings meet, as long as their boxes, which leave the openings out, overlap too. (5) The threads are scoped ones that take blocks of items in turn, and their results are put in order at the end; a wasm32 build uses none. (6) No progress reports, and no `FP_JUST_ADDED`, which only an edit sets. (7) The jumper pads are joined after the search instead of before it, as the contacts are put in order in one go. (8) `SearchClusters` has only its `CSM_PROPAGATE` mode, over every net, and clusters on one net stay in order of their first items, where KiCad's sort isn't a stable one. (9) Spreading changes the nodes' nets only. `data.rs` puts them on the board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Building the node list from a board, and finding what touches what.
+//! Building the node list from a board, finding what touches what, and spreading nets.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use rustc_hash::FxHashMap;
@@ -14,6 +15,7 @@ use lf_board::{
 
 use crate::items::{Copper, NetCode, Node, NodeKind, Rank, Source, layers_of, ordinal};
 use crate::rtree::{CnRtree, Entry};
+use crate::union_find::UnionFind;
 use crate::zone_fill::ZoneFill;
 
 /// Runs `work` over `0..len` in blocks, on up to `threads` threads, and gives what the blocks
@@ -66,30 +68,40 @@ pub(crate) fn in_blocks<T: Send>(
 
 /// The number of each net name: its place in the board's list plus one. A name that isn't in
 /// the list is numbered after it, in the order the items give them.
-struct NetCodes<'a>(FxHashMap<&'a str, u32>, u32);
+pub(crate) struct NetCodes<'a> {
+    codes: FxHashMap<&'a str, u32>,
+    names: Vec<&'a str>,
+}
 
 impl<'a> NetCodes<'a> {
     fn new(board: &'a Board) -> NetCodes<'a> {
+        let names: Vec<&str> = board.nets.iter().map(|net| net.name.as_str()).collect();
         let mut codes = FxHashMap::default();
-        for (i, net) in board.nets.iter().enumerate() {
-            codes.entry(net.name.as_str()).or_insert(i as u32 + 1);
+        for (i, name) in names.iter().enumerate() {
+            codes.entry(*name).or_insert(i as u32 + 1);
         }
-        NetCodes(codes, board.nets.len() as u32)
+        NetCodes { codes, names }
     }
 
     fn of(&mut self, item: &'a BoardItem) -> NetCode {
         match item.net() {
             None | Some("") => NetCode(0),
-            Some(name) => NetCode(*self.0.entry(name).or_insert_with(|| {
-                self.1 += 1;
-                self.1
+            Some(name) => NetCode(*self.codes.entry(name).or_insert_with(|| {
+                self.names.push(name);
+                self.names.len() as u32
             })),
         }
     }
+
+    /// The name of a net. `None` for no net.
+    pub fn name(&self, net: NetCode) -> Option<&'a str> {
+        let place = net.0.checked_sub(1)?;
+        self.names.get(place as usize).copied()
+    }
 }
 
-/// `Build`: the items of `board` that become nodes, in order of rank.
-fn sources(board: &Board) -> Vec<Source<'_>> {
+/// `Build`: the items of `board` that become nodes, in order of rank, and their nets.
+fn sources(board: &Board) -> (Vec<Source<'_>>, NetCodes<'_>) {
     let enabled = enabled_layers(board).0 & LayerSet::all_cu_mask().0;
     let mut groups: [Vec<Source>; 4] = Default::default();
     let mut nets = NetCodes::new(board);
@@ -143,7 +155,7 @@ fn sources(board: &Board) -> Vec<Source<'_>> {
             _ => {}
         }
     }
-    groups.into_iter().flatten().collect()
+    (groups.into_iter().flatten().collect(), nets)
 }
 
 /// `GetEnabledLayers`.
@@ -161,12 +173,13 @@ pub(crate) struct Build<'a> {
     pub sources: Vec<Source<'a>>,
     pub nodes: Vec<Node>,
     pub copper: Vec<Copper>,
+    pub nets: NetCodes<'a>,
 }
 
 impl<'a> Build<'a> {
-    /// `Build` and `searchConnections`.
+    /// `Build`, `searchConnections` and `updateJumperPads`.
     pub fn new(board: &'a Board, threads: usize) -> Build<'a> {
-        let sources = sources(board);
+        let (sources, nets) = sources(board);
         let enabled = enabled_layers(board);
         let built = in_blocks(threads, sources.len(), |range, out| {
             out.extend(sources[range].iter().map(|s| s.build(board, enabled)));
@@ -177,6 +190,7 @@ impl<'a> Build<'a> {
             sources,
             nodes,
             copper,
+            nets,
         };
         build.search_connections(threads);
         build
@@ -198,7 +212,7 @@ impl<'a> Build<'a> {
         let tree = CnRtree::bulk_load(entries);
 
         // The nodes are in order of rank here, so a place in the list stands for the rank.
-        let pairs = in_blocks(threads, self.nodes.len(), |range, out| {
+        let mut pairs = in_blocks(threads, self.nodes.len(), |range, out| {
             for item in range {
                 let node = &self.nodes[item];
                 let first = out.len();
@@ -212,6 +226,13 @@ impl<'a> Build<'a> {
             }
         });
 
+        let jumpers = self.jumper_pads();
+        if !jumpers.is_empty() {
+            pairs.extend(jumpers);
+            pairs.sort_unstable();
+            pairs.dedup();
+        }
+
         // Each node gets its earlier contacts, sorted, and then its later ones as they come.
         let mut counts = vec![0_usize; self.nodes.len()];
         for (a, b) in &pairs {
@@ -223,8 +244,53 @@ impl<'a> Build<'a> {
         }
         for (a, b) in pairs {
             self.nodes[a as usize].contacts.push(b);
-            self.nodes[b as usize].contacts.push(a);
+            if a != b {
+                self.nodes[b as usize].contacts.push(a);
+            }
         }
+    }
+
+    /// `updateJumperPads`: the pairs of pads that a footprint's jumpers join, the later pad
+    /// first.
+    fn jumper_pads(&self) -> Vec<(u32, u32)> {
+        let mut pairs = Vec::new();
+        // KiCad's inner loop starts at 1 for every pad, so each but the first joins itself.
+        let mut join = |pads: &[u32]| {
+            for a in pads {
+                for b in pads.iter().skip(1) {
+                    pairs.push((*a.max(b), *a.min(b)));
+                }
+            }
+        };
+        let mut first = 0;
+        // The pads of a footprint come together.
+        for pads in self
+            .sources
+            .chunk_by(|a, b| a.footprint.map(|(id, _)| id) == b.footprint.map(|(id, _)| id))
+        {
+            let start = first;
+            first += pads.len() as u32;
+            let Some((_, fp)) = pads[0].footprint else {
+                continue;
+            };
+            if !fp.duplicate_pad_numbers_are_jumpers && fp.jumper_pad_groups.is_empty() {
+                continue;
+            }
+            let mut numbered: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+            for (n, source) in (start..).zip(pads) {
+                if let BoardItem::Pad(pad) = source.item {
+                    numbered.entry(&pad.number).or_default().push(n);
+                }
+            }
+            if fp.duplicate_pad_numbers_are_jumpers {
+                numbered.values().for_each(|pads| join(pads));
+            }
+            for group in &fp.jumper_pad_groups {
+                let named = group.iter().filter_map(|name| numbered.get(name.as_str()));
+                join(&named.flatten().copied().collect::<Vec<_>>());
+            }
+        }
+        pairs
     }
 
     /// `CN_VISITOR::operator()`: whether `candidate` and `item` connect.
@@ -332,6 +398,133 @@ fn zones_connect(a: &ZoneFill, b: &ZoneFill) -> bool {
         && !b.outline.is_empty()
         && a.bounds.intersects(&b.bounds)
         && (inside(a, b) || inside(b, a))
+}
+
+/// `CN_CLUSTER`: items that copper joins.
+#[derive(Debug, Default)]
+pub(crate) struct Cluster {
+    /// The nodes, in order of rank.
+    pub items: Vec<u32>,
+    /// The net the cluster takes, 0 when none of its items has one.
+    origin_net: NetCode,
+    has_origin_pad: bool,
+    net_ranks: FxHashMap<NetCode, u32>,
+    /// Two of its pads disagree.
+    conflicting: bool,
+}
+
+impl Cluster {
+    /// `Add`: pads rank the nets, and the first item with a net decides while there are none.
+    fn add(&mut self, place: u32, node: &Node) {
+        self.items.push(place);
+        let net = node.net;
+        if net == NetCode(0) {
+            return;
+        }
+        if self.origin_net == NetCode(0) {
+            self.origin_net = net;
+            self.net_ranks.insert(net, 0);
+        }
+        if matches!(node.kind, NodeKind::Pad) && !node.free_pad {
+            let rank = self.net_ranks.entry(net).or_default();
+            *rank += 1;
+            let rank = *rank;
+            if !self.has_origin_pad || rank > self.net_ranks[&self.origin_net] {
+                self.has_origin_pad = true;
+                self.origin_net = net;
+            }
+            if net != self.origin_net {
+                self.conflicting = true;
+            }
+        }
+    }
+}
+
+/// `SearchClusters( CSM_PROPAGATE, exclude_zones )`: the clusters whatever the nets, in order
+/// of origin net.
+pub(crate) fn search_clusters(nodes: &[Node], exclude_zones: bool) -> Vec<Cluster> {
+    const NONE: u32 = u32::MAX;
+    let takes_part =
+        |n: &Node| n.valid && !(exclude_zones && matches!(n.kind, NodeKind::Zone { .. }));
+    let mut members: Vec<u32> = (0..nodes.len() as u32)
+        .filter(|n| takes_part(&nodes[*n as usize]))
+        .collect();
+    // The order of the items decides a cluster's net, so it can't be that of their places.
+    members.sort_by_key(|n| nodes[*n as usize].rank);
+    let mut member_of = vec![NONE; nodes.len()];
+    for (member, n) in members.iter().enumerate() {
+        member_of[*n as usize] = member as u32;
+    }
+
+    let mut forest = UnionFind::new(members.len());
+    for (member, n) in members.iter().enumerate() {
+        for neighbour in &nodes[*n as usize].contacts {
+            let neighbour = member_of[*neighbour as usize];
+            if neighbour != NONE {
+                forest.unite(member as u32, neighbour);
+            }
+        }
+    }
+
+    let mut clusters: Vec<Cluster> = Vec::new();
+    let mut cluster_of = vec![NONE; members.len()];
+    for (member, n) in members.iter().enumerate() {
+        let root = forest.find_compress(member as u32) as usize;
+        if cluster_of[root] == NONE {
+            cluster_of[root] = clusters.len() as u32;
+            clusters.push(Cluster::default());
+        }
+        clusters[cluster_of[root] as usize].add(*n, &nodes[*n as usize]);
+    }
+    clusters.sort_by_key(|c| c.origin_net);
+    clusters
+}
+
+/// The end of `searchConnections`: the net a via that touches only zones takes from them.
+/// `None` when it keeps its own.
+fn net_from_zones(board: &Board, nodes: &[Node], via: &Node) -> Option<NetCode> {
+    if !via.valid || !via.can_change_net || !matches!(via.kind, NodeKind::Via) {
+        return None;
+    }
+    let touching = || via.contacts.iter().map(|n| &nodes[*n as usize]);
+    // Tracks and pads come before zones, so their cluster decides.
+    if touching().any(|n| !matches!(n.kind, NodeKind::Zone { .. })) {
+        return None;
+    }
+    // A thieving zone has no net on purpose, and must never give it to a via.
+    let nets = || {
+        touching()
+            .filter(|n| {
+                !matches!(board.item(&n.id), Some(BoardItem::Zone(z)) if z.is_copper_thieving())
+            })
+            .map(|n| n.net)
+    };
+    if nets().any(|net| net == via.net) {
+        return None;
+    }
+    nets().min()
+}
+
+/// `PropagateNets`, after the search: the vias that touch only zones, then
+/// `propagateConnections` for the clusters without zones. It changes the nodes' nets.
+pub(crate) fn propagate_nets(board: &Board, nodes: &mut [Node]) {
+    for n in 0..nodes.len() {
+        if let Some(net) = net_from_zones(board, nodes, &nodes[n]) {
+            nodes[n].net = net;
+        }
+    }
+    for cluster in search_clusters(nodes, true) {
+        // Where pads disagree there is no telling what was meant, so nothing changes.
+        if cluster.conflicting || cluster.origin_net == NetCode(0) {
+            continue;
+        }
+        for n in cluster.items {
+            let node = &mut nodes[n as usize];
+            if node.can_change_net {
+                node.net = cluster.origin_net;
+            }
+        }
+    }
 }
 
 /// `PAD::FlashLayer` and `PCB_VIA::FlashLayer` ask only about a padstack that drops copper from

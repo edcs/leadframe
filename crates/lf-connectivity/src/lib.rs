@@ -3,14 +3,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Which copper items of a board touch, as KiCad's connectivity engine finds it. It tests every
-//! layer two items share, so solder mask openings that meet join their items too. The answer
-//! depends on the board alone, so the server and the browser always give the same one.
+//! layer two items share, so solder mask openings that meet join their items too. Items that
+//! touch form clusters, and a loaded board's nets spread through them. The answer depends on the
+//! board alone, so the server and the browser always give the same one.
 
 mod algo;
 mod data;
 mod items;
 mod rtree;
+mod union_find;
 mod zone_fill;
 
-pub use data::Connectivity;
+pub use data::{ConnectedOptions, Connectivity, NetChange, spread_nets};
 pub use items::NetCode;

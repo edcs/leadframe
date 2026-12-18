@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/connectivity/connectivity_items.h (CN_ITEM, CN_ZONE_LAYER), pcbnew/connectivity/connectivity_items.cpp (CN_LIST::Add, CN_ITEM::AnchorCount, GetAnchor, CN_ZONE_LAYER::GetAnchor), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetConnectionPoints), common/eda_shape.cpp (EDA_SHAPE::getCenter) @ 2608f6001b
-// Deliberate differences: (1) A node names its board item by ID, and its neighbours by their place in the node list. (2) KiCad orders an item's neighbours by address. Here each node has a rank, its place in the order KiCad holds the items in after loading the file: zones (by layer, then island), tracks with arcs and vias, pads by footprint, then drawings. (3) KiCad's `Dirty` flag and cluster links are left out.
+// Deliberate differences: (1) A node names its board item by ID, and its neighbours by their place in the node list. (2) KiCad orders an item's neighbours by address. Here each node has a rank, its place in the order KiCad holds the items in after loading the file: zones (by layer, then island), tracks with arcs and vias, pads by footprint, then drawings. (3) KiCad's `Dirty` flag and cluster links are left out. (4) A node keeps whether its pad is a free one, which KiCad asks the pad.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The items of the connectivity engine: one node for each pad, track, arc, via and copper
@@ -61,6 +61,8 @@ pub(crate) struct Node {
     /// `m_valid`: false for a free place in the list.
     pub valid: bool,
     pub can_change_net: bool,
+    /// `PAD::IsFreePad`: a pad that has no say in its cluster's net.
+    pub free_pad: bool,
     pub net: NetCode,
     /// The copper layers it spans, as ordinals from 0 for F.Cu to 31 for B.Cu. A pad that isn't
     /// plated through spans only its first.
@@ -71,7 +73,8 @@ pub(crate) struct Node {
     pub bounds: Bounds,
     /// `m_anchors`: where a connection can end. A zone island has none.
     pub anchors: Vec<Vector2I>,
-    /// `m_connected`: the nodes it touches, in order of rank.
+    /// `m_connected`: the nodes it touches, and the pads a jumper joins it to, in order of rank.
+    /// A jumper pad can be among its own, as in KiCad.
     pub contacts: Vec<u32>,
 }
 
@@ -154,6 +157,7 @@ impl Source<'_> {
             rank: self.rank,
             valid: true,
             can_change_net: true,
+            free_pad: false,
             net: self.net,
             start_layer: 0,
             end_layer: 0,
@@ -248,6 +252,7 @@ impl Source<'_> {
         let transform = fp.map(|fp| &fp.transform);
         node.kind = NodeKind::Pad;
         node.can_change_net = false;
+        node.free_pad = pad.is_free_pad();
         (node.start_layer, node.end_layer) = if pad.attribute() == PadAttrib::Pth {
             (0, 31)
         } else {

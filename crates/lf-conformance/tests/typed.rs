@@ -4,11 +4,14 @@
 
 //! How much of each corpus board the model still keeps as raw S-expressions.
 
+mod spread;
+
 use std::collections::BTreeMap;
 
 use lf_conformance::manifest::workspace_root;
 use lf_conformance::pending::{Kind, Observation, check_pending};
 use lf_conformance::{Allowlist, Manifest, oracle};
+use spread::spread_expecting;
 
 /// Every board in tiers 1 and 2 reads with no raw node left, so every item family is typed.
 /// Tier 2 is the kicad-yaml examples, which `cargo xtask corpus` builds into `target/` when
@@ -55,7 +58,9 @@ fn demos_fully_typed() {
 }
 
 /// A board saved before KiCad 10.0's final format, with every item family typed, is written in
-/// the current format, and KiCad's own re-save of that output changes nothing. That shows the
+/// the current format, and KiCad's own re-save of that output changes nothing but the nets it
+/// spreads as it loads a board, which must be the ones Leadframe spreads, as many as
+/// `[nets_reassigned]` says and none on a board that isn't there. That shows the
 /// writer's upgrade of an old file is already what KiCad 11 would save. Every old-format board
 /// must read with no raw nodes (the raw text of an old file is not in the current format), so
 /// one that stops doing so fails the test. The
@@ -72,12 +77,20 @@ fn old_format_boards_resave_cleanly() {
     let (mut checked, mut skipped, mut with_raw) = (0, 0, 0);
     let mut failures = Vec::new();
     let mut observed = BTreeMap::new();
-    let pending = Allowlist::load(&root).unwrap().resave_pending;
+    let allowlist = Allowlist::load(&root).unwrap();
+    let (pending, reassigned) = (allowlist.resave_pending, allowlist.nets_reassigned);
+    for path in reassigned.keys() {
+        let old = |e: &lf_conformance::Entry| e.path == *path && !e.current_format;
+        assert!(
+            manifest.boards.iter().any(old),
+            "[nets_reassigned] lists {path}, which is not an old-format board of the corpus"
+        );
+    }
     for entry in manifest.boards.iter().filter(|e| !e.current_format) {
         let text = std::fs::read_to_string(root.join(&entry.path)).unwrap();
         // Every old-format board reads, fully typed: one that stops doing so fails here
         // rather than dropping out of the gate.
-        let board = match lf_pcb_io::read_board(&text) {
+        let mut board = match lf_pcb_io::read_board(&text) {
             Ok(board) => board,
             Err(e) => {
                 with_raw += 1;
@@ -94,20 +107,34 @@ fn old_format_boards_resave_cleanly() {
             ));
             continue;
         }
-        let ours = match lf_pcb_io::write_board(&board) {
+        // KiCad is given the file's own nets, so that it has to spread them too.
+        let given = match lf_pcb_io::write_board(&board) {
             Ok(t) => t,
             Err(e) => {
                 failures.push(format!("{}: cannot write: {e}", entry.path));
                 continue;
             }
         };
-        let theirs = match (oracle::expected_text(&root, ours.as_bytes()).unwrap(), &cli) {
+        let expected = reassigned.get(&entry.path).map_or(0, |r| r.count);
+        if let Err(e) = spread_expecting(&mut board, expected) {
+            failures.push(format!("{}: {e}", entry.path));
+            continue;
+        }
+        let ours = if expected == 0 {
+            given.clone()
+        } else {
+            lf_pcb_io::write_board(&board).unwrap()
+        };
+        let theirs = match (
+            oracle::expected_text(&root, given.as_bytes()).unwrap(),
+            &cli,
+        ) {
             (Some(t), _) => t,
             (None, None) => {
                 skipped += 1;
                 continue;
             }
-            (None, Some(cli)) => match oracle::upgrade_bytes(&root, ours.as_bytes(), cli) {
+            (None, Some(cli)) => match oracle::upgrade_bytes(&root, given.as_bytes(), cli) {
                 Ok(t) => t,
                 Err(e) => {
                     failures.push(format!("{}: {e}", entry.path));
