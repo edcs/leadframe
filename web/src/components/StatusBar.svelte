@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import { choiceOf, FRAME_NAMES, type FrameChoice } from '../lib/frame';
+  import { unconnectedStatus } from '../lib/ratsnest';
   import type { BoardStore } from '../lib/stores';
 
   let { store }: { store: BoardStore } = $props();
@@ -16,6 +17,7 @@
   const board = store.board;
   const frame = store.frame;
   const choices = store.frameChoices;
+  const unconnected = store.unconnected;
 
   const connectionText = $derived(
     $connection === 'open' ? 'Connected' : $connection === 'connecting' ? 'Connecting' : 'Reconnecting',
@@ -25,6 +27,18 @@
 <footer>
   <span class="mono rev">rev {$revision}</span>
   {#if $label}<span class="mono origin">{$label}</span>{/if}
+  <!-- Polite: the count is read out when it changes, after what is being read now. Empty
+       until the board's counts are read, so nothing is claimed before then. -->
+  <span class="unconnected" aria-live="polite">
+    {#if $unconnected !== null && $unconnected > 0}
+      <button
+        class="quiet"
+        title="List the nets with missing connections"
+        onclick={() => store.browseUnconnected()}>{unconnectedStatus($unconnected)}</button>
+    {:else}
+      {unconnectedStatus($unconnected)}
+    {/if}
+  </span>
   <span class="grow"></span>
   {#if $cursor}
     <span class="mono cursor-x">x {$cursor.x.toFixed(3)}</span>
@@ -82,6 +96,12 @@
   }
   .origin {
     color: var(--accent);
+  }
+  .unconnected button {
+    height: 18px;
+    padding: 0 var(--sp-3);
+    font-size: var(--text-xs);
+    color: var(--warn);
   }
   .unit {
     margin-left: calc(-1 * var(--sp-4));

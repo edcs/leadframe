@@ -12,7 +12,7 @@ use lf_board::net_settings::NetSettings;
 use lf_board::{
     Board, BoardChild, BoardItem, Footprint, ItemId, Kiid, LayerSet, NetInfo, PcbLayerId,
 };
-use lf_connectivity::{Connectivity, LocalRatsnest};
+use lf_connectivity::{Connectivity, LocalRatsnest, NetCode, Unconnected};
 use lf_geom::{Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
 use lf_render::{
@@ -27,6 +27,9 @@ const IU_PER_MM: f64 = 1_000_000.0;
 /// The most and fewest board units a pixel may cover: a tenth of a micrometre up to a metre.
 const MIN_IU_PER_PX: f64 = 100.0;
 const MAX_IU_PER_PX: f64 = 1_000_000_000.0;
+
+/// The narrowest box [`Replica::show_box`] shows, in millimetres.
+pub const MIN_BOX_MM: f64 = 5.0;
 
 /// The items of a change set: each listed key, with the item that replaces it, if any.
 type Work = Vec<(ItemId, Option<ItemTree>)>;
@@ -131,6 +134,19 @@ pub struct Replica {
     /// replaced by the next, as the renderer keeps its own, so it can't grow in a viewer that
     /// never draws.
     lines_ms: f64,
+    /// Each net's missing connections as they were when the nets last changed, to find the
+    /// nets a change set changed without listing every net.
+    missing: BTreeMap<NetCode, Vec<Unconnected>>,
+    /// The nets whose missing connections changed since the browser last asked.
+    changed_nets: BTreeSet<NetCode>,
+}
+
+/// The missing connections a change set changed: the board's count, and the count of each net
+/// whose connections changed, by name, 0 for a net that has none left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnconnectedChanges {
+    pub total: usize,
+    pub nets: BTreeMap<String, usize>,
 }
 
 /// The lines that follow a preview, and the items they were made for.
@@ -173,6 +189,8 @@ impl Replica {
             local: None,
             switched: HashSet::new(),
             lines_ms: 0.0,
+            missing: BTreeMap::new(),
+            changed_nets: BTreeSet::new(),
         }
     }
 
@@ -396,6 +414,9 @@ impl Replica {
         self.revision = revision;
         self.stale = false;
         self.prune_switched();
+        // The browser reads every net after a snapshot, so no net is left to report.
+        self.missing = missing_by_net(&self.connectivity);
+        self.changed_nets.clear();
         // The new scene has no preview, so the drag's lines go too.
         self.refresh_lines();
         self.refresh_mask();
@@ -497,6 +518,7 @@ impl Replica {
         // The replica answers for the missing connections of this revision, so they are worked
         // out now.
         self.connectivity.refresh_unconnected(&self.board);
+        self.note_changed_nets();
         // The pads and vias whose copper layers the change moved are drawn again too.
         touched.extend(self.connectivity.take_flash_changes());
         self.scene
@@ -507,6 +529,41 @@ impl Replica {
         self.refresh_lines();
         self.revision = change_set.revision;
         Ok(true)
+    }
+
+    /// Notes the nets whose missing connections differ from those last kept, and keeps the new
+    /// ones.
+    fn note_changed_nets(&mut self) {
+        let now = missing_by_net(&self.connectivity);
+        for (net, lines) in &now {
+            if self.missing.get(net) != Some(lines) {
+                self.changed_nets.insert(*net);
+            }
+        }
+        for net in self.missing.keys() {
+            if !now.contains_key(net) {
+                self.changed_nets.insert(*net);
+            }
+        }
+        self.missing = now;
+    }
+
+    /// The board's count of missing connections, and the counts of the nets whose connections
+    /// changed since the last call or the last snapshot, which it forgets. Cheap: no net is
+    /// listed whole.
+    pub fn take_unconnected_changes(&mut self) -> UnconnectedChanges {
+        let mut nets = BTreeMap::new();
+        for net in std::mem::take(&mut self.changed_nets) {
+            let name = self.connectivity.net_name(net);
+            if !name.is_empty() {
+                let count = self.missing.get(&net).map_or(0, Vec::len);
+                nets.insert(name.to_string(), count);
+            }
+        }
+        UnconnectedChanges {
+            total: self.connectivity.unconnected_count(),
+            nets,
+        }
     }
 
     /// Takes the static lines from the connectivity again, less those of the items a drag
@@ -856,6 +913,41 @@ impl Replica {
         }
     }
 
+    /// Fits the view to a box in page millimetres, with the margin [`Replica::fit`] leaves.
+    /// The corners may come in either order. A box narrower than [`MIN_BOX_MM`] either way is
+    /// widened to it about its middle, so a box round one spot still shows what is round it.
+    pub fn show_box(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> Result<(), String> {
+        finite(&[x1, y1, x2, y2])?;
+        let widen = |a: f64, b: f64| {
+            let (lo, hi) = (a.min(b), a.max(b));
+            let half = (hi - lo).max(MIN_BOX_MM) / 2.0;
+            let mid = (lo + hi) / 2.0;
+            Ok::<_, String>((to_iu(mid - half)?, to_iu(mid + half)?))
+        };
+        let (x_min, x_max) = widen(x1, x2)?;
+        let (y_min, y_max) = widen(y1, y2)?;
+        let bounds = [
+            f64::from(x_min),
+            f64::from(y_min),
+            f64::from(x_max),
+            f64::from(y_max),
+        ];
+        let mut camera = Camera::fit(bounds, self.viewport);
+        camera.iu_per_px = camera.iu_per_px.clamp(MIN_IU_PER_PX, MAX_IU_PER_PX);
+        self.camera = camera;
+        self.sync_view();
+        Ok(())
+    }
+
+    /// Hides the ratsnest lines of these nets, by name, and shows every other net's. A name
+    /// the board lacks is kept and does nothing. Their missing connections still count.
+    pub fn set_hidden_nets(&mut self, names: BTreeSet<String>) {
+        if names != self.ratsnest.hidden_nets {
+            self.ratsnest.hidden_nets = names;
+            self.ratsnest_generation += 1;
+        }
+    }
+
     /// The canvas pixel a board point (millimetres) is at.
     pub fn to_screen(&self, x_mm: f64, y_mm: f64) -> Result<[f64; 2], String> {
         let at = Vector2I::new(to_iu(x_mm)?, to_iu(y_mm)?);
@@ -899,6 +991,15 @@ impl Replica {
         self.scene.set_pad_text(&self.board, numbers, pads);
         self.scene.set_via_net_names(&self.board, vias);
     }
+}
+
+/// The missing connections, by net.
+pub fn missing_by_net(connectivity: &Connectivity) -> BTreeMap<NetCode, Vec<Unconnected>> {
+    let mut out: BTreeMap<NetCode, Vec<Unconnected>> = BTreeMap::new();
+    for line in connectivity.unconnected() {
+        out.entry(line.net).or_default().push(*line);
+    }
+    out
 }
 
 /// A millimetre value in board units, with `KiROUND`.

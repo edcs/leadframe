@@ -5,9 +5,11 @@
 // KiCad's Local Ratsnest tool: a click on a pad switches its ratsnest lines, a click on a
 // footprint switches all its pads, and a click on nothing puts every pad back. Leaving the tool
 // puts them back too; another tool starting leaves them as they are. The switches live in the
-// viewer, which says what each one does.
+// viewer, which says what each one does. Also how the net list names a missing connection,
+// and the status bar's count.
 import { get, writable } from 'svelte/store';
 
+import type { UnconnectedEnd, UnconnectedItem } from './api';
 import type { HitSummary } from './selection';
 
 /** What the tool needs from the viewer. */
@@ -72,4 +74,21 @@ export class LocalRatsnestTool {
     this.viewer.toggle_local_ratsnest(null);
     this.changed();
   }
+}
+
+/** One end of a missing connection as the list names it: a pad as `REF.PAD`, anything else by
+ * its kind and the start of its id. */
+export function endLabel(end: UnconnectedEnd): string {
+  return end.ref || `${end.kind} ${end.id.slice(0, 8)}`;
+}
+
+/** A missing connection as the list reads it: `U103.1 to SW202.2, 6.45 mm`. */
+export function unconnectedLabel(item: UnconnectedItem): string {
+  return `${endLabel(item.from)} to ${endLabel(item.to)}, ${item.length_mm.toFixed(2)} mm`;
+}
+
+/** The status bar's words for the count: none while it is unknown. */
+export function unconnectedStatus(count: number | null): string {
+  if (count === null) return '';
+  return count > 0 ? `${count} unconnected` : 'No missing connections';
 }

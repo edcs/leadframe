@@ -78,6 +78,15 @@ export interface ViewerLike {
   /** KiCad's Local Ratsnest tool: a pad switches its lines, a footprint all its pads to the
    * opposite of its first pad's; null puts every pad back. */
   toggle_local_ratsnest(id: string | null): void;
+  /** The nets whose ratsnest lines are hidden, as a JSON array of names; unknown names are
+   * ignored. */
+  set_hidden_nets(namesJson: string): void;
+  /** Fits the view to a box in page mm, with a margin; a box under 5 mm either way is widened
+   * to 5 mm about its middle. */
+  show_box(x1: number, y1: number, x2: number, y2: number): void;
+  /** The board's count of missing connections, and the count of each net whose missing
+   * connections changed since the last call or snapshot. Cheap, unlike `nets`. */
+  unconnected_changes(): { total: number; nets: Record<string, number> };
   /** The view options as `set_view_options` takes them; `active_layer` is the layer's name in
    * the layer list, null when none is set. */
   view_options(): { high_contrast: string; active_layer: string | null; from_back: boolean };
@@ -237,8 +246,25 @@ export class BoardStore {
    * and draws it on every change; the pick list's brightening of the entry pointed at is
    * drawn on top and taken off again, leaving it as it was. */
   readonly highlight = writable<{ net: string } | null>(null);
-  /** The board's nets, for the browser's Nets tab. */
+  /** The board's nets, for the browser's Nets tab, with their missing connections counted. */
   readonly nets = writable<NetInfo[]>([]);
+  /** How many connections the board is missing, hidden nets' too; null until the open
+   * board's counts are read. */
+  readonly unconnected: Readable<number | null>;
+  private readonly unconnectedCount = writable<number | null>(null);
+  /** Where each net is in `nets`, by name. */
+  private netIndex = new Map<string, number>();
+  /** The nets whose ratsnest lines are hidden, for the open board only. */
+  readonly hiddenNets = writable<ReadonlySet<string>>(new Set());
+  /** The net whose missing connections the Nets tab lists, or none. */
+  readonly openNet = writable<string | null>(null);
+  /** The item browser's tab. */
+  readonly browserTab = writable<'footprints' | 'nets'>('footprints');
+  /** The Nets tab lists only the nets with missing connections. */
+  readonly onlyUnconnected = writable(false);
+  /** Bumped when the status bar asks for the missing connections, so the browser clears its
+   * search and shows them. */
+  readonly browseRequest = writable(0);
   /** The pointer over the board, in canvas pixels; null when it is elsewhere. */
   hoverAt: { x: number; y: number } | null = null;
   /** The items a click left to choose from, while the pick list is open. */
@@ -318,6 +344,7 @@ export class BoardStore {
         });
       },
     };
+    this.unconnected = { subscribe: this.unconnectedCount.subscribe };
     this.frameChoices = derived(this.localOrigin, (o): FrameChoice[] =>
       o ? ['page', 'aux', 'grid', 'local'] : ['page', 'aux', 'grid'],
     );
@@ -341,6 +368,15 @@ export class BoardStore {
     this.highlight.subscribe(() => {
       if (first) first = false;
       else this.drawHighlight(null);
+    });
+    let firstHidden = true;
+    this.hiddenNets.subscribe((names) => {
+      if (firstHidden) {
+        firstHidden = false;
+        return;
+      }
+      this.viewer.set_hidden_nets(JSON.stringify([...names]));
+      this.invalidate();
     });
   }
 
@@ -419,7 +455,7 @@ export class BoardStore {
     this.turned = null;
     this.generation++;
     this.conflict.set(false);
-    // Edits move footprints and turn them; they never change what nets there are.
+    // A reload can drop nets: those hidden, open or highlighted go with them.
     this.loadNets();
     this.refresh();
     this.pushView();
@@ -448,6 +484,8 @@ export class BoardStore {
     }
     this.revision.set(frame.revision);
     this.origin.set(frame.origin);
+    // The counts of missing connections follow the board.
+    this.updateCounts();
     this.refresh();
   }
 
@@ -520,6 +558,11 @@ export class BoardStore {
     this.cursor.set(null);
     this.highlight.set(null);
     this.nets.set([]);
+    this.netIndex.clear();
+    this.unconnectedCount.set(null);
+    this.hiddenNets.set(new Set());
+    this.openNet.set(null);
+    this.onlyUnconnected.set(false);
     this.selection.set(null);
     this.selectedFrom = null;
     this.detail.set(null);
@@ -724,13 +767,100 @@ export class BoardStore {
     }
   }
 
-  /** Reads the board's nets again. */
+  /** Reads the board's nets again, and forgets the hidden, open and highlighted nets the
+   * board no longer has. */
   private loadNets(): void {
+    let nets: NetInfo[];
     try {
-      this.nets.set(this.viewer.nets(null).nets);
+      nets = this.viewer.nets(null).nets;
     } catch {
-      this.nets.set([]);
+      nets = [];
     }
+    this.nets.set(nets);
+    this.netIndex = new Map(nets.map((n, i) => [n.name, i]));
+    let total: number;
+    try {
+      // Also forgets the changes the viewer kept: every net was just read.
+      total = this.viewer.unconnected_changes().total;
+    } catch {
+      total = nets.reduce((n, net) => n + net.unconnected, 0);
+    }
+    this.unconnectedCount.set(total);
+    const names = new Set(nets.map((n) => n.name));
+    const hidden = get(this.hiddenNets);
+    if ([...hidden].some((name) => !names.has(name))) {
+      this.hiddenNets.set(new Set([...hidden].filter((name) => names.has(name))));
+    }
+    const open = get(this.openNet);
+    if (open !== null && !names.has(open)) this.openNet.set(null);
+    const lit = get(this.highlight);
+    if (lit && !names.has(lit.net)) this.highlight.set(null);
+  }
+
+  /** After a change set, updates the count and the entries of the nets whose missing
+   * connections changed, leaving the rest as they are: listing every net costs a large board
+   * frames. A net the list lacks means the set brought nets, and the list is read again. */
+  private updateCounts(): void {
+    let changes: { total: number; nets: Record<string, number> };
+    try {
+      changes = this.viewer.unconnected_changes();
+    } catch {
+      return;
+    }
+    this.unconnectedCount.set(changes.total);
+    const names = Object.keys(changes.nets);
+    if (names.length === 0) return;
+    if (names.some((name) => !this.netIndex.has(name))) {
+      this.loadNets();
+      return;
+    }
+    const next = get(this.nets).slice();
+    for (const name of names) {
+      const i = this.netIndex.get(name)!;
+      // A new entry even when the count is the same: the connections moved, and an open list
+      // of them reads them again.
+      next[i] = { ...next[i], unconnected: changes.nets[name] };
+    }
+    this.nets.set(next);
+  }
+
+  // Missing connections.
+
+  /** Shows or hides a net's ratsnest lines. A hidden net's connections still count. */
+  toggleNetHidden(name: string): void {
+    const next = new Set(get(this.hiddenNets));
+    if (!next.delete(name)) next.add(name);
+    this.hiddenNets.set(next);
+  }
+
+  /** Opens the Nets tab on the nets that have missing connections. */
+  browseUnconnected(): void {
+    this.browserTab.set('nets');
+    this.onlyUnconnected.set(true);
+    this.browseRequest.update((n) => n + 1);
+  }
+
+  /** A net's missing connections, in page mm; none for a net the board lacks. */
+  unconnectedOf(net: string): UnconnectedItem[] {
+    try {
+      return this.viewer.unconnected(net);
+    } catch {
+      return [];
+    }
+  }
+
+  /** Fits the view to both ends of a missing connection and highlights its net. The selection
+   * stays as it is. */
+  goToUnconnected(item: UnconnectedItem): void {
+    const { from, to } = item;
+    const [x1, y1, x2, y2] = [from.position_mm.x, from.position_mm.y, to.position_mm.x, to.position_mm.y];
+    try {
+      this.viewer.show_box(x1, y1, x2, y2);
+    } catch {
+      // A box the viewer refuses: the view stays, and the net is still highlighted.
+    }
+    if (get(this.highlight)?.net !== item.net) this.setHighlight({ net: item.net });
+    this.invalidate();
   }
 
   /**

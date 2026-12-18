@@ -2,8 +2,10 @@
 import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import type { UnconnectedItem } from './api';
 import { PointerController } from './drag';
 import { handleKey, type KeyLike } from './keys';
+import { unconnectedLabel, unconnectedStatus } from './ratsnest';
 import { BoardStore } from './stores';
 import { FakeLink, FakeViewer, MemoryStorage } from './testing';
 import { DEFAULT_VIEW, loadViewOptions, VIEW_KEY } from './view';
@@ -163,5 +165,158 @@ describe('the local ratsnest tool', () => {
     store.localRatsnest.toggle();
     store.openBoard('other');
     expect(get(store.localRatsnest.active)).toBe(false);
+  });
+});
+
+/** A missing connection on a net, from one point to another, in page mm. */
+function missing(net: string, from: [number, number], to: [number, number]): UnconnectedItem {
+  const end = (id: string, [x, y]: [number, number]) => ({
+    id,
+    kind: 'pad',
+    ref: `${id.toUpperCase()}.1`,
+    layers: ['F.Cu'],
+    position_mm: { x, y },
+  });
+  return { net, from: end('u1', from), to: end('u2', to), length_mm: Math.hypot(to[0] - from[0], to[1] - from[1]) };
+}
+
+describe('the missing connections', () => {
+  it('the count follows a change set', () => {
+    viewer.netList = [
+      { name: 'GND', classes: ['Default'], pads: 2, tracks: 1, vias: 0, unconnected: 2 },
+      { name: 'VCC', classes: ['Default'], pads: 3, tracks: 0, vias: 0, unconnected: 1 },
+    ];
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 4, text: '', text_variables: {} });
+    expect(get(store.unconnected)).toBe(3);
+    const vcc = get(store.nets)[1];
+    const listed = viewer.netsCalls;
+    viewer.netList[0].unconnected = 0;
+    store.handleFrame({ type: 'change_set', board: 'b', revision: 5, origin: { kind: 'browser', client: 'me' }, items: [] });
+    expect(get(store.unconnected)).toBe(1);
+    expect(get(store.nets).map((n) => n.unconnected)).toEqual([0, 1]);
+    // Only the changed net's entry is new: no net was listed again.
+    expect(viewer.netsCalls).toBe(listed);
+    expect(get(store.nets)[1]).toBe(vcc);
+    // A net whose connections moved gets a new entry with the same count.
+    viewer.moved = ['VCC'];
+    store.handleFrame({ type: 'change_set', board: 'b', revision: 6, origin: { kind: 'browser', client: 'me' }, items: [] });
+    expect(get(store.nets)[1]).not.toBe(vcc);
+    expect(get(store.nets)[1].unconnected).toBe(1);
+    expect(viewer.netsCalls).toBe(listed);
+  });
+
+  it('a change set that brings a net reads the list again', () => {
+    viewer.netList.push({ name: 'NEW', classes: ['Default'], pads: 1, tracks: 0, vias: 0, unconnected: 1 });
+    store.handleFrame({ type: 'change_set', board: 'b', revision: 5, origin: { kind: 'browser', client: 'me' }, items: [] });
+    expect(get(store.nets).map((n) => n.name)).toEqual(['GND', 'VCC', 'NEW']);
+    expect(get(store.unconnected)).toBe(1);
+  });
+
+  it('is unknown, and shows nothing, until the board is read', () => {
+    const s = new BoardStore({ viewer: new FakeViewer(), link, storage });
+    expect(get(s.unconnected)).toBe(null);
+    expect(unconnectedStatus(get(s.unconnected))).toBe('');
+    s.openBoard('b');
+    expect(get(s.unconnected)).toBe(null);
+    s.handleFrame({ type: 'snapshot', board: 'b', revision: 1, text: '', text_variables: {} });
+    expect(get(s.unconnected)).toBe(0);
+    expect(unconnectedStatus(get(s.unconnected))).toBe('No missing connections');
+    expect(unconnectedStatus(12)).toBe('12 unconnected');
+    // Another board's counts are unknown again until it is read.
+    s.openBoard('other');
+    expect(get(s.unconnected)).toBe(null);
+  });
+
+  it('is 0 for a board without nets', () => {
+    viewer.netList = [];
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 4, text: '', text_variables: {} });
+    expect(get(store.unconnected)).toBe(0);
+  });
+
+  it('hiding a net keeps its count', () => {
+    viewer.netList[0].unconnected = 2;
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 4, text: '', text_variables: {} });
+    store.toggleNetHidden('GND');
+    expect([...get(store.hiddenNets)]).toEqual(['GND']);
+    expect(viewer.hiddenNets.at(-1)).toEqual(['GND']);
+    expect(get(store.unconnected)).toBe(2);
+    expect(get(store.redraw)).toBeGreaterThan(0);
+    store.toggleNetHidden('GND');
+    expect(get(store.hiddenNets).size).toBe(0);
+    expect(viewer.hiddenNets.at(-1)).toEqual([]);
+  });
+
+  it("a reload without a hidden, open or highlighted net doesn't throw", () => {
+    store.toggleNetHidden('GND');
+    store.toggleNetHidden('VCC');
+    store.openNet.set('GND');
+    store.setHighlight({ net: 'GND' });
+    // The file on disk lost GND, and the viewer would refuse to highlight it.
+    viewer.netList = viewer.netList.filter((n) => n.name !== 'GND');
+    viewer.throwOnHighlight = true;
+    expect(() =>
+      store.handleFrame({ type: 'snapshot', board: 'b', revision: 0, text: '', text_variables: {} }),
+    ).not.toThrow();
+    store.handleFrame({ type: 'board_reloaded', board: 'b', revision: 0, lossless_save: true, warnings: [] });
+    expect([...get(store.hiddenNets)]).toEqual(['VCC']);
+    expect(viewer.hiddenNets.at(-1)).toEqual(['VCC']);
+    expect(get(store.openNet)).toBe(null);
+    expect(get(store.highlight)).toBe(null);
+  });
+
+  it('opening another board clears the hidden nets', () => {
+    store.toggleNetHidden('GND');
+    store.openNet.set('GND');
+    store.browseUnconnected();
+    store.openBoard('other');
+    expect(get(store.hiddenNets).size).toBe(0);
+    expect(viewer.hiddenNets.at(-1)).toEqual([]);
+    expect(get(store.openNet)).toBe(null);
+    expect(get(store.onlyUnconnected)).toBe(false);
+    expect(get(store.unconnected)).toBe(null);
+  });
+
+  it('browsing the missing connections opens the nets that have some', () => {
+    store.browseUnconnected();
+    expect(get(store.browserTab)).toBe('nets');
+    expect(get(store.onlyUnconnected)).toBe(true);
+  });
+
+  it('goToUnconnected fits the view to both ends and highlights the net', () => {
+    store.select('t');
+    store.goToUnconnected(missing('GND', [10, 20], [30, 25]));
+    const [x1, y1, x2, y2] = viewer.boxes.at(-1)!;
+    expect(x1).toBeLessThanOrEqual(10);
+    expect(x2).toBeGreaterThanOrEqual(30);
+    expect(y1).toBeLessThanOrEqual(20);
+    expect(y2).toBeGreaterThanOrEqual(25);
+    expect(get(store.highlight)).toEqual({ net: 'GND' });
+    // It selects nothing.
+    expect(get(store.selection)).toBe('t');
+  });
+
+  it('goToUnconnected with both ends on one spot', () => {
+    // The viewer's `show_box` widens it to 5 mm about the spot (checked in the replica's tests).
+    store.goToUnconnected(missing('GND', [10, 20], [10, 20]));
+    expect(viewer.boxes.at(-1)).toEqual([10, 20, 10, 20]);
+    expect(get(store.highlight)).toEqual({ net: 'GND' });
+  });
+
+  it('lists a net\'s missing connections, and none for a net the board lacks', () => {
+    viewer.unconnectedList = [missing('GND', [0, 0], [6.454, 0]), missing('VCC', [0, 0], [1, 0])];
+    expect(store.unconnectedOf('GND').map((u) => u.net)).toEqual(['GND']);
+    expect(store.unconnectedOf('NOPE')).toEqual([]);
+  });
+});
+
+describe('a missing connection reads', () => {
+  it('by its pads, with the length in mm', () => {
+    expect(unconnectedLabel(missing('GND', [0, 0], [6.454, 0]))).toBe('U1.1 to U2.1, 6.45 mm');
+  });
+
+  it('by kind and a short id for an end that is no pad', () => {
+    const u = missing('GND', [0, 0], [1, 0]);
+    u.to = { id: '3f2a9c1e-0000-4000-8000-000000000001', kind: 'track', ref: null, layers: [], position_mm: { x: 1, y: 0 } };
+    expect(unconnectedLabel(u)).toBe('U1.1 to track 3f2a9c1e, 1.00 mm');
   });
 });

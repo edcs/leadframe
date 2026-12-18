@@ -1747,3 +1747,155 @@ fn a_switched_part_still_draws_its_drag_lines() {
     assert!(!expected.is_empty());
     assert_eq!(dynamic(&pair.replica), expected);
 }
+
+/// A box shown fills the view, with a margin, about its middle; the corners may come either
+/// way round.
+#[test]
+fn show_box_frames_the_box() {
+    let mut replica = loaded();
+    replica.show_box(130.0, 90.0, 110.0, 80.0).unwrap();
+    let camera = replica.camera();
+    let mm = 1_000_000.0;
+    assert!((camera.center_iu.0 - 120.0 * mm).abs() < 1.0, "{camera:?}");
+    assert!((camera.center_iu.1 - 85.0 * mm).abs() < 1.0, "{camera:?}");
+    // 20 mm across 800 pixels is the tighter fit, with a twentieth each side.
+    assert!(
+        (camera.iu_per_px - 22.0 * mm / 800.0).abs() < 1.0,
+        "{camera:?}"
+    );
+    assert!(replica.show_box(f64::NAN, 0.0, 1.0, 1.0).is_err());
+}
+
+/// A box round one spot is widened to 5 mm about it, and a thin one only the thin way.
+#[test]
+fn show_box_of_one_spot_is_at_least_5_mm_across() {
+    let mut replica = loaded();
+    let mm = 1_000_000.0;
+    replica.show_box(100.0, 50.0, 100.0, 50.0).unwrap();
+    let camera = replica.camera();
+    assert!((camera.center_iu.0 - 100.0 * mm).abs() < 1.0, "{camera:?}");
+    assert!((camera.center_iu.1 - 50.0 * mm).abs() < 1.0, "{camera:?}");
+    // 600 pixels high is the tighter way: 5 mm and the margin.
+    let (w, h) = replica.viewport();
+    assert!(camera.iu_per_px * w.min(h) >= 5.0 * mm, "{camera:?}");
+    assert!(
+        (camera.iu_per_px - 5.5 * mm / 600.0).abs() < 1.0,
+        "{camera:?}"
+    );
+    // A line 40 mm long keeps its length; its height is 5 mm.
+    replica.show_box(80.0, 50.0, 120.0, 50.0).unwrap();
+    assert!((replica.camera().iu_per_px - 44.0 * mm / 800.0).abs() < 1.0);
+}
+
+/// After an edit, only the nets whose missing connections changed are reported, with the
+/// counts `nets` gives, and each change once.
+#[test]
+fn an_edit_reports_only_the_nets_it_changed() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    assert_eq!(
+        pair.replica.take_unconnected_changes().nets.len(),
+        0,
+        "none after a snapshot"
+    );
+    let end = pair
+        .replica
+        .connectivity()
+        .unconnected()
+        .next()
+        .unwrap()
+        .from
+        .id;
+    let fp = pair.doc().board.items().find_map(|(id, item)| match item {
+        BoardItem::Footprint(f) if f.pads.contains(&end) => Some(id.to_string()),
+        _ => None,
+    });
+    let before = lf_wasm::inspect::nets(&pair.replica, None).unwrap();
+    pair.edit(Command::MoveFootprint {
+        id: fp.unwrap(),
+        x: 120.0,
+        y: 80.0,
+    })
+    .unwrap();
+    let after = lf_wasm::inspect::nets(&pair.replica, None).unwrap();
+    let changes = pair.replica.take_unconnected_changes();
+    assert!(!changes.nets.is_empty());
+    assert_eq!(
+        changes.total,
+        pair.replica.connectivity().unconnected_count()
+    );
+    let counts = |list: &serde_json::Value| -> std::collections::BTreeMap<String, u64> {
+        list["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| {
+                (
+                    n["name"].as_str().unwrap().to_string(),
+                    n["unconnected"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let (before, after) = (counts(&before), counts(&after));
+    for (name, count) in &changes.nets {
+        assert_eq!(after[name], *count as u64, "{name}");
+    }
+    // Every net whose count moved is among them.
+    for (name, count) in &after {
+        if before.get(name) != Some(count) {
+            assert!(changes.nets.contains_key(name), "{name}");
+        }
+    }
+    assert!(changes.nets.len() < after.len());
+    assert_eq!(
+        pair.replica.take_unconnected_changes().nets.len(),
+        0,
+        "given once"
+    );
+}
+
+/// The bookkeeping an edit adds for the counts is small on a large board.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "VCU118 is timed in a release build")]
+fn the_counts_cost_an_edit_little_on_vcu118() {
+    let pair = Pair::open(VCU118_DIR, VCU118_FILE);
+    let connectivity = pair.replica.connectivity();
+    let mut times: Vec<f64> = (0..15)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            std::hint::black_box(lf_wasm::replica::missing_by_net(connectivity));
+            start.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    let median = times[times.len() / 2];
+    println!("missing connections by net on VCU118: median {median:.3} ms");
+    assert!(median < 2.0, "{median} ms");
+}
+
+/// Hidden nets go to the renderer with the lines, once per change, and still count.
+#[test]
+fn hidden_nets_hide_lines_but_still_count() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let net = pair.replica.ratsnest().lines[0].net.clone();
+    let before = lf_wasm::inspect::nets(&pair.replica, None).unwrap();
+    let generation = pair.replica.ratsnest_generation();
+    let hidden: std::collections::BTreeSet<String> =
+        [net.clone(), "NO_SUCH_NET".to_string()].into();
+    pair.replica.set_hidden_nets(hidden.clone());
+    assert_eq!(pair.replica.ratsnest().hidden_nets, hidden);
+    assert_eq!(pair.replica.ratsnest_generation(), generation + 1);
+    pair.replica.set_hidden_nets(hidden.clone());
+    assert_eq!(
+        pair.replica.ratsnest_generation(),
+        generation + 1,
+        "the same nets"
+    );
+    assert_eq!(lf_wasm::inspect::nets(&pair.replica, None).unwrap(), before);
+    // They last through a snapshot of the board.
+    pair.snapshot();
+    assert_eq!(pair.replica.ratsnest().hidden_nets, hidden);
+    pair.replica.set_hidden_nets(Default::default());
+    assert!(pair.replica.ratsnest().hidden_nets.is_empty());
+    assert_eq!(pair.replica.ratsnest_generation(), generation + 2);
+}

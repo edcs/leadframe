@@ -143,16 +143,47 @@ export class FakeViewer {
   nets_matching(contains: string): NetList {
     return { nets: this.netList.filter((n) => n.name.toLowerCase().includes(contains.toLowerCase())) };
   }
+  /** How many times `nets` listed every net. */
+  netsCalls = 0;
   nets(filter?: string | null): NetList {
+    if (!filter) this.netsCalls++;
     const nets = this.netList.filter((n) => !filter || n.name === filter);
     if (filter && !nets.length) throw new Error(`no net is called ${filter}`);
     return { nets };
   }
+  /** The missing connections `unconnected` lists. */
+  unconnectedList: UnconnectedItem[] = [];
   unconnected(net: string | null): UnconnectedItem[] {
     if (net !== null && !this.netList.some((n) => n.name === net)) {
       throw new Error(`no net is called ${net}`);
     }
-    return [];
+    return this.unconnectedList.filter((u) => net === null || u.net === net);
+  }
+  /** The counts `unconnected_changes` last gave, by net, from which it reports changes; and
+   * nets to report besides, whose connections moved without their count changing. */
+  reported = new Map<string, number>();
+  moved: string[] = [];
+  unconnected_changes() {
+    const nets: Record<string, number> = {};
+    for (const n of this.netList) {
+      if (this.reported.get(n.name) !== n.unconnected || this.moved.includes(n.name)) {
+        nets[n.name] = n.unconnected;
+      }
+    }
+    this.moved = [];
+    this.reported = new Map(this.netList.map((n) => [n.name, n.unconnected]));
+    return { total: this.netList.reduce((t, n) => t + n.unconnected, 0), nets };
+  }
+  /** Every `set_hidden_nets` argument. */
+  hiddenNets: string[][] = [];
+  set_hidden_nets(json: string) {
+    this.hiddenNets.push(JSON.parse(json) as string[]);
+  }
+  /** Every `show_box` call: x1, y1, x2, y2 in page mm. */
+  boxes: number[][] = [];
+  show_box(x1: number, y1: number, x2: number, y2: number) {
+    this.boxes.push([x1, y1, x2, y2]);
+    this.calls.push('show_box');
   }
   set_selection(json: string) {
     this.selected = JSON.parse(json) as string[];
@@ -210,6 +241,8 @@ export class FakeViewer {
   load_snapshot(text: string, revision: number, _vars: string, netSettings = '{}', nets = '') {
     this.loaded.push({ text, revision, netSettings, nets });
     this.rev = revision;
+    this.reported = new Map(this.netList.map((n) => [n.name, n.unconnected]));
+    this.moved = [];
   }
   apply_change_set(json: string) {
     if (this.throwOnApply) throw new Error('bad change set');
