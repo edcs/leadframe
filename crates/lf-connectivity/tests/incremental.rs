@@ -7,12 +7,6 @@
 //!
 //! An undo or a redo is modelled as the app does it: the items the step recorded, nets and all,
 //! are put back, and the engine is told which.
-//!
-//! One case differs from a fresh build, as it does in KiCad. A via with no drill of its own has
-//! its net class's, so when its net changes its hole can too, and the contacts it made by its hole
-//! are kept as they were found until it, or what it touched, is searched again. None of the boards
-//! of the random runs has such a via, which they check, so there the engine must equal a fresh
-//! build; the case has a test of its own.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -551,11 +545,10 @@ fn far_and_copperless_items_do_not_panic() {
 }
 
 #[test]
-fn a_via_that_takes_its_drill_from_its_net_keeps_the_contacts_it_had() {
+fn a_via_that_takes_its_drill_from_its_net_is_searched_again() {
     // On In1.Cu the via is its hole: 0.2 mm on no net, 1.0 mm on POWER, which reaches the
-    // track. Its net changes in the commit that moves the part onto it, and KiCad doesn't search
-    // it again, so it keeps the contacts it found with its old hole until something searches it
-    // or the track.
+    // track. Its net changes in the commit that moves the part onto it. KiCad doesn't search it
+    // again; here the commit does, so it finds the contact its new hole makes.
     let classes = "(net_class \"Default\" \"\" (via_drill 0.2))
         (net_class \"Wide\" \"\" (via_drill 1.0) (add_net \"POWER\"))";
     let bare = format!(
@@ -578,17 +571,8 @@ fn a_via_that_takes_its_drill_from_its_net_keeps_the_contacts_it_had() {
     b.move_items(&[id(10)], at(20.0, 0.0)).unwrap();
     let changes = c.commit(&mut b, &[id(10)]);
     assert_eq!(changes, [change(1, Some("POWER"))]);
-    assert_eq!(c.touching(&id(1)), ids(&[11]));
-    c.refresh_unconnected(&b);
-    let fresh = Connectivity::build(&b);
-    assert_eq!(fresh.touching(&id(1)), ids(&[2, 11]));
-    let difference = c.difference(&fresh, &b).expect("the via's old contacts");
-    assert!(difference.contains(&id(1).to_string()), "{difference}");
-
-    // Searching the track again finds the contact.
-    c.update(&b, &[id(2)]);
     assert_eq!(c.touching(&id(1)), ids(&[2, 11]));
-    assert_fresh(&b, &mut c, "after the track is searched");
+    assert_fresh(&b, &mut c, "after the commit");
 }
 
 #[test]
@@ -807,12 +791,6 @@ struct Tally {
 impl Run {
     fn new(name: &str, path: &str, seed: u64) -> Run {
         let mut board = vendor(path);
-        for (id, item) in board.items() {
-            assert!(
-                !matches!(item, BoardItem::Via(v) if v.drill() <= 0),
-                "{name}: via {id} has no drill, so the run can't compare with a fresh build"
-            );
-        }
         let mut single_board = board.clone();
         let (engine, _) = Connectivity::load_on(&mut board, 4);
         let (single, _) = Connectivity::load_on(&mut single_board, 1);

@@ -489,9 +489,11 @@ fn flashing_uses_the_drill_of_the_vias_new_net() {
 }
 
 #[test]
-fn a_load_keeps_the_contacts_it_found_before_spreading() {
+fn a_load_searches_a_via_again_with_its_new_nets_drill() {
     // On In1.Cu the via is its hole: 0.2 mm until it is on POWER, then 1.0 mm, which reaches
-    // the track. KiCad doesn't search again, so it takes a second load to join them.
+    // the track. KiCad doesn't search again and finds the contact at the next load; here the
+    // load searches the via again, so the engine is one built from the board. Nets don't spread
+    // again, so the track takes POWER at the next load, as in KiCad.
     let classes = "(net_class \"Default\" \"\" (via_drill 0.2))
         (net_class \"Wide\" \"\" (via_drill 1.0) (add_net \"POWER\"))";
     let bare = format!(
@@ -509,7 +511,9 @@ fn a_load_keeps_the_contacts_it_found_before_spreading() {
     );
     let (c, changes) = Connectivity::load(&mut b);
     assert_eq!(changes, [change(1, Some("POWER"))]);
-    assert_eq!(c.touching(&id(1)), ids(&[11]));
+    assert_eq!(c.touching(&id(1)), ids(&[2, 11]));
+    assert!(c.unconnected_current());
+    assert!(c == Connectivity::build(&b));
     let (c, changes) = Connectivity::load(&mut b);
     assert_eq!(changes, [change(2, Some("POWER"))]);
     assert_eq!(c.touching(&id(1)), ids(&[2, 11]));

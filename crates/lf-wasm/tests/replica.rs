@@ -978,11 +978,12 @@ fn a_turn_that_is_not_a_right_angle() {
 }
 
 /// A board with four copper layers, a via with no drill of its own on no net, a track on In1.Cu
-/// that ends 0.4 mm from it, and a part far away with a pad on POWER. The default class drills
-/// 0.2 mm and POWER's class 1.0 mm, so the via's hole reaches the track only on POWER.
-fn drill_less_via_board() -> lf_board::Board {
+/// on `track_net` that ends 0.4 mm from it, and a part at `part_x` mm with a pad on POWER. The
+/// default class drills 0.2 mm and POWER's class 1.0 mm, so the via's hole reaches the track only
+/// on POWER.
+fn drill_less_via_text(part_x: f64, track_net: &str) -> String {
     let uuid = |n: u32| format!("(uuid \"00000000-0000-4000-8000-{n:012}\")");
-    let text = format!(
+    format!(
         "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")
          (general (thickness 1.6)) (paper \"A4\")
          (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal)
@@ -991,67 +992,79 @@ fn drill_less_via_board() -> lf_board::Board {
          (net_class \"Wide\" \"\" (via_drill 1.0) (add_net \"POWER\"))
          (via (at 0 0) (size 1.2) (layers \"F.Cu\" \"B.Cu\")
            (remove_unused_layers yes) (keep_end_layers yes) {})
-         (segment (start 0.4 0) (end 5 0) (width 0.2) (layer \"In1.Cu\") {})
-         (footprint \"lib:part\" (layer \"F.Cu\") {} (at -20 0)
+         (segment (start 0.4 0) (end 5 0) (width 0.2) (layer \"In1.Cu\") (net \"{track_net}\") {})
+         (footprint \"lib:part\" (layer \"F.Cu\") {} (at {part_x} 0)
            (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"POWER\") {})))",
         uuid(1),
         uuid(2),
         uuid(10),
         uuid(11)
-    );
-    read_board(&text).unwrap()
+    )
 }
 
-/// A via with no drill of its own takes its net class's, so when a commit on the server gives it
-/// a new net its hole changes. KiCad doesn't search the via again in that commit, and the
-/// server, which follows KiCad, keeps the contacts it found with its old hole. The replica gets
-/// the via's new text in the change set and searches it again, as every item a change set
-/// names, so it finds the contacts of the new hole: the two engines differ until the server
-/// searches the via or the track again. This pins both sides.
+fn drill_less_via_board() -> lf_board::Board {
+    read_board(&drill_less_via_text(-20.0, "")).unwrap()
+}
+
+/// Opens `text` as the server opens a file, from a folder of the test's own.
+fn open_text(name: &str, text: &str) -> Pair {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replica-boards");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = format!("{name}.kicad_pcb");
+    std::fs::write(dir.join(&file), text).unwrap();
+    Pair::open(dir.to_str().unwrap(), &file)
+}
+
+/// A via with no drill of its own takes its net class's, so the net it takes when nets spread on
+/// open gives it a new hole. The server searches it again with that hole, so its missing
+/// connections are those of the browser's fresh build of the snapshot.
 #[test]
-fn a_via_with_its_net_class_drill_differs_after_a_net_change() {
+fn a_via_with_its_net_class_drill_agrees_on_open() {
     let via = key("00000000-0000-4000-8000-000000000001");
     let track = key("00000000-0000-4000-8000-000000000002");
-    let part = key("00000000-0000-4000-8000-000000000010");
     let pad = key("00000000-0000-4000-8000-000000000011");
-
-    let mut server = drill_less_via_board();
-    let (mut engine, changes) = Connectivity::load(&mut server);
-    assert!(changes.is_empty());
-    let (text, nets) = snapshot_of(&server);
-    let mut replica = Replica::new((800.0, 600.0));
-    replica.load_snapshot(&text, 1, "{}", "{}", &nets).unwrap();
-    assert!(replica.connectivity() == &engine, "the snapshot differs");
-
-    // The part lands on the via, which takes POWER and, with it, a 1.0 mm hole.
-    server
-        .move_items(&[part], lf_geom::Vector2I::new(20_000_000, 0))
-        .unwrap();
-    let changes = engine.commit(&mut server, &[part]);
-    engine.refresh_unconnected(&server);
-    assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].id, via);
-    let set = json!({"revision": 2, "items": [item(&server, &part), item(&server, &via)]});
-    assert!(replica.apply_change_set(&set.to_string()).unwrap());
-    assert_eq!(replica.board().item(&via).unwrap().net(), Some("POWER"));
-
-    // The server keeps the old hole's contacts; the replica has the new hole's.
-    assert_eq!(engine.touching(&via), [pad]);
-    assert_eq!(replica.connectivity().touching(&via), [track, pad]);
-    let fresh = Connectivity::build(&server);
-    assert!(
-        replica.connectivity() == &fresh,
-        "the replica isn't a fresh build"
+    // The part sits on the via, which takes POWER and, with it, a hole that reaches the track.
+    let pair = open_text("drill-less-via-open", &drill_less_via_text(0.0, "POWER"));
+    assert_eq!(pair.doc().board.item(&via).unwrap().net(), Some("POWER"));
+    assert_eq!(
+        pair.engine().unconnected_count(),
+        pair.replica.connectivity().unconnected_count(),
+        "the missing connections on open"
     );
-    assert!(replica.connectivity() != &engine);
+    pair.assert_agree("on open");
+    assert_eq!(pair.engine().touching(&via), [track, pad]);
+    assert_eq!(pair.engine().unconnected_count(), 0);
+    assert!(pair.engine() == Connectivity::build(&pair.doc().board));
+}
 
-    // Searching the track again on the server puts it level with the replica.
-    engine.update(&server, &[track]);
-    engine.refresh_unconnected(&server);
-    assert!(
-        replica.connectivity() == &engine,
-        "the server didn't catch up"
+/// As above, when a commit gives the via its net: the server searches it again in the commit,
+/// as the browser does every item a change set names.
+#[test]
+fn a_via_with_its_net_class_drill_agrees_after_a_net_change() {
+    let via = key("00000000-0000-4000-8000-000000000001");
+    let track = key("00000000-0000-4000-8000-000000000002");
+    let pad = key("00000000-0000-4000-8000-000000000011");
+    let mut pair = open_text("drill-less-via-edit", &drill_less_via_text(-20.0, "POWER"));
+    pair.assert_agree("on open");
+    assert_eq!(pair.engine().unconnected_count(), 1);
+
+    // The part lands on the via, which takes POWER and its 1.0 mm hole.
+    pair.edit(Command::MoveFootprint {
+        id: "00000000-0000-4000-8000-000000000010".into(),
+        x: 0.0,
+        y: 0.0,
+    })
+    .expect("the move is taken");
+    assert_eq!(pair.doc().board.item(&via).unwrap().net(), Some("POWER"));
+    assert_eq!(
+        pair.engine().unconnected_count(),
+        pair.replica.connectivity().unconnected_count(),
+        "the missing connections after the via's net changed"
     );
+    pair.assert_agree("after the via's net changed");
+    assert_eq!(pair.engine().touching(&via), [track, pad]);
+    assert_eq!(pair.engine().unconnected_count(), 0);
+    assert!(pair.engine() == Connectivity::build(&pair.doc().board));
 }
 
 /// The ID of the `n`th item of a synthetic board.
