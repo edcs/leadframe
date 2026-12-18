@@ -6,6 +6,7 @@
 
 pub mod arena;
 pub mod board;
+pub mod board_index;
 pub mod board_item;
 pub mod board_stackup;
 pub mod bounding_box;
@@ -64,6 +65,7 @@ pub mod zone;
 
 pub use arena::Arena;
 pub use board::{Board, BoardChild, BoardError, Header, Variant};
+pub use board_index::BoardIndex;
 pub use board_item::BoardItem;
 pub use board_stackup::{
     BoardStackup, BoardStackupItem, BoardStackupItemType, DielectricModel, DielectricPrms,
