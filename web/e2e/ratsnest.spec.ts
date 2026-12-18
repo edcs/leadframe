@@ -304,3 +304,48 @@ test('every control works from the keyboard', async ({ page, served, agent }) =>
   await agent.call('move_footprint', { board: BOARD, id: 'R4', x: 113.5, y: 115 });
   await expect(count(page)).toHaveText('2 unconnected');
 });
+
+// Select Connection, on a board with net D alone: pad J1, then a track to a T junction at
+// (110, 100). From there one track goes down to pad J2 at (110, 110) and on; two short tracks go
+// on to a via at (120, 100), past which B.Cu goes to pad J3 at (130, 100) and on.
+test.describe('select connection', () => {
+  test.use({ fixture: 'connection' });
+
+  test('U three times selects the whole connection', async ({ page, served }) => {
+    await openApp(page, served, 'connection.kicad_pcb');
+    const props = page.getByRole('region', { name: 'Properties' });
+    const note = props.locator('[data-connection]');
+    // The track past J2, which only the last press reaches.
+    const end = { x: 110, y: 113.5 };
+    const before = await around(page, end);
+
+    // The first of the short tracks past the junction.
+    const first = await at(page, 112.5, 100);
+    await page.mouse.click(first.x, first.y);
+    await expect(props).toContainText('Track D');
+    await expect(note).toHaveCount(0);
+
+    // To the junction one way and the via the other.
+    await page.keyboard.press('u');
+    await expect(note).toHaveText('2 items selected, length 10.00 mm');
+    // Past them, up to the three pads.
+    await page.keyboard.press('u');
+    await expect(note).toHaveText('6 items selected, length 40.00 mm');
+    expect((await around(page, end)).equals(before)).toBe(true);
+    // Past the pads: the whole connection, drawn as selected.
+    await page.keyboard.press('u');
+    await expect(note).toHaveText('8 items selected, length 55.00 mm');
+    expect((await around(page, end)).equals(before)).toBe(false);
+    // Nothing is left to add.
+    await page.keyboard.press('u');
+    await expect(note).toHaveText('8 items selected, length 55.00 mm');
+    // The selection is still the track clicked.
+    await expect(props).toContainText('Track D');
+
+    // Esc clears the selection and the connection with it.
+    await page.keyboard.press('Escape');
+    await expect(note).toHaveCount(0);
+    await expect(props).toContainText('Select an item on the board');
+    expect((await around(page, end)).equals(before)).toBe(true);
+  });
+});

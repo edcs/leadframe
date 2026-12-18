@@ -188,6 +188,22 @@ export class FakeViewer {
   set_selection(json: string) {
     this.selected = JSON.parse(json) as string[];
   }
+  /** What `expand_connection` answers for the ids given; by default, the ids themselves.
+   * Every call's ids, and every `select_connection` pixel. */
+  expandWith: (ids: string[]) => string[] = (ids) => ids;
+  expansions: string[][] = [];
+  expand_connection(idsJson: string) {
+    const ids = JSON.parse(idsJson) as string[];
+    this.expansions.push(ids);
+    return this.expandWith(ids);
+  }
+  /** What `select_connection` answers: the copper under the pointer and what the press adds. */
+  underPointer: string[] = [];
+  pointerConnections: [number, number][] = [];
+  select_connection(px: number, py: number) {
+    this.pointerConnections.push([px, py]);
+    return this.underPointer;
+  }
   set_highlight(json: string) {
     if (this.throwOnHighlight && json !== 'null') throw new Error('no such item');
     this.highlights.push(json);

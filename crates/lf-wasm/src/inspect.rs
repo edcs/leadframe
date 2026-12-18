@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: the anchors of a pad, a via, a track, a drawn shape, a point and a footprint; GetArcAnchors; BestSnapAnchor: the nearest anchor within the snap radius, found among the items near the cursor as queryVisible does), libs/kimath/src/geometry/oval.cpp (KIGEOM::GetOvalKeyPoints), libs/kimath/src/geometry/shape_utils.cpp (KIGEOM::GetCircleKeyPoints), libs/kimath/src/geometry/shape_segment.cpp (SHAPE_SEGMENT::BySizeAndCenter), pcbnew/pcb_selection_tool.cpp (selectPoint: the items under the cursor, through lf_inspect's hit test, and the narrowing collectAtPoint does, through lf_inspect's port of GuessSelectionCandidates), pcbnew/collectors.h (GENERAL_COLLECTOR_GUIDE: m_accuracy = KiROUND( 5 * m_onePixelInIU ), the hit tolerance) @ 2608f6001b
+// Ported from KiCad: pcbnew/tools/pcb_grid_helper.cpp (PCB_GRID_HELPER::computeAnchors: the anchors of a pad, a via, a track, a drawn shape, a point and a footprint; GetArcAnchors; BestSnapAnchor: the nearest anchor within the snap radius, found among the items near the cursor as queryVisible does), libs/kimath/src/geometry/oval.cpp (KIGEOM::GetOvalKeyPoints), libs/kimath/src/geometry/shape_utils.cpp (KIGEOM::GetCircleKeyPoints), libs/kimath/src/geometry/shape_segment.cpp (SHAPE_SEGMENT::BySizeAndCenter), pcbnew/pcb_selection_tool.cpp (selectPoint, and selectCursor for Select Connection: the items under the cursor, through lf_inspect's hit test, and the narrowing collectAtPoint does, through lf_inspect's port of GuessSelectionCandidates), pcbnew/collectors.h (GENERAL_COLLECTOR_GUIDE: m_accuracy = KiROUND( 5 * m_onePixelInIU ), the hit tolerance) @ 2608f6001b
 // Deliberate differences: a pad's outline anchors come from its F.Cu shape only, not from each of its padstack's layers; a custom pad's outline points and a pad's hole points aren't ported. A footprint snaps by its origin only, not by the centre of its box. A table, a drill map, a text box, a dimension and a zone don't snap. KiCad's magnetic settings, selection filter, high-contrast filter and grid and construction-geometry snaps aren't ported; an item snaps when one of its layers is shown. A polygon's nearest point on its outline isn't an anchor. A hit's label is Leadframe's own.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -642,15 +642,46 @@ pub fn snap(replica: &Replica, px: f64, py: f64, radius_px: f64) -> Result<Optio
     Ok(Some(json!({"x": at.x, "y": at.y, "id": id.to_string()})))
 }
 
+/// IDs from a JSON array of UUIDs or footprint references.
+fn ids_of(board: &Board, json: &str) -> Result<Vec<ItemId>, String> {
+    let names: Vec<String> =
+        serde_json::from_str(json).map_err(|e| format!("the selection is an array of IDs: {e}"))?;
+    names.iter().map(|n| resolve(board, n)).collect()
+}
+
+/// Select Connection (`U`) on the selection `ids`: the items selected after the press, those
+/// given first. Empty when none of them is a footprint or a connected item.
+pub fn expand_connection(replica: &Replica, ids: &str) -> Result<Vec<String>, String> {
+    let board = replica.board();
+    let ids = ids_of(board, ids)?;
+    let got = lf_connectivity::expand_connection(board, replica.connectivity(), &ids);
+    Ok(got.iter().map(ToString::to_string).collect())
+}
+
+/// Select Connection (`U`) with nothing connected selected: the first connected item under a
+/// canvas pixel, then what the press adds to it. Empty when there is none.
+pub fn select_connection(replica: &Replica, px: f64, py: f64) -> Result<Vec<String>, String> {
+    if !px.is_finite() || !py.is_finite() {
+        return Ok(Vec::new());
+    }
+    let board = replica.board();
+    let at = board_point(replica, px, py)?;
+    let opts = hit_options(replica, hit_tolerance(replica));
+    let under: Vec<ItemId> = replica
+        .scene()
+        .inspector(board)
+        .hits(board, at, &opts)
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect();
+    let got = lf_connectivity::select_connection(board, replica.connectivity(), &under);
+    Ok(got.iter().map(ToString::to_string).collect())
+}
+
 /// Selects these items, by UUID or footprint reference (a JSON array of strings).
 pub fn set_selection(replica: &mut Replica, ids: &str) -> Result<(), String> {
-    let names: Vec<String> =
-        serde_json::from_str(ids).map_err(|e| format!("the selection is an array of IDs: {e}"))?;
     let mut emphasis = replica.emphasis().clone();
-    emphasis.selected = names
-        .iter()
-        .map(|n| resolve(replica.board(), n))
-        .collect::<Result<_, _>>()?;
+    emphasis.selected = ids_of(replica.board(), ids)?.into_iter().collect();
     replica.set_emphasis(emphasis);
     Ok(())
 }

@@ -6,8 +6,8 @@
 //! layer two items share, so solder mask openings that meet join their items too. Items that
 //! touch form clusters, and a loaded board's nets spread through them. The clusters that one net
 //! still leaves apart are joined by its missing connections, and lines follow the items of a
-//! drag. The engine follows edits without
-//! being built again. The answer depends on the board alone, so the server and the browser
+//! drag. A selection widens along the copper as KiCad's Select Connection widens it. The
+//! engine follows edits without being built again. The answer depends on the board alone, so the server and the browser
 //! always give the same one.
 
 mod algo;
@@ -18,6 +18,7 @@ mod items;
 mod local;
 mod ratsnest;
 mod rtree;
+mod select;
 mod union_find;
 mod zone_fill;
 
@@ -25,3 +26,4 @@ pub use data::{ConnectedOptions, Connectivity, NetChange, default_threads, sprea
 pub use items::NetCode;
 pub use local::{LocalLine, LocalRatsnest};
 pub use ratsnest::{End, Unconnected};
+pub use select::{expand_connection, select_connection};

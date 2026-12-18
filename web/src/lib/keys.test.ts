@@ -73,6 +73,62 @@ describe('keys', () => {
     expect(viewer.calls).not.toContain('fit');
   });
 
+  it('u expands the selection', () => {
+    viewer.expandWith = (ids) => (ids.includes('p') ? ids : [...ids, 'p']);
+    store.select('t');
+    expect(handleKey(key('u'), store)).toBe(true);
+    expect(viewer.expansions).toEqual([['t']]);
+    expect(get(store.selection)).toBe('t');
+    expect(get(store.connection)).toEqual(['p']);
+    // Drawn as one selection.
+    expect(viewer.selected).toEqual(['t', 'p']);
+    // The next press starts from all of it; with nothing to add, it stays.
+    handleKey(key('U'), store);
+    expect(viewer.expansions[1]).toEqual(['t', 'p']);
+    expect(get(store.connection)).toEqual(['p']);
+    // Any other change of the selection empties it.
+    store.select('a');
+    expect(get(store.connection)).toEqual([]);
+    expect(viewer.selected).toEqual(['a']);
+  });
+
+  it('u with nothing connected selected starts from the copper under the pointer', () => {
+    store.pointerAt({ x: 30, y: 40 });
+    viewer.underPointer = ['t', 'p'];
+    handleKey(key('u'), store);
+    expect(viewer.pointerConnections).toEqual([[30, 40]]);
+    expect(get(store.selection)).toBe('t');
+    expect(get(store.connection)).toEqual(['p']);
+    // A selection with nothing connected in it gives way to the pointer's, or to nothing.
+    store.select('g');
+    viewer.expandWith = () => [];
+    viewer.underPointer = [];
+    handleKey(key('u'), store);
+    expect(get(store.selection)).toBeNull();
+  });
+
+  it('u works with the measure tool on, as KiCad passes it on, but not over the pick list', () => {
+    viewer.expandWith = (ids) => [...ids, 'p'];
+    store.select('t');
+    store.measure.toggle();
+    handleKey(key('u'), store);
+    expect(get(store.connection)).toEqual(['p']);
+    store.measure.leave();
+    store.select('t');
+    store.offerChoices({ items: [{ id: 'a', kind: 'footprint', label: 'U1' }], more: [] }, { x: 0, y: 0 });
+    handleKey(key('u'), store);
+    expect(get(store.connection)).toEqual([]);
+  });
+
+  it('u in a text field types a u', () => {
+    store.select('t');
+    for (const tagName of ['INPUT', 'TEXTAREA']) {
+      expect(handleKey(key('u', { target: { tagName } }), store)).toBe(false);
+    }
+    expect(handleKey(key('u', { target: { tagName: 'DIV', isContentEditable: true } }), store)).toBe(false);
+    expect(viewer.expansions).toEqual([]);
+  });
+
   it('Ctrl+S saves without force', async () => {
     handleKey(key('s', { ctrlKey: true }), store);
     await settle();

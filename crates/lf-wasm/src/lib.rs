@@ -338,6 +338,23 @@ impl Viewer {
         }
     }
 
+    /// KiCad's Select Connection (`U`) on the selected items, a JSON array of UUIDs or footprint
+    /// references: the items selected after the press, those given first and then what it
+    /// adds. Each press goes to the next junctions, else to the pads, else over everything
+    /// connected. Empty when none of the items is a footprint or a connected item; then
+    /// `select_connection` takes the item under the pointer. Throws for an item the board
+    /// doesn't have.
+    pub fn expand_connection(&self, ids_json: &str) -> Result<Vec<String>, JsValue> {
+        inspect::expand_connection(&self.replica, ids_json).map_err(js_error)
+    }
+
+    /// KiCad's Select Connection (`U`) with nothing connected selected: the first copper item
+    /// under a canvas pixel, zones aside, and what the press adds to it, that item first. Empty
+    /// when there is none.
+    pub fn select_connection(&self, px_x: f64, px_y: f64) -> Result<Vec<String>, JsValue> {
+        inspect::select_connection(&self.replica, px_x, px_y).map_err(js_error)
+    }
+
     /// Selects items, drawn as KiCad draws a selection: a JSON array of UUIDs or footprint
     /// references. `"[]"` clears it. Throws for an item the board doesn't have.
     pub fn set_selection(&mut self, ids_json: &str) -> Result<(), JsValue> {

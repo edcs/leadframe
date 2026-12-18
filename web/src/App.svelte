@@ -63,7 +63,7 @@
     const c = new LiveConnection({ url: `${proto}://${location.host}/ws` });
     conn = c;
     c.onFrame = (frame) => s.handleFrame(frame);
-    c.onState = (state) => s.connection.set(state);
+    c.onState = (state) => s.linkState.set(state);
     let first = true;
     c.onOpen = () => {
       if (first) {

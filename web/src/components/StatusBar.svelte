@@ -13,14 +13,14 @@
   const label = store.originLabel;
   const cursor = store.cursor;
   const local = store.localCursor;
-  const connection = store.connection;
+  const linkState = store.linkState;
   const board = store.board;
   const frame = store.frame;
   const choices = store.frameChoices;
   const unconnected = store.unconnected;
 
   const connectionText = $derived(
-    $connection === 'open' ? 'Connected' : $connection === 'connecting' ? 'Connecting' : 'Reconnecting',
+    $linkState === 'open' ? 'Connected' : $linkState === 'connecting' ? 'Connecting' : 'Reconnecting',
   );
 </script>
 
@@ -70,7 +70,7 @@
     <span>Y up</span>
   </label>
   {#if $board}<span class="board mono">{$board}</span>{/if}
-  <span class="conn" class:open={$connection === 'open'} role="status">
+  <span class="conn" class:open={$linkState === 'open'} role="status">
     <i></i>{connectionText}
   </span>
 </footer>
