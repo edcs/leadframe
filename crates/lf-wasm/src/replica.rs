@@ -510,10 +510,7 @@ impl Replica {
             self.stale = true;
             return Err(format!("{e}; the replica needs a new snapshot"));
         }
-        // Every item the set names is searched again. One case differs from the server: a via
-        // with no drill of its own whose net a commit changed has a new hole, which this search
-        // sees, where the server keeps the contacts of the old hole until it or what it touched
-        // is searched again, as KiCad does.
+        // Every item the set names is searched again.
         self.connectivity.update(&self.board, &touched);
         // The replica answers for the missing connections of this revision, so they are worked
         // out now.

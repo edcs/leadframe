@@ -219,8 +219,9 @@ pub struct ItemDetail {
     pub net_classes: Option<Vec<String>>,
     /// For a pad or a via, the copper layers it really has copper on. One that removes its
     /// unused layers has none on a layer where nothing connects to it, though it is still on
-    /// that layer (`layers` in `find_items` lists it there). An unplated pad no bigger than its
-    /// round or oval hole has none, though its geometry keeps its shape.
+    /// that layer (`layers` in `find_items` lists it there). An unplated pad has none on a layer
+    /// where it is a round pad on a round hole or an oval pad on an oblong hole, with no offset
+    /// and no bigger than the hole, though its geometry keeps its shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copper_layers: Option<Vec<String>>,
     /// The frame the coordinates are in, when the command was given one.

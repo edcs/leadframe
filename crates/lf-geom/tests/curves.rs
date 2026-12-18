@@ -1,3 +1,7 @@
+// Ported from KiCad: none (Leadframe's tests of arcs, Bezier curves and ellipses)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use lf_geom::maths;
 use lf_geom::{
     BezierPoly, EdaAngle, ShapeArc, ShapeEllipse, ShapeLineChain, Vector2I, arc_central_angle,

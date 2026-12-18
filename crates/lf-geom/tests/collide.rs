@@ -1,3 +1,7 @@
+// Ported from KiCad: none (Leadframe's tests of the collision checks between shapes)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use lf_geom::{Box2I, Circle, Seg, Shape, ShapeArc, ShapeLineChain, Vector2I};
 
 fn v(x: i32, y: i32) -> Vector2I {

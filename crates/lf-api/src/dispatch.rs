@@ -618,13 +618,15 @@ impl Document {
         let ids: Vec<ItemId> = applied.iter().map(|c| c.id).collect();
         let flashed = self.connectivity.take_flash_changes();
         self.index_changed(&[ids, flashed].concat());
-        // The engine only names items it found on the board, so this is a fault in it.
+        // The engine only names items it found on the board, so this is a fault in it. The
+        // commit is recorded all the same, so its change set still goes out, or every client
+        // would miss the revision.
         if !missing.is_empty() {
             let missing: Vec<String> = missing.iter().map(ToString::to_string).collect();
-            return Err(ApiError::internal(format!(
-                "nets changed on items the board lacks: {}",
+            eprintln!(
+                "leadframe: nets changed on items the board lacks: {}",
                 missing.join(", ")
-            )));
+            );
         }
         let nets = self.new_nets();
         self.changed(&applied, nets, origin, at)
