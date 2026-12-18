@@ -2,7 +2,7 @@
 // The live-editing flow in real browsers: an agent edits live, the browser sees it, undo
 // works across clients. Each test has its own server and board copy, so a board opens at
 // revision 0. Waits are on status-bar text, never fixed sleeps.
-import { expect, openApp, originText, revText, REF, spot, test } from './support';
+import { BOARD, expect, openApp, originText, revText, REF, spot, test } from './support';
 
 test('agent_batch_updates_browser_and_undo_reverts', async ({ browser, served, agent }) => {
   const one = await (await browser.newContext()).newPage();
@@ -176,4 +176,94 @@ test.describe('a grouped footprint', () => {
       expect(shown.y).toBeCloseTo(start.position_mm.y, 3);
     }
   });
+});
+
+// Two browsers and an agent take turns at moves, turns, undos and redos on one board. Each
+// browser works out the missing connections with its own copy of the engine, and both must give
+// the server's list exactly: the same lines between the same items.
+test('two_browsers_and_an_agent_agree', async ({ browser, served, agent }) => {
+  test.setTimeout(120_000);
+  const one = await (await browser.newContext()).newPage();
+  const two = await (await browser.newContext()).newPage();
+  const errors: string[] = [];
+  for (const page of [one, two]) page.on('pageerror', (e) => errors.push(e.message));
+  await Promise.all([openApp(one, served), openApp(two, served)]);
+
+  const fromServer = async () => {
+    const r = await agent.call('list_unconnected', { board: BOARD, limit: 10000 });
+    expect(r.truncated).toBe(false);
+    return r.items as unknown[];
+  };
+  const fromPage = (page: typeof one) =>
+    page.evaluate(() => (window as any).__leadframe.viewer.unconnected(null) as unknown[]);
+  const lineIds = (lines: any[]) => lines.map((l) => `${l.net} ${l.from.id} ${l.to.id}`);
+
+  const at = async (page: typeof one, reference: string) => {
+    const s = await spot(page, reference);
+    return { x: s.x, y: s.y };
+  };
+  const pageMove = (page: typeof one, reference: string, x: number, y: number) =>
+    page.evaluate(
+      ([reference, x, y]) => (window as any).__leadframe.store.move(reference, x, y),
+      [reference, x, y] as const,
+    );
+  const pageUndo = (page: typeof one) =>
+    page.evaluate(async () => {
+      if (!(await (window as any).__leadframe.store.undo())) throw new Error('undo failed');
+    });
+
+  const parts = ['R1', 'C1', 'U3', 'R5', 'D2'];
+  const initial = lineIds(await fromServer());
+  let changed = false;
+  for (let step = 0; step < 30; step++) {
+    const ref = parts[Math.floor(step / 6) % parts.length];
+    switch (step % 6) {
+      case 0: {
+        const p = await at(one, ref);
+        await pageMove(one, ref, p.x + 2, p.y + 1);
+        break;
+      }
+      case 1: {
+        const f = await agent.footprint(ref);
+        await agent.call('rotate_footprint', { board: BOARD, id: ref, angle: f.rotation_deg + 90 });
+        break;
+      }
+      case 2:
+        await pageUndo(two);
+        break;
+      case 3:
+        await agent.call('redo', { board: BOARD });
+        break;
+      case 4: {
+        const p = await at(two, ref);
+        await pageMove(two, ref, p.x - 1.5, p.y + 2.5);
+        break;
+      }
+      case 5: {
+        const f = await agent.footprint(ref);
+        await agent.call('move_footprint', { board: BOARD, id: ref, x: f.position_mm.x, y: f.position_mm.y - 3 });
+        break;
+      }
+    }
+    const revision = step + 1;
+    for (const page of [one, two]) {
+      await page.waitForFunction((r) => (window as any).__leadframe.viewer.revision() === r, revision);
+    }
+    const server = await fromServer();
+    changed ||= lineIds(server).join('\n') !== initial.join('\n');
+    // Every few edits, and at the end, all three agree in full.
+    if (step % 5 === 4) {
+      for (const page of [one, two]) expect(await fromPage(page), `step ${step}`).toEqual(server);
+    }
+  }
+  expect(changed).toBe(true);
+  const server = await fromServer();
+  expect(server.length).toBeGreaterThan(0);
+  for (const page of [one, two]) {
+    const local = await fromPage(page);
+    expect(lineIds(local)).toEqual(lineIds(server));
+    expect(local).toEqual(server);
+    await expect(page.locator('footer .unconnected')).toHaveText(`${server.length} unconnected`);
+  }
+  expect(errors).toEqual([]);
 });

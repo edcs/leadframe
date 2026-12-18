@@ -8,7 +8,8 @@
 //! - the LED-matrix check: an agent finds a grid of LEDs in the drill/place origin's frame,
 //!   measures each against a target point standing in for its enclosure drawing, and renders
 //!   the LEDs with the targets overlaid;
-//! - `board_outline` gives the Edge.Cuts outline and the NPTH holes each file holds.
+//! - `board_outline` gives the Edge.Cuts outline and the NPTH holes each file holds;
+//! - an agent moves a part, then finds what is still unconnected and what a pad is joined to.
 //!
 //! The browser half of the exit criteria is in `web/e2e`.
 //!
@@ -777,5 +778,112 @@ async fn outline_and_mounting_holes() {
         );
         assert_eq!(got, npth_pads(&text), "{name}");
     }
+    server.shutdown().await;
+}
+
+/// The connectivity flow an agent runs over MCP: it moves a part off its copper, finds the
+/// connections that are now missing and what one of its pads is joined to, then undoes the move.
+#[tokio::test]
+async fn an_agent_moves_a_part_and_finds_what_is_unconnected() {
+    let dir = project_with(
+        "an_agent_moves_a_part_and_finds_what_is_unconnected",
+        &[PIC_PROGRAMMER],
+    );
+    let server = serve(&dir).await;
+    let mut mcp = Mcp::connect(&server).await;
+    mcp.ok("open_board", json!({"path": BOARD})).await;
+    let part = "R1";
+
+    // Before: the count agrees with the list, and the part's pads are joined to copper.
+    let summary = mcp.ok("board_summary", json!({})).await;
+    let before = summary["unconnected"].as_u64().expect("a count");
+    let all = mcp.ok("list_unconnected", json!({"limit": 10000})).await;
+    assert_eq!(all["total"].as_u64(), Some(before), "{all}");
+    let own_before = mcp.ok("list_unconnected", json!({"footprint": part})).await["total"]
+        .as_u64()
+        .unwrap();
+    let pad = format!("{part}.1");
+    let joined = mcp.ok("list_connected", json!({"id": pad})).await;
+    let joined_ids: Vec<&str> = joined["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        !joined_ids.is_empty(),
+        "{pad} is joined to copper: {joined}"
+    );
+
+    // The move: 60 mm up, clear of the board.
+    let footprints = mcp.ok("list_footprints", json!({})).await;
+    let at = footprints["footprints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["reference"] == part)
+        .expect("the part")["position_mm"]
+        .clone();
+    let moved = mcp
+        .ok(
+            "move_footprint",
+            json!({"id": part, "x": num(&at["x"]), "y": num(&at["y"]) - 60.0}),
+        )
+        .await;
+    assert_eq!(moved["revision"], 1, "{moved}");
+
+    // What is unconnected now: more than before, and the part's lines end on its own pads.
+    let after = mcp.ok("board_summary", json!({})).await["unconnected"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        after > before,
+        "{after} missing connections, {before} before"
+    );
+    let own = mcp.ok("list_unconnected", json!({"footprint": part})).await;
+    assert_eq!(own["revision"], 1, "{own}");
+    let lines = own["items"].as_array().unwrap();
+    assert!(lines.len() as u64 > own_before, "{own}");
+    let prefix = format!("{part}.");
+    let ref_of = |end: &Value| end["ref"].as_str().unwrap_or("").to_string();
+    for line in lines {
+        assert!(
+            ref_of(&line["from"]).starts_with(&prefix) || ref_of(&line["to"]).starts_with(&prefix),
+            "a line with no end on {part}: {line}"
+        );
+    }
+    let line = lines
+        .iter()
+        .find(|l| ref_of(&l["from"]) == pad || ref_of(&l["to"]) == pad)
+        .unwrap_or_else(|| panic!("no line from {pad}: {own}"));
+    let (this, other) = if ref_of(&line["from"]) == pad {
+        (&line["from"], &line["to"])
+    } else {
+        (&line["to"], &line["from"])
+    };
+
+    // The pad is joined to nothing now, and the line's other end isn't joined to it.
+    let joined = mcp.ok("list_connected", json!({"id": pad})).await;
+    assert_eq!(joined["revision"], 1, "{joined}");
+    assert_eq!(joined["total"], 0, "{joined}");
+    let far = mcp
+        .ok("list_connected", json!({"id": other["id"], "limit": 10000}))
+        .await;
+    assert!(
+        far["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["id"] != this["id"]),
+        "{far}"
+    );
+
+    // Undo puts the part back, and the count with it.
+    let undone = mcp.ok("undo", json!({})).await;
+    assert_eq!(undone["revision"], 2, "{undone}");
+    let again = mcp.ok("board_summary", json!({})).await;
+    assert_eq!(again["unconnected"].as_u64(), Some(before), "{again}");
+    let joined = mcp.ok("list_connected", json!({"id": pad})).await;
+    assert_eq!(joined["total"].as_u64(), Some(joined_ids.len() as u64));
     server.shutdown().await;
 }
