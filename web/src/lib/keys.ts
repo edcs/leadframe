@@ -97,10 +97,11 @@ export function handleKey(e: KeyLike, store: BoardStore): boolean {
   }
   if (key === 'escape') {
     // KiCad's order: an open pick list closes; else the active tool takes it (the measure
-    // tool drops its ruler, or ends); else the selection clears; else, with nothing
-    // selected, the net highlight does.
+    // tool drops its ruler, or ends; the local ratsnest tool ends); else the selection
+    // clears; else, with nothing selected, the net highlight does.
     if (get(store.pickChoices) !== null) store.closeChoices();
     else if (store.measure.escape()) return true;
+    else if (store.localRatsnest.escape()) return true;
     else if (get(store.selection) !== null) store.select(null);
     else store.clearHighlight();
     return true;

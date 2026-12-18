@@ -1045,12 +1045,11 @@ impl Renderer {
 
     /// Keeps the ratsnest's lines on the GPU built for the options, the shown layers and the
     /// highlighted net. The camera plays no part, so a pan or a zoom uploads nothing.
-    /// With the ratsnest off (`RatsnestMode::None`) only the dynamic lines are kept.
+    /// With the ratsnest off (`RatsnestMode::None`) the static lines are those the local
+    /// ratsnest tool switched on.
     fn update_ratsnest(&mut self, opts: &ViewOptions, visible: &LayerMask, emphasis: &Emphasis) {
         let start = crate::clock::now_ms();
-        if opts.ratsnest != RatsnestMode::None {
-            self.update_static_lines(opts, visible, emphasis);
-        }
+        self.update_static_lines(opts, visible, emphasis);
         let key = (self.ratsnest_generation.1, opts.ratsnest_curved);
         if self.dynamic_key != Some(key) {
             let mesh = dynamic_mesh(&self.ratsnest, opts.ratsnest_curved);
@@ -1075,6 +1074,7 @@ impl Renderer {
         let current = self.static_key.as_ref().is_some_and(|k| {
             k.generation == self.ratsnest_generation.0
                 && k.curved == opts.ratsnest_curved
+                && k.off == (opts.ratsnest == RatsnestMode::None)
                 && k.visible == shown
                 && k.highlight.as_deref() == emphasis.net()
         });
@@ -1082,6 +1082,7 @@ impl Renderer {
             let key = StaticKey {
                 generation: self.ratsnest_generation.0,
                 curved: opts.ratsnest_curved,
+                off: opts.ratsnest == RatsnestMode::None,
                 visible: shown,
                 highlight: emphasis.net().map(str::to_string),
             };
@@ -1202,10 +1203,9 @@ impl Renderer {
         self.update_preview(scene, emphasis, opts.zone_display, opts.from_back);
         self.update_blanks(scene);
         self.update_overlay(&camera);
-        // The static lines show as the mode asks; a drag's lines show in every mode.
-        let static_lines = opts.ratsnest != RatsnestMode::None;
+        // The static lines are built as the mode asks; a drag's lines show in every mode.
         self.update_ratsnest(opts, visible, emphasis);
-        let ratsnest = static_lines || self.dynamic_lines.count > 0;
+        let ratsnest = self.static_lines.count > 0 || self.dynamic_lines.count > 0;
         // Room for the overlay's and the ratsnest's uniforms after the draw list's and the
         // groups' boxes'.
         let overlay_slots = self.overlay_runs.as_ref().map_or(0, |o| o.runs.len());
@@ -1416,20 +1416,18 @@ impl Renderer {
             }
             // The ratsnest, above every layer: the static lines, plain and then the highlighted
             // net's, and the dynamic lines over them.
-            if ratsnest && (self.static_lines.count > 0 || self.dynamic_lines.count > 0) {
+            if ratsnest {
                 pass.set_pipeline(&self.ratsnest_pipeline);
                 bound = false;
                 let slot = |k: usize| ((ratsnest_base + k) as u64 * self.layer_stride) as u32;
                 let lines = &self.static_lines;
-                if static_lines {
-                    lines.draw(&mut pass, &self.layer_group, slot(0), 0..lines.plain);
-                    lines.draw(
-                        &mut pass,
-                        &self.layer_group,
-                        slot(1),
-                        lines.plain..lines.count,
-                    );
-                }
+                lines.draw(&mut pass, &self.layer_group, slot(0), 0..lines.plain);
+                lines.draw(
+                    &mut pass,
+                    &self.layer_group,
+                    slot(1),
+                    lines.plain..lines.count,
+                );
                 let lines = &self.dynamic_lines;
                 lines.draw(&mut pass, &self.layer_group, slot(2), 0..lines.count);
             }

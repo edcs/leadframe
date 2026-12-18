@@ -31,6 +31,7 @@
 
   const redraw = $derived(store ? store.redraw : null);
   const measuring = $derived(store ? store.measure.active : null);
+  const localRatsnest = $derived(store ? store.localRatsnest.active : null);
 
   let pointer: PointerController | null = null;
   $effect(() => {
@@ -179,12 +180,12 @@
   bind:this={host}
   class:grab={space}
   class:grabbing={panning}
-  class:measure={measuring && $measuring}
+  class:measure={(measuring && $measuring) || (localRatsnest && $localRatsnest)}
 >
   <div
     class="surface"
     role="img"
-    aria-label="Board view. Click an item to select it; drag a footprint or one of its pads to move the footprint, or a grouped item to move its whole group. Ctrl+Shift+M measures between two clicks; Space sets the local origin at the pointer."
+    aria-label="Board view. Click an item to select it; drag a footprint or one of its pads to move the footprint, or a grouped item to move its whole group. Ctrl+Shift+M measures between two clicks; with the Local ratsnest tool on, a click on a pad or footprint switches its ratsnest lines; Space sets the local origin at the pointer."
   >
     <canvas
       bind:this={canvas}

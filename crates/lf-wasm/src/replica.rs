@@ -1,11 +1,12 @@
-// Ported from KiCad: none (Leadframe's browser replica of a board)
-// Deliberate differences: none
+// Ported from KiCad: pcbnew/tools/board_inspection_tool.cpp (LocalRatsnestTool: the switch of a pad's and a footprint's lines), pcbnew/board.cpp (SetElementVisibility: LAYER_RATSNEST puts every switch back) @ 2608f6001b
+// Deliberate differences: the local ratsnest's switches are kept as the pads switched from the ratsnest's own setting, which KiCad's flags come to as it sets every flag whenever that setting changes. A change of the ratsnest mode puts them back, `All` to `Visible` too, as KiCad's appearance panel does. They are kept through every change set, undo and redo too, for the pads the board still has, where KiCad's undo puts the undone items' flags back; tracks and zones are never switched, as KiCad's tool switches only pads. A drag's lines leave none out: KiCad leaves out a switched pad only with "Show ratsnest of selection" off, and that is on by default and not offered here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The board the browser holds and the view onto it, without any of the JavaScript glue, so
-//! it can be tested on the host.
+//! it can be tested on the host. Leadframe's own, but for the local ratsnest's switches, which
+//! are ported.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use lf_board::net_settings::NetSettings;
 use lf_board::{
@@ -123,6 +124,9 @@ pub struct Replica {
     dynamic_generation: u64,
     /// The lines that follow the preview, made for its items.
     local: Option<Local>,
+    /// The pads the local ratsnest tool switched from the ratsnest's own setting: their lines
+    /// hide with the ratsnest on, and show with it off.
+    switched: HashSet<ItemId>,
     /// Milliseconds the latest work on the drag's lines took, until it is taken: one figure,
     /// replaced by the next, as the renderer keeps its own, so it can't grow in a viewer that
     /// never draws.
@@ -167,6 +171,7 @@ impl Replica {
             ratsnest_generation: 0,
             dynamic_generation: 0,
             local: None,
+            switched: HashSet::new(),
             lines_ms: 0.0,
         }
     }
@@ -223,9 +228,64 @@ impl Replica {
         self.view.camera(&self.camera)
     }
 
-    /// Sets how the board is shown.
+    /// Sets how the board is shown. A new ratsnest mode puts back every pad the local
+    /// ratsnest tool switched, as KiCad sets every pad to the ratsnest's new setting.
     pub fn set_view(&mut self, view: ViewOptions) {
+        let mode_changed = view.ratsnest != self.view.ratsnest;
         self.view = view;
+        if mode_changed && !self.switched.is_empty() {
+            self.switched.clear();
+            self.refresh_ratsnest();
+        }
+    }
+
+    /// KiCad's Local Ratsnest tool, for the item a click found: a pad switches its own lines,
+    /// and a footprint switches every pad to the opposite of its first pad's setting. `None`
+    /// puts every pad back to the ratsnest's own setting, as a click on nothing or leaving the
+    /// tool does. The switches are the browser's alone: not saved and not sent anywhere.
+    pub fn toggle_local_ratsnest(&mut self, id: Option<&str>) -> Result<(), String> {
+        let Some(name) = id else {
+            if !self.switched.is_empty() {
+                self.switched.clear();
+                self.refresh_ratsnest();
+            }
+            return Ok(());
+        };
+        let id = crate::inspect::resolve(&self.board, name)?;
+        match self.board.item(&id) {
+            Some(BoardItem::Pad(_)) => {
+                if !self.switched.remove(&id) {
+                    self.switched.insert(id);
+                }
+            }
+            Some(BoardItem::Footprint(fp)) => {
+                if let Some(first) = fp.pads.first() {
+                    let switch = !self.switched.contains(first);
+                    for pad in &fp.pads {
+                        if switch {
+                            self.switched.insert(*pad);
+                        } else {
+                            self.switched.remove(pad);
+                        }
+                    }
+                }
+            }
+            _ => return Err(format!("`{name}` is not a pad or a footprint")),
+        }
+        self.refresh_ratsnest();
+        Ok(())
+    }
+
+    /// The pads the local ratsnest tool switched from the ratsnest's own setting.
+    pub fn local_ratsnest_switched(&self) -> &HashSet<ItemId> {
+        &self.switched
+    }
+
+    /// Forgets the switches of pads the board no longer has.
+    fn prune_switched(&mut self) {
+        let board = &self.board;
+        self.switched
+            .retain(|id| matches!(board.item(id), Some(BoardItem::Pad(_))));
     }
 
     /// Sets what the frame emphasises.
@@ -335,6 +395,7 @@ impl Replica {
             .set_net_settings(self.net_settings.clone());
         self.revision = revision;
         self.stale = false;
+        self.prune_switched();
         // The new scene has no preview, so the drag's lines go too.
         self.refresh_lines();
         self.refresh_mask();
@@ -442,21 +503,24 @@ impl Replica {
             .update_items(&self.board, self.connectivity.flashing(), &touched);
         // A drag that goes on has its lines made again from the engine as it is now. One whose
         // items the set changed or removed has lost its preview, and its lines go with it.
+        self.prune_switched();
         self.refresh_lines();
         self.revision = change_set.revision;
         Ok(true)
     }
 
     /// Takes the static lines from the connectivity again, less those of the items a drag
-    /// blocks, counting a change only when they differ, so the renderer uploads them only then.
+    /// blocks and with the ends the local ratsnest tool switched, counting a change only when
+    /// they differ, so the renderer uploads them only then.
     fn refresh_ratsnest(&mut self) {
-        let blocked = self.local.as_ref().map(|l| l.ratsnest.blocked());
-        let ratsnest = match blocked {
-            Some(blocked) => {
-                Ratsnest::from_connectivity_blocked(&self.board, &self.connectivity, blocked)
-            }
-            None => Ratsnest::from_connectivity(&self.board, &self.connectivity),
-        };
+        let none = HashSet::new();
+        let blocked = self.local.as_ref().map_or(&none, |l| l.ratsnest.blocked());
+        let ratsnest = Ratsnest::from_connectivity_blocked(
+            &self.board,
+            &self.connectivity,
+            blocked,
+            &self.switched,
+        );
         if ratsnest.lines != self.ratsnest.lines {
             self.ratsnest.lines = ratsnest.lines;
             self.ratsnest_generation += 1;

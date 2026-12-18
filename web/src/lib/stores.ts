@@ -16,6 +16,7 @@ import type {
 } from './api';
 import { frameFor, frameJson, PAGE_FRAME, choiceOf, toNm, type FrameChoice, type Point } from './frame';
 import { MeasureTool } from './measure';
+import { LocalRatsnestTool } from './ratsnest';
 import {
   choiceNote,
   footprintOf,
@@ -74,6 +75,9 @@ export interface ViewerLike {
   set_view_options(json: string): void;
   /** Shows one of KiCad's layer presets (and the back view, for the back preset). */
   apply_preset(name: string): void;
+  /** KiCad's Local Ratsnest tool: a pad switches its lines, a footprint all its pads to the
+   * opposite of its first pad's; null puts every pad back. */
+  toggle_local_ratsnest(id: string | null): void;
   /** The view options as `set_view_options` takes them; `active_layer` is the layer's name in
    * the layer list, null when none is set. */
   view_options(): { high_contrast: string; active_layer: string | null; from_back: boolean };
@@ -190,6 +194,14 @@ const NOTICE_MS = 4000;
 /** How long a command waits for the change set of the one before it. */
 const SETTLE_MS = 500;
 
+/** The ratsnest's view options as `set_view_options` takes them: those given. */
+function ratsnestJson(o: Partial<ViewOptions>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (o.ratsnest !== undefined) out.ratsnest = o.ratsnest;
+  if (o.ratsnestCurved !== undefined) out.ratsnest_curved = o.ratsnestCurved;
+  return out;
+}
+
 /** A command's own fields; the store adds the board and the revision. */
 type Fields = { command: Command['command'] } & Record<string, unknown>;
 
@@ -217,6 +229,8 @@ export class BoardStore {
   readonly frameChoices: Readable<FrameChoice[]>;
   /** The measure tool. */
   readonly measure: MeasureTool;
+  /** KiCad's Local Ratsnest tool. One tool is on at a time: starting one ends the other. */
+  readonly localRatsnest: LocalRatsnestTool;
   /** Device pixels per CSS pixel: canvas pixels are device pixels. */
   pixelRatio = 1;
   /** The net highlighted: its copper is brightened and the rest dimmed. The store owns it,
@@ -308,6 +322,14 @@ export class BoardStore {
       o ? ['page', 'aux', 'grid', 'local'] : ['page', 'aux', 'grid'],
     );
     this.measure = new MeasureTool(this.viewer, this.frame, () => this.pixelRatio);
+    this.localRatsnest = new LocalRatsnestTool(this.viewer, () => this.invalidate());
+    // One tool at a time, as KiCad activates one: a tool starting ends the other.
+    this.measure.active.subscribe((on) => {
+      if (on) this.localRatsnest.end();
+    });
+    this.localRatsnest.active.subscribe((on) => {
+      if (on) this.measure.leave();
+    });
     // Positions follow the frame chosen.
     this.frame.subscribe(() => {
       this.describeSelection();
@@ -490,6 +512,7 @@ export class BoardStore {
     this.board.set(name);
     this.closeChoices();
     this.measure.leave();
+    this.localRatsnest.leave();
     // The local origin is a point on the board left; its frame goes with it.
     this.localOrigin.set(null);
     if (choiceOf(get(this.frame)) === 'local') this.setFrameChoice('page');
@@ -838,9 +861,17 @@ export class BoardStore {
     this.invalidate();
   }
 
-  /** Changes some view options: kept, and shown. */
+  /** Changes some view options: kept, and shown. A change of the ratsnest's options alone
+   * sends only those, and leaves the layers as they are. */
   setViewOptions(patch: Partial<ViewOptions>): void {
     this.viewOptions.set({ ...get(this.viewOptions), ...patch });
+    const keys = Object.keys(patch);
+    if (keys.length > 0 && keys.every((k) => k === 'ratsnest' || k === 'ratsnestCurved')) {
+      saveViewOptions(get(this.viewOptions), this.storage);
+      this.viewer.set_view_options(JSON.stringify(ratsnestJson(patch)));
+      this.invalidate();
+      return;
+    }
     this.pushView();
   }
 
@@ -879,6 +910,7 @@ export class BoardStore {
         zone_display: options.zoneDisplay,
         from_back: options.fromBack,
         active_layer: active,
+        ...ratsnestJson(options),
       }),
     );
     if (applyLayers) {

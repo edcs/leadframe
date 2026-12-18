@@ -546,6 +546,47 @@ fn hidden_nets_do_not_draw() {
     assert!(!is_background(rgb_at(&image, (100.0, 110.0), false)));
 }
 
+/// The local ratsnest tool's switch: with the ratsnest on, an end switched off hides its
+/// lines; with it off, an end switched on shows them, as KiCad's `ViewDraw` has it.
+#[test]
+fn a_switched_end_hides_its_line_or_with_the_ratsnest_off_shows_it() {
+    let _turn = turn();
+    let (board, mut ratsnest) = board_and_ratsnest();
+    let n1 = ratsnest
+        .lines
+        .iter_mut()
+        .find(|l| l.net == "N1")
+        .expect("N1 has a line");
+    n1.b_shown = false;
+    let frame = |mode: RatsnestMode| {
+        let view_opts = ViewOptions {
+            ratsnest: mode,
+            ..ViewOptions::default()
+        };
+        picture(
+            &board,
+            &view(100.0, 0.1, 200),
+            &LayerMask::all(),
+            200,
+            &options(&ratsnest, view_opts),
+        )
+        .map(|image| {
+            (
+                rgb_at(&image, (100.0, 100.0), false),
+                rgb_at(&image, (100.0, 110.0), false),
+            )
+        })
+    };
+    let Some((on_n1, on_n2)) = frame(RatsnestMode::All) else {
+        return;
+    };
+    assert!(is_background(on_n1), "{on_n1:?}");
+    assert!(!is_background(on_n2), "{on_n2:?}");
+    let (off_n1, off_n2) = frame(RatsnestMode::None).unwrap();
+    assert!(!is_background(off_n1), "{off_n1:?}");
+    assert!(is_background(off_n2), "{off_n2:?}");
+}
+
 #[test]
 fn an_unknown_hidden_net_is_ignored() {
     let _turn = turn();

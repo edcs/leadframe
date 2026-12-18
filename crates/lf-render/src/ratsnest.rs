@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/ratsnest/ratsnest_view_item.cpp (CROSS_SIZE, CURVE_BOW, drawCross, RATSNEST_VIEW_ITEM::CurveControlPoint, RATSNEST_VIEW_ITEM::ViewDraw), pcbnew/pcbnew_settings.cpp (the defaults of m_RatsnestThickness and m_DisplayRatsnestLinesCurved), pcbnew/pcbnew_settings.h (RATSNEST_MODE) @ 2608f6001b
-// Deliberate differences: the lines are built into two GPU buffers, the static lines' and the dynamic lines', kept through pans and zooms while the vertex shader keeps their width in pixels; neither part culls to the viewport, as KiCad's cached board part doesn't. A line is `m_RatsnestThickness` (half a pixel) wide, widened to the GAL's least line width of a pixel, with square ends where the GAL's are round. A curve is cut into straight pieces once, to the tolerance KiCad's pixel-padded stroke uses (a 512th of its span). Every line takes `LAYER_RATSNEST`'s colour: the net and net-class colours of `NET_COLOR_MODE` aren't ported. Nets go by name, so a hidden net the board doesn't have hides nothing. The board model has no `GetLocalRatsnestVisible` flag yet, so lines built from the engine show at both ends (`a_shown`, `b_shown`). `RatsnestMode::None` stands for `m_ShowGlobalRatsnest` off, which hides `LAYER_RATSNEST`; `All` and `Visible` draw with it on, so both ends must show their lines. The visible-layers mode tests each end's `Board::item_layer_set`, KiCad's `GetLayerSet` (flashing plays no part, and technical layers count, as for an active F.Mask in hidden high contrast), except that a via's set lacks the F.Mask and B.Mask KiCad adds for an untented via. The anchors a drag marks `GetNoLine` are given as the items they are on (`from_connectivity_blocked`), and edges not `IsVisible` are for a drag too; its lines come in `Ratsnest::dynamic`. The dynamic lines draw in every mode, `None` too, as KiCad draws them on a UI layer of their own (`LOCAL_LAYER`). The caller works out the engine's missing connections before it takes the lines, so there is no dirty net or lock to skip a frame for. The lines draw above every board layer, where KiCad's `GAL_LAYER_ORDER` puts net names and the user layers over `LAYER_RATSNEST`.
+// Deliberate differences: the lines are built into two GPU buffers, the static lines' and the dynamic lines', kept through pans and zooms while the vertex shader keeps their width in pixels; neither part culls to the viewport, as KiCad's cached board part doesn't. A line is `m_RatsnestThickness` (half a pixel) wide, widened to the GAL's least line width of a pixel, with square ends where the GAL's are round. A curve is cut into straight pieces once, to the tolerance KiCad's pixel-padded stroke uses (a 512th of its span). Every line takes `LAYER_RATSNEST`'s colour: the net and net-class colours of `NET_COLOR_MODE` aren't ported. Nets go by name, so a hidden net the board doesn't have hides nothing. An end's `GetLocalRatsnestVisible` is held as whether it keeps the ratsnest's own setting (`a_shown`, `b_shown`), which is the flag with `m_ShowGlobalRatsnest` on and its opposite with it off, as KiCad sets every item's flag to `m_ShowGlobalRatsnest` whenever that changes; the local ratsnest tool's switches are the browser's alone, so `render_png` draws every end as shown. `RatsnestMode::None` stands for `m_ShowGlobalRatsnest` off: a line draws when either end was switched on, as KiCad's does, with no layer test, where KiCad's still follows the `RATSNEST_MODE` chosen before the ratsnest went off. `All` and `Visible` draw with it on, so both ends must show their lines. The visible-layers mode tests each end's `Board::item_layer_set`, KiCad's `GetLayerSet` (flashing plays no part, and technical layers count, as for an active F.Mask in hidden high contrast), except that a via's set lacks the F.Mask and B.Mask KiCad adds for an untented via. The anchors a drag marks `GetNoLine` are given as the items they are on (`from_connectivity_blocked`), and edges not `IsVisible` are for a drag too; its lines come in `Ratsnest::dynamic`. The dynamic lines draw in every mode, `None` too, as KiCad draws them on a UI layer of their own (`LOCAL_LAYER`). The caller works out the engine's missing connections before it takes the lines, so there is no dirty net or lock to skip a frame for. The lines draw above every board layer, where KiCad's `GAL_LAYER_ORDER` puts net names and the user layers over `LAYER_RATSNEST`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The ratsnest: a line for each missing connection, between the two places it would join.
@@ -49,7 +49,9 @@ pub struct RatsnestLine {
     /// The layers of the item at each end (`GetLayerSet`), for the visible-layers mode.
     pub a_layers: LayerSet,
     pub b_layers: LayerSet,
-    /// Whether each end's item shows its lines: `GetLocalRatsnestVisible`.
+    /// Whether each end's item keeps the ratsnest's own setting: false for an item the local
+    /// ratsnest tool switched, off with the ratsnest on and on with it off
+    /// (`GetLocalRatsnestVisible`).
     pub a_shown: bool,
     pub b_shown: bool,
 }
@@ -67,15 +69,17 @@ impl Ratsnest {
     /// The static lines of the board's missing connections as `connectivity` has them, in its
     /// order, with no dynamic lines and no hidden nets.
     pub fn from_connectivity(board: &Board, connectivity: &Connectivity) -> Ratsnest {
-        Ratsnest::from_connectivity_blocked(board, connectivity, &HashSet::new())
+        Ratsnest::from_connectivity_blocked(board, connectivity, &HashSet::new(), &HashSet::new())
     }
 
     /// [`Ratsnest::from_connectivity`] without the lines that have an end on a `blocked` item:
-    /// those of the items being dragged (`GetNoLine`).
+    /// those of the items being dragged (`GetNoLine`). An end on a `switched` item, one the
+    /// local ratsnest tool switched, isn't shown (`a_shown`, `b_shown`).
     pub fn from_connectivity_blocked(
         board: &Board,
         connectivity: &Connectivity,
         blocked: &HashSet<ItemId>,
+        switched: &HashSet<ItemId>,
     ) -> Ratsnest {
         let lines = connectivity
             .unconnected()
@@ -86,8 +90,8 @@ impl Ratsnest {
                 b: line.to.pos,
                 a_layers: board.item_layer_set(&line.from.id),
                 b_layers: board.item_layer_set(&line.to.id),
-                a_shown: true,
-                b_shown: true,
+                a_shown: !switched.contains(&line.from.id),
+                b_shown: !switched.contains(&line.to.id),
             })
             .collect();
         Ratsnest {
@@ -106,7 +110,7 @@ pub enum RatsnestMode {
     All,
     /// `RATSNEST_MODE::VISIBLE`: the lines whose ends are both on a visible layer.
     Visible,
-    /// No lines: `LAYER_RATSNEST` hidden.
+    /// `m_ShowGlobalRatsnest` off: only the lines the local ratsnest tool switched on.
     #[default]
     None,
 }
@@ -264,12 +268,13 @@ fn cubic(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), t: f64)
 }
 
 /// What the static lines' triangles depend on: the lines (by a count of their changes), the
-/// shape of the lines, the visible layers in the visible-layers mode, and the
-/// highlighted net, whose lines are drawn apart.
+/// shape of the lines, whether the ratsnest is off, the visible layers in the visible-layers
+/// mode, and the highlighted net, whose lines are drawn apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StaticKey {
     pub generation: u64,
     pub curved: bool,
+    pub off: bool,
     pub visible: Option<LayerSet>,
     pub highlight: Option<String>,
 }
@@ -282,8 +287,13 @@ pub(crate) fn static_mesh(ratsnest: &Ratsnest, key: &StaticKey) -> (LineMesh, u3
         if ratsnest.hidden_nets.contains(&line.net) {
             return false;
         }
-        // `m_ShowGlobalRatsnest` is on: either end can turn the line off.
-        let show = line.a_shown && line.b_shown;
+        // With `m_ShowGlobalRatsnest` on either end can turn the line off, and with it off
+        // either end can turn it on.
+        let show = if key.off {
+            !line.a_shown || !line.b_shown
+        } else {
+            line.a_shown && line.b_shown
+        };
         match key.visible {
             Some(visible) => {
                 show && line.a_layers.0 & visible.0 != 0 && line.b_layers.0 & visible.0 != 0

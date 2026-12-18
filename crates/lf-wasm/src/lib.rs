@@ -335,6 +335,18 @@ impl Viewer {
         inspect::set_view_options(&mut self.replica, json).map_err(js_error)
     }
 
+    /// KiCad's Local Ratsnest tool, for the item a click found (a UUID or a footprint's
+    /// reference): a pad switches its own ratsnest lines, and a footprint switches all its pads
+    /// to the opposite of its first pad. `null` puts every pad back. With the ratsnest on, a
+    /// switched pad hides its lines; with it off (`"none"`), it shows them. The switches belong
+    /// to this viewer: they last through change sets for the pads still there, and a new
+    /// ratsnest mode puts them back. Throws for an item that isn't a pad or a footprint.
+    pub fn toggle_local_ratsnest(&mut self, id: Option<String>) -> Result<(), JsValue> {
+        self.replica
+            .toggle_local_ratsnest(id.as_deref())
+            .map_err(js_error)
+    }
+
     /// The view options now, as `set_view_options` takes them; `active_layer` is the layer's
     /// name in the layer list, or `null` when none is set.
     pub fn view_options(&self) -> Result<JsValue, JsValue> {

@@ -18,6 +18,16 @@ export function nextHighContrast(mode: HighContrast): HighContrast {
   return HIGH_CONTRASTS[(i + 1) % HIGH_CONTRASTS.length].id;
 }
 
+/** KiCad's ratsnest choice: lines for all layers, for visible layers only, or none
+ * (`m_RatsnestMode`, with `m_ShowGlobalRatsnest` off for none). */
+export type RatsnestMode = 'all' | 'visible' | 'none';
+
+export const RATSNEST_MODES: { id: RatsnestMode; label: string }[] = [
+  { id: 'all', label: 'All layers' },
+  { id: 'visible', label: 'Visible layers' },
+  { id: 'none', label: 'Off' },
+];
+
 export interface ViewOptions {
   /** How the layers but the active one draw. */
   highContrast: HighContrast;
@@ -33,6 +43,10 @@ export interface ViewOptions {
   padNames: boolean;
   viaNames: boolean;
   trackNames: boolean;
+  /** Which ratsnest lines show. */
+  ratsnest: RatsnestMode;
+  /** Curved ratsnest lines (`m_DisplayRatsnestLinesCurved`). */
+  ratsnestCurved: boolean;
 }
 
 export const DEFAULT_VIEW: ViewOptions = {
@@ -44,6 +58,8 @@ export const DEFAULT_VIEW: ViewOptions = {
   padNames: true,
   viaNames: true,
   trackNames: true,
+  ratsnest: 'all',
+  ratsnestCurved: false,
 };
 
 export const ZONE_DISPLAYS: { id: ZoneDisplay; label: string }[] = [
@@ -124,13 +140,14 @@ export function loadViewOptions(storage: StorageLike | null = browserStorage()):
   }
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return out;
   const r = raw as Record<string, unknown>;
-  for (const k of ['fromBack', 'padNumbers', 'padNames', 'viaNames', 'trackNames'] as const) {
+  for (const k of ['fromBack', 'padNumbers', 'padNames', 'viaNames', 'trackNames', 'ratsnestCurved'] as const) {
     if (typeof r[k] === 'boolean') out[k] = r[k];
   }
   // Saved as on or off before the hidden mode: on was dimmed.
   if (r.highContrast === true) out.highContrast = 'dimmed';
   else if (HIGH_CONTRASTS.some((m) => m.id === r.highContrast)) out.highContrast = r.highContrast as HighContrast;
   if (ZONE_DISPLAYS.some((z) => z.id === r.zoneDisplay)) out.zoneDisplay = r.zoneDisplay as ZoneDisplay;
+  if (RATSNEST_MODES.some((m) => m.id === r.ratsnest)) out.ratsnest = r.ratsnest as RatsnestMode;
   if (typeof r.activeLayer === 'string' && r.activeLayer) out.activeLayer = r.activeLayer;
   return out;
 }
