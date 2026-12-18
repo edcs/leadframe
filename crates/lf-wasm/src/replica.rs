@@ -12,8 +12,8 @@ use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, Kiid, LayerSet, 
 use lf_geom::{Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
 use lf_render::{
-    Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, RenderLayer, Scene, ViewOptions,
-    preset_layers,
+    Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, RenderLayer, Scene, StepResult,
+    ViewOptions, preset_layers,
 };
 use serde::{Deserialize, Serialize};
 
@@ -242,8 +242,15 @@ impl Replica {
         self.sync_view();
     }
 
+    /// Works on the scene's pending net-name layout for about `budget`: see
+    /// [`Scene::step`].
+    pub fn step(&mut self, budget: std::time::Duration) -> StepResult {
+        self.scene.step(&self.board, budget)
+    }
+
     /// Gives the scene the view, so it lays out the pad numbers and net names it shows. The
-    /// scene lays out again only when the view leaves what it laid out last.
+    /// scene lays out again only when the view leaves what it laid out last, a slice at a
+    /// time as [`Replica::step`] is called.
     fn sync_view(&mut self) {
         self.scene.set_view(
             &self.board,
@@ -280,7 +287,13 @@ impl Replica {
             self.loaded = true;
             self.fit();
         }
-        self.sync_view();
+        // The scene is new, so the names are laid out at once rather than left out until
+        // they are stepped.
+        self.scene.lay_out_now(
+            &self.board,
+            self.camera.viewport(self.viewport),
+            self.camera.view_scale(),
+        );
         Ok(())
     }
 

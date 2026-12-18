@@ -259,7 +259,7 @@ fn vcu118_scene_build_time() {
     };
     for (what, camera) in [("fitted", fit), ("zoomed 16x", zoomed), ("panned", panned)] {
         let start = Instant::now();
-        scene.set_view(&board, camera.viewport(size), camera.view_scale());
+        scene.lay_out_now(&board, camera.viewport(size), camera.view_scale());
         let laid = start.elapsed();
         let (_, (names_v, names_t)) = count(&scene);
         println!(
@@ -329,6 +329,77 @@ fn vcu118_footprint_move_time() {
     assert!(
         !perf_enforced() || median < 1.5,
         "a footprint move took {median:.3} ms, over the 1.5 ms ceiling"
+    );
+}
+
+/// Times a wheel zoom on the largest board: 60 zoom steps on the board's middle, in from a
+/// sixth of the track-name scale to past it and back, each recording the view
+/// (`Scene::set_view`) and then working on the names for a frame (`Scene::step` with a 4 ms
+/// budget), and then stepping until the names settle. Run it in release with `--ignored`.
+/// With `LEADFRAME_PERF` set it fails when `set_view` takes 1 ms or more, or a `step` 5 ms or
+/// more: laying a band's names out in one go took up to 22 ms.
+#[test]
+#[ignore = "a timing run on a 48 MB board; run in release with --ignored"]
+fn vcu118_zoom_step_time() {
+    use lf_render::StepResult;
+    use std::time::Duration;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
+    );
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return;
+    };
+    let board = lf_pcb_io::read_board(&text).expect("the board reads");
+    let mut scene = Scene::build(&board);
+    let size = (1600.0, 1000.0);
+    let [x0, y0, x1, y1] = scene
+        .mesh(RenderLayer::Board(PcbLayerId::EDGE_CUTS))
+        .and_then(|m| m.bounds())
+        .expect("the board has an outline");
+    let camera = |scale: f64| Camera {
+        center_iu: ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+        iu_per_px: Camera::iu_per_px_at_scale(scale),
+        mirrored: false,
+    };
+    let budget = Duration::from_millis(4);
+    let (from, to) = (8.0_f64, 128.0_f64);
+    let start = camera(from);
+    scene.lay_out_now(&board, start.viewport(size), start.view_scale());
+    let notch = (to / from).powf(1.0 / 30.0);
+    let (mut set_view_max, mut step_max) = (0.0_f64, 0.0_f64);
+    let (mut swaps, mut steps) = (0, 0);
+    let mut step = |scene: &mut Scene| {
+        let t = Instant::now();
+        let result = scene.step(&board, budget);
+        step_max = step_max.max(t.elapsed().as_secs_f64() * 1e3);
+        steps += 1;
+        if result == StepResult::Swapped {
+            swaps += 1;
+        }
+        result
+    };
+    for i in 1..=60 {
+        let k = if i <= 30 { i } else { 60 - i };
+        let c = camera(from * notch.powi(k));
+        let t = Instant::now();
+        scene.set_view(&board, c.viewport(size), c.view_scale());
+        set_view_max = set_view_max.max(t.elapsed().as_secs_f64() * 1e3);
+        step(&mut scene);
+    }
+    while step(&mut scene) != StepResult::Idle {}
+    println!(
+        "wheel zoom over 60 steps: set_view {set_view_max:.3} ms at most, step {step_max:.3} ms \
+         at most ({steps} steps, {swaps} swaps)"
+    );
+    let enforce = perf_enforced();
+    assert!(
+        !enforce || set_view_max < 1.0,
+        "set_view took {set_view_max:.3} ms, over the 1 ms ceiling"
+    );
+    assert!(
+        !enforce || step_max < 5.0,
+        "a step took {step_max:.3} ms, over the 5 ms ceiling"
     );
 }
 
