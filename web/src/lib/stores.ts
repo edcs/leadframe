@@ -915,6 +915,11 @@ export class BoardStore {
     return this.send({ command: 'move_footprint', id, x, y }, true, expected);
   }
 
+  /** Moves a group and every member by `(dx, dy)` mm, as one undo step. */
+  moveGroup(id: string, dx: number, dy: number, expected?: number): Promise<unknown> {
+    return this.send({ command: 'move_group', id, dx, dy }, true, expected);
+  }
+
   /** Runs an action and shows its failure, so a key or button never throws. */
   private async attempt(run: () => Promise<unknown>): Promise<boolean> {
     try {

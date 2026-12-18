@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pointer handling for the board: select any item, drag a footprint (a pad or other child
-// drags its footprint, as KiCad promotes it), pan and zoom.
+// drags its footprint, as KiCad promotes it) or a group (a press on a grouped item drags the
+// whole group, as PCB_GROUP::Move moves every member), pan and zoom.
 import { get } from 'svelte/store';
 
 import { footprintOf, type Candidates } from './selection';
@@ -32,6 +33,16 @@ type Mode =
         id: string;
         /** Where the pointer is from the footprint's anchor, in mm, at the press. */
         grab: { x: number; y: number };
+        /** The revision the user saw at the press; the move is conditional on it. */
+        revision: number;
+        last: { x: number; y: number } | null;
+      } | null;
+      /** The group a drag moves, if any: a press on a grouped item drags the group. */
+      group: {
+        id: string;
+        /** The board point under the press, in mm; the drag moves the group by the
+         * pointer's offset from it. */
+        start: { x: number; y: number };
         /** The revision the user saw at the press; the move is conditional on it. */
         revision: number;
         last: { x: number; y: number } | null;
@@ -87,8 +98,14 @@ export class PointerController {
     const candidates = this.viewer.selection_candidates(e.x, e.y);
     // A drag that starts on the selection moves it, without choosing again.
     const selected = get(this.store.selection);
+    // A group is never a hit itself, only the promotion of one: the press is on a selected
+    // group when the click here would pick it again.
     const onSelection =
-      selected !== null && this.viewer.hits(e.x, e.y).some((h) => h.id === selected) ? selected : null;
+      selected !== null &&
+      (this.viewer.hits(e.x, e.y).some((h) => h.id === selected) ||
+        candidates.items.some((c) => c.id === selected && c.kind === 'group'))
+        ? selected
+        : null;
     if (candidates.items.length === 0 && onSelection === null) {
       this.mode = { kind: 'background', startPx: { x: e.x, y: e.y }, dragging: false };
       return;
@@ -96,8 +113,16 @@ export class PointerController {
     // What a drag moves: the selection under the press, or the one item a click here selects
     // (for a group, the item under the press it stands for, as a grouped footprint).
     const single = candidates.items.length === 1 ? candidates.items[0] : null;
+    const groupId =
+      onSelection !== null
+        ? this.isGroup(onSelection)
+          ? onSelection
+          : null
+        : single?.kind === 'group'
+          ? single.id
+          : null;
     const target = onSelection ?? (single ? (single.from ?? single.id) : null);
-    const fpId = target === null ? null : footprintOf(this.viewer, target);
+    const fpId = target === null || groupId !== null ? null : footprintOf(this.viewer, target);
     const fp = fpId === null ? undefined : this.viewer.footprints().find((f) => f.id === fpId);
     const at = this.toMm(e.x, e.y);
     this.mode = {
@@ -114,7 +139,25 @@ export class PointerController {
             last: null,
           }
         : null,
+      group:
+        groupId !== null
+          ? { id: groupId, start: at, revision: this.store.expectedRevision(), last: null }
+          : null,
     };
+  }
+
+  private isGroup(id: string): boolean {
+    try {
+      return this.viewer.describe(id, '').kind === 'group';
+    } catch {
+      return false;
+    }
+  }
+
+  /** Whether a group is being dragged: R then does nothing, as there is no turn for a group
+   * and turning one member alone would break the group apart. */
+  draggingGroup(): boolean {
+    return this.mode.kind === 'item' && this.mode.dragging && this.mode.group !== null;
   }
 
   /** The board point under a pixel, with the camera as it is now (it can zoom mid-drag). */
@@ -134,6 +177,13 @@ export class PointerController {
     } else if (m.kind === 'item') {
       if (!m.dragging && Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) < DRAG_THRESHOLD) return;
       m.dragging = true;
+      const g = m.group;
+      if (g) {
+        const at = this.toMm(e.x, e.y);
+        g.last = { x: round(at.x - g.start.x), y: round(at.y - g.start.y) };
+        this.previewGroup(g.id, g.last.x, g.last.y);
+        return;
+      }
       const f = m.footprint;
       // Only footprints move; a drag on anything else does nothing until the release.
       if (!f) return;
@@ -164,11 +214,32 @@ export class PointerController {
     this.store.invalidate();
   }
 
+  /** Draws the group and every member moved by `(dx, dy)` mm over the board as it is. The
+   * viewer expands the group as `move_group` does, so the preview is what the drop commits. */
+  private previewGroup(id: string, dx: number, dy: number): void {
+    try {
+      this.viewer.preview_items(JSON.stringify([id]), dx, dy);
+    } catch {
+      const there = this.isGroup(id);
+      this.mode = { kind: 'idle' };
+      this.rollBack();
+      this.store.say(there ? 'The group can’t move there.' : 'The group being dragged is gone.');
+      return;
+    }
+    this.store.invalidate();
+  }
+
   /** The board changed under a drag: the preview is drawn again where the pointer has it. */
   private boardChanged(): void {
     const m = this.mode;
-    if (m.kind !== 'item' || !m.dragging || !m.footprint?.last) return;
-    this.preview(m.footprint.id, m.footprint.last.x, m.footprint.last.y);
+    if (m.kind !== 'item' || !m.dragging) return;
+    if (m.group?.last) this.previewGroup(m.group.id, m.group.last.x, m.group.last.y);
+    else if (m.footprint?.last) this.preview(m.footprint.id, m.footprint.last.x, m.footprint.last.y);
+  }
+
+  /** Whether the item mode has a drag with somewhere to drop. */
+  private static moving(m: Mode): boolean {
+    return m.kind === 'item' && m.dragging && Boolean(m.group?.last ?? m.footprint?.last);
   }
 
   up(e: { x: number; y: number }): void {
@@ -180,6 +251,13 @@ export class PointerController {
     } else if (m.kind === 'background') {
       if (!m.dragging) this.store.select(null);
     } else if (m.kind === 'item') {
+      const g = m.group;
+      if (m.dragging && g?.last) {
+        // The group stays selected, as the click on its member selected it.
+        if (g.id !== get(this.store.selection)) this.store.select(g.id, m.candidates.items[0]?.from ?? null);
+        void this.commitGroup(g.id, g.last.x, g.last.y, g.revision);
+        return;
+      }
       const f = m.footprint;
       if (m.dragging && f?.last) {
         // The item dragged stays selected: the pad, when a pad's footprint was moved.
@@ -202,15 +280,14 @@ export class PointerController {
 
   /** Abandons a drag, as when the pointer is cancelled. */
   cancel(): void {
-    if (this.mode.kind === 'item' && this.mode.dragging && this.mode.footprint?.last) this.rollBack();
+    if (PointerController.moving(this.mode)) this.rollBack();
     this.mode = { kind: 'idle' };
   }
 
-  /** Esc: abandons a footprint drag, as KiCad's move tool does, and gives whether there was
+  /** Esc: abandons a footprint or group drag, as KiCad's move tool does, and gives whether there was
    * one. Without a drag the key is left to the rest of the app. */
   escape(): boolean {
-    const m = this.mode;
-    if (m.kind !== 'item' || !m.dragging || !m.footprint?.last) return false;
+    if (!PointerController.moving(this.mode)) return false;
     this.cancel();
     return true;
   }
@@ -221,6 +298,17 @@ export class PointerController {
       const expected = await this.store.revisionAfterOwn(revision);
       const result = (await this.store.move(id, x, y, expected)) as { changed?: unknown[] } | undefined;
       // A move that changed nothing sends no change set to supersede the preview.
+      if (result?.changed && result.changed.length === 0) this.rollBack();
+    } catch (e) {
+      this.rollBack();
+      this.store.fail(e);
+    }
+  }
+
+  private async commitGroup(id: string, dx: number, dy: number, revision: number): Promise<void> {
+    try {
+      const expected = await this.store.revisionAfterOwn(revision);
+      const result = (await this.store.moveGroup(id, dx, dy, expected)) as { changed?: unknown[] } | undefined;
       if (result?.changed && result.changed.length === 0) this.rollBack();
     } catch (e) {
       this.rollBack();

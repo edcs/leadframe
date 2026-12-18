@@ -2,7 +2,7 @@
 // Test support: a `leadframe serve` per test on a free port over a scratch copy of a demo
 // project, an MCP client for it, and small page helpers.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -80,7 +80,27 @@ export class Agent {
   }
 }
 
-export const test = base.extend<{ served: Served; agent: Agent }>({
+/** The UUID of the footprint with this reference, in a board file's text. */
+function footprintUuid(text: string, reference: string): string {
+  const at = text.indexOf(`(property "Reference" "${reference}"`);
+  if (at < 0) throw new Error(`no footprint ${reference} in the board file`);
+  const start = text.lastIndexOf('(footprint ', at);
+  const m = /\(uuid "([^"]+)"\)/.exec(text.slice(start, at));
+  if (!m) throw new Error(`footprint ${reference} has no uuid`);
+  return m[1];
+}
+
+/** The board file with one more group, of the footprints with these references. */
+export function withGroup(text: string, references: string[]): string {
+  const members = references.map((r) => `"${footprintUuid(text, r)}"`).join(' ');
+  const group = `\t(group ""\n\t\t(uuid "6b0e2f4a-1c3d-4e5f-8a9b-0c1d2e3f4a5b")\n\t\t(members ${members})\n\t)\n`;
+  const end = text.lastIndexOf(')');
+  return text.slice(0, end) + group + text.slice(end);
+}
+
+export const test = base.extend<{ served: Served; agent: Agent; grouped: string[] }>({
+  /** Footprints the board copy puts in one group, by reference; none by default. */
+  grouped: [[], { option: true }],
   // An uncaught error in the page fails the test when it ends. Throwing from the listener
   // would only surface as an unhandled error in the runner.
   page: async ({ page }, use) => {
@@ -89,7 +109,7 @@ export const test = base.extend<{ served: Served; agent: Agent }>({
     await use(page);
     expect(errors).toEqual([]);
   },
-  served: async ({}, use, info) => {
+  served: async ({ grouped }, use, info) => {
     const bin = join(repo, 'target/debug/leadframe');
     const dist = join(repo, 'web/dist');
     if (!existsSync(bin)) throw new Error('run `cargo build -p lf-server` first');
@@ -100,6 +120,10 @@ export const test = base.extend<{ served: Served; agent: Agent }>({
     const demo = join(repo, 'vendor/kicad/demos', DEMO);
     for (const ext of ['kicad_pcb', 'kicad_pro']) {
       cpSync(join(demo, `${DEMO}.${ext}`), join(project, `${DEMO}.${ext}`));
+    }
+    if (grouped.length > 0) {
+      const board = join(project, BOARD);
+      writeFileSync(board, withGroup(readFileSync(board, 'utf8'), grouped));
     }
     // Port 0 lets the server pick, so no port is free one moment and taken the next.
     const child = spawn(bin, ['serve', project, '--bind', '127.0.0.1:0', '--web-dir', dist], {
