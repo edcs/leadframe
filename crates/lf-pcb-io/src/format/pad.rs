@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PAD* ), unbakeSize, unbakeSizeUniform) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. The pad's footprint is passed as its transform (`None` for a pad on its own), as the pad doesn't point at its footprint. Pad nets are always written, as the board writer does (`CTL_OMIT_PAD_NETS` is for footprint libraries). A polygon primitive with fewer than three points is left out: KiCad prints its width and fill with no opening `(gr_poly`, which unbalances the file.
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. The pad's footprint is passed as its transform (`None` for a pad on its own), as the pad doesn't point at its footprint. Pad nets are always written, as the board writer does (`CTL_OMIT_PAD_NETS` is for footprint libraries). A polygon primitive with fewer than three points is left out: KiCad prints its width and fill with no opening `(gr_poly`, which unbalances the file. Text for a replica (`write_board_transport`) adds `(transport_lib_at x y angle)`, the library position and angle as held, and `(transport_zone_layers ...)`, every zone-layer override, in place of `zone_layer_connections`: neither is KiCad's, and a save writes neither.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `pad`.
@@ -277,6 +277,19 @@ pub(crate) fn format_pad(pad: &Pad, fp: Option<&TransformTrs>, board: Option<&Bo
         at.push(Node::Number(format_angle(orientation.0)));
     }
     items.push(list("at", at));
+    // Text for transport carries the library position and angle as they are held: read back
+    // through the footprint's frame, the position above can land a nanometre away after a turn
+    // that isn't a right angle.
+    if crate::writer::replica_text() {
+        items.push(list(
+            "transport_lib_at",
+            vec![
+                num(pad.lib_pos.x),
+                num(pad.lib_pos.y),
+                Node::Number(format!("{}", pad.lib_orientation.0)),
+            ],
+        ));
+    }
 
     // The stored library size: the footprint-frame value the parser reads back.
     items.push(point("size", padstack.size(PcbLayerId::F_CU)));
@@ -341,12 +354,13 @@ pub(crate) fn format_pad(pad: &Pad, fp: Option<&TransformTrs>, board: Option<&Bo
 
     items.push(format_layers(pad.layer_set(), board));
 
-    if pad.attribute() == PadAttrib::Pth {
+    let pth = pad.attribute() == PadAttrib::Pth;
+    if pth {
         items.push(boolean("remove_unused_layers", pad.remove_unconnected()));
         if pad.remove_unconnected() {
             items.push(boolean("keep_end_layers", pad.keep_top_bottom()));
             // Without a board (a footprint library) there are no layers to list.
-            if board.is_some() {
+            if board.is_some() && !crate::writer::replica_text() {
                 let flashed = cu_stack(board)
                     .into_iter()
                     .filter(|l| pad.zone_layer_override(*l) == ZoneLayerOverride::ForceFlashed)
@@ -355,6 +369,13 @@ pub(crate) fn format_pad(pad: &Pad, fp: Option<&TransformTrs>, board: Option<&Bo
                 items.push(list("zone_layer_connections", flashed));
             }
         }
+    }
+    if crate::writer::replica_text() {
+        let saved_lists_them = pth && pad.remove_unconnected() && board.is_some();
+        items.extend(super::pcb_track::transport_zone_layers(
+            |l| pad.zone_layer_override(l),
+            saved_lists_them,
+        ));
     }
 
     // For a normal padstack these are the only properties; for a complex one they are the

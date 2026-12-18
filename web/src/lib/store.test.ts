@@ -44,6 +44,18 @@ describe('a snapshot', () => {
     store.handleFrame(snap('x.kicad_pcb', 1));
     expect(viewer.loaded[0].netSettings).toBe('{}');
   });
+
+  it('hands the viewer the server’s nets in its order, as JSON', () => {
+    store.openBoard('x.kicad_pcb');
+    store.handleFrame({ ...snap('x.kicad_pcb', 1), nets: ['GND', '/B', '/A'] });
+    expect(JSON.parse(viewer.loaded[0].nets)).toEqual(['GND', '/B', '/A']);
+  });
+
+  it('sends no nets when an older server sends none, so the text’s order stands', () => {
+    store.openBoard('x.kicad_pcb');
+    store.handleFrame(snap('x.kicad_pcb', 1));
+    expect(viewer.loaded[0].nets).toBe('');
+  });
 });
 
 describe('choosing a board', () => {

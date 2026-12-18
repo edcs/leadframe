@@ -346,7 +346,8 @@ impl Document {
                 self.dirty = true;
                 let ids: Vec<ItemId> = applied.changes.iter().map(|c| c.id).collect();
                 self.follow_recorded(&ids);
-                self.changed(&applied.changes, origin, &InFrame::page(&self.board))
+                let nets = self.new_nets();
+                self.changed(&applied.changes, nets, origin, &InFrame::page(&self.board))
             }
             Command::Redo => {
                 if !self.history.can_redo() {
@@ -369,8 +370,9 @@ impl Document {
                     .map(|c| c.id)
                     .collect();
                 self.follow_recorded(&ids);
+                let nets = self.new_nets();
                 let applied = self.history.latest().map_or(&[][..], |c| &c.changes);
-                self.changed(applied, origin, &InFrame::page(&self.board))
+                self.changed(applied, nets, origin, &InFrame::page(&self.board))
             }
             Command::Save { force } => {
                 let warnings = self.save(force)?;
@@ -568,7 +570,19 @@ impl Document {
                 missing.join(", ")
             )));
         }
-        self.changed(&applied, origin, at)
+        let nets = self.new_nets();
+        self.changed(&applied, nets, origin, at)
+    }
+
+    /// The nets the board gained since clients were last told, in its order, which are then
+    /// counted as told. Nets are only ever added, at the end of the board's list.
+    fn new_nets(&mut self) -> Vec<String> {
+        let from = self.nets_sent.min(self.board.nets.len());
+        self.nets_sent = self.board.nets.len();
+        self.board.nets[from..]
+            .iter()
+            .map(|n| n.name.clone())
+            .collect()
     }
 
     /// Brings the engine and the query index up to date after an undo or a redo changed the
@@ -584,6 +598,7 @@ impl Document {
     fn changed(
         &self,
         changes: &[Change],
+        nets: Vec<String>,
         origin: Origin,
         at: &InFrame,
     ) -> Result<Outcome, ApiError> {
@@ -630,6 +645,7 @@ impl Document {
             revision,
             origin,
             items,
+            nets,
         };
         Ok((to_json(&mutation)?, Some(change_set)))
     }
@@ -968,11 +984,11 @@ impl Document {
     }
 }
 
-/// The item as the board file writes it, but with every item's key written as its UUID, as a
-/// change set has it, or `None` when KiCad writes nothing for it. A pad or a field is written
-/// on its own, as on the clipboard.
+/// The item as the board file writes it, but with every item's key written as its UUID, or
+/// `None` when KiCad writes nothing for it. A pad or a field is written on its own, as on the
+/// clipboard.
 fn written(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::WriteError> {
-    lf_pcb_io::item_to_sexpr_in_transport(board, id).map(|text| (!text.is_empty()).then_some(text))
+    lf_pcb_io::item_to_sexpr_in_keyed(board, id).map(|text| (!text.is_empty()).then_some(text))
 }
 
 /// [`written`] for a change set: the item's keys are written as its UUIDs, so a replica reads

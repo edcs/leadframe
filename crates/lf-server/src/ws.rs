@@ -18,7 +18,7 @@
 //!
 //! From the server:
 //!
-//! - `{"type":"snapshot","board","revision","text","text_variables","net_settings"}`
+//! - `{"type":"snapshot","board","revision","text","text_variables","net_settings","nets"}`
 //! - `{"type":"result","id","result"}` or `{"type":"error","id","error"}`; `id` is null for a
 //!   frame that couldn't be read or a failed `subscribe` or `reload`
 //! - `{"type":"change_set","board",...change set}` to every subscriber, the sender included

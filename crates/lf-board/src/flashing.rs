@@ -4,6 +4,7 @@
 
 //! Which layers a pad or via has copper on.
 
+use lf_geom::maths;
 use std::collections::HashMap;
 
 use lf_geom::TransformTrs;
@@ -63,7 +64,7 @@ fn surface_knockout(
     }
     let tapered = mode == PostMachiningMode::Countersink && props.angle > 0;
     let tan_half_angle = if tapered {
-        ((f64::from(props.angle) / 10.0) * std::f64::consts::PI / 360.0).tan()
+        maths::tan((f64::from(props.angle) / 10.0) * std::f64::consts::PI / 360.0)
     } else {
         0.0
     };

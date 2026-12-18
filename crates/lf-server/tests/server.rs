@@ -862,3 +862,24 @@ async fn snapshot_carries_net_settings() {
     );
     assert!(settings["netclass_assignments"].is_object());
 }
+
+#[tokio::test]
+async fn the_snapshot_lists_the_nets() {
+    let dir = scratch("the_snapshot_lists_the_nets");
+    let server = start(&dir).await;
+    let mut client = connect(server.local_addr()).await;
+    let snapshot = subscribe(&mut client, BOARD).await;
+    let nets: Vec<&str> = snapshot["nets"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no nets: {}", snapshot["type"]))
+        .iter()
+        .map(|n| n.as_str().unwrap())
+        .collect();
+    // The nets in the order the server's board numbers them.
+    let file = std::fs::read_to_string(dir.join("project").join(BOARD)).unwrap();
+    let board = lf_pcb_io::read_board(&file).unwrap();
+    let expected: Vec<&str> = board.nets.iter().map(|n| n.name.as_str()).collect();
+    assert!(!nets.is_empty());
+    assert_eq!(nets, expected);
+    server.shutdown().await;
+}

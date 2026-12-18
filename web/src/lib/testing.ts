@@ -51,7 +51,7 @@ export class FakeViewer {
   selected: string[] = [];
   highlights: string[] = [];
   previews: [string, number, number][] = [];
-  loaded: { text: string; revision: number; netSettings: string }[] = [];
+  loaded: { text: string; revision: number; netSettings: string; nets: string }[] = [];
   rev = 0;
   /** The nets `nets` lists, and what each item of `others` or each footprint is on. */
   netList: NetInfo[] = [
@@ -201,8 +201,8 @@ export class FakeViewer {
   is_stale() {
     return this.stale;
   }
-  load_snapshot(text: string, revision: number, _vars: string, netSettings = '{}') {
-    this.loaded.push({ text, revision, netSettings });
+  load_snapshot(text: string, revision: number, _vars: string, netSettings = '{}', nets = '') {
+    this.loaded.push({ text, revision, netSettings, nets });
     this.rev = revision;
   }
   apply_change_set(json: string) {

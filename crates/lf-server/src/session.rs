@@ -443,8 +443,9 @@ impl Session {
         self.broadcast(self.frame("board_reloaded", fields));
     }
 
-    /// The whole board as the file would hold it, with the project's text variables. It is
-    /// written into the frame once, and kept until the revision moves on.
+    /// The whole board as the file would hold it, with the project's text variables and the
+    /// board's nets in its order, which a replica's connectivity numbers them by. It is written
+    /// into the frame once, and kept until the revision moves on.
     fn snapshot(&mut self) -> Result<Frame, ApiError> {
         let revision = self.doc.revision();
         if let Some((at, frame)) = &self.snapshot
@@ -472,6 +473,13 @@ impl Session {
                 .project
                 .as_ref()
                 .map_or(&no_net_settings, |p| &p.net_settings),
+            nets: self
+                .doc
+                .board
+                .nets
+                .iter()
+                .map(|n| n.name.as_str())
+                .collect(),
         };
         let json = serde_json::to_string(&frame)
             .map_err(|e| ApiError::internal(format!("the snapshot can't be written: {e}")))?;
@@ -507,6 +515,8 @@ struct SnapshotFrame<'a> {
     text: &'a str,
     text_variables: &'a std::collections::BTreeMap<String, String>,
     net_settings: &'a NetSettings,
+    /// The board's net names, in its order.
+    nets: Vec<&'a str>,
 }
 
 #[cfg(test)]

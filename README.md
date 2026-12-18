@@ -262,7 +262,7 @@ pnpm -C web test --maxWorkers=4
 
 `pnpm -C web check` type-checks the app and the browser tests. `pnpm -C web dev` runs the app on Vite's dev server and proxies `/ws` and `/boards.json` to a `leadframe serve` on the default address, so start one first.
 
-`Viewer` is the browser's copy of the open board. Give it the server's snapshot with `load_snapshot(text, revision, text_variables_json)`, feed it each `change_set` frame's JSON to `apply_change_set`, and call `render()` for a frame. `Viewer.headless(width, height)` has no canvas, so it runs in Node, where `render()` does nothing.
+`Viewer` is the browser's copy of the open board. Give it the server's snapshot with `load_snapshot(text, revision, text_variables_json, net_settings_json, nets_json)`, feed it each `change_set` frame's JSON to `apply_change_set`, and call `render()` for a frame. `Viewer.headless(width, height)` has no canvas, so it runs in Node, where `render()` does nothing.
 
 `Viewer` also answers the server's inspection questions from the board it holds, in the server's JSON shapes and with the same query core, so the browser and the server agree. Coordinates go in and out in millimetres in a frame (`{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`, or `""` for the page frame):
 

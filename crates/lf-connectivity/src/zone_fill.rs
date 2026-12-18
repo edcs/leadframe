@@ -433,7 +433,7 @@ fn edge_touches(e: &Seg, shape: &Shape) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use lf_geom::{Box2I, Circle, ki_round};
+    use lf_geom::{Box2I, Circle, ki_round, maths};
 
     use super::*;
 
@@ -458,7 +458,7 @@ mod tests {
             .map(|i| {
                 let a = std::f64::consts::TAU * i as f64 / n as f64;
                 let r = f64::from(700 + next(300));
-                v((r * a.cos()) as i32, (r * a.sin()) as i32)
+                v((r * maths::cos(a)) as i32, (r * maths::sin(a)) as i32)
             })
             .collect()
     }

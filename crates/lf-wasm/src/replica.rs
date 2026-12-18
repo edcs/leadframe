@@ -8,7 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lf_board::net_settings::NetSettings;
-use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, Kiid, LayerSet, PcbLayerId};
+use lf_board::{
+    Board, BoardChild, BoardItem, Footprint, ItemId, Kiid, LayerSet, NetInfo, PcbLayerId,
+};
+use lf_connectivity::Connectivity;
 use lf_geom::{Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
 use lf_render::{
@@ -37,6 +40,9 @@ const STALE: &str =
 pub struct ChangeSet {
     pub revision: u64,
     pub items: Vec<ChangedItem>,
+    /// The nets the server's board gained, in its order. Empty from an older server.
+    #[serde(default)]
+    pub nets: Vec<String>,
 }
 
 /// One changed top-level item.
@@ -108,6 +114,8 @@ pub struct Replica {
     loaded: bool,
     /// A change set failed: see [`Replica::apply_change_set`].
     stale: bool,
+    /// The board's connectivity, built from the snapshot and followed through change sets.
+    connectivity: Connectivity,
 }
 
 impl Replica {
@@ -120,6 +128,7 @@ impl Replica {
         });
         let scene = Scene::build(&board);
         let mask = LayerMask::enabled(&board);
+        let connectivity = Connectivity::build_on(&board, 1);
         Replica {
             board,
             scene,
@@ -136,6 +145,7 @@ impl Replica {
             emphasis: Emphasis::default(),
             loaded: false,
             stale: false,
+            connectivity,
         }
     }
 
@@ -264,17 +274,28 @@ impl Replica {
 
     /// Replaces the whole board with the server's snapshot. The first snapshot also fits the
     /// view to the board; later ones keep the camera and the layers the user hid.
+    ///
+    /// `nets` is the server's net names in its order, as a JSON array. The engine numbers nets
+    /// by that order, so it must be the server's. Empty, as from an older server that sends
+    /// none, keeps the order the text gives them.
     pub fn load_snapshot(
         &mut self,
         text: &str,
         revision: u64,
         text_variables: &str,
         net_settings: &str,
+        nets: &str,
     ) -> Result<(), String> {
         let variables = parse_variables(text_variables)?;
         let net_settings = parse_net_settings(net_settings)?;
-        let board = read_board(text).map_err(|e| format!("the board can't be read: {e}"))?;
+        let nets = parse_nets(nets)?;
+        let mut board = read_board(text).map_err(|e| format!("the board can't be read: {e}"))?;
+        if let Some(names) = nets {
+            put_nets_in_order(&mut board, &names);
+        }
         self.scene = Scene::build_with_variables(&board, &variables);
+        // The server's nets have spread already, so the engine is built, not loaded.
+        self.connectivity = Connectivity::build(&board);
         self.board = board;
         self.text_variables = variables;
         self.net_settings = net_settings;
@@ -310,9 +331,10 @@ impl Replica {
     }
 
     /// Applies a change set: every item it lists is replaced, whole, by the text it carries,
-    /// or removed. Gives `false`, and changes nothing, when the set isn't newer than the
-    /// board. A preview that moves a listed item ends first: its copies would otherwise be read
-    /// again from the changed board and moved a second time.
+    /// or removed. The connectivity follows it, without spreading nets: the set carries every
+    /// item whose net the server changed. Gives `false`, and changes nothing, when the set
+    /// isn't newer than the board. A preview that moves a listed item ends first: its copies
+    /// would otherwise be read again from the changed board and moved a second time.
     ///
     /// Everything is checked before the board is touched: every text is read, and the keys
     /// the new items use must be free once the replaced ones are gone, also among the new
@@ -343,6 +365,11 @@ impl Replica {
         {
             self.scene.clear_preview();
         }
+        // The server's new nets go on the end first, in its order, so the items' nets get the
+        // server's numbers whatever order the items come in.
+        for name in &change_set.nets {
+            self.board.find_or_add_net(name);
+        }
         let mut touched: Vec<ItemId> = Vec::new();
         let mut failure = None;
         for (old, tree) in work {
@@ -361,12 +388,21 @@ impl Replica {
                 None => remove_with_children(&mut self.board, &old),
             }
         }
-        // The scene follows the board whatever happened.
+        // The scene follows the board whatever happened. The connectivity is left as it was
+        // after a failure, stale with the rest, until the next snapshot builds it again.
         self.scene.update_items(&self.board, &touched);
         if let Some(e) = failure {
             self.stale = true;
             return Err(format!("{e}; the replica needs a new snapshot"));
         }
+        // Every item the set names is searched again. One case differs from the server: a via
+        // with no drill of its own whose net a commit changed has a new hole, which this search
+        // sees, where the server keeps the contacts of the old hole until it or what it touched
+        // is searched again, as KiCad does.
+        self.connectivity.update(&self.board, &touched);
+        // The replica answers for the missing connections of this revision, so they are worked
+        // out now.
+        self.connectivity.refresh_unconnected(&self.board);
         self.revision = change_set.revision;
         Ok(true)
     }
@@ -407,6 +443,13 @@ impl Replica {
             }
         }
         Ok(work)
+    }
+
+    /// The board's copper contacts and missing connections, as the server's engine has them.
+    /// While the replica is stale (see [`Replica::is_stale`]) they are those of the last change
+    /// set that applied, and may not match the board: ask for a snapshot first.
+    pub fn connectivity(&self) -> &Connectivity {
+        &self.connectivity
     }
 
     /// Whether a change set failed and the replica no longer matches the server. It refuses
@@ -686,6 +729,44 @@ fn parse_variables(json: &str) -> Result<BTreeMap<String, String>, String> {
     }
     serde_json::from_str(json)
         .map_err(|e| format!("text variables must be an object of strings: {e}"))
+}
+
+/// The server's net names, from a JSON array. `None` for an empty string.
+fn parse_nets(json: &str) -> Result<Option<Vec<String>>, String> {
+    if json.trim().is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(json)
+        .map(Some)
+        .map_err(|e| format!("the nets must be an array of names: {e}"))
+}
+
+/// Puts the board's nets in the server's order. A net the server lists that no item names is
+/// added, as it still takes a number; one it doesn't list keeps its place after them.
+fn put_nets_in_order(board: &mut Board, names: &[String]) {
+    let mut old: Vec<Option<NetInfo>> = std::mem::take(&mut board.nets)
+        .into_iter()
+        .map(Some)
+        .collect();
+    let mut place: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, net) in old.iter().enumerate() {
+        if let Some(net) = net {
+            place.entry(net.name.clone()).or_insert(i);
+        }
+    }
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut nets = Vec::with_capacity(names.len().max(old.len()));
+    for name in names {
+        if name.is_empty() || !seen.insert(name) {
+            continue;
+        }
+        match place.get(name) {
+            Some(i) => nets.extend(old[*i].take()),
+            None => nets.push(NetInfo::new(name.as_str())),
+        }
+    }
+    nets.extend(old.into_iter().flatten());
+    board.nets = nets;
 }
 
 /// Removes an item and what it owns.

@@ -8,6 +8,7 @@ pub mod circle;
 pub mod closest_segments;
 pub mod collide;
 pub mod flatten;
+pub mod maths;
 pub mod mirror;
 pub mod poly;
 pub mod seg;

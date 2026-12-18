@@ -191,9 +191,9 @@ pub struct ItemDetail {
     /// The item that owns this one (a pad's footprint), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
-    /// The item as KiCad writes it, except that every item carries its id as `(uuid ...)`,
-    /// as change sets do. An item a footprint owns is given in the footprint's frame, as the
-    /// board file holds it. Null for an item KiCad writes nothing for, such as an empty group.
+    /// The item as a saved file writes it, except that every item carries its id as
+    /// `(uuid ...)`. An item a footprint owns is given in the footprint's frame, as the board
+    /// file holds it. Null for an item KiCad writes nothing for, such as an empty group.
     pub sexpr: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footprint: Option<FootprintDetail>,
@@ -326,6 +326,11 @@ pub struct ChangeSet {
     pub origin: Origin,
     /// The changed top-level items. A change to an owned item (a pad) is given as its owner.
     pub items: Vec<ChangedItem>,
+    /// The nets the board gained since the last change set, in the board's order, which is
+    /// how its connectivity numbers them. Left out when there are none. A client that keeps
+    /// the server's net order adds these, in this order, before it reads the items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nets: Vec<String>,
 }
 
 /// One changed top-level item.
@@ -335,10 +340,14 @@ pub struct ChangedItem {
     pub id: String,
     /// True when the change removed the item; `sexpr` is then null.
     pub deleted: bool,
-    /// The whole item as the board file writes it, children included, except that every item
-    /// (children and teardrop zones too) carries its ID as its `(uuid ...)`, even where a saved
-    /// file has none. Null when the item was
-    /// deleted, and for an item that is on the board but that KiCad writes nothing for, such
-    /// as an empty group.
+    /// The whole item, children included, in Leadframe's replica text, which gives a reader
+    /// exactly the server's item. It differs from a saved file: every item (children and
+    /// teardrop zones too) carries its ID as its `(uuid ...)`; nothing is sorted; a pad adds
+    /// `transport_lib_at`; zone-layer overrides come as `transport_zone_layers` in place of
+    /// `zone_layer_connections`; items on the outer copper pair name `F.Cu` and `B.Cu` where a
+    /// save writes `*.Cu`; a via with no drill of its own has no `drill`. It isn't a file to
+    /// save: `get_item` and saving give the saved-file form. Null when the item was deleted,
+    /// and for an item that is on the board but that KiCad writes nothing for, such as an
+    /// empty group.
     pub sexpr: Option<String>,
 }

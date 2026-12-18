@@ -6,10 +6,13 @@
 
 use std::path::Path;
 
+use lf_api::{ChangeSet, Command, Document, Envelope, Workspace};
 use lf_board::{BoardChild, BoardItem, ItemId, PcbLayerId};
+use lf_commit::Origin;
+use lf_connectivity::Connectivity;
 use lf_pcb_io::{item_to_sexpr_transport, read_board, write_board_transport};
 use lf_render::RenderLayer;
-use lf_wasm::replica::Replica;
+use lf_wasm::replica::{FootprintInfo, Replica};
 use serde_json::json;
 
 fn loaded() -> Replica {
@@ -17,7 +20,7 @@ fn loaded() -> Replica {
         .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb");
     let mut replica = Replica::new((800.0, 600.0));
     replica
-        .load_snapshot(&std::fs::read_to_string(path).unwrap(), 3, "{}", "{}")
+        .load_snapshot(&std::fs::read_to_string(path).unwrap(), 3, "{}", "{}", "")
         .unwrap();
     replica
 }
@@ -154,7 +157,7 @@ fn change_set_on_dragged_item_clears_preview() {
     let layer = RenderLayer::PadCopper(PcbLayerId::F_CU);
     let mut fresh = Replica::new((800.0, 600.0));
     fresh
-        .load_snapshot(&write_board_transport(&server).unwrap(), 4, "{}", "{}")
+        .load_snapshot(&write_board_transport(&server).unwrap(), 4, "{}", "{}", "")
         .unwrap();
     assert_eq!(
         live_triangles(&replica, layer),
@@ -199,10 +202,10 @@ fn bad_input_is_an_error_not_a_panic() {
     assert!(replica.preview_move(&id, f64::NAN, 0.0).is_err());
     assert!(replica.preview_move(&id, 1e30, 0.0).is_err());
     assert!(replica.zoom_at(0.0, 0.0, 0.0).is_err());
-    assert!(replica.load_snapshot("", 0, "{}", "{}").is_err());
+    assert!(replica.load_snapshot("", 0, "{}", "{}", "").is_err());
     assert!(
         replica
-            .load_snapshot("(kicad_pcb)", 0, "[1]", "{}")
+            .load_snapshot("(kicad_pcb)", 0, "[1]", "{}", "")
             .is_err()
     );
     assert_eq!(replica.revision(), 3, "a refused snapshot changes nothing");
@@ -239,7 +242,7 @@ fn legacy_replica() -> (lf_board::Board, Replica) {
     let server = legacy_server();
     let mut replica = Replica::new((800.0, 600.0));
     replica
-        .load_snapshot(&write_board_transport(&server).unwrap(), 0, "{}", "{}")
+        .load_snapshot(&write_board_transport(&server).unwrap(), 0, "{}", "{}", "")
         .unwrap();
     (server, replica)
 }
@@ -283,7 +286,7 @@ fn a_set_that_fails_its_checks_changes_nothing_and_goes_stale() {
     let error = replica.apply_change_set(&good.to_string()).unwrap_err();
     assert!(error.contains("stale"), "{error}");
     replica
-        .load_snapshot(&write_board_transport(&server).unwrap(), 5, "{}", "{}")
+        .load_snapshot(&write_board_transport(&server).unwrap(), 5, "{}", "{}", "")
         .unwrap();
     assert!(!replica.is_stale());
     let next = json!({"revision": 6, "items": [item(&server, &keys[0])]});
@@ -310,7 +313,7 @@ fn layers_go_by_the_user_s_names() {
 )
 "#;
     let mut replica = Replica::new((800.0, 600.0));
-    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
+    replica.load_snapshot(text, 1, "{}", "{}", "").unwrap();
     let names: Vec<String> = replica.layers().into_iter().map(|l| l.name).collect();
     assert!(names.contains(&"Top".to_string()), "{names:?}");
     assert!(names.contains(&"B.Cu".to_string()), "{names:?}");
@@ -332,7 +335,7 @@ fn netnames_layer_toggle() {
 )
 "#;
     let mut replica = Replica::new((800.0, 600.0));
-    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
+    replica.load_snapshot(text, 1, "{}", "{}", "").unwrap();
     let names: Vec<String> = replica.layers().into_iter().map(|l| l.name).collect();
     let tail: Vec<&str> = names[names.len() - 4..]
         .iter()
@@ -363,7 +366,7 @@ fn netnames_layer_toggle() {
     replica.set_layer_visible("Pad net names", false).unwrap();
     assert!(!flag(&replica, "Pad net names") && flag(&replica, "Pad numbers"));
     // They stay hidden when a snapshot replaces the board.
-    replica.load_snapshot(text, 2, "{}", "{}").unwrap();
+    replica.load_snapshot(text, 2, "{}", "{}", "").unwrap();
     assert!(!flag(&replica, "Pad net names") && !flag(&replica, "Track net names"));
     replica.set_layer_visible("Pad net names", true).unwrap();
     assert!(flag(&replica, "Pad net names"));
@@ -383,7 +386,7 @@ fn pad_numbers_and_net_names_are_separate() {
 )
 "#;
     let mut replica = Replica::new((800.0, 600.0));
-    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
+    replica.load_snapshot(text, 1, "{}", "{}", "").unwrap();
     while replica.camera().view_scale() < 20.0 {
         replica.zoom_at(400.0, 300.0, 1.25).unwrap();
     }
@@ -403,7 +406,7 @@ fn pad_numbers_and_net_names_are_separate() {
     assert_eq!(height(&replica), None);
     replica.set_layer_visible("Pad net names", true).unwrap();
     assert!(height(&replica).is_some_and(|h| h != both));
-    replica.load_snapshot(text, 2, "{}", "{}").unwrap();
+    replica.load_snapshot(text, 2, "{}", "{}", "").unwrap();
     assert!(height(&replica).is_some_and(|h| h != both));
 }
 
@@ -425,7 +428,7 @@ fn names_follow_the_view() {
 "#;
     let layer = RenderLayer::TrackNetnames(lf_board::PcbLayerId::F_CU);
     let mut replica = Replica::new((800.0, 600.0));
-    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
+    replica.load_snapshot(text, 1, "{}", "{}", "").unwrap();
     // Fitted, the board is far below the name's level of 16.
     assert!(replica.camera().view_scale() < 16.0);
     assert!(replica.scene().mesh(layer).is_none());
@@ -467,7 +470,7 @@ fn an_item_with_no_text_that_stays_is_kept() {
 )
 "#;
     let mut replica = Replica::new((800.0, 600.0));
-    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
+    replica.load_snapshot(text, 1, "{}", "{}", "").unwrap();
     let set = json!({"revision": 2, "items": [
         {"id": "00000000-0000-0000-0000-0000000000a1", "deleted": false, "sexpr": null}
     ]});
@@ -489,7 +492,7 @@ fn fit_frames_the_board_outline_not_a_stray_track() {
 )
 "#;
     let mut replica = Replica::new((800.0, 600.0));
-    replica.load_snapshot(text, 1, "{}", "{}").unwrap();
+    replica.load_snapshot(text, 1, "{}", "{}", "").unwrap();
     replica.fit();
     let camera = replica.camera();
     let mm = 1_000_000.0;
@@ -509,11 +512,621 @@ fn a_snapshot_carries_net_settings() {
     let mut replica = Replica::new((100.0, 100.0));
     let settings = r#"{"classes":[],"netclass_patterns":[{"netclass":"POWER","pattern":"GND"}],"netclass_assignments":{}}"#;
     replica
-        .load_snapshot("(kicad_pcb)", 1, "{}", settings)
+        .load_snapshot("(kicad_pcb)", 1, "{}", settings, "")
         .unwrap();
     assert_eq!(
         replica.net_settings().effective_classes("GND"),
         ["POWER", "Default"]
     );
-    assert!(replica.load_snapshot("(kicad_pcb)", 2, "{}", "[1").is_err());
+    assert!(
+        replica
+            .load_snapshot("(kicad_pcb)", 2, "{}", "[1", "")
+            .is_err()
+    );
+}
+
+/// A board opened as the server opens it, and the replica's copy of it.
+struct Pair {
+    ws: Workspace,
+    replica: Replica,
+}
+
+const VCU118_DIR: &str = "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0";
+const VCU118_FILE: &str = "8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb";
+
+impl Pair {
+    /// Opens `file` in `dir`, relative to this crate, and gives the replica its snapshot.
+    fn open(dir: &str, file: &str) -> Pair {
+        let mut ws = Workspace::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(dir));
+        ws.execute(
+            Envelope::new(Command::OpenBoard { path: file.into() }),
+            agent(),
+        )
+        .unwrap();
+        let mut pair = Pair {
+            ws,
+            replica: Replica::new((800.0, 600.0)),
+        };
+        pair.snapshot();
+        pair
+    }
+
+    fn doc(&self) -> &Document {
+        &self.ws.documents()[0]
+    }
+
+    /// A copy of the server's engine, with its missing connections worked out for the
+    /// revision.
+    fn engine(&self) -> Connectivity {
+        let doc = self.doc();
+        let mut engine = doc.connectivity().clone();
+        engine.refresh_unconnected(&doc.board);
+        engine
+    }
+
+    /// Gives the replica the server's snapshot: its text, revision and nets.
+    fn snapshot(&mut self) {
+        let doc = &self.ws.documents()[0];
+        let (text, nets) = snapshot_of(&doc.board);
+        self.replica
+            .load_snapshot(&text, doc.revision(), "{}", "{}", &nets)
+            .unwrap();
+    }
+
+    /// Runs a command on the server and gives its change set, as the browser gets it.
+    fn run(&mut self, command: Command) -> Option<ChangeSet> {
+        let (_, set) = self
+            .ws
+            .execute(Envelope::new(command), agent())
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        set
+    }
+
+    /// Runs a command and applies its change set to the replica. Gives whether the server
+    /// took it, and how many items other than footprints the set carried: those whose net
+    /// the edit changed. An edit the server refuses changes nothing.
+    fn edit(&mut self, command: Command) -> Option<usize> {
+        let (_, set) = self.ws.execute(Envelope::new(command), agent()).ok()?;
+        let Some(set) = set else {
+            return Some(0);
+        };
+        let board = &self.doc().board;
+        let others = set
+            .items
+            .iter()
+            .filter_map(|i| lf_board::Kiid::parse(&i.id))
+            .filter(|id| !matches!(board.item(id), Some(BoardItem::Footprint(_))))
+            .count();
+        let json = serde_json::to_string(&set).unwrap();
+        assert!(self.replica.apply_change_set(&json).unwrap());
+        Some(others)
+    }
+
+    /// The replica's engine is the server's: the same contacts, copper layers and missing
+    /// connections, in the same order and with the same items at each end.
+    #[track_caller]
+    fn assert_agree(&self, what: &str) {
+        let theirs = &self.engine();
+        let mine = self.replica.connectivity();
+        if mine != theirs {
+            let why = mine.difference(theirs, self.replica.board());
+            panic!("{what}: the engines differ: {why:?}");
+        }
+        let ends = |c: &Connectivity| -> Vec<(String, ItemId, ItemId)> {
+            c.unconnected()
+                .map(|l| (c.net_name(l.net).to_string(), l.from.id, l.to.id))
+                .collect()
+        };
+        assert_eq!(ends(mine), ends(theirs), "{what}: the missing connections");
+    }
+}
+
+fn agent() -> Origin {
+    Origin::Agent {
+        client: "test".into(),
+    }
+}
+
+/// What the server's `snapshot` frame carries for a board: its transport text and its nets as
+/// a JSON array, in the server's order.
+fn snapshot_of(board: &lf_board::Board) -> (String, String) {
+    let nets: Vec<&str> = board.nets.iter().map(|n| n.name.as_str()).collect();
+    (
+        write_board_transport(board).unwrap(),
+        serde_json::to_string(&nets).unwrap(),
+    )
+}
+
+/// A small, repeatable source of numbers.
+struct Numbers(u64);
+
+impl Numbers {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    /// Between `-span` and `span`, in steps of a tenth.
+    fn offset(&mut self, span: f64) -> f64 {
+        let steps = (span * 10.0) as u64;
+        (self.next() % (2 * steps + 1)) as f64 / 10.0 - span
+    }
+}
+
+/// Fifty random edits on the server, each followed by its change set in the replica, and the
+/// engines compared after the snapshot and after each one.
+fn random_edits(dir: &str, file: &str, seed: u64) {
+    let mut pair = Pair::open(dir, file);
+    pair.assert_agree(&format!("{file}: the snapshot"));
+    let mut numbers = Numbers(seed);
+    let (mut taken, mut nets_changed, mut lines_changed) = (0, 0, 0);
+    let mut odd_turns = 0;
+    for step in 0..50 {
+        let footprints = pair.replica.footprints();
+        let fp = &footprints[numbers.below(footprints.len())];
+        let history = &pair.doc().history;
+        let command = match numbers.below(10) {
+            0 if history.can_undo() => Command::Undo,
+            1 if history.can_redo() => Command::Redo,
+            // A right angle, and two that aren't, whose pads land between nanometres.
+            2 | 7 => Command::RotateFootprint {
+                id: fp.id.clone(),
+                angle: fp.angle + [90.0, 37.0, 45.0][numbers.below(3)],
+            },
+            3 => {
+                let other = &footprints[numbers.below(footprints.len())];
+                let (dx, dy) = (numbers.offset(1.0), numbers.offset(1.0));
+                let mv = |f: &FootprintInfo| Command::MoveFootprint {
+                    id: f.id.clone(),
+                    x: f.x + dx,
+                    y: f.y + dy,
+                };
+                Command::Batch {
+                    commands: vec![mv(fp), mv(other)],
+                    expected_revision: None,
+                }
+            }
+            // Onto the end of a track or a via, where its pads may change nets.
+            4..=6 => {
+                let spots = copper_spots(pair.replica.board());
+                let at = spots[numbers.below(spots.len())];
+                Command::MoveFootprint {
+                    id: fp.id.clone(),
+                    x: f64::from(at.x) / 1e6,
+                    y: f64::from(at.y) / 1e6,
+                }
+            }
+            _ => Command::MoveFootprint {
+                id: fp.id.clone(),
+                x: fp.x + numbers.offset(2.0),
+                y: fp.y + numbers.offset(2.0),
+            },
+        };
+        let what = format!("{file}: step {step}, {command:?}");
+        if let Command::RotateFootprint { angle, .. } = &command {
+            odd_turns += usize::from(angle.rem_euclid(90.0) != 0.0);
+        }
+        let lines = pair.replica.connectivity().unconnected_count();
+        if let Some(others) = pair.edit(command) {
+            taken += 1;
+            nets_changed += usize::from(others > 0);
+        }
+        lines_changed += usize::from(pair.replica.connectivity().unconnected_count() != lines);
+        pair.assert_agree(&what);
+    }
+    println!(
+        "{file}: {taken} edits taken, {nets_changed} changed nets, {lines_changed} changed the \
+         count of missing connections, {odd_turns} turns that aren't right angles"
+    );
+    assert!(
+        odd_turns >= 2,
+        "{file}: too few turns that aren't right angles"
+    );
+    assert!(lines_changed >= 10, "{file}: the edits changed too little");
+    assert!(
+        taken >= 40,
+        "{file}: the server took only {taken} of the edits"
+    );
+}
+
+/// The ends of the board's tracks and the centres of its vias.
+fn copper_spots(board: &lf_board::Board) -> Vec<lf_geom::Vector2I> {
+    let mut spots: Vec<lf_geom::Vector2I> = board
+        .items()
+        .filter_map(|(_, item)| match item {
+            BoardItem::Track(t) => Some(t.start),
+            BoardItem::Via(v) => Some(v.position),
+            _ => None,
+        })
+        .collect();
+    // The arena's order isn't the board's: sort, so a seed gives the same run.
+    spots.sort_by_key(|p| (p.x, p.y));
+    spots
+}
+
+#[test]
+fn replica_and_document_agree() {
+    random_edits(
+        "../../vendor/kicad/qa/data/pcbnew",
+        "issue22267.kicad_pcb",
+        0x5eed_0905,
+    );
+    random_edits(
+        "../../vendor/kicad/qa/data/pcbnew/issue24312",
+        "issue24312.kicad_pcb",
+        0x5eed_0902,
+    );
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "VCU118 is checked in a release build")]
+fn replica_and_document_agree_on_vcu118() {
+    random_edits(VCU118_DIR, VCU118_FILE, 0x5eed_0903);
+}
+
+/// The fixture's loose track, which R1's first pad lands on when R1 moves to (121, 100).
+const LOOSE_TRACK: &str = "00000000-0000-4000-8000-000000000020";
+
+#[test]
+fn a_change_set_never_spreads_nets() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "loose_track.kicad_pcb");
+    pair.assert_agree("the snapshot");
+    let track = key(LOOSE_TRACK);
+    let mut set = pair
+        .run(Command::MoveFootprint {
+            id: "R1".into(),
+            x: 121.0,
+            y: 100.0,
+        })
+        .unwrap();
+    // The server spread R1's net onto the track, and the change set says so.
+    assert_eq!(pair.doc().board.item(&track).unwrap().net(), Some("A"));
+    assert!(set.items.iter().any(|i| i.id == LOOSE_TRACK));
+
+    // Without the track's new text, the replica keeps the net it has.
+    set.items.retain(|i| i.id != LOOSE_TRACK);
+    let json = serde_json::to_string(&set).unwrap();
+    assert!(pair.replica.apply_change_set(&json).unwrap());
+    let board = pair.replica.board();
+    assert_eq!(board.item(&track).unwrap().net(), None);
+    let fresh = Connectivity::build(board);
+    if pair.replica.connectivity() != &fresh {
+        let why = pair.replica.connectivity().difference(&fresh, board);
+        panic!("the engine isn't the board's: {why:?}");
+    }
+}
+
+#[test]
+fn a_snapshot_never_spreads_nets() {
+    // The server's board with R1 on the loose track and the track's net taken off again: a board
+    // whose nets would spread if the replica loaded it as a file.
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "loose_track.kicad_pcb");
+    pair.run(Command::MoveFootprint {
+        id: "R1".into(),
+        x: 121.0,
+        y: 100.0,
+    })
+    .unwrap();
+    let track = key(LOOSE_TRACK);
+    let mut board = pair.doc().board.clone();
+    match board.item_mut(&track) {
+        Some(BoardItem::Track(t)) => t.net = None,
+        other => panic!("not a track: {other:?}"),
+    }
+    let (text, nets) = snapshot_of(&board);
+    pair.replica
+        .load_snapshot(&text, 9, "{}", "{}", &nets)
+        .unwrap();
+    let board = pair.replica.board();
+    assert_eq!(board.item(&track).unwrap().net(), None);
+    let fresh = Connectivity::build(board);
+    if pair.replica.connectivity() != &fresh {
+        let why = pair.replica.connectivity().difference(&fresh, board);
+        panic!("the engine isn't the board's: {why:?}");
+    }
+}
+
+#[test]
+fn a_failed_change_set_leaves_it_stale() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "loose_track.kicad_pcb");
+    let before = pair.replica.connectivity().clone();
+    let mut set = pair
+        .run(Command::MoveFootprint {
+            id: "R1".into(),
+            x: 121.0,
+            y: 100.0,
+        })
+        .unwrap();
+    for item in &mut set.items {
+        item.sexpr = Some("(((".into());
+    }
+    let json = serde_json::to_string(&set).unwrap();
+    assert!(pair.replica.apply_change_set(&json).is_err());
+    assert!(pair.replica.is_stale());
+    assert!(pair.replica.connectivity() == &before, "the engine changed");
+
+    // The next edit's change set is refused, and the snapshot after it puts the engine right.
+    let next = pair
+        .run(Command::MoveFootprint {
+            id: "R1".into(),
+            x: 121.0,
+            y: 101.0,
+        })
+        .unwrap();
+    let json = serde_json::to_string(&next).unwrap();
+    assert!(pair.replica.apply_change_set(&json).is_err());
+    assert!(pair.replica.connectivity() == &before, "the engine changed");
+    assert!(pair.engine() != before, "the edits changed nothing");
+    pair.snapshot();
+    assert!(!pair.replica.is_stale());
+    pair.assert_agree("the snapshot after a failed change set");
+}
+
+#[test]
+fn the_snapshot_puts_the_nets_in_the_servers_order() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/issue24312/issue24312.kicad_pcb");
+    let server = read_board(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let (text, _) = snapshot_of(&server);
+    let names =
+        |b: &lf_board::Board| -> Vec<String> { b.nets.iter().map(|n| n.name.clone()).collect() };
+    let in_text = names(&read_board(&text).unwrap());
+
+    // An empty list, as an older server sends none, keeps the order of the text.
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 1, "{}", "{}", "").unwrap();
+    assert_eq!(names(replica.board()), in_text);
+
+    // A list puts them in its order, which numbers them as the server does.
+    let mut order = in_text.clone();
+    order.reverse();
+    let json = serde_json::to_string(&order).unwrap();
+    replica.load_snapshot(&text, 2, "{}", "{}", &json).unwrap();
+    assert_eq!(names(replica.board()), order);
+    assert!(replica.load_snapshot(&text, 3, "{}", "{}", "{").is_err());
+}
+
+fn boards_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            boards_under(&path, out);
+        } else if path.extension().is_some_and(|e| e == "kicad_pcb") {
+            out.push(path);
+        }
+    }
+}
+
+/// Every board in KiCad's demos and test data, opened as the server opens it: the replica's
+/// engine from the snapshot is the server's.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "reads every board in KiCad's test data; checked in a release build"
+)]
+fn the_snapshot_agrees_on_the_corpus() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad");
+    let mut files = Vec::new();
+    boards_under(&root.join("demos"), &mut files);
+    boards_under(&root.join("qa/data/pcbnew"), &mut files);
+    files.sort();
+    let (mut compared, mut differ) = (0, Vec::new());
+    for file in &files {
+        let Ok(doc) = Document::open(file, file.display().to_string()) else {
+            continue;
+        };
+        // A board the server can't send as text has no snapshot.
+        if write_board_transport(&doc.board).is_err() {
+            continue;
+        }
+        let (text, nets) = snapshot_of(&doc.board);
+        let mut replica = Replica::new((800.0, 600.0));
+        replica.load_snapshot(&text, 0, "{}", "{}", &nets).unwrap();
+        compared += 1;
+        if replica.connectivity() != doc.connectivity() {
+            let name = file.strip_prefix(&root).unwrap().display().to_string();
+            let why = replica
+                .connectivity()
+                .difference(doc.connectivity(), replica.board());
+            let why: String = why.unwrap_or_default().chars().take(300).collect();
+            differ.push(format!("{name}: {why}"));
+        }
+    }
+    println!("{compared} boards compared");
+    assert!(compared > 300, "only {compared} boards were compared");
+    assert!(differ.is_empty(), "the snapshot differs: {differ:#?}");
+}
+
+/// Footprints turned again and again by angles that aren't right angles: a saved file gives a
+/// pad's position in the footprint's frame, which reads back a nanometre away, so the transport
+/// text has to carry the pad's own library position.
+#[test]
+fn a_turn_that_is_not_a_right_angle() {
+    for (dir, file) in [
+        (
+            "../../vendor/kicad/qa/data/pcbnew/issue24312",
+            "issue24312.kicad_pcb",
+        ),
+        (
+            "../../vendor/kicad/demos/pic_programmer",
+            "pic_programmer.kicad_pcb",
+        ),
+    ] {
+        let mut pair = Pair::open(dir, file);
+        for (turn, angle) in [37.0, 45.0, 37.0, 45.0].into_iter().enumerate() {
+            for fp in pair.replica.footprints() {
+                pair.edit(Command::RotateFootprint {
+                    id: fp.id.clone(),
+                    angle: fp.angle + angle,
+                });
+                pair.assert_agree(&format!(
+                    "{file}: {} turned by {angle} degrees, turn {turn}",
+                    fp.reference
+                ));
+            }
+        }
+    }
+}
+
+/// A board with four copper layers, a via with no drill of its own on no net, a track on In1.Cu
+/// that ends 0.4 mm from it, and a part far away with a pad on POWER. The default class drills
+/// 0.2 mm and POWER's class 1.0 mm, so the via's hole reaches the track only on POWER.
+fn drill_less_via_board() -> lf_board::Board {
+    let uuid = |n: u32| format!("(uuid \"00000000-0000-4000-8000-{n:012}\")");
+    let text = format!(
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")
+         (general (thickness 1.6)) (paper \"A4\")
+         (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal)
+                 (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+         (net_class \"Default\" \"\" (via_drill 0.2))
+         (net_class \"Wide\" \"\" (via_drill 1.0) (add_net \"POWER\"))
+         (via (at 0 0) (size 1.2) (layers \"F.Cu\" \"B.Cu\")
+           (remove_unused_layers yes) (keep_end_layers yes) {})
+         (segment (start 0.4 0) (end 5 0) (width 0.2) (layer \"In1.Cu\") {})
+         (footprint \"lib:part\" (layer \"F.Cu\") {} (at -20 0)
+           (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"POWER\") {})))",
+        uuid(1),
+        uuid(2),
+        uuid(10),
+        uuid(11)
+    );
+    read_board(&text).unwrap()
+}
+
+/// A via with no drill of its own takes its net class's, so when a commit on the server gives it
+/// a new net its hole changes. KiCad doesn't search the via again in that commit, and the
+/// server, which follows KiCad, keeps the contacts it found with its old hole. The replica gets
+/// the via's new text in the change set and searches it again, as every item a change set
+/// names, so it finds the contacts of the new hole: the two engines differ until the server
+/// searches the via or the track again. This pins both sides.
+#[test]
+fn a_via_with_its_net_class_drill_differs_after_a_net_change() {
+    let via = key("00000000-0000-4000-8000-000000000001");
+    let track = key("00000000-0000-4000-8000-000000000002");
+    let part = key("00000000-0000-4000-8000-000000000010");
+    let pad = key("00000000-0000-4000-8000-000000000011");
+
+    let mut server = drill_less_via_board();
+    let (mut engine, changes) = Connectivity::load(&mut server);
+    assert!(changes.is_empty());
+    let (text, nets) = snapshot_of(&server);
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 1, "{}", "{}", &nets).unwrap();
+    assert!(replica.connectivity() == &engine, "the snapshot differs");
+
+    // The part lands on the via, which takes POWER and, with it, a 1.0 mm hole.
+    server
+        .move_items(&[part], lf_geom::Vector2I::new(20_000_000, 0))
+        .unwrap();
+    let changes = engine.commit(&mut server, &[part]);
+    engine.refresh_unconnected(&server);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].id, via);
+    let set = json!({"revision": 2, "items": [item(&server, &part), item(&server, &via)]});
+    assert!(replica.apply_change_set(&set.to_string()).unwrap());
+    assert_eq!(replica.board().item(&via).unwrap().net(), Some("POWER"));
+
+    // The server keeps the old hole's contacts; the replica has the new hole's.
+    assert_eq!(engine.touching(&via), [pad]);
+    assert_eq!(replica.connectivity().touching(&via), [track, pad]);
+    let fresh = Connectivity::build(&server);
+    assert!(
+        replica.connectivity() == &fresh,
+        "the replica isn't a fresh build"
+    );
+    assert!(replica.connectivity() != &engine);
+
+    // Searching the track again on the server puts it level with the replica.
+    engine.update(&server, &[track]);
+    engine.refresh_unconnected(&server);
+    assert!(
+        replica.connectivity() == &engine,
+        "the server didn't catch up"
+    );
+}
+
+/// The ID of the `n`th item of a synthetic board.
+fn nth(n: u32) -> ItemId {
+    key(&format!("00000000-0000-4000-8000-{n:012}"))
+}
+
+/// One change set brings two nets the board didn't have. The server added them in one order and
+/// the items that name them come in another, so the replica numbers them as the server does
+/// only by taking the set's `nets` first.
+#[test]
+fn a_change_set_that_brings_two_nets_numbers_them_as_the_server_does() {
+    let mut server = drill_less_via_board();
+    let (mut engine, _) = Connectivity::load(&mut server);
+    let (text, nets) = snapshot_of(&server);
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 1, "{}", "{}", &nets).unwrap();
+    let known = server.nets.len();
+
+    // Two pieces of track on each new net, apart, so each net has a missing connection. The
+    // server adds Z_NEW first, as a command that makes nets before it places copper would, and
+    // then places A_NEW's copper first.
+    let piece = |n: u32, x: f64, net: &str| {
+        format!(
+            "(segment (start {x} 10) (end {} 10) (width 0.2) (layer \"F.Cu\") (net \"{net}\") \
+             (uuid \"00000000-0000-4000-8000-{n:012}\"))",
+            x + 1.0
+        )
+    };
+    let added = [
+        (20, 30.0, "A_NEW"),
+        (21, 10.0, "Z_NEW"),
+        (22, 33.0, "A_NEW"),
+        (23, 13.0, "Z_NEW"),
+    ];
+    server.find_or_add_net("Z_NEW");
+    server.find_or_add_net("A_NEW");
+    for (n, x, net) in added {
+        lf_pcb_io::item_from_sexpr_in(&server, &piece(n, x, net))
+            .unwrap()
+            .insert_into(&mut server, None)
+            .unwrap();
+    }
+    let ids: Vec<ItemId> = added.iter().map(|(n, ..)| nth(*n)).collect();
+    engine.update(&server, &ids);
+    engine.refresh_unconnected(&server);
+    let new: Vec<&str> = server.nets[known..]
+        .iter()
+        .map(|n| n.name.as_str())
+        .collect();
+    assert_eq!(new, ["Z_NEW", "A_NEW"]);
+
+    // The items come as the server placed them, as a change set lists them.
+    let items: Vec<serde_json::Value> = ids.iter().map(|id| item(&server, id)).collect();
+    let names =
+        |b: &lf_board::Board| -> Vec<String> { b.nets.iter().map(|n| n.name.clone()).collect() };
+
+    // Without the list, as from an older server, the replica meets A_NEW first.
+    let mut older = Replica::new((800.0, 600.0));
+    older.load_snapshot(&text, 1, "{}", "{}", &nets).unwrap();
+    let set = json!({"revision": 2, "items": items});
+    assert!(older.apply_change_set(&set.to_string()).unwrap());
+    assert_ne!(names(older.board()), names(&server));
+
+    // With it, the nets and the engine are the server's.
+    let set = json!({"revision": 2, "items": items, "nets": new});
+    assert!(replica.apply_change_set(&set.to_string()).unwrap());
+    assert_eq!(names(replica.board()), names(&server));
+    if replica.connectivity() != &engine {
+        let why = replica.connectivity().difference(&engine, replica.board());
+        panic!("the engines differ: {why:?}");
+    }
+    let lines = |c: &Connectivity| -> Vec<(String, ItemId, ItemId)> {
+        c.unconnected()
+            .map(|l| (c.net_name(l.net).to_string(), l.from.id, l.to.id))
+            .collect()
+    };
+    assert_eq!(lines(replica.connectivity()), lines(&engine));
+    assert_eq!(lines(&engine).len(), 2);
 }

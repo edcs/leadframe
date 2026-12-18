@@ -776,7 +776,7 @@ mod tests {
 
     fn replica() -> Replica {
         let mut r = Replica::new((800.0, 600.0));
-        r.load_snapshot(BOARD, 0, "{}", "{}")
+        r.load_snapshot(BOARD, 0, "{}", "{}", "")
             .expect("the board loads");
         r
     }
@@ -894,7 +894,7 @@ mod tests {
 
     fn anchor_replica() -> Replica {
         let mut r = Replica::new((800.0, 600.0));
-        r.load_snapshot(ANCHOR_BOARD, 0, "{}", "{}")
+        r.load_snapshot(ANCHOR_BOARD, 0, "{}", "{}", "")
             .expect("the board loads");
         r
     }

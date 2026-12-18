@@ -58,6 +58,9 @@ pub struct Document {
     /// wait for it; [`Document::inspector`] does. Every change the document makes (commits, undo
     /// and redo) updates it; a reload builds it again.
     index: QueryIndex,
+    /// How many of the board's nets clients have been told of: those it had when it was read,
+    /// and those change sets have listed since. Nets are only ever added, at the end.
+    pub(crate) nets_sent: usize,
 }
 
 /// The work the index thread does before it builds, for tests that need it held back or failed.
@@ -206,6 +209,7 @@ impl Document {
         let (nets, variables) = index_settings(project.as_ref());
         let index = QueryIndex::start(&board, nets, variables, hook);
         let lossy = lossy_reason(&board);
+        let nets_sent = board.nets.len();
         Ok(Document {
             path: path.to_path_buf(),
             key,
@@ -218,6 +222,7 @@ impl Document {
             warnings,
             connectivity,
             index,
+            nets_sent,
         })
     }
 
@@ -390,13 +395,13 @@ pub const WARN_EMBEDDED_FONT_NOT_SAVED: &str = "embedded_font_not_saved";
 /// load change on purpose ([`lf_pcb_io::normalise_as_saved`]) doesn't count, and nor does the
 /// order of the lists the writer sorts.
 ///
-/// The round trip goes through [`lf_pcb_io::write_board_transport`], which writes every arena
-/// key as the item's UUID, so items the file gave no UUID come back under the keys they have
-/// now rather than keys made up in a different read order. Each item's file UUID is then put
-/// back, so the comparison sees what a saved file holds. The transport text differs from the
-/// saved file only in those UUIDs, and writing it fails exactly when saving would.
+/// The round trip goes through [`lf_pcb_io::write_board_keyed`], which writes every arena key
+/// as the item's UUID, so items the file gave no UUID come back under the keys they have now
+/// rather than keys made up in a different read order. Each item's file UUID is then put back,
+/// so the comparison sees what a saved file holds. That text differs from the saved file only
+/// in those UUIDs, and writing it fails exactly when saving would.
 pub fn lossy_reason(board: &Board) -> Option<String> {
-    let text = match lf_pcb_io::write_board_transport(board) {
+    let text = match lf_pcb_io::write_board_keyed(board) {
         Ok(text) => text,
         Err(e) => return Some(e.to_string()),
     };

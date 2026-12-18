@@ -1,3 +1,4 @@
+use lf_geom::maths;
 use lf_geom::{
     BezierPoly, EdaAngle, ShapeArc, ShapeEllipse, ShapeLineChain, Vector2I, arc_central_angle,
     arc_end_angle, arc_from_center, arc_is_effective_line, arc_start_angle, polyline_of,
@@ -81,7 +82,7 @@ fn a_chain_with_an_arc_gives_the_polyline_its_arc_is_cut_to() {
     assert!(flat.shapes.iter().all(|s| *s == (-1, -1)));
     // Every cut point lies on the circle, within the error of the cut.
     for p in &flat.points[1..] {
-        let r = f64::from(p.x).hypot(f64::from(p.y));
+        let r = maths::hypot(f64::from(p.x), f64::from(p.y));
         assert!((r - 10_000_000.0).abs() < 2_000.0, "{p:?} is off the arc");
     }
     // A chain without arcs comes back as it is.
@@ -114,7 +115,7 @@ fn distance_to_polyline(p: (f64, f64), poly: &[Vector2I]) -> f64 {
             } else {
                 (((p.0 - a.0) * d.0 + (p.1 - a.1) * d.1) / len_sq).clamp(0.0, 1.0)
             };
-            (p.0 - (a.0 + t * d.0)).hypot(p.1 - (a.1 + t * d.1))
+            maths::hypot(p.0 - (a.0 + t * d.0), p.1 - (a.1 + t * d.1))
         })
         .fold(f64::MAX, f64::min)
 }

@@ -4,6 +4,7 @@
 
 //! `BEZIER_POLY`: a quadratic or cubic Bezier curve as a polyline.
 
+use crate::maths;
 use crate::units::ki_round;
 use crate::vector::Vector2I;
 
@@ -40,7 +41,7 @@ fn norm(a: V2) -> f64 {
 fn approx_int(x: f64) -> f64 {
     let d = 0.6744897501960817_f64;
     let d4 = d * d * d * d;
-    x / (1.0 - d + (d4 + x * x * 0.25).powf(0.25))
+    x / (1.0 - d + maths::pow(d4 + x * x * 0.25, 0.25))
 }
 
 fn approx_inv_int(x: f64) -> f64 {
@@ -167,7 +168,7 @@ impl BezierPoly {
         let cross = (c[2].0 - c[0].0) * ddy - (c[2].1 - c[0].1) * ddx;
         let x0 = u0 / cross;
         let x2 = u2 / cross;
-        let scale = cross.abs() / (ddx.hypot(ddy) * (x2 - x0).abs());
+        let scale = cross.abs() / (maths::hypot(ddx, ddy) * (x2 - x0).abs());
 
         let a0 = approx_int(x0);
         let a2 = approx_int(x2);

@@ -4,6 +4,8 @@
 
 //! `EDA_ANGLE`: an angle stored as `f64` degrees.
 
+use crate::maths;
+
 /// Degrees to radians, `EDA_ANGLE::DEGREES_TO_RADIANS`.
 const DEGREES_TO_RADIANS: f64 = std::f64::consts::PI / 180.0;
 
@@ -140,7 +142,7 @@ impl EdaAngle {
         } else if v == 270.0 {
             -1.0
         } else {
-            self.as_radians().sin()
+            maths::sin(self.as_radians())
         }
     }
 
@@ -158,7 +160,7 @@ impl EdaAngle {
         } else if v == 135.0 || v == 225.0 {
             -std::f64::consts::FRAC_1_SQRT_2
         } else {
-            self.as_radians().cos()
+            maths::cos(self.as_radians())
         }
     }
 }

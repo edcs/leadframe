@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePAD, parsePAD_option, parsePAD_primitives, parsePadstack) @ 2608f6001b
-// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A pad's footprint is passed as its transform at the time the pad is read (`None` for a pad read on its own), as the pad doesn't point at its footprint. A net is kept by name; a legacy net number whose name doesn't match the name after it gives no net, as KiCad's orphaned net writes none. An unknown token inside a padstack layer is skipped with its whole list, where KiCad's lexer skips the token alone and reads on inside that list.
+// Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A pad's footprint is passed as its transform at the time the pad is read (`None` for a pad read on its own), as the pad doesn't point at its footprint. A net is kept by name; a legacy net number whose name doesn't match the name after it gives no net, as KiCad's orphaned net writes none. An unknown token inside a padstack layer is skipped with its whole list, where KiCad's lexer skips the token alone and reads on inside that list. It also reads `transport_lib_at` and `transport_zone_layers`, which only text for a replica holds and KiCad doesn't know.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `pad`: a footprint's pad.
@@ -24,7 +24,7 @@ use super::item_tokens::{
 use super::pcb_shape::{Parent, parse_pcb_shape};
 use super::pcb_track::{
     parse_front_back_opt_bool, parse_post_machining, parse_secondary_drill,
-    parse_teardrop_parameters,
+    parse_teardrop_parameters, parse_transport_zone_layers,
 };
 use crate::parse::header::convert_to_new_overbar_notation;
 use crate::reader::ReadError;
@@ -301,6 +301,19 @@ pub(crate) fn parse_pad(
                 let (front, back) = parse_front_back_opt_bool(a, true, S)?;
                 pad.padstack.front_outer.has_solder_mask = front;
                 pad.padstack.back_outer.has_solder_mask = back;
+            }
+            "transport_zone_layers" => {
+                parse_transport_zone_layers(a, |l, v| pad.set_zone_layer_override(l, v), S)?
+            }
+            // Text for transport only: the library position and angle as the server holds
+            // them, which `at` read through the footprint's frame may round away from.
+            "transport_lib_at" => {
+                let x = units(a.first(), S, "X coordinate")?;
+                let y = units(a.get(1), S, "Y coordinate")?;
+                let angle = double(a.get(2), S, "library angle")?;
+                end(a, 3, S)?;
+                pad.lib_pos = Vector2I::new(x, y);
+                pad.lib_orientation = EdaAngle(angle);
             }
             "zone_layer_connections" => {
                 let cu = pad.layer_set().0 & lf_board::LayerSet::all_cu_mask().0;

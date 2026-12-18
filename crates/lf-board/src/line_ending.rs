@@ -4,6 +4,7 @@
 
 //! The size, shortening and outline of a line ending.
 
+use lf_geom::maths;
 use lf_geom::{EdaAngle, Vector2I, ki_round};
 
 use crate::stroke_params::{LineEnding, LineEndingStyle};
@@ -91,8 +92,8 @@ impl LineEnding {
                     .map(|i| {
                         let angle = 2.0 * std::f64::consts::PI * f64::from(i) / f64::from(n_seg);
                         Vector2I::new(
-                            ki_round(f64::from(half_x) * angle.cos()),
-                            ki_round(f64::from(half_y) * angle.sin()),
+                            ki_round(f64::from(half_x) * maths::cos(angle)),
+                            ki_round(f64::from(half_y) * maths::sin(angle)),
                         )
                     })
                     .collect()

@@ -61,8 +61,8 @@ pub fn normalise_as_saved(board: &Board) -> Board {
 }
 
 /// [`normalise_as_saved`] without moving teardrop zones to the keys a load of the saved file
-/// would give them: what a round trip through [`crate::write_board_transport`], which keeps
-/// every key, changes on purpose.
+/// would give them: what a round trip through [`crate::write_board_keyed`], which keeps every
+/// key, changes on purpose.
 pub fn normalise_as_saved_keeping_keys(board: &Board) -> Board {
     let mut board = board.clone();
     normalise_layers(&mut board);

@@ -1,10 +1,12 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatHeader, formatGeneral, formatBoardLayers, formatSetup, formatDrillSymbolProfile, formatProperties, formatVariants, format( const ZONE_LAYER_PROPERTIES& ), the net chains block of format( const BOARD* )), common/page_info.cpp (PAGE_INFO::Format), common/title_block.cpp (TITLE_BLOCK::Format), common/io/kicad/kicad_io_utils.cpp (FormatBool) @ 2608f6001b
-// Deliberate differences: KiCad prints each section to the output formatter; these functions build the section's node and the board writer prettifies the whole tree. A net's terminal pad counts as present when the net holds the pad's UUID, because pads aren't looked up while the nets are typed apart from the items.
+// Deliberate differences: KiCad prints each section to the output formatter; these functions build the section's node and the board writer prettifies the whole tree. A net's terminal pad counts as present when the net holds the pad's UUID, because pads aren't looked up while the nets are typed apart from the items. Text for a replica (`write_board_transport`) carries a legacy board's own net classes as `(net_class ...)` sections, which a save leaves to the project file.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writers for the board-level sections.
 
-use lf_board::{Board, DrillMarkMode, DrillSymbolProfile, LayerType, NetInfo, PcbLayerId};
+use lf_board::{
+    Board, DrillMarkMode, DrillSymbolProfile, LayerType, NetInfo, NetSettings, PcbLayerId,
+};
 use lf_geom::{format_double, format_iu};
 use lf_sexpr::Node;
 
@@ -326,6 +328,65 @@ fn format_variants(board: &Board) -> Option<Node> {
         items.push(Node::List(entry));
     }
     Some(Node::List(items))
+}
+
+/// Text for transport only: the board's own net classes, which only a legacy file carries,
+/// as the legacy `(net_class ...)` sections that the reader reads at any version. A save leaves
+/// them to the project file, so a reader of the saved text would lose them, and with them the
+/// drill a via without its own takes from its net's class. Nothing when the board has the
+/// default settings.
+pub(crate) fn format_transport_net_classes(board: &Board) -> Vec<Node> {
+    let settings = &board.design_settings.net_settings;
+    if *settings == NetSettings::default() {
+        return Vec::new();
+    }
+    // A board whose file gave no `Default` section keeps the built-in default class, which
+    // reading no section gives back.
+    let default = NetSettings::default().default_netclass;
+    let classes = std::iter::once(&settings.default_netclass)
+        .filter(|c| **c != default)
+        .chain(&settings.netclasses);
+    classes
+        .map(|class| {
+            // Only `net_class` sections fill a board's classes, so they hold only the fields
+            // that section has, which are all this writes.
+            debug_assert!(
+                class.priority.is_none()
+                    && class.diff_pair_via_gap.is_none()
+                    && class.wire_width.is_none()
+                    && class.bus_width.is_none()
+                    && class.tuning_profile.is_empty(),
+                "net class {} has values a `net_class` section can't hold",
+                class.name
+            );
+            let mut items = vec![
+                sym("net_class"),
+                text(&class.name),
+                text(&class.description),
+            ];
+            let values = [
+                ("clearance", class.clearance),
+                ("trace_width", class.track_width),
+                ("via_dia", class.via_diameter),
+                ("via_drill", class.via_drill),
+                ("uvia_dia", class.microvia_diameter),
+                ("uvia_drill", class.microvia_drill),
+                ("diff_pair_width", class.diff_pair_width),
+                ("diff_pair_gap", class.diff_pair_gap),
+            ];
+            for (name, value) in values {
+                if let Some(v) = value {
+                    items.push(list(name, vec![num(v)]));
+                }
+            }
+            for (net, of) in &settings.netclass_patterns {
+                if *of == class.name {
+                    items.push(list("add_net", vec![text(net)]));
+                }
+            }
+            Node::List(items)
+        })
+        .collect()
 }
 
 /// The `(net_chains ...)` block at the end of `format( const BOARD* )`: nets grouped by chain

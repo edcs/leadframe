@@ -4,6 +4,7 @@
 
 //! The closest points of two outlines.
 
+use crate::maths;
 use crate::seg::Seg;
 use crate::units::rounded_hypot;
 use crate::vector::Vector2I;
@@ -53,7 +54,7 @@ impl Extent {
             f64::from(self.max.x) - f64::from(self.min.x),
             f64::from(self.max.y) - f64::from(self.min.y),
         );
-        (dx.hypot(dy) / 2.0) as i64
+        (maths::hypot(dx, dy) / 2.0) as i64
     }
 
     /// `boxGapSq`: the squared distance between two boxes.
@@ -189,8 +190,8 @@ mod tests {
             (0..n)
                 .map(|i| {
                     let a = std::f64::consts::TAU * i as f64 / n as f64;
-                    let r = 1e6 * (1.0 + wobble * (a * 9.0).sin());
-                    center + v((r * a.cos()) as i32, (r * a.sin()) as i32)
+                    let r = 1e6 * (1.0 + wobble * maths::sin(a * 9.0));
+                    center + v((r * maths::cos(a)) as i32, (r * maths::sin(a)) as i32)
                 })
                 .collect()
         };

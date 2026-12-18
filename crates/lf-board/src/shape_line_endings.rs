@@ -6,6 +6,7 @@
 //! shapes connectivity tests for contact.
 
 use lf_geom::arc::{angle_of_vector, calc_arc_center};
+use lf_geom::maths;
 use lf_geom::{
     Bezier, BezierPoly, Box2I, EdaAngle, Seg, Shape, ShapeArc, ShapeEllipse, ShapeLineChain,
     Vector2I, arc_central_angle, arc_end_angle, arc_from_center, arc_start_angle, ki_round,
@@ -453,10 +454,10 @@ fn ellipse_arc_ends(s: &PcbShape) -> (Vector2I, Vector2I) {
     let a = f64::from(e.major_radius);
     let b = f64::from(e.minor_radius);
     let phi = e.rotation.as_radians();
-    let (cos_phi, sin_phi) = (phi.cos(), phi.sin());
+    let (cos_phi, sin_phi) = (maths::cos(phi), maths::sin(phi));
     let eval = |theta: f64| {
-        let lx = a * theta.cos();
-        let ly = b * theta.sin();
+        let lx = a * maths::cos(theta);
+        let ly = b * maths::sin(theta);
         e.center
             + Vector2I::new(
                 ki_round(lx * cos_phi - ly * sin_phi),
@@ -479,11 +480,11 @@ fn ending_tangents(s: &PcbShape, line_width: i32, max_error: i32) -> (EdaAngle, 
         }
         ShapeKind::EllipseArc => {
             let e = &s.ellipse;
-            let cos_rot = e.rotation.as_radians().cos();
-            let sin_rot = e.rotation.as_radians().sin();
+            let cos_rot = maths::cos(e.rotation.as_radians());
+            let sin_rot = maths::sin(e.rotation.as_radians());
             let outward = |theta: EdaAngle, sign: f64| {
-                let dx = -f64::from(e.major_radius) * theta.as_radians().sin() * sign;
-                let dy = f64::from(e.minor_radius) * theta.as_radians().cos() * sign;
+                let dx = -f64::from(e.major_radius) * maths::sin(theta.as_radians()) * sign;
+                let dy = f64::from(e.minor_radius) * maths::cos(theta.as_radians()) * sign;
                 angle_of((dx * cos_rot - dy * sin_rot, dx * sin_rot + dy * cos_rot))
             };
             (outward(e.start_angle, -1.0), outward(e.end_angle, 1.0))

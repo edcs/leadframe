@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FormatBoardToFormatter, format( const BOARD* ), formatHeader), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h (SEXPR_BOARD_FILE_VERSION), common/build_version.cpp (GetMajorMinorVersion), pcbnew/board_loader.cpp (BOARD_LOADER::SaveBoard, its RefreshGeneratedTables) @ 2608f6001b
-// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed. Tracks, arcs and vias are ordered by `PCB_TRACK::cmp_tracks` (net name, layer, type, UUID), and zones by `ZONE::cmp_zones` (ending on the UUID); KiCad's last tiebreak, the pointer, is the stable sort. The later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded. `save_board` rebuilds stale generated tables in a copy of the board it writes, where `SaveBoard` rebuilds them in the board itself: the board a save is given is the one its clients and its undo history hold, and an edit rebuilds them there anyway.
+// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed. Tracks, arcs and vias are ordered by `PCB_TRACK::cmp_tracks` (net name, layer, type, UUID), and zones by `ZONE::cmp_zones` (ending on the UUID); KiCad's last tiebreak, the pointer, is the stable sort. The later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded. `save_board` rebuilds stale generated tables in a copy of the board it writes, where `SaveBoard` rebuilds them in the board itself: the board a save is given is the one its clients and its undo history hold, and an edit rebuilds them there anyway. Text for a replica (`write_board_transport`) isn't sorted: the children follow the header in the board's order.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writing a [`Board`] as a `.kicad_pcb` file.
@@ -14,7 +14,7 @@ use lf_sexpr::Node;
 
 use crate::format::embedded_files::format_board_embedded;
 use crate::format::format_item;
-use crate::format::header::{format_header, format_net_chains};
+use crate::format::header::{format_header, format_net_chains, format_transport_net_classes};
 use crate::format::zone::compare_zones;
 use crate::raw::raw_sort_key;
 
@@ -144,6 +144,16 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
             layers: Vec::new(),
         });
     }
+    if replica_text() {
+        for node in format_transport_net_classes(board) {
+            keyed.push(Keyed {
+                key: (Section::Setup, None),
+                node,
+                item: None,
+                layers: Vec::new(),
+            });
+        }
+    }
     let mut last = (Section::General, None);
     for child in &board.children {
         let (key, node, item) = match child {
@@ -182,29 +192,35 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
             layers: Vec::new(),
         });
     }
-    // Stable, so children that compare equal keep their order.
-    merge_sort_by(&mut keyed, |a, b| {
-        a.key.cmp(&b.key).then_with(|| match (&a.item, &b.item) {
-            (Some(x), Some(y)) if a.key.0 == Section::Tracks => compare_tracks(x, y),
-            (Some(x), Some(y)) if a.key.0 == Section::Footprints => compare_footprints(x, y),
-            (Some(x), Some(y)) if a.key.0 == Section::Zones => compare_zones_of(x, y),
-            (Some(x), Some(y)) if a.key.0 == Section::Points => compare_points_of(x, y),
-            (Some(x), Some(y)) if a.key.0 == Section::Groups || a.key.0 == Section::Generators => {
-                // `BOARD_ITEM::ptr_cmp`: the layers, then the UUID.
-                a.layers
-                    .cmp(&b.layers)
-                    .then_with(|| file_uuid_or_key(x).cmp(&file_uuid_or_key(y)))
-            }
-            (Some(x), Some(y)) if a.key.0 == Section::Constraints => {
-                file_uuid_or_key(x).cmp(&file_uuid_or_key(y))
-            }
-            (Some(x), Some(y)) => compare_drawings(x, y),
-            // A raw node has no drawing key to compare, so it stays where the file had it
-            // relative to the typed items of its kind.
-            (None, Some(_)) | (Some(_), None) => Ordering::Equal,
-            (None, None) => Ordering::Equal,
-        })
-    });
+    // Stable, so children that compare equal keep their order. Text for transport isn't sorted:
+    // the header comes first and the children follow in the board's order, which the replica's
+    // connectivity needs.
+    if !replica_text() {
+        merge_sort_by(&mut keyed, |a, b| {
+            a.key.cmp(&b.key).then_with(|| match (&a.item, &b.item) {
+                (Some(x), Some(y)) if a.key.0 == Section::Tracks => compare_tracks(x, y),
+                (Some(x), Some(y)) if a.key.0 == Section::Footprints => compare_footprints(x, y),
+                (Some(x), Some(y)) if a.key.0 == Section::Zones => compare_zones_of(x, y),
+                (Some(x), Some(y)) if a.key.0 == Section::Points => compare_points_of(x, y),
+                (Some(x), Some(y))
+                    if a.key.0 == Section::Groups || a.key.0 == Section::Generators =>
+                {
+                    // `BOARD_ITEM::ptr_cmp`: the layers, then the UUID.
+                    a.layers
+                        .cmp(&b.layers)
+                        .then_with(|| file_uuid_or_key(x).cmp(&file_uuid_or_key(y)))
+                }
+                (Some(x), Some(y)) if a.key.0 == Section::Constraints => {
+                    file_uuid_or_key(x).cmp(&file_uuid_or_key(y))
+                }
+                (Some(x), Some(y)) => compare_drawings(x, y),
+                // A raw node has no drawing key to compare, so it stays where the file had it
+                // relative to the typed items of its kind.
+                (None, Some(_)) | (Some(_), None) => Ordering::Equal,
+                (None, None) => Ordering::Equal,
+            })
+        });
+    }
 
     // `(embedded_fonts yes|no)` is always written, then the board's files and those of its
     // footprints, in the order the footprints are written.
@@ -242,27 +258,44 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
     Ok(lf_sexpr::to_kicad_text(&Node::List(list)))
 }
 
+/// What the text being written is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// A file: what KiCad writes.
+    Save,
+    /// A saved file whose keys are written as UUIDs: see [`write_board_keyed`].
+    Keyed,
+    /// A replica: see [`write_board_transport`].
+    Replica,
+}
+
 thread_local! {
-    static TRANSPORT_IDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MODE: std::cell::Cell<Mode> = const { std::cell::Cell::new(Mode::Save) };
 }
 
-/// Whether the text being written is for transport: see [`write_board_transport`].
+/// Whether every arena key is written as its item's UUID: see [`write_board_keyed`].
 pub(crate) fn transport_ids() -> bool {
-    TRANSPORT_IDS.with(std::cell::Cell::get)
+    MODE.with(std::cell::Cell::get) != Mode::Save
 }
 
-/// Sets the transport mode and puts the old one back when dropped.
-struct TransportGuard(bool);
+/// Whether the text is for a replica, which reads the board as it is held rather than as a
+/// save and load would leave it: see [`write_board_transport`].
+pub(crate) fn replica_text() -> bool {
+    MODE.with(std::cell::Cell::get) == Mode::Replica
+}
+
+/// Sets the mode and puts the old one back when dropped.
+struct TransportGuard(Mode);
 
 impl TransportGuard {
-    fn on() -> TransportGuard {
-        TransportGuard(TRANSPORT_IDS.with(|t| t.replace(true)))
+    fn on(mode: Mode) -> TransportGuard {
+        TransportGuard(MODE.with(|t| t.replace(mode)))
     }
 }
 
 impl Drop for TransportGuard {
     fn drop(&mut self) {
-        TRANSPORT_IDS.with(|t| t.set(self.0));
+        MODE.with(|t| t.set(self.0));
     }
 }
 
@@ -283,10 +316,20 @@ pub(crate) fn as_written<'a>(item: &'a BoardItem, key: &ItemId) -> Cow<'a, Board
 /// key is written as its `(uuid ...)`, including items the file gave none (their key was made
 /// up when the file was read), pads and fields, and teardrop zones, which a saved file leaves
 /// the UUID out of. A reader of this text gets the same keys as `board` has. Never use it to
-/// save: a saved file must not carry UUIDs KiCad wouldn't write. The items are written in the
-/// writer's order, sorted as their file UUIDs sort.
+/// save: a saved file must not carry UUIDs KiCad wouldn't write. Nothing is sorted: the items
+/// are written in the board's order, a footprint's children and a group's members in theirs,
+/// so a reader of the text holds them in the same order.
 pub fn write_board_transport(board: &Board) -> Result<String, WriteError> {
-    let _guard = TransportGuard::on();
+    let _guard = TransportGuard::on(Mode::Replica);
+    write_board(board)
+}
+
+/// [`write_board`] with every item's arena key written as its `(uuid ...)`, as
+/// [`write_board_transport`] does, and otherwise the saved file: sorted, and with what a save
+/// changes when read back. For checking what a save would lose: a reader of this text gets
+/// the keys the board has now and the board a save and load would give.
+pub fn write_board_keyed(board: &Board) -> Result<String, WriteError> {
+    let _guard = TransportGuard::on(Mode::Keyed);
     write_board(board)
 }
 
@@ -305,7 +348,14 @@ pub fn item_to_sexpr_transport(board: &Board, id: &ItemId) -> Result<String, Wri
 /// footprint as [`item_to_sexpr_transport`] gives it, a pad or a field on its own, as the
 /// clipboard has it, carrying its key. An item KiCad writes nothing for gives an empty string.
 pub fn item_to_sexpr_in_transport(board: &Board, id: &ItemId) -> Result<String, WriteError> {
-    let _guard = TransportGuard::on();
+    let _guard = TransportGuard::on(Mode::Replica);
+    item_to_sexpr_in(board, id)
+}
+
+/// [`item_to_sexpr_in`] with the keys written as UUIDs, as [`write_board_keyed`] does for the
+/// whole board: the item as the saved file has it, under the keys the board has now.
+pub fn item_to_sexpr_in_keyed(board: &Board, id: &ItemId) -> Result<String, WriteError> {
+    let _guard = TransportGuard::on(Mode::Keyed);
     item_to_sexpr_in(board, id)
 }
 

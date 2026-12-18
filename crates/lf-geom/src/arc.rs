@@ -5,6 +5,7 @@
 //! Arc centre from three points, as KiCad computes it.
 
 use crate::angle::EdaAngle;
+use crate::maths;
 use crate::units::ki_round;
 use crate::vector::Vector2I;
 
@@ -49,7 +50,7 @@ pub fn angle_of_vector(x: f64, y: f64) -> EdaAngle {
     } else if x == -y {
         EdaAngle(if x >= 0.0 { -45.0 } else { 180.0 - 45.0 })
     } else {
-        EdaAngle::from_radians(y.atan2(x))
+        EdaAngle::from_radians(maths::atan2(y, x))
     }
 }
 
