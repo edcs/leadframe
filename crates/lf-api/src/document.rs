@@ -394,7 +394,8 @@ pub const WARN_EMBEDDED_FONT_NOT_SAVED: &str = "embedded_font_not_saved";
 /// key as the item's UUID, so items the file gave no UUID come back under the keys they have
 /// now rather than keys made up in a different read order. Each item's file UUID is then put
 /// back, so the comparison sees what a saved file holds. The transport text differs from the
-/// saved file only in those UUIDs, and writing it fails exactly when saving would.
+/// saved file only in those UUIDs and in the order of the items, which the comparison ignores,
+/// and writing it fails exactly when saving would.
 pub fn lossy_reason(board: &Board) -> Option<String> {
     let text = match lf_pcb_io::write_board_transport(board) {
         Ok(text) => text,

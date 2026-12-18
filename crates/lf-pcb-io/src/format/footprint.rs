@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), pcbnew/pcb_shape.cpp (rebakeFromTransform for a uniformly scaled ellipse), common/string_utils.cpp (StrNumCmp), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (a dimension in the format before 6.0) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. Under a non-uniform scale, ellipses sort by their library-frame values: KiCad's board-frame ellipse there comes from `decomposeBoardEllipse` or a tessellated polygon, which aren't ported. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none.
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (a dimension in the format before 6.0) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. Under a non-uniform scale, ellipses sort by their library-frame values: KiCad's board-frame ellipse there comes from `decomposeBoardEllipse` or a tessellated polygon, which aren't ported. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none. Text for a replica (`write_board_transport`) isn't sorted: the children and pads keep the footprint's order.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `footprint`: a footprint and everything it owns.
@@ -701,10 +701,14 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
                 });
             }
         }
-        // `std::set<PAD*, FOOTPRINT::cmp_pads>`.
-        let pads = stable_sort(pads, &|a: &(&Pad, ItemId), b: &(&Pad, ItemId)| {
-            cmp_pads(a, b, t)
-        });
+        // `std::set<PAD*, FOOTPRINT::cmp_pads>`. Text for transport keeps the footprint's order.
+        let pads = if crate::writer::transport_ids() {
+            pads
+        } else {
+            stable_sort(pads, &|a: &(&Pad, ItemId), b: &(&Pad, ItemId)| {
+                cmp_pads(a, b, t)
+            })
+        };
         for (pad, key) in pads {
             // For transport, a pad carries its arena key as its UUID.
             let node = if crate::writer::transport_ids() && pad.uuid != Some(key) {
@@ -740,7 +744,11 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
         })
         .collect();
     raw.append(&mut children);
-    let sorted = stable_sort(raw, &|a: &Child, b: &Child| cmp_children(a, b, t));
+    let sorted = if crate::writer::transport_ids() {
+        raw
+    } else {
+        stable_sort(raw, &|a: &Child, b: &Child| cmp_children(a, b, t))
+    };
     items.extend(sorted.into_iter().map(|c| c.node));
 
     // Variants: only what differs from the footprint itself.

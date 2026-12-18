@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_GROUP* ), format( const PCB_CONSTRAINT* )) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A group, a constraint or a member of a group without a UUID in the file writes none. A group written on its own, as on the clipboard, trusts its members, as KiCad does for a group that isn't on the board.
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A group, a constraint or a member of a group without a UUID in the file writes none. A group written on its own, as on the clipboard, trusts its members, as KiCad does for a group that isn't on the board. Text for a replica (`write_board_transport`) keeps the members in the group's order, unsorted.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `group` and `constraint`.
@@ -12,7 +12,7 @@ use super::eda_text::{format_custom_properties, format_uuid};
 use super::header::{boolean, list, sym, text};
 
 /// The member UUIDs as text, sorted as `wxArrayString::Sort` does. Members are arena keys; a
-/// save writes each member's file UUID, where a transport write keeps the key. With
+/// save writes each member's file UUID, where a transport write keeps the key, and the order. With
 /// `drop_dangling` and a board, a member no item has as its key is left out, as a group does;
 /// a generator writes every member.
 pub(super) fn sorted_member_ids(
@@ -39,7 +39,9 @@ pub(super) fn sorted_member_ids(
             file_uuid.unwrap_or(*m).as_string()
         })
         .collect();
-    ids.sort();
+    if !transport {
+        ids.sort();
+    }
     ids
 }
 

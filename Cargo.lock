@@ -1150,7 +1150,10 @@ version = "0.0.0"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
+ "lf-api",
  "lf-board",
+ "lf-commit",
+ "lf-connectivity",
  "lf-geom",
  "lf-inspect",
  "lf-pcb-io",
