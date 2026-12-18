@@ -317,7 +317,9 @@ impl Document {
                 to_json(&self.item_detail(&id, include_fill.unwrap_or(false), &at)?)?,
                 None,
             )),
-            command @ (Command::MoveFootprint { .. } | Command::RotateFootprint { .. }) => {
+            command @ (Command::MoveFootprint { .. }
+            | Command::RotateFootprint { .. }
+            | Command::MoveGroup { .. }) => {
                 let changes = self.stage(&command, &at)?;
                 self.commit(command.name(), changes, origin, &at)
             }
@@ -611,11 +613,11 @@ impl Document {
         let mut failure = None;
         for (index, command) in commands.iter().enumerate() {
             let step = match command {
-                Command::MoveFootprint { .. } | Command::RotateFootprint { .. } => {
-                    self.stage(command, at)
-                }
+                Command::MoveFootprint { .. }
+                | Command::RotateFootprint { .. }
+                | Command::MoveGroup { .. } => self.stage(command, at),
                 other => Err(ApiError::unsupported(format!(
-                    "{} can't go in a batch; only move_footprint and rotate_footprint can",
+                    "{} can't go in a batch; only move_footprint, rotate_footprint and move_group can",
                     other.name()
                 ))),
             };
@@ -676,6 +678,30 @@ impl Document {
                     board.set_footprint_orientation(&target, angle)
                 })
             }
+            Command::MoveGroup { id, dx, dy } => {
+                let target = self.resolve_group(id)?;
+                // A delta: only the Y sign of the frame applies, not its origin.
+                let sign = if at.resolved.frame().y_up { -1 } else { 1 };
+                let offset = Vector2I::new(coordinate("dx", *dx)?, sign * coordinate("dy", *dy)?);
+                // `moved_copies` finds the members (nested groups and footprints' children
+                // included) and refuses before anything is touched; the board is never
+                // changed here, the commit applies the copies.
+                let moved = self
+                    .board
+                    .moved_copies(&[target], offset)
+                    .map_err(|e| board_error(&e))?;
+                Ok(moved
+                    .into_iter()
+                    .filter_map(|(key, after)| {
+                        let before = self.board.item(&key)?.clone();
+                        (before != after).then_some(Change {
+                            id: key,
+                            before: Some(before),
+                            after: Some(after),
+                        })
+                    })
+                    .collect())
+            }
             other => Err(ApiError::internal(format!(
                 "{} is not an edit",
                 other.name()
@@ -732,6 +758,44 @@ impl Document {
                 view::kind_name(item)
             ))),
             None => Err(ApiError::not_found(format!("no item {id}"))),
+        }
+    }
+
+    /// A group by UUID or by a name only one group has.
+    fn resolve_group(&self, id: &str) -> Result<ItemId, ApiError> {
+        if Kiid::sniff_test(id)
+            && let Some(kiid) = Kiid::parse(id)
+        {
+            return match self.board.item(&kiid) {
+                Some(BoardItem::Group(_)) => Ok(kiid),
+                Some(item) => Err(ApiError::invalid(format!(
+                    "{id} is a {}, not a group",
+                    view::kind_name(item)
+                ))),
+                None => Err(ApiError::not_found(format!("no item has the UUID {id}"))),
+            };
+        }
+        let matches: Vec<ItemId> = self
+            .board
+            .items()
+            .filter_map(|(key, item)| match item {
+                BoardItem::Group(g) if g.name == id => Some(*key),
+                _ => None,
+            })
+            .collect();
+        match matches.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(ApiError::not_found(format!(
+                "no group has the UUID or name {id:?}"
+            ))),
+            many => Err(ApiError::invalid(format!(
+                "{} groups are named {id:?}; use a UUID: {}",
+                many.len(),
+                many.iter()
+                    .map(|k| k.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
         }
     }
 

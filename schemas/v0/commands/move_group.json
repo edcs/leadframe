@@ -1,0 +1,103 @@
+{
+  "$defs": {
+    "Frame": {
+      "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/FrameOrigin",
+          "default": "page",
+          "description": "Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres."
+        },
+        "y_up": {
+          "default": false,
+          "description": "Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "FrameOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedOrigin"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
+    },
+    "NamedOrigin": {
+      "description": "A named origin, as the interface spells it.",
+      "enum": [
+        "page",
+        "aux",
+        "grid"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Move a group and everything in it by (`dx`, `dy`), in millimetres in the envelope's `frame`: a delta, so the Y sign follows the frame (with `y_up`, a positive `dy` moves the members up the page). Members in nested groups move too, each once; a footprint carries its pads and other children, and a zone moves with its fills. A zone inside a footprint loses its fill, as in KiCad. One undo step. Returns the new revision and the changed items. Errors: `not_found` (no such group), `invalid_argument` (the id names something that isn't a group, several groups share the name, a delta that isn't finite, or a move that would carry any member beyond ±2147.483647 mm of the page's corner, which changes nothing), `unsupported`, `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "move_group",
+      "type": "string"
+    },
+    "dx": {
+      "description": "The shift along X in millimetres, in the request's frame.",
+      "format": "double",
+      "type": "number"
+    },
+    "dy": {
+      "description": "The shift along Y in millimetres, in the request's frame.",
+      "format": "double",
+      "type": "number"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "frame": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Frame"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The coordinate frame for the command's coordinates, in and out: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates."
+    },
+    "id": {
+      "description": "A group's UUID or its name. A name that several groups share is `invalid_argument`; use the UUID.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "id",
+    "dx",
+    "dy"
+  ],
+  "title": "move_group",
+  "type": "object"
+}

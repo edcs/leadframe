@@ -44,7 +44,13 @@
       "schema": "commands/rotate_footprint.json"
     },
     {
-      "description": "Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
+      "description": "Move a group and everything in it by (`dx`, `dy`), in millimetres in the envelope's `frame`: a delta, so the Y sign follows the frame (with `y_up`, a positive `dy` moves the members up the page). Members in nested groups move too, each once; a footprint carries its pads and other children, and a zone moves with its fills. A zone inside a footprint loses its fill, as in KiCad. One undo step. Returns the new revision and the changed items. Errors: `not_found` (no such group), `invalid_argument` (the id names something that isn't a group, several groups share the name, a delta that isn't finite, or a move that would carry any member beyond ±2147.483647 mm of the page's corner, which changes nothing), `unsupported`, `revision_mismatch`.",
+      "name": "move_group",
+      "result": "results/mutation.json",
+      "schema": "commands/move_group.json"
+    },
+    {
+      "description": "Apply `move_footprint`, `rotate_footprint` and `move_group` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
       "name": "batch",
       "result": "results/mutation.json",
       "schema": "commands/batch.json"

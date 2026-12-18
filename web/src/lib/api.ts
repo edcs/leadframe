@@ -26,7 +26,7 @@ export type Area = BoxMm | {
 };
 
 /**
- * Apply `move_footprint` and `rotate_footprint` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.
+ * Apply `move_footprint`, `rotate_footprint` and `move_group` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.
  */
 export type BatchCommand = {
   /**
@@ -35,7 +35,7 @@ export type BatchCommand = {
   board?: string | null;
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint` and `rotate_footprint` only, at most 1000 of them.
+   * The commands, applied in order: `move_footprint`, `rotate_footprint` and `move_group` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -49,7 +49,7 @@ export type BatchCommand = {
 };
 
 /**
- * A command that can go in a batch: `move_footprint` or `rotate_footprint`.
+ * A command that can go in a batch: `move_footprint`, `rotate_footprint` or `move_group`.
  */
 export type BatchStep = {
   command: "move_footprint";
@@ -73,6 +73,20 @@ export type BatchStep = {
   command: "rotate_footprint";
   /**
    * A UUID, or a reference designator such as `U3`.
+   */
+  id: string;
+} | {
+  command: "move_group";
+  /**
+   * The shift along X in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The shift along Y in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * A group's UUID or its name.
    */
   id: string;
 };
@@ -252,7 +266,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = BatchCommand | BoardOutlineCommand | BoardSummaryCommand | FindItemsCommand | GetItemCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | MeasureCommand | MoveFootprintCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | UndoCommand;
+export type Command = BatchCommand | BoardOutlineCommand | BoardSummaryCommand | FindItemsCommand | GetItemCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | UndoCommand;
 
 /**
  * A footprint's courtyard on each side.
@@ -352,9 +366,23 @@ export type Envelope = ({
    */
   id: string;
 } | {
+  command: "move_group";
+  /**
+   * The shift along X in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The shift along Y in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * A group's UUID or its name. A name that several groups share is `invalid_argument`; use the UUID.
+   */
+  id: string;
+} | {
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint` and `rotate_footprint` only, at most 1000 of them.
+   * The commands, applied in order: `move_footprint`, `rotate_footprint` and `move_group` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -1119,6 +1147,37 @@ export type MoveFootprintCommand = {
    * The anchor's Y in millimetres, in the request's frame.
    */
   y: number;
+};
+
+/**
+ * Move a group and everything in it by (`dx`, `dy`), in millimetres in the envelope's `frame`: a delta, so the Y sign follows the frame (with `y_up`, a positive `dy` moves the members up the page). Members in nested groups move too, each once; a footprint carries its pads and other children, and a zone moves with its fills. A zone inside a footprint loses its fill, as in KiCad. One undo step. Returns the new revision and the changed items. Errors: `not_found` (no such group), `invalid_argument` (the id names something that isn't a group, several groups share the name, a delta that isn't finite, or a move that would carry any member beyond ±2147.483647 mm of the page's corner, which changes nothing), `unsupported`, `revision_mismatch`.
+ */
+export type MoveGroupCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "move_group";
+  /**
+   * The shift along X in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The shift along Y in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * A group's UUID or its name. A name that several groups share is `invalid_argument`; use the UUID.
+   */
+  id: string;
 };
 
 /**

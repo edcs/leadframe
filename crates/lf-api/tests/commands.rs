@@ -1545,3 +1545,416 @@ fn an_unedited_save_writes_rebuilt_generated_tables() {
     assert!(saved.contains("\"1.14 mm\""), "the saved chart");
     assert_eq!(chart_texts(board(&ws)).1[5], "1.14");
 }
+
+// Group moves.
+
+const GROUPS: &str = "group_placement";
+
+/// A workspace over a scratch copy of the board whose groups hold footprints and filled zones.
+fn opened_groups(name: &str) -> Workspace {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/downgrade/regressions/group_placement");
+    let file = format!("{GROUPS}.kicad_pcb");
+    std::fs::copy(src.join(&file), dir.join(&file)).unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(&mut ws, Command::OpenBoard { path: file }).unwrap();
+    ws
+}
+
+fn group_move(id: &str, dx: f64, dy: f64) -> Command {
+    Command::MoveGroup {
+        id: id.into(),
+        dx,
+        dy,
+    }
+}
+
+/// Every item on the board, by key.
+fn snapshot(ws: &Workspace) -> Vec<(lf_board::ItemId, BoardItem)> {
+    board(ws)
+        .items()
+        .map(|(k, item)| (*k, item.clone()))
+        .collect()
+}
+
+/// The members of the group, at any depth, apart from groups.
+fn members_of(ws: &Workspace, name: &str) -> Vec<lf_board::ItemId> {
+    let b = board(ws);
+    let (root, _) = b
+        .items()
+        .find(|(_, i)| matches!(i, BoardItem::Group(g) if g.name == name))
+        .expect("group");
+    let mut out = Vec::new();
+    let mut stack = vec![*root];
+    while let Some(k) = stack.pop() {
+        let item = b.item(&k).unwrap();
+        if matches!(item, BoardItem::Group(_)) {
+            stack.extend(Board::member_uuids(item));
+        } else {
+            out.push(k);
+        }
+    }
+    out
+}
+
+#[test]
+fn move_group_moves_every_member() {
+    let mut ws = opened_groups("move_group_members");
+    let before = snapshot(&ws);
+    let members = members_of(&ws, "SourceB");
+    assert!(members.len() >= 2);
+    let rev = revision(&ws);
+    let result = run(&mut ws, group_move("SourceB", 1.5, -2.0)).unwrap();
+    assert_eq!(revision(&ws), rev + 1);
+    assert_eq!(result["revision"], rev + 1);
+    let changed: Vec<&str> = result["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    for m in &members {
+        assert!(changed.contains(&m.to_string().as_str()), "{m} changed");
+        let old = &before.iter().find(|(k, _)| k == m).unwrap().1;
+        assert_ne!(board(&ws).item(m).unwrap(), old, "{m} moved");
+    }
+    // Nothing outside the group moved.
+    for (k, old) in &before {
+        if !members.contains(k) {
+            assert_eq!(board(&ws).item(k).unwrap(), old);
+        }
+    }
+    for (k, old) in &before {
+        if let (BoardItem::Footprint(a), Some(BoardItem::Footprint(b))) = (old, board(&ws).item(k))
+            && members.contains(k)
+        {
+            assert_eq!(
+                b.position(),
+                a.position() + Vector2I::new(1_500_000, -2_000_000)
+            );
+        }
+    }
+}
+
+#[test]
+fn move_group_is_one_undo_step() {
+    let mut ws = opened_groups("move_group_undo");
+    let before = snapshot(&ws);
+    // SourceA holds a filled zone in the fixture.
+    let name = "SourceA";
+    let members = members_of(&ws, name);
+    assert!(
+        members.iter().any(|k| {
+            matches!(board(&ws).item(k), Some(BoardItem::Zone(z)) if !z.filled.is_empty())
+        }),
+        "the fixture's SourceA holds a filled zone"
+    );
+    let rev = revision(&ws);
+    run(&mut ws, group_move(name, 3.0, 4.0)).unwrap();
+    assert_ne!(snapshot(&ws), before);
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(
+        snapshot(&ws),
+        before,
+        "one undo restores every member and fill"
+    );
+    // Undo is a revision of its own, not a return to the old one.
+    assert_eq!(revision(&ws), rev + 2);
+    run(&mut ws, Command::Redo).unwrap();
+    assert_ne!(snapshot(&ws), before);
+}
+
+#[test]
+fn move_group_y_up_frame() {
+    let mut ws = opened_groups("move_group_y_up");
+    let members = members_of(&ws, "SourceB");
+    let fp = members
+        .iter()
+        .find(|k| matches!(board(&ws).item(k), Some(BoardItem::Footprint(_))))
+        .copied()
+        .expect("a footprint in the group");
+    let at = |ws: &Workspace| match board(ws).item(&fp) {
+        Some(BoardItem::Footprint(f)) => f.position(),
+        _ => unreachable!(),
+    };
+    let start = at(&ws);
+    let envelope: Envelope = serde_json::from_value(json!({
+        "command": "move_group", "id": "SourceB", "dx": 1.0, "dy": 2.0,
+        "frame": { "origin": "aux", "y_up": true }
+    }))
+    .unwrap();
+    ws.execute(envelope, agent()).unwrap();
+    // Up the page is smaller Y in board units, whatever the frame's origin.
+    assert_eq!(at(&ws), start + Vector2I::new(1_000_000, -2_000_000));
+}
+
+#[test]
+fn move_group_unknown_is_not_found() {
+    let mut ws = opened_groups("move_group_unknown");
+    assert_eq!(
+        code(run(&mut ws, group_move("Nope", 1.0, 1.0))),
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        code(run(
+            &mut ws,
+            group_move("00000000-0000-4000-8000-000000000000", 1.0, 1.0)
+        )),
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        code(run(&mut ws, group_move("SourceB", f64::NAN, 1.0))),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        code(run(&mut ws, group_move("SourceB", 1.0, f64::INFINITY))),
+        ErrorCode::InvalidArgument
+    );
+    // A move off the board's range is refused and changes nothing.
+    let rev = revision(&ws);
+    assert_eq!(
+        code(run(&mut ws, group_move("SourceB", 2000.0, 0.0))),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(revision(&ws), rev);
+}
+
+#[test]
+fn move_group_goes_in_a_batch() {
+    let mut ws = opened_groups("move_group_batch");
+    let before = snapshot(&ws);
+    run(
+        &mut ws,
+        Command::Batch {
+            commands: vec![
+                group_move("SourceA", 1.0, 0.0),
+                group_move("SourceB", 0.0, 1.0),
+            ],
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(snapshot(&ws), before);
+}
+
+/// A workspace over a scratch copy of `dir/stem.kicad_pcb` with `extra` (group text) added
+/// before the closing parenthesis.
+fn opened_with(name: &str, dir: &str, stem: &str, extra: &str) -> Workspace {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad")
+        .join(dir);
+    let text = std::fs::read_to_string(src.join(format!("{stem}.kicad_pcb"))).unwrap();
+    let close = text.rfind("\n)").unwrap();
+    let edited = format!("{}\n{extra}{}", &text[..close], &text[close..]);
+    std::fs::write(root.join(format!("{stem}.kicad_pcb")), edited).unwrap();
+    let mut ws = Workspace::new(&root);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: format!("{stem}.kicad_pcb"),
+        },
+    )
+    .unwrap();
+    ws
+}
+
+const ZONE_FP: &str = "stitch_fp_rulearea";
+const GROUP_DIR: &str = "qa/data/downgrade/regressions/group_placement";
+
+#[test]
+fn move_group_by_nothing_changes_nothing() {
+    let mut ws = opened_groups("move_group_nothing");
+    let rev = revision(&ws);
+    let before = snapshot(&ws);
+    let result = run(&mut ws, group_move("SourceB", 0.0, 0.0)).unwrap();
+    assert_eq!(result["changed"].as_array().unwrap().len(), 0);
+    // Under a nanometre rounds to no move at all.
+    run(&mut ws, group_move("SourceB", 0.000_000_4, -0.000_000_4)).unwrap();
+    assert_eq!(revision(&ws), rev);
+    assert_eq!(snapshot(&ws), before);
+}
+
+#[test]
+fn move_group_moves_nested_groups() {
+    let extra = "\t(group \"Outer\"\n\t\t(uuid \"0a0a0a0a-1111-4222-8333-444444444444\")\n\t\t(members \"6d2490a2-d7f1-4e30-a8cf-a25780be7623\" \"ef72d5e7-400b-4916-8e66-fcd328854629\")\n\t)\n";
+    let mut ws = opened_with("move_group_nested", GROUP_DIR, GROUPS, extra);
+    let before = snapshot(&ws);
+    let mut inner = members_of(&ws, "SourceA");
+    inner.extend(members_of(&ws, "SourceB"));
+    run(&mut ws, group_move("Outer", 2.0, 1.0)).unwrap();
+    assert_eq!(members_of(&ws, "Outer").len(), inner.len());
+    for m in &inner {
+        let old = &before.iter().find(|(k, _)| k == m).unwrap().1;
+        assert_ne!(board(&ws).item(m).unwrap(), old, "{m} moved");
+    }
+    for (k, old) in &before {
+        if !inner.contains(k) {
+            assert_eq!(board(&ws).item(k).unwrap(), old);
+        }
+    }
+}
+
+#[test]
+fn move_group_refuses_what_is_not_a_group() {
+    let mut ws = opened_groups("move_group_not_group");
+    // A footprint's UUID.
+    let err = run(
+        &mut ws,
+        group_move("a92c0079-d2f9-4495-a5c1-644cce7d3fdf", 1.0, 1.0),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("not a group"), "{}", err.message);
+}
+
+#[test]
+fn move_group_refuses_a_shared_name() {
+    let extra = "\t(group \"SourceA\"\n\t\t(uuid \"0b0b0b0b-1111-4222-8333-444444444444\")\n\t\t(members \"a92c0079-d2f9-4495-a5c1-644cce7d3fdf\")\n\t)\n";
+    let mut ws = opened_with("move_group_shared_name", GROUP_DIR, GROUPS, extra);
+    let rev = revision(&ws);
+    let err = run(&mut ws, group_move("SourceA", 1.0, 1.0)).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(
+        err.message.contains("6d2490a2-d7f1-4e30-a8cf-a25780be7623"),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message.contains("0b0b0b0b-1111-4222-8333-444444444444"),
+        "{}",
+        err.message
+    );
+    assert_eq!(revision(&ws), rev);
+    // The UUID still names one.
+    run(
+        &mut ws,
+        group_move("0b0b0b0b-1111-4222-8333-444444444444", 1.0, 1.0),
+    )
+    .unwrap();
+}
+
+#[test]
+fn move_group_reports_a_footprints_zones() {
+    let probe = opened_with("move_group_zone_probe", "qa/data/pcbnew", ZONE_FP, "");
+    let fp = board(&probe)
+        .items()
+        .find_map(|(k, i)| match i {
+            BoardItem::Footprint(f) if !f.zones.is_empty() => Some((*k, f.zones.clone())),
+            _ => None,
+        })
+        .expect("a footprint with a zone");
+    let extra = format!(
+        "\t(group \"Z\"\n\t\t(uuid \"0d0d0d0d-1111-4222-8333-444444444444\")\n\t\t(members \"{}\")\n\t)\n",
+        fp.0
+    );
+    let mut ws = opened_with("move_group_zone", "qa/data/pcbnew", ZONE_FP, &extra);
+    let zone_before = board(&ws).item(&fp.1[0]).unwrap().clone();
+    let fp_before = board(&ws).item(&fp.0).unwrap().clone();
+    let result = run(&mut ws, group_move("Z", 2.0, 2.0)).unwrap();
+    assert!(
+        result["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == fp.0.to_string()),
+        "the footprint, with its zone, is in the change set"
+    );
+    // The zone sits in the footprint's frame, so the footprint is what moves; it stays unfilled.
+    assert_ne!(board(&ws).item(&fp.0).unwrap(), &fp_before);
+    assert!(
+        matches!(board(&ws).item(&fp.1[0]), Some(BoardItem::Zone(z)) if z.filled.values().all(|p| p.polys.is_empty()))
+    );
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(board(&ws).item(&fp.0).unwrap(), &fp_before);
+    assert_eq!(board(&ws).item(&fp.1[0]).unwrap(), &zone_before);
+}
+
+#[test]
+fn move_group_carries_the_rebuilt_drill_chart() {
+    let (probe, _) = kitchen_sink("move_group_chart_probe");
+    let jp1 = lf_api::resolve_footprint(board(&probe), "JP1").unwrap();
+    let (chart_id, _) = chart_texts(board(&probe));
+    let extra = format!(
+        "\t(group \"G\"\n\t\t(uuid \"0e0e0e0e-1111-4222-8333-444444444444\")\n\t\t(members \"{jp1}\")\n\t)\n"
+    );
+    let mut ws = opened_with(
+        "move_group_chart",
+        "qa/data/pcbnew",
+        "api_kitchen_sink",
+        &extra,
+    );
+    let result = run(&mut ws, group_move("G", 5.0, 5.0)).unwrap();
+    let ids: Vec<&str> = result["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        ids.contains(&chart_id.as_str()),
+        "the rebuilt chart is in the change set"
+    );
+    assert_eq!(chart_texts(board(&ws)).1[3], "0.30 mm");
+}
+
+/// Times `move_group` over every footprint of a large board: `LEADFRAME_BENCH_BOARD` names a
+/// `.kicad_pcb`. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "a timing run, not a check"]
+fn move_group_timing_on_a_large_board() {
+    let Ok(src) = std::env::var("LEADFRAME_BENCH_BOARD") else {
+        return;
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-api/bench");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = std::fs::read_to_string(&src).unwrap();
+    let mut uuids = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if line.starts_with("\t(footprint ") {
+            for next in lines.by_ref() {
+                if let Some(rest) = next.strip_prefix("\t\t(uuid \"") {
+                    uuids.push(rest.trim_end_matches("\")").to_string());
+                    break;
+                }
+            }
+        }
+    }
+    let members: Vec<String> = uuids.iter().map(|u| format!("\"{u}\"")).collect();
+    let group = format!(
+        "\t(group \"everything\"\n\t\t(uuid \"11111111-2222-4333-8444-555555555555\")\n\t\t(members {})\n\t)\n",
+        members.join(" ")
+    );
+    let close = text.rfind("\n)").unwrap();
+    let mut out = text[..close + 1].to_string();
+    out.push_str(&group);
+    out.push_str(&text[close + 1..]);
+    std::fs::write(dir.join("bench.kicad_pcb"), out).unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "bench.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        run(&mut ws, group_move("everything", 1.0, 1.0)).unwrap();
+        times.push(start.elapsed());
+    }
+    println!("{} footprints, move_group: {times:?}", uuids.len());
+}
