@@ -270,6 +270,8 @@ pub struct Inspector {
     /// Each footprint's children, as the index last saw them.
     children: FxHashMap<ItemId, Vec<ItemId>>,
     entries: FxHashMap<ItemId, Entry>,
+    /// The drill maps among `entries`, so a footprint's move needn't search them all.
+    drill_maps: FxHashSet<ItemId>,
     footprints: FxHashMap<ItemId, FootprintCache>,
     zones: FxHashMap<ItemId, ZoneCache>,
     grid: Grid,
@@ -303,6 +305,7 @@ impl Inspector {
             owners: FxHashMap::default(),
             children: FxHashMap::default(),
             entries: FxHashMap::default(),
+            drill_maps: FxHashSet::default(),
             footprints: FxHashMap::default(),
             zones: FxHashMap::default(),
             grid: Grid::new(IU_PER_MM),
@@ -319,6 +322,7 @@ impl Inspector {
         self.owners = footprint_owners(board).into_iter().collect();
         self.children.clear();
         self.entries.clear();
+        self.drill_maps.clear();
         self.footprints.clear();
         self.zones.clear();
         self.group_members.clear();
@@ -451,10 +455,10 @@ impl Inspector {
         edges = edges || self.touches_edge_cuts(&footprints, &top_level);
         if edges {
             let maps: Vec<ItemId> = self
-                .entries
+                .drill_maps
                 .iter()
-                .filter(|(id, e)| e.kind == "drill_map" && !top_level.contains(*id))
-                .map(|(id, _)| *id)
+                .filter(|id| !top_level.contains(*id))
+                .copied()
                 .collect();
             for id in maps {
                 self.remove_entry(&id);
@@ -618,6 +622,7 @@ impl Inspector {
 
     fn remove_entry(&mut self, id: &ItemId) {
         self.entries.remove(id);
+        self.drill_maps.remove(id);
         for member in self.group_members.remove(id).unwrap_or_default() {
             if self.group_parent.get(&member) == Some(id) {
                 self.group_parent.remove(&member);
@@ -744,6 +749,9 @@ impl Inspector {
             Some(BoardItem::DrillMap(map)) => bbox_union(bbox, drill_map_marks_box(board, map)),
             _ => bbox,
         };
+        if matches!(board.item(id), Some(BoardItem::DrillMap(_))) {
+            self.drill_maps.insert(*id);
+        }
         self.entries.insert(
             *id,
             Entry {

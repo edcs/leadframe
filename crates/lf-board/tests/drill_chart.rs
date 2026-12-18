@@ -1010,3 +1010,42 @@ fn modern_metadata_chart_is_laid_out_as_kicad_lays_it_out() {
         Vector2I::new(37_877_718, 56_893_589)
     );
 }
+
+/// Finding the generated tables uses the arena's own record of the drill charts, so a chart
+/// added, swapped for another item or removed has to leave that record right.
+#[test]
+fn a_refresh_finds_exactly_the_charts_on_the_board() {
+    let mut board = build_holes();
+    assert_eq!(board.refresh_generated_tables(), 0, "no chart yet");
+    let id = add_chart(&mut board, new_chart(PcbLayerId::F_CU));
+    assert_eq!(
+        board.refresh_generated_tables(),
+        1,
+        "an added chart is found"
+    );
+
+    // A chart swapped for a via is no chart; swapped back, it is one again.
+    let chart = board.remove_item(&id).unwrap();
+    assert_eq!(
+        board.refresh_generated_tables(),
+        0,
+        "a removed chart is gone"
+    );
+    board.add_item(id, chart).unwrap();
+    let via = Via::default();
+    board
+        .replace_item(&id, BoardItem::Via(Box::new(via)))
+        .unwrap();
+    assert!(!board.has_stale_generated_tables());
+    assert_eq!(
+        board.refresh_generated_tables(),
+        0,
+        "a replaced chart is gone"
+    );
+    let fresh = BoardItem::DrillChart(Box::new(new_chart(PcbLayerId::F_CU)));
+    board.replace_item(&id, fresh).unwrap();
+    assert!(
+        board.has_stale_generated_tables(),
+        "a chart swapped in is found"
+    );
+}

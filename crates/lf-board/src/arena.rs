@@ -5,7 +5,7 @@
 //! The item arena. KiCad's BOARD owns its items through pointer containers and items point at
 //! each other. Here every typed item lives in one map keyed by its KIID, and links are IDs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{BoardItem, ItemId};
 
@@ -13,6 +13,9 @@ use crate::{BoardItem, ItemId};
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Arena {
     items: BTreeMap<ItemId, BoardItem>,
+    /// The IDs of the drill charts, so finding the generated tables doesn't search every item.
+    /// Callers must not change an item's kind through `get_mut` (or `Board::item_mut`): use `replace`, which keeps this set right.
+    charts: BTreeSet<ItemId>,
 }
 
 impl Arena {
@@ -37,6 +40,7 @@ impl Arena {
         if self.items.contains_key(&id) {
             return Err(item);
         }
+        self.track(&id, &item);
         self.items.insert(id, item);
         Ok(())
     }
@@ -44,13 +48,31 @@ impl Arena {
     /// Swaps the item stored under an existing ID and returns the old one. An ID that isn't in
     /// the arena is left absent and gives `None`.
     pub fn replace(&mut self, id: &ItemId, item: BoardItem) -> Option<BoardItem> {
-        self.items
-            .get_mut(id)
-            .map(|slot| std::mem::replace(slot, item))
+        let slot = self.items.get_mut(id)?;
+        let is_chart = matches!(item, BoardItem::DrillChart(_));
+        let old = std::mem::replace(slot, item);
+        if is_chart {
+            self.charts.insert(*id);
+        } else {
+            self.charts.remove(id);
+        }
+        Some(old)
     }
 
     pub fn remove(&mut self, id: &ItemId) -> Option<BoardItem> {
+        self.charts.remove(id);
         self.items.remove(id)
+    }
+
+    /// The IDs of the drill charts, in ID order.
+    pub fn drill_chart_ids(&self) -> impl Iterator<Item = &ItemId> {
+        self.charts.iter()
+    }
+
+    fn track(&mut self, id: &ItemId, item: &BoardItem) {
+        if matches!(item, BoardItem::DrillChart(_)) {
+            self.charts.insert(*id);
+        }
     }
 
     pub fn len(&self) -> usize {

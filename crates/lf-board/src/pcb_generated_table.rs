@@ -565,12 +565,16 @@ impl GeneratedLayout<'_> {
 impl Board {
     /// The generated tables on the board, in board order.
     fn generated_table_ids(&self) -> Vec<ItemId> {
+        // The arena keeps the tables' IDs: looking up every child costs a tree search each,
+        // which on a board with many tracks is most of a move's time.
+        let tables: Vec<ItemId> = self.arena().drill_chart_ids().copied().collect();
+        if tables.is_empty() {
+            return tables;
+        }
         self.children
             .iter()
             .filter_map(|c| match c {
-                BoardChild::Item(id) => {
-                    matches!(self.item(id), Some(BoardItem::DrillChart(_))).then_some(*id)
-                }
+                BoardChild::Item(id) => tables.contains(id).then_some(*id),
                 _ => None,
             })
             .collect()
