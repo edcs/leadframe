@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/board_stackup_manager/board_stackup.cpp (BOARD_STACKUP_ITEM, DIELECTRIC_PRMS, BOARD_STACKUP: constructors, BuildDefaultStackupList, BuildBoardThicknessFromStackup, IsPrmSpecified), pcbnew/board_stackup_manager/board_stackup.h, pcbnew/board_stackup_manager/stackup_predefined_prms.h @ 2608f6001b
-// Deliberate differences: the stackup item's `m_LayerName` (never read or written by a board file), the protobuf serialisation, the layer-distance and drill-depth queries and `SynchronizeWithBoard` aren't ported. A dielectric sub-layer's parameters live in `DielectricPrms` as in KiCad; the setters ignore an out-of-range sub-layer index as KiCad's do. `BuildDefaultStackupList` takes the layer table, board thickness and copper layer count that `BOARD_DESIGN_SETTINGS` would supply. The `_HKI` type names are stored untranslated, as KiCad stores them.
+// Ported from KiCad: pcbnew/board_stackup_manager/board_stackup.cpp (BOARD_STACKUP_ITEM, DIELECTRIC_PRMS, BOARD_STACKUP: constructors, BuildDefaultStackupList, BuildBoardThicknessFromStackup, IsPrmSpecified, GetLayerDistance), pcbnew/board.cpp (BOARD::GetStackupOrDefault), pcbnew/board_stackup_manager/board_stackup.h, pcbnew/board_stackup_manager/stackup_predefined_prms.h @ 2608f6001b
+// Deliberate differences: the stackup item's `m_LayerName` (never read or written by a board file), the protobuf serialisation, the drill-depth query and `SynchronizeWithBoard` aren't ported. A dielectric sub-layer's parameters live in `DielectricPrms` as in KiCad; the setters ignore an out-of-range sub-layer index as KiCad's do. `BuildDefaultStackupList` takes the layer table, board thickness and copper layer count that `BOARD_DESIGN_SETTINGS` would supply. The `_HKI` type names are stored untranslated, as KiCad stores them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lf_geom::mm_to_iu;
@@ -325,6 +325,51 @@ impl Default for BoardStackup {
 }
 
 impl BoardStackup {
+    /// `GetLayerDistance`: the thickness between two copper layers, an inner copper layer
+    /// counting half its own.
+    pub fn layer_distance(&self, first: PcbLayerId, second: PcbLayerId) -> i32 {
+        let (mut first, mut second) = (first, second);
+        if first == second {
+            return 0;
+        }
+        // B.Cu is always the last copper layer but doesn't have the last numerical value.
+        if second != PcbLayerId::B_CU && (second.0 < first.0 || first == PcbLayerId::B_CU) {
+            std::mem::swap(&mut first, &mut second);
+        }
+        let outer = |l: PcbLayerId| l == PcbLayerId::F_CU || l == PcbLayerId::B_CU;
+        let mut total: i32 = 0;
+        let mut start = false;
+        let mut half = false;
+        for item in &self.items {
+            // UNDEFINED for dielectrics.
+            let layer = item.layer_id;
+            if layer != PcbLayerId::UNDEFINED && !layer.is_copper() {
+                continue;
+            }
+            if !start && layer != PcbLayerId::UNDEFINED && layer == first {
+                start = true;
+                // Only half of each inner copper layer counts.
+                if !outer(first) {
+                    half = true;
+                }
+            } else if !start {
+                continue;
+            }
+            if start && layer != PcbLayerId::UNDEFINED && layer == second && !outer(second) {
+                half = true;
+            }
+            for sub in 0..item.sublayers_count() {
+                let t = item.thickness(sub);
+                total = total.wrapping_add(if half { t / 2 } else { t });
+            }
+            half = false;
+            if layer != PcbLayerId::UNDEFINED && layer == second {
+                break;
+            }
+        }
+        total
+    }
+
     /// `GetCount`.
     pub fn count(&self) -> usize {
         self.items.len()
@@ -439,6 +484,21 @@ impl BoardStackup {
         self.has_dielectric_constraints = source.has_dielectric_constraints;
         self.edge_plating = source.edge_plating;
         self.finish_type = source.finish_type.clone();
+    }
+}
+
+impl crate::Board {
+    /// `BOARD::GetStackupOrDefault`: the stackup the file gave, or the default one for the
+    /// board's layers.
+    pub fn stackup_or_default(&self) -> BoardStackup {
+        let bds = &self.design_settings;
+        if bds.has_stackup {
+            return bds.stackup.clone();
+        }
+        let mut stackup = BoardStackup::default();
+        stackup.items.clear();
+        stackup.build_default_stackup_list(&self.layers, bds.board_thickness, &bds.stackup);
+        stackup
     }
 }
 

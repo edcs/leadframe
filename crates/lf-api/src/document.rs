@@ -15,7 +15,7 @@ use lf_board::{Board, BoardChild, BoardItem, EmbeddedFileType, ItemId, ProjectSe
 use lf_commit::History;
 use lf_geom::EdaAngle;
 use lf_inspect::Inspector;
-use lf_pcb_io::{WriteError, read_board, read_board_reporting, write_board};
+use lf_pcb_io::{WriteError, read_board, read_board_reporting, save_board};
 use sha2::{Digest, Sha256};
 
 use crate::error::{ApiError, ErrorCode};
@@ -282,7 +282,8 @@ impl Document {
                 format!("saving would lose data: {reason}"),
             ));
         }
-        let text = write_board(&self.board).map_err(|e| match e {
+        // As `BOARD_LOADER::SaveBoard`: the file's generated tables say what the board says.
+        let text = save_board(&self.board).map_err(|e| match e {
             WriteError::Lossy { .. } => ApiError::new(ErrorCode::LossySave, e.to_string()),
             _ => ApiError::internal(format!("the board can't be written: {e}")),
         })?;

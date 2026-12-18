@@ -589,3 +589,65 @@ fn a_group_member_is_its_key_even_when_another_item_has_its_uuid() {
     revert(&mut b, &removal).unwrap();
     assert_eq!(b.item(&id(2)), original.item(&id(2)));
 }
+
+/// A board with a 0.3 mm via and a drill chart built for it.
+fn board_with_chart() -> (Board, ItemId, ItemId) {
+    let mut board = lf_pcb_io::read_board(
+        "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")
+  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (39 \"User.1\" user))
+  (via (at 0 0) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (uuid \"00000000-0000-0000-0000-0000000000d1\")))",
+    )
+    .unwrap();
+    let via = Kiid::parse("00000000-0000-0000-0000-0000000000d1").unwrap();
+    let chart_id = Kiid::parse("00000000-0000-0000-0000-00000000c4a7").unwrap();
+    let mut chart = lf_board::DrillChart::default();
+    chart.table.set_layer(lf_board::PcbLayerId::USER_1);
+    chart.table.uuid = Some(chart_id);
+    chart.rebuild_cells(&board);
+    board
+        .add_item(chart_id, BoardItem::DrillChart(Box::new(chart)))
+        .unwrap();
+    (board, via, chart_id)
+}
+
+fn chart_cell(board: &Board, id: &ItemId, row: i32, col: i32) -> String {
+    match board.item(id) {
+        Some(BoardItem::DrillChart(c)) => {
+            c.table.cell(row, col).unwrap().text_box.text.text.clone()
+        }
+        _ => panic!("no chart"),
+    }
+}
+
+/// `OnModify` and `BOARD_COMMIT::Revert`: a commit that changes a hole rebuilds the chart, the
+/// rebuilt chart joins the commit, and undo and redo take it back and forth.
+#[test]
+fn a_commit_rebuilds_generated_tables_and_undo_restores_them() {
+    let (mut board, via, chart) = board_with_chart();
+    let diameter = |board: &Board| chart_cell(board, &chart, 1, 1);
+    assert_eq!(diameter(&board), "0.300 mm");
+
+    let Some(BoardItem::Via(v)) = board.item(&via) else {
+        panic!("no via");
+    };
+    let mut wider = (**v).clone();
+    wider.set_drill(400_000);
+    let mut history = History::default();
+    let edit = Commit::modify(&board, &via, BoardItem::Via(Box::new(wider))).unwrap();
+    history.commit(&mut board, edit).unwrap();
+    assert_eq!(diameter(&board), "0.400 mm");
+    let recorded: Vec<ItemId> = history
+        .latest()
+        .unwrap()
+        .changes
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(recorded, [via, chart]);
+
+    let undone = history.undo(&mut board).unwrap();
+    assert_eq!(diameter(&board), "0.300 mm");
+    assert!(undone.changes.iter().any(|c| c.id == chart));
+    assert!(history.redo(&mut board));
+    assert_eq!(diameter(&board), "0.400 mm");
+}

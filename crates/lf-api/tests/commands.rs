@@ -1456,3 +1456,92 @@ fn a_query_index_build_that_panics_is_done_again_on_the_spot() {
     assert_eq!(footprints_near(&mut doc, 20.0, 20.0), [u3]);
     assert!(doc.query_index_ready());
 }
+
+/// A scratch copy of the kitchen-sink board, whose drill chart's cells are stale as written:
+/// each diameter lacks its unit.
+fn kitchen_sink(name: &str) -> (Workspace, PathBuf) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/qa/data/pcbnew");
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        std::fs::copy(
+            data.join(format!("api_kitchen_sink.{ext}")),
+            dir.join(format!("api_kitchen_sink.{ext}")),
+        )
+        .unwrap();
+    }
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "api_kitchen_sink.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    (ws, dir)
+}
+
+/// The kitchen sink's drill chart: its ID and its cells' texts.
+fn chart_texts(board: &Board) -> (String, Vec<String>) {
+    let (id, chart) = board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::DrillChart(c) => Some((id.to_string(), c)),
+            _ => None,
+        })
+        .expect("a drill chart");
+    let texts = chart
+        .table
+        .cells
+        .iter()
+        .map(|c| c.text_box.text.text.clone())
+        .collect();
+    (id, texts)
+}
+
+/// Opening a board leaves its generated tables as the file has them, as KiCad's does; an edit
+/// rebuilds them (`OnModify`), the change set carries the rebuilt chart to every client, and a
+/// save writes it.
+#[test]
+fn an_edit_rebuilds_generated_tables_and_a_save_writes_them() {
+    let (mut ws, dir) = kitchen_sink("an_edit_rebuilds_generated_tables_and_a_save_writes_them");
+    let (chart_id, opened) = chart_texts(board(&ws));
+    assert_eq!(opened[3], "0.30");
+
+    // JP1's pads are drilled, so moving it moves holes.
+    let (_, changes) = ws
+        .execute(Envelope::new(mv("JP1", 20.0, 30.0)), agent())
+        .unwrap();
+    let changes = changes.unwrap();
+    assert!(changes.items.iter().any(|i| i.id == chart_id));
+    assert_eq!(chart_texts(board(&ws)).1[3], "0.30 mm");
+
+    run(&mut ws, Command::Save { force: false }).unwrap();
+    let saved = std::fs::read_to_string(dir.join("api_kitchen_sink.kicad_pcb")).unwrap();
+    assert!(saved.contains("\"0.30 mm\""), "the saved chart");
+    assert!(!saved.contains("\"0.30\""), "the saved chart");
+
+    // An undo goes back to the board as it was before the edit, whose chart is rebuilt again,
+    // and the redo still finds the board its commit expects.
+    let (_, undone) = ws.execute(Envelope::new(Command::Undo), agent()).unwrap();
+    assert!(undone.unwrap().items.iter().any(|i| i.id == chart_id));
+    assert_eq!(chart_texts(board(&ws)).1[3], "0.30 mm");
+    run(&mut ws, Command::Redo).unwrap();
+    assert_eq!(chart_texts(board(&ws)).1[3], "0.30 mm");
+    run(&mut ws, Command::Undo).unwrap();
+    run(&mut ws, Command::Undo).unwrap_err();
+}
+
+/// A save with no edit writes the chart as KiCad's save does: rebuilt, while the open board
+/// keeps the cells it read.
+#[test]
+fn an_unedited_save_writes_rebuilt_generated_tables() {
+    let (mut ws, dir) = kitchen_sink("an_unedited_save_writes_rebuilt_generated_tables");
+    run(&mut ws, Command::Save { force: true }).unwrap();
+    let saved = std::fs::read_to_string(dir.join("api_kitchen_sink.kicad_pcb")).unwrap();
+    assert!(saved.contains("\"1.14 mm\""), "the saved chart");
+    assert_eq!(chart_texts(board(&ws)).1[5], "1.14");
+}

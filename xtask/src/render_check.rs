@@ -1028,7 +1028,9 @@ fn check_board(
     let path = root.join(rel);
     let bytes = fs::read(&path).map_err(|e| format!("reading it: {e}"))?;
     let text = String::from_utf8(bytes.clone()).map_err(|e| format!("not UTF-8: {e}"))?;
-    let board = lf_pcb_io::read_board(&text).map_err(|e| format!("reading it: {e}"))?;
+    let mut board = lf_pcb_io::read_board(&text).map_err(|e| format!("reading it: {e}"))?;
+    // As `PCB_PLOTTER` does before it plots: KiCad's picture shows generated tables rebuilt.
+    board.refresh_generated_tables();
     tally
         .types
         .extend(board.items().map(|(_, item)| item.type_()));

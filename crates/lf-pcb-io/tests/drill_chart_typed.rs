@@ -1,5 +1,5 @@
 // Ported from KiCad: qa/tests/pcbnew/test_drill_chart.cpp (RowKeysSurviveABoardFileRoundTrip) @ 2608f6001b
-// Deliberate differences: the KiCad case builds the holes and rebuilds the cells before it saves; this builds the file text, since the cells aren't generated here. The other cases in that file group holes, rebuild cells and follow the board, which needs the drill enumeration and layout that aren't ported.
+// Deliberate differences: the KiCad case builds the holes and rebuilds the cells before it saves; this writes the file text by hand, with row keys, shapes and cells no rebuild would give, so what comes back can only have come through the reader and the writer, which leave generated tables as they are (`crates/lf-board/tests/drill_chart.rs` ports the rest of that file, the rebuild included).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #![cfg(not(target_arch = "wasm32"))]
@@ -10,7 +10,7 @@ use lf_board::{
     Board, BoardChild, BoardItem, DrillChart, DrillChartFilter, GeneratedAlign, GeneratedUnits,
     PcbLayerId,
 };
-use lf_pcb_io::{read_board, write_board};
+use lf_pcb_io::{read_board, save_board, write_board};
 
 fn boards_under(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -180,4 +180,31 @@ fn drill_charts_on_one_layer_are_written_in_table_order() {
     let written = write_board(&read_board(&text).unwrap()).unwrap();
     let (at_narrow, at_wide) = (written.find(narrow).unwrap(), written.find(wide).unwrap());
     assert!(at_narrow < at_wide, "{written}");
+}
+
+/// The reader and the writer leave a chart's cells as the file has them, as KiCad's parser and
+/// plugin do; a save rebuilds them from the board's holes (`BOARD_LOADER::SaveBoard`).
+#[test]
+fn a_read_keeps_the_cells_and_a_save_rebuilds_them() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let board = read_board(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let texts = |board: &Board| -> Vec<String> {
+        charts(board)[0]
+            .table
+            .cells
+            .iter()
+            .map(|c| c.text_box.text.text.clone())
+            .collect()
+    };
+    assert_eq!(texts(&board)[3..6], ["0.30", "", "1.14"]);
+    let written = write_board(&board).unwrap();
+    assert!(written.contains("\"0.30\""));
+    let saved = save_board(&board).unwrap();
+    assert_eq!(
+        texts(&read_board(&saved).unwrap())[3..6],
+        ["0.30 mm", "", "1.14 mm"]
+    );
+    // The board a save is given is left as it was.
+    assert_eq!(texts(&board)[3], "0.30");
 }

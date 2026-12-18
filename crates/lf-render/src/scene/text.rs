@@ -8,7 +8,6 @@
 use lf_board::eda_text::is_stroke_font_name as is_stroke_font;
 use lf_board::{
     BoardItem, EdaText, Footprint, HorizAlign, LayerSet, LayerType, PcbLayerId, Table, TextBox,
-    VertAlign,
 };
 use lf_geom::flatten::chain_points;
 use lf_geom::shape_polygon::transform_oval_to_polygon;
@@ -253,62 +252,10 @@ fn draw_placed(ctx: &Context, sink: &mut Sink, p: &Placed) {
     sink.transform = previous;
 }
 
-fn mid(a: Vector2I, b: Vector2I) -> Vector2I {
-    Vector2I::new(a.x.wrapping_add(b.x) / 2, a.y.wrapping_add(b.y) / 2)
-}
-
 /// `PCB_TEXTBOX::GetDrawPos( aIsFlipped )`: where the text is anchored in the box, on a view
 /// flipped or not.
 fn draw_pos(tb: &TextBox, corners: &[Vector2I], angle: EdaAngle, flipped: bool) -> Vector2I {
-    let [c0, c1, c2, c3] = match corners {
-        [a, b, c, d] => [*a, *b, *c, *d],
-        _ => return Vector2I::default(),
-    };
-    let a = &tb.text.attributes;
-    let mut h = a.h_align;
-    if a.mirrored != flipped {
-        h = match h {
-            HorizAlign::Left => HorizAlign::Right,
-            HorizAlign::Center => HorizAlign::Center,
-            HorizAlign::Right => HorizAlign::Left,
-        };
-    }
-    let v = a.v_align;
-    let centre = Vector2I::new(
-        c0.x.wrapping_add(c1.x)
-            .wrapping_add(c2.x)
-            .wrapping_add(c3.x)
-            / 4,
-        c0.y.wrapping_add(c1.y)
-            .wrapping_add(c2.y)
-            .wrapping_add(c3.y)
-            / 4,
-    );
-    let anchor = match (h, v) {
-        (HorizAlign::Left, VertAlign::Top) => c0,
-        (HorizAlign::Center, VertAlign::Top) => mid(c0, c1),
-        (HorizAlign::Right, VertAlign::Top) => c1,
-        (HorizAlign::Left, VertAlign::Center) => mid(c0, c3),
-        (HorizAlign::Center, VertAlign::Center) => centre,
-        (HorizAlign::Right, VertAlign::Center) => mid(c1, c2),
-        (HorizAlign::Left, VertAlign::Bottom) => c3,
-        (HorizAlign::Center, VertAlign::Bottom) => mid(c3, c2),
-        (HorizAlign::Right, VertAlign::Bottom) => c2,
-    };
-    // Margins are left, top, right, bottom.
-    let m = &tb.margins;
-    let mut offset = Vector2I::default();
-    match h {
-        HorizAlign::Left => offset.x = m[0],
-        HorizAlign::Right => offset.x = m[2].wrapping_neg(),
-        HorizAlign::Center => {}
-    }
-    match v {
-        VertAlign::Top => offset.y = m[1],
-        VertAlign::Bottom => offset.y = m[3].wrapping_neg(),
-        VertAlign::Center => {}
-    }
-    anchor + offset.rotate(angle)
+    tb.draw_pos_in(corners, angle, flipped)
 }
 
 /// What the cell is: its place in its table, for `ROW`, `COL` and `ADDR`.

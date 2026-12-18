@@ -1,13 +1,15 @@
-// Ported from KiCad: pcbnew/pcb_drill_map.h, pcbnew/pcb_drill_map.cpp (PCB_DRILL_MAP, Move, Rotate, Flip), board_tables/generated_table_schema.cpp (DocumentationLayers) @ 2608f6001b
-// Deliberate differences: a drill map keeps only what its file holds. The marks it draws, its outline cache and the board it measures them from are worked out when something renders it, which nothing here does. The symbol size a map starts from is the default drill symbol profile's, as KiCad has it for a map with no board yet.
+// Ported from KiCad: pcbnew/pcb_drill_map.h, pcbnew/pcb_drill_map.cpp (PCB_DRILL_MAP, Move, Rotate, Flip, GetSymbolExtent, HitTest's marks, GetSpanChoice, SetSpanChoice), pcbnew/board.cpp (RefreshDrillSymbolLayers's placements, ExpandBoundingBoxForDrillSymbols), board_tables/generated_table_schema.cpp (DocumentationLayers) @ 2608f6001b
+// Deliberate differences: a drill map keeps what its file holds; the board it measures its marks from is passed in, where KiCad's map holds a pointer to it, and no cache is kept. A map is hit on its marks here; the outline it draws, which it is hit on too, is the inspector's (`lf-inspect`), as is the board outline that needs. The symbol size a map starts from is the default drill symbol profile's, as KiCad has it for a map with no board yet.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
 
-use lf_geom::Vector2I;
+use lf_geom::{EdaAngle, Vector2I};
 
+use crate::drill_enumerator::enumerate_drill_spans;
+use crate::drill_symbol_assigner::{drill_maps, drill_symbol_cache};
 use crate::padstack::DrillSpan;
-use crate::{Kiid, LayerSet, PcbLayerId};
+use crate::{Board, Kiid, LayerSet, PcbLayerId};
 
 /// `DocumentationLayers`: the layers a generated table or a drill map may be on. Copper,
 /// silkscreen, mask, paste, adhesive, `Edge.Cuts`, `Margin`, the courtyards and `Rescue` would
@@ -90,9 +92,110 @@ impl DrillMap {
         self.layer = flipped;
     }
 
+    /// `PCB_DRILL_MAP::Flip` with the layer `GetFlippedLayer` gives: the board's opposite, or
+    /// without a board the global one. The direction doesn't matter.
+    pub fn flip(&mut self, board: Option<&Board>) {
+        let flipped = match board {
+            Some(board) => board.layers.flip_layer(self.layer),
+            None => self.layer.flipped(0),
+        };
+        self.flip_layer(flipped);
+    }
+
+    /// `PCB_DRILL_MAP::Rotate`: the marks sit at their own holes and the offset is a
+    /// displacement from each one, so there is no geometry here to turn.
+    pub fn rotate(&mut self, _centre: Vector2I, _angle: EdaAngle) {}
+
+    /// `GetSymbolExtent`: numeric marks can reach three character sizes either side of their
+    /// hole.
+    pub fn symbol_extent(&self, board: Option<&Board>) -> i32 {
+        let width = board.map_or(0, |b| b.design_settings.drill_symbol_profile.symbol_width);
+        3 * self.symbol_size + 2 * width
+    }
+
+    /// `GetSpanChoice`: the index of the map's span among the board's, or -1 for every span,
+    /// as a span the stackup no longer has reads.
+    pub fn span_choice(&self, board: Option<&Board>) -> i32 {
+        let Some(board) = board else {
+            return -1;
+        };
+        if self.all_spans {
+            return -1;
+        }
+        enumerate_drill_spans(board, false)
+            .iter()
+            .position(|s| *s == self.span)
+            .map_or(-1, |i| i as i32)
+    }
+
+    /// `SetSpanChoice`: the board's span at `index`; a choice the board can't honour means
+    /// every span, not a map with nothing on it.
+    pub fn set_span_choice(&mut self, board: Option<&Board>, index: i32) {
+        let Some(board) = board else {
+            self.all_spans = true;
+            return;
+        };
+        let spans = enumerate_drill_spans(board, false);
+        match usize::try_from(index).ok().and_then(|i| spans.get(i)) {
+            Some(span) => {
+                self.all_spans = false;
+                self.span = *span;
+            }
+            None => self.all_spans = true,
+        }
+    }
+
+    /// The marks half of `PCB_DRILL_MAP::HitTest`: whether `p` is on one of the map's marks,
+    /// displaced by its offset. Only the marks are clickable: the box spans the whole board.
+    pub fn hit_test_marks(&self, board: &Board, p: Vector2I, accuracy: i32) -> bool {
+        let where_ = p - self.offset;
+        let reach = i64::from(self.symbol_extent(Some(board)) / 2) + i64::from(accuracy);
+        drill_symbol_cache(board)
+            .by_item
+            .values()
+            .flatten()
+            .filter(|entry| self.all_spans || entry.span == self.span)
+            .any(|entry| {
+                (i64::from(entry.position.x) - i64::from(where_.x)).abs() <= reach
+                    && (i64::from(entry.position.y) - i64::from(where_.y)).abs() <= reach
+            })
+    }
+
     /// Raw sub-nodes held: none, every token is read or skipped as KiCad skips it.
     pub fn raw_node_count(&self) -> usize {
         0
+    }
+}
+
+impl Board {
+    /// `m_drillSymbolPlacements` as `RefreshDrillSymbolLayers` sets it: each map's offset and
+    /// symbol extent.
+    pub fn drill_symbol_placements(&self) -> Vec<(Vector2I, i32)> {
+        drill_maps(self)
+            .map(|(_, map)| (map.offset, map.symbol_extent(Some(self))))
+            .collect()
+    }
+
+    /// `ExpandBoundingBoxForDrillSymbols`: a hole's box `[x_min, y_min, x_max, y_max]` grown
+    /// to take in the marks every map draws for it, displaced and at their extent, so they
+    /// aren't culled where they are drawn.
+    pub fn expand_bounding_box_for_drill_symbols(&self, bbox: [i32; 4]) -> [i32; 4] {
+        let mut result = bbox;
+        for (offset, extent) in self.drill_symbol_placements() {
+            let moved = [
+                bbox[0] + offset.x - extent,
+                bbox[1] + offset.y - extent,
+                bbox[2] + offset.x + extent,
+                bbox[3] + offset.y + extent,
+            ];
+            result = [
+                result[0].min(moved[0]),
+                result[1].min(moved[1]),
+                result[2].max(moved[2]),
+                result[3].max(moved[3]),
+            ];
+        }
+        result
     }
 }
 

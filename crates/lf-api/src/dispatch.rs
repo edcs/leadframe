@@ -518,10 +518,14 @@ impl Document {
             return Ok((to_json(&mutation)?, None));
         }
         let commit = Commit::new(message, origin.clone(), changes);
-        let applied = commit.changes.clone();
         self.history
             .commit(&mut self.board, commit)
             .map_err(|e| ApiError::internal(format!("the change was refused: {e}")))?;
+        // What was recorded, with the generated tables the commit rebuilt.
+        let applied = self
+            .history
+            .latest()
+            .map_or_else(Vec::new, |c| c.changes.clone());
         self.dirty = true;
         let ids: Vec<ItemId> = applied.iter().map(|c| c.id).collect();
         self.index_changed(&ids);

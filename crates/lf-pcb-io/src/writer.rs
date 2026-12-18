@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FormatBoardToFormatter, format( const BOARD* ), formatHeader), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h (SEXPR_BOARD_FILE_VERSION), common/build_version.cpp (GetMajorMinorVersion) @ 2608f6001b
-// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed. Tracks, arcs and vias are ordered by `PCB_TRACK::cmp_tracks` (net name, layer, type, UUID), and zones by `ZONE::cmp_zones` (ending on the UUID); KiCad's last tiebreak, the pointer, is the stable sort. The later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded.
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FormatBoardToFormatter, format( const BOARD* ), formatHeader), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h (SEXPR_BOARD_FILE_VERSION), common/build_version.cpp (GetMajorMinorVersion), pcbnew/board_loader.cpp (BOARD_LOADER::SaveBoard, its RefreshGeneratedTables) @ 2608f6001b
+// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed. Tracks, arcs and vias are ordered by `PCB_TRACK::cmp_tracks` (net name, layer, type, UUID), and zones by `ZONE::cmp_zones` (ending on the UUID); KiCad's last tiebreak, the pointer, is the stable sort. The later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded. `save_board` rebuilds stale generated tables in a copy of the board it writes, where `SaveBoard` rebuilds them in the board itself: the board a save is given is the one its clients and its undo history hold, and an edit rebuilds them there anyway.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writing a [`Board`] as a `.kicad_pcb` file.
@@ -109,6 +109,19 @@ fn item_sort_key(item: &BoardItem) -> Result<SortKey, WriteError> {
         BoardItem::Zone(_) => Ok((Section::Zones, None)),
         BoardItem::Pad(_) | BoardItem::Field(_) => Err(WriteError::NotTopLevel(t)),
     }
+}
+
+/// The file text `BOARD_LOADER::SaveBoard` writes: [`write_board`] after
+/// `RefreshGeneratedTables`, so a generated table says what the board says. Every place that
+/// writes a board file for a user goes through this; [`write_board`] alone is the format, as
+/// KiCad's plugin is.
+pub fn save_board(board: &Board) -> Result<String, WriteError> {
+    if !board.has_stale_generated_tables() {
+        return write_board(board);
+    }
+    let mut refreshed = board.clone();
+    refreshed.refresh_generated_tables();
+    write_board(&refreshed)
 }
 
 /// `PCB_IO_KICAD_SEXPR::FormatBoardToFormatter` and `format( const BOARD* )`: the stamped

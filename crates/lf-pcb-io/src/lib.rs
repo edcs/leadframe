@@ -1,7 +1,8 @@
 //! Reader and writer for .kicad_pcb files.
 //!
 //! [`read_board`] turns a file into a [`lf_board::Board`]; [`write_board`] writes it back in
-//! KiCad's layout. Item families that aren't typed yet travel as raw nodes and come back out
+//! KiCad's layout, and [`save_board`] writes it as a save does, its generated tables brought
+//! up to date first. Item families that aren't typed yet travel as raw nodes and come back out
 //! unchanged.
 
 mod base64;
@@ -32,5 +33,5 @@ pub use save::{save_atomic, stray_temp_files};
 pub use writer::{
     CURRENT_FORMAT_VERSION, GENERATOR, GENERATOR_VERSION, SEXPR_BOARD_FILE_VERSION, WriteError,
     item_to_sexpr, item_to_sexpr_in, item_to_sexpr_in_transport, item_to_sexpr_transport,
-    write_board, write_board_transport,
+    save_board, write_board, write_board_transport,
 };

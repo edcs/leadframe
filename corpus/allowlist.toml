@@ -56,7 +56,6 @@
 # The conversion test also fails when a listed board starts to match and when an unlisted one
 # differs.
 [conversion_pending]
-"vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb" = { class = "other", head = "kicad_pcb > drill_chart > cells > table_cell", lines = 6, digest = "59c0fa5218f3ccfd", order = "2cb181889cd30549", reason = "KiCad builds a drill chart's cells again from the board's holes when it saves, which adds the unit to a diameter (\"0.30\" becomes \"0.30 mm\"); the hole enumeration and the cell layout are not ported" }
 "vendor/kicad/qa/data/pcbnew/drc_via_stack/CoaxialButSeparatedMicroviasAreNotOneStack.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_text > uuid", reason = "KiCad invents the UUID of a text that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/dielectric-sublayer.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > gr_line > uuid", reason = "KiCad invents the UUID of a line that has none or an invalid one" }
 "vendor/kicad/qa/data/pcbnew/ipc2581/edgecuts-circles-only.kicad_pcb" = { class = "random-uuid", head = "kicad_pcb > footprint > uuid", reason = "KiCad invents the UUID of a footprint that has none or an invalid one" }
@@ -178,7 +177,7 @@
 "In7.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
 
 [render_gaps."vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb"]
-"User.Drawings" = "the drill chart's cells are stale: KiCad rebuilds a generated table when it loads a board (RefreshGeneratedTables), which isn't ported, so Leadframe draws the cells the file holds"
+"User.Drawings" = "a table's dashed and dash-dot-dot borders: Leadframe draws a table's lines solid whatever their style, where KiCad dashes them (PCB_TABLE::DrawBorders through STROKE_PARAMS::Stroke)"
 
 [render_gaps."vendor/kicad/qa/data/pcbnew/courtyard_via_layers/courtyard_via_layers.kicad_pcb"]
 "In1.Cu" = "pads and vias that remove unused layers: KiCad drops the copper on a layer where nothing connects and keeps it where something does (PAD::FlashLayer and PCB_VIA::FlashLayer ask the connectivity engine); Leadframe has no connectivity, so keeps the outer layers and drops the inner ones"
