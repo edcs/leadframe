@@ -38,7 +38,7 @@ pub fn shape_pos(pad: &Pad, layer: PcbLayerId, fp: Option<&TransformTrs>) -> Vec
 }
 
 /// `PAD::IsRound`.
-fn is_round(pad: &Pad, layer: PcbLayerId, size: Vector2I) -> bool {
+pub(crate) fn is_round(pad: &Pad, layer: PcbLayerId, size: Vector2I) -> bool {
     let shape = pad.shape(layer);
     shape == PadShape::Circle || (shape == PadShape::Oval && size.x == size.y)
 }
@@ -157,6 +157,34 @@ pub fn transform_shape_to_polygon(
     }
 }
 
+/// `PAD::BuildEffectiveShapes` for the hole: a segment and its width, whatever the drill
+/// size. The ends are the same point for a round hole.
+pub(crate) fn effective_hole_segment(
+    pad: &Pad,
+    fp: Option<&TransformTrs>,
+) -> (Vector2I, Vector2I, i32) {
+    let drill = pad.drill_size(fp);
+    // `GetDrillSize() / 2`, which rounds.
+    let half_size = drill.div_round(2.0);
+    let round = pad.padstack.drill.shape == DrillShape::Circle
+        || (pad.padstack.drill.shape == DrillShape::Oblong && drill.x == drill.y);
+    let (half_width, half_len) = if round {
+        (half_size.x, Vector2I::new(0, 0))
+    } else {
+        let half_width = half_size.x.min(half_size.y);
+        (
+            half_width,
+            Vector2I::new(
+                half_size.x.wrapping_sub(half_width),
+                half_size.y.wrapping_sub(half_width),
+            ),
+        )
+    };
+    let half_len = half_len.rotate(pad.orientation(fp));
+    let pos = pad.position(fp);
+    (pos - half_len, pos + half_len, half_width.wrapping_mul(2))
+}
+
 /// The pad's hole, `GetEffectiveHoleShape`: a segment and its width. The ends are the same
 /// point for a round hole. `None` when the pad has no hole.
 pub fn effective_hole_shape(
@@ -167,21 +195,7 @@ pub fn effective_hole_shape(
     if drill.x <= 0 || drill.y <= 0 {
         return None;
     }
-    let half_size = Vector2I::new(drill.x / 2, drill.y / 2);
-    let round = pad.padstack.drill.shape == DrillShape::Circle
-        || (pad.padstack.drill.shape == DrillShape::Oblong && drill.x == drill.y);
-    let (half_width, half_len) = if round {
-        (half_size.x, Vector2I::new(0, 0))
-    } else {
-        let half_width = half_size.x.min(half_size.y);
-        (
-            half_width,
-            Vector2I::new(half_size.x - half_width, half_size.y - half_width),
-        )
-    };
-    let half_len = half_len.rotate(pad.orientation(fp));
-    let pos = pad.position(fp);
-    Some((pos - half_len, pos + half_len, half_width.wrapping_mul(2)))
+    Some(effective_hole_segment(pad, fp))
 }
 
 /// `PAD::GetSolderMaskExpansion( layer )`, without DRC rules: the pad's own margin, else its

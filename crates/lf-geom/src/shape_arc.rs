@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/src/geometry/shape_arc.cpp (update_values, IsEffectiveLine, CollisionUsesFullCircle, Collide( SEG ), Collide( VECTOR2I ), NearestPoints for a circle, a segment, a rectangle and an arc, BBox, GetCentralAngle, sliceContainsPoint, ConvertToPolyline), libs/kimath/src/geometry/shape_rect.cpp (SHAPE_RECT::Outline, TransformToPolygon) @ 2608f6001b
+// Ported from KiCad: libs/kimath/src/geometry/shape_arc.cpp (update_values, IsEffectiveLine, CollisionUsesFullCircle, Collide( SEG ), Collide( VECTOR2I ), NearestPoints for a circle, a segment, a rectangle and an arc, BBox, GetCentralAngle, GetStartAngle, GetEndAngle, sliceContainsPoint, ConvertToPolyline, SHAPE_ARC( center, start, angle, width )), libs/kimath/src/geometry/shape_rect.cpp (SHAPE_RECT::Outline, TransformToPolygon) @ 2608f6001b
 // Deliberate differences: the arc's centre, radius and box are worked out when it is made, as `update_values` does, but nothing is cached between calls. A `double` cast to `int`, which the C++ leaves undefined past the `int` range, saturates. A rectangle's outline is its four corners with repeated points dropped, as `SHAPE_LINE_CHAIN::Append` does, so a rectangle with no width is a line of two sides. `ConvertToPolyline` returns the points alone.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -11,6 +11,7 @@ use crate::circle::Circle;
 use crate::poly::ShapeArc;
 use crate::seg::{Seg, int_sq};
 use crate::shape_polygon::{circle_to_end_segment_delta_radius, get_arc_to_segment_count};
+use crate::transform_trs::rotate_point_f64;
 use crate::units::{isqrt, ki_round};
 use crate::vector::{Vector2I, diff_i64, pt_dist_sq};
 
@@ -576,5 +577,48 @@ impl ArcShape {
         }
         push(self.end);
         points
+    }
+}
+
+/// `SHAPE_ARC::IsEffectiveLine`: whether the three points are so nearly in a line that the
+/// arc is a segment.
+pub fn arc_is_effective_line(arc: &ShapeArc) -> bool {
+    ArcShape::new(arc, arc.width).is_effective_line()
+}
+
+/// `SHAPE_ARC::GetCentralAngle`, a signed angle.
+pub fn arc_central_angle(arc: &ShapeArc) -> EdaAngle {
+    EdaAngle(ArcShape::new(arc, arc.width).central_angle())
+}
+
+/// `SHAPE_ARC::GetStartAngle`, in `[0, 360)`.
+pub fn arc_start_angle(arc: &ShapeArc) -> EdaAngle {
+    ArcShape::new(arc, arc.width).start_angle()
+}
+
+/// `SHAPE_ARC::GetEndAngle`, in `[0, 360)`.
+pub fn arc_end_angle(arc: &ShapeArc) -> EdaAngle {
+    ArcShape::new(arc, arc.width).end_angle()
+}
+
+/// `SHAPE_ARC( center, start, angle, width )`: the middle and end come from turning the start
+/// about the centre by half the angle and the whole angle, rounded.
+pub fn arc_from_center(center: Vector2I, start: Vector2I, angle: EdaAngle, width: i32) -> ShapeArc {
+    let turn = |by: EdaAngle| {
+        let (x, y) = rotate_point_f64(
+            f64::from(start.x) - f64::from(center.x),
+            f64::from(start.y) - f64::from(center.y),
+            by,
+        );
+        Vector2I::new(
+            ki_round(x + f64::from(center.x)),
+            ki_round(y + f64::from(center.y)),
+        )
+    };
+    ShapeArc {
+        start,
+        mid: turn(EdaAngle(-angle.0 / 2.0)),
+        end: turn(EdaAngle(-angle.0)),
+        width,
     }
 }

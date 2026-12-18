@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::Move), pcbnew/constraints/pcb_constraint.h (PCB_CONSTRAINT::Move) @ 2608f6001b
-// Deliberate differences: KiCad's BOARD_ITEM is a class hierarchy dispatched through virtual calls; here it is a closed enum over the item types a board file holds, and items refer to each other by ItemId rather than by pointer. `BoardItem::move_by` is each type's `Move` for an item on the board; what an item reaches through other arena items (a footprint's children, a group's or generator's members) moves through `Board::move_items`.
+// Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::Move), pcbnew/constraints/pcb_constraint.h (PCB_CONSTRAINT::Move), pcbnew/board_connected_item.h (BOARD_CONNECTED_ITEM::GetNetname, SetNet) @ 2608f6001b
+// Deliberate differences: KiCad's BOARD_ITEM is a class hierarchy dispatched through virtual calls; here it is a closed enum over the item types a board file holds, and items refer to each other by ItemId rather than by pointer. A net is the name of the net an item is on, for the item types that are on one (`BOARD_CONNECTED_ITEM`). `BoardItem::move_by` is each type's `Move` for an item on the board; what an item reaches through other arena items (a footprint's children, a group's or generator's members) moves through `Board::move_items`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lf_geom::Vector2I;
@@ -218,6 +218,34 @@ impl BoardItem {
             | BoardItem::Field(_)
             | BoardItem::Group(_)
             | BoardItem::Constraint(_) => {}
+        }
+    }
+
+    /// `BOARD_CONNECTED_ITEM::GetNetname`: the name of the net a pad, track, arc, via, shape or
+    /// zone is on. `None` for the unconnected net and for items that have no net.
+    pub fn net(&self) -> Option<&str> {
+        match self {
+            BoardItem::Pad(i) => i.net.as_deref(),
+            BoardItem::Track(i) => i.net.as_deref(),
+            BoardItem::Arc(i) => i.track.net.as_deref(),
+            BoardItem::Via(i) => i.net.as_deref(),
+            BoardItem::Shape(i) => i.net.as_deref(),
+            BoardItem::Zone(i) => i.net.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// `BOARD_CONNECTED_ITEM::SetNet`, with the net by name. A zone goes through
+    /// `Zone::set_net`; an item that has no net ignores it.
+    pub fn set_net(&mut self, net: Option<String>) {
+        match self {
+            BoardItem::Pad(i) => i.net = net,
+            BoardItem::Track(i) => i.net = net,
+            BoardItem::Arc(i) => i.track.net = net,
+            BoardItem::Via(i) => i.net = net,
+            BoardItem::Shape(i) => i.net = net,
+            BoardItem::Zone(i) => i.set_net(net),
+            _ => {}
         }
     }
 

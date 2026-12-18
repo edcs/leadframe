@@ -15,6 +15,8 @@ pub mod drill_markers;
 pub mod drill_operation;
 pub mod drill_symbol_assigner;
 pub mod eda_text;
+pub mod effective_shape;
+pub mod flashing;
 pub mod font;
 pub mod footprint;
 pub mod footprint_transform;
@@ -22,6 +24,7 @@ pub mod item_layers;
 pub mod item_move;
 pub mod kiid;
 pub mod layer;
+pub mod line_ending;
 pub mod net_settings;
 pub mod netinfo;
 pub mod pad;
@@ -48,6 +51,7 @@ pub mod pcb_text;
 pub mod pcb_textbox;
 pub mod pcb_track;
 pub mod project;
+pub mod shape_line_endings;
 pub mod stroke_params;
 pub mod teardrop;
 pub mod text_vars;
@@ -68,6 +72,8 @@ pub use design_settings::{
     ZoneLayerProperties,
 };
 pub use eda_text::{EdaText, HorizAlign, RenderCache, TextAttributes, VertAlign};
+pub use effective_shape::{Flash, effective_shape};
+pub use flashing::{Flashing, pad_flashes, via_flashes};
 pub use footprint::{
     BodyLayer, EmbeddedFile, EmbeddedFileType, ExtrudedBody, ExtrusionMaterial, Footprint,
     FootprintStackup, FootprintVariant, FpUnitInfo, LibId, Model3D,
