@@ -31,6 +31,8 @@ pub struct Viewer {
     replica: Replica,
     /// `None` for a viewer made with [`Viewer::headless`].
     renderer: Option<Renderer>,
+    /// The replica's ratsnest generation the renderer last took the lines at.
+    ratsnest_drawn: Option<u64>,
 }
 
 #[wasm_bindgen]
@@ -41,6 +43,7 @@ impl Viewer {
         Viewer {
             replica: Replica::new((width, height)),
             renderer: None,
+            ratsnest_drawn: None,
         }
     }
 
@@ -63,6 +66,7 @@ impl Viewer {
         Ok(Viewer {
             replica: Replica::new((f64::from(size.0), f64::from(size.1))),
             renderer: Some(renderer),
+            ratsnest_drawn: None,
         })
     }
 
@@ -319,7 +323,7 @@ impl Viewer {
 
     /// Changes how the board is shown: `{high_contrast: "normal" | "dimmed" | "hidden" (true and
     /// false mean dimmed and normal), active_layer, zone_display: "filled" | "outline" |
-    /// "hidden", from_back}`. `view_options` reports `high_contrast` as the string. A field
+    /// "hidden", from_back, ratsnest: "all" | "visible" | "none", ratsnest_curved}`. `view_options` reports `high_contrast` as the string. A field
     /// left out keeps its value (`"{}"` changes nothing); `"active_layer": null` goes back to
     /// F.Cu. Throws for a layer the board doesn't have.
     pub fn set_view_options(&mut self, json: &str) -> Result<(), JsValue> {
@@ -363,6 +367,12 @@ impl Viewer {
         let Some(renderer) = &mut self.renderer else {
             return Ok(());
         };
+        // The lines go to the renderer only when they changed.
+        let generation = self.replica.ratsnest_generation();
+        if self.ratsnest_drawn != Some(generation) {
+            renderer.set_ratsnest(self.replica.ratsnest().clone());
+            self.ratsnest_drawn = Some(generation);
+        }
         let (view, emphasis) = inspect::frame_state(&self.replica);
         renderer
             .draw(

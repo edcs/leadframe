@@ -231,6 +231,10 @@ pub enum Command {
         /// Shapes to draw over the board, in the envelope's `frame`: at most 2000.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         overlay: Option<Vec<OverlayShape>>,
+        /// Draw the ratsnest: a line for each missing connection, as `list_unconnected` lists
+        /// them, in KiCad's colour. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ratsnest: Option<bool>,
     },
     /// Find items by kind, layer, net, footprint, text and area. Every filter given must
     /// match; one left out matches everything. Items come in the order KiCad visits the board

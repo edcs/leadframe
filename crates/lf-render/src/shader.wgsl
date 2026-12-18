@@ -45,3 +45,16 @@ fn vs_main(
 fn fs_main() -> @location(0) vec4<f32> {
     return layer.color;
 }
+
+// A ratsnest line's vertex: a point on the line in board units, and the vertex's offset from it
+// in pixels, which the view's pixel size turns into board units, so the line keeps its width
+// through a zoom without being built again.
+@vertex
+fn vs_ratsnest(
+    @location(0) position: vec2<f32>,
+    @location(1) side_px: vec2<f32>,
+) -> @builtin(position) vec4<f32> {
+    let at = position + side_px * (2.0 * view.half_px);
+    let p = (at - view.center) * view.scale;
+    return vec4<f32>(p, layer.depth, 1.0);
+}

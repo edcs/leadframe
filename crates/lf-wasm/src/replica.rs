@@ -15,8 +15,8 @@ use lf_connectivity::Connectivity;
 use lf_geom::{Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
 use lf_render::{
-    Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, RenderLayer, Scene, SceneOptions,
-    StepResult, ViewOptions, preset_layers,
+    Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, Ratsnest, RenderLayer, Scene,
+    SceneOptions, StepResult, ViewOptions, preset_layers,
 };
 use serde::{Deserialize, Serialize};
 
@@ -116,6 +116,9 @@ pub struct Replica {
     stale: bool,
     /// The board's connectivity, built from the snapshot and followed through change sets.
     connectivity: Connectivity,
+    /// The ratsnest's lines from the connectivity, and a count of their changes.
+    ratsnest: Ratsnest,
+    ratsnest_generation: u64,
 }
 
 impl Replica {
@@ -146,6 +149,8 @@ impl Replica {
             loaded: false,
             stale: false,
             connectivity,
+            ratsnest: Ratsnest::default(),
+            ratsnest_generation: 0,
         }
     }
 
@@ -313,6 +318,7 @@ impl Replica {
             .set_net_settings(self.net_settings.clone());
         self.revision = revision;
         self.stale = false;
+        self.refresh_ratsnest();
         self.refresh_mask();
         if !self.loaded {
             self.loaded = true;
@@ -416,8 +422,30 @@ impl Replica {
         touched.extend(self.connectivity.take_flash_changes());
         self.scene
             .update_items(&self.board, self.connectivity.flashing(), &touched);
+        self.refresh_ratsnest();
         self.revision = change_set.revision;
         Ok(true)
+    }
+
+    /// Takes the ratsnest's lines from the connectivity again, counting a change only when
+    /// they differ, so the renderer uploads them only then.
+    fn refresh_ratsnest(&mut self) {
+        let ratsnest = Ratsnest::from_connectivity(&self.board, &self.connectivity);
+        if ratsnest != self.ratsnest {
+            self.ratsnest = ratsnest;
+            self.ratsnest_generation += 1;
+        }
+    }
+
+    /// The ratsnest's lines: the board's missing connections, as the server's `render_png`
+    /// draws them for the same revision.
+    pub fn ratsnest(&self) -> &Ratsnest {
+        &self.ratsnest
+    }
+
+    /// A count of the changes to [`Replica::ratsnest`]: the same until its lines change.
+    pub fn ratsnest_generation(&self) -> u64 {
+        self.ratsnest_generation
     }
 
     /// Reads every text of a change set and checks the keys, without changing the board.

@@ -64,6 +64,7 @@ fn render_command(layers: Option<&[&str]>, px: Option<u32>) -> Envelope {
         zone_display: None,
         net_names: None,
         overlay: None,
+        ratsnest: None,
     })
 }
 
@@ -223,6 +224,7 @@ async fn bad_views_are_refused() {
                     zone_display: None,
                     net_names: None,
                     overlay: None,
+                    ratsnest: None,
                 }),
                 Origin::Server,
             )
@@ -292,6 +294,7 @@ async fn zooming_in_follows_the_view() {
                 zone_display: None,
                 net_names: None,
                 overlay: None,
+                ratsnest: None,
             }),
             Origin::Server,
         )
@@ -703,6 +706,38 @@ async fn view_options_change_the_picture() {
     .expect_err("refused");
     assert_eq!(bad.code, ErrorCode::InvalidArgument);
     assert!(bad.message.contains("Nope.Cu"), "{bad}");
+}
+
+/// `ratsnest: true` draws the lines `list_unconnected` lists; left out, or false, the picture is
+/// the plain one.
+#[tokio::test]
+async fn render_png_draws_the_ratsnest_when_asked() {
+    let project = project("render_png_draws_the_ratsnest_when_asked").await;
+    // A moved footprint leaves its pads' connections missing.
+    run(
+        &project,
+        json!({"command": "move_footprint", "id": "U1", "x": 100, "y": 60}),
+    )
+    .await
+    .unwrap();
+    let lines = run(&project, json!({"command": "list_unconnected"}))
+        .await
+        .unwrap();
+    assert!(lines["total"].as_u64().unwrap() > 0, "{lines}");
+    let view = |ratsnest: Option<bool>| {
+        let mut command = json!({"command": "render_png", "px": 256});
+        if let Some(on) = ratsnest {
+            command["ratsnest"] = json!(on);
+        }
+        command
+    };
+    let Some(plain) = rendered(run(&project, view(None)).await) else {
+        return;
+    };
+    let off = run(&project, view(Some(false))).await.unwrap();
+    let on = run(&project, view(Some(true))).await.unwrap();
+    assert_eq!(off["png"], plain["png"], "false is the default");
+    assert!(on["png"] != plain["png"], "the lines draw");
 }
 
 #[tokio::test]

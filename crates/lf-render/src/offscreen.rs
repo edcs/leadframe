@@ -20,8 +20,8 @@ use lf_board::{Board, Flashing, ItemId, PcbLayerId};
 use lf_geom::{IU_PER_MM, mm_to_iu};
 
 use crate::{
-    Camera, ColorTheme, Emphasis, LayerMask, Overlay, RenderError, RenderLayer, Renderer, Scene,
-    SceneOptions, ViewOptions,
+    Camera, ColorTheme, Emphasis, LayerMask, Overlay, Ratsnest, RenderError, RenderLayer, Renderer,
+    Scene, SceneOptions, ViewOptions,
 };
 
 /// The margin added around the items a view focuses on, on each side, in millimetres, before
@@ -52,6 +52,8 @@ pub struct Options {
     pub emphasis: Emphasis,
     /// Shapes drawn over the board, in board units.
     pub overlay: Overlay,
+    /// The ratsnest's lines, drawn as `view.ratsnest` asks: by default not at all.
+    pub ratsnest: Ratsnest,
     /// The project's text variables, which `${NAME}` in a text resolves against.
     pub text_variables: BTreeMap<String, String>,
     /// The colours; KiCad's default theme when left at its default.
@@ -247,6 +249,7 @@ pub fn render_scene(
     let renderer = slot.renderer.as_mut().expect("a renderer was just made");
     renderer.resize((width, height));
     renderer.set_overlay(opts.overlay.clone());
+    renderer.set_ratsnest(opts.ratsnest.clone());
     if renderer.theme != opts.theme {
         renderer.theme = opts.theme.clone();
     }

@@ -12,6 +12,7 @@ mod mesh_split;
 pub mod offscreen;
 mod overlay;
 mod pipeline;
+mod ratsnest;
 mod scene;
 mod tessellate;
 mod view_options;
@@ -28,6 +29,10 @@ pub use overlay::{
 #[doc(hidden)]
 pub use pipeline::time_out_next_readback;
 pub use pipeline::{RenderError, Renderer};
+pub use ratsnest::{
+    CROSS_SIZE, CURVE_BOW, RATSNEST_THICKNESS_PX, Ratsnest, RatsnestLine, RatsnestMode,
+    curve_control_point,
+};
 pub use scene::{
     LayerMesh, LodRuns, PREVIEW_SETTLE_MS, Preview, Scene, SceneImage, SceneOptions, StepResult,
 };

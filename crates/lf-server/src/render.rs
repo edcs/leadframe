@@ -20,7 +20,10 @@ use lf_api::{
 use lf_board::{Board, Flashing, ItemId, LayerSet, PcbLayerId};
 use lf_geom::IU_PER_MM;
 use lf_render::offscreen::{self, OffscreenError};
-use lf_render::{Color, Emphasis, LayerMask, Overlay, OverlayGeometry, ViewOptions, ZoneDisplay};
+use lf_render::{
+    Color, Emphasis, LayerMask, Overlay, OverlayGeometry, Ratsnest, RatsnestMode, ViewOptions,
+    ZoneDisplay,
+};
 
 pub use lf_render::offscreen::renderer_builds;
 #[cfg(feature = "fault-injection")]
@@ -37,6 +40,8 @@ pub struct RenderInput {
     pub text_variables: BTreeMap<String, String>,
     /// The connectivity engine's copper layers of the pads and vias.
     pub flashing: Flashing,
+    /// The ratsnest's lines, from the engine, when the request asks for them; else none.
+    pub ratsnest: Ratsnest,
     pub revision: u64,
 }
 
@@ -56,6 +61,7 @@ pub struct RenderRequest {
     pub zone_display: Option<lf_api::ZoneDisplay>,
     pub net_names: Option<bool>,
     pub overlay: Option<Vec<OverlayShape>>,
+    pub ratsnest: Option<bool>,
     pub frame: Option<Frame>,
 }
 
@@ -75,6 +81,7 @@ impl RenderRequest {
             zone_display,
             net_names,
             overlay,
+            ratsnest,
         } = command
         else {
             return None;
@@ -92,6 +99,7 @@ impl RenderRequest {
             zone_display,
             net_names,
             overlay,
+            ratsnest,
             frame,
         })
     }
@@ -336,6 +344,12 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
             Some(lf_api::ZoneDisplay::Hidden) => ZoneDisplay::Hidden,
         },
         from_back: request.from_back.unwrap_or(false),
+        ratsnest: if request.ratsnest == Some(true) {
+            RatsnestMode::All
+        } else {
+            RatsnestMode::None
+        },
+        ratsnest_curved: false,
     };
     let emphasis = emphasis(board, request.highlight.as_ref())?;
     let overlay = board_overlay(request.overlay.as_deref().unwrap_or_default(), &frame)?;
@@ -358,6 +372,7 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
         overlay,
         text_variables: input.text_variables,
         flashing: input.flashing,
+        ratsnest: input.ratsnest,
         ..offscreen::Options::default()
     };
     let px = request.px.unwrap_or(DEFAULT_PX);

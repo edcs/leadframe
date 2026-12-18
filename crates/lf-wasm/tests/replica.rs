@@ -1251,3 +1251,42 @@ fn the_browser_lists_the_missing_connections_the_server_does() {
     let (server, browser) = both_counts(&pair);
     assert_eq!(server, browser);
 }
+
+/// The browser's ratsnest is the one the server's `render_png` draws for the revision, and its
+/// generation moves only when the lines change.
+#[test]
+fn the_browser_draws_the_ratsnest_the_server_does() {
+    let mut pair = Pair::open("../../vendor/kicad/qa/data/pcbnew", "issue16182.kicad_pcb");
+    let server =
+        |pair: &Pair| lf_render::Ratsnest::from_connectivity(&pair.doc().board, &pair.engine());
+    assert_eq!(pair.replica.ratsnest(), &server(&pair));
+    assert_eq!(pair.replica.ratsnest().lines.len(), 16);
+    let first = pair.replica.ratsnest_generation();
+
+    // Moving the footprint at one end of a line changes the lines on both sides.
+    let end = pair
+        .doc()
+        .connectivity()
+        .unconnected()
+        .next()
+        .unwrap()
+        .from
+        .id;
+    let fp = pair.doc().board.items().find_map(|(id, item)| match item {
+        BoardItem::Footprint(f) if f.pads.contains(&end) => Some(id.to_string()),
+        _ => None,
+    });
+    pair.edit(Command::MoveFootprint {
+        id: fp.unwrap(),
+        x: 120.0,
+        y: 80.0,
+    })
+    .unwrap();
+    assert_eq!(pair.replica.ratsnest(), &server(&pair));
+    let moved = pair.replica.ratsnest_generation();
+    assert_eq!(moved, first + 1, "the lines moved");
+    // A snapshot of the same board brings the same lines, so nothing is uploaded again.
+    pair.snapshot();
+    assert_eq!(pair.replica.ratsnest(), &server(&pair));
+    assert_eq!(pair.replica.ratsnest_generation(), moved, "the same lines");
+}

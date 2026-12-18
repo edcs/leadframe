@@ -23,6 +23,7 @@ use axum::extract::ws::Utf8Bytes;
 use lf_api::{ApiError, BoardInfo, Command, Document, Envelope, board_info};
 use lf_board::net_settings::NetSettings;
 use lf_commit::Origin;
+use lf_render::Ratsnest;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
@@ -58,6 +59,8 @@ enum Request {
     },
     RenderInput {
         expected_revision: Option<u64>,
+        /// Whether the picture draws the ratsnest, whose lines are then taken too.
+        ratsnest: bool,
         reply: oneshot::Sender<Result<RenderInput, ApiError>>,
     },
     Reload {
@@ -182,6 +185,7 @@ impl SessionHandle {
         let (reply, answer) = oneshot::channel();
         self.ask(Request::RenderInput {
             expected_revision,
+            ratsnest: request.ratsnest == Some(true),
             reply,
         })?;
         let input = answer.await.map_err(|_| gone())??;
@@ -274,6 +278,7 @@ impl Session {
                 }
                 Request::RenderInput {
                     expected_revision,
+                    ratsnest,
                     reply,
                 } => {
                     let revision = self.doc.revision();
@@ -281,17 +286,7 @@ impl Session {
                         Some(expected) if expected != revision => {
                             Err(ApiError::revision_mismatch(expected, revision))
                         }
-                        _ => Ok(RenderInput {
-                            board: self.doc.board.clone(),
-                            text_variables: self
-                                .doc
-                                .project
-                                .as_ref()
-                                .map(|p| p.text_variables.clone())
-                                .unwrap_or_default(),
-                            flashing: self.doc.connectivity().flashing().clone(),
-                            revision,
-                        }),
+                        _ => self.render_input(ratsnest),
                     };
                     let _ = reply.send(result);
                 }
@@ -302,6 +297,29 @@ impl Session {
                 Request::DiskChanged { retry } => self.disk_requested(retry),
             }
         }
+    }
+
+    /// What a render needs of the board as it is now. The missing connections that edits left
+    /// are worked out first, whether or not the picture shows them.
+    fn render_input(&mut self, ratsnest: bool) -> Result<RenderInput, ApiError> {
+        self.doc.refresh_unconnected();
+        let ratsnest = if ratsnest {
+            Ratsnest::from_connectivity(&self.doc.board, self.doc.unconnected_engine()?)
+        } else {
+            Ratsnest::default()
+        };
+        Ok(RenderInput {
+            board: self.doc.board.clone(),
+            text_variables: self
+                .doc
+                .project
+                .as_ref()
+                .map(|p| p.text_variables.clone())
+                .unwrap_or_default(),
+            flashing: self.doc.connectivity().flashing().clone(),
+            ratsnest,
+            revision: self.doc.revision(),
+        })
     }
 
     fn execute(&mut self, envelope: Envelope, origin: Origin) -> Result<Value, ApiError> {
@@ -676,5 +694,41 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the turn was never given back");
+    }
+
+    /// A render with the ratsnest straight after an edit, with no other question in between,
+    /// has the lines of the revision: the session works out what the edit left.
+    #[tokio::test]
+    async fn a_render_right_after_an_edit_has_the_lines_of_its_revision() {
+        let handle = SessionHandle::spawn(demo()).unwrap();
+        let command = Command::MoveFootprint {
+            id: "U3".into(),
+            x: 10.0,
+            y: 20.0,
+        };
+        handle
+            .execute(Envelope::new(command), Origin::Server)
+            .await
+            .unwrap();
+        let request = RenderRequest {
+            px: Some(16),
+            ratsnest: Some(true),
+            ..RenderRequest::default()
+        };
+        let (given, taken) = std::sync::mpsc::channel();
+        let drawn = handle
+            .render_with(request, None, move |input, _| {
+                given.send(input).unwrap();
+                Err(ApiError::internal("test draw"))
+            })
+            .await;
+        assert_eq!(drawn.unwrap_err().message, "test draw");
+        let input = taken.recv().unwrap();
+        let fresh = lf_connectivity::Connectivity::build(&input.board);
+        assert!(!input.ratsnest.lines.is_empty());
+        assert_eq!(
+            input.ratsnest,
+            Ratsnest::from_connectivity(&input.board, &fresh)
+        );
     }
 }

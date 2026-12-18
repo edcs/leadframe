@@ -843,6 +843,13 @@
             "null"
           ]
         },
+        "ratsnest": {
+          "description": "Draw the ratsnest: a line for each missing connection, as `list_unconnected` lists them, in KiCad's colour. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "width_mm": {
           "description": "How many millimetres the picture's width covers, up to 2000. Left out, the whole board fits.",
           "format": "double",

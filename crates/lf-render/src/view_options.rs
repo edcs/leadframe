@@ -12,6 +12,7 @@ use lf_board::{Board, LayerSet, PcbLayerId};
 use crate::camera::Camera;
 use crate::colors::Color;
 use crate::layers::{LayerMask, RenderLayer};
+use crate::ratsnest::RatsnestMode;
 use crate::tessellate::{HAIRLINE_WIDTH, Mesh};
 
 /// `ZONE_DISPLAY_MODE`: how zone fills draw.
@@ -83,6 +84,11 @@ pub struct ViewOptions {
     pub zone_display: ZoneDisplay,
     /// The board seen from the back: X mirrored, as KiCad's flipped view does.
     pub from_back: bool,
+    /// `m_RatsnestMode`, with `None` for the ratsnest hidden: none by default, so a picture
+    /// draws no lines unless asked.
+    pub ratsnest: RatsnestMode,
+    /// `m_DisplayRatsnestLinesCurved`: the lines bow to one side.
+    pub ratsnest_curved: bool,
 }
 
 impl ViewOptions {
