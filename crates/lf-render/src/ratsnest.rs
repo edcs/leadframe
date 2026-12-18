@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/ratsnest/ratsnest_view_item.cpp (CROSS_SIZE, CURVE_BOW, drawCross, RATSNEST_VIEW_ITEM::CurveControlPoint, RATSNEST_VIEW_ITEM::ViewDraw), pcbnew/pcbnew_settings.cpp (the defaults of m_RatsnestThickness and m_DisplayRatsnestLinesCurved), pcbnew/pcbnew_settings.h (RATSNEST_MODE) @ 2608f6001b
-// Deliberate differences: the lines are built into two GPU buffers, the static lines' and the dynamic lines', kept through pans and zooms while the vertex shader keeps their width in pixels; neither part culls to the viewport, as KiCad's cached board part doesn't. A line is `m_RatsnestThickness` (half a pixel) wide, widened to the GAL's least line width of a pixel, with square ends where the GAL's are round. A curve is cut into straight pieces once, to the tolerance KiCad's pixel-padded stroke uses (a 512th of its span). Every line takes `LAYER_RATSNEST`'s colour: the net and net-class colours of `NET_COLOR_MODE` aren't ported. Nets go by name, so a hidden net the board doesn't have hides nothing. The board model has no `GetLocalRatsnestVisible` flag yet, so lines built from the engine show at both ends (`a_shown`, `b_shown`). `RatsnestMode::None` stands for `m_ShowGlobalRatsnest` off, which hides `LAYER_RATSNEST`; `All` and `Visible` draw with it on, so both ends must show their lines. The visible-layers mode tests each end's `Board::item_layer_set`, KiCad's `GetLayerSet` (flashing plays no part, and technical layers count, as for an active F.Mask in hidden high contrast), except that a via's set lacks the F.Mask and B.Mask KiCad adds for an untented via. Anchors marked `GetNoLine` and edges not `IsVisible` are for a drag, whose lines come in `Ratsnest::dynamic`. The caller works out the engine's missing connections before it takes the lines, so there is no dirty net or lock to skip a frame for. The lines draw above every board layer, where KiCad's `GAL_LAYER_ORDER` puts net names and the user layers over `LAYER_RATSNEST`.
+// Deliberate differences: the lines are built into two GPU buffers, the static lines' and the dynamic lines', kept through pans and zooms while the vertex shader keeps their width in pixels; neither part culls to the viewport, as KiCad's cached board part doesn't. A line is `m_RatsnestThickness` (half a pixel) wide, widened to the GAL's least line width of a pixel, with square ends where the GAL's are round. A curve is cut into straight pieces once, to the tolerance KiCad's pixel-padded stroke uses (a 512th of its span). Every line takes `LAYER_RATSNEST`'s colour: the net and net-class colours of `NET_COLOR_MODE` aren't ported. Nets go by name, so a hidden net the board doesn't have hides nothing. The board model has no `GetLocalRatsnestVisible` flag yet, so lines built from the engine show at both ends (`a_shown`, `b_shown`). `RatsnestMode::None` stands for `m_ShowGlobalRatsnest` off, which hides `LAYER_RATSNEST`; `All` and `Visible` draw with it on, so both ends must show their lines. The visible-layers mode tests each end's `Board::item_layer_set`, KiCad's `GetLayerSet` (flashing plays no part, and technical layers count, as for an active F.Mask in hidden high contrast), except that a via's set lacks the F.Mask and B.Mask KiCad adds for an untented via. The anchors a drag marks `GetNoLine` are given as the items they are on (`from_connectivity_blocked`), and edges not `IsVisible` are for a drag too; its lines come in `Ratsnest::dynamic`. The dynamic lines draw in every mode, `None` too, as KiCad draws them on a UI layer of their own (`LOCAL_LAYER`). The caller works out the engine's missing connections before it takes the lines, so there is no dirty net or lock to skip a frame for. The lines draw above every board layer, where KiCad's `GAL_LAYER_ORDER` puts net names and the user layers over `LAYER_RATSNEST`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The ratsnest: a line for each missing connection, between the two places it would join.
@@ -8,9 +8,9 @@
 //! dynamic ones, which follow a drag. The renderer keeps each set in a GPU buffer of its own,
 //! in board units, so a pan or a zoom uploads neither and a drag uploads only the dynamic set.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
-use lf_board::{Board, LayerSet};
+use lf_board::{Board, ItemId, LayerSet};
 use lf_connectivity::Connectivity;
 use lf_geom::Vector2I;
 
@@ -67,8 +67,19 @@ impl Ratsnest {
     /// The static lines of the board's missing connections as `connectivity` has them, in its
     /// order, with no dynamic lines and no hidden nets.
     pub fn from_connectivity(board: &Board, connectivity: &Connectivity) -> Ratsnest {
+        Ratsnest::from_connectivity_blocked(board, connectivity, &HashSet::new())
+    }
+
+    /// [`Ratsnest::from_connectivity`] without the lines that have an end on a `blocked` item:
+    /// those of the items being dragged (`GetNoLine`).
+    pub fn from_connectivity_blocked(
+        board: &Board,
+        connectivity: &Connectivity,
+        blocked: &HashSet<ItemId>,
+    ) -> Ratsnest {
         let lines = connectivity
             .unconnected()
+            .filter(|line| !blocked.contains(&line.from.id) && !blocked.contains(&line.to.id))
             .map(|line| RatsnestLine {
                 net: connectivity.net_name(line.net).to_string(),
                 a: line.from.pos,

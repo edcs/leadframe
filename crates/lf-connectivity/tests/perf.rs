@@ -6,7 +6,8 @@
 //! spread, well within the time a board takes to load, and be the same for any number of
 //! threads. Large fills with many teeth must not take long either, moving a small part must be
 //! followed quickly, and taking away or putting back the largest part must not look through the
-//! whole board for each pad.
+//! whole board for each pad. The lines that follow a drag of the largest part must keep up with
+//! the pointer.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -30,6 +31,10 @@ const COMMIT_CEILING: Duration = Duration::from_millis(50);
 /// goes on the missing connections of every net the part touches, which KiCad works out again
 /// too.
 const WHOLE_PART_CEILING: Duration = Duration::from_millis(250);
+
+/// The 95th percentile, on one thread, of working out the lines of a drag of the largest part
+/// for one step: the browser has 4 ms a frame for them, and runs several times slower.
+const DRAG_LINES_CEILING: Duration = Duration::from_millis(1);
 
 const BOARDS: [&str; 2] = [
     "qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
@@ -348,5 +353,44 @@ fn taking_away_and_putting_back_the_largest_part_is_followed_in_time() {
             }
         }
         assert!(slow.is_empty(), "{path}: {slow:?}");
+    }
+}
+
+/// The lines that follow a drag of each board's largest part, which has hundreds of ground pads.
+#[test]
+#[ignore = "reads boards of tens of megabytes; run it in release"]
+fn drag_lines_of_the_largest_part() {
+    for path in BOARDS {
+        let board = support::vendor(path);
+        let c = Connectivity::build_on(&board, 1);
+        let (id, pads) = board
+            .items()
+            .filter_map(|(id, item)| match item {
+                BoardItem::Footprint(fp) => Some((*id, fp.pads.len())),
+                _ => None,
+            })
+            .max_by_key(|(_, pads)| *pads)
+            .unwrap();
+        let start = Instant::now();
+        let mut local = c.local(&board, &[id]);
+        let made = start.elapsed();
+        let mut times = Vec::new();
+        let mut count = 0;
+        for i in 0..48 {
+            let start = Instant::now();
+            count = local
+                .lines(&c, Vector2I::new(i * 100_000, i * 50_000))
+                .len();
+            times.push(start.elapsed());
+        }
+        times.sort();
+        let p95 = times[45];
+        println!(
+            "{path}: {pads} pads, {count} lines, made in {:.2} ms, lines median {:.3} ms, p95 {:.3} ms",
+            made.as_secs_f64() * 1e3,
+            times[24].as_secs_f64() * 1e3,
+            p95.as_secs_f64() * 1e3
+        );
+        assert!(p95 <= DRAG_LINES_CEILING, "{path}: {p95:?}");
     }
 }

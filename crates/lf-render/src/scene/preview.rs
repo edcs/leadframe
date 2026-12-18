@@ -81,6 +81,11 @@ impl Preview {
         self.copies.contains_key(id)
     }
 
+    /// The items asked for.
+    pub fn ids(&self) -> &[ItemId] {
+        &self.ids
+    }
+
     /// The offset the items are moved by.
     pub fn offset(&self) -> Vector2I {
         self.offset

@@ -604,6 +604,60 @@ fn the_back_view_mirrors_the_lines() {
     assert!(is_background(rgb_at(&back, (95.0, 100.0), false)));
 }
 
+/// A drag's lines show in every mode, the ratsnest off too, as KiCad draws them on a layer of
+/// their own; while there are any, the static lines keep half their alpha.
+#[test]
+fn a_drag_s_lines_show_in_every_mode_and_dim_the_rest() {
+    let _turn = turn();
+    let (board, mut ratsnest) = board_and_ratsnest();
+    ratsnest.dynamic = vec![line(
+        "N1",
+        Vector2I::new(mm_to_iu(92.0), mm_to_iu(105.0)),
+        Vector2I::new(mm_to_iu(108.0), mm_to_iu(105.0)),
+    )];
+    let theme = ColorTheme::kicad_default();
+    let frame = |mode: RatsnestMode| {
+        let view_opts = ViewOptions {
+            ratsnest: mode,
+            ..ViewOptions::default()
+        };
+        picture(
+            &board,
+            &view(100.0, 0.1, 200),
+            &LayerMask::all(),
+            200,
+            &options(&ratsnest, view_opts),
+        )
+        .map(|image| {
+            (
+                rgb_at(&image, (100.0, 100.0), false),
+                rgb_at(&image, (100.0, 105.0), false),
+            )
+        })
+    };
+    let Some((off_static, off_dynamic)) = frame(RatsnestMode::None) else {
+        return;
+    };
+    // On a dark background, 0.5 brighter, with 0.3 more alpha.
+    let c = theme.ratsnest;
+    let bright = Color {
+        r: c.r * 0.5 + 0.5,
+        g: c.g * 0.5 + 0.5,
+        b: c.b * 0.5 + 0.5,
+        a: c.a + 0.3,
+    };
+    let dynamic = over(bright, theme.background);
+    assert!(is_background(off_static), "{off_static:?}");
+    assert!(close(off_dynamic, dynamic), "{off_dynamic:?}");
+    let (all_static, all_dynamic) = frame(RatsnestMode::All).unwrap();
+    let half = c.with_alpha(c.a / 2.0);
+    assert!(
+        close(all_static, over(half, theme.background)),
+        "{all_static:?}"
+    );
+    assert!(close(all_dynamic, dynamic), "{all_dynamic:?}");
+}
+
 /// Pans and zooms upload no lines; new dynamic lines upload those alone.
 #[test]
 fn only_changed_lines_are_uploaded() {

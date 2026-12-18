@@ -11,12 +11,12 @@ use lf_board::net_settings::NetSettings;
 use lf_board::{
     Board, BoardChild, BoardItem, Footprint, ItemId, Kiid, LayerSet, NetInfo, PcbLayerId,
 };
-use lf_connectivity::Connectivity;
+use lf_connectivity::{Connectivity, LocalRatsnest};
 use lf_geom::{Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
 use lf_render::{
-    Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, Ratsnest, RenderLayer, Scene,
-    SceneOptions, StepResult, ViewOptions, preset_layers,
+    Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, Ratsnest, RatsnestLine, RenderLayer,
+    Scene, SceneOptions, StepResult, ViewOptions, now_ms, preset_layers,
 };
 use serde::{Deserialize, Serialize};
 
@@ -116,9 +116,21 @@ pub struct Replica {
     stale: bool,
     /// The board's connectivity, built from the snapshot and followed through change sets.
     connectivity: Connectivity,
-    /// The ratsnest's lines from the connectivity, and a count of their changes.
+    /// The ratsnest's lines: the static ones from the connectivity and the dynamic ones of the
+    /// drag, with a count of the changes to each.
     ratsnest: Ratsnest,
     ratsnest_generation: u64,
+    dynamic_generation: u64,
+    /// The lines that follow the preview, made for its items.
+    local: Option<Local>,
+    /// Milliseconds spent on the drag's lines since they were last asked for.
+    lines_ms: f64,
+}
+
+/// The lines that follow a preview, and the items they were made for.
+struct Local {
+    ids: Vec<ItemId>,
+    ratsnest: LocalRatsnest,
 }
 
 impl Replica {
@@ -151,6 +163,9 @@ impl Replica {
             connectivity,
             ratsnest: Ratsnest::default(),
             ratsnest_generation: 0,
+            dynamic_generation: 0,
+            local: None,
+            lines_ms: 0.0,
         }
     }
 
@@ -318,7 +333,8 @@ impl Replica {
             .set_net_settings(self.net_settings.clone());
         self.revision = revision;
         self.stale = false;
-        self.refresh_ratsnest();
+        // The new scene has no preview, so the drag's lines go too.
+        self.refresh_lines();
         self.refresh_mask();
         if !self.loaded {
             self.loaded = true;
@@ -422,30 +438,107 @@ impl Replica {
         touched.extend(self.connectivity.take_flash_changes());
         self.scene
             .update_items(&self.board, self.connectivity.flashing(), &touched);
-        self.refresh_ratsnest();
+        // A drag that goes on has its lines made again from the engine as it is now. One whose
+        // items the set changed or removed has lost its preview, and its lines go with it.
+        self.refresh_lines();
         self.revision = change_set.revision;
         Ok(true)
     }
 
-    /// Takes the ratsnest's lines from the connectivity again, counting a change only when
-    /// they differ, so the renderer uploads them only then.
+    /// Takes the static lines from the connectivity again, less those of the items a drag
+    /// blocks, counting a change only when they differ, so the renderer uploads them only then.
     fn refresh_ratsnest(&mut self) {
-        let ratsnest = Ratsnest::from_connectivity(&self.board, &self.connectivity);
-        if ratsnest != self.ratsnest {
-            self.ratsnest = ratsnest;
+        let blocked = self.local.as_ref().map(|l| l.ratsnest.blocked());
+        let ratsnest = match blocked {
+            Some(blocked) => {
+                Ratsnest::from_connectivity_blocked(&self.board, &self.connectivity, blocked)
+            }
+            None => Ratsnest::from_connectivity(&self.board, &self.connectivity),
+        };
+        if ratsnest.lines != self.ratsnest.lines {
+            self.ratsnest.lines = ratsnest.lines;
             self.ratsnest_generation += 1;
         }
     }
 
+    /// Makes the drag's lines again for the scene's preview, if it has one, and the static
+    /// lines with them.
+    fn refresh_lines(&mut self) {
+        let start = now_ms();
+        self.local = self.scene.preview().map(|p| Local {
+            ids: p.ids().to_vec(),
+            ratsnest: self.connectivity.local(&self.board, p.ids()),
+        });
+        self.refresh_ratsnest();
+        self.refresh_dynamic();
+        self.lines_ms += now_ms() - start;
+    }
+
+    /// Follows the scene's preview after it was set or ended: the drag's lines move with it,
+    /// and are made again for other items.
+    fn follow_preview(&mut self) {
+        let same = match (self.scene.preview(), &self.local) {
+            (Some(p), Some(l)) => p.ids() == l.ids.as_slice(),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            let start = now_ms();
+            self.refresh_dynamic();
+            self.lines_ms += now_ms() - start;
+        } else {
+            self.refresh_lines();
+        }
+    }
+
+    /// Works out the dynamic lines at the preview's offset.
+    fn refresh_dynamic(&mut self) {
+        let connectivity = &self.connectivity;
+        let dynamic: Vec<RatsnestLine> = match (&mut self.local, self.scene.preview()) {
+            (Some(local), Some(p)) => local
+                .ratsnest
+                .lines(connectivity, p.offset())
+                .iter()
+                .map(|line| RatsnestLine {
+                    net: connectivity.net_name(line.net).to_string(),
+                    a: line.a,
+                    b: line.b,
+                    a_layers: LayerSet::new(),
+                    b_layers: LayerSet::new(),
+                    a_shown: true,
+                    b_shown: true,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        if dynamic != self.ratsnest.dynamic {
+            self.ratsnest.dynamic = dynamic;
+            self.dynamic_generation += 1;
+        }
+    }
+
     /// The ratsnest's lines: the board's missing connections, as the server's `render_png`
-    /// draws them for the same revision.
+    /// draws them for the same revision, less those of the items being dragged, and the lines
+    /// that follow the drag.
     pub fn ratsnest(&self) -> &Ratsnest {
         &self.ratsnest
     }
 
-    /// A count of the changes to [`Replica::ratsnest`]: the same until its lines change.
+    /// A count of the changes to [`Replica::ratsnest`]'s static lines: the same until they
+    /// change.
     pub fn ratsnest_generation(&self) -> u64 {
         self.ratsnest_generation
+    }
+
+    /// A count of the changes to [`Replica::ratsnest`]'s dynamic lines.
+    pub fn dynamic_generation(&self) -> u64 {
+        self.dynamic_generation
+    }
+
+    /// The milliseconds spent on the drag's lines since this was last asked, and starts the
+    /// count again.
+    pub fn take_lines_ms(&mut self) -> f64 {
+        std::mem::take(&mut self.lines_ms)
     }
 
     /// Reads every text of a change set and checks the keys, without changing the board.
@@ -560,6 +653,7 @@ impl Replica {
     /// Sets the scene's preview, and says so when the board refuses the move.
     fn set_preview(&mut self, ids: &[ItemId], offset: Vector2I) -> Result<(), String> {
         self.scene.set_preview(&self.board, ids, offset);
+        self.follow_preview();
         if offset == Vector2I::default() {
             return Ok(());
         }
@@ -572,6 +666,7 @@ impl Replica {
     /// Ends the preview: the board is drawn as it is.
     pub fn end_preview(&mut self) {
         self.scene.clear_preview();
+        self.follow_preview();
     }
 
     /// The layers of the board, copper first, then the technical and user layers, then the

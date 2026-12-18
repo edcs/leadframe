@@ -399,11 +399,29 @@ impl Connectivity {
         }
     }
 
-    fn nodes_of(&self, id: &ItemId) -> &[u32] {
+    /// The places of an item's nodes.
+    pub(crate) fn nodes_of(&self, id: &ItemId) -> &[u32] {
         self.algo
             .index
             .get(id)
             .map_or(&[], |nodes| nodes.as_slice())
+    }
+
+    /// The nodes, by place.
+    pub(crate) fn nodes(&self) -> &[Node] {
+        &self.algo.nodes
+    }
+
+    /// The places of a net's nodes, in order of rank.
+    pub(crate) fn net_members(&self, net: NetCode) -> Vec<u32> {
+        self.algo.members(net)
+    }
+
+    /// The missing connections of a net, by its number.
+    #[track_caller]
+    pub(crate) fn unconnected_of(&self, net: NetCode) -> &[Unconnected] {
+        self.expect_current();
+        self.unconnected.get(&net).map_or(&[], Vec::as_slice)
     }
 
     /// The items whose copper touches the item's, and the pads a jumper joins it to, each once,
