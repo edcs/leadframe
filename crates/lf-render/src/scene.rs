@@ -527,6 +527,9 @@ impl Scene {
     /// A text that reads its own footprint (`${REFERENCE}`, `${VALUE}`) is drawn again with that
     /// footprint only. An id may be a top-level item or a footprint's child (which rebuilds the
     /// whole footprint), and may name an item that is new or has gone.
+    ///
+    /// When the update commits a previewed move, call [`Scene::clear_preview`] first: a
+    /// preview left set reads its copies again from the moved board and moves the items twice.
     pub fn update_items(&mut self, board: &Board, ids: &[ItemId]) {
         self.generation = next_stamp();
         if let Some(inspector) = self.inspector.get_mut() {

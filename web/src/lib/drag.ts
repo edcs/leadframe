@@ -46,11 +46,21 @@ const round = (v: number) => Math.round(v * 1000) / 1000;
 
 export class PointerController {
   private mode: Mode = { kind: 'idle' };
+  private readonly unsubscribe: () => void;
 
   constructor(
     private readonly viewer: ViewerLike,
     private readonly store: BoardStore,
-  ) {}
+  ) {
+    // A change set for the dragged footprint (a rotation with R, an agent's edit) ends its
+    // preview in the viewer; the drag draws it again from the board as it now is.
+    this.unsubscribe = store.revision.subscribe(() => this.boardChanged());
+  }
+
+  /** Stops following the board. */
+  dispose(): void {
+    this.unsubscribe();
+  }
 
   down(e: PressEvent): void {
     // A press with the pick list open closes it, as a press outside a menu does; a left
@@ -131,21 +141,34 @@ export class PointerController {
       const x = round(at.x - f.grab.x);
       const y = round(at.y - f.grab.y);
       f.last = { x, y };
-      try {
-        this.viewer.preview_move(f.id, x, y);
-      } catch {
-        // The footprint went away under the drag (an agent deleted it, or a snapshot replaced
-        // the board): drop the drag.
-        this.mode = { kind: 'idle' };
-        this.rollBack();
-        this.store.say('The footprint being dragged is gone.');
-        return;
-      }
-      if (get(this.store.selection) === f.id) this.store.setPreview(x, y);
-      this.store.invalidate();
+      this.preview(f.id, x, y);
     } else if (m.kind === 'background' || m.kind === 'measure') {
       if (Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) >= DRAG_THRESHOLD) m.dragging = true;
     }
+  }
+
+  /** Draws the dragged footprint with its anchor at `(x, y)` mm, over the board as it is. */
+  private preview(id: string, x: number, y: number): void {
+    try {
+      this.viewer.preview_move(id, x, y);
+    } catch {
+      // The footprint went away under the drag (an agent deleted it, or a snapshot replaced
+      // the board), or the board refuses the move (off its range): drop the drag.
+      const there = this.viewer.footprints().some((f) => f.id === id);
+      this.mode = { kind: 'idle' };
+      this.rollBack();
+      this.store.say(there ? 'The footprint can’t move there.' : 'The footprint being dragged is gone.');
+      return;
+    }
+    if (get(this.store.selection) === id) this.store.setPreview(x, y);
+    this.store.invalidate();
+  }
+
+  /** The board changed under a drag: the preview is drawn again where the pointer has it. */
+  private boardChanged(): void {
+    const m = this.mode;
+    if (m.kind !== 'item' || !m.dragging || !m.footprint?.last) return;
+    this.preview(m.footprint.id, m.footprint.last.x, m.footprint.last.y);
   }
 
   up(e: { x: number; y: number }): void {
@@ -183,9 +206,20 @@ export class PointerController {
     this.mode = { kind: 'idle' };
   }
 
+  /** Esc: abandons a footprint drag, as KiCad's move tool does, and gives whether there was
+   * one. Without a drag the key is left to the rest of the app. */
+  escape(): boolean {
+    const m = this.mode;
+    if (m.kind !== 'item' || !m.dragging || !m.footprint?.last) return false;
+    this.cancel();
+    return true;
+  }
+
   private async commit(id: string, x: number, y: number, revision: number): Promise<void> {
     try {
-      const result = (await this.store.move(id, x, y, revision)) as { changed?: unknown[] } | undefined;
+      // An R during the drag made a revision of this client's own: the drop expects it.
+      const expected = await this.store.revisionAfterOwn(revision);
+      const result = (await this.store.move(id, x, y, expected)) as { changed?: unknown[] } | undefined;
       // A move that changed nothing sends no change set to supersede the preview.
       if (result?.changed && result.changed.length === 0) this.rollBack();
     } catch (e) {

@@ -100,7 +100,10 @@ export interface ViewerLike {
   snap(px: number, py: number, radiusPx: number): { x: number; y: number; id: string } | undefined;
   /** The server's `measure`: each end a JSON point in the frame or an item ID. */
   measure(fromJson: string, toJson: string, frameJson: string): Measured;
+  /** Draws a footprint with its anchor at a point (mm) over the board, which stays put. */
   preview_move(id: string, x: number, y: number): void;
+  /** Draws items (a JSON array of IDs) moved by an offset (mm) over the board. */
+  preview_items(idsJson: string, dx: number, dy: number): void;
   end_preview(): void;
   pan(dx: number, dy: number): void;
   zoom_at(px: number, py: number, factor: number): void;
@@ -241,6 +244,9 @@ export class BoardStore {
   private resubscribing = false;
   /** The newest revision a command result has announced, for the board shown now. */
   private announced = 0;
+  /** The revisions this client's conditional commands made, each with the revision it
+   * expected, for the board shown now. */
+  private own = new Map<number, number>();
   /** Bumped when a snapshot or a board switch resets `announced`; results sent before it are stale. */
   private generation = 0;
   /** The board last asked for, as it was asked for. */
@@ -364,6 +370,7 @@ export class BoardStore {
     // again lower, and an older announcement would make every command expect a revision the
     // board never reaches.
     this.announced = frame.revision;
+    this.own.clear();
     this.generation++;
     this.conflict.set(false);
     // Edits move footprints and turn them; they never change what nets there are.
@@ -451,6 +458,7 @@ export class BoardStore {
     this.awaiting = true;
     this.requested = name;
     this.announced = 0;
+    this.own.clear();
     this.generation++;
     this.revision.set(0);
     this.board.set(name);
@@ -887,8 +895,20 @@ export class BoardStore {
     // revisions the current board doesn't share.
     if (typeof revision === 'number' && generation === this.generation) {
       this.announced = Math.max(this.announced, revision);
+      if (expected !== undefined) this.own.set(revision, expected);
     }
     return result;
+  }
+
+  /** The revision a drag pressed at `revision` can expect at its drop: moved past each
+   * revision this client's own commands made straight from it (R during the drag), once the
+   * commands queued now have their results. A change by anyone else in between keeps it, so
+   * the drop conflicts as it should. */
+  async revisionAfterOwn(revision: number): Promise<number> {
+    await this.tail;
+    let r = revision;
+    while (this.own.get(r + 1) === r) r++;
+    return r;
   }
 
   move(id: string, x: number, y: number, expected?: number): Promise<unknown> {

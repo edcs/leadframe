@@ -170,10 +170,21 @@ describe('previews', () => {
     viewer.preview_move(fp.id, fp.x + 20, fp.y);
     expect(viewer.revision()).toBe(0);
     expect(find(viewer, fp.id).x).toBeCloseTo(fp.x, 6);
-    const [qx, qy] = viewer.to_screen(fp.x + 20, fp.y);
-    expect(under(qx, qy, fp.id)).toBe(true);
+    // Picking reads the board, which a preview leaves where it is.
+    expect(under(px, py, fp.id)).toBe(true);
     viewer.end_preview();
     expect(under(px, py, fp.id)).toBe(true);
+  });
+
+  it('of several items leave the board alone, and refuse what it lacks', () => {
+    const [a, b] = viewer.footprints() as Footprint[];
+    viewer.preview_items(JSON.stringify([a.id, b.id]), 5, -5);
+    expect(find(viewer, a.id).x).toBeCloseTo(a.x, 6);
+    expect(find(viewer, b.id).y).toBeCloseTo(b.y, 6);
+    expect(viewer.revision()).toBe(0);
+    expect(() => viewer.preview_items('["nope"]', 1, 1)).toThrow();
+    expect(() => viewer.preview_items('{', 1, 1)).toThrow();
+    viewer.end_preview();
   });
 
   it('end when a change set for the item arrives', () => {

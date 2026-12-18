@@ -43,7 +43,7 @@ fn frame_of(replica: &Replica, json: &str) -> Result<(Frame, ResolvedFrame), Str
 }
 
 /// An item by UUID, or a footprint by a reference only one footprint has.
-fn resolve(board: &Board, id: &str) -> Result<ItemId, String> {
+pub(crate) fn resolve(board: &Board, id: &str) -> Result<ItemId, String> {
     if Kiid::sniff_test(id)
         && let Some(kiid) = Kiid::parse(id)
     {
