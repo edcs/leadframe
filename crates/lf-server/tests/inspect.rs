@@ -724,3 +724,27 @@ async fn old_clients_unchanged() {
     }
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn find_items_right_after_open_sees_an_early_move() {
+    let dir = scratch("find_items_right_after_open_sees_an_early_move");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::open(server.local_addr()).await;
+    // Sent at once, likely before the query index is built: the move waits for nothing, and
+    // the query that follows sees it.
+    let moved = mcp
+        .ok("move_footprint", json!({"id": "U3", "x": 20.0, "y": 20.0}))
+        .await;
+    let u3 = moved["changed"][0]["id"].clone();
+    let near = json!({"kinds": ["footprint"],
+        "area": {"center": {"x": 20.0, "y": 20.0}, "radius": 1.0}});
+    let found = mcp.ok("find_items", near).await;
+    let ids: Vec<&Value> = found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["id"])
+        .collect();
+    assert_eq!(ids, [&u3], "{found}");
+    server.shutdown().await;
+}

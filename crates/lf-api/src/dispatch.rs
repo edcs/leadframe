@@ -343,7 +343,7 @@ impl Document {
                 })?;
                 self.dirty = true;
                 let ids: Vec<ItemId> = applied.changes.iter().map(|c| c.id).collect();
-                self.inspector.update(&self.board, &ids);
+                self.index_changed(&ids);
                 self.changed(&applied.changes, origin, &InFrame::page(&self.board))
             }
             Command::Redo => {
@@ -359,9 +359,15 @@ impl Document {
                     ));
                 }
                 self.dirty = true;
+                let ids: Vec<ItemId> = self
+                    .history
+                    .latest()
+                    .map_or(&[][..], |c| &c.changes)
+                    .iter()
+                    .map(|c| c.id)
+                    .collect();
+                self.index_changed(&ids);
                 let applied = self.history.latest().map_or(&[][..], |c| &c.changes);
-                let ids: Vec<ItemId> = applied.iter().map(|c| c.id).collect();
-                self.inspector.update(&self.board, &ids);
                 self.changed(applied, origin, &InFrame::page(&self.board))
             }
             Command::Save { force } => {
@@ -399,7 +405,7 @@ impl Document {
                     limit,
                 };
                 let found = self
-                    .inspector
+                    .inspector()
                     .find(&self.board, &query, &at.resolved)
                     .map_err(|e| query_error(&e))?;
                 let result = FoundItems {
@@ -429,7 +435,7 @@ impl Document {
                     None => None,
                 };
                 let measurement = self
-                    .inspector
+                    .inspector()
                     .measure(&self.board, &from, &to, layer, &at.resolved)
                     .map_err(|e| match e {
                         MeasureError::UnknownItem(_) => ApiError::not_found(e.to_string()),
@@ -478,7 +484,7 @@ impl Document {
                 Ok((to_json(&result)?, None))
             }
             Command::ListNets { net, name_contains } => {
-                let inspector = &self.inspector;
+                let inspector = self.inspector();
                 let list = net_list_with(
                     &self.board,
                     |n| inspector.net_classes(n),
@@ -518,7 +524,7 @@ impl Document {
             .map_err(|e| ApiError::internal(format!("the change was refused: {e}")))?;
         self.dirty = true;
         let ids: Vec<ItemId> = applied.iter().map(|c| c.id).collect();
-        self.inspector.update(&self.board, &ids);
+        self.index_changed(&ids);
         self.changed(&applied, origin, at)
     }
 
@@ -816,15 +822,15 @@ impl Document {
             sexpr,
             footprint: None,
             pad: None,
-            geometry: self.inspector.geometry(
+            geometry: self.inspector().geometry(
                 &self.board,
                 &key,
                 &at.resolved,
                 &GeometryOptions { include_fill },
             ),
             properties: Some(item_properties(&self.board, &key, &at.resolved)),
-            approximate: Some(self.inspector.is_approximate(&self.board, &key)),
-            net_classes: item_net(item).map(|net| self.inspector.net_classes(net)),
+            approximate: Some(self.inspector().is_approximate(&self.board, &key)),
+            net_classes: item_net(item).map(|net| self.inspector().net_classes(net)),
             frame: at.echo,
         };
         match item {
