@@ -651,3 +651,85 @@ fn a_commit_rebuilds_generated_tables_and_undo_restores_them() {
     assert!(history.redo(&mut board));
     assert_eq!(diameter(&board), "0.400 mm");
 }
+
+/// A track moved by `dx` nanometres.
+fn moved(item: &BoardItem, dx: i32) -> BoardItem {
+    let mut item = item.clone();
+    if let BoardItem::Track(t) = &mut item {
+        t.start.x += dx;
+        t.end.x += dx;
+    }
+    item
+}
+
+/// What `after` gives joins the commit: an item the commit changed keeps one change, from its
+/// first state to its last, and another item is a change of its own. One undo takes back both.
+#[test]
+fn commit_with_folds_the_extra_changes() {
+    let mut b = board();
+    b.add_item(id(1), track(1)).unwrap();
+    b.add_item(id(2), track(2)).unwrap();
+    let original = b.clone();
+    let mut history = History::default();
+    let edit = Commit::modify(&b, &id(1), moved(&track(1), 1000)).unwrap();
+    let mut seen = Vec::new();
+    history
+        .commit_with(&mut b, edit, |board, ids| {
+            seen = ids.to_vec();
+            [id(1), id(2)]
+                .into_iter()
+                .map(|n| {
+                    let before = board.item(&n).cloned();
+                    let mut after = before.clone().unwrap();
+                    after.set_net(Some("A".into()));
+                    board.replace_item(&n, after.clone());
+                    Change {
+                        id: n,
+                        before,
+                        after: Some(after),
+                    }
+                })
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(seen, [id(1)]);
+    let changes = &history.latest().unwrap().changes;
+    let ids: Vec<ItemId> = changes.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [id(1), id(2)]);
+    assert_eq!(changes[0].before.as_ref(), original.item(&id(1)));
+    assert_eq!(changes[0].after.as_ref(), b.item(&id(1)));
+    assert_eq!(b.item(&id(1)).unwrap().net(), Some("A"));
+    assert_eq!(history.revision(), 1);
+
+    let after_edit = b.clone();
+    history.undo(&mut b).unwrap();
+    assert_eq!(b, original);
+    assert!(history.redo(&mut b));
+    assert_eq!(b, after_edit);
+}
+
+#[test]
+fn a_refused_commit_never_calls_after() {
+    let mut b = board();
+    b.add_item(id(1), track(1)).unwrap();
+    let original = b.clone();
+    let mut history = History::default();
+    // The before is stale: the board's track hasn't moved.
+    let stale = commit(vec![Change {
+        id: id(1),
+        before: Some(moved(&track(1), 5)),
+        after: Some(moved(&track(1), 10)),
+    }]);
+    let mut called = false;
+    let err = history
+        .commit_with(&mut b, stale, |_, _| {
+            called = true;
+            Vec::new()
+        })
+        .unwrap_err();
+    assert!(matches!(err, CommitError::StaleBefore { .. }));
+    assert!(!called);
+    assert_eq!(b, original);
+    assert_eq!(history.revision(), 0);
+    assert!(!history.can_undo());
+}

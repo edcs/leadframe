@@ -1,0 +1,392 @@
+(kicad_pcb
+	(version 20261031)
+	(generator "pcbnew")
+	(generator_version "10.99")
+	(general
+		(thickness 1.6)
+		(legacy_teardrops no)
+	)
+	(paper "A4")
+	(layers
+		(0 "F.Cu" signal)
+		(2 "B.Cu" signal)
+		(13 "F.Paste" user)
+		(5 "F.SilkS" user "F.Silkscreen")
+		(1 "F.Mask" user)
+		(3 "B.Mask" user)
+		(25 "Edge.Cuts" user)
+		(27 "Margin" user)
+		(31 "F.CrtYd" user "F.Courtyard")
+		(29 "B.CrtYd" user "B.Courtyard")
+		(35 "F.Fab" user)
+	)
+	(setup
+		(pad_to_mask_clearance 0)
+		(allow_soldermask_bridges_in_footprints no)
+		(tenting
+			(front yes)
+			(back yes)
+		)
+		(covering
+			(front no)
+			(back no)
+		)
+		(plugging
+			(front no)
+			(back no)
+		)
+		(capping no)
+		(filling no)
+		(pcbplotparams
+			(layerselection 0x00000000_00000000_55555555_5755f5ff)
+			(plot_on_all_layers_selection 0x00000000_00000000_00000000_00000000)
+			(disableapertmacros no)
+			(usegerberextensions no)
+			(usegerberattributes yes)
+			(usegerberadvancedattributes yes)
+			(creategerberjobfile yes)
+			(dashed_line_dash_ratio 12)
+			(dashed_line_gap_ratio 3)
+			(svgprecision 4)
+			(pngdpi 300)
+			(pngantialias yes)
+			(plotframeref no)
+			(mode 1)
+			(useauxorigin no)
+			(pdf_front_fp_property_popups yes)
+			(pdf_back_fp_property_popups yes)
+			(pdf_metadata yes)
+			(pdf_single_document no)
+			(dxfpolygonmode yes)
+			(dxfimperialunits yes)
+			(dxfusepcbnewfont yes)
+			(psnegative no)
+			(psa4output no)
+			(plot_black_and_white yes)
+			(sketchpadsonfab no)
+			(plotpadnumbers no)
+			(hidednponfab no)
+			(sketchdnponfab yes)
+			(crossoutdnponfab yes)
+			(subtractmaskfromsilk no)
+			(outputformat 1)
+			(mirror no)
+			(drillshape 1)
+			(scaleselection 1)
+			(outputdirectory "")
+		)
+	)
+	(footprint "lib:R"
+		(layer "F.Cu")
+		(uuid "00000000-0000-4000-8000-000000000001")
+		(transform
+			(translate 100 100)
+			(rotate 0)
+			(scale 1 1)
+		)
+		(property "Reference" "R1"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "00000000-0000-4000-8000-000000000051")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "R"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "00000000-0000-4000-8000-000000000061")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "19cf57e6-1e1b-4b39-ae2e-6f26007f7c92")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "210d9fc1-f078-457f-a536-972e64f141b8")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(attr smd)
+		(duplicate_pad_numbers_are_jumpers no)
+		(pad "1" smd rect
+			(at -1 0)
+			(size 1 1)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(net "A")
+			(uuid "00000000-0000-4000-8000-000000000002")
+		)
+		(pad "2" smd rect
+			(at 1 0)
+			(size 1 1)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(net "B")
+			(uuid "00000000-0000-4000-8000-000000000003")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "lib:R"
+		(layer "F.Cu")
+		(uuid "00000000-0000-4000-8000-000000000004")
+		(transform
+			(translate 151 100)
+			(rotate 0)
+			(scale 1 1)
+		)
+		(property "Reference" "R3"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "00000000-0000-4000-8000-000000000054")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "R"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "00000000-0000-4000-8000-000000000064")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "dd1b3e3c-3507-49b0-863b-c16f3ee34ebf")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "acf1b057-4e6a-45a8-8b6b-9118c8354d42")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(attr smd)
+		(duplicate_pad_numbers_are_jumpers no)
+		(pad "1" smd rect
+			(at -1 0)
+			(size 1 1)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(net "C")
+			(uuid "00000000-0000-4000-8000-000000000005")
+		)
+		(pad "2" smd rect
+			(at 1 0)
+			(size 1 1)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(net "E")
+			(uuid "00000000-0000-4000-8000-000000000006")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "lib:R"
+		(layer "F.Cu")
+		(uuid "00000000-0000-4000-8000-000000000007")
+		(transform
+			(translate 162 95)
+			(rotate 0)
+			(scale 1 1)
+		)
+		(property "Reference" "R4"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "00000000-0000-4000-8000-000000000057")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "R"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "00000000-0000-4000-8000-000000000067")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "195d4acb-2d41-4ba8-a647-b5cf3dd01edc")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "db322bed-36cb-4e3e-9fba-c47609864aa3")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(attr smd)
+		(duplicate_pad_numbers_are_jumpers no)
+		(pad "1" smd rect
+			(at 0 0)
+			(size 1 1)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(net "D")
+			(uuid "00000000-0000-4000-8000-000000000008")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "lib:R"
+		(layer "F.Cu")
+		(uuid "00000000-0000-4000-8000-000000000009")
+		(transform
+			(translate 168 95)
+			(rotate 0)
+			(scale 1 1)
+		)
+		(property "Reference" "R5"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "00000000-0000-4000-8000-000000000059")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "R"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "00000000-0000-4000-8000-000000000069")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "f199c0d0-0243-445f-8f4e-62845b222ce1")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "cd5cbc8d-9154-4a8b-a136-681fdb53d102")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(attr smd)
+		(duplicate_pad_numbers_are_jumpers no)
+		(pad "1" smd rect
+			(at 0 0)
+			(size 1 1)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(net "D")
+			(uuid "00000000-0000-4000-8000-000000000010")
+		)
+		(embedded_fonts no)
+	)
+	(segment
+		(start 120 100)
+		(end 120 110)
+		(width 0.25)
+		(layer "F.Cu")
+		(net "")
+		(uuid "00000000-0000-4000-8000-000000000020")
+	)
+	(segment
+		(start 140 100)
+		(end 140 110)
+		(width 0.25)
+		(layer "F.Cu")
+		(net "")
+		(uuid "00000000-0000-4000-8000-000000000021")
+	)
+	(zone
+		(net "D")
+		(layer "F.Cu")
+		(uuid "00000000-0000-4000-8000-000000000030")
+		(hatch edge 0.5)
+		(connect_pads yes
+			(clearance 0.5)
+		)
+		(min_thickness 0.25)
+		(fill yes
+			(thermal_gap 0.5)
+			(thermal_bridge_width 0.5)
+			(island_removal_mode 0)
+		)
+		(polygon
+			(pts
+				(xy 158 90) (xy 172 90) (xy 172 100) (xy 158 100)
+			)
+		)
+		(filled_polygon
+			(layer "F.Cu")
+			(pts
+				(xy 158.5 90.5) (xy 171.5 90.5) (xy 171.5 99.5) (xy 158.5 99.5)
+			)
+		)
+	)
+	(group "loose"
+		(uuid "00000000-0000-4000-8000-000000000040")
+		(members "00000000-0000-4000-8000-000000000021")
+	)
+	(embedded_fonts no)
+)

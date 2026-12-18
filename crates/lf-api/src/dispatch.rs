@@ -345,7 +345,7 @@ impl Document {
                 })?;
                 self.dirty = true;
                 let ids: Vec<ItemId> = applied.changes.iter().map(|c| c.id).collect();
-                self.index_changed(&ids);
+                self.follow_recorded(&ids);
                 self.changed(&applied.changes, origin, &InFrame::page(&self.board))
             }
             Command::Redo => {
@@ -368,7 +368,7 @@ impl Document {
                     .iter()
                     .map(|c| c.id)
                     .collect();
-                self.index_changed(&ids);
+                self.follow_recorded(&ids);
                 let applied = self.history.latest().map_or(&[][..], |c| &c.changes);
                 self.changed(applied, origin, &InFrame::page(&self.board))
             }
@@ -520,18 +520,63 @@ impl Document {
             return Ok((to_json(&mutation)?, None));
         }
         let commit = Commit::new(message, origin.clone(), changes);
-        self.history
-            .commit(&mut self.board, commit)
+        let Document {
+            history,
+            board,
+            connectivity,
+            ..
+        } = self;
+        // `BOARD_COMMIT::Push`: the engine follows the edit and spreads nets, and the items
+        // whose net changed join the commit.
+        let mut missing = Vec::new();
+        history
+            .commit_with(board, commit, |board, ids| {
+                let (spread, old) = connectivity.commit_with_old_nets(board, ids);
+                let mut changes = Vec::with_capacity(spread.len());
+                for (change, old) in spread.into_iter().zip(old) {
+                    let Some(item) = board.item(&change.id) else {
+                        missing.push(change.id);
+                        continue;
+                    };
+                    let after = item.clone();
+                    let mut before = after.clone();
+                    before.set_net(old);
+                    changes.push(Change {
+                        id: change.id,
+                        before: Some(before),
+                        after: Some(after),
+                    });
+                }
+                changes
+            })
             .map_err(|e| ApiError::internal(format!("the change was refused: {e}")))?;
-        // What was recorded, with the generated tables the commit rebuilt.
+        // What was recorded, with the nets that spread and the generated tables the commit
+        // rebuilt.
         let applied = self
             .history
             .latest()
             .map_or_else(Vec::new, |c| c.changes.clone());
         self.dirty = true;
         let ids: Vec<ItemId> = applied.iter().map(|c| c.id).collect();
-        self.index_changed(&ids);
+        let flashed = self.connectivity.take_flash_changes();
+        self.index_changed(&[ids, flashed].concat());
+        // The engine only names items it found on the board, so this is a fault in it.
+        if !missing.is_empty() {
+            let missing: Vec<String> = missing.iter().map(ToString::to_string).collect();
+            return Err(ApiError::internal(format!(
+                "nets changed on items the board lacks: {}",
+                missing.join(", ")
+            )));
+        }
         self.changed(&applied, origin, at)
+    }
+
+    /// Brings the engine and the query index up to date after an undo or a redo changed the
+    /// items `ids`. The step restored the nets it recorded, so none spread.
+    fn follow_recorded(&mut self, ids: &[ItemId]) {
+        self.connectivity.update(&self.board, ids);
+        let flashed = self.connectivity.take_flash_changes();
+        self.index_changed(&[ids, &flashed].concat());
     }
 
     /// The result and change set of changes now on the board. The result is in the frame; the
@@ -638,12 +683,16 @@ impl Document {
         // Back to the board as it was, whatever happened: every step is tried, so one that
         // won't come off doesn't leave the others on.
         let mut stuck = Vec::new();
+        let mut left_on = Vec::new();
         for (index, commit) in applied.iter().enumerate().rev() {
             if let Err(e) = revert(&mut self.board, commit) {
                 stuck.push(format!("step {index}: {e}"));
+                left_on.extend(commit.changes.iter().map(|c| c.id));
             }
         }
         if !stuck.is_empty() {
+            // The board keeps those steps, so the engine and the index follow them.
+            self.follow_recorded(&left_on);
             return Err(ApiError::internal(format!(
                 "batch steps couldn't be taken back: {}",
                 stuck.join("; ")

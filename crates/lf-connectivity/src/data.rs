@@ -1,10 +1,10 @@
 // Ported from KiCad: pcbnew/connectivity/connectivity_data.cpp (CONNECTIVITY_DATA::Build, Update, RecalculateRatsnest, internalRecalculateRatsnest, updateRatsnest, IsConnectedOnLayer, GetConnectedItems, GetUnconnectedCount, RunOnUnconnectedEdges, TestTrackEndpointDangling, getMinDist), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, its connectivity steps) @ 2608f6001b
-// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. As in KiCad, `load` finds the contacts before it spreads nets and doesn't look again, so a via that takes its drill from its net class keeps those of its old drill. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`). It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first. (5) `TestTrackEndpointDangling` always ignores tracks inside a pad (`aIgnoreTracksInPads`), as the DRC asks it to. It tests an end against an item as a track of no length, which can differ by a nanometre from the test of a point. (6) `commit` is the connectivity part of `BOARD_COMMIT::Push`: it follows the named items, spreads nets, puts the changes on the board and gives them to the caller, where KiCad adds them to the commit. `update` follows a change without spreading nets: undo, redo and a change set, which restore the nets they recorded. The engine notes whether every cluster has spread its net: not after `build`, nor after an `update` that left one to spread. Then the next commit spreads every cluster, as KiCad's does, and otherwise only those its edit may change. KiCad's undo builds the whole engine again when a pad changes. (7) After an edit the missing connections are worked out again for the nets KiCad marks dirty and also for the nets of everything the edited items touched before or after it. Something of another net can cover the end of a line, which decides where a line to a zone ends, and KiCad would leave that net's lines as they were. So the engine always equals one built from the board. (8) After an edit the copper layers are worked out again for the pads and vias it may have changed, and those that changed are reported for drawing again (`take_flash_changes`). (9) Two engines compare equal by item ID (`PartialEq`, `difference`).
+// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. As in KiCad, `load` finds the contacts before it spreads nets and doesn't look again, so a via that takes its drill from its net class keeps those of its old drill. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`). It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first. (5) `TestTrackEndpointDangling` always ignores tracks inside a pad (`aIgnoreTracksInPads`), as the DRC asks it to. It tests an end against an item as a track of no length, which can differ by a nanometre from the test of a point. (6) `commit` is the connectivity part of `BOARD_COMMIT::Push`: it follows the named items, spreads nets, puts the changes on the board and gives them to the caller, with the nets the items had before for its undo, where KiCad adds them to the commit. `update` follows a change without spreading nets: undo, redo and a change set, which restore the nets they recorded. The engine notes whether every cluster has spread its net: not after `build`, nor after an `update` that left one to spread. Then the next commit spreads every cluster, as KiCad's does, and otherwise only those its edit may change. KiCad's undo builds the whole engine again when a pad changes. (7) An edit marks dirty the nets KiCad marks and also the nets of everything the edited items touched before or after it. Something of another net can cover the end of a line, which decides where a line to a zone ends, and KiCad would leave that net's lines as they were. So the engine always equals one built from the board. KiCad works out the dirty nets' missing connections again at the end of `Push`; here they are worked out when next asked for (`refresh_unconnected`), and asking before then is a fault. (8) After an edit the copper layers are worked out again for the pads and vias it may have changed, and those that changed are reported for drawing again (`take_flash_changes`). (9) Two engines compare equal by item ID (`PartialEq`, `difference`).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What KiCad's connectivity answers about a board.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
@@ -70,7 +70,8 @@ fn set_nets(board: &mut Board, changes: &[NetChange]) {
     }
 }
 
-fn default_threads() -> usize {
+/// The threads the engine uses unless told otherwise: one for each core, up to a limit.
+pub fn default_threads() -> usize {
     /// More than this gains nothing on the largest boards.
     const MAX_THREADS: usize = 16;
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
@@ -83,9 +84,12 @@ fn default_threads() -> usize {
 pub struct Connectivity {
     algo: Algo,
     flashing: Flashing,
-    /// The missing connections of each net.
+    /// The missing connections of each net. Those of `dirty_nets` are out of date.
     unconnected: BTreeMap<NetCode, Vec<Unconnected>>,
     unconnected_count: usize,
+    /// The nets whose missing connections an edit may have changed, to be worked out again
+    /// when they are next asked for (`RN_NET::IsDirty`).
+    dirty_nets: BTreeSet<NetCode>,
     threads: usize,
     /// The pads and vias whose copper layers changed since they were last asked for.
     flash_changes: FxHashSet<ItemId>,
@@ -127,6 +131,12 @@ impl Connectivity {
         (connectivity, changes)
     }
 
+    /// Follows edits on up to `threads` threads from now on. The answer is the same for any
+    /// number.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.threads = threads.max(1);
+    }
+
     /// The engine for the nodes and their nets as they are now.
     fn of(build: Build, threads: usize, spread: bool) -> Connectivity {
         let flashing = flashing(&build, threads);
@@ -141,6 +151,7 @@ impl Connectivity {
             flashing,
             unconnected,
             unconnected_count,
+            dirty_nets: BTreeSet::new(),
             threads,
             flash_changes: FxHashSet::default(),
             spread,
@@ -154,12 +165,25 @@ impl Connectivity {
     /// pads. It may name a footprint's children, items that are gone and items that carry no
     /// copper, and an ID more than once. The changes are in the engine's order.
     ///
+    /// The missing connections the edit may have changed are worked out when next asked for:
+    /// call [`Connectivity::refresh_unconnected`] before reading them.
+    ///
     /// Every cluster spreads its net in a commit, as in KiCad. When every cluster has spread
     /// its net already, only those the edit may have changed are looked at. That is so after
     /// [`Connectivity::load`] and after any commit, but not for an engine from
     /// [`Connectivity::build`], nor after an [`Connectivity::update`] that left a net to spread:
     /// then the next commit spreads every cluster, and gives all those changes.
     pub fn commit(&mut self, board: &mut Board, ids: &[ItemId]) -> Vec<NetChange> {
+        self.commit_with_old_nets(board, ids).0
+    }
+
+    /// [`Connectivity::commit`], with the net each changed item had before, in the same order,
+    /// for an undo to put back.
+    pub fn commit_with_old_nets(
+        &mut self,
+        board: &mut Board,
+        ids: &[ItemId],
+    ) -> (Vec<NetChange>, Vec<Option<String>>) {
         let mut followed = self.algo.follow(board, ids, self.threads);
         self.algo.propagate(board, &mut followed, !self.spread);
         self.spread = true;
@@ -184,9 +208,18 @@ impl Connectivity {
             })
             .collect();
         changes.dedup_by_key(|c| c.id);
+        let old = changes
+            .iter()
+            .map(|c| {
+                board
+                    .item(&c.id)
+                    .and_then(BoardItem::net)
+                    .map(str::to_string)
+            })
+            .collect();
         set_nets(board, &changes);
         self.finish(board, &followed);
-        changes
+        (changes, old)
     }
 
     /// Follows a change that already holds its net changes: undo, redo, or a change set. Nets
@@ -215,10 +248,17 @@ impl Connectivity {
         changed.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// The end of `RecalculateRatsnest` after an edit: the missing connections of the nets it
-    /// may have changed, and the copper layers of the pads and vias it may have changed.
+    /// The end of `RecalculateRatsnest` after an edit: the nets whose missing connections it
+    /// may have changed are marked, and the copper layers of the pads and vias it may have
+    /// changed are worked out again.
     fn finish(&mut self, board: &Board, followed: &Followed) {
         if let Some(remap) = &followed.renumbered {
+            let dirty = std::mem::take(&mut self.dirty_nets);
+            self.dirty_nets = dirty
+                .into_iter()
+                .map(|net| remap[net.0 as usize])
+                .filter(|net| *net != NetCode(0))
+                .collect();
             let old = std::mem::take(&mut self.unconnected);
             for (net, mut lines) in old {
                 let net = remap[net.0 as usize];
@@ -248,24 +288,7 @@ impl Connectivity {
         nets.sort_unstable();
         nets.dedup();
         nets.retain(|net| *net != NetCode(0));
-        let at = OnBoard {
-            board,
-            nodes: &algo.nodes,
-        };
-        let lines = in_blocks(self.threads, nets.len(), |range, out| {
-            for net in &nets[range] {
-                out.push((*net, net_unconnected(&at, &algo.members(*net))));
-            }
-        });
-        for (net, lines) in lines {
-            self.unconnected_count += lines.len();
-            let old = if lines.is_empty() {
-                self.unconnected.remove(&net)
-            } else {
-                self.unconnected.insert(net, lines)
-            };
-            self.unconnected_count -= old.map_or(0, |l| l.len());
-        }
+        self.dirty_nets.extend(nets);
 
         // A pad or via has copper where something of its net touches it, so its layers follow
         // its contacts and their nets.
@@ -304,6 +327,50 @@ impl Connectivity {
         }
     }
 
+    /// `updateRatsnest`: works out again the missing connections that edits since the last call
+    /// may have changed. `board` is the one the engine follows.
+    pub fn refresh_unconnected(&mut self, board: &Board) {
+        if self.dirty_nets.is_empty() {
+            return;
+        }
+        let nets: Vec<NetCode> = std::mem::take(&mut self.dirty_nets).into_iter().collect();
+        let algo = &self.algo;
+        let at = OnBoard {
+            board,
+            nodes: &algo.nodes,
+        };
+        let lines = in_blocks(self.threads, nets.len(), |range, out| {
+            for net in &nets[range] {
+                out.push((*net, net_unconnected(&at, &algo.members(*net))));
+            }
+        });
+        for (net, lines) in lines {
+            self.unconnected_count += lines.len();
+            let old = if lines.is_empty() {
+                self.unconnected.remove(&net)
+            } else {
+                self.unconnected.insert(net, lines)
+            };
+            self.unconnected_count -= old.map_or(0, |l| l.len());
+        }
+    }
+
+    /// Whether the missing connections are up to date, so they can be read without
+    /// [`Connectivity::refresh_unconnected`].
+    pub fn unconnected_current(&self) -> bool {
+        self.dirty_nets.is_empty()
+    }
+
+    /// Fails when an edit has left missing connections to be worked out: an answer from them
+    /// would be out of date.
+    #[track_caller]
+    fn expect_current(&self) {
+        assert!(
+            self.dirty_nets.is_empty(),
+            "the missing connections are out of date: call refresh_unconnected first"
+        );
+    }
+
     /// A via with no drill of its own has its net class's, so a new net can change its hole,
     /// and with it the layers where it or what it touches has copper.
     fn update_drills(&mut self, board: &Board, changes: &[NetChange]) {
@@ -333,7 +400,10 @@ impl Connectivity {
     }
 
     fn nodes_of(&self, id: &ItemId) -> &[u32] {
-        self.algo.index.get(id).map_or(&[], Vec::as_slice)
+        self.algo
+            .index
+            .get(id)
+            .map_or(&[], |nodes| nodes.as_slice())
     }
 
     /// The items whose copper touches the item's, and the pads a jumper joins it to, each once,
@@ -406,20 +476,28 @@ impl Connectivity {
     }
 
     /// The missing connections, in order of net and then in the order of `RN_NET::GetEdges`.
+    /// After an edit, call [`Connectivity::refresh_unconnected`] first.
+    #[track_caller]
     pub fn unconnected(&self) -> impl Iterator<Item = &Unconnected> {
+        self.expect_current();
         self.unconnected.values().flatten()
     }
 
-    /// The missing connections of one net.
+    /// The missing connections of one net. After an edit, call
+    /// [`Connectivity::refresh_unconnected`] first.
+    #[track_caller]
     pub fn unconnected_on(&self, net: &str) -> &[Unconnected] {
+        self.expect_current();
         let Some(net) = self.algo.net_codes.get(net) else {
             return &[];
         };
         self.unconnected.get(net).map_or(&[], Vec::as_slice)
     }
 
-    /// `GetUnconnectedCount`.
+    /// `GetUnconnectedCount`. After an edit, call [`Connectivity::refresh_unconnected`] first.
+    #[track_caller]
     pub fn unconnected_count(&self) -> usize {
+        self.expect_current();
         self.unconnected_count
     }
 
@@ -719,7 +797,7 @@ impl Connectivity {
                     island,
                 } => format!(
                     "zone island {island} on {layer:?} of {} points",
-                    fill.outline.len()
+                    fill.outline().len()
                 ),
                 other => format!("{other:?}"),
             };
@@ -732,7 +810,7 @@ impl Connectivity {
         };
         if let (Some(fa), Some(fb)) = (fill(a), fill(b))
             && !Arc::ptr_eq(&fa, &fb)
-            && fa.outline != fb.outline
+            && fa.outline() != fb.outline()
         {
             return Some("the outlines of the fills differ".to_string());
         }

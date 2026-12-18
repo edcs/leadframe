@@ -991,6 +991,7 @@ version = "0.0.0"
 dependencies = [
  "lf-board",
  "lf-commit",
+ "lf-connectivity",
  "lf-geom",
  "lf-inspect",
  "lf-pcb-io",
@@ -1051,6 +1052,7 @@ dependencies = [
  "lf-geom",
  "lf-pcb-io",
  "rustc-hash 2.1.4",
+ "smallvec",
 ]
 
 [[package]]
@@ -1117,6 +1119,7 @@ dependencies = [
  "lf-board",
  "lf-commit",
  "lf-conformance",
+ "lf-connectivity",
  "lf-geom",
  "lf-pcb-io",
  "lf-render",

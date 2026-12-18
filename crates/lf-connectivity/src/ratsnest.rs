@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/ratsnest/ratsnest_data.cpp (RN_NET: AddCluster, UpdateNet, compute, TRIANGULATOR_STATE::Triangulate, areNodesColinear, kruskalMST, OptimizeRNEdges), pcbnew/ratsnest/ratsnest_data.h (RN_NET::GetEdges), pcbnew/connectivity/connectivity_data.cpp (internalRecalculateRatsnest, updateRatsnest), pcbnew/connectivity/connectivity_items.cpp (CN_ANCHOR::ConnectedItemsCount) @ 2608f6001b
-// Deliberate differences: (1) The anchors of a cluster are joined in the forest at the start, where KiCad makes edges of no weight for it. (2) KiCad's `std::sort` breaks ties as the C++ library happens to; here what is level keeps its order, both among the clusters of a net and in the triangulation. The lines are the same, but the two ends of one can be swapped. Which of several anchors on one spot a line names can differ too. (3) Distances are worked out in 64 bits and the test for points on one line in 128, where KiCad's overflow for points more than 2.1 m apart. (4) Where the triangulation finds no triangle at all, points that aren't on one line are joined in a chain; KiCad throws. (5) A build works out every net, and an edit those `data.rs` chooses, where KiCad keeps a dirty flag on each. Every line is visible. `NearestBicoloredPair`, for an item being dragged, isn't here. Kept from KiCad: the triangulation can drop a point when the points are nearly on one line, and that point's cluster then gets no line, so a net can have fewer lines than it has gaps.
+// Deliberate differences: (1) The anchors of a cluster are joined in the forest at the start, where KiCad makes edges of no weight for it. (2) KiCad's `std::sort` breaks ties as the C++ library happens to; here what is level keeps its order, both among the clusters of a net and in the triangulation. The lines are the same, but the two ends of one can be swapped. Which of several anchors on one spot a line names can differ too. (3) Distances are worked out in 64 bits and the test for points on one line in 128, where KiCad's overflow for points more than 2.1 m apart. (4) Where the triangulation finds no triangle at all, points that aren't on one line are joined in a chain; KiCad throws. (5) A build works out every net. An edit marks dirty the nets `data.rs` chooses, as KiCad keeps a flag on each, and they are worked out when next asked for, where KiCad works them out at once. Every line is visible. `NearestBicoloredPair`, for an item being dragged, isn't here. Kept from KiCad: the triangulation can drop a point when the points are nearly on one line, and that point's cluster then gets no line, so a net can have fewer lines than it has gaps.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The ratsnest: for each net, the shortest lines that would join what copper leaves apart.
@@ -375,7 +375,7 @@ fn nearest_zone_corner(at: &impl Lookup, from: Anchor, to: Anchor) -> Option<End
         if contact.net != item.net || !layers.contains(*layer) {
             continue;
         }
-        for p in &fill.outline {
+        for p in fill.outline() {
             let d = pt_dist_sq(*p, from.pos);
             let first_of_equals = |end: End| d == nearest && (p.x, p.y) < (end.pos.x, end.pos.y);
             if d < nearest || found.is_some_and(first_of_equals) {
@@ -417,7 +417,7 @@ fn zone_to_zone(at: &impl Lookup, a: Anchor, b: Anchor) -> Option<(End, End)> {
                     node: *n,
                     id: node.id,
                     fill,
-                    center: box_center(&fill.outline),
+                    center: box_center(fill.outline()),
                     key: (node.id, node.start_layer, place),
                 })
             })
@@ -438,7 +438,7 @@ fn zone_to_zone(at: &impl Lookup, a: Anchor, b: Anchor) -> Option<(End, End)> {
         if x.node == y.node {
             continue;
         }
-        let Some((p, q)) = closest_segments(&x.fill.outline, &y.fill.outline) else {
+        let Some((p, q)) = closest_segments(x.fill.outline(), y.fill.outline()) else {
             continue;
         };
         let d = pt_dist_sq(p, q);

@@ -19,7 +19,7 @@
 mod support;
 
 use lf_board::{Board, BoardChild, BoardItem, ItemId, LayerSet, PcbLayerId, ViaType};
-use lf_connectivity::{Connectivity, NetChange};
+use lf_connectivity::{Connectivity, NetChange, Unconnected};
 use lf_geom::{EdaAngle, Vector2I};
 use support::{board, board_with, footprint, id, smd, square, track, vendor, via, zone};
 
@@ -48,9 +48,11 @@ fn change(n: u32, net: Option<&str>) -> NetChange {
     }
 }
 
-/// Fails with the first difference between the engine and one built from `board`.
+/// Fails with the first difference between the engine, its missing connections worked out, and
+/// one built from `board`.
 #[track_caller]
-fn assert_fresh(board: &Board, c: &Connectivity, context: &str) {
+fn assert_fresh(board: &Board, c: &mut Connectivity, context: &str) {
+    c.refresh_unconnected(board);
     let fresh = Connectivity::build(board);
     if *c != fresh {
         let difference = c.difference(&fresh, board);
@@ -84,8 +86,19 @@ fn moving_a_pad_onto_a_loose_track_changes_its_net() {
     let changes = c.commit(&mut b, &[id(1)]);
     assert_eq!(changes, [change(3, Some("A"))]);
     assert_eq!(net(&b, 3), Some("A"));
+    c.refresh_unconnected(&b);
     assert_eq!(c.unconnected_count(), 0);
-    assert_fresh(&b, &c, "after the move");
+    assert_fresh(&b, &mut c, "after the move");
+}
+
+#[test]
+fn an_engine_loaded_on_one_thread_follows_edits_on_more() {
+    let mut b = part_track_and_zone();
+    let (mut c, _) = Connectivity::load_on(&mut b, 1);
+    c.set_threads(4);
+    b.move_items(&[id(1)], at(10.0, 0.0)).unwrap();
+    assert_eq!(c.commit(&mut b, &[id(1)]), [change(3, Some("A"))]);
+    assert_fresh(&b, &mut c, "after the move");
 }
 
 #[test]
@@ -99,10 +112,11 @@ fn moving_it_off_brings_the_missing_connection_back() {
     let changes = c.commit(&mut b, &[id(1)]);
     assert!(changes.is_empty());
     assert_eq!(net(&b, 3), Some("A"));
+    c.refresh_unconnected(&b);
     assert_eq!(c.unconnected_count(), 1);
     let line = c.unconnected().next().unwrap();
     assert!([line.from.id, line.to.id].contains(&id(2)));
-    assert_fresh(&b, &c, "after the move back");
+    assert_fresh(&b, &mut c, "after the move back");
 }
 
 #[test]
@@ -117,7 +131,7 @@ fn moving_a_pad_off_ends_a_conflict() {
     assert!(changes.is_empty());
     b.move_items(&[id(3)], at(0.0, 20.0)).unwrap();
     assert_eq!(c.commit(&mut b, &[id(3)]), [change(5, Some("A"))]);
-    assert_fresh(&b, &c, "after the move");
+    assert_fresh(&b, &mut c, "after the move");
 }
 
 #[test]
@@ -129,8 +143,9 @@ fn update_never_changes_a_net() {
     assert_eq!(net(&b, 3), None);
     assert_eq!(c.touching(&id(3)), ids(&[9, 2]));
     // The track has no net, so it joins nothing on A.
+    c.refresh_unconnected(&b);
     assert_eq!(c.unconnected_count(), 1);
-    assert_fresh(&b, &c, "after the update");
+    assert_fresh(&b, &mut c, "after the update");
 }
 
 /// The zones of `board` on a net.
@@ -159,7 +174,7 @@ fn a_via_left_on_one_zone_takes_its_net() {
     // A moved zone keeps its fill, which now covers the via too. The via keeps its net.
     b.move_items(&power, at(1.0, 0.0)).unwrap();
     assert!(c.commit(&mut b, &power).is_empty());
-    assert_fresh(&b, &c, "after the first move");
+    assert_fresh(&b, &mut c, "after the first move");
 
     // The via lost a contact, so it is looked at again, and takes the zone it has left.
     b.move_items(&ground, at(100.0, 0.0)).unwrap();
@@ -169,7 +184,7 @@ fn a_via_left_on_one_zone_takes_its_net() {
         net: Some("+3V3".to_string())
     }));
     assert_eq!(on(&b).as_deref(), Some("+3V3"));
-    assert_fresh(&b, &c, "after the second move");
+    assert_fresh(&b, &mut c, "after the second move");
 }
 
 #[test]
@@ -182,7 +197,7 @@ fn a_via_a_zone_lands_on_takes_its_net() {
     assert_eq!(net(&b, 1), None);
     b.move_items(&[id(9)], at(-25.0, 0.0)).unwrap();
     assert_eq!(c.commit(&mut b, &[id(9)]), [change(1, Some("GND"))]);
-    assert_fresh(&b, &c, "after the move");
+    assert_fresh(&b, &mut c, "after the move");
 }
 
 /// Three tracks of A end to end, each 10 mm long.
@@ -203,14 +218,16 @@ fn a_removed_item_is_forgotten() {
     assert!(c.touching(&id(2)).is_empty());
     assert!(c.anchors(&id(2)).is_empty());
     assert!(c.touching(&id(1)).is_empty());
+    c.refresh_unconnected(&b);
     assert_eq!(c.unconnected_count(), 1);
-    assert_fresh(&b, &c, "after the removal");
+    assert_fresh(&b, &mut c, "after the removal");
 
     // The last track it was joined to touches nothing, yet its net loses the line.
     b.remove_item(&id(3)).unwrap();
     c.update(&b, &[id(3)]);
+    c.refresh_unconnected(&b);
     assert_eq!(c.unconnected_count(), 0);
-    assert_fresh(&b, &c, "after the second removal");
+    assert_fresh(&b, &mut c, "after the second removal");
 }
 
 #[test]
@@ -233,12 +250,13 @@ fn nets_are_numbered_as_a_build_numbers_them() {
         track(4, (0.0, 15.0), (10.0, 15.0), "F.Cu", "B"),
     ]);
     let (mut c, _) = Connectivity::load(&mut b);
-    let nets = |c: &Connectivity| {
+    let nets = |c: &mut Connectivity, b: &Board| {
+        c.refresh_unconnected(b);
         c.unconnected()
             .map(|l| c.net_name(l.net).to_string())
             .collect::<Vec<_>>()
     };
-    assert_eq!(nets(&c), ["A", "B"]);
+    assert_eq!(nets(&mut c, &b), ["A", "B"]);
 
     // A net the board's list doesn't have comes after the list.
     let renamed = |b: &mut Board, n: u32, net: &str| {
@@ -247,14 +265,14 @@ fn nets_are_numbered_as_a_build_numbers_them() {
     renamed(&mut b, 1, "C");
     renamed(&mut b, 3, "C");
     c.update(&b, &[id(1), id(3)]);
-    assert_eq!(nets(&c), ["B", "C"]);
-    assert_fresh(&b, &c, "after a net the list doesn't have");
+    assert_eq!(nets(&mut c, &b), ["B", "C"]);
+    assert_fresh(&b, &mut c, "after a net the list doesn't have");
 
     // A net put first in the list numbers the others again.
     b.nets.insert(0, lf_board::NetInfo::new("C"));
     c.update(&b, &[]);
-    assert_eq!(nets(&c), ["C", "B"]);
-    assert_fresh(&b, &c, "after the list changed");
+    assert_eq!(nets(&mut c, &b), ["C", "B"]);
+    assert_fresh(&b, &mut c, "after the list changed");
 }
 
 /// A pad of A with a loose track on it, and a part of B far off.
@@ -274,7 +292,7 @@ fn a_built_engine_spreads_every_cluster_on_its_first_commit() {
     // The edit is far from the track, yet the first commit spreads every net, as KiCad's does.
     b.move_items(&[id(5)], at(1.0, 0.0)).unwrap();
     assert_eq!(c.commit(&mut b, &[id(5)]), [change(3, Some("A"))]);
-    assert_fresh(&b, &c, "after the first commit");
+    assert_fresh(&b, &mut c, "after the first commit");
     b.move_items(&[id(5)], at(1.0, 0.0)).unwrap();
     assert!(c.commit(&mut b, &[id(5)]).is_empty());
 
@@ -282,7 +300,7 @@ fn a_built_engine_spreads_every_cluster_on_its_first_commit() {
     let mut b = a_track_to_spread();
     let mut c = Connectivity::build(&b);
     assert_eq!(c.commit(&mut b, &[]), [change(3, Some("A"))]);
-    assert_fresh(&b, &c, "after an empty commit");
+    assert_fresh(&b, &mut c, "after an empty commit");
 }
 
 #[test]
@@ -295,12 +313,12 @@ fn an_update_that_leaves_nets_to_spread_is_spread_by_the_next_commit() {
     b.item_mut(&id(3)).unwrap().set_net(None);
     c.update(&b, &[id(3)]);
     assert_eq!(net(&b, 3), None);
-    assert_fresh(&b, &c, "after the update");
+    assert_fresh(&b, &mut c, "after the update");
 
     // The next commit spreads it, though it names something else.
     b.move_items(&[id(5)], at(1.0, 0.0)).unwrap();
     assert_eq!(c.commit(&mut b, &[id(5)]), [change(3, Some("A"))]);
-    assert_fresh(&b, &c, "after the commit");
+    assert_fresh(&b, &mut c, "after the commit");
 
     // An update whose nets have spread leaves nothing to spread.
     b.item_mut(&id(3)).unwrap().set_net(None);
@@ -322,26 +340,27 @@ fn nets_the_list_lacks_are_numbered_by_their_first_item() {
     ]);
     b.nets.retain(|n| n.name == "A");
     let (mut c, _) = Connectivity::load(&mut b);
-    let nets = |c: &Connectivity| {
+    let nets = |c: &mut Connectivity, b: &Board| {
+        c.refresh_unconnected(b);
         c.unconnected()
             .map(|l| c.net_name(l.net).to_string())
             .collect::<Vec<_>>()
     };
-    assert_eq!(nets(&c), ["X", "Y"]);
+    assert_eq!(nets(&mut c, &b), ["X", "Y"]);
 
     // Taken away and put back, track 2 goes last, and Y's first item comes before X's.
     let item = b.remove_item(&id(2)).unwrap();
     b.add_item(id(2), item).unwrap();
     c.update(&b, &[id(2)]);
-    assert_eq!(nets(&c), ["Y", "X"]);
-    assert_fresh(&b, &c, "after the put back");
+    assert_eq!(nets(&mut c, &b), ["Y", "X"]);
+    assert_fresh(&b, &mut c, "after the put back");
 
     // A name whose last item goes is numbered no more.
     b.remove_item(&id(3)).unwrap();
     b.remove_item(&id(5)).unwrap();
     c.commit(&mut b, &[id(3), id(5)]);
-    assert_eq!(nets(&c), ["X"]);
-    assert_fresh(&b, &c, "after Y went");
+    assert_eq!(nets(&mut c, &b), ["X"]);
+    assert_fresh(&b, &mut c, "after Y went");
 
     // Spreading X onto the first track puts X's first item before Y's.
     let mut b = board(&[
@@ -353,10 +372,10 @@ fn nets_the_list_lacks_are_numbered_by_their_first_item() {
     ]);
     b.nets.clear();
     let mut c = Connectivity::build(&b);
-    assert_eq!(nets(&c), ["Y", "X"]);
+    assert_eq!(nets(&mut c, &b), ["Y", "X"]);
     assert_eq!(c.commit(&mut b, &[]), [change(1, Some("X"))]);
-    assert_eq!(nets(&c), ["X", "Y"]);
-    assert_fresh(&b, &c, "after X spread");
+    assert_eq!(nets(&mut c, &b), ["X", "Y"]);
+    assert_fresh(&b, &mut c, "after X spread");
 }
 
 #[test]
@@ -374,15 +393,17 @@ fn splitting_a_cluster() {
     };
     assert_eq!(clusters.len(), 3);
     assert_ne!(of(1), of(3));
+    c.refresh_unconnected(&b);
     assert_eq!(c.unconnected_count(), 2);
-    assert_fresh(&b, &c, "after the split");
+    assert_fresh(&b, &mut c, "after the split");
 
     // And joining it again.
     b.move_items(&[id(2)], at(0.0, -50.0)).unwrap();
     c.commit(&mut b, &[id(2)]);
     assert_eq!(c.clusters().len(), 1);
+    c.refresh_unconnected(&b);
     assert_eq!(c.unconnected_count(), 0);
-    assert_fresh(&b, &c, "after the join");
+    assert_fresh(&b, &mut c, "after the join");
 }
 
 #[test]
@@ -401,7 +422,7 @@ fn flash_changes_name_the_via_not_the_track() {
     assert_eq!(copper(&c, &b), 2);
     assert_eq!(c.take_flash_changes(), [id(1)]);
     assert!(c.take_flash_changes().is_empty());
-    assert_fresh(&b, &c, "after the move");
+    assert_fresh(&b, &mut c, "after the move");
 
     // Moving it back flashes the ring again.
     b.move_items(&[id(2)], at(0.0, -10.0)).unwrap();
@@ -413,7 +434,7 @@ fn flash_changes_name_the_via_not_the_track() {
     b.remove_item(&id(1)).unwrap();
     c.commit(&mut b, &[id(1)]);
     assert!(c.take_flash_changes().is_empty());
-    assert_fresh(&b, &c, "after the via went");
+    assert_fresh(&b, &mut c, "after the via went");
 }
 
 /// Two parts whose pads sit on one track of X.
@@ -443,8 +464,9 @@ fn a_moved_part_keeps_its_jumpers() {
     b.move_items(&[id(1)], at(3.0, 3.0)).unwrap();
     c.commit(&mut b, &[id(1)]);
     assert_eq!(c.touching(&id(2)), ids(&[3]));
+    c.refresh_unconnected(&b);
     assert_eq!(c.unconnected_count(), 1);
-    assert_fresh(&b, &c, "after the move");
+    assert_fresh(&b, &mut c, "after the move");
 }
 
 #[test]
@@ -458,13 +480,13 @@ fn an_item_put_back_after_one_was_taken_away_goes_last() {
     let (mut c, _) = Connectivity::load(&mut b);
     b.remove_item(&id(2)).unwrap();
     c.commit(&mut b, &[id(2)]);
-    assert_fresh(&b, &c, "after track 2 went");
+    assert_fresh(&b, &mut c, "after track 2 went");
 
     // Track 3 is second now, and goes third, the place it had before track 2 went.
     let item = b.remove_item(&id(3)).unwrap();
     b.add_item(id(3), item).unwrap();
     c.commit(&mut b, &[id(3)]);
-    assert_fresh(&b, &c, "after track 3 was put back");
+    assert_fresh(&b, &mut c, "after track 3 was put back");
 }
 
 #[test]
@@ -480,7 +502,7 @@ fn an_item_named_twice_or_not_at_all() {
     b.move_items(&[id(1)], at(0.0, 5.0)).unwrap();
     c.commit(&mut b, &[id(1), id(2), id(1)]);
     assert_eq!(c.touching(&id(5)), ids(&[4]));
-    assert_fresh(&b, &c, "after the move");
+    assert_fresh(&b, &mut c, "after the move");
 }
 
 #[test]
@@ -494,12 +516,12 @@ fn an_item_taken_away_and_put_back_goes_last() {
     b.add_item(id(1), part).unwrap();
     c.commit(&mut b, &[id(1)]);
     assert_eq!(c.touching(&id(5)), ids(&[4, 2]));
-    assert_fresh(&b, &c, "after the first part");
+    assert_fresh(&b, &mut c, "after the first part");
 
     let track = b.remove_item(&id(5)).unwrap();
     b.add_item(id(5), track).unwrap();
     c.update(&b, &[id(5), id(5)]);
-    assert_fresh(&b, &c, "after the track");
+    assert_fresh(&b, &mut c, "after the track");
 }
 
 #[test]
@@ -514,7 +536,7 @@ fn far_and_copperless_items_do_not_panic() {
         .unwrap();
     c.commit(&mut b, &[id(1), id(5)]);
     assert!(c.touching(&id(2)).is_empty());
-    assert_fresh(&b, &c, "after the far moves");
+    assert_fresh(&b, &mut c, "after the far moves");
 
     // A pad that loses its copper leaves the engine; a track on silkscreen stays as a node.
     if let Some(BoardItem::Pad(pad)) = b.item_mut(&id(4)) {
@@ -525,7 +547,7 @@ fn far_and_copperless_items_do_not_panic() {
     }
     c.commit(&mut b, &[id(3), id(5)]);
     assert!(c.anchors(&id(4)).is_empty());
-    assert_fresh(&b, &c, "after the copper went");
+    assert_fresh(&b, &mut c, "after the copper went");
 }
 
 #[test]
@@ -551,12 +573,13 @@ fn a_via_that_takes_its_drill_from_its_net_keeps_the_contacts_it_had() {
     );
     let (mut c, changes) = Connectivity::load(&mut b);
     assert!(changes.is_empty());
-    assert_fresh(&b, &c, "after the load");
+    assert_fresh(&b, &mut c, "after the load");
 
     b.move_items(&[id(10)], at(20.0, 0.0)).unwrap();
     let changes = c.commit(&mut b, &[id(10)]);
     assert_eq!(changes, [change(1, Some("POWER"))]);
     assert_eq!(c.touching(&id(1)), ids(&[11]));
+    c.refresh_unconnected(&b);
     let fresh = Connectivity::build(&b);
     assert_eq!(fresh.touching(&id(1)), ids(&[2, 11]));
     let difference = c.difference(&fresh, &b).expect("the via's old contacts");
@@ -565,7 +588,96 @@ fn a_via_that_takes_its_drill_from_its_net_keeps_the_contacts_it_had() {
     // Searching the track again finds the contact.
     c.update(&b, &[id(2)]);
     assert_eq!(c.touching(&id(1)), ids(&[2, 11]));
-    assert_fresh(&b, &c, "after the track is searched");
+    assert_fresh(&b, &mut c, "after the track is searched");
+}
+
+#[test]
+fn missing_connections_are_worked_out_when_asked() {
+    let mut b = part_track_and_zone();
+    let (mut c, _) = Connectivity::load(&mut b);
+    assert!(c.unconnected_current());
+    b.move_items(&[id(1)], at(10.0, 0.0)).unwrap();
+    c.commit(&mut b, &[id(1)]);
+    assert!(!c.unconnected_current());
+    c.refresh_unconnected(&b);
+    assert!(c.unconnected_current());
+    assert_eq!(c.unconnected_count(), 0);
+
+    // An update leaves them to be worked out too.
+    b.move_items(&[id(1)], at(-10.0, 0.0)).unwrap();
+    c.update(&b, &[id(1)]);
+    assert!(!c.unconnected_current());
+    c.refresh_unconnected(&b);
+    assert_eq!(c.unconnected_count(), 1);
+}
+
+#[test]
+#[should_panic(expected = "the missing connections are out of date")]
+fn reading_missing_connections_an_edit_left_fails() {
+    let mut b = part_track_and_zone();
+    let (mut c, _) = Connectivity::load(&mut b);
+    b.move_items(&[id(1)], at(10.0, 0.0)).unwrap();
+    c.commit(&mut b, &[id(1)]);
+    c.unconnected_count();
+}
+
+#[test]
+fn missing_connections_left_over_several_edits_are_those_of_each_edit() {
+    // Nets are numbered again on the way, as in `nets_the_list_lacks_are_numbered_by_their_first_item`.
+    let mut b = board(&[
+        track(1, (0.0, 0.0), (10.0, 0.0), "F.Cu", "A"),
+        track(2, (0.0, 5.0), (10.0, 5.0), "F.Cu", "X"),
+        track(3, (0.0, 10.0), (10.0, 10.0), "F.Cu", "Y"),
+        track(4, (0.0, 15.0), (10.0, 15.0), "F.Cu", "X"),
+        track(5, (0.0, 20.0), (10.0, 20.0), "F.Cu", "Y"),
+    ]);
+    b.nets.retain(|n| n.name == "A");
+    let (mut each, _) = Connectivity::load(&mut b);
+    let mut last = each.clone();
+    let item = b.remove_item(&id(2)).unwrap();
+    b.add_item(id(2), item).unwrap();
+    for c in [&mut each, &mut last] {
+        c.update(&b, &[id(2)]);
+    }
+    each.refresh_unconnected(&b);
+    b.remove_item(&id(3)).unwrap();
+    let mut other = b.clone();
+    each.commit(&mut b, &[id(3)]);
+    each.refresh_unconnected(&b);
+    last.commit(&mut other, &[id(3)]);
+    assert!(b == other);
+    last.refresh_unconnected(&b);
+    assert!(last == each, "{:?}", last.difference(&each, &b));
+    assert_fresh(&b, &mut last, "after the edits");
+
+    // Small moves of the parts of a demo board, one after another.
+    let mut b = vendor("demos/pic_programmer/pic_programmer.kicad_pcb");
+    let parts: Vec<ItemId> = b
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            BoardChild::Item(id) if matches!(b.item(id), Some(BoardItem::Footprint(_))) => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .take(12)
+        .collect();
+    let (mut each, _) = Connectivity::load(&mut b);
+    let mut last = each.clone();
+    let mut other = b.clone();
+    for (i, part) in parts.iter().enumerate() {
+        let step = at(if i % 2 == 0 { 1.5 } else { -0.7 }, 0.4);
+        b.move_items(&[*part], step).unwrap();
+        other.move_items(&[*part], step).unwrap();
+        let changes = each.commit(&mut b, &[*part]);
+        assert_eq!(last.commit(&mut other, &[*part]), changes);
+        each.refresh_unconnected(&b);
+    }
+    assert!(b == other);
+    last.refresh_unconnected(&b);
+    assert!(last == each, "{:?}", last.difference(&each, &b));
+    assert_fresh(&b, &mut last, "after the moves");
 }
 
 // The random runs.
@@ -675,6 +787,8 @@ struct Run {
     undone: Vec<Record>,
     /// How many times each thing happened, to show what a run covered.
     tally: Tally,
+    /// The missing connections as last checked.
+    lines: Vec<Unconnected>,
 }
 
 #[derive(Debug, Default)]
@@ -720,7 +834,8 @@ impl Run {
         targets.sort_unstable();
         assert!(parts.len() > 3 && targets.len() > 10, "{name}");
         println!("{name}: seed {seed:#x}");
-        let run = Run {
+        let lines = engine.unconnected().copied().collect();
+        let mut run = Run {
             name: name.to_string(),
             seed,
             step: 0,
@@ -738,6 +853,7 @@ impl Run {
             done: Vec::new(),
             undone: Vec::new(),
             tally: Tally::default(),
+            lines,
         };
         run.check("after the load");
         run
@@ -750,15 +866,24 @@ impl Run {
         )
     }
 
-    /// The engine equals a fresh build, and the one on one thread equals it.
-    fn check(&self, what: &str) {
+    /// The engine equals a fresh build, and the one on one thread equals it. Their missing
+    /// connections are worked out on copies, so the engines keep the nets left dirty.
+    fn check(&mut self, what: &str) {
         let context = self.context(what);
-        assert_fresh(&self.board, &self.engine, &context);
-        if self.engine != self.single.1 {
-            let difference = self.engine.difference(&self.single.1, &self.board);
+        let mut engine = self.engine.clone();
+        assert_fresh(&self.board, &mut engine, &context);
+        let mut single = self.single.1.clone();
+        single.refresh_unconnected(&self.single.0);
+        if engine != single {
+            let difference = engine.difference(&single, &self.board);
             panic!("{context}: one thread differs: {difference:?}");
         }
         assert!(self.board == self.single.0, "{context}: the boards differ");
+        let lines: Vec<Unconnected> = engine.unconnected().copied().collect();
+        if lines != self.lines {
+            self.tally.lines_changed += 1;
+            self.lines = lines;
+        }
     }
 
     /// An item of `list` that is on the board now.
@@ -1058,8 +1183,7 @@ impl Run {
 
     fn step(&mut self) {
         self.step += 1;
-        let before = self.engine.clone();
-        let touching = pad_contacts(&self.parts, &before, &self.board);
+        let touching = pad_contacts(&self.parts, &self.engine, &self.board);
         // A redo can follow only an undo, so it comes more often when it can.
         let what = match self.numbers.below(10) {
             6..=7 if !self.done.is_empty() => {
@@ -1084,9 +1208,11 @@ impl Run {
         if pad_contacts(&self.parts, &self.engine, &self.board) != touching {
             self.tally.contacts_changed += 1;
         }
-        let lines = |c: &Connectivity| c.unconnected().copied().collect::<Vec<_>>();
-        if lines(&self.engine) != lines(&before) {
-            self.tally.lines_changed += 1;
+        // The engines work out their missing connections on every third step only, so dirty
+        // nets build up across the edits, undos, redos and renumbering in between.
+        if self.step.is_multiple_of(3) {
+            self.engine.refresh_unconnected(&self.board);
+            self.single.1.refresh_unconnected(&self.single.0);
         }
         self.check(&what);
     }

@@ -12,8 +12,9 @@ use crate::rtree::Bounds;
 /// The copper of one zone island: `CN_ZONE_LAYER`'s outline and index.
 #[derive(Debug)]
 pub(crate) struct ZoneFill {
-    /// The points of the outline, as the file gave them.
-    pub outline: Vec<Vector2I>,
+    /// The points of the outline, as the file gave them, when they aren't the first ring of the
+    /// bands' points.
+    outline: Option<Vec<Vector2I>>,
     pub bounds: Bounds,
     area: FillArea,
 }
@@ -37,9 +38,14 @@ enum Axis {
 #[derive(Debug)]
 struct Bands {
     cut: Cut,
-    /// Where each band starts in `edges`, with the end of the last.
+    /// Where each band starts in `held`, with the end of the last.
     starts: Vec<u32>,
-    edges: Vec<Seg>,
+    /// The edges of each band, in turn. An edge is named by the place of its first point.
+    held: Vec<u32>,
+    /// The points of each ring in turn, each ring with its first point again at the end.
+    points: Vec<Vector2I>,
+    /// How many points the first ring has.
+    first_ring: usize,
 }
 
 impl ZoneFill {
@@ -66,7 +72,7 @@ impl ZoneFill {
             chain.set_closed(true);
             FillArea::Teardrop(Shape::chain(chain, 0))
         } else {
-            let mut edges = Vec::new();
+            let mut rings = Vec::new();
             for (i, ring) in polygon.iter().enumerate() {
                 let points = if i == 0 {
                     without_spikes(&outline)
@@ -77,15 +83,25 @@ impl ZoneFill {
                 if i == 0 && points.is_empty() {
                     break;
                 }
-                let next = points.iter().cycle().skip(1);
-                edges.extend(points.iter().zip(next).map(|(a, b)| Seg::new(*a, *b)));
+                rings.push(points);
             }
-            FillArea::Edges(Bands::new(&edges))
+            FillArea::Edges(Bands::new(&rings))
         };
+        // Most outlines have nothing to drop, so the bands hold their points.
+        let shared = matches!(&area, FillArea::Edges(b) if b.points[..b.first_ring] == outline[..]);
         ZoneFill {
-            outline,
+            outline: (!shared).then_some(outline),
             bounds,
             area,
+        }
+    }
+
+    /// The points of the outline, as the file gave them.
+    pub fn outline(&self) -> &[Vector2I] {
+        match (&self.outline, &self.area) {
+            (Some(outline), _) => outline,
+            (None, FillArea::Edges(bands)) => &bands.points[..bands.first_ring],
+            (None, FillArea::Teardrop(_)) => &[],
         }
     }
 
@@ -232,19 +248,44 @@ impl Cut {
     }
 }
 
+/// The rings' points one after another, each ring closed by its first point again, with each
+/// edge and the place of its first point.
+fn flatten(rings: &[Vec<Vector2I>]) -> (Vec<Vector2I>, Vec<Seg>, Vec<u32>) {
+    let mut points = Vec::with_capacity(rings.iter().map(|r| r.len() + 1).sum());
+    let (mut edges, mut at) = (Vec::new(), Vec::new());
+    for ring in rings.iter().filter(|r| !r.is_empty()) {
+        let first = points.len();
+        points.extend_from_slice(ring);
+        points.push(ring[0]);
+        for i in first..points.len() - 1 {
+            edges.push(Seg::new(points[i], points[i + 1]));
+            at.push(u32::try_from(i).expect("a fill has fewer than 2^32 points"));
+        }
+    }
+    (points, edges, at)
+}
+
 impl Bands {
     /// Cut along the axis that leaves fewer edges in a band, or Y when they are level.
-    fn new(edges: &[Seg]) -> Bands {
-        let (x, y) = (Cut::fit(Axis::X, edges), Cut::fit(Axis::Y, edges));
+    fn new(rings: &[Vec<Vector2I>]) -> Bands {
+        let (points, edges, at) = flatten(rings);
+        let (x, y) = (Cut::fit(Axis::X, &edges), Cut::fit(Axis::Y, &edges));
         let better = if x.held * y.count < y.held * x.count {
             x
         } else {
             y
         };
-        Bands::cut(better, edges)
+        let first_ring = rings.first().map_or(0, Vec::len);
+        Bands::cut(better, &edges, &at, points, first_ring)
     }
 
-    fn cut(cut: Cut, edges: &[Seg]) -> Bands {
+    fn cut(
+        cut: Cut,
+        edges: &[Seg],
+        at_point: &[u32],
+        points: Vec<Vector2I>,
+        first_ring: usize,
+    ) -> Bands {
         let mut starts = vec![0_u32; cut.count as usize + 1];
         for edge in edges {
             let (a, b) = cut.rows(edge);
@@ -256,24 +297,28 @@ impl Bands {
             starts[i] += starts[i - 1];
         }
         let mut at = starts.clone();
-        let none = Seg::new(Vector2I::new(0, 0), Vector2I::new(0, 0));
-        let mut held = vec![none; cut.held as usize];
-        for edge in edges {
+        let mut held = vec![0; cut.held as usize];
+        for (edge, first) in edges.iter().zip(at_point) {
             let (a, b) = cut.rows(edge);
             for row in &mut at[a..=b] {
-                held[*row as usize] = *edge;
+                held[*row as usize] = *first;
                 *row += 1;
             }
         }
         Bands {
             cut,
             starts,
-            edges: held,
+            held,
+            points,
+            first_ring,
         }
     }
 
-    fn band(&self, row: usize) -> &[Seg] {
-        &self.edges[self.starts[row] as usize..self.starts[row + 1] as usize]
+    fn band(&self, row: usize) -> impl Iterator<Item = Seg> {
+        let held = &self.held[self.starts[row] as usize..self.starts[row + 1] as usize];
+        let points = &self.points;
+        held.iter()
+            .map(|i| Seg::new(points[*i as usize], points[*i as usize + 1]))
     }
 
     /// Whether `p` is inside (`PointInside`) or on an edge (`SEG::NearestPoint` gives `p`).
@@ -321,7 +366,7 @@ impl Bands {
         let (Some(bbox), Some(within)) = (shape.bbox(), a_point_of(shape)) else {
             return false;
         };
-        if self.edges.is_empty() {
+        if self.held.is_empty() {
             return false;
         }
         if self.contains_point(within) {
@@ -332,11 +377,11 @@ impl Bands {
         let from = row(Vector2I::new(b.x0, b.y0)).max(0);
         let to = row(Vector2I::new(b.x1, b.y1)).min(self.cut.count - 1);
         (from..=to).any(|at| {
-            self.band(at as usize).iter().any(|e| {
+            self.band(at as usize).any(|e| {
                 let near = Bounds::of_point(e.a).merge(Bounds::of_point(e.b));
                 // An edge in several of these bands is tested in the first.
                 let first = row(Vector2I::new(near.x0, near.y0)).max(from);
-                near.intersects(&b) && first == at && edge_touches(e, shape)
+                near.intersects(&b) && first == at && edge_touches(&e, shape)
             })
         })
     }
@@ -478,8 +523,9 @@ mod tests {
 
     /// Rings cut along an axis, whichever is better.
     fn cut_along(axis: Axis, rings: &[Vec<Vector2I>]) -> Bands {
-        let edges = edges_of(rings);
-        Bands::cut(Cut::fit(axis, &edges), &edges)
+        let (points, edges, at) = flatten(rings);
+        let first_ring = rings.first().map_or(0, Vec::len);
+        Bands::cut(Cut::fit(axis, &edges), &edges, &at, points, first_ring)
     }
 
     fn edges_of(rings: &[Vec<Vector2I>]) -> Vec<Seg> {
@@ -618,7 +664,7 @@ mod tests {
             for x in (0..4000).step_by(4) {
                 ring.extend([turn(x, 0), turn(x, 4000), turn(x + 2, 4000), turn(x + 2, 0)]);
             }
-            Bands::new(&edges_of(&[ring]))
+            Bands::new(&[ring])
         };
         let (tall, wide) = (teeth(v), teeth(|x, y| v(y, x)));
         assert!(matches!(tall.cut.axis, Axis::X));

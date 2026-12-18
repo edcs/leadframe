@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 lf-board = { path = "../lf-board" }
 lf-commit = { path = "../lf-commit" }
+lf-connectivity = { path = "../lf-connectivity" }
 lf-geom = { path = "../lf-geom" }
 lf-inspect = { path = "../lf-inspect" }
 lf-pcb-io = { path = "../lf-pcb-io" }
