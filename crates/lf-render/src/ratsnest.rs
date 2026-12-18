@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/ratsnest/ratsnest_view_item.cpp (CROSS_SIZE, CURVE_BOW, drawCross, RATSNEST_VIEW_ITEM::CurveControlPoint, RATSNEST_VIEW_ITEM::ViewDraw), pcbnew/pcbnew_settings.cpp (the defaults of m_RatsnestThickness and m_DisplayRatsnestLinesCurved), pcbnew/pcbnew_settings.h (RATSNEST_MODE) @ 2608f6001b
-// Deliberate differences: the lines are built into two GPU buffers, the static lines' and the dynamic lines', kept through pans and zooms while the vertex shader keeps their width in pixels; neither part culls to the viewport, as KiCad's cached board part doesn't. A line is `m_RatsnestThickness` (half a pixel) wide, widened to the GAL's least line width of a pixel, with square ends where the GAL's are round. A curve is cut into straight pieces once, to the tolerance KiCad's pixel-padded stroke uses (a 512th of its span). Every line takes `LAYER_RATSNEST`'s colour: the net and net-class colours of `NET_COLOR_MODE` aren't ported. Nets go by name, so a hidden net the board doesn't have hides nothing. The board model has no `GetLocalRatsnestVisible` flag yet, so lines built from the engine show at both ends (`a_shown`, `b_shown`). `RatsnestMode::None` stands for `m_ShowGlobalRatsnest` off, which hides `LAYER_RATSNEST`; `All` and `Visible` draw with it on, so both ends must show their lines. The visible-layers mode tests each end's copper layers, as the engine's flashing gives them for pads and vias, where KiCad tests the item's `GetLayerSet`; only copper layers count in either. Anchors marked `GetNoLine` and edges not `IsVisible` are for a drag, whose lines come in `Ratsnest::dynamic`. The caller works out the engine's missing connections before it takes the lines, so there is no dirty net or lock to skip a frame for. The lines draw above every board layer, where KiCad's `GAL_LAYER_ORDER` puts net names and the user layers over `LAYER_RATSNEST`.
+// Deliberate differences: the lines are built into two GPU buffers, the static lines' and the dynamic lines', kept through pans and zooms while the vertex shader keeps their width in pixels; neither part culls to the viewport, as KiCad's cached board part doesn't. A line is `m_RatsnestThickness` (half a pixel) wide, widened to the GAL's least line width of a pixel, with square ends where the GAL's are round. A curve is cut into straight pieces once, to the tolerance KiCad's pixel-padded stroke uses (a 512th of its span). Every line takes `LAYER_RATSNEST`'s colour: the net and net-class colours of `NET_COLOR_MODE` aren't ported. Nets go by name, so a hidden net the board doesn't have hides nothing. The board model has no `GetLocalRatsnestVisible` flag yet, so lines built from the engine show at both ends (`a_shown`, `b_shown`). `RatsnestMode::None` stands for `m_ShowGlobalRatsnest` off, which hides `LAYER_RATSNEST`; `All` and `Visible` draw with it on, so both ends must show their lines. The visible-layers mode tests each end's `Board::item_layer_set`, KiCad's `GetLayerSet` (flashing plays no part, and technical layers count, as for an active F.Mask in hidden high contrast), except that a via's set lacks the F.Mask and B.Mask KiCad adds for an untented via. Anchors marked `GetNoLine` and edges not `IsVisible` are for a drag, whose lines come in `Ratsnest::dynamic`. The caller works out the engine's missing connections before it takes the lines, so there is no dirty net or lock to skip a frame for. The lines draw above every board layer, where KiCad's `GAL_LAYER_ORDER` puts net names and the user layers over `LAYER_RATSNEST`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The ratsnest: a line for each missing connection, between the two places it would join.
@@ -46,7 +46,7 @@ pub struct RatsnestLine {
     pub net: String,
     pub a: Vector2I,
     pub b: Vector2I,
-    /// The copper layers of the item at each end, for the visible-layers mode.
+    /// The layers of the item at each end (`GetLayerSet`), for the visible-layers mode.
     pub a_layers: LayerSet,
     pub b_layers: LayerSet,
     /// Whether each end's item shows its lines: `GetLocalRatsnestVisible`.
@@ -67,15 +67,14 @@ impl Ratsnest {
     /// The static lines of the board's missing connections as `connectivity` has them, in its
     /// order, with no dynamic lines and no hidden nets.
     pub fn from_connectivity(board: &Board, connectivity: &Connectivity) -> Ratsnest {
-        let flashing = connectivity.flashing();
         let lines = connectivity
             .unconnected()
             .map(|line| RatsnestLine {
                 net: connectivity.net_name(line.net).to_string(),
                 a: line.from.pos,
                 b: line.to.pos,
-                a_layers: flashing.copper_layers(board, &line.from.id),
-                b_layers: flashing.copper_layers(board, &line.to.id),
+                a_layers: board.item_layer_set(&line.from.id),
+                b_layers: board.item_layer_set(&line.to.id),
                 a_shown: true,
                 b_shown: true,
             })
@@ -94,7 +93,7 @@ impl Ratsnest {
 pub enum RatsnestMode {
     /// `RATSNEST_MODE::ALL`: every line.
     All,
-    /// `RATSNEST_MODE::VISIBLE`: the lines whose ends both have copper on a visible layer.
+    /// `RATSNEST_MODE::VISIBLE`: the lines whose ends are both on a visible layer.
     Visible,
     /// No lines: `LAYER_RATSNEST` hidden.
     #[default]
@@ -111,8 +110,8 @@ pub fn curve_control_point(source: (f64, f64), target: (f64, f64)) -> (f64, f64)
     )
 }
 
-/// The copper layers that count as visible for [`RatsnestMode::Visible`]: the active layer
-/// alone in hidden high contrast ("other layers off"), else the shown copper layers.
+/// The layers that count as visible for [`RatsnestMode::Visible`]: the active layer alone, of
+/// whatever kind, in hidden high contrast ("other layers off"), else the shown copper layers.
 pub(crate) fn visible_copper(opts: &ViewOptions, mask: &LayerMask) -> LayerSet {
     if opts.high_contrast == HighContrast::Hidden {
         LayerSet::from_layers(&[opts.active()])
@@ -254,7 +253,7 @@ fn cubic(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), t: f64)
 }
 
 /// What the static lines' triangles depend on: the lines (by a count of their changes), the
-/// shape of the lines, the visible copper layers in the visible-layers mode, and the
+/// shape of the lines, the visible layers in the visible-layers mode, and the
 /// highlighted net, whose lines are drawn apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StaticKey {

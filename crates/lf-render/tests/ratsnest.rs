@@ -176,11 +176,16 @@ fn a_line_draws_between_two_pads() {
     );
     let theme = ColorTheme::kicad_default();
     let full = over(theme.ratsnest, theme.background);
+    // No pad names, which would cover the pad copper the line crosses.
+    let layers = LayerMask {
+        pad_netnames: false,
+        ..LayerMask::all()
+    };
     for mm_per_px in [0.1, 0.05] {
         let Some(image) = picture(
             &board,
             &view(100.0, mm_per_px, 200),
-            &LayerMask::all(),
+            &layers,
             200,
             &options(&ratsnest, all()),
         ) else {
@@ -198,6 +203,24 @@ fn a_line_draws_between_two_pads() {
         // A pixel wide (half a pixel, widened to the least line width), at either zoom.
         let width = width_px(&image, 100.0, 100.0, full);
         assert!((width - 1.0).abs() < 0.1, "{width} px at {mm_per_px} mm/px");
+        // Over the F.Cu pad, in view at the wider zoom, KiCad's colour over the pad's: the
+        // line draws above the board's layers.
+        if mm_per_px == 0.1 {
+            let pad = rgb_at(&image, (90.3, 100.3), false);
+            assert!(!is_background(pad), "{pad:?}");
+            let on_pad = rgb_at(&image, (90.3, 100.0), false);
+            let under = Color {
+                r: pad[0],
+                g: pad[1],
+                b: pad[2],
+                a: 1.0,
+            };
+            let want = over(theme.ratsnest, under);
+            assert!(
+                close(on_pad, want),
+                "{on_pad:?} over the pad, want {want:?}"
+            );
+        }
     }
 }
 
@@ -340,6 +363,119 @@ fn visible_mode_needs_a_visible_layer_at_each_end() {
         ..hidden
     };
     assert_eq!(drawn(&both, dimmed), Some((true, true)));
+    // An end counts by its item's whole layer set, mask layers too: with F.Mask the only
+    // layer, N2's pads (F.Cu and F.Mask) keep their line and N1's B.Cu pad loses its.
+    let mask = ViewOptions {
+        active_layer: Some(PcbLayerId::F_MASK),
+        ..hidden
+    };
+    assert_eq!(drawn(&both, mask), Some((false, true)));
+}
+
+/// Two through vias of net N3, at (90, 100) and (110, 100), that remove their unused layers,
+/// so neither has copper on In1.Cu.
+const VIA_BOARD: &str = r#"(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0")
+  (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (via (at 90 100) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")
+    (remove_unused_layers yes) (keep_end_layers yes) (net "N3")
+    (uuid "00000000-0000-4000-8000-000000000001"))
+  (via (at 110 100) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")
+    (remove_unused_layers yes) (keep_end_layers yes) (net "N3")
+    (uuid "00000000-0000-4000-8000-000000000002"))
+)"#;
+
+/// `GetLayerSet` of a through via is every copper layer, whatever it flashes on: its line
+/// shows with only an inner layer visible, or that layer active in hidden high contrast.
+#[test]
+fn a_via_with_unused_layers_removed_counts_on_every_copper_layer() {
+    let _turn = turn();
+    let board = lf_pcb_io::read_board(VIA_BOARD).expect("the board reads");
+    let connectivity = Connectivity::build(&board);
+    let ratsnest = Ratsnest::from_connectivity(&board, &connectivity);
+    assert_eq!(ratsnest.lines.len(), 1);
+    let line = &ratsnest.lines[0];
+    let via = connectivity.unconnected().next().unwrap().from.id;
+    assert!(
+        !connectivity
+            .flashing()
+            .copper_layers(&board, &via)
+            .contains(PcbLayerId::IN1_CU),
+        "the via has no copper on In1.Cu"
+    );
+    assert!(line.a_layers.contains(PcbLayerId::IN1_CU));
+    assert!(line.b_layers.contains(PcbLayerId::IN1_CU));
+    let inner = LayerMask {
+        layers: LayerSet::from_layers(&[PcbLayerId::IN1_CU]),
+        ..LayerMask::all()
+    };
+    let visible = ViewOptions {
+        ratsnest: RatsnestMode::Visible,
+        ..ViewOptions::default()
+    };
+    let hidden = ViewOptions {
+        high_contrast: HighContrast::Hidden,
+        active_layer: Some(PcbLayerId::IN1_CU),
+        ..visible
+    };
+    for (mask, opts) in [(&inner, visible), (&LayerMask::all(), hidden)] {
+        let Some(image) = picture(
+            &board,
+            &view(100.0, 0.1, 200),
+            mask,
+            200,
+            &options(&ratsnest, opts),
+        ) else {
+            return;
+        };
+        assert!(
+            !is_background(rgb_at(&image, (100.0, 100.0), false)),
+            "{opts:?}"
+        );
+    }
+}
+
+/// The highlighted net's lines draw nearer than the plain ones, so a plain line that crosses
+/// one leaves no gap in it.
+#[test]
+fn a_highlighted_line_stays_whole_where_a_plain_one_crosses_it() {
+    let _turn = turn();
+    let board = board();
+    let mm = |x: f64, y: f64| Vector2I::new(mm_to_iu(x), mm_to_iu(y));
+    // The plain line first, so it would win the depth test at the crossing on a shared depth.
+    let ratsnest = Ratsnest {
+        lines: vec![
+            line("N1", mm(100.0, 95.0), mm(100.0, 105.0)),
+            line("N2", mm(95.0, 100.0), mm(105.0, 100.0)),
+        ],
+        ..Ratsnest::default()
+    };
+    let opts = offscreen::Options {
+        emphasis: Emphasis {
+            highlight_net: Some("N2".to_string()),
+            ..Emphasis::default()
+        },
+        ..options(&ratsnest, all())
+    };
+    let Some(image) = picture(
+        &board,
+        &view(100.0, 0.1, 200),
+        &LayerMask::all(),
+        200,
+        &opts,
+    ) else {
+        return;
+    };
+    let along = rgb_at(&image, (102.0, 100.0), false);
+    let crossing = rgb_at(&image, (100.0, 100.0), false);
+    let plain = rgb_at(&image, (100.0, 102.0), false);
+    // The highlighted colour over the dim one at the crossing: brighter than the plain line,
+    // at least as bright as the highlighted line alone.
+    assert!(
+        crossing[0] >= along[0] - 2.0 / 255.0,
+        "{crossing:?} vs {along:?}"
+    );
+    assert!(crossing[0] > plain[0] + 0.1, "{crossing:?} vs {plain:?}");
 }
 
 #[test]
@@ -524,13 +660,32 @@ fn source_board(path: &str) -> Option<(Board, Connectivity)> {
     Some((board, connectivity))
 }
 
-/// A picture whose options don't ask for the ratsnest draws none, with the lines given or not.
+/// A picture whose options don't ask for the ratsnest draws none, with the lines given or not,
+/// and is the picture of a renderer that never had any lines.
+///
 /// With `LEADFRAME_RATSNEST_BASELINE` naming a folder of pictures drawn before the ratsnest
-/// existed (`<name>.rgba`, 400 px, the default view and layers), they are compared too.
+/// existed, they are compared too. To capture them, check out a commit from before it (such as
+/// 2f6e970) and write `offscreen::render(&board, &offscreen::View::default(),
+/// &LayerMask::enabled(&board), 400, &opts)`'s pixels to `<name>.rgba` for each board below,
+/// `opts` default but for `flashing: Connectivity::build(&board).flashing().clone()`. The bytes
+/// depend on the GPU and its driver, so capture them on the machine that compares.
 #[test]
 fn render_png_has_no_lines_unless_asked() {
     let _turn = turn();
     let baseline = std::env::var_os("LEADFRAME_RATSNEST_BASELINE");
+    // A renderer that never sees `set_ratsnest`, and one that draws lines and then is asked
+    // for none.
+    let fresh = |what: &str| match pollster::block_on(Renderer::new_offscreen((400, 300))) {
+        Ok(r) => Some(r),
+        Err(why) => {
+            assert!(!required(), "LEADFRAME_REQUIRE_RENDER is set but: {why}");
+            println!("skipping {what}: {why}");
+            None
+        }
+    };
+    let (Some(mut never), Some(mut had)) = (fresh("the plain renderer"), fresh("the other")) else {
+        return;
+    };
     for (name, path) in [
         (
             "mixer",
@@ -569,6 +724,26 @@ fn render_png_has_no_lines_unless_asked() {
             asked != without,
             !ratsnest.lines.is_empty(),
             "{name}: the lines asked for"
+        );
+
+        let base = opts(Ratsnest::default(), ViewOptions::default());
+        let mut scene = offscreen::scene(&board, &base);
+        let [x0, y0, x1, y1] = scene
+            .mesh(lf_render::RenderLayer::Board(PcbLayerId::EDGE_CUTS))
+            .and_then(|m| m.bounds())
+            .unwrap_or([0.0, 0.0, 1e8, 1e8]);
+        let camera = Camera::fit([x0, y0, x1, y1], (400.0, 300.0));
+        scene.lay_out_now(&board, camera.viewport((400.0, 300.0)), camera.view_scale());
+        let none = Emphasis::default();
+        let plain = ViewOptions::default();
+        never.draw(&scene, &camera, &layers, &plain, &none).unwrap();
+        let never_pixels = never.read_pixels().unwrap();
+        had.set_ratsnest(ratsnest.clone());
+        had.draw(&scene, &camera, &layers, &all(), &none).unwrap();
+        had.draw(&scene, &camera, &layers, &plain, &none).unwrap();
+        assert!(
+            had.read_pixels().unwrap() == never_pixels,
+            "{name}: a renderer that had lines draws them unasked"
         );
     }
 }

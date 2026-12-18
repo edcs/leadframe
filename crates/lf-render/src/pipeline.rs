@@ -116,11 +116,11 @@ fn overlay_depth(k: usize, runs: usize, groups: u32) -> f32 {
 /// net's static lines and the dynamic lines.
 const RATSNEST_SLOTS: usize = 3;
 
-/// The depth of the static ratsnest (`dynamic` false) or the dynamic one, over a draw list
-/// spanning `groups` layers: above the last layer and below the groups' boxes, the dynamic
-/// lines nearer.
-fn ratsnest_depth(dynamic: bool, groups: u32) -> f32 {
-    let above = if dynamic { 0.7 } else { 0.4 };
+/// The depth of the ratsnest's slot `k` (see [`RATSNEST_SLOTS`]), over a draw list spanning
+/// `groups` layers: above the last layer and below the groups' boxes, each slot nearer than
+/// the one before, so the highlighted net's lines show whole where plain lines cross them.
+fn ratsnest_depth(k: usize, groups: u32) -> f32 {
+    let above = 0.4 + 0.15 * k as f32;
     1.0 - (groups as f32 + above) / (groups as f32 + 3.0)
 }
 
@@ -1068,15 +1068,11 @@ impl Renderer {
     fn write_ratsnest_uniforms(&mut self, base: usize, groups: u32, highlight: bool) {
         let dim = !self.ratsnest.dynamic.is_empty() || highlight;
         let colors = line_colors(self.theme.ratsnest, self.theme.background, dim);
-        let slots = [
-            (colors.plain, false),
-            (colors.highlighted, false),
-            (colors.dynamic, true),
-        ];
-        for (k, (color, dynamic)) in slots.into_iter().enumerate() {
+        let slots = [colors.plain, colors.highlighted, colors.dynamic];
+        for (k, color) in slots.into_iter().enumerate() {
             let uniform = LayerUniform {
                 color: self.surface_color(color),
-                depth: ratsnest_depth(dynamic, groups),
+                depth: ratsnest_depth(k, groups),
                 _pad: [0.0; 3],
             };
             self.queue.write_buffer(

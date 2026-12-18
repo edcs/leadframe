@@ -323,9 +323,10 @@ impl Viewer {
 
     /// Changes how the board is shown: `{high_contrast: "normal" | "dimmed" | "hidden" (true and
     /// false mean dimmed and normal), active_layer, zone_display: "filled" | "outline" |
-    /// "hidden", from_back, ratsnest: "all" | "visible" | "none", ratsnest_curved}`. `view_options` reports `high_contrast` as the string. A field
-    /// left out keeps its value (`"{}"` changes nothing); `"active_layer": null` goes back to
-    /// F.Cu. Throws for a layer the board doesn't have.
+    /// "hidden", from_back, ratsnest: "all" | "visible" | "none", ratsnest_curved}`.
+    /// `view_options` reports `high_contrast` as the string. A field left out keeps its value
+    /// (`"{}"` changes nothing); `"active_layer": null` goes back to F.Cu. Throws for a layer the
+    /// board doesn't have.
     pub fn set_view_options(&mut self, json: &str) -> Result<(), JsValue> {
         inspect::set_view_options(&mut self.replica, json).map_err(js_error)
     }
