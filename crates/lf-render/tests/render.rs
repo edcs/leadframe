@@ -1775,3 +1775,132 @@ fn a_previewed_image_matches_the_commit() {
     let committed = r.frame(&scene, &camera, &opts, &emphasis);
     assert_eq!(pixels_differing(&previewed, &committed), 0);
 }
+
+/// Seen from the back, text on a layer of neither side draws as `draw( const PCB_TEXT* )` does
+/// on a flipped view. An outline-font text's cached glyphs land where KiCad's restroke puts
+/// them: for a left-aligned text 2 mm wide at x = 10 mm with a 0.2 mm pen, x goes to
+/// 22.032 − x. That is the pixels of the glyphs reflected by hand, on F.SilkS, which draws as
+/// it is; a wrong anchor or fudge moves them. A knockout text is its polygon as it is: the
+/// pixels of the same knockout on F.SilkS.
+#[test]
+fn back_view_text_draws_as_kicad_does() {
+    use lf_board::{HorizAlign, RenderCache, Text};
+    use lf_geom::{EdaAngle, ShapeLineChain, ShapePolySet};
+    const SIZE: u32 = 128;
+    let at = Vector2I::new(mm_to_iu(10.0), mm_to_iu(5.0));
+    let size = Vector2I::new(mm_to_iu(1.5), mm_to_iu(1.5));
+    let text = |layer: PcbLayerId| {
+        let mut t = Text {
+            layer,
+            ..Text::default()
+        };
+        t.text.text = "Lead".into();
+        t.text.pos = at;
+        t.text.attributes.size = size;
+        t.text.attributes.stroke_width = mm_to_iu(0.2);
+        t.text.attributes.h_align = HorizAlign::Left;
+        t
+    };
+    // A square and a triangle, 2 mm in all along the text, with x mapped by `x`.
+    let outline = |layer: PcbLayerId, x: &dyn Fn(f64) -> f64| {
+        let mut t = text(layer);
+        let glyph = |pts: &[(f64, f64)]| {
+            let mut chain = ShapeLineChain::new();
+            for (px, py) in pts {
+                chain.append(Vector2I::new(mm_to_iu(x(*px)), mm_to_iu(*py)));
+            }
+            chain.set_closed(true);
+            let mut set = ShapePolySet::default();
+            set.add_outline(chain);
+            set
+        };
+        t.text.attributes.font_name = "Arial".into();
+        t.text.render_cache = Some(RenderCache {
+            text: "Lead".into(),
+            angle: EdaAngle(0.0),
+            glyphs: vec![
+                glyph(&[(10.0, 5.0), (10.5, 5.0), (10.5, 4.0), (10.0, 4.0)]),
+                glyph(&[(11.0, 5.0), (12.0, 5.0), (11.0, 4.2)]),
+            ],
+        });
+        t
+    };
+    let scene_of = |t: Option<Text>| {
+        let mut board = Board::new(Header {
+            version: 20261031,
+            generator: "pcbnew".into(),
+            generator_version: None,
+        });
+        board.design_settings.legacy.max_error = mm_to_iu(0.005);
+        if let Some(t) = t {
+            board
+                .add_item(uuid_n(1), BoardItem::Text(Box::new(t)))
+                .unwrap();
+        }
+        Scene::build(&board)
+    };
+    let Some(renderer) = renderer("back-view text frames") else {
+        return;
+    };
+    let mut r = Sized::new(renderer, SIZE);
+    let camera = Camera::fit(
+        [
+            f64::from(mm_to_iu(2.0)),
+            f64::from(mm_to_iu(0.0)),
+            f64::from(mm_to_iu(18.0)),
+            f64::from(mm_to_iu(8.0)),
+        ],
+        (f64::from(SIZE), f64::from(SIZE)),
+    );
+    let back = lf_render::ViewOptions {
+        from_back: true,
+        ..Default::default()
+    };
+    let front = lf_render::ViewOptions::default();
+    let plain = lf_render::Emphasis::default();
+    let empty = r.frame(&scene_of(None), &camera, &front, &plain);
+    let mut lit = |scene: &Scene, opts: &lf_render::ViewOptions| -> Vec<bool> {
+        r.frame(scene, &camera, opts, &plain)
+            .chunks(4)
+            .zip(empty.chunks(4))
+            .map(|(p, e)| p != e)
+            .collect()
+    };
+    let differ = |a: &[bool], b: &[bool]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+
+    let user = scene_of(Some(outline(PcbLayerId::DWGS_USER, &|x| x)));
+    let glyphs = lit(&user, &front);
+    let from_back = lit(&user, &back);
+    let want = scene_of(Some(outline(PcbLayerId::F_SILKS, &|x| 22.032 - x)));
+    let want = lit(&want, &back);
+    assert!(
+        want.iter().filter(|p| **p).count() > 50,
+        "the reflected glyphs draw"
+    );
+    assert_eq!(
+        differ(&from_back, &want),
+        0,
+        "the glyphs land where the restroke puts them"
+    );
+    // Not the glyphs as they are, seen through the back view's mirror.
+    let silk = lit(&scene_of(Some(outline(PcbLayerId::F_SILKS, &|x| x))), &back);
+    assert!(differ(&from_back, &silk) > 50, "the glyphs are reflected");
+    assert!(differ(&glyphs, &from_back) > 50);
+
+    let knockout = |layer: PcbLayerId| {
+        let mut t = text(layer);
+        t.knockout = true;
+        scene_of(Some(t))
+    };
+    let user = lit(&knockout(PcbLayerId::DWGS_USER), &back);
+    assert!(
+        user.iter().filter(|p| **p).count() > 50,
+        "the knockout draws"
+    );
+    let silk = lit(&knockout(PcbLayerId::F_SILKS), &back);
+    assert_eq!(differ(&user, &silk), 0, "the knockout reads mirrored");
+}
+
+fn uuid_n(n: u8) -> Kiid {
+    Kiid::from_bytes([n; 16])
+}
