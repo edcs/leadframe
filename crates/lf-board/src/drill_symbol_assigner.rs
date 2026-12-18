@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/drill/drill_symbol_assigner.cpp, pcbnew/drill/drill_symbol_assigner.h, pcbnew/board.h (DRILL_SYMBOL_CACHE), pcbnew/board.cpp (BOARD::DrillSymbolCache, BOARD::DrillMapsOnLayer, BOARD::RefreshDrillSymbolLayers) @ 2608f6001b
-// Deliberate differences: the cache is built on request and returned by value; KiCad keeps one on the board, rebuilt when the board's drill generation or the profile's fingerprint changes. Entries are keyed by the board's item key rather than by the item's KIID.
+// Deliberate differences: `resolve_hole_entries` and `assign_symbols_for_keys` resolve one hole's marks and a set of groups' marks without walking the board, which KiCad has no counterpart for; the cache is built on request and returned by value; KiCad keeps one on the board, rebuilt when the board's drill generation or the profile's fingerprint changes. Entries are keyed by the board's item key rather than by the item's KIID, and carry their group key and whether the hole is plated, which the renderer reads to update one hole's marks.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Which mark each hole carries, resolved from the board's drill symbol profile.
@@ -12,26 +12,48 @@ use crate::design_settings::{
     DrillMarkMode, DrillMarkPolicy, DrillSymbolAssignment, DrillSymbolProfile,
 };
 use crate::drill_chart_model::{DrillChartGroup, DrillChartTotals, build_drill_chart};
-use crate::drill_enumerator::{enumerate_drill_operations, enumerate_drill_spans};
+use crate::drill_enumerator::{
+    enumerate_drill_operations, enumerate_drill_spans, enumerate_hole_operations,
+};
 use crate::drill_markers::curated_shape_count;
-use crate::drill_operation::{DrillOpKind, DrillQuery};
+use crate::drill_operation::{DrillOpKind, DrillOperation, DrillQuery};
 use crate::kiid::ItemId;
 use crate::padstack::DrillSpan;
 use crate::pcb_drill_chart::DrillChartFilter;
-use crate::{Board, BoardChild, BoardItem, DrillMap, LayerSet, PcbLayerId};
+use crate::{Board, BoardChild, BoardItem, DrillMap, Footprint, LayerSet, PcbLayerId};
 
 /// `AssignDrillSymbols`: gives every group a mark, keeping the ones the profile records when
 /// it freezes them; new groups take the lowest mark nobody uses. `profile` gains the
 /// assignments it lacked.
 pub fn assign_drill_symbols(groups: &mut [DrillChartGroup], profile: &mut DrillSymbolProfile) {
+    let keys: Vec<&str> = groups.iter().map(|g| g.symbol_key.as_str()).collect();
+    let assigned = assign_marks(&keys, profile);
+    for (group, assignment) in groups.iter_mut().zip(assigned) {
+        group.symbol = assignment;
+    }
+}
+
+/// The marks `AssignDrillSymbols` gives groups with `keys`, taken in order.
+pub fn assign_symbols_for_keys<'a>(
+    keys: impl IntoIterator<Item = &'a str>,
+    profile: &DrillSymbolProfile,
+) -> BTreeMap<String, DrillSymbolAssignment> {
+    let keys: Vec<&str> = keys.into_iter().collect();
+    let mut profile = profile.clone();
+    let assigned = assign_marks(&keys, &mut profile);
+    keys.into_iter().map(str::to_string).zip(assigned).collect()
+}
+
+fn assign_marks(keys: &[&str], profile: &mut DrillSymbolProfile) -> Vec<DrillSymbolAssignment> {
     let shape_count = curated_shape_count();
     let mut used_shapes: BTreeSet<i32> = BTreeSet::new();
     let mut used_letters: BTreeSet<String> = BTreeSet::new();
+    let mut symbols = vec![DrillSymbolAssignment::default(); keys.len()];
 
     if profile.freeze_assignments {
-        for group in groups.iter_mut() {
-            if let Some(existing) = profile.assignment(&group.symbol_key) {
-                group.symbol = existing.clone();
+        for (key, symbol) in keys.iter().zip(symbols.iter_mut()) {
+            if let Some(existing) = profile.assignment(key) {
+                *symbol = existing.clone();
                 match existing.mark_mode {
                     DrillMarkMode::Shape => {
                         used_shapes.insert(existing.shape_index);
@@ -61,8 +83,8 @@ pub fn assign_drill_symbols(groups: &mut [DrillChartGroup], profile: &mut DrillS
         "?".to_string()
     };
 
-    for group in groups.iter_mut() {
-        if profile.freeze_assignments && profile.assignment(&group.symbol_key).is_some() {
+    for (key, symbol) in keys.iter().zip(symbols.iter_mut()) {
+        if profile.freeze_assignments && profile.assignment(key).is_some() {
             continue;
         }
         let mut assignment = DrillSymbolAssignment::default();
@@ -91,11 +113,12 @@ pub fn assign_drill_symbols(groups: &mut [DrillChartGroup], profile: &mut DrillS
                 }
             }
         }
-        group.symbol = assignment.clone();
         profile
             .assignments
-            .insert(group.symbol_key.clone(), assignment);
+            .insert((*key).to_string(), assignment.clone());
+        *symbol = assignment;
     }
+    symbols
 }
 
 /// `ResolveDrillSymbols`: the mark every group carries, assigned on a copy of the profile so
@@ -119,6 +142,9 @@ pub fn resolve_drill_symbols(board: &Board) -> BTreeMap<String, DrillSymbolAssig
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrillSymbolEntry {
     pub symbol: DrillSymbolAssignment,
+    /// `GroupKeyString`: the group the mark's hole falls in, whose mark `symbol` is.
+    pub group_key: String,
+    pub not_plated: bool,
     pub span: DrillSpan,
     /// Where the mark is drawn: the hole itself.
     pub position: Vector2I,
@@ -147,22 +173,50 @@ pub fn resolve_drill_symbols_by_item(
             let Some(symbol) = resolved.get(&profile.group_key_string(&op)) else {
                 continue;
             };
-            by_item
-                .entry(op.source)
-                .or_default()
-                .push(DrillSymbolEntry {
-                    symbol: symbol.clone(),
-                    span,
-                    position: op.position,
-                    kind: op.kind,
-                    diameter: op.diameter,
-                    size_xy: op.size_xy,
-                    orientation: op.orientation,
-                    is_slot: op.is_slot,
-                });
+            by_item.entry(op.source).or_default().push(symbol_entry(
+                &op,
+                span,
+                symbol.clone(),
+                profile,
+            ));
         }
     }
     by_item
+}
+
+fn symbol_entry(
+    op: &DrillOperation,
+    span: DrillSpan,
+    symbol: DrillSymbolAssignment,
+    profile: &DrillSymbolProfile,
+) -> DrillSymbolEntry {
+    DrillSymbolEntry {
+        symbol,
+        group_key: profile.group_key_string(op),
+        not_plated: op.not_plated,
+        span,
+        position: op.position,
+        kind: op.kind,
+        diameter: op.diameter,
+        size_xy: op.size_xy,
+        orientation: op.orientation,
+        is_slot: op.is_slot,
+    }
+}
+
+/// The marks of one pad's or via's holes, as `ResolveDrillSymbolsByItem` lists them, but
+/// without their marks assigned: each entry holds the default `symbol` and its group key.
+/// `footprint` is the pad's footprint.
+pub fn resolve_hole_entries(
+    board: &Board,
+    id: &ItemId,
+    footprint: Option<&Footprint>,
+) -> Vec<DrillSymbolEntry> {
+    let profile = &board.design_settings.drill_symbol_profile;
+    enumerate_hole_operations(board, id, footprint)
+        .into_iter()
+        .map(|(span, op)| symbol_entry(&op, span, DrillSymbolAssignment::default(), profile))
+        .collect()
 }
 
 /// `DRILL_SYMBOL_CACHE`: everything the renderers need to draw drill symbols, resolved once.

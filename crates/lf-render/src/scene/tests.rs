@@ -1603,3 +1603,313 @@ fn placed_runs_follow_the_upload_order() {
         assert_eq!(live.indices[p.at as usize..p.at as usize + len], want[..]);
     }
 }
+
+/// The marks a scene holds after updates are the marks a rebuild resolves.
+fn assert_marks_match_rebuild(scene: &Scene, board: &Board) {
+    let fresh = super::marker::DrillMarks::of(board);
+    assert_eq!(*scene.drill, fresh);
+    assert!(
+        scene.drill.same_state(&fresh),
+        "the updated marks' bookkeeping differs from a rebuild's"
+    );
+}
+
+#[test]
+fn moving_a_footprint_keeps_marks_equal_to_rebuild() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("skipping: no board at {}", path.display());
+        return;
+    };
+    let mut board = lf_pcb_io::read_board(&text).expect("the board reads");
+    let mut scene = Scene::build(&board);
+    assert!(!scene.drill.is_empty(), "the board has drill maps");
+    assert!(scene.drill.pad_hole_count() > 0, "pads carry marks");
+    assert_marks_match_rebuild(&scene, &board);
+    let footprints: Vec<(Kiid, Vector2I)> = board
+        .items()
+        .filter_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) => Some((*id, fp.position())),
+            _ => None,
+        })
+        .collect();
+    assert!(!footprints.is_empty());
+    for (fp, at) in footprints {
+        board
+            .set_footprint_position(&fp, Vector2I::new(at.x + mm_to_iu(1.5), at.y))
+            .expect("the move fits");
+        scene.update_items(&board, &[fp]);
+        assert_marks_match_rebuild(&scene, &board);
+    }
+}
+
+#[test]
+fn resizing_a_hole_reassigns_symbols() {
+    let mut board = board(mm_to_iu(0.005));
+    board
+        .add_item(
+            id(9),
+            BoardItem::DrillMap(Box::new(lf_board::DrillMap {
+                layer: PcbLayerId::DWGS_USER,
+                ..lf_board::DrillMap::default()
+            })),
+        )
+        .unwrap();
+    let via = |x: f64, drill: f64| {
+        let mut v = lf_board::Via::default();
+        v.position = pt(x, 0.0);
+        v.set_drill(mm_to_iu(drill));
+        BoardItem::Via(Box::new(v))
+    };
+    board.add_item(id(1), via(0.0, 0.2)).unwrap();
+    board.add_item(id(2), via(5.0, 0.3)).unwrap();
+    board.add_item(id(3), via(10.0, 0.4)).unwrap();
+    board.add_item(id(4), via(15.0, 0.3)).unwrap();
+    let mut scene = Scene::build(&board);
+    assert_marks_match_rebuild(&scene, &board);
+    let shape_of = |scene: &Scene, n: u8| scene.drill.entries(&id(n))[0].symbol.shape_index;
+    assert_eq!(
+        [1, 2, 3].map(|n| shape_of(&scene, n)),
+        [0, 1, 2],
+        "marks go out smallest first"
+    );
+
+    // The largest becomes the smallest: every group's mark moves up one.
+    board.replace_item(&id(3), via(10.0, 0.1)).unwrap();
+    scene.update_items(&board, &[id(3)]);
+    assert_marks_match_rebuild(&scene, &board);
+    assert_eq!([1, 2, 3].map(|n| shape_of(&scene, n)), [1, 2, 0]);
+    // The other 0.3 mm via shares its group, so its mark moved with it.
+    assert_eq!(shape_of(&scene, 4), 2);
+
+    // A hole added in the middle, a hole removed, and one that joins an existing group.
+    board.add_item(id(5), via(20.0, 0.25)).unwrap();
+    scene.update_items(&board, &[id(5)]);
+    assert_marks_match_rebuild(&scene, &board);
+    board.remove_item(&id(1));
+    scene.update_items(&board, &[id(1)]);
+    assert_marks_match_rebuild(&scene, &board);
+    board.replace_item(&id(5), via(20.0, 0.3)).unwrap();
+    scene.update_items(&board, &[id(5)]);
+    assert_marks_match_rebuild(&scene, &board);
+    assert_eq!(
+        scene.drill.entries(&id(5))[0].symbol,
+        scene.drill.entries(&id(2))[0].symbol
+    );
+}
+
+/// A board with a drill map, two vias, and a footprint with two plated pads and one surface
+/// pad.
+struct HoleBoard {
+    board: Board,
+    scene: Scene,
+}
+
+const FP: u8 = 20;
+const PAD_A: u8 = 21;
+const PAD_B: u8 = 22;
+const PAD_SMD: u8 = 23;
+const VIA_A: u8 = 31;
+const VIA_B: u8 = 32;
+
+fn plated_pad(x: f64, drill: f64) -> lf_board::Pad {
+    let mut pad = lf_board::Pad::default();
+    pad.lib_pos = pt(x, 0.0);
+    pad.padstack.drill.size = pt(drill, drill);
+    pad
+}
+
+fn smd_pad(x: f64) -> lf_board::Pad {
+    let mut pad = lf_board::Pad::default();
+    pad.set_attribute(lf_board::PadAttrib::Smd);
+    pad.lib_pos = pt(x, 0.0);
+    pad
+}
+
+fn through_via(x: f64, drill: f64) -> lf_board::Via {
+    let mut v = lf_board::Via::default();
+    v.position = pt(x, 10.0);
+    v.set_drill(mm_to_iu(drill));
+    v
+}
+
+/// Adds a footprint at `at` with `pads`, under the ids `fp` and `pad_ids`.
+fn add_footprint(board: &mut Board, fp: u8, pads: Vec<(u8, lf_board::Pad)>, at: Vector2I) {
+    let mut footprint = lf_board::Footprint::default();
+    footprint.transform.translate = at;
+    for (n, pad) in pads {
+        footprint.pads.push(id(n));
+        board
+            .add_owned_item(id(n), BoardItem::Pad(Box::new(pad)))
+            .unwrap();
+    }
+    board
+        .add_item(id(fp), BoardItem::Footprint(Box::new(footprint)))
+        .unwrap();
+}
+
+fn hole_board() -> HoleBoard {
+    let mut board = board(mm_to_iu(0.005));
+    board
+        .add_item(
+            id(9),
+            BoardItem::DrillMap(Box::new(lf_board::DrillMap {
+                layer: PcbLayerId::DWGS_USER,
+                ..lf_board::DrillMap::default()
+            })),
+        )
+        .unwrap();
+    board
+        .add_item(id(VIA_A), BoardItem::Via(Box::new(through_via(0.0, 0.3))))
+        .unwrap();
+    board
+        .add_item(id(VIA_B), BoardItem::Via(Box::new(through_via(5.0, 0.4))))
+        .unwrap();
+    add_footprint(
+        &mut board,
+        FP,
+        vec![
+            (PAD_A, plated_pad(0.0, 0.8)),
+            (PAD_B, plated_pad(3.0, 0.8)),
+            (PAD_SMD, smd_pad(6.0)),
+        ],
+        pt(20.0, 20.0),
+    );
+    let scene = Scene::build(&board);
+    assert_marks_match_rebuild(&scene, &board);
+    assert!(scene.drill.pad_hole_count() == 2);
+    HoleBoard { board, scene }
+}
+
+impl HoleBoard {
+    /// Reports a change to `ids` and checks the marks against a rebuild.
+    fn changed(&mut self, ids: &[u8]) {
+        let ids: Vec<Kiid> = ids.iter().map(|n| id(*n)).collect();
+        self.scene.update_items(&self.board, &ids);
+        assert_marks_match_rebuild(&self.scene, &self.board);
+    }
+
+    fn pad(&mut self, n: u8) -> &mut lf_board::Pad {
+        match self.board.item_mut(&id(n)) {
+            Some(BoardItem::Pad(pad)) => pad,
+            _ => panic!("no pad {n}"),
+        }
+    }
+
+    fn via(&mut self, n: u8) -> &mut lf_board::Via {
+        match self.board.item_mut(&id(n)) {
+            Some(BoardItem::Via(via)) => via,
+            _ => panic!("no via {n}"),
+        }
+    }
+}
+
+#[test]
+fn a_pad_becoming_unplated_matches_rebuild() {
+    let mut b = hole_board();
+    b.pad(PAD_A).set_attribute(lf_board::PadAttrib::Npth);
+    b.changed(&[PAD_A]);
+    b.pad(PAD_A).set_attribute(lf_board::PadAttrib::Pth);
+    b.changed(&[FP]);
+}
+
+#[test]
+fn a_via_changing_span_matches_rebuild() {
+    use lf_board::ViaType;
+    let mut b = hole_board();
+    b.via(VIA_A).via_type = ViaType::Blind;
+    b.via(VIA_A).set_layer_pair(PcbLayerId::F_CU, PcbLayerId(6));
+    b.changed(&[VIA_A]);
+    assert_eq!(
+        b.scene.drill.entries(&id(VIA_A))[0].span.pair(),
+        (PcbLayerId::F_CU, PcbLayerId(6))
+    );
+    b.via(VIA_B).via_type = ViaType::Buried;
+    b.via(VIA_B)
+        .set_layer_pair(PcbLayerId::IN1_CU, PcbLayerId(6));
+    b.changed(&[VIA_B]);
+    b.via(VIA_A).via_type = ViaType::Through;
+    b.via(VIA_A)
+        .set_layer_pair(PcbLayerId::F_CU, PcbLayerId::B_CU);
+    b.changed(&[VIA_A]);
+}
+
+#[test]
+fn adding_a_backdrill_matches_rebuild() {
+    use lf_board::padstack::{DrillProps, DrillShape};
+    let mut b = hole_board();
+    let drill = DrillProps {
+        size: pt(0.6, 0.6),
+        shape: DrillShape::Circle,
+        start: PcbLayerId::B_CU,
+        end: PcbLayerId(6),
+        is_filled: None,
+        is_capped: None,
+    };
+    b.via(VIA_A).padstack.secondary_drill = drill;
+    b.changed(&[VIA_A]);
+    assert_eq!(b.scene.drill.entries(&id(VIA_A)).len(), 2);
+    let mut other = drill;
+    other.size = pt(0.5, 0.5);
+    b.via(VIA_B).padstack.tertiary_drill = other;
+    b.changed(&[VIA_B]);
+    b.via(VIA_A).padstack.secondary_drill = DrillProps::undefined();
+    b.changed(&[VIA_A]);
+}
+
+#[test]
+fn resizing_a_pad_hole_matches_rebuild() {
+    let mut b = hole_board();
+    // Through the pad's id, into a group of its own, then back into its old one.
+    b.pad(PAD_A).padstack.drill.size = pt(0.5, 0.5);
+    b.changed(&[PAD_A]);
+    b.pad(PAD_A).padstack.drill.size = pt(0.8, 0.8);
+    b.changed(&[PAD_A]);
+    // Through the footprint's id, which reaches the pads.
+    b.pad(PAD_B).padstack.drill.size = pt(0.2, 0.2);
+    b.changed(&[FP]);
+    b.pad(PAD_B).padstack.drill.size = pt(0.35, 0.35);
+    b.changed(&[FP]);
+}
+
+#[test]
+fn adding_and_removing_a_footprint_matches_rebuild() {
+    let mut b = hole_board();
+    add_footprint(
+        &mut b.board,
+        40,
+        vec![(41, plated_pad(0.0, 0.25)), (42, smd_pad(2.0))],
+        pt(50.0, 0.0),
+    );
+    b.changed(&[40]);
+    assert_eq!(b.scene.drill.pad_hole_count(), 3);
+    // The footprint with the first pads goes, naming only itself.
+    for n in [PAD_A, PAD_B, PAD_SMD] {
+        b.board.remove_owned_item(&id(n));
+    }
+    b.board.remove_item(&id(FP));
+    b.changed(&[FP]);
+    assert_eq!(b.scene.drill.pad_hole_count(), 1);
+    b.board.remove_owned_item(&id(41));
+    b.board.remove_owned_item(&id(42));
+    b.board.remove_item(&id(40));
+    b.changed(&[40]);
+    assert_eq!(b.scene.drill.pad_hole_count(), 0);
+}
+
+#[test]
+fn a_pad_gaining_a_hole_matches_rebuild() {
+    let mut b = hole_board();
+    // The surface pad has no marks, so its owner is found by looking.
+    {
+        let pad = b.pad(PAD_SMD);
+        pad.set_attribute(lf_board::PadAttrib::Pth);
+        pad.padstack.drill.size = pt(0.6, 0.6);
+    }
+    b.changed(&[PAD_SMD]);
+    assert_eq!(b.scene.drill.pad_hole_count(), 3);
+    b.pad(PAD_SMD).set_attribute(lf_board::PadAttrib::Smd);
+    b.changed(&[PAD_SMD]);
+    assert_eq!(b.scene.drill.pad_hole_count(), 2);
+}
