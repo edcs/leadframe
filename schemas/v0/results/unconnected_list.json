@@ -1,0 +1,168 @@
+{
+  "$defs": {
+    "Frame": {
+      "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/FrameOrigin",
+          "default": "page",
+          "description": "Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres."
+        },
+        "y_up": {
+          "default": false,
+          "description": "Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "FrameOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedOrigin"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
+    },
+    "NamedOrigin": {
+      "description": "A named origin, as the interface spells it.",
+      "enum": [
+        "page",
+        "aux",
+        "grid"
+      ],
+      "type": "string"
+    },
+    "PointMm": {
+      "description": "A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "UnconnectedEnd": {
+      "description": "One end of a missing connection.",
+      "properties": {
+        "id": {
+          "description": "The item's UUID.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The item's kind, as `find_items` names it: `pad`, `track`, `arc`, `via`, `shape` or `zone`.",
+          "type": "string"
+        },
+        "layers": {
+          "description": "The layers the item is on, as `find_items` gives them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "position_mm": {
+          "$ref": "#/$defs/PointMm",
+          "description": "Where the line ends: a pad's or via's centre, a track's end, or a point on the edge of a zone's fill."
+        },
+        "ref": {
+          "description": "For a pad, `REF.PAD`, such as `U3.2`; null for anything else.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "position_mm",
+        "layers"
+      ],
+      "type": "object"
+    },
+    "UnconnectedItem": {
+      "description": "A missing connection: a line of KiCad's ratsnest, between two parts of one net that copper doesn't join yet.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/UnconnectedEnd"
+        },
+        "length_mm": {
+          "description": "The straight distance between the two ends, in millimetres.",
+          "format": "double",
+          "type": "number"
+        },
+        "net": {
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/UnconnectedEnd"
+        }
+      },
+      "required": [
+        "net",
+        "from",
+        "to",
+        "length_mm"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `list_unconnected`.",
+  "properties": {
+    "frame": {
+      "$ref": "#/$defs/Frame",
+      "description": "The frame the positions are in."
+    },
+    "items": {
+      "description": "In net-name order, then shortest first.",
+      "items": {
+        "$ref": "#/$defs/UnconnectedItem"
+      },
+      "type": "array"
+    },
+    "revision": {
+      "description": "The board's revision the connections are missing in.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "total": {
+      "description": "How many missing connections the filters let through, `limit` aside.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "truncated": {
+      "description": "More matched than `limit` let through.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "revision",
+    "frame",
+    "total",
+    "truncated",
+    "items"
+  ],
+  "title": "UnconnectedList",
+  "type": "object"
+}

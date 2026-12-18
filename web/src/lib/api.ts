@@ -196,6 +196,10 @@ export type BoardSummary = {
    */
   raw_nodes: number;
   revision: number;
+  /**
+   * The number of missing connections: the lines KiCad's ratsnest draws, which `list_unconnected` lists.
+   */
+  unconnected: number;
 };
 
 /**
@@ -270,7 +274,59 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = BatchCommand | BoardOutlineCommand | BoardSummaryCommand | FindItemsCommand | GetItemCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | UndoCommand;
+export type Command = BatchCommand | BoardOutlineCommand | BoardSummaryCommand | FindItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | UndoCommand;
+
+/**
+ * An item that copper joins to the one asked about.
+ */
+export type ConnectedItem = {
+  /**
+   * The item's UUID.
+   */
+  id: string;
+  /**
+   * The item's kind, as `find_items` names it.
+   */
+  kind: string;
+  /**
+   * The layers the item is on, as `find_items` gives them.
+   */
+  layers: string[];
+  /**
+   * Its net, which can differ from the net of the item asked about.
+   */
+  net?: string | null;
+  /**
+   * For a pad, `REF.PAD`, such as `U3.2`; null for anything else.
+   */
+  ref?: string | null;
+};
+
+/**
+ * The result of `list_connected`.
+ */
+export type ConnectedList = {
+  /**
+   * The UUID of the item asked about.
+   */
+  id: string;
+  /**
+   * In the order of KiCad's connectivity engine: zones, then tracks, arcs and vias, then pads, then copper shapes.
+   */
+  items: ConnectedItem[];
+  /**
+   * The board's revision the items were found in.
+   */
+  revision: number;
+  /**
+   * How many items are joined to it, `limit` aside.
+   */
+  total: number;
+  /**
+   * More were joined than `limit` let through.
+   */
+  truncated: boolean;
+};
 
 /**
  * A footprint's courtyard on each side.
@@ -521,6 +577,38 @@ export type Envelope = ({
    * How far a flattened arc or curve may stray from the true one, in millimetres. Default 0.005.
    */
   tolerance_mm?: number | null;
+} | {
+  command: "list_unconnected";
+  /**
+   * A footprint, by UUID or by a reference designator only one footprint has: the missing connections with an end on one of its pads.
+   */
+  footprint?: string | null;
+  /**
+   * The most entries to return: 500 by default, at most 10000.
+   */
+  limit?: number | null;
+  /**
+   * One net's exact name: only its missing connections.
+   */
+  net?: string | null;
+} | {
+  command: "list_connected";
+  /**
+   * Only what touches the item. Default false.
+   */
+  direct?: boolean | null;
+  /**
+   * Follow no path through a zone. Default false.
+   */
+  exclude_zones?: boolean | null;
+  /**
+   * A UUID, or a pad as `REF.PAD`, such as `U3.2`, split at the last dot.
+   */
+  id: string;
+  /**
+   * The most items to return: 500 by default, at most 10000.
+   */
+  limit?: number | null;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -1005,6 +1093,43 @@ export type LayerInfo = {
 };
 
 /**
+ * List what an item is joined to through copper: a pad, track, arc, via, copper shape or zone. It follows copper across nets, as KiCad's Select/Expand Connection does, so an entry can be on another net than the item. It doesn't find shorts: two items that touch but whose nets can't change, such as overlapping pads on different nets, aren't joined, and nothing beyond either is found through them.
+ *
+ * `direct: true` gives only what touches the item, which includes the pads that a jumper joins a pad to (a footprint's jumper pad groups, or its pads sharing a number when the footprint says those are jumpers). `exclude_zones: true` follows no path through a zone and lists no zone. Zone fills count as they are, even when out of date.
+ *
+ * Returns the item's UUID as `id`, the `revision`, `total`, `truncated` and `items`, at most `limit` of them (500 by default, at most 10000), in the engine's order: zones, then tracks, arcs and vias, then pads, then copper shapes. Each has its `id`, `kind`, `ref` (`REF.PAD` for a pad, else null), `net` and `layers`.
+ *
+ * Errors: `not_found` (no such item, footprint or pad), `ambiguous_ref` (a reference more than one footprint has, or a pad number two of its pads share; the message lists their UUIDs), `invalid_argument` (an item of another kind, such as a footprint or a text, or a `limit` over 10000).
+ */
+export type ListConnectedCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "list_connected";
+  /**
+   * Only what touches the item. Default false.
+   */
+  direct?: boolean | null;
+  /**
+   * Follow no path through a zone. Default false.
+   */
+  exclude_zones?: boolean | null;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * A UUID, or a pad as `REF.PAD`, such as `U3.2`, split at the last dot.
+   */
+  id: string;
+  /**
+   * The most items to return: 500 by default, at most 10000.
+   */
+  limit?: number | null;
+};
+
+/**
  * List the board's footprints: UUID, reference, value, library ID, position (mm), rotation (degrees, counter-clockwise), side and bounding box (mm), in the envelope's `frame`. `filter` keeps the footprints whose reference, value or library ID contains it, ignoring case.
  */
 export type ListFootprintsCommand = {
@@ -1063,6 +1188,43 @@ export type ListOpenCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+};
+
+/**
+ * List the board's missing connections: the lines of KiCad's ratsnest, each between two parts of one net that copper doesn't join yet. They come in net-name order, then shortest first, at most `limit` of them (500 by default, at most 10000), with `total`, how many matched, and `truncated` true when more matched than `limit` let through.
+ *
+ * Each entry has its `net`, `length_mm` (the straight distance between its ends) and its two ends, `from` and `to`. Each end has the item's `id`, `kind`, `ref` (`REF.PAD`, such as `U3.2`, for a pad, else null), `position_mm`, where the line ends, and `layers`, in the envelope's `frame`, which the result echoes with the `revision`.
+ *
+ * `net` keeps one net's; `footprint` keeps those with an end on one of its pads. Zone fills count as they are: a fill that is out of date can leave a connection missing, or make one.
+ *
+ * Errors: `not_found` (a net the board lacks, or no such footprint), `ambiguous_ref` (for `footprint`), `invalid_argument` (a `limit` over 10000, or a `footprint` that names another kind of item).
+ */
+export type ListUnconnectedCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "list_unconnected";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * A footprint, by UUID or by a reference designator only one footprint has: the missing connections with an end on one of its pads.
+   */
+  footprint?: string | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * The most entries to return: 500 by default, at most 10000.
+   */
+  limit?: number | null;
+  /**
+   * One net's exact name: only its missing connections.
+   */
+  net?: string | null;
 };
 
 /**
@@ -1239,6 +1401,10 @@ export type NetInfo = {
    * How many tracks carry it, arc tracks included.
    */
   tracks: number;
+  /**
+   * How many of its connections are missing: the lines KiCad's ratsnest draws for it.
+   */
+  unconnected: number;
   /**
    * How many vias carry it.
    */
@@ -1679,6 +1845,71 @@ export type Saved = {
    * What the save left out of the file on purpose, by kind, in the form `open_board` uses for `warnings`. Left out of the result when there is nothing to report.
    */
   warnings?: ReadWarning[];
+};
+
+/**
+ * One end of a missing connection.
+ */
+export type UnconnectedEnd = {
+  /**
+   * The item's UUID.
+   */
+  id: string;
+  /**
+   * The item's kind, as `find_items` names it: `pad`, `track`, `arc`, `via`, `shape` or `zone`.
+   */
+  kind: string;
+  /**
+   * The layers the item is on, as `find_items` gives them.
+   */
+  layers: string[];
+  /**
+   * Where the line ends: a pad's or via's centre, a track's end, or a point on the edge of a zone's fill.
+   */
+  position_mm: PointMm;
+  /**
+   * For a pad, `REF.PAD`, such as `U3.2`; null for anything else.
+   */
+  ref?: string | null;
+};
+
+/**
+ * A missing connection: a line of KiCad's ratsnest, between two parts of one net that copper doesn't join yet.
+ */
+export type UnconnectedItem = {
+  from: UnconnectedEnd;
+  /**
+   * The straight distance between the two ends, in millimetres.
+   */
+  length_mm: number;
+  net: string;
+  to: UnconnectedEnd;
+};
+
+/**
+ * The result of `list_unconnected`.
+ */
+export type UnconnectedList = {
+  /**
+   * The frame the positions are in.
+   */
+  frame: Frame;
+  /**
+   * In net-name order, then shortest first.
+   */
+  items: UnconnectedItem[];
+  /**
+   * The board's revision the connections are missing in.
+   */
+  revision: number;
+  /**
+   * How many missing connections the filters let through, `limit` aside.
+   */
+  total: number;
+  /**
+   * More matched than `limit` let through.
+   */
+  truncated: boolean;
 };
 
 /**

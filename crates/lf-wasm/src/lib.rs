@@ -240,8 +240,9 @@ impl Viewer {
             .and_then(|v| to_js(&v))
     }
 
-    /// The server's `list_nets`: `{nets: [{name, classes, pads, tracks, vias}]}`, or with a
-    /// `filter` that one net, with its `pad_refs`. Throws for a net the board doesn't have.
+    /// The server's `list_nets`: `{nets: [{name, classes, pads, tracks, vias, unconnected}]}`,
+    /// with the missing connections the replica's connectivity counts, or with a `filter` that
+    /// one net, with its `pad_refs`. Throws for a net the board doesn't have.
     pub fn nets(&self, filter: Option<String>) -> Result<JsValue, JsValue> {
         inspect::nets(&self.replica, filter.as_deref())
             .map_err(js_error)
@@ -252,6 +253,15 @@ impl Viewer {
     /// ignoring case, as `{nets: [...]}`; an empty list when none does.
     pub fn nets_matching(&self, contains: &str) -> Result<JsValue, JsValue> {
         inspect::nets_matching(&self.replica, contains)
+            .map_err(js_error)
+            .and_then(|v| to_js(&v))
+    }
+
+    /// The server's `list_unconnected` entries, all of them, in page millimetres: `[{net, from,
+    /// to, length_mm}]`, each end `{id, kind, ref, position_mm, layers}`, for the board or for
+    /// the net `net`, from the replica's connectivity. Throws for a net the board doesn't have.
+    pub fn unconnected(&self, net: Option<String>) -> Result<JsValue, JsValue> {
+        inspect::unconnected(&self.replica, net.as_deref())
             .map_err(js_error)
             .and_then(|v| to_js(&v))
     }

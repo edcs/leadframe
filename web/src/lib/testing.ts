@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Stand-ins for the tests: a viewer that records what it is asked, and a link to the server
 // that records what it is sent.
-import type { FoundItem, FoundItems, Frame, ItemDetail, NetInfo, NetList } from './api';
+import type { FoundItem, FoundItems, Frame, ItemDetail, NetInfo, NetList, UnconnectedItem } from './api';
 import type { HitSummary } from './selection';
 import type { StorageLike } from './view';
 import type { SocketLike } from './ws';
@@ -55,8 +55,8 @@ export class FakeViewer {
   rev = 0;
   /** The nets `nets` lists, and what each item of `others` or each footprint is on. */
   netList: NetInfo[] = [
-    { name: 'GND', classes: ['Default'], pads: 2, tracks: 1, vias: 0 },
-    { name: 'VCC', classes: ['Default'], pads: 1, tracks: 0, vias: 0 },
+    { name: 'GND', classes: ['Default'], pads: 2, tracks: 1, vias: 0, unconnected: 0 },
+    { name: 'VCC', classes: ['Default'], pads: 1, tracks: 0, vias: 0, unconnected: 0 },
   ];
   itemNets: Record<string, string> = { p: 'GND', t: 'VCC' };
   /** Free texts on the board, by id, for `find`. */
@@ -147,6 +147,12 @@ export class FakeViewer {
     const nets = this.netList.filter((n) => !filter || n.name === filter);
     if (filter && !nets.length) throw new Error(`no net is called ${filter}`);
     return { nets };
+  }
+  unconnected(net: string | null): UnconnectedItem[] {
+    if (net !== null && !this.netList.some((n) => n.name === net)) {
+      throw new Error(`no net is called ${net}`);
+    }
+    return [];
   }
   set_selection(json: string) {
     this.selected = JSON.parse(json) as string[];

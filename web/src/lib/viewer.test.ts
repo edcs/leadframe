@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 // The generated bindings: `pnpm -C web build:wasm` writes them.
-import type { FoundItem, FoundItems, ItemDetail, Measured, NetList, PointMm } from './api';
+import type { FoundItem, FoundItems, ItemDetail, Measured, NetList, PointMm, UnconnectedItem } from './api';
 import init, { Viewer } from './wasm/lf_wasm.js';
 
 const DIR = new URL('./wasm/', import.meta.url);
@@ -500,6 +500,25 @@ describe('inspection', () => {
     expect(found.nets.map((n) => n.name)).toContain(name);
     expect(found.nets.every((n) => n.name.toLowerCase().includes(part.toLowerCase()))).toBe(true);
     expect((viewer.nets_matching('no such net anywhere') as NetList).nets).toEqual([]);
+  });
+
+  it('lists the missing connections its own engine finds, as the nets count them', () => {
+    const all = viewer.unconnected(null) as UnconnectedItem[];
+    const nets = (viewer.nets(undefined) as NetList).nets;
+    expect(all.length).toBe(nets.reduce((sum, n) => sum + n.unconnected, 0));
+    for (const item of all) {
+      const { from, to } = item;
+      expect(Math.hypot(to.position_mm.x - from.position_mm.x, to.position_mm.y - from.position_mm.y)).toBeCloseTo(
+        item.length_mm,
+        6,
+      );
+    }
+    for (const net of nets.filter((n) => n.unconnected > 0)) {
+      const some = viewer.unconnected(net.name) as UnconnectedItem[];
+      expect(some).toHaveLength(net.unconnected);
+      expect(some.every((i) => i.net === net.name)).toBe(true);
+    }
+    expect(() => viewer.unconnected('No such net')).toThrow();
   });
 
   it('measure_matches_server: gives the numbers the server gives for U3 and U1', () => {

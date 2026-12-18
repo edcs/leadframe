@@ -12,6 +12,7 @@ import type {
   NetInfo,
   NetList,
   Origin,
+  UnconnectedItem,
 } from './api';
 import { frameFor, frameJson, PAGE_FRAME, choiceOf, toNm, type FrameChoice, type Point } from './frame';
 import { MeasureTool } from './measure';
@@ -91,6 +92,9 @@ export interface ViewerLike {
   nets(filter?: string | null): NetList;
   /** The nets whose names contain the text, ignoring case: `list_nets`'s `name_contains`. */
   nets_matching(contains: string): NetList;
+  /** Every missing connection, or a net's, in page mm, from the replica's own connectivity:
+   * `list_unconnected`'s entries. Throws for a net the board lacks. */
+  unconnected(net: string | null): UnconnectedItem[];
   /** Works on the net-name layout for about `budgetMs`: 0 when nothing is pending, 1 while
    * more work remains, 2 when finished names were swapped in (draw again). */
   step(budgetMs: number): number;

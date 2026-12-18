@@ -13,8 +13,8 @@ use serde_json::{Map, Value, json};
 use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
-    BoardInfo, BoardSummary, ChangeSet, FootprintList, FoundItems, ItemDetail, Measured, Mutation,
-    NetList, OpenBoards, OutlineResult, RenderedPng, Saved,
+    BoardInfo, BoardSummary, ChangeSet, ConnectedList, FootprintList, FoundItems, ItemDetail,
+    Measured, Mutation, NetList, OpenBoards, OutlineResult, RenderedPng, Saved, UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -51,6 +51,8 @@ fn result_of(command: &str) -> Option<&'static str> {
         "list_nets" => "net_list",
         "measure" => "measured",
         "board_outline" => "board_outline",
+        "list_unconnected" => "unconnected_list",
+        "list_connected" => "connected_list",
         _ => return None,
     })
 }
@@ -188,6 +190,8 @@ pub fn results() -> Vec<(&'static str, Value)> {
         ("net_list", schema_value::<NetList>()),
         ("measured", schema_value::<Measured>()),
         ("board_outline", schema_value::<OutlineResult>()),
+        ("unconnected_list", schema_value::<UnconnectedList>()),
+        ("connected_list", schema_value::<ConnectedList>()),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -265,7 +269,9 @@ mod tests {
                 "find_items",
                 "list_nets",
                 "measure",
-                "board_outline"
+                "board_outline",
+                "list_unconnected",
+                "list_connected"
             ]
         );
         for c in &commands {

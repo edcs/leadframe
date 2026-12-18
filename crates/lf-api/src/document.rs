@@ -256,9 +256,29 @@ impl Document {
         })
     }
 
-    /// What the board's copper joins.
+    /// What the board's copper joins. After an edit, its missing connections are read only once
+    /// [`Document::refresh_unconnected`] has worked them out.
     pub fn connectivity(&self) -> &Connectivity {
         &self.connectivity
+    }
+
+    /// Works out the missing connections that edits since they were last asked for may have
+    /// changed, so they are those of the board as it is now. Returns at once when there are
+    /// none.
+    pub fn refresh_unconnected(&mut self) {
+        self.connectivity.refresh_unconnected(&self.board);
+    }
+
+    /// The engine, for a reader of its missing connections. An edit that has left them to be
+    /// worked out makes this an internal error, where reading them would fail.
+    pub fn unconnected_engine(&self) -> Result<&Connectivity, ApiError> {
+        if self.connectivity.unconnected_current() {
+            Ok(&self.connectivity)
+        } else {
+            Err(ApiError::internal(
+                "the missing connections are out of date; they weren't worked out after an edit",
+            ))
+        }
     }
 
     /// True once the query index is ready, so [`Document::inspector`] returns at once.

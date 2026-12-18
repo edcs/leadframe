@@ -1172,3 +1172,82 @@ fn describe_lists_the_copper_layers_get_item_does() {
     );
     check(&mut pair, "after the move");
 }
+
+/// What `list_unconnected` gives on the server and in the browser, which counts with its own
+/// engine: every entry, in page millimetres.
+fn both_unconnected(pair: &Pair) -> (serde_json::Value, serde_json::Value) {
+    let mut ws = pair.ws.clone();
+    let (server, _) = ws
+        .execute(
+            Envelope::new(Command::ListUnconnected {
+                net: None,
+                footprint: None,
+                limit: Some(10_000),
+            }),
+            agent(),
+        )
+        .unwrap();
+    let browser = lf_wasm::inspect::unconnected(&pair.replica, None).unwrap();
+    (server["items"].clone(), browser)
+}
+
+/// Each net's name and its count of missing connections.
+type NetCounts = Vec<(String, u64)>;
+
+/// Each net's count of missing connections, as `list_nets` gives it on each side.
+fn both_counts(pair: &Pair) -> (NetCounts, NetCounts) {
+    let counts = |list: &serde_json::Value| -> NetCounts {
+        list["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| {
+                (
+                    n["name"].as_str().unwrap().to_string(),
+                    n["unconnected"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let mut ws = pair.ws.clone();
+    let (server, _) = ws
+        .execute(
+            Envelope::new(Command::ListNets {
+                net: None,
+                name_contains: None,
+            }),
+            agent(),
+        )
+        .unwrap();
+    let browser = lf_wasm::inspect::nets(&pair.replica, None).unwrap();
+    (counts(&server), counts(&browser))
+}
+
+#[test]
+fn the_browser_lists_the_missing_connections_the_server_does() {
+    let mut pair = Pair::open("../../vendor/kicad/qa/data/pcbnew", "issue16182.kicad_pcb");
+    let (server, browser) = both_unconnected(&pair);
+    assert_eq!(server.as_array().unwrap().len(), 16);
+    assert_eq!(server, browser);
+    let (server, browser) = both_counts(&pair);
+    assert_eq!(server, browser);
+    let one = lf_wasm::inspect::unconnected(&pair.replica, Some("GND")).unwrap();
+    assert!(one.as_array().unwrap().iter().all(|i| i["net"] == "GND"));
+    assert!(lf_wasm::inspect::unconnected(&pair.replica, Some("NO_SUCH_NET")).is_err());
+
+    // After an edit, both follow it.
+    let fp = pair.doc().board.items().find_map(|(id, item)| match item {
+        BoardItem::Footprint(_) => Some(id.to_string()),
+        _ => None,
+    });
+    pair.edit(Command::MoveFootprint {
+        id: fp.unwrap(),
+        x: 120.0,
+        y: 80.0,
+    })
+    .unwrap();
+    let (server, browser) = both_unconnected(&pair);
+    assert_eq!(server, browser);
+    let (server, browser) = both_counts(&pair);
+    assert_eq!(server, browser);
+}
