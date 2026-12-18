@@ -28,8 +28,9 @@ pub const CURRENT_FORMAT_VERSION: u32 = 20260206;
 /// The `(generator ...)` KiCad writes for a board.
 pub const GENERATOR: &str = "pcbnew";
 
-/// `GetMajorMinorVersion()` at the pin, written as `(generator_version ...)`.
-pub const GENERATOR_VERSION: &str = "10.99";
+/// `GetMajorMinorVersion()` of the KiCad build the oracle runs (11.0 rc1), written as
+/// `(generator_version ...)`. The vendored source still says 10.99; the oracle's output decides.
+pub const GENERATOR_VERSION: &str = "11.0";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteError {
