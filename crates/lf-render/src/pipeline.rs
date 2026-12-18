@@ -62,8 +62,8 @@ use crate::layers::{LayerMask, RenderLayer, draw_order};
 use crate::mesh_split;
 use crate::overlay::Overlay;
 use crate::ratsnest::{
-    LineMesh, LineVertex, Ratsnest, RatsnestMode, StaticKey, dynamic_mesh, line_colors,
-    static_mesh, visible_copper,
+    LineMesh, LineVertex, Ratsnest, RatsnestLine, RatsnestMode, StaticKey, dynamic_mesh,
+    line_colors, static_mesh, visible_copper,
 };
 use crate::scene::{IndexOrder, LayerMesh, LodRuns, Scene, SceneImage};
 use crate::tessellate::{NO_OFFSET, Offset};
@@ -664,6 +664,8 @@ pub struct Renderer {
     dynamic_key: Option<(u64, bool)>,
     /// How many times the static and the dynamic lines were uploaded, for tests.
     ratsnest_uploads: (u64, u64),
+    /// How long the last frame's [`Renderer::update_ratsnest`] took, in milliseconds.
+    ratsnest_ms: f64,
     /// Scene layers' meshes and their forms uploaded whole, for [`Renderer::uploads_since`].
     layer_uploads: std::cell::Cell<u64>,
     /// For tests: the largest buffer the renderer makes, below the device's limit.
@@ -985,6 +987,7 @@ impl Renderer {
             dynamic_lines: GpuLines::default(),
             dynamic_key: None,
             ratsnest_uploads: (0, 0),
+            ratsnest_ms: 0.0,
             layer_uploads: std::cell::Cell::new(0),
             buffer_limit: None,
             preview_meshes: HashMap::new(),
@@ -1020,6 +1023,20 @@ impl Renderer {
         self.ratsnest = ratsnest;
     }
 
+    /// Sets the dynamic lines alone, keeping the static ones: a drag's next step.
+    pub fn set_dynamic_ratsnest(&mut self, dynamic: Vec<RatsnestLine>) {
+        if dynamic != self.ratsnest.dynamic {
+            self.ratsnest_generation.1 += 1;
+            self.ratsnest.dynamic = dynamic;
+        }
+    }
+
+    /// How long the last frame took to build and upload the ratsnest's lines, in
+    /// milliseconds. Nothing to upload takes next to nothing.
+    pub fn ratsnest_ms(&self) -> f64 {
+        self.ratsnest_ms
+    }
+
     /// For tests: how many times the static and the dynamic ratsnest lines have been uploaded.
     #[doc(hidden)]
     pub fn ratsnest_uploads(&self) -> (u64, u64) {
@@ -1028,7 +1045,32 @@ impl Renderer {
 
     /// Keeps the ratsnest's lines on the GPU built for the options, the shown layers and the
     /// highlighted net. The camera plays no part, so a pan or a zoom uploads nothing.
+    /// With the ratsnest off (`RatsnestMode::None`) only the dynamic lines are kept.
     fn update_ratsnest(&mut self, opts: &ViewOptions, visible: &LayerMask, emphasis: &Emphasis) {
+        let start = crate::clock::now_ms();
+        if opts.ratsnest != RatsnestMode::None {
+            self.update_static_lines(opts, visible, emphasis);
+        }
+        let key = (self.ratsnest_generation.1, opts.ratsnest_curved);
+        if self.dynamic_key != Some(key) {
+            let mesh = dynamic_mesh(&self.ratsnest, opts.ratsnest_curved);
+            let count = mesh.indices.len() as u32;
+            let limit = self.limit();
+            self.dynamic_lines
+                .write(&self.device, &self.queue, &mesh, count, limit);
+            self.dynamic_key = Some(key);
+            self.ratsnest_uploads.1 += 1;
+        }
+        self.ratsnest_ms = crate::clock::now_ms() - start;
+    }
+
+    /// The static lines' part of [`Renderer::update_ratsnest`].
+    fn update_static_lines(
+        &mut self,
+        opts: &ViewOptions,
+        visible: &LayerMask,
+        emphasis: &Emphasis,
+    ) {
         let shown = (opts.ratsnest == RatsnestMode::Visible).then(|| visible_copper(opts, visible));
         let current = self.static_key.as_ref().is_some_and(|k| {
             k.generation == self.ratsnest_generation.0
@@ -1049,16 +1091,6 @@ impl Renderer {
                 .write(&self.device, &self.queue, &mesh, plain, limit);
             self.static_key = Some(key);
             self.ratsnest_uploads.0 += 1;
-        }
-        let key = (self.ratsnest_generation.1, opts.ratsnest_curved);
-        if self.dynamic_key != Some(key) {
-            let mesh = dynamic_mesh(&self.ratsnest, opts.ratsnest_curved);
-            let count = mesh.indices.len() as u32;
-            let limit = self.limit();
-            self.dynamic_lines
-                .write(&self.device, &self.queue, &mesh, count, limit);
-            self.dynamic_key = Some(key);
-            self.ratsnest_uploads.1 += 1;
         }
     }
 
@@ -1170,10 +1202,10 @@ impl Renderer {
         self.update_preview(scene, emphasis, opts.zone_display, opts.from_back);
         self.update_blanks(scene);
         self.update_overlay(&camera);
-        let ratsnest = opts.ratsnest != RatsnestMode::None;
-        if ratsnest {
-            self.update_ratsnest(opts, visible, emphasis);
-        }
+        // The static lines show as the mode asks; a drag's lines show in every mode.
+        let static_lines = opts.ratsnest != RatsnestMode::None;
+        self.update_ratsnest(opts, visible, emphasis);
+        let ratsnest = static_lines || self.dynamic_lines.count > 0;
         // Room for the overlay's and the ratsnest's uniforms after the draw list's and the
         // groups' boxes'.
         let overlay_slots = self.overlay_runs.as_ref().map_or(0, |o| o.runs.len());
@@ -1389,13 +1421,15 @@ impl Renderer {
                 bound = false;
                 let slot = |k: usize| ((ratsnest_base + k) as u64 * self.layer_stride) as u32;
                 let lines = &self.static_lines;
-                lines.draw(&mut pass, &self.layer_group, slot(0), 0..lines.plain);
-                lines.draw(
-                    &mut pass,
-                    &self.layer_group,
-                    slot(1),
-                    lines.plain..lines.count,
-                );
+                if static_lines {
+                    lines.draw(&mut pass, &self.layer_group, slot(0), 0..lines.plain);
+                    lines.draw(
+                        &mut pass,
+                        &self.layer_group,
+                        slot(1),
+                        lines.plain..lines.count,
+                    );
+                }
                 let lines = &self.dynamic_lines;
                 lines.draw(&mut pass, &self.layer_group, slot(2), 0..lines.count);
             }

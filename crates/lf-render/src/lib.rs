@@ -19,6 +19,7 @@ mod view_options;
 pub use lf_board::text_vars;
 
 pub use camera::Camera;
+pub use clock::now_ms;
 pub use colors::{Color, ColorTheme, Opacity};
 pub use emphasis::Emphasis;
 pub use layers::{LayerMask, RenderLayer, draw_order};

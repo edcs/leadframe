@@ -7,7 +7,7 @@
 
 /// Milliseconds since some fixed moment.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn now_ms() -> f64 {
+pub fn now_ms() -> f64 {
     use std::sync::OnceLock;
     use std::time::Instant;
     static START: OnceLock<Instant> = OnceLock::new();
@@ -28,6 +28,6 @@ mod js {
 
 /// Milliseconds since some fixed moment.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn now_ms() -> f64 {
+pub fn now_ms() -> f64 {
     js::performance_now()
 }

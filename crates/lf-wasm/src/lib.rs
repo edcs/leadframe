@@ -31,8 +31,10 @@ pub struct Viewer {
     replica: Replica,
     /// `None` for a viewer made with [`Viewer::headless`].
     renderer: Option<Renderer>,
-    /// The replica's ratsnest generation the renderer last took the lines at.
-    ratsnest_drawn: Option<u64>,
+    /// The replica's generations of the static and dynamic lines the renderer last took.
+    ratsnest_drawn: Option<(u64, u64)>,
+    /// How long the last frame spent on the drag's lines, in milliseconds.
+    lines_ms: f64,
 }
 
 #[wasm_bindgen]
@@ -44,6 +46,7 @@ impl Viewer {
             replica: Replica::new((width, height)),
             renderer: None,
             ratsnest_drawn: None,
+            lines_ms: 0.0,
         }
     }
 
@@ -67,6 +70,7 @@ impl Viewer {
             replica: Replica::new((f64::from(size.0), f64::from(size.1))),
             renderer: Some(renderer),
             ratsnest_drawn: None,
+            lines_ms: 0.0,
         })
     }
 
@@ -368,14 +372,24 @@ impl Viewer {
         let Some(renderer) = &mut self.renderer else {
             return Ok(());
         };
-        // The lines go to the renderer only when they changed.
-        let generation = self.replica.ratsnest_generation();
-        if self.ratsnest_drawn != Some(generation) {
-            renderer.set_ratsnest(self.replica.ratsnest().clone());
-            self.ratsnest_drawn = Some(generation);
+        // The lines go to the renderer only when they changed: during a drag, the dynamic
+        // ones alone.
+        let start = lf_render::now_ms();
+        let generations = (
+            self.replica.ratsnest_generation(),
+            self.replica.dynamic_generation(),
+        );
+        match self.ratsnest_drawn {
+            Some(drawn) if drawn == generations => {}
+            Some((lines, _)) if lines == generations.0 => {
+                renderer.set_dynamic_ratsnest(self.replica.ratsnest().dynamic.clone());
+            }
+            _ => renderer.set_ratsnest(self.replica.ratsnest().clone()),
         }
+        self.ratsnest_drawn = Some(generations);
+        let handed = lf_render::now_ms() - start;
         let (view, emphasis) = inspect::frame_state(&self.replica);
-        renderer
+        let drawn = renderer
             .draw(
                 self.replica.scene(),
                 self.replica.camera(),
@@ -383,7 +397,16 @@ impl Viewer {
                 &view,
                 emphasis,
             )
-            .map_err(|e| JsValue::from_str(&format!("can't draw: {e}")))
+            .map_err(|e| JsValue::from_str(&format!("can't draw: {e}")));
+        self.lines_ms = self.replica.take_lines_ms() + handed + renderer.ratsnest_ms();
+        drawn
+    }
+
+    /// How long the last frame spent on the ratsnest's lines, in milliseconds: working out
+    /// the drag's lines at the latest move since the frame before, handing the lines to the
+    /// renderer, and building and uploading them. For measuring.
+    pub fn ratsnest_ms(&self) -> f64 {
+        self.lines_ms
     }
 }
 

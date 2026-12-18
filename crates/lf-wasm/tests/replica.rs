@@ -4,14 +4,16 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use lf_api::{ChangeSet, Command, Document, Envelope, Workspace};
 use lf_board::{BoardChild, BoardItem, ItemId, PcbLayerId};
 use lf_commit::Origin;
 use lf_connectivity::Connectivity;
+use lf_geom::Vector2I;
 use lf_pcb_io::{item_to_sexpr_transport, read_board, write_board_transport};
-use lf_render::RenderLayer;
+use lf_render::{Ratsnest, RatsnestLine, RatsnestMode, RenderLayer, ViewOptions};
 use lf_wasm::replica::{FootprintInfo, Replica};
 use serde_json::json;
 
@@ -1289,4 +1291,291 @@ fn the_browser_draws_the_ratsnest_the_server_does() {
     pair.snapshot();
     assert_eq!(pair.replica.ratsnest(), &server(&pair));
     assert_eq!(pair.replica.ratsnest_generation(), moved, "the same lines");
+}
+
+const ISSUE16182: (&str, &str) = ("../../vendor/kicad/qa/data/pcbnew", "issue16182.kicad_pcb");
+
+/// The footprint whose pad ends the first missing connection, and its pads.
+fn part_with_a_line(replica: &Replica) -> (FootprintInfo, HashSet<ItemId>) {
+    let end = replica.connectivity().unconnected().next().unwrap().from.id;
+    let board = replica.board();
+    let (id, pads) = board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Footprint(f) if f.pads.contains(&end) => Some((*id, f.pads.clone())),
+            _ => None,
+        })
+        .unwrap();
+    let info = replica
+        .footprints()
+        .into_iter()
+        .find(|f| key(&f.id) == id)
+        .unwrap();
+    (info, pads.into_iter().collect())
+}
+
+/// The lines a drag of `id` by `offset` draws, worked out afresh from the replica's engine, by
+/// net name.
+fn fresh_lines(
+    replica: &Replica,
+    id: ItemId,
+    offset: Vector2I,
+) -> Vec<(String, Vector2I, Vector2I)> {
+    let c = replica.connectivity();
+    c.local(replica.board(), &[id])
+        .lines(c, offset)
+        .iter()
+        .map(|l| (c.net_name(l.net).to_string(), l.a, l.b))
+        .collect()
+}
+
+fn dynamic(replica: &Replica) -> Vec<(String, Vector2I, Vector2I)> {
+    replica
+        .ratsnest()
+        .dynamic
+        .iter()
+        .map(|l| (l.net.clone(), l.a, l.b))
+        .collect()
+}
+
+/// The static lines the board's engine gives, built afresh, with none hidden.
+fn all_static(replica: &Replica) -> Vec<RatsnestLine> {
+    let built = Connectivity::build(replica.board());
+    Ratsnest::from_connectivity(replica.board(), &built).lines
+}
+
+/// The anchors of `pads` moved by `offset`.
+fn moved_anchors(replica: &Replica, pads: &HashSet<ItemId>, offset: Vector2I) -> Vec<Vector2I> {
+    pads.iter()
+        .flat_map(|p| replica.connectivity().anchors(p).to_vec())
+        .map(|p| Vector2I::new(p.x + offset.x, p.y + offset.y))
+        .collect()
+}
+
+#[test]
+fn a_drag_hides_the_parts_static_lines_and_draws_dynamic_ones() {
+    for mode in [RatsnestMode::All, RatsnestMode::None] {
+        let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+        pair.replica.set_view(ViewOptions {
+            ratsnest: mode,
+            ..ViewOptions::default()
+        });
+        let (fp, pads) = part_with_a_line(&pair.replica);
+        let all = pair.replica.ratsnest().lines.clone();
+        let on_part = pair
+            .replica
+            .connectivity()
+            .unconnected()
+            .filter(|l| pads.contains(&l.from.id) || pads.contains(&l.to.id))
+            .count();
+        assert!(on_part > 0);
+        let (lines, dynamic_lines) = (
+            pair.replica.ratsnest_generation(),
+            pair.replica.dynamic_generation(),
+        );
+
+        pair.replica
+            .preview_move(&fp.id, fp.x + 5.0, fp.y + 3.0)
+            .unwrap();
+        let offset = Vector2I::new(5_000_000, 3_000_000);
+        let r = pair.replica.ratsnest();
+        assert_eq!(r.lines.len(), all.len() - on_part, "{mode:?}");
+        let c = pair.replica.connectivity();
+        let hidden = Ratsnest::from_connectivity_blocked(pair.replica.board(), c, &pads);
+        assert_eq!(r.lines, hidden.lines, "{mode:?}");
+        let expected = fresh_lines(&pair.replica, key(&fp.id), offset);
+        assert!(!expected.is_empty());
+        assert_eq!(dynamic(&pair.replica), expected, "{mode:?}");
+        // Each line to the rest of a net starts on one of the part's pads, moved.
+        let moved = moved_anchors(&pair.replica, &pads, offset);
+        for (net, a, _) in &expected {
+            assert!(net.is_empty() || moved.contains(a), "{mode:?} {net}");
+        }
+        assert_eq!(pair.replica.ratsnest_generation(), lines + 1);
+        assert_eq!(pair.replica.dynamic_generation(), dynamic_lines + 1);
+
+        // Further moves change the dynamic lines alone.
+        pair.replica
+            .preview_move(&fp.id, fp.x + 9.0, fp.y - 4.0)
+            .unwrap();
+        let offset = Vector2I::new(9_000_000, -4_000_000);
+        assert_eq!(
+            dynamic(&pair.replica),
+            fresh_lines(&pair.replica, key(&fp.id), offset)
+        );
+        assert_eq!(pair.replica.ratsnest_generation(), lines + 1);
+        assert_eq!(pair.replica.dynamic_generation(), dynamic_lines + 2);
+    }
+}
+
+#[test]
+fn a_zero_offset_esc_and_a_drop_leave_no_dynamic_lines() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let start = pair.replica.ratsnest().clone();
+    let (fp, _) = part_with_a_line(&pair.replica);
+
+    // Back where the board has it.
+    pair.replica
+        .preview_move(&fp.id, fp.x + 5.0, fp.y + 3.0)
+        .unwrap();
+    assert!(!pair.replica.ratsnest().dynamic.is_empty());
+    pair.replica.preview_move(&fp.id, fp.x, fp.y).unwrap();
+    assert_eq!(pair.replica.ratsnest(), &start, "a zero offset");
+
+    // Esc.
+    pair.replica
+        .preview_move(&fp.id, fp.x + 5.0, fp.y + 3.0)
+        .unwrap();
+    pair.replica.end_preview();
+    assert_eq!(pair.replica.ratsnest(), &start, "Esc");
+
+    // A group's drag ends the same way.
+    let ids = json!([fp.id]).to_string();
+    pair.replica.preview_items(&ids, 2.0, 2.0).unwrap();
+    assert!(!pair.replica.ratsnest().dynamic.is_empty());
+    pair.replica.preview_items(&ids, 0.0, 0.0).unwrap();
+    assert_eq!(pair.replica.ratsnest(), &start, "a group's zero offset");
+
+    // A drop: the server's change set for the move ends the preview.
+    pair.replica
+        .preview_move(&fp.id, fp.x + 5.0, fp.y + 3.0)
+        .unwrap();
+    pair.edit(Command::MoveFootprint {
+        id: fp.id.clone(),
+        x: fp.x + 5.0,
+        y: fp.y + 3.0,
+    })
+    .unwrap();
+    let r = pair.replica.ratsnest();
+    assert!(r.dynamic.is_empty(), "a drop");
+    let server = Ratsnest::from_connectivity(&pair.doc().board, &pair.engine());
+    assert_eq!(r, &server);
+    assert_ne!(r, &start, "the lines moved with the part");
+}
+
+#[test]
+fn a_change_set_mid_drag_works_them_out_again() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let (fp, pads) = part_with_a_line(&pair.replica);
+    pair.replica
+        .preview_move(&fp.id, fp.x + 5.0, fp.y + 3.0)
+        .unwrap();
+    let offset = Vector2I::new(5_000_000, 3_000_000);
+    let before = dynamic(&pair.replica);
+
+    // Another part at the far end of one of the dragged part's lines moves next to it.
+    let other_end = pair
+        .replica
+        .connectivity()
+        .unconnected()
+        .find_map(|l| {
+            if pads.contains(&l.from.id) && !pads.contains(&l.to.id) {
+                Some(l.to.id)
+            } else if pads.contains(&l.to.id) && !pads.contains(&l.from.id) {
+                Some(l.from.id)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let other = pair
+        .replica
+        .board()
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Footprint(f) if f.pads.contains(&other_end) => Some(id.to_string()),
+            _ => None,
+        })
+        .unwrap();
+    pair.edit(Command::MoveFootprint {
+        id: other,
+        x: fp.x + 5.5,
+        y: fp.y + 3.5,
+    })
+    .unwrap();
+    let p = pair.replica.scene().preview().expect("the drag goes on");
+    assert_eq!(p.offset(), offset);
+    let after = dynamic(&pair.replica);
+    assert_eq!(after, fresh_lines(&pair.replica, key(&fp.id), offset));
+    assert_ne!(after, before);
+    let c = pair.replica.connectivity();
+    let hidden = Ratsnest::from_connectivity_blocked(pair.replica.board(), c, &pads);
+    assert_eq!(pair.replica.ratsnest().lines, hidden.lines);
+}
+
+#[test]
+fn deleting_the_dragged_part_drops_them() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let (fp, _) = part_with_a_line(&pair.replica);
+    pair.replica
+        .preview_move(&fp.id, fp.x + 5.0, fp.y + 3.0)
+        .unwrap();
+    assert!(!pair.replica.ratsnest().dynamic.is_empty());
+    let revision = pair.replica.revision() + 1;
+    let set = json!({"revision": revision, "items": [{"id": fp.id, "deleted": true}]});
+    assert!(pair.replica.apply_change_set(&set.to_string()).unwrap());
+    assert!(pair.replica.scene().preview().is_none());
+    let r = pair.replica.ratsnest();
+    assert!(r.dynamic.is_empty());
+    assert_eq!(r.lines, all_static(&pair.replica));
+    assert!(pair.replica.preview_move(&fp.id, fp.x, fp.y).is_err());
+}
+
+/// R during a drag: the turn's change set ends the preview, and the drag previews again at the
+/// same offset, so the lines start from where the turn put the pads.
+#[test]
+fn a_turn_during_the_drag() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let (fp, pads) = part_with_a_line(&pair.replica);
+    let (x, y) = (fp.x + 5.0, fp.y + 3.0);
+    let offset = Vector2I::new(5_000_000, 3_000_000);
+    pair.replica.preview_move(&fp.id, x, y).unwrap();
+    let before = moved_anchors(&pair.replica, &pads, offset);
+    pair.edit(Command::RotateFootprint {
+        id: fp.id.clone(),
+        angle: fp.angle + 90.0,
+    })
+    .unwrap();
+    // Until the drag previews again there is nothing to follow.
+    assert!(pair.replica.ratsnest().dynamic.is_empty());
+    pair.replica.preview_move(&fp.id, x, y).unwrap();
+    assert_eq!(pair.replica.scene().preview().unwrap().offset(), offset);
+    let lines = dynamic(&pair.replica);
+    assert_eq!(lines, fresh_lines(&pair.replica, key(&fp.id), offset));
+    let turned = moved_anchors(&pair.replica, &pads, offset);
+    assert_ne!(turned, before, "the pads turned");
+    let starts: Vec<Vector2I> = lines
+        .iter()
+        .filter(|(net, _, _)| !net.is_empty())
+        .map(|(_, a, _)| *a)
+        .collect();
+    assert!(!starts.is_empty());
+    assert!(starts.iter().all(|a| turned.contains(a)));
+    assert!(starts.iter().any(|a| !before.contains(a)));
+}
+
+/// The time the drag's lines took is one figure, the latest, not a sum that grows when nothing
+/// takes it, and it is 0 once taken until there is more.
+#[test]
+fn the_lines_time_is_the_latest_and_taken_once() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let (fp, _) = part_with_a_line(&pair.replica);
+    let mut longest: f64 = 0.0;
+    for i in 1..=200 {
+        pair.replica
+            .preview_move(&fp.id, fp.x + f64::from(i) * 0.05, fp.y)
+            .unwrap();
+        let start = lf_render::now_ms();
+        pair.replica
+            .preview_move(&fp.id, fp.x + f64::from(i) * 0.05, fp.y + 0.05)
+            .unwrap();
+        longest = longest.max(lf_render::now_ms() - start);
+    }
+    // Two hundred moves untaken: no more than the last move took.
+    let taken = pair.replica.take_lines_ms();
+    assert!(
+        (0.0..=longest).contains(&taken),
+        "{taken} ms, longest move {longest} ms"
+    );
+    assert_eq!(pair.replica.take_lines_ms(), 0.0);
 }

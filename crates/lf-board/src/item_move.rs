@@ -34,8 +34,8 @@ fn may_be_owned(item: &BoardItem) -> bool {
 impl Board {
     /// The items a move of `ids` moves, each once, in the order first reached: every ID, and
     /// the members of each group and of each generator whose `Move` takes them along, through
-    /// nested groups.
-    fn items_to_move(&self, ids: &[ItemId]) -> Result<Vec<ItemId>, BoardError> {
+    /// nested groups. Refused if an ID names no item.
+    pub fn items_to_move(&self, ids: &[ItemId]) -> Result<Vec<ItemId>, BoardError> {
         let mut seen = HashSet::new();
         let mut order = Vec::new();
         let mut stack: Vec<ItemId> = ids.iter().rev().copied().collect();

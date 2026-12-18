@@ -262,6 +262,10 @@ export class BoardStore {
   private pressed: number | null = null;
   /** The revisions drops are walking `own` from now, each with how many walks. */
   private walking = new Map<number, number>();
+  /** The last turn this client asked for on the board shown now: the footprint, the angle it
+   * asked for and the revision its result announced. Until that revision's change set is
+   * shown, the next turn of the same footprint builds on this angle, not the one shown. */
+  private turned: { id: string; angle: number; revision: number } | null = null;
   /** Bumped when a snapshot or a board switch resets `announced`; results sent before it are stale. */
   private generation = 0;
   /** The board last asked for, as it was asked for. */
@@ -390,6 +394,7 @@ export class BoardStore {
     this.announced = frame.revision;
     this.own.clear();
     this.pressed = null;
+    this.turned = null;
     this.generation++;
     this.conflict.set(false);
     // Edits move footprints and turn them; they never change what nets there are.
@@ -479,6 +484,7 @@ export class BoardStore {
     this.announced = 0;
     this.own.clear();
     this.pressed = null;
+    this.turned = null;
     this.generation++;
     this.revision.set(0);
     this.board.set(name);
@@ -1035,15 +1041,23 @@ export class BoardStore {
     return this.attempt(() =>
       this.serial(async () => {
         // The angle is read once the previous change has landed, so two quick presses add up.
+        // If that change is slow to come, the turn builds on the angle the previous turn asked
+        // for, so no press is lost.
         await this.settle();
         const fp = this.viewer.footprints().find((f) => f.id === id);
         if (!fp) return;
-        const angle = normaliseAngle(fp.angle + 90);
-        await this.transmit(
+        const last = this.turned;
+        const from = last && last.id === fp.id && get(this.revision) < last.revision ? last.angle : fp.angle;
+        const angle = normaliseAngle(from + 90);
+        const result = await this.transmit(
           { command: 'rotate_footprint', id: fp.id, angle },
           this.expectedRevision(),
           generation,
         );
+        const revision = (result as { revision?: unknown } | null)?.revision;
+        if (typeof revision === 'number' && generation === this.generation) {
+          this.turned = { id: fp.id, angle, revision };
+        }
       }),
     );
   }
