@@ -9,12 +9,12 @@
 
 mod support;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use lf_board::{BoardItem, ItemId};
 use lf_connectivity::{Connectivity, LocalLine, NetCode};
 use lf_geom::{Vector2I, pt_dist_sq};
-use support::{board, footprint, id, smd, track, vendor};
+use support::{board, footprint, id, smd, square, track, vendor, via, zone};
 
 fn mm(v: f64) -> i32 {
     lf_geom::units::mm_to_iu(v)
@@ -132,6 +132,53 @@ fn nets_within_the_moving_items_draw_their_own_lines() {
     );
 }
 
+/// A zone among the moving items isn't blocked: its islands have no anchors, in KiCad as here, so
+/// `BlockRatsnestItems` marks nothing on it, and the line `OptimizeRNEdges` ends on it is a new,
+/// unmarked anchor that still shows. No dynamic line goes from it: `LocalBuild` leaves zones out.
+#[test]
+fn a_moving_zone_blocks_nothing_and_draws_nothing() {
+    let b = board(&[
+        footprint(10, (0.0, 0.0), &[smd(11, "1", (0.0, 0.0), "A")]),
+        // A zone on A with a via in it, near the part, and a pad on A further off.
+        zone(40, "F.Cu", "A", &[&square(5.0, 5.0, 2.0)], ""),
+        via(41, (6.0, 6.0), "A", ""),
+        footprint(30, (30.0, 0.0), &[smd(31, "1", (0.0, 0.0), "A")]),
+    ]);
+    let c = Connectivity::build(&b);
+    let a_net = net_of(&c, "A");
+    // A static line ends on the zone, where `OptimizeRNEdges` put it.
+    assert!(
+        c.unconnected()
+            .any(|l| l.from.id == id(40) || l.to.id == id(40))
+    );
+
+    // The zone alone: nothing blocked, and nothing that moves to draw from.
+    let mut alone = c.local(&b, &[id(40)]);
+    assert!(alone.blocked().is_empty());
+    assert!(alone.lines(&c, at(1.0, 1.0)).is_empty());
+
+    // The part and the zone: only the part's pad is blocked. Its line goes to the nearest
+    // anchor that stays, the via, past the zone; the engine's line from the pad to the zone
+    // moves with both, drawn to the zone's position (its outline's first corner) on no net.
+    let mut both = c.local(&b, &[id(10), id(40)]);
+    assert_eq!(both.blocked(), &HashSet::from([id(11)]));
+    assert_eq!(
+        both.lines(&c, Vector2I::default()),
+        &[
+            LocalLine {
+                net: a_net,
+                a: at(0.0, 0.0),
+                b: at(6.0, 6.0),
+            },
+            LocalLine {
+                net: NetCode(0),
+                a: at(0.0, 0.0),
+                b: at(-100.0, -100.0),
+            },
+        ]
+    );
+}
+
 #[test]
 fn a_net_with_nothing_else_on_it_draws_nothing() {
     let b = board(&[
@@ -186,14 +233,17 @@ impl Numbers {
     }
 }
 
-/// One reused across offsets gives the lines a new one does at each, and each line to the rest
-/// of a net is as short as any between the two sets of anchors.
+/// One reused across offsets gives the lines a new one does at each, and both give the lines
+/// worked out apart from it, from the engine's anchors and missing connections at that offset:
+/// a line for each net with anchors on the part and off it, in order of net, from a moved anchor
+/// of the part to an anchor that stays, as short as any between the two; then the engine's lines
+/// between the part's own pads, moved, on no net.
 #[test]
 fn lines_match_a_fresh_one_at_every_offset() {
     let b = vendor("qa/data/pcbnew/issue22267.kicad_pcb");
     let c = Connectivity::build(&b);
     // The anchors of each net.
-    let mut anchors: HashMap<NetCode, Vec<(ItemId, Vector2I)>> = HashMap::new();
+    let mut anchors: BTreeMap<NetCode, Vec<(ItemId, Vector2I)>> = BTreeMap::new();
     for (net, items) in c.clusters() {
         for item in items {
             let on = anchors.entry(net).or_default();
@@ -209,34 +259,75 @@ fn lines_match_a_fresh_one_at_every_offset() {
         .collect();
     assert!(footprints.len() > 10);
     let mut numbers = Numbers(22267);
-    let mut checked_lines = 0;
+    let (mut checked_lines, mut checked_within) = (0, 0);
     for (fp, pads) in footprints.iter().take(12) {
         let mut reused = c.local(&b, &[*fp]);
         let pads: HashSet<ItemId> = pads.iter().copied().collect();
+        // The engine's lines between two of the part's pads.
+        let within: Vec<(Vector2I, Vector2I)> = c
+            .unconnected()
+            .filter(|l| pads.contains(&l.from.id) && pads.contains(&l.to.id))
+            .map(|l| (l.from.pos, l.to.pos))
+            .collect();
         for _ in 0..100 {
             let offset = Vector2I::new(numbers.offset(40), numbers.offset(40));
+            let moved = |p: Vector2I| Vector2I::new(p.x + offset.x, p.y + offset.y);
             let lines = reused.lines(&c, offset).to_vec();
             let fresh = c.local(&b, &[*fp]).lines(&c, offset).to_vec();
             assert_eq!(lines, fresh, "{fp} at {offset:?}");
-            for line in lines.iter().filter(|l| l.net != NetCode(0)) {
-                let on = &anchors[&line.net];
-                let moving = on
+
+            // Each net with anchors on the part and off it, in order, and its shortest pair.
+            let mut expected = Vec::new();
+            for (net, on) in &anchors {
+                if *net == NetCode(0) {
+                    continue;
+                }
+                let moving: Vec<Vector2I> = on
                     .iter()
                     .filter(|(i, _)| pads.contains(i))
-                    .map(|(_, p)| Vector2I::new(p.x + offset.x, p.y + offset.y));
+                    .map(|(_, p)| moved(*p))
+                    .collect();
                 let rest: Vec<Vector2I> = on
                     .iter()
                     .filter(|(i, _)| !pads.contains(i))
                     .map(|(_, p)| *p)
                     .collect();
                 let shortest = moving
-                    .flat_map(|m| rest.iter().map(move |r| pt_dist_sq(m, *r)))
-                    .min()
-                    .expect("the net has anchors on both sides");
-                assert_eq!(pt_dist_sq(line.a, line.b), shortest, "{fp} {line:?}");
+                    .iter()
+                    .flat_map(|m| rest.iter().map(move |r| pt_dist_sq(*m, *r)))
+                    .min();
+                if let Some(shortest) = shortest {
+                    expected.push((*net, moving, rest, shortest));
+                }
+            }
+            let (on_nets, between) = lines.split_at(lines.len() - within.len());
+            assert_eq!(
+                on_nets.iter().map(|l| l.net).collect::<Vec<_>>(),
+                expected.iter().map(|e| e.0).collect::<Vec<_>>(),
+                "{fp} at {offset:?}"
+            );
+            for (line, (_, moving, rest, shortest)) in on_nets.iter().zip(&expected) {
+                assert!(
+                    moving.contains(&line.a),
+                    "{fp} {line:?} starts off the part"
+                );
+                assert!(rest.contains(&line.b), "{fp} {line:?} ends on the part");
+                assert_eq!(pt_dist_sq(line.a, line.b), *shortest, "{fp} {line:?}");
                 checked_lines += 1;
             }
+            let mut between: Vec<(Vector2I, Vector2I)> = between
+                .iter()
+                .inspect(|l| assert_eq!(l.net, NetCode(0)))
+                .map(|l| (l.a, l.b))
+                .collect();
+            let mut wanted: Vec<(Vector2I, Vector2I)> =
+                within.iter().map(|(a, b)| (moved(*a), moved(*b))).collect();
+            between.sort_by_key(|(a, b)| (a.x, a.y, b.x, b.y));
+            wanted.sort_by_key(|(a, b)| (a.x, a.y, b.x, b.y));
+            assert_eq!(between, wanted, "{fp} at {offset:?}");
+            checked_within += between.len();
         }
     }
     assert!(checked_lines > 500, "{checked_lines} lines");
+    assert!(checked_within > 0, "no lines between a part's pads");
 }
