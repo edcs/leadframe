@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_text.h, pcbnew/pcb_text.cpp (PCB_TEXT, GetTextSize, GetTextThickness, GetDrawRotation, Compare, GetTextAngle, SetTextAngle, GetTextPos, SetLibTextPos, Offset, Rotate, KeepUpright, OnFootprintTransformed, Flip), pcbnew/board_item.cpp (IsSideSpecific), common/eda_text.cpp @ 2608f6001b
-// Deliberate differences: the text's position and angle live in the `EdaText`. Inside a footprint they are the library-frame values (`EDA_TEXT::GetTextPos` and `m_libTextAngle`), and the board-frame ones are worked out from the footprint's transform, which the caller passes because a text doesn't point at its footprint. A hidden board text isn't kept, as in KiCad, which makes it visible on load. Moving or turning a text keeps its cached glyphs, where KiCad clears them and lays the text out again.
+// Ported from KiCad: pcbnew/pcb_text.h, pcbnew/pcb_text.cpp (PCB_TEXT, GetTextSize, GetTextThickness, GetDrawRotation, Compare, GetTextAngle, SetTextAngle, GetTextPos, SetLibTextPos, Offset, Move, Rotate, KeepUpright, OnFootprintTransformed, Flip), pcbnew/board_item.cpp (IsSideSpecific), common/eda_text.cpp @ 2608f6001b
+// Deliberate differences: the text's position and angle live in the `EdaText`. Inside a footprint they are the library-frame values (`EDA_TEXT::GetTextPos` and `m_libTextAngle`), and the board-frame ones are worked out from the footprint's transform, which the caller passes because a text doesn't point at its footprint. A hidden board text isn't kept, as in KiCad, which makes it visible on load. Moving or turning a footprint's text keeps its cached glyphs, where KiCad clears them and lays the text out again; a board text's move shifts them, as `EDA_TEXT::Offset` does.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
@@ -100,6 +100,11 @@ impl Text {
     /// back to.
     pub fn fp_set_text_pos(&mut self, fp: &TransformTrs, pos: Vector2I) {
         self.text.pos = fp.inverse_apply(pos);
+    }
+
+    /// `PCB_TEXT::Move` (`Offset`) for a text that isn't in a footprint.
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
+        self.text.offset(offset);
     }
 
     /// `PCB_TEXT::Offset` (and `Move`) in a footprint: a board-frame move.

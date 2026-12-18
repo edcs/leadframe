@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/zone.h, pcbnew/zone.cpp (ZONE: the constructor, cmp_zones, compareZoneOutlines, UnFill, GetFirstLayer, GetLayer, IsOnCopperLayer, SetNetCode, SetNet, SetLayer, SetFillMode, SetLayerSet, SetBorderDisplayStyle, AddPolygon, IsIsland, OnFootprintTransformed, Flip, Mirror, GetLocalClearance), pcbnew/zone_settings.h, pcbnew/zone_settings.cpp (ZONE_SETTINGS defaults, ExportSetting), pcbnew/zones.h (ZONE_CONNECTION and the zone constants), pcbnew/teardrop/teardrop_types.h (TEARDROP_TYPE), common/lset.cpp (LSET::UIOrder) @ 2608f6001b
+// Ported from KiCad: pcbnew/zone.h, pcbnew/zone.cpp (ZONE: the constructor, cmp_zones, compareZoneOutlines, UnFill, GetFirstLayer, GetLayer, IsOnCopperLayer, SetNetCode, SetNet, SetLayer, SetFillMode, SetLayerSet, SetBorderDisplayStyle, AddPolygon, IsIsland, Move, OnFootprintTransformed, Flip, Mirror, GetLocalClearance), pcbnew/zone_settings.h, pcbnew/zone_settings.cpp (ZONE_SETTINGS defaults, ExportSetting), pcbnew/zones.h (ZONE_CONNECTION and the zone constants), pcbnew/teardrop/teardrop_types.h (TEARDROP_TYPE), common/lset.cpp (LSET::UIOrder) @ 2608f6001b
 // Deliberate differences: (1) The zone keeps no caches: no bounding box, hatch lines, triangulation, filled-area hash, island polygons or fill flags, and no "needs refill" state. (2) A zone's net is its name, with `None` for the unconnected net (net code 0); `GetNetCode() < 1` reads as `net.is_none()`. (3) The fills are plain polygon sets, so the polylines KiCad's `SHAPE_LINE_CHAIN::Append( SHAPE_ARC )` makes from an arc aren't built: an arc keeps its three points, and `TotalVertices` and the vertex order of `compareZoneOutlines` count those. (4) A zone's constructor takes the defaults of a default `ZONE_SETTINGS` (what a board with no zone defaults of its own gives) rather than the board's own defaults. (5) The footprint Flip mirrors the outline about the footprint-relative axis start but does not mirror the fills: `OnFootprintTransformed` empties them straight after.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -463,6 +463,24 @@ impl Zone {
             .iter()
             .flatten()
             .flat_map(|chain| chain.points.iter().copied())
+    }
+
+    /// The points `ZONE::Move` shifts: the outline's, then every fill's.
+    pub(crate) fn moved_points(&mut self, f: &mut impl FnMut(&mut Vector2I)) {
+        self.outline.for_each_point_mut(f);
+        for fill in self.filled.values_mut() {
+            fill.for_each_point_mut(f);
+        }
+    }
+
+    /// `ZONE::Move` for a zone that isn't in a footprint: the outline and the fills move by
+    /// the offset, so the zone stays filled. There are no hatch lines or bounding boxes to
+    /// carry along.
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
+        self.outline.move_by(offset);
+        for fill in self.filled.values_mut() {
+            fill.move_by(offset);
+        }
     }
 
     /// `OnFootprintTransformed`: a footprint's zone loses its fill when the footprint moves,

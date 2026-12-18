@@ -60,6 +60,10 @@ pub enum BoardError {
     /// Moving or turning the footprint would put it, or one of its children, outside the
     /// coordinate range: a board coordinate is an `i32` of nanometres.
     OutOfRange { footprint: ItemId },
+    /// Moving the item would put one of its points outside the coordinate range.
+    MoveOutOfRange(ItemId),
+    /// The item is a footprint's child, which moves with its footprint, not on its own.
+    InFootprint { item: ItemId, footprint: ItemId },
 }
 
 impl fmt::Display for BoardError {
@@ -77,6 +81,14 @@ impl fmt::Display for BoardError {
             BoardError::OutOfRange { footprint } => write!(
                 f,
                 "moving footprint {footprint} there would put it or one of its children outside the board's coordinate range"
+            ),
+            BoardError::MoveOutOfRange(id) => write!(
+                f,
+                "moving item {id} by that much would put it outside the board's coordinate range"
+            ),
+            BoardError::InFootprint { item, footprint } => write!(
+                f,
+                "item {item} belongs to footprint {footprint} and moves with it"
             ),
             BoardError::UntypedFootprintChild { footprint, kind } => write!(
                 f,

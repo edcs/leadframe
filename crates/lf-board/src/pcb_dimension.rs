@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_dimension.h, pcbnew/pcb_dimension.cpp (PCB_DIMENSION_BASE, PCB_DIM_ALIGNED, PCB_DIM_ORTHOGONAL, PCB_DIM_LEADER, PCB_DIM_CENTER, PCB_DIM_RADIAL: the constructors, GetStart, GetEnd, SetStart, SetEnd, GetValueText, updateText, updateGeometry's measured value and text placement, Mirror, Flip, OnFootprintTransformed, UpdateHeight), common/eda_units.cpp (ToUserUnit, GetText), common/eda_text.cpp (GetEffectiveTextPenWidth), qa/tests/pcbnew/test_dimension_zero_suppression.cpp @ 2608f6001b
-// Deliberate differences: a dimension keeps the values its file holds and the ones `Update` works out that the file stores again: the measured value, the text and the text's place and angle. The shapes `Update` draws (extension lines, the crossbar with its knockout around the text, arrows) aren't kept, since no file stores them; `pcb_dimension_update` works them out when they are needed. A dimension on the board is placed by the file alone: only a dimension in a footprint is moved, turned and flipped, so `Move`, `Rotate` and the board-level `Flip` aren't ported. The user units a dimension in automatic mode takes are millimetres, which is what a board read from a file has. The text's size and thickness follow the footprint's scale as `PCB_TEXT::GetTextSize` and `GetTextThickness` do, though the footprint's scale isn't baked into other children.
+// Ported from KiCad: pcbnew/pcb_dimension.h, pcbnew/pcb_dimension.cpp (PCB_DIMENSION_BASE, PCB_DIM_ALIGNED, PCB_DIM_ORTHOGONAL, PCB_DIM_LEADER, PCB_DIM_CENTER, PCB_DIM_RADIAL: the constructors, GetStart, GetEnd, SetStart, SetEnd, GetValueText, updateText, updateGeometry's measured value and text placement, Move, Mirror, Flip, OnFootprintTransformed, UpdateHeight), common/eda_units.cpp (ToUserUnit, GetText), common/eda_text.cpp (GetEffectiveTextPenWidth), qa/tests/pcbnew/test_dimension_zero_suppression.cpp @ 2608f6001b
+// Deliberate differences: a dimension keeps the values its file holds and the ones `Update` works out that the file stores again: the measured value, the text and the text's place and angle. The shapes `Update` draws (extension lines, the crossbar with its knockout around the text, arrows) aren't kept, since no file stores them; `pcb_dimension_update` works them out when they are needed. A dimension on the board is moved but never turned or flipped, so `Rotate` and the board-level `Flip` aren't ported; a dimension in a footprint is moved, turned and flipped with its footprint. The user units a dimension in automatic mode takes are millimetres, which is what a board read from a file has. The text's size and thickness follow the footprint's scale as `PCB_TEXT::GetTextSize` and `GetTextThickness` do, though the footprint's scale isn't baked into other children.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
@@ -560,6 +560,24 @@ impl Dimension {
             self.set_text_angle(fp, EdaAngle(f64::from(ki_round(angle.0))));
         }
         self.update_text_value();
+    }
+
+    /// The points `PCB_DIMENSION_BASE::Move` shifts before it updates: the text's (as
+    /// `PCB_TEXT::Offset` moves them), the start and the end.
+    pub(crate) fn moved_points(&mut self, f: &mut impl FnMut(&mut Vector2I)) {
+        self.text.text.moved_points(f);
+        f(&mut self.start);
+        f(&mut self.end);
+    }
+
+    /// `PCB_DIMENSION_BASE::Move` for a dimension that isn't in a footprint: the text, the
+    /// start and the end move by the offset, then `Update` works out the value and the text's
+    /// place again.
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
+        self.text.move_by(offset);
+        self.start = self.start + offset;
+        self.end = self.end + offset;
+        self.update(None);
     }
 
     /// `PCB_DIMENSION_BASE::OnFootprintTransformed`: `SetTextAngle( GetTextAngle() )`, then

@@ -1,5 +1,5 @@
-// Ported from KiCad: qa/tests/pcbnew/test_pcb_table.cpp (CellAddrCarriesPastZ), pcbnew/pcb_table.h, pcbnew/pcb_table.cpp (PCB_TABLE, GetRowCount, SetLayer, Flip in a footprint, mirrorCellColumns, Compare), pcbnew/pcb_tablecell.cpp (PCB_TABLECELL) @ 2608f6001b
-// Deliberate differences: a table keeps what its file holds: the grid, its strokes and its cells, each of them a text box with a span. A table on the board isn't flipped here, since only a footprint is transformed. The layout work KiCad does on a table (`Normalize`, `Autosize`, the borders it draws, the bounding box) isn't done.
+// Ported from KiCad: qa/tests/pcbnew/test_pcb_table.cpp (CellAddrCarriesPastZ), pcbnew/pcb_table.h, pcbnew/pcb_table.cpp (PCB_TABLE, GetRowCount, SetLayer, Move, Flip in a footprint, mirrorCellColumns, Compare), pcbnew/pcb_tablecell.cpp (PCB_TABLECELL) @ 2608f6001b
+// Deliberate differences: a table keeps what its file holds: the grid, its strokes and its cells, each of them a text box with a span. A table on the board isn't flipped or turned here, only moved. The layout work KiCad does on a table (`Normalize`, `Autosize`, the borders it draws, the bounding box) isn't done.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
@@ -110,6 +110,21 @@ impl Table {
             index = index / 26 - 1;
         }
         format!("{name}{}", row + 1)
+    }
+
+    /// The points `PCB_TABLE::Move` shifts: every cell's.
+    pub(crate) fn moved_points(&mut self, f: &mut impl FnMut(&mut Vector2I)) {
+        for cell in &mut self.cells {
+            cell.text_box.moved_points(f);
+        }
+    }
+
+    /// `PCB_TABLE::Move` for a table that isn't in a footprint: each cell moves as a text box
+    /// does (`PCB_TABLECELL` is a `PCB_TEXTBOX`).
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
+        for cell in &mut self.cells {
+            cell.text_box.move_by(offset);
+        }
     }
 
     /// `AddCell`: the cell goes on the table's layer.

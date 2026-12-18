@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_point.h, pcbnew/pcb_point.cpp (PCB_POINT, cmp_points, Flip) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_point.h (PCB_POINT::Move), pcbnew/pcb_point.cpp (PCB_POINT, cmp_points, Flip) @ 2608f6001b
 // Deliberate differences: a point keeps only its library-frame position, which the file gives; the board-frame position `m_pos` KiCad caches is worked out from the footprint's transform when asked for.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -48,6 +48,12 @@ impl Point {
             Some(t) => t.apply(self.lib_pos),
             None => self.lib_pos,
         }
+    }
+
+    /// `PCB_POINT::Move` for a point that isn't in a footprint: `SetPosition( GetPosition() +
+    /// offset )`, where the position is the library position.
+    pub(crate) fn move_by(&mut self, offset: Vector2I) {
+        self.lib_pos = self.lib_pos + offset;
     }
 
     /// `PCB_POINT::Flip` inside a footprint: the library position mirrors about the axis

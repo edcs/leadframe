@@ -19,6 +19,7 @@ pub mod font;
 pub mod footprint;
 pub mod footprint_transform;
 pub mod item_layers;
+pub mod item_move;
 pub mod kiid;
 pub mod layer;
 pub mod net_settings;

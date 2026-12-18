@@ -1,4 +1,4 @@
-// Ported from KiCad: common/eda_text.cpp (EDA_TEXT, Compare, GetTextBox), include/eda_text.h, include/font/text_attributes.h, common/font/text_attributes.cpp (TEXT_ATTRIBUTES, Compare), libs/kimath/include/geometry/eda_angle.h (EDA_ORIENTATION) @ 2608f6001b
+// Ported from KiCad: common/eda_text.cpp (EDA_TEXT, Offset, Compare, GetTextBox), include/eda_text.h, include/font/text_attributes.h, common/font/text_attributes.cpp (TEXT_ATTRIBUTES, Compare), libs/kimath/include/geometry/eda_angle.h (EDA_ORIENTATION) @ 2608f6001b
 // Deliberate differences: a text's font is its face name as the file wrote it; KiCad resolves the name to a font object after loading, which Leadframe doesn't do. Colour, underline, hyperlink, hover and the multiline flag are left out because a board file can't set them. Cached glyph shapes are kept as the file wrote them and never regenerated. The bounding-box and shown-text caches are not ported. GetTextBox measures with the stroke font whatever the text's font, as Leadframe has no outline fonts.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -174,6 +174,25 @@ impl Default for EdaText {
 }
 
 impl EdaText {
+    /// The points `Offset` shifts: the position, then every point of the cached glyph
+    /// outlines.
+    pub(crate) fn moved_points(&mut self, f: &mut impl FnMut(&mut Vector2I)) {
+        f(&mut self.pos);
+        if let Some(cache) = &mut self.render_cache {
+            for glyph in &mut cache.glyphs {
+                glyph.for_each_point_mut(f);
+            }
+        }
+    }
+
+    /// `EDA_TEXT::Offset`: the position moves, and so do the cached glyph outlines.
+    pub(crate) fn offset(&mut self, offset: Vector2I) {
+        if offset == Vector2I::default() {
+            return;
+        }
+        self.moved_points(&mut |p| *p = *p + offset);
+    }
+
     /// `SetTextSize( size )` with the minimum and maximum enforced.
     pub fn set_text_size(&mut self, size: Vector2I) {
         let min = ki_round(TEXT_MIN_SIZE_MM * lf_geom::IU_PER_MM);
