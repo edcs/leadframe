@@ -4,7 +4,9 @@
 
 //! Writers for the board-level sections.
 
-use lf_board::{Board, DrillMarkMode, DrillSymbolProfile, LayerType, NetInfo, PcbLayerId};
+use lf_board::{
+    Board, DrillMarkMode, DrillSymbolProfile, LayerType, NetInfo, NetSettings, PcbLayerId,
+};
 use lf_geom::{format_double, format_iu};
 use lf_sexpr::Node;
 
@@ -328,8 +330,6 @@ fn format_variants(board: &Board) -> Option<Node> {
     Some(Node::List(items))
 }
 
-/// The `(net_chains ...)` block at the end of `format( const BOARD* )`: nets grouped by chain
-/// name, the chains in `ValueStringCompare` order. `None` when nothing is worth saving.
 /// Text for transport only: the board's own net classes, which only a legacy file carries,
 /// as the legacy `(net_class ...)` sections that the reader reads at any version. A save leaves
 /// them to the project file, so a reader of the saved text would lose them, and with them the
@@ -337,12 +337,28 @@ fn format_variants(board: &Board) -> Option<Node> {
 /// default settings.
 pub(crate) fn format_transport_net_classes(board: &Board) -> Vec<Node> {
     let settings = &board.design_settings.net_settings;
-    if *settings == lf_board::NetSettings::default() {
+    if *settings == NetSettings::default() {
         return Vec::new();
     }
-    let classes = std::iter::once(&settings.default_netclass).chain(&settings.netclasses);
+    // A board whose file gave no `Default` section keeps the built-in default class, which
+    // reading no section gives back.
+    let default = NetSettings::default().default_netclass;
+    let classes = std::iter::once(&settings.default_netclass)
+        .filter(|c| **c != default)
+        .chain(&settings.netclasses);
     classes
         .map(|class| {
+            // Only `net_class` sections fill a board's classes, so they hold only the fields
+            // that section has, which are all this writes.
+            debug_assert!(
+                class.priority.is_none()
+                    && class.diff_pair_via_gap.is_none()
+                    && class.wire_width.is_none()
+                    && class.bus_width.is_none()
+                    && class.tuning_profile.is_empty(),
+                "net class {} has values a `net_class` section can't hold",
+                class.name
+            );
             let mut items = vec![
                 sym("net_class"),
                 text(&class.name),
@@ -373,6 +389,8 @@ pub(crate) fn format_transport_net_classes(board: &Board) -> Vec<Node> {
         .collect()
 }
 
+/// The `(net_chains ...)` block at the end of `format( const BOARD* )`: nets grouped by chain
+/// name, the chains in `ValueStringCompare` order. `None` when nothing is worth saving.
 pub(crate) fn format_net_chains(board: &Board) -> Option<Node> {
     struct Chain<'a> {
         name: String,

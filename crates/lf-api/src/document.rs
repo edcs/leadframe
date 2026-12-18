@@ -58,6 +58,9 @@ pub struct Document {
     /// wait for it; [`Document::inspector`] does. Every change the document makes (commits, undo
     /// and redo) updates it; a reload builds it again.
     index: QueryIndex,
+    /// How many of the board's nets clients have been told of: those it had when it was read,
+    /// and those change sets have listed since. Nets are only ever added, at the end.
+    pub(crate) nets_sent: usize,
 }
 
 /// The work the index thread does before it builds, for tests that need it held back or failed.
@@ -206,6 +209,7 @@ impl Document {
         let (nets, variables) = index_settings(project.as_ref());
         let index = QueryIndex::start(&board, nets, variables, hook);
         let lossy = lossy_reason(&board);
+        let nets_sent = board.nets.len();
         Ok(Document {
             path: path.to_path_buf(),
             key,
@@ -218,6 +222,7 @@ impl Document {
             warnings,
             connectivity,
             index,
+            nets_sent,
         })
     }
 

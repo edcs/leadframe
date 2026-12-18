@@ -331,7 +331,6 @@ pub(crate) fn parse_post_machining(
     Ok(())
 }
 
-/// `lookUpLayer( m_layerIndices, true )`: "UNDEFINED" is allowed.
 /// `(transport_zone_layers (flashed N ...) (no_connection N ...))`, which only text for
 /// transport holds: the item's zone-layer overrides exactly, by layer number. Every layer not
 /// listed has none.
@@ -362,6 +361,7 @@ pub(crate) fn parse_transport_zone_layers(
     Ok(())
 }
 
+/// `lookUpLayer( m_layerIndices, true )`: "UNDEFINED" is allowed.
 fn look_up_layer_allow_undefined(ctx: &ReadContext, name: &str) -> PcbLayerId {
     match ctx.look_up_fixed_layer(name) {
         Some(layer) => layer,

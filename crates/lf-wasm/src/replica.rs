@@ -40,6 +40,9 @@ const STALE: &str =
 pub struct ChangeSet {
     pub revision: u64,
     pub items: Vec<ChangedItem>,
+    /// The nets the server's board gained, in its order. Empty from an older server.
+    #[serde(default)]
+    pub nets: Vec<String>,
 }
 
 /// One changed top-level item.
@@ -329,9 +332,9 @@ impl Replica {
 
     /// Applies a change set: every item it lists is replaced, whole, by the text it carries,
     /// or removed. The connectivity follows it, without spreading nets: the set carries every
-    /// item whose net the server changed. Gives `false`, and changes nothing, when the set isn't newer than the
-    /// board. A preview that moves a listed item ends first: its copies would otherwise be read
-    /// again from the changed board and moved a second time.
+    /// item whose net the server changed. Gives `false`, and changes nothing, when the set
+    /// isn't newer than the board. A preview that moves a listed item ends first: its copies
+    /// would otherwise be read again from the changed board and moved a second time.
     ///
     /// Everything is checked before the board is touched: every text is read, and the keys
     /// the new items use must be free once the replaced ones are gone, also among the new
@@ -361,6 +364,11 @@ impl Replica {
             && work.iter().any(|(old, _)| p.moves(old))
         {
             self.scene.clear_preview();
+        }
+        // The server's new nets go on the end first, in its order, so the items' nets get the
+        // server's numbers whatever order the items come in.
+        for name in &change_set.nets {
+            self.board.find_or_add_net(name);
         }
         let mut touched: Vec<ItemId> = Vec::new();
         let mut failure = None;

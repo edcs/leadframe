@@ -356,3 +356,38 @@ fn a_stale_fill_is_kept() {
     assert_eq!(board(&ws).item(&id(ZONE)).cloned(), zone);
     assert_eq!(engine(&ws).unconnected_count(), count + 1);
 }
+
+/// A change set lists the nets the board gained since the last one, in the board's order, so a
+/// replica numbers them as the server does whatever order its items come in. No command makes
+/// a net yet, so the board gains them here as one would, before an edit.
+#[test]
+fn a_change_set_lists_the_nets_the_board_gained() {
+    let dir = scratch("a_change_set_lists_the_nets_the_board_gained");
+    let mut document = Document::open(&dir.join(FIXTURE), FIXTURE.into()).unwrap();
+    let first = document
+        .execute(Envelope::new(mv("R3", 0.0, 0.0)), agent())
+        .unwrap()
+        .1
+        .unwrap();
+    assert!(first.nets.is_empty(), "{:?}", first.nets);
+
+    document.board.find_or_add_net("Z_NEW");
+    document.board.find_or_add_net("A_NEW");
+    let set = document
+        .execute(Envelope::new(mv("R3", 1.0, 0.0)), agent())
+        .unwrap()
+        .1
+        .unwrap();
+    assert_eq!(set.nets, ["Z_NEW", "A_NEW"]);
+    let json = serde_json::to_value(&set).unwrap();
+    assert_eq!(json["nets"], serde_json::json!(["Z_NEW", "A_NEW"]));
+
+    // Told once: the next change set lists none, and leaves the field out.
+    let next = document
+        .execute(Envelope::new(mv("R3", 2.0, 0.0)), agent())
+        .unwrap()
+        .1
+        .unwrap();
+    assert!(next.nets.is_empty());
+    assert!(serde_json::to_value(&next).unwrap().get("nets").is_none());
+}

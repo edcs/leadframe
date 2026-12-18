@@ -1051,3 +1051,82 @@ fn a_via_with_its_net_class_drill_differs_after_a_net_change() {
         "the server didn't catch up"
     );
 }
+
+/// The ID of the `n`th item of a synthetic board.
+fn nth(n: u32) -> ItemId {
+    key(&format!("00000000-0000-4000-8000-{n:012}"))
+}
+
+/// One change set brings two nets the board didn't have. The server added them in one order and
+/// the items that name them come in another, so the replica numbers them as the server does
+/// only by taking the set's `nets` first.
+#[test]
+fn a_change_set_that_brings_two_nets_numbers_them_as_the_server_does() {
+    let mut server = drill_less_via_board();
+    let (mut engine, _) = Connectivity::load(&mut server);
+    let (text, nets) = snapshot_of(&server);
+    let mut replica = Replica::new((800.0, 600.0));
+    replica.load_snapshot(&text, 1, "{}", "{}", &nets).unwrap();
+    let known = server.nets.len();
+
+    // Two pieces of track on each new net, apart, so each net has a missing connection. The
+    // server adds Z_NEW first, as a command that makes nets before it places copper would, and
+    // then places A_NEW's copper first.
+    let piece = |n: u32, x: f64, net: &str| {
+        format!(
+            "(segment (start {x} 10) (end {} 10) (width 0.2) (layer \"F.Cu\") (net \"{net}\") \
+             (uuid \"00000000-0000-4000-8000-{n:012}\"))",
+            x + 1.0
+        )
+    };
+    let added = [
+        (20, 30.0, "A_NEW"),
+        (21, 10.0, "Z_NEW"),
+        (22, 33.0, "A_NEW"),
+        (23, 13.0, "Z_NEW"),
+    ];
+    server.find_or_add_net("Z_NEW");
+    server.find_or_add_net("A_NEW");
+    for (n, x, net) in added {
+        lf_pcb_io::item_from_sexpr_in(&server, &piece(n, x, net))
+            .unwrap()
+            .insert_into(&mut server, None)
+            .unwrap();
+    }
+    let ids: Vec<ItemId> = added.iter().map(|(n, ..)| nth(*n)).collect();
+    engine.update(&server, &ids);
+    engine.refresh_unconnected(&server);
+    let new: Vec<&str> = server.nets[known..]
+        .iter()
+        .map(|n| n.name.as_str())
+        .collect();
+    assert_eq!(new, ["Z_NEW", "A_NEW"]);
+
+    // The items come as the server placed them, as a change set lists them.
+    let items: Vec<serde_json::Value> = ids.iter().map(|id| item(&server, id)).collect();
+    let names =
+        |b: &lf_board::Board| -> Vec<String> { b.nets.iter().map(|n| n.name.clone()).collect() };
+
+    // Without the list, as from an older server, the replica meets A_NEW first.
+    let mut older = Replica::new((800.0, 600.0));
+    older.load_snapshot(&text, 1, "{}", "{}", &nets).unwrap();
+    let set = json!({"revision": 2, "items": items});
+    assert!(older.apply_change_set(&set.to_string()).unwrap());
+    assert_ne!(names(older.board()), names(&server));
+
+    // With it, the nets and the engine are the server's.
+    let set = json!({"revision": 2, "items": items, "nets": new});
+    assert!(replica.apply_change_set(&set.to_string()).unwrap());
+    assert_eq!(names(replica.board()), names(&server));
+    if replica.connectivity() != &engine {
+        let why = replica.connectivity().difference(&engine, replica.board());
+        panic!("the engines differ: {why:?}");
+    }
+    let lines = |c: &Connectivity| -> Vec<(String, ItemId, ItemId)> {
+        c.unconnected()
+            .map(|l| (c.net_name(l.net).to_string(), l.from.id, l.to.id))
+            .collect()
+    };
+    assert_eq!(lines(replica.connectivity()), lines(&engine));
+    assert_eq!(lines(&engine).len(), 2);
+}

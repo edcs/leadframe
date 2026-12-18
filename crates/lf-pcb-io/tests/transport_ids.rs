@@ -326,3 +326,76 @@ fn transport_text_keeps_net_classes_and_a_via_without_a_drill() {
     assert!(copper_of(&saved) != copper_of(&board));
     assert!(saved.design_settings.net_settings != board.design_settings.net_settings);
 }
+
+fn boards_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            boards_under(&path, out);
+        } else if path.extension().is_some_and(|e| e == "kicad_pcb") {
+            out.push(path);
+        }
+    }
+}
+
+/// A board's own net classes come only from `net_class` sections, and every board in KiCad's
+/// test data that has them gets them back exactly from text for transport. A board with no
+/// such section has the default settings, which text for transport doesn't write.
+#[test]
+fn transport_text_keeps_every_boards_net_classes() {
+    let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad");
+    let mut files = Vec::new();
+    boards_under(&vendor.join("demos"), &mut files);
+    boards_under(&vendor.join("qa/data/pcbnew"), &mut files);
+    let mut with_classes = 0;
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        let has_sections = text.contains("(net_class ");
+        let Ok(board) = read_board(&text) else {
+            continue;
+        };
+        let settings = &board.design_settings.net_settings;
+        if !has_sections {
+            assert_eq!(
+                *settings,
+                lf_board::NetSettings::default(),
+                "{}: classes with no section",
+                file.display()
+            );
+            continue;
+        }
+        let Ok(sent) = write_board_transport(&board) else {
+            continue;
+        };
+        with_classes += 1;
+        assert_eq!(
+            read_board(&sent).unwrap().design_settings.net_settings,
+            *settings,
+            "{}",
+            file.display()
+        );
+    }
+    assert!(with_classes > 0, "no board has net classes");
+}
+
+/// A legacy board with a class of its own but no `Default` section keeps the built-in default
+/// class, which text for transport leaves out, so a reader gets the built-in one too.
+#[test]
+fn transport_text_keeps_net_classes_without_a_default_section() {
+    let board = read_board(
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")
+         (general (thickness 1.6)) (paper \"A4\")
+         (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+         (net_class \"Wide\" \"wide\" (via_drill 1.0) (add_net \"POWER\")))",
+    )
+    .unwrap();
+    assert_eq!(
+        board.design_settings.net_settings.default_netclass,
+        lf_board::NetSettings::default().default_netclass
+    );
+    let sent = read_board(&write_board_transport(&board).unwrap()).unwrap();
+    assert_eq!(
+        sent.design_settings.net_settings,
+        board.design_settings.net_settings
+    );
+}
