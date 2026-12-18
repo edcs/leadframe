@@ -1,0 +1,17 @@
+# U1 moved to (120, 80) mm: KiCad sets the footprint's position, Leadframe's move_footprint
+# its anchor.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.UpdateItems"
+items = [
+    { "@type" = "type.googleapis.com/kiapi.board.types.FootprintInstance", id = { value = "00000000-0000-0000-0000-00005a212a32" }, position = { x_nm = 120000000, y_nm = 80000000 } },
+]
+
+[[leadframe]]
+command = "move_footprint"
+id = "U1"
+x = 120.0
+y = 80.0

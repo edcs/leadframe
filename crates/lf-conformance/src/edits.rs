@@ -1,0 +1,214 @@
+// Ported from KiCad: none (Leadframe's own test harness)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Reference edits: pairs of boards KiCad saved before and after an edit, in
+//! `corpus/edits/<name>/`, with the edit as KiCad's API requests and as Leadframe commands
+//! (`edit.toml`). `cargo xtask kicad-refs` makes the boards; [`check_pair`] replays the
+//! Leadframe side and compares.
+
+use std::fmt;
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, bail};
+use lf_api::{Envelope, Workspace};
+use lf_commit::Origin;
+use serde_json::Value;
+
+use crate::compare::{Outcome, diff, head_path};
+
+/// One reference edit.
+#[derive(Debug, Clone)]
+pub struct EditPair {
+    /// The pair's directory name under `corpus/edits`.
+    pub name: String,
+    /// The board KiCad opened, relative to the workspace.
+    pub source: String,
+    /// The KiCad package that made `before` and `after`.
+    pub kicad_build: String,
+    /// The edit as KiCad API requests, in protobuf JSON.
+    pub kicad: Vec<Value>,
+    /// The edit as Leadframe commands, each an envelope as the public interface takes it.
+    pub leadframe: Vec<Value>,
+    pub new_ids: NewIds,
+}
+
+/// How the items an edit adds are matched up, since each side makes up its own UUIDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewIds {
+    /// The edit adds nothing.
+    None,
+    /// The UUIDs that are new in Leadframe's save are renamed, in file order, to those new
+    /// in KiCad's.
+    InOrder,
+}
+
+/// Why a pair's replay doesn't give KiCad's `after`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairMismatch {
+    pub pair: String,
+    pub detail: String,
+}
+
+impl fmt::Display for PairMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.pair, self.detail)
+    }
+}
+
+impl std::error::Error for PairMismatch {}
+
+/// The pairs in `<corpus>/edits`, by name.
+pub fn load_pairs(corpus: &Path) -> anyhow::Result<Vec<EditPair>> {
+    let edits = corpus.join("edits");
+    let mut pairs = Vec::new();
+    for entry in fs::read_dir(&edits).with_context(|| format!("reading {}", edits.display()))? {
+        let dir = entry?.path();
+        let file = dir.join("edit.toml");
+        if !file.is_file() {
+            continue;
+        }
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        pairs.push(parse_pair(name, &file).with_context(|| format!("{}", file.display()))?);
+    }
+    pairs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(pairs)
+}
+
+fn parse_pair(name: String, file: &Path) -> anyhow::Result<EditPair> {
+    let text = fs::read_to_string(file)?;
+    let edit: toml::Value = toml::from_str(&text)?;
+    let edit = serde_json::to_value(edit)?;
+    let string = |key: &str| -> anyhow::Result<String> {
+        match edit.get(key).and_then(Value::as_str) {
+            Some(s) => Ok(s.to_string()),
+            None if key == "kicad_build" => {
+                bail!("no `kicad_build`: run `cargo xtask kicad-refs --only {name}`")
+            }
+            None => bail!("no `{key}`"),
+        }
+    };
+    let list = |key: &str| -> anyhow::Result<Vec<Value>> {
+        match edit.get(key).and_then(Value::as_array) {
+            Some(items) if !items.is_empty() => Ok(items.clone()),
+            _ => bail!("no `{key}` list"),
+        }
+    };
+    let new_ids = match string("new_ids")?.as_str() {
+        "none" => NewIds::None,
+        "in_order" => NewIds::InOrder,
+        other => bail!("`new_ids` is {other:?}; it is \"none\" or \"in_order\""),
+    };
+    Ok(EditPair {
+        source: string("source")?,
+        kicad_build: string("kicad_build")?,
+        kicad: list("kicad")?,
+        leadframe: list("leadframe")?,
+        new_ids,
+        name,
+    })
+}
+
+/// Opens `before`, runs the Leadframe commands through `lf_api::Workspace`, saves to text, and
+/// compares with `after` using the save comparison the corpus tests use. Items the edit added
+/// are matched in order and their UUIDs renamed to KiCad's before comparing.
+pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
+    let mismatch = |detail: String| PairMismatch {
+        pair: pair.name.clone(),
+        detail,
+    };
+    let read = |file: &str| {
+        fs::read_to_string(dir.join(file)).map_err(|e| mismatch(format!("reading {file}: {e}")))
+    };
+    let before = read("before.kicad_pcb")?;
+    let after = read("after.kicad_pcb")?;
+
+    let mut workspace = Workspace::new(dir);
+    let open = serde_json::json!({"command": "open_board", "path": "before.kicad_pcb"});
+    for (step, command) in std::iter::once(&open).chain(&pair.leadframe).enumerate() {
+        let envelope: Envelope = serde_json::from_value(command.clone())
+            .map_err(|e| mismatch(format!("command {step} ({command}): {e}")))?;
+        workspace
+            .execute(envelope, Origin::Server)
+            .map_err(|e| mismatch(format!("command {step} ({command}) failed: {e:?}")))?;
+    }
+    let board = &workspace.documents()[0].board;
+    let mut ours = lf_pcb_io::save_board(board).map_err(|e| mismatch(format!("saving: {e}")))?;
+    if pair.new_ids == NewIds::InOrder {
+        ours = rename_new_ids(&before, &after, &ours).map_err(mismatch)?;
+    }
+    match diff(&after, &ours) {
+        Outcome::Fail {
+            first_diff_line,
+            expected,
+            actual,
+        } => Err(mismatch(format!(
+            "first difference at line {first_diff_line} ({})\n--- KiCad\n{expected}--- Leadframe\n{actual}",
+            head_path(&after, first_diff_line)
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The `(uuid "...")` values of a saved board, in file order, once each.
+fn uuids(text: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if let Some(id) = line
+            .trim()
+            .strip_prefix("(uuid \"")
+            .and_then(|l| l.strip_suffix("\")"))
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// `ours` with each UUID that `before` lacks renamed to the one in the same place among those
+/// `after` adds.
+fn rename_new_ids(before: &str, after: &str, ours: &str) -> Result<String, String> {
+    let old = uuids(before);
+    let theirs: Vec<&str> = uuids(after)
+        .into_iter()
+        .filter(|id| !old.contains(id))
+        .collect();
+    let mine: Vec<&str> = uuids(ours)
+        .into_iter()
+        .filter(|id| !old.contains(id))
+        .collect();
+    if theirs.len() != mine.len() {
+        return Err(format!(
+            "KiCad's edit adds {} UUIDs and Leadframe's {}",
+            theirs.len(),
+            mine.len()
+        ));
+    }
+    let mut out = ours.to_string();
+    for (mine, theirs) in mine.iter().zip(&theirs) {
+        out = out.replace(&format!("\"{mine}\""), &format!("\"{theirs}\""));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_ids_are_renamed_in_order() {
+        let before = "(a\n\t(uuid \"old\")\n)\n";
+        let after = "(a\n\t(uuid \"old\")\n\t(uuid \"k1\")\n\t(uuid \"k2\")\n)\n";
+        let ours = "(a\n\t(uuid \"old\")\n\t(uuid \"l1\")\n\t(member \"l2\")\n\t(uuid \"l2\")\n)\n";
+        assert_eq!(
+            rename_new_ids(before, after, ours).unwrap(),
+            "(a\n\t(uuid \"old\")\n\t(uuid \"k1\")\n\t(member \"k2\")\n\t(uuid \"k2\")\n)\n"
+        );
+        assert!(rename_new_ids(before, before, ours).is_err());
+    }
+}

@@ -43,7 +43,8 @@ fn window(lines: &[&str], at: usize) -> String {
         .collect()
 }
 
-fn diff(expected: &str, actual: &str) -> Outcome {
+/// Compares two texts byte for byte: a pass, or the first differing line with its context.
+pub fn diff(expected: &str, actual: &str) -> Outcome {
     if expected == actual {
         return Outcome::Pass;
     }
