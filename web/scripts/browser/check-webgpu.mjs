@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Checks the WebGPU renderer against WebGL2 in a real browser, and fails if WebGPU falls short.
 //
-//   node web/scripts/browser/check-webgpu.mjs --board demo.kicad_pcb [--large big.kicad_pcb] [--headed]
+//   node web/scripts/browser/check-webgpu.mjs --board demo.kicad_pcb [--large big.kicad_pcb] [--headed] [--enforce]
 //
 // For each renderer it opens `--board` and checks that the canvas uses that renderer's context
 // (and, for WebGPU, a hardware adapter rather than a fallback); that the picture matches the
 // other renderer's; and that dragging a footprint and undoing works. With `--large` it also
-// times pan and zoom on that board. It moves a footprint and undoes the move, so the board is
+// times pan and zoom on that board, then a wheel-zoom sweep (the run fails on a frame gap over
+// 33 ms only with --enforce). It moves a footprint and undoes the move, so the board is
 // left unsaved. CI can't run it: Chrome on Linux has no WebGPU, and headless Chromium's software
 // adapter draws a blank canvas. On a Mac, point LEADFRAME_CHROMIUM at Chrome and pass --headed.
 import { flags, footprint, launch, openBoard } from './lib.mjs';
 
 const f = flags();
 if (!f.board) {
-  console.error('usage: check-webgpu.mjs --board <name.kicad_pcb> [--large <name>] [--ref C1] [--headed]');
+  console.error('usage: check-webgpu.mjs --board <name.kicad_pcb> [--large <name>] [--ref C1] [--headed] [--enforce]');
   process.exit(2);
 }
+// The wheel-zoom sweep on the large board; the points are fractions of the canvas.
+const SWEEP = { notches: 60, deltaY: 100, intervalMs: 40, points: [[0.45, 0.5], [0.6, 0.35]] };
 const REFERENCE = typeof f.ref === 'string' ? f.ref : null;
 // The share of pixels allowed to differ noticeably between the renderers' pictures.
 const MAX_DIFFERENCE = 0.001;
@@ -160,6 +163,8 @@ const waitRev = (page, n) =>
   });
 
 const failures = [];
+// Sweep results that miss the target: they fail the run only under --enforce.
+const overruns = [];
 const report = {};
 const pictures = {};
 const browser = await launch({ webgpu: true, headed: !!f.headed });
@@ -210,6 +215,15 @@ try {
       await big.waitForTimeout(2000);
       const gaps = await big.evaluate(timePanAndZoom);
       out.large = { zoom: summary(gaps.zoom), pan: summary(gaps.pan) };
+      // The wheel sweep, with the viewer's own timings.
+      out.large.sweep = await big.evaluate((opts) => window.__leadframe.zoomSweep(opts), SWEEP);
+      const hasStep = await big.evaluate(() => typeof window.__leadframe.viewer.step === 'function');
+      if (hasStep && !out.large.sweep.stepMeasured) {
+        out.large.sweep.warning = 'viewer.step exists but the sweep never saw it called: stepMaxMs and settleMs are not measurements';
+        console.error(`WARNING: ${renderer}: ${out.large.sweep.warning}`);
+        overruns.push(`${renderer}: step was not measured`);
+      }
+      if (out.large.sweep.over33 > 0) overruns.push(`${renderer}: ${out.large.sweep.over33} frame gaps over 33 ms in the zoom sweep`);
       await big.context().close();
     }
     out.errors = log;
@@ -224,6 +238,10 @@ try {
   await browser.close();
 }
 console.log(JSON.stringify(report, null, 2));
+if (overruns.length) {
+  if (f.enforce) failures.push(...overruns);
+  else console.error(`NOTE (not enforced)\n- ${overruns.join('\n- ')}`);
+}
 if (failures.length) {
   console.error(`FAIL\n- ${failures.join('\n- ')}`);
   process.exit(1);
