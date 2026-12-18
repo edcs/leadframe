@@ -1,0 +1,584 @@
+// Ported from KiCad: none (Leadframe's own build tooling)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `cargo xtask kicad-refs [--only <name>] [--check]`: KiCad makes the reference edits in
+//! `corpus/edits`.
+//!
+//! For each `corpus/edits/<name>/edit.toml`, a headless `kicad-cli api-server` opens a copy of
+//! the source board and saves it as `before.kicad_pcb`. A no-op `UpdateItems` of every item the
+//! edit touches, then a save, must give the same file, or the pair is refused: the API would
+//! change something of its own. Then the `kicad` requests run in order, and the board is saved
+//! as `after.kicad_pcb`. The installed KiCad package goes in `kicad_build`.
+//!
+//! An `UpdateItems` item names its item by `id` and gives only the fields that change: it is
+//! laid over the item as `GetItemsById` returns it. A request's document is filled in when it
+//! leaves it out. With `--check`, the pairs are made again into `target/tmp` and compared with
+//! the committed files, and nothing in the corpus is written.
+
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, anyhow, bail};
+use lf_conformance::{head_path, oracle};
+use serde_json::{Value, json};
+
+use crate::kicad_ipc::{self, KicadApi};
+
+const UPDATE_ITEMS: &str = "type.googleapis.com/kiapi.common.commands.UpdateItems";
+const DELETE_ITEMS: &str = "type.googleapis.com/kiapi.common.commands.DeleteItems";
+const FLIP_ITEMS: &str = "type.googleapis.com/kiapi.board.commands.FlipItems";
+
+pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
+    run_inner(root, args).map_err(|e| format!("{e:#}"))
+}
+
+fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
+    let mut only = None;
+    let mut check = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--only" => only = Some(args.next().context("--only needs a pair name")?.clone()),
+            "--check" => check = true,
+            other => {
+                bail!("unknown argument {other:?}; usage: kicad-refs [--only <name>] [--check]")
+            }
+        }
+    }
+    let build = oracle::installed_package().map_err(|e| anyhow!(e))?;
+    let edits = root.join("corpus/edits");
+    let mut names: Vec<String> = fs::read_dir(&edits)
+        .with_context(|| format!("reading {}", edits.display()))?
+        .filter_map(Result::ok)
+        .filter(|e| e.path().join("edit.toml").is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    if let Some(only) = &only {
+        if !names.contains(only) {
+            bail!("no pair {only:?} in {}", edits.display());
+        }
+        names.retain(|n| n == only);
+    }
+    let mut differ = Vec::new();
+    for name in &names {
+        let dir = edits.join(name);
+        let made = make_pair(root, name, &dir).with_context(|| format!("pair {name}"))?;
+        if check {
+            for (file, text) in [("before", &made.before), ("after", &made.after)] {
+                let path = dir.join(format!("{file}.kicad_pcb"));
+                let committed = fs::read_to_string(&path).unwrap_or_default();
+                if &committed != text {
+                    let line = first_difference(&committed, text);
+                    differ.push(format!(
+                        "{name}: {file}.kicad_pcb differs at line {line} ({})",
+                        head_path(text, line)
+                    ));
+                }
+            }
+            println!("{name}: checked with KiCad {}", made.version);
+        } else {
+            fs::write(dir.join("before.kicad_pcb"), &made.before)?;
+            fs::write(dir.join("after.kicad_pcb"), &made.after)?;
+            record_build(&dir.join("edit.toml"), &build)?;
+            println!("{name}: made with KiCad {} ({build})", made.version);
+        }
+    }
+    if !differ.is_empty() {
+        bail!(
+            "{} file(s) differ from what this KiCad makes:\n{}",
+            differ.len(),
+            differ.join("\n")
+        );
+    }
+    Ok(())
+}
+
+struct Made {
+    before: String,
+    after: String,
+    version: String,
+}
+
+/// The `kicad` requests of a pair's `edit.toml`, and its source board.
+fn read_edit(path: &Path) -> anyhow::Result<(String, Vec<Value>)> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let edit: toml::Value =
+        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let edit = serde_json::to_value(edit)?;
+    let source = edit
+        .get("source")
+        .and_then(Value::as_str)
+        .context("edit.toml has no `source`")?
+        .to_string();
+    let kicad = edit
+        .get("kicad")
+        .and_then(Value::as_array)
+        .context("edit.toml has no `kicad` requests")?
+        .clone();
+    Ok((source, kicad))
+}
+
+fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
+    let (source, requests) = read_edit(&dir.join("edit.toml"))?;
+    let source = root.join(&source);
+    // KiCad opens a copy, with its project, so nothing it writes beside the board (a lock
+    // file, local settings) lands in the vendored tree.
+    let work = kicad_ipc::scratch(root).join(name);
+    fs::remove_dir_all(&work).ok();
+    fs::create_dir_all(&work)?;
+    let board = work.join(
+        source
+            .file_name()
+            .with_context(|| format!("{} has no file name", source.display()))?,
+    );
+    fs::copy(&source, &board).with_context(|| format!("copying {}", source.display()))?;
+    let project = source.with_extension("kicad_pro");
+    if project.is_file() {
+        fs::copy(&project, board.with_extension("kicad_pro"))?;
+    }
+
+    let mut api = KicadApi::start(&board)?;
+    let docs = api.request(&json!({
+        "@type": "type.googleapis.com/kiapi.common.commands.GetOpenDocuments",
+        "type": "DOCTYPE_PCB",
+    }))?;
+    let document = docs
+        .pointer("/documents/0")
+        .cloned()
+        .context("the server has no board open")?;
+
+    let saves = work.join("saves");
+    fs::create_dir_all(&saves)?;
+    let before = save(&mut api, &document, &saves.join("before.kicad_pcb"))?;
+
+    // The lossless round trip: the touched items given back unchanged must save the same file.
+    let touched = touched_ids(&requests);
+    if !touched.is_empty() {
+        let items = get_items(&mut api, &document, &touched)?;
+        api.request(&json!({
+            "@type": UPDATE_ITEMS,
+            "header": {"document": document},
+            "items": items,
+        }))?;
+        let noop = save(&mut api, &document, &saves.join("noop.kicad_pcb"))?;
+        if noop != before {
+            let line = first_difference(&before, &noop);
+            bail!(
+                "KiCad's API doesn't give these items back losslessly: an unchanged UpdateItems \
+                 moves {} at line {line}\n--- before\n{}\n--- after a no-op update\n{}",
+                head_path(&before, line),
+                before.lines().nth(line - 1).unwrap_or(""),
+                noop.lines().nth(line - 1).unwrap_or(""),
+            );
+        }
+    }
+
+    for request in &requests {
+        let request = expand(&mut api, &document, request)?;
+        api.request(&request)?;
+    }
+    let after = save(&mut api, &document, &saves.join("after.kicad_pcb"))?;
+    Ok(Made {
+        before,
+        after,
+        version: api.version().to_string(),
+    })
+}
+
+/// Saves a copy of the open board to `path` and returns its text.
+fn save(api: &mut KicadApi, document: &Value, path: &Path) -> anyhow::Result<String> {
+    api.request(&json!({
+        "@type": "type.googleapis.com/kiapi.common.commands.SaveCopyOfDocument",
+        "document": document,
+        "path": path.to_string_lossy(),
+        "options": {"overwrite": true, "include_project": false},
+    }))?;
+    fs::read_to_string(path).with_context(|| format!("reading KiCad's save {}", path.display()))
+}
+
+fn get_items(api: &mut KicadApi, document: &Value, ids: &[String]) -> anyhow::Result<Vec<Value>> {
+    let reply = api.request(&json!({
+        "@type": "type.googleapis.com/kiapi.common.commands.GetItemsById",
+        "header": {"document": document},
+        "items": ids.iter().map(|id| json!({"value": id})).collect::<Vec<_>>(),
+    }))?;
+    let items = reply
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if items.len() != ids.len() {
+        bail!(
+            "GetItemsById found {} of the {} items {ids:?}",
+            items.len(),
+            ids.len()
+        );
+    }
+    Ok(items)
+}
+
+/// The UUIDs of the existing items the requests change.
+fn touched_ids(requests: &[Value]) -> Vec<String> {
+    let mut ids = Vec::new();
+    for request in requests {
+        let found: Vec<&Value> = match request.get("@type").and_then(Value::as_str) {
+            Some(UPDATE_ITEMS) => request
+                .get("items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i.pointer("/id/value"))
+                .collect(),
+            Some(DELETE_ITEMS) => request
+                .get("item_ids")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i.get("value"))
+                .collect(),
+            Some(FLIP_ITEMS) => request
+                .get("items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i.get("value"))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for id in found.into_iter().filter_map(Value::as_str) {
+            if !ids.iter().any(|i| i == id) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    ids
+}
+
+/// The request as sent: the open board as its document where it names none, and each
+/// `UpdateItems` item laid over the item as it is.
+fn expand(api: &mut KicadApi, document: &Value, request: &Value) -> anyhow::Result<Value> {
+    let mut request = request.clone();
+    let kind = request
+        .get("@type")
+        .and_then(Value::as_str)
+        .context("a kicad request needs an \"@type\"")?
+        .to_string();
+    let object = request
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("a kicad request must be a table"))?;
+    if api.has_field(&kind, "header")? {
+        let header = object.entry("header").or_insert_with(|| json!({}));
+        if header.get("document").is_none() {
+            header["document"] = document.clone();
+        }
+    } else if api.has_field(&kind, "document")? && !object.contains_key("document") {
+        object.insert("document".into(), document.clone());
+    }
+    if kind == UPDATE_ITEMS
+        && let Some(items) = object.get_mut("items").and_then(Value::as_array_mut)
+    {
+        let ids: Vec<String> = items
+            .iter()
+            .map(|i| {
+                i.pointer("/id/value")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .ok_or_else(|| anyhow!("an UpdateItems item needs `id.value`: {i}"))
+            })
+            .collect::<anyhow::Result<_>>()?;
+        let current = get_items(api, document, &ids)?;
+        for (item, mut whole) in items.iter_mut().zip(current) {
+            if whole.get("@type") != item.get("@type") {
+                bail!(
+                    "item {} is a {}, not a {}",
+                    item["id"]["value"],
+                    whole["@type"],
+                    item["@type"]
+                );
+            }
+            carry_children(&mut whole, item)?;
+            overlay(&mut whole, item);
+            *item = whole;
+        }
+    }
+    Ok(request)
+}
+
+/// The `Vector2` fields that place a point on the board. The API reads them as absolute, so a
+/// footprint's children don't follow its `position`; the others (`size`, `offset` and the like)
+/// are lengths or relative.
+const POINT_FIELDS: [&str; 11] = [
+    "position",
+    "start",
+    "mid",
+    "end",
+    "center",
+    "radius_point",
+    "top_left",
+    "bottom_right",
+    "control1",
+    "control2",
+    "point",
+];
+
+/// When `patch` moves a footprint and gives no `definition`, moves the board points of the
+/// footprint's children and fields in `whole` by the same offset, as the board editor's move
+/// does (`FOOTPRINT::SetPosition`). `FOOTPRINT::Deserialize` sets the position and then reads
+/// every child at the absolute point it is given, so without this the children would stay put.
+///
+/// Only the child types listed here are moved, each in the parts that hold board points: a
+/// pad's `position` only, since its pad stack's custom shapes are relative to the pad
+/// (`PAD::m_padStack`, written and read unchanged by `PADSTACK::Serialize`). Any other child
+/// type is refused, so a footprint the tool hasn't been taught can't be sent with its parts
+/// half moved.
+fn carry_children(whole: &mut Value, patch: &Value) -> anyhow::Result<()> {
+    const FOOTPRINT: &str = "type.googleapis.com/kiapi.board.types.FootprintInstance";
+    let (Some(to), Some(from)) = (patch.get("position"), whole.get("position").cloned()) else {
+        return Ok(());
+    };
+    if whole.get("@type").and_then(Value::as_str) != Some(FOOTPRINT)
+        || patch.get("definition").is_some()
+    {
+        return Ok(());
+    }
+    let coord = |v: &Value, axis: &str| -> anyhow::Result<i64> {
+        let n = &v[axis];
+        n.as_i64()
+            .or_else(|| n.as_str().and_then(|s| s.parse().ok()))
+            .or_else(|| n.is_null().then_some(0))
+            .ok_or_else(|| anyhow!("{axis} isn't an integer: {v}"))
+    };
+    let dx = coord(to, "x_nm")? - coord(&from, "x_nm")?;
+    let dy = coord(to, "y_nm")? - coord(&from, "y_nm")?;
+    let Value::Object(fields) = whole else {
+        return Ok(());
+    };
+    for (key, value) in fields.iter_mut() {
+        if key.ends_with("_field") {
+            shift_points(
+                "text",
+                value.get_mut("text").unwrap_or(&mut Value::Null),
+                dx,
+                dy,
+            )?;
+        }
+    }
+    let items = fields
+        .get_mut("definition")
+        .and_then(|d| d.get_mut("items"))
+        .and_then(Value::as_array_mut);
+    for item in items.into_iter().flatten() {
+        let kind = item
+            .get("@type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let parts: &[&str] = match kind.as_str() {
+            "kiapi.board.types.Pad" | "kiapi.board.types.ReferencePoint" => &["position"],
+            "kiapi.board.types.BoardGraphicShape" => &["shape"],
+            "kiapi.board.types.BoardText" | "kiapi.board.types.Field" => &["text"],
+            "kiapi.board.types.BoardTextBox" => &["textbox"],
+            "kiapi.board.types.Zone" => &["outline", "filled_polygons"],
+            "kiapi.board.types.Group" | "kiapi.board.types.Footprint3DModel" => &[],
+            other => bail!(
+                "a footprint child of type {other:?} can't be moved yet: kicad-refs only moves \
+                 the children of footprints whose types it knows the board points of"
+            ),
+        };
+        for part in parts {
+            if let Some(value) = item.get_mut(*part) {
+                shift_points(part, value, dx, dy)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves every point field under `value` (named `key`) by (`dx`, `dy`).
+fn shift_points(key: &str, value: &mut Value, dx: i64, dy: i64) -> anyhow::Result<()> {
+    match value {
+        Value::Object(fields) => {
+            let is_vector = fields.keys().all(|k| k == "x_nm" || k == "y_nm");
+            if POINT_FIELDS.contains(&key) && is_vector {
+                for (axis, d) in [("x_nm", dx), ("y_nm", dy)] {
+                    let v = &fields.get(axis).cloned().unwrap_or(json!(0));
+                    let n = v
+                        .as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                        .ok_or_else(|| anyhow!("{key}.{axis} isn't an integer: {v}"))?;
+                    fields.insert(axis.into(), json!(n + d));
+                }
+            } else {
+                for (k, v) in fields.iter_mut() {
+                    shift_points(k, v, dx, dy)?;
+                }
+            }
+        }
+        // A list's items take the list's name, as a repeated field's do.
+        Value::Array(items) => {
+            for item in items {
+                shift_points(key, item, dx, dy)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Lays `patch` over `base`: tables merge key by key, anything else replaces.
+fn overlay(base: &mut Value, patch: &Value) {
+    match (base, patch) {
+        (Value::Object(base), Value::Object(patch)) => {
+            for (key, value) in patch {
+                match base.get_mut(key) {
+                    Some(slot) => overlay(slot, value),
+                    None => {
+                        base.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (base, patch) => *base = patch.clone(),
+    }
+}
+
+/// The first line (1-based) where the texts differ.
+fn first_difference(a: &str, b: &str) -> usize {
+    let a: Vec<&str> = a.split('\n').collect();
+    let b: Vec<&str> = b.split('\n').collect();
+    (0..a.len().max(b.len()))
+        .find(|&i| a.get(i) != b.get(i))
+        .unwrap_or(0)
+        + 1
+}
+
+/// Writes `kicad_build = "<build>"` into the edit file, keeping the rest of it as written.
+fn record_build(path: &Path, build: &str) -> anyhow::Result<()> {
+    let text = fs::read_to_string(path)?;
+    let line = format!("kicad_build = {}", toml::Value::String(build.to_string()));
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    if let Some(at) = lines.iter().position(|l| l.starts_with("kicad_build")) {
+        lines[at] = line;
+    } else {
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with("source"))
+            .map_or(0, |i| i + 1);
+        lines.insert(at, line);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    fs::write(path, out)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_overlay_merges_tables_and_replaces_the_rest() {
+        let mut base =
+            json!({"id": {"value": "a"}, "position": {"x_nm": 1, "y_nm": 2}, "pads": [1, 2]});
+        overlay(&mut base, &json!({"position": {"x_nm": 5}, "pads": [3]}));
+        assert_eq!(
+            base,
+            json!({"id": {"value": "a"}, "position": {"x_nm": 5, "y_nm": 2}, "pads": [3]})
+        );
+    }
+
+    #[test]
+    fn a_footprint_move_carries_its_children() {
+        let fp = "type.googleapis.com/kiapi.board.types.FootprintInstance";
+        let mut whole = json!({
+            "@type": fp,
+            "position": {"x_nm": 10, "y_nm": 20},
+            "reference_field": {"text": {"position": {"x_nm": 11, "y_nm": 21}}},
+            "definition": {"items": [
+                {
+                    "@type": "type.googleapis.com/kiapi.board.types.Pad",
+                    "position": {"x_nm": 12, "y_nm": 22},
+                    "pad_stack": {
+                        "size": {"x_nm": 5, "y_nm": 5},
+                        "copper_layers": [{"custom_shapes": [{"shape": {"segment": {"start": {"x_nm": 1, "y_nm": 2}, "end": {"x_nm": 3}}}}]}],
+                    },
+                },
+                {
+                    "@type": "type.googleapis.com/kiapi.board.types.BoardGraphicShape",
+                    "shape": {"polygon": {"polygons": [{"outline": {"nodes": [{"point": {"x_nm": 1}}]}}]}},
+                },
+            ]},
+        });
+        let patch = json!({"@type": fp, "position": {"x_nm": 110, "y_nm": 20}});
+        carry_children(&mut whole, &patch).unwrap();
+        let custom = json!({"segment": {"start": {"x_nm": 1, "y_nm": 2}, "end": {"x_nm": 3}}});
+        assert_eq!(
+            whole["definition"]["items"][0]["pad_stack"]["copper_layers"][0]["custom_shapes"][0]["shape"],
+            custom,
+            "a pad's custom shapes are relative to the pad and stay put"
+        );
+        assert_eq!(whole["position"], json!({"x_nm": 10, "y_nm": 20}));
+        assert_eq!(
+            whole["reference_field"]["text"]["position"],
+            json!({"x_nm": 111, "y_nm": 21})
+        );
+        let items = &whole["definition"]["items"];
+        assert_eq!(items[0]["position"], json!({"x_nm": 112, "y_nm": 22}));
+        assert_eq!(items[0]["pad_stack"]["size"], json!({"x_nm": 5, "y_nm": 5}));
+        assert_eq!(
+            items[1]["shape"]["polygon"]["polygons"][0]["outline"]["nodes"][0]["point"],
+            json!({"x_nm": 101, "y_nm": 0})
+        );
+    }
+
+    #[test]
+    fn a_footprint_move_refuses_a_child_type_it_has_not_vetted() {
+        let fp = "type.googleapis.com/kiapi.board.types.FootprintInstance";
+        let mut whole = json!({
+            "@type": fp,
+            "position": {"x_nm": 0, "y_nm": 0},
+            "definition": {"items": [{"@type": "type.googleapis.com/kiapi.board.types.Dimension"}]},
+        });
+        let patch = json!({"@type": fp, "position": {"x_nm": 1, "y_nm": 0}});
+        let err = carry_children(&mut whole, &patch).unwrap_err().to_string();
+        assert!(err.contains("kiapi.board.types.Dimension"), "{err}");
+    }
+
+    #[test]
+    fn touched_ids_come_from_updates_deletes_and_flips() {
+        let requests = vec![
+            json!({"@type": UPDATE_ITEMS, "items": [{"id": {"value": "a"}}]}),
+            json!({"@type": DELETE_ITEMS, "item_ids": [{"value": "b"}, {"value": "a"}]}),
+            json!({"@type": FLIP_ITEMS, "items": [{"value": "c"}]}),
+        ];
+        assert_eq!(touched_ids(&requests), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn the_build_line_is_replaced_or_added_after_the_source() {
+        let dir = lf_conformance::scratch::scratch_dir("kicad-refs-build");
+        let path = dir.join("edit.toml");
+        fs::write(&path, "source = \"x\"\nnew_ids = \"none\"\n").unwrap();
+        record_build(&path, "kicad-1").unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "source = \"x\"\nkicad_build = \"kicad-1\"\nnew_ids = \"none\"\n"
+        );
+        record_build(&path, "kicad-2").unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("kicad_build = \"kicad-2\"\n")
+        );
+    }
+
+    #[test]
+    fn first_difference_is_one_based() {
+        assert_eq!(first_difference("a\nb\n", "a\nc\n"), 2);
+    }
+}

@@ -6,6 +6,7 @@
 
 pub mod compare;
 pub mod drc;
+pub mod edits;
 pub mod manifest;
 pub mod oracle;
 pub mod pending;
@@ -13,7 +14,7 @@ pub mod scratch;
 
 pub use compare::{
     Outcome, check_board, check_board_in, check_oracle_idempotent, check_oracle_idempotent_in,
-    check_oracle_idempotent_with, check_oracle_idempotent_with_in, check_self_roundtrip,
+    check_oracle_idempotent_with, check_oracle_idempotent_with_in, check_self_roundtrip, diff,
     format_failure, head_path, is_invented_uuid, raw_writer,
 };
 pub use manifest::{Allowlist, Class, Entry, Manifest, Pending, workspace_root};

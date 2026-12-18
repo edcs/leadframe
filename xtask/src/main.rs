@@ -9,6 +9,8 @@ mod connectivity_check;
 mod corpus;
 mod font;
 mod keywords;
+mod kicad_ipc;
+mod kicad_refs;
 mod pending;
 mod render_check;
 mod schema;
@@ -48,6 +50,10 @@ fn main() -> ExitCode {
             let args: Vec<String> = std::env::args().skip(2).collect();
             report("connectivity-check", connectivity_check::run(root, &args))
         }
+        Some("kicad-refs") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            report("kicad-refs", kicad_refs::run(root, &args))
+        }
         Some("schema") => report("schema", schema::run(root)),
         Some("ts-types") => report("ts-types", ts_types::run(root)),
         _ => {
@@ -66,6 +72,7 @@ fn main() -> ExitCode {
                  connectivity-check   compare missing connections and dangling ends with kicad-cli's DRC report
                 \x20               ([--set ci|tier1|tier2|all] [--board <path>]; ci is corpus/connectivity.toml)
   \
+                 kicad-refs     have KiCad make the reference edits in corpus/edits ([--only <name>] [--check])\n  \
                  schema         write the public interface's JSON Schemas to schemas/v0/\n  \
                  ts-types       write TypeScript types for the public interface to web/src/lib/api.ts, from schemas/v0/"
             );
