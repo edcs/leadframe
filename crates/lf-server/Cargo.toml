@@ -42,5 +42,6 @@ mimalloc = { version = "0.1.52", default-features = false }
 [dev-dependencies]
 lf-server = { path = ".", features = ["fault-injection"] }
 lf-conformance = { path = "../lf-conformance" }
+lf-connectivity = { path = "../lf-connectivity" }
 tokio = { version = "1.54.2", features = ["io-util"] }
 tokio-tungstenite = "0.28.0"

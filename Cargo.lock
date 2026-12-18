@@ -1119,6 +1119,7 @@ dependencies = [
  "lf-board",
  "lf-commit",
  "lf-conformance",
+ "lf-connectivity",
  "lf-geom",
  "lf-pcb-io",
  "lf-render",

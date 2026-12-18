@@ -259,7 +259,7 @@ fn flatten(rings: &[Vec<Vector2I>]) -> (Vec<Vector2I>, Vec<Seg>, Vec<u32>) {
         points.push(ring[0]);
         for i in first..points.len() - 1 {
             edges.push(Seg::new(points[i], points[i + 1]));
-            at.push(i as u32);
+            at.push(u32::try_from(i).expect("a fill has fewer than 2^32 points"));
         }
     }
     (points, edges, at)

@@ -29,10 +29,14 @@ pub struct Document {
     pub path: PathBuf,
     /// The handle clients name the board by: the path relative to the workspace directory.
     pub key: String,
+    /// The board as it is now. Change it through the document's commands: a change made
+    /// directly leaves the connectivity engine and the query index behind.
     pub board: Board,
     /// The sibling `.kicad_pro`, or failing that a legacy `.pro` (its text variables only), when
     /// there is one. It is read once and never written.
     pub project: Option<ProjectSettings>,
+    /// The edits that can be undone and redone. Undoing or redoing through it directly
+    /// changes the board without the connectivity engine and the query index following.
     pub history: History,
     /// True when the board has changes that aren't saved.
     pub dirty: bool,

@@ -284,6 +284,26 @@ fn a_refused_batch_leaves_the_engine_alone() {
 }
 
 #[test]
+fn a_refused_edit_leaves_the_engine_alone() {
+    let mut ws = opened("a_refused_edit_leaves_the_engine_alone");
+    let before = engine(&ws);
+    let board_before = board(&ws).clone();
+    let unknown = run(&mut ws, mv("R9", 121.0, 100.0)).unwrap_err();
+    assert_eq!(unknown.code, lf_api::ErrorCode::NotFound, "{unknown:?}");
+    // R1's pad would land on the track, but the place can't be on the board.
+    let outside = run(&mut ws, mv("R1", 121.0, 1.0e12)).unwrap_err();
+    assert_eq!(
+        outside.code,
+        lf_api::ErrorCode::InvalidArgument,
+        "{outside:?}"
+    );
+    assert_eq!(board(&ws), &board_before);
+    assert_same(&engine(&ws), &before, board(&ws), "after the refused edits");
+    assert_eq!(net(&ws, TRACK), None);
+    assert_eq!(doc(&ws).revision(), 0);
+}
+
+#[test]
 fn a_reload_builds_it_again() {
     let dir = scratch("a_reload_builds_it_again");
     let path = dir.join(FIXTURE);

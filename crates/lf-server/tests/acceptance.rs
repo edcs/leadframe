@@ -270,6 +270,13 @@ async fn saved_nets_pass_oracle() {
         compared += 1;
     }
     assert_eq!(compared, theirs.items().count());
+    // Opened again, the saved board has no nets left to spread.
+    let (_, changes) = lf_connectivity::Connectivity::load(&mut ours.clone());
+    assert_eq!(
+        changes,
+        [],
+        "nets that spread when the saved file was loaded again"
+    );
 }
 
 /// A project folder in `target/tmp/` holding a copy of `board`.
