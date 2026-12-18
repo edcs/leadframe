@@ -48,6 +48,8 @@ describe('view options', () => {
       zone_display: 'outline',
       from_back: true,
       active_layer: null,
+      ratsnest: 'all',
+      ratsnest_curved: false,
     });
     expect(next.calls).toContain('set_layer_visible Pad net names false');
     expect(next.calls).toContain('set_layer_visible Via net names true');

@@ -2,7 +2,7 @@
 // Test support: a `leadframe serve` per test on a free port over a scratch copy of a demo
 // project, an MCP client for it, and small page helpers.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -98,9 +98,11 @@ export function withGroup(text: string, references: string[]): string {
   return text.slice(0, end) + group + text.slice(end);
 }
 
-export const test = base.extend<{ served: Served; agent: Agent; grouped: string[] }>({
+export const test = base.extend<{ served: Served; agent: Agent; grouped: string[]; fixture: string | null }>({
   /** Footprints the board copy puts in one group, by reference; none by default. */
   grouped: [[], { option: true }],
+  /** A project under `e2e/fixtures` to serve, by its directory's name, in place of the demo. */
+  fixture: [null, { option: true }],
   // An uncaught error in the page fails the test when it ends. Throwing from the listener
   // would only surface as an unhandled error in the runner.
   page: async ({ page }, use) => {
@@ -109,7 +111,7 @@ export const test = base.extend<{ served: Served; agent: Agent; grouped: string[
     await use(page);
     expect(errors).toEqual([]);
   },
-  served: async ({ grouped }, use, info) => {
+  served: async ({ grouped, fixture }, use, info) => {
     const bin = join(repo, 'target/debug/leadframe');
     const dist = join(repo, 'web/dist');
     if (!existsSync(bin)) throw new Error('run `cargo build -p lf-server` first');
@@ -117,9 +119,14 @@ export const test = base.extend<{ served: Served; agent: Agent; grouped: string[
     const project = join(repo, 'target/tmp/e2e', `${info.workerIndex}-${info.testId}`);
     rmSync(project, { recursive: true, force: true });
     mkdirSync(project, { recursive: true });
-    const demo = join(repo, 'vendor/kicad/demos', DEMO);
-    for (const ext of ['kicad_pcb', 'kicad_pro']) {
-      cpSync(join(demo, `${DEMO}.${ext}`), join(project, `${DEMO}.${ext}`));
+    if (fixture) {
+      const dir = join(here, 'fixtures', fixture);
+      for (const file of readdirSync(dir)) cpSync(join(dir, file), join(project, file));
+    } else {
+      const demo = join(repo, 'vendor/kicad/demos', DEMO);
+      for (const ext of ['kicad_pcb', 'kicad_pro']) {
+        cpSync(join(demo, `${DEMO}.${ext}`), join(project, `${DEMO}.${ext}`));
+      }
     }
     if (grouped.length > 0) {
       const board = join(project, BOARD);
@@ -154,10 +161,10 @@ export const test = base.extend<{ served: Served; agent: Agent; grouped: string[
 
 export { expect };
 
-/** Opens the app on the demo board and waits until its footprints are drawn. */
-export async function openApp(page: Page, served: Served) {
+/** Opens the app on the demo board, or another, and waits until its footprints are drawn. */
+export async function openApp(page: Page, served: Served, board = BOARD) {
   // `?debug` exposes `window.__leadframe`, which the helpers below read.
-  await page.goto(`${served.url}/?debug&board=${encodeURIComponent(BOARD)}`);
+  await page.goto(`${served.url}/?debug&board=${encodeURIComponent(board)}`);
   await page.waitForFunction(() => (window as any).__leadframe?.viewer.footprints().length > 0);
   await expect(page.locator('footer .rev')).toHaveText('rev 0');
 }

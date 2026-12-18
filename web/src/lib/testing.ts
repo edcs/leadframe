@@ -225,6 +225,11 @@ export class FakeViewer {
   set_layer_visible(name: string, visible: boolean) {
     this.calls.push(`set_layer_visible ${name} ${visible}`);
   }
+  /** Every `toggle_local_ratsnest` argument. */
+  localRatsnest: (string | null)[] = [];
+  toggle_local_ratsnest(id: string | null) {
+    this.localRatsnest.push(id);
+  }
   viewOptions: Record<string, unknown>[] = [];
   presets: string[] = [];
   set_view_options(json: string) {

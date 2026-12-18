@@ -7,15 +7,18 @@
     netNameSwitches,
     HIGH_CONTRASTS,
     PRESETS,
+    RATSNEST_MODES,
     ZONE_DISPLAYS,
     type HighContrast,
     type NetNameMode,
+    type RatsnestMode,
     type ViewOptions,
   } from '../lib/view';
 
   let { store }: { store: BoardStore } = $props();
   const options = store.viewOptions;
   const layers = store.layers;
+  const localRatsnest = store.localRatsnest.active;
 
   const names = new Set<string>(Object.values(NET_LAYERS));
   const boardLayers = $derived($layers.filter((l) => !names.has(l.name)));
@@ -32,7 +35,7 @@
     store.setViewOptions(netNameSwitches(id));
   }
 
-  function toggle(key: 'fromBack' | 'padNumbers') {
+  function toggle(key: 'fromBack' | 'padNumbers' | 'ratsnestCurved') {
     return (e: Event & { currentTarget: HTMLInputElement }) =>
       store.setViewOptions({ [key]: e.currentTarget.checked } as Partial<ViewOptions>);
   }
@@ -100,6 +103,29 @@
         {#each NET_NAME_MODES as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
       </select>
     </label>
+    <label class="field">
+      <span>Ratsnest</span>
+      <select
+        aria-label="Ratsnest"
+        value={$options.ratsnest}
+        onchange={(e) => store.setViewOptions({ ratsnest: e.currentTarget.value as RatsnestMode })}
+      >
+        {#each RATSNEST_MODES as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
+      </select>
+    </label>
+    <label class="check">
+      <input type="checkbox" checked={$options.ratsnestCurved} onchange={toggle('ratsnestCurved')} />
+      Curved lines
+    </label>
+    <button
+      type="button"
+      class="tool"
+      aria-pressed={$localRatsnest}
+      title="Click a pad or footprint to switch its ratsnest lines; click empty board to put them all back. Esc leaves the tool."
+      onclick={() => store.localRatsnest.toggle()}
+    >
+      Local ratsnest
+    </button>
   </div>
 </section>
 
@@ -155,6 +181,16 @@
   }
   kbd {
     margin-left: auto;
+  }
+  .tool {
+    align-self: flex-start;
+  }
+  .tool[aria-pressed='true'] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .tool[aria-pressed='true']:hover {
+    background: var(--accent-soft);
   }
   .presets {
     display: flex;

@@ -1381,7 +1381,8 @@ fn a_drag_hides_the_parts_static_lines_and_draws_dynamic_ones() {
         let r = pair.replica.ratsnest();
         assert_eq!(r.lines.len(), all.len() - on_part, "{mode:?}");
         let c = pair.replica.connectivity();
-        let hidden = Ratsnest::from_connectivity_blocked(pair.replica.board(), c, &pads);
+        let hidden =
+            Ratsnest::from_connectivity_blocked(pair.replica.board(), c, &pads, &HashSet::new());
         assert_eq!(r.lines, hidden.lines, "{mode:?}");
         let expected = fresh_lines(&pair.replica, key(&fp.id), offset);
         assert!(!expected.is_empty());
@@ -1499,7 +1500,8 @@ fn a_change_set_mid_drag_works_them_out_again() {
     assert_eq!(after, fresh_lines(&pair.replica, key(&fp.id), offset));
     assert_ne!(after, before);
     let c = pair.replica.connectivity();
-    let hidden = Ratsnest::from_connectivity_blocked(pair.replica.board(), c, &pads);
+    let hidden =
+        Ratsnest::from_connectivity_blocked(pair.replica.board(), c, &pads, &HashSet::new());
     assert_eq!(pair.replica.ratsnest().lines, hidden.lines);
 }
 
@@ -1578,4 +1580,175 @@ fn the_lines_time_is_the_latest_and_taken_once() {
         "{taken} ms, longest move {longest} ms"
     );
     assert_eq!(pair.replica.take_lines_ms(), 0.0);
+}
+
+/// Whether the local ratsnest tool left each static line's ends shown, by the items at its
+/// ends, in the engine's order.
+fn shown_ends(replica: &Replica) -> Vec<(ItemId, ItemId, bool, bool)> {
+    replica
+        .connectivity()
+        .unconnected()
+        .zip(&replica.ratsnest().lines)
+        .map(|(l, r)| (l.from.id, l.to.id, r.a_shown, r.b_shown))
+        .collect()
+}
+
+/// The ends each static line would show with `switched` the pads switched.
+fn expected_ends(
+    replica: &Replica,
+    switched: &HashSet<ItemId>,
+) -> Vec<(ItemId, ItemId, bool, bool)> {
+    replica
+        .connectivity()
+        .unconnected()
+        .map(|l| {
+            (
+                l.from.id,
+                l.to.id,
+                !switched.contains(&l.from.id),
+                !switched.contains(&l.to.id),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_local_tool_switches_a_pad_or_a_footprint() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let r = &mut pair.replica;
+    let (fp, pads) = part_with_a_line(r);
+    let pad = r.connectivity().unconnected().next().unwrap().from.id;
+    let none = HashSet::new();
+    assert_eq!(shown_ends(r), expected_ends(r, &none));
+    let generation = r.ratsnest_generation();
+
+    // A pad switches its own lines, and back again.
+    r.toggle_local_ratsnest(Some(&pad.to_string())).unwrap();
+    let one: HashSet<ItemId> = [pad].into();
+    assert_eq!(r.local_ratsnest_switched(), &one);
+    assert_eq!(shown_ends(r), expected_ends(r, &one));
+    assert!(shown_ends(r).iter().any(|e| !e.2 || !e.3));
+    assert_eq!(
+        r.ratsnest_generation(),
+        generation + 1,
+        "the lines are uploaded again"
+    );
+    r.toggle_local_ratsnest(Some(&pad.to_string())).unwrap();
+    assert_eq!(shown_ends(r), expected_ends(r, &none));
+
+    // A footprint switches every pad to the opposite of its first pad's setting.
+    let fp_pads = match r.board().item(&key(&fp.id)) {
+        Some(BoardItem::Footprint(f)) => f.pads.clone(),
+        _ => unreachable!(),
+    };
+    r.toggle_local_ratsnest(Some(&fp.id)).unwrap();
+    assert_eq!(r.local_ratsnest_switched(), &pads);
+    assert_eq!(shown_ends(r), expected_ends(r, &pads));
+    r.toggle_local_ratsnest(Some(&fp.id)).unwrap();
+    assert!(r.local_ratsnest_switched().is_empty());
+    // With only the first pad switched, the footprint puts them all back.
+    r.toggle_local_ratsnest(Some(&fp_pads[0].to_string()))
+        .unwrap();
+    if fp_pads.len() > 1 {
+        r.toggle_local_ratsnest(Some(&fp_pads[1].to_string()))
+            .unwrap();
+        r.toggle_local_ratsnest(Some(&fp_pads[1].to_string()))
+            .unwrap();
+    }
+    r.toggle_local_ratsnest(Some(&fp.id)).unwrap();
+    assert!(r.local_ratsnest_switched().is_empty());
+
+    // Nothing puts every pad back.
+    r.toggle_local_ratsnest(Some(&fp.id)).unwrap();
+    r.toggle_local_ratsnest(None).unwrap();
+    assert!(r.local_ratsnest_switched().is_empty());
+    assert_eq!(shown_ends(r), expected_ends(r, &none));
+
+    // Only pads and footprints switch.
+    let track = r
+        .board()
+        .items()
+        .find_map(|(id, item)| matches!(item, BoardItem::Track(_)).then_some(*id));
+    if let Some(track) = track {
+        assert!(r.toggle_local_ratsnest(Some(&track.to_string())).is_err());
+    }
+    assert!(r.toggle_local_ratsnest(Some("not-an-id")).is_err());
+}
+
+#[test]
+fn the_switches_last_through_change_sets_for_the_pads_still_there() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let (fp, pads) = part_with_a_line(&pair.replica);
+    pair.replica.toggle_local_ratsnest(Some(&fp.id)).unwrap();
+    pair.edit(Command::MoveFootprint {
+        id: fp.id.clone(),
+        x: fp.x + 5.0,
+        y: fp.y + 3.0,
+    })
+    .unwrap();
+    assert_eq!(pair.replica.local_ratsnest_switched(), &pads);
+    assert_eq!(
+        shown_ends(&pair.replica),
+        expected_ends(&pair.replica, &pads)
+    );
+    // The server's lines know nothing of them.
+    let server = Ratsnest::from_connectivity(&pair.doc().board, &pair.engine());
+    assert!(server.lines.iter().all(|l| l.a_shown && l.b_shown));
+
+    // A snapshot keeps them too.
+    pair.snapshot();
+    assert_eq!(pair.replica.local_ratsnest_switched(), &pads);
+
+    // A pad that goes takes its switch with it.
+    let revision = pair.replica.revision() + 1;
+    let set = json!({"revision": revision, "items": [{"id": fp.id, "deleted": true}]});
+    assert!(pair.replica.apply_change_set(&set.to_string()).unwrap());
+    assert!(pair.replica.local_ratsnest_switched().is_empty());
+}
+
+#[test]
+fn a_new_ratsnest_mode_puts_every_pad_back() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let r = &mut pair.replica;
+    let (fp, pads) = part_with_a_line(r);
+    r.set_view(ViewOptions {
+        ratsnest: RatsnestMode::All,
+        ..ViewOptions::default()
+    });
+    r.toggle_local_ratsnest(Some(&fp.id)).unwrap();
+    // Curved lines, or the same mode again, keep them.
+    let view = *r.view();
+    r.set_view(ViewOptions {
+        ratsnest_curved: true,
+        ..view
+    });
+    r.set_view(*r.view());
+    assert_eq!(r.local_ratsnest_switched(), &pads);
+    // All to Visible puts them back, as KiCad's appearance panel does.
+    let view = *r.view();
+    r.set_view(ViewOptions {
+        ratsnest: RatsnestMode::Visible,
+        ..view
+    });
+    assert!(r.local_ratsnest_switched().is_empty());
+    assert_eq!(shown_ends(r), expected_ends(r, &HashSet::new()));
+}
+
+/// KiCad leaves a switched pad out of a drag's lines only with "Show ratsnest of selection"
+/// off, which is on by default.
+#[test]
+fn a_switched_part_still_draws_its_drag_lines() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let (fp, _) = part_with_a_line(&pair.replica);
+    pair.replica.toggle_local_ratsnest(Some(&fp.id)).unwrap();
+    pair.replica
+        .preview_move(&fp.id, fp.x + 5.0, fp.y + 3.0)
+        .unwrap();
+    let expected = fresh_lines(
+        &pair.replica,
+        key(&fp.id),
+        Vector2I::new(5_000_000, 3_000_000),
+    );
+    assert!(!expected.is_empty());
+    assert_eq!(dynamic(&pair.replica), expected);
 }

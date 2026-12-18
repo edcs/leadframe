@@ -50,7 +50,9 @@ type Mode =
     }
   | { kind: 'background'; startPx: { x: number; y: number }; dragging: boolean }
   /** A press with the measure tool on: a drag from it ends the ruler where it is let go. */
-  | { kind: 'measure'; startPx: { x: number; y: number }; dragging: boolean };
+  | { kind: 'measure'; startPx: { x: number; y: number }; dragging: boolean }
+  /** A press with the local ratsnest tool on: a release without a drag is its click. */
+  | { kind: 'localRatsnest'; startPx: { x: number; y: number }; dragging: boolean };
 
 /** Rounds to 0.001 mm (a micrometre), which is finer than any grid and drops float noise. */
 const round = (v: number) => Math.round(v * 1000) / 1000;
@@ -89,6 +91,11 @@ export class PointerController {
       // The tool takes the click, as KiCad's does: nothing is selected or dragged.
       this.store.measure.click(e.x, e.y);
       this.mode = { kind: 'measure', startPx: { x: e.x, y: e.y }, dragging: false };
+      return;
+    }
+    if (get(this.store.localRatsnest.active)) {
+      // The tool takes the click too, at the release, as KiCad's picker does.
+      this.mode = { kind: 'localRatsnest', startPx: { x: e.x, y: e.y }, dragging: false };
       return;
     }
     if (choosing) {
@@ -192,7 +199,7 @@ export class PointerController {
       const y = round(at.y - f.grab.y);
       f.last = { x, y };
       this.preview(f.id, x, y);
-    } else if (m.kind === 'background' || m.kind === 'measure') {
+    } else if (m.kind === 'background' || m.kind === 'measure' || m.kind === 'localRatsnest') {
       if (Math.hypot(e.x - m.startPx.x, e.y - m.startPx.y) >= DRAG_THRESHOLD) m.dragging = true;
     }
   }
@@ -248,6 +255,8 @@ export class PointerController {
     if (m.kind === 'measure') {
       // KiCad's tool takes a drag as well as two clicks: the release ends the ruler.
       if (m.dragging && get(this.store.measure.ruler)?.fixed === false) this.store.measure.click(e.x, e.y);
+    } else if (m.kind === 'localRatsnest') {
+      if (!m.dragging) this.store.localRatsnest.click(m.startPx.x, m.startPx.y);
     } else if (m.kind === 'background') {
       if (!m.dragging) this.store.select(null);
     } else if (m.kind === 'item') {
