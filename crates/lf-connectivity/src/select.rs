@@ -1,17 +1,18 @@
 // Ported from KiCad: pcbnew/tools/pcb_selection_tool.cpp (PCB_SELECTION_TOOL::expandConnection, selectAllConnectedTracks, itemIsSelectableAsConnected), pcbnew/tools/pcb_selection_tool.h (STOP_CONDITION), pcbnew/board_connected_item.h (BOARD_CONNECTED_ITEM::ClassOf, IsConnected), pcbnew/pcb_shape.cpp (PCB_SHAPE::IsConnected), pcbnew/zone.h (ZONE::IsConnected) @ 2608f6001b
-// Deliberate differences: (1) Graphic shapes off copper aren't followed (`selectAllConnectedShapes`): a selection with nothing connected in it gives nothing. (2) The selection is a list of IDs, given and returned, and KiCad's `SKIP_STRUCT` flags are a set kept for one walk. The items a press adds come after those given, in the engine's order, then the generators members were promoted to; KiCad adds them in the order it walks. (3) KiCad's selection filter isn't ported, so every item passes it, and no group is ever entered. (4) With nothing connected selected, KiCad selects under the cursor as a click would, with its narrowing and its menu; here the caller gives the items under the pointer, and the first connected one that isn't a zone is taken. It starts the selection even when a group holds it. (5) `GetConnectedItems` keeps the engine's order, as `Connectivity::connected` does. `STOP_AT_SEGMENT` isn't here: only Unroute Segment uses it.
+// Deliberate differences: (1) Graphic shapes off copper aren't followed (`selectAllConnectedShapes`): `U` on a selected line, arc, curve or open polygon off copper leaves the selection as it is, where KiCad would add the shapes joined to it; a selection with nothing connected in it and no such shape gives nothing, and the browser then takes the copper under the pointer. (2) The selection is a list of IDs, given and returned, and KiCad's `SKIP_STRUCT` flags are a set kept for one walk. The items a press adds come after those given, in the engine's order, then the generators members were promoted to; KiCad adds them in the order it walks. (3) KiCad's selection filter isn't ported, so every item passes it, and no group is ever entered. (4) With nothing connected selected, KiCad selects under the cursor as a click would, with its narrowing and its menu; here the caller gives the items under the pointer, and the first connected one that isn't a zone is taken. It starts the selection even when a group holds it. (5) `GetConnectedItems` keeps the engine's order, as `Connectivity::connected` does. Each cluster is found once a press, and its maps are not built over all its items for each start item: its pads are listed once, and its tracks, vias and shapes at a point are found through the engine's spatial index, in the order KiCad's maps give them. The search for a via off its centre looks only at the vias whose box holds the point, as a via's box holds its copper on every layer it reaches. `STOP_AT_SEGMENT` isn't here: only Unroute Segment uses it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! KiCad's Select Connection (`U`): each press widens the selection along the copper, first
 //! up to the next junctions, then up to the pads, then over everything connected.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
-use lf_board::{Board, BoardItem, GeneratorKind, ItemId, LayerSet, PcbLayerId};
+use lf_board::{Board, BoardItem, GeneratorKind, ItemId, LayerSet, PcbLayerId, ShapeKind};
 use lf_geom::Vector2I;
 
-use crate::data::{ConnectedOptions, Connectivity};
-use crate::items::{Rank, layers_of};
+use crate::data::Connectivity;
+use crate::items::{NodeKind, Rank, layers_of};
+use crate::rtree::Bounds;
 
 /// `STOP_CONDITION`: where a walk stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,11 +28,16 @@ enum StopCondition {
 /// What `U` selects: `ids` and what each press adds. Stops at junctions first, then at pads, then
 /// nowhere, taking the first that adds something.
 ///
-/// Empty when none of `ids` is a footprint, a generator or a connected item: KiCad then selects
-/// under the cursor instead ([`select_connection`]).
+/// With none of `ids` a footprint, a generator or a connected item, KiCad follows the graphic
+/// shapes off copper among them, which isn't ported, so `ids` come back as they are; with none of
+/// those either it gives nothing, and KiCad then selects under the cursor instead
+/// ([`select_connection`]).
 pub fn expand_connection(board: &Board, c: &Connectivity, ids: &[ItemId]) -> Vec<ItemId> {
-    let initial = ids.iter().filter(|id| counts(board, id)).count();
+    let initial = ids.iter().filter(|id| counts(board, c, id)).count();
     if initial == 0 {
+        if ids.iter().any(|id| is_expandable_graphic_shape(board, id)) {
+            return ids.to_vec();
+        }
         return Vec::new();
     }
     press(board, c, ids, initial)
@@ -43,7 +49,7 @@ pub fn expand_connection(board: &Board, c: &Connectivity, ids: &[ItemId]) -> Vec
 pub fn select_connection(board: &Board, c: &Connectivity, under_pointer: &[ItemId]) -> Vec<ItemId> {
     let picked = under_pointer.iter().find(|id| match board.item(id) {
         Some(BoardItem::Zone(_)) | None => false,
-        Some(item) => is_connected(board, id, item),
+        Some(item) => is_connected(c, id, item),
     });
     match picked {
         Some(id) => {
@@ -59,29 +65,36 @@ pub fn select_connection(board: &Board, c: &Connectivity, under_pointer: &[ItemI
 }
 
 /// The selection `initialCount` counts: footprints, generators and connected items.
-fn counts(board: &Board, id: &ItemId) -> bool {
+fn counts(board: &Board, c: &Connectivity, id: &ItemId) -> bool {
     match board.item(id) {
         Some(BoardItem::Footprint(_) | BoardItem::Generator(_)) => true,
-        Some(item) => is_connected(board, id, item),
+        Some(item) => is_connected(c, id, item),
         None => false,
     }
 }
 
 /// `BOARD_ITEM::IsConnected`.
-fn is_connected(board: &Board, id: &ItemId, item: &BoardItem) -> bool {
+fn is_connected(c: &Connectivity, id: &ItemId, item: &BoardItem) -> bool {
     match item {
         BoardItem::Pad(_) | BoardItem::Track(_) | BoardItem::Arc(_) | BoardItem::Via(_) => true,
         BoardItem::Zone(zone) => !zone.is_rule_area,
-        // Only board-level copper shapes are connectable.
-        BoardItem::Shape(shape) => shape.layer.is_copper() && !in_footprint(board, id),
+        // Only board-level copper shapes are connectable: those the engine holds, as it holds
+        // no footprint's shapes.
+        BoardItem::Shape(shape) => shape.layer.is_copper() && !c.nodes_of(id).is_empty(),
         _ => false,
     }
 }
 
-fn in_footprint(board: &Board, id: &ItemId) -> bool {
-    board
-        .items()
-        .any(|(_, item)| matches!(item, BoardItem::Footprint(fp) if fp.drawings.contains(id)))
+/// `isExpandableGraphicShape`: a line, arc, curve or open polygon off copper.
+fn is_expandable_graphic_shape(board: &Board, id: &ItemId) -> bool {
+    let Some(BoardItem::Shape(shape)) = board.item(id) else {
+        return false;
+    };
+    match shape.kind {
+        ShapeKind::Segment | ShapeKind::Arc | ShapeKind::Bezier => !shape.layer.is_copper(),
+        ShapeKind::Poly => !shape.layer.is_copper() && !shape.is_closed(),
+        _ => false,
+    }
 }
 
 /// `BOARD_CONNECTED_ITEM::ClassOf`.
@@ -102,13 +115,22 @@ fn class_of_connected(item: &BoardItem) -> bool {
 fn press(board: &Board, c: &Connectivity, ids: &[ItemId], initial: usize) -> Vec<ItemId> {
     let groups = parent_groups(board);
     let mut selection = Selection::new(ids);
+    let mut clusters = Clusters::new(c);
     for stop in [
         StopCondition::AtJunction,
         StopCondition::AtPad,
         StopCondition::Never,
     ] {
         let start = start_items(board, &selection.items);
-        select_all_connected_tracks(board, c, &groups, &start, stop, &mut selection);
+        select_all_connected_tracks(
+            board,
+            c,
+            &groups,
+            &start,
+            stop,
+            &mut selection,
+            &mut clusters,
+        );
         if selection.items.len() > initial {
             break;
         }
@@ -202,8 +224,9 @@ impl Selection {
     fn finish(self, c: &Connectivity, given: &[ItemId]) -> Vec<ItemId> {
         let given_set: HashSet<&ItemId> = given.iter().collect();
         let mut out: Vec<ItemId> = Vec::new();
+        let mut taken: HashSet<&ItemId> = HashSet::new();
         for id in given {
-            if self.set.contains(id) && !out.contains(id) {
+            if self.set.contains(id) && taken.insert(id) {
                 out.push(*id);
             }
         }
@@ -298,6 +321,222 @@ fn pad_position(board: &Board, c: &Connectivity, id: &ItemId) -> Option<Vector2I
     Some(pad.position(fp))
 }
 
+/// Not in a cluster yet.
+const NONE: u32 = u32::MAX;
+
+/// The clusters `GetConnectedItems( item, EXCLUDE_ZONES | IGNORE_NETS )` gives during one press,
+/// as the board doesn't change in between, and the maps `selectAllConnectedTracks` builds from
+/// each. KiCad builds the maps again for every start item, from every item of its cluster; here
+/// the pads of a cluster are listed once, and its tracks, vias and shapes are found where they
+/// are asked for, through the engine's spatial index. The lists come in the order KiCad's maps
+/// give: by position, then in the engine's order.
+struct Clusters {
+    /// The cluster of each node.
+    of: Vec<u32>,
+    found: Vec<Cluster>,
+}
+
+/// The pads of one cluster.
+struct Cluster {
+    /// `padMap`: the last pad at each position, in the engine's order.
+    pads: HashMap<Key, (Rank, ItemId)>,
+}
+
+impl Clusters {
+    fn new(c: &Connectivity) -> Clusters {
+        Clusters {
+            of: vec![NONE; c.nodes().len()],
+            found: Vec::new(),
+        }
+    }
+
+    /// The cluster of an item, found the first time it is asked for. None for an item the
+    /// engine doesn't have, and for a zone, which `EXCLUDE_ZONES` leaves out.
+    fn of_item(&mut self, board: &Board, c: &Connectivity, id: &ItemId) -> Option<u32> {
+        let n = *c.nodes_of(id).first()?;
+        if matches!(c.nodes()[n as usize].kind, NodeKind::Zone { .. }) {
+            return None;
+        }
+        if self.of[n as usize] != NONE {
+            return Some(self.of[n as usize]);
+        }
+        let cluster = self.found.len() as u32;
+        let of = &mut self.of;
+        let members = c.spread(&[n], true, |m| {
+            let taken = of[m as usize] == NONE;
+            if taken {
+                of[m as usize] = cluster;
+            }
+            taken
+        });
+        let mut found = Cluster {
+            pads: HashMap::new(),
+        };
+        for m in members {
+            let node = &c.nodes()[m as usize];
+            // Most of a cluster is tracks, which are found where they are asked for, as are its
+            // vias.
+            if !matches!(node.kind, NodeKind::Pad) {
+                continue;
+            }
+            let Some(BoardItem::Pad(pad)) = board.item(&node.id) else {
+                continue;
+            };
+            let fp = node.footprint.and_then(|fp| match board.item(&fp) {
+                Some(BoardItem::Footprint(fp)) => Some(&fp.transform),
+                _ => None,
+            });
+            let at = found
+                .pads
+                .entry(key(pad.position(fp)))
+                .or_insert((node.rank, node.id));
+            if node.rank > at.0 {
+                *at = (node.rank, node.id);
+            }
+        }
+        self.found.push(found);
+        Some(cluster)
+    }
+
+    /// The nodes of the cluster whose box meets `bounds`, each once.
+    fn nodes_in(&self, c: &Connectivity, cluster: u32, bounds: &Bounds) -> Vec<u32> {
+        let mut nodes = Vec::new();
+        c.nodes_in(bounds, &mut |n| {
+            if self.of[n as usize] == cluster {
+                nodes.push(n);
+            }
+        });
+        nodes.sort_unstable();
+        nodes.dedup();
+        nodes
+    }
+
+    /// `trackMap[pt]`: the tracks and arcs of the cluster that end at `pt`, in the engine's
+    /// order, one that starts and ends there twice.
+    fn tracks_at(
+        &self,
+        board: &Board,
+        c: &Connectivity,
+        cluster: Option<u32>,
+        pt: Vector2I,
+    ) -> Vec<ItemId> {
+        let Some(cluster) = cluster else {
+            return Vec::new();
+        };
+        let mut found: Vec<(Rank, ItemId)> = Vec::new();
+        for n in self.nodes_in(c, cluster, &Bounds::of_point(pt)) {
+            let node = &c.nodes()[n as usize];
+            if !matches!(node.kind, NodeKind::Track | NodeKind::Arc) {
+                continue;
+            }
+            if let Some(t) = track_ends(board, &node.id) {
+                for end in [t.start, t.end] {
+                    if end == pt {
+                        found.push((node.rank, node.id));
+                    }
+                }
+            }
+        }
+        found.sort_by_key(|f| f.0);
+        found.into_iter().map(|f| f.1).collect()
+    }
+
+    /// `shapeMap[pt]`: the shapes of the cluster with a connection point at `pt`, in the
+    /// engine's order, once for each such point.
+    fn shapes_at(&self, c: &Connectivity, cluster: Option<u32>, pt: Vector2I) -> Vec<ItemId> {
+        let Some(cluster) = cluster else {
+            return Vec::new();
+        };
+        let mut found: Vec<(Rank, ItemId)> = Vec::new();
+        for n in self.nodes_in(c, cluster, &Bounds::of_point(pt)) {
+            let node = &c.nodes()[n as usize];
+            if matches!(node.kind, NodeKind::Shape) {
+                for p in &node.anchors {
+                    if *p == pt {
+                        found.push((node.rank, node.id));
+                    }
+                }
+            }
+        }
+        found.sort_by_key(|f| f.0);
+        found.into_iter().map(|f| f.1).collect()
+    }
+
+    /// The keys of `trackMap` within `reach` of `at` along both axes, in the map's order.
+    fn track_points_near(
+        &self,
+        board: &Board,
+        c: &Connectivity,
+        cluster: Option<u32>,
+        at: Vector2I,
+        reach: i32,
+    ) -> Vec<Vector2I> {
+        let Some(cluster) = cluster else {
+            return Vec::new();
+        };
+        let reach = reach.max(0);
+        let bounds = Bounds {
+            x0: at.x.saturating_sub(reach),
+            y0: at.y.saturating_sub(reach),
+            x1: at.x.saturating_add(reach),
+            y1: at.y.saturating_add(reach),
+        };
+        let mut keys: Vec<Key> = Vec::new();
+        for n in self.nodes_in(c, cluster, &bounds) {
+            let node = &c.nodes()[n as usize];
+            if !matches!(node.kind, NodeKind::Track | NodeKind::Arc) {
+                continue;
+            }
+            if let Some(t) = track_ends(board, &node.id) {
+                keys.extend(
+                    [t.start, t.end]
+                        .into_iter()
+                        .filter(|p| bounds.contains(*p))
+                        .map(key),
+                );
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        keys.into_iter().map(|k| Vector2I::new(k.0, k.1)).collect()
+    }
+
+    fn cluster(&self, cluster: Option<u32>) -> Option<&Cluster> {
+        cluster.map(|i| &self.found[i as usize])
+    }
+
+    /// The vias of the cluster whose box holds `pt`, by position, then in the engine's order:
+    /// those `viaMap` holds at `pt`, and every one off it whose copper on some layer can
+    /// cover it, as a via's box holds its copper on every layer it reaches.
+    fn vias_over(
+        &self,
+        board: &Board,
+        c: &Connectivity,
+        cluster: Option<u32>,
+        pt: Vector2I,
+    ) -> Vec<(Key, ItemId)> {
+        let Some(cluster) = cluster else {
+            return Vec::new();
+        };
+        let mut found: Vec<(Key, Rank, ItemId)> = Vec::new();
+        for n in self.nodes_in(c, cluster, &Bounds::of_point(pt)) {
+            let node = &c.nodes()[n as usize];
+            if matches!(node.kind, NodeKind::Via)
+                && let Some(BoardItem::Via(via)) = board.item(&node.id)
+            {
+                found.push((key(via.position), node.rank, node.id));
+            }
+        }
+        found.sort_unstable_by_key(|v| (v.0, v.1));
+        found.into_iter().map(|v| (v.0, v.2)).collect()
+    }
+
+    /// `padMap[pt]`.
+    fn pad_at(&self, cluster: Option<u32>, pt: Vector2I) -> Option<ItemId> {
+        self.cluster(cluster)?.pads.get(&key(pt)).map(|p| p.1)
+    }
+}
+
 /// `selectAllConnectedTracks`: selects the tracks, arcs, vias and copper shapes joined to the
 /// start items, as far as `stop` lets the walk go.
 fn select_all_connected_tracks(
@@ -307,6 +546,7 @@ fn select_all_connected_tracks(
     start_items: &[ItemId],
     stop: StopCondition,
     selection: &mut Selection,
+    clusters: &mut Clusters,
 ) {
     let layers = |id: &ItemId| board.item_layer_set(id);
     // `SKIP_STRUCT`, for this walk.
@@ -338,53 +578,9 @@ fn select_all_connected_tracks(
             continue;
         };
 
-        // `GetConnectedItems( startItem, EXCLUDE_ZONES | IGNORE_NETS )`, which names the item
-        // itself too when the engine has it.
-        let mut connected = c.connected(
-            start,
-            ConnectedOptions {
-                direct: false,
-                exclude_zones: true,
-            },
-        );
-        if let Some(r) = rank(c, start) {
-            let place = connected
-                .iter()
-                .position(|id| rank(c, id).is_some_and(|other| other > r))
-                .unwrap_or(connected.len());
-            connected.insert(place, *start);
-        }
-
-        // Build maps of connected items.
-        let mut track_map: BTreeMap<Key, Vec<ItemId>> = BTreeMap::new();
-        let mut via_map: BTreeMap<Key, Vec<ItemId>> = BTreeMap::new();
-        let mut pad_map: BTreeMap<Key, ItemId> = BTreeMap::new();
-        let mut shape_map: BTreeMap<Key, Vec<ItemId>> = BTreeMap::new();
-        for id in &connected {
-            match board.item(id) {
-                Some(BoardItem::Track(_) | BoardItem::Arc(_)) => {
-                    let t = track_ends(board, id).expect("a track");
-                    track_map.entry(key(t.start)).or_default().push(*id);
-                    track_map.entry(key(t.end)).or_default().push(*id);
-                }
-                // The hops of a stacked microvia stack are coaxial, so one position can hold
-                // several vias.
-                Some(BoardItem::Via(via)) => {
-                    via_map.entry(key(via.position)).or_default().push(*id)
-                }
-                Some(BoardItem::Pad(_)) => {
-                    if let Some(p) = pad_position(board, c, id) {
-                        pad_map.insert(key(p), *id);
-                    }
-                }
-                Some(BoardItem::Shape(_)) => {
-                    for p in c.anchors(id) {
-                        shape_map.entry(key(*p)).or_default().push(*id);
-                    }
-                }
-                _ => {}
-            }
-        }
+        // `GetConnectedItems( startItem, EXCLUDE_ZONES | IGNORE_NETS )`, and the maps of what
+        // it gives.
+        let cluster = clusters.of_item(board, c, start);
 
         // Set up the initial active points.
         let mut active: Vec<(Vector2I, LayerSet)> = Vec::new();
@@ -432,8 +628,9 @@ fn select_all_connected_tracks(
                 let settled = |hit: Option<ItemId>| hit.is_some_and(|h| !visited.contains(&h));
 
                 // Exact position match (common case).
-                if let Some(vias) = via_map.get(&key(pt)) {
-                    for via in vias {
+                let over = clusters.vias_over(board, c, cluster, pt);
+                {
+                    for (_, via) in over.iter().filter(|v| v.0 == key(pt)) {
                         if any(layers(via), layer_set_cu) && better(hit_via, via) {
                             hit_via = Some(*via);
                         }
@@ -444,10 +641,14 @@ fn select_all_connected_tracks(
                 }
 
                 if hit_via.is_none() {
-                    // Off-centre via connection.
-                    for (pos, vias) in &via_map {
+                    // Off-centre via connection, among the vias that can cover the point.
+                    let near = &over;
+                    let mut group = 0;
+                    while group < near.len() {
+                        let pos = near[group].0;
+                        let end = group + near[group..].partition_point(|v| v.0 == pos);
                         let pos = Vector2I::new(pos.0, pos.1);
-                        for via in vias {
+                        for (_, via) in &near[group..end] {
                             let via_layers = layers(via);
                             if !any(via_layers, layer_set_cu) || !better(hit_via, via) {
                                 continue;
@@ -471,10 +672,12 @@ fn select_all_connected_tracks(
                         if hit_via.is_some() {
                             break;
                         }
+                        group = end;
                     }
                 }
 
-                let pad_hit = pad_map.get(&key(pt)).copied();
+                let pad_hit = clusters.pad_at(cluster, pt);
+                let tracks_here = clusters.tracks_at(board, c, cluster, pt);
                 let got_via = hit_via.is_some();
                 let got_pad = pad_hit.is_some_and(|p| any(layers(&p), layer_set_cu));
                 let got_non_start_pad =
@@ -482,13 +685,11 @@ fn select_all_connected_tracks(
 
                 match stop {
                     StopCondition::AtJunction => {
-                        let pt_count = track_map.get(&key(pt)).map_or(0, |tracks| {
-                            tracks
-                                .iter()
-                                .filter_map(|t| track_ends(board, t))
-                                .filter(|t| t.start != t.end && layer_set_cu.contains(t.layer))
-                                .count()
-                        });
+                        let pt_count = tracks_here
+                            .iter()
+                            .filter_map(|t| track_ends(board, t))
+                            .filter(|t| t.start != t.end && layer_set_cu.contains(t.layer))
+                            .count();
                         if pt_count > 2 || got_via || got_non_start_pad {
                             active.remove(i);
                             continue;
@@ -513,7 +714,7 @@ fn select_all_connected_tracks(
                     }
                 }
 
-                for track in track_map.get(&key(pt)).into_iter().flatten() {
+                for track in &tracks_here {
                     let Some(t) = track_ends(board, track) else {
                         continue;
                     };
@@ -530,7 +731,7 @@ fn select_all_connected_tracks(
                     }
                 }
 
-                for shape in shape_map.get(&key(pt)).into_iter().flatten() {
+                for shape in &clusters.shapes_at(c, cluster, pt) {
                     let Some(BoardItem::Shape(s)) = board.item(shape) else {
                         continue;
                     };
@@ -565,11 +766,13 @@ fn select_all_connected_tracks(
                             .fold(0, i32::max);
                         let max_radius_sq = i64::from(max_radius) * i64::from(max_radius);
 
-                        for (trk_pt, tracks) in &track_map {
-                            let trk_pt = Vector2I::new(trk_pt.0, trk_pt.1);
+                        for trk_pt in
+                            clusters.track_points_near(board, c, cluster, via_pos, max_radius)
+                        {
                             if dist_sq(trk_pt, via_pos) > max_radius_sq {
                                 continue;
                             }
+                            let tracks = clusters.tracks_at(board, c, cluster, trk_pt);
                             // Verify the point is inside the via's pad on at least one track
                             // layer.
                             let inside =

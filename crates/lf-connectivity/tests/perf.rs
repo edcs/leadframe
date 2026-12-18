@@ -7,7 +7,8 @@
 //! threads. Large fills with many teeth must not take long either, moving a small part must be
 //! followed quickly, and taking away or putting back the largest part must not look through the
 //! whole board for each pad. The lines that follow a drag of the largest part must keep up with
-//! the pointer.
+//! the pointer. A press of Select Connection, and what is connected to an item, must be quick
+//! enough for the browser.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 use std::collections::HashMap;
 
 use lf_board::{Board, BoardChild, BoardItem, ItemId};
-use lf_connectivity::{Connectivity, NetChange};
+use lf_connectivity::{ConnectedOptions, Connectivity, NetChange, expand_connection};
 use lf_geom::{Vector2I, maths};
 
 const CEILING: Duration = Duration::from_millis(750);
@@ -35,6 +36,13 @@ const WHOLE_PART_CEILING: Duration = Duration::from_millis(250);
 /// The 95th percentile, on one thread, of working out the lines of a drag of the largest part
 /// for one step: the browser has 4 ms a frame for them, and runs several times slower.
 const DRAG_LINES_CEILING: Duration = Duration::from_millis(1);
+
+/// The slowest press of Select Connection on VCU118. The browser has 50 ms for one, and takes
+/// about a third longer than a release build here.
+const SELECT_CEILING: Duration = Duration::from_millis(30);
+
+/// What is connected to one item, as `list_connected` asks, on VCU118.
+const CONNECTED_CEILING: Duration = Duration::from_millis(10);
 
 const BOARDS: [&str; 2] = [
     "qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
@@ -393,4 +401,119 @@ fn drag_lines_of_the_largest_part() {
         );
         assert!(p95 <= DRAG_LINES_CEILING, "{path}: {p95:?}");
     }
+}
+
+/// The best of three runs of `f`.
+fn best<T>(f: impl Fn() -> T) -> (Duration, T) {
+    let mut runs: Vec<(Duration, T)> = (0..3)
+        .map(|_| {
+            let start = Instant::now();
+            let out = f();
+            (start.elapsed(), out)
+        })
+        .collect();
+    runs.sort_by_key(|r| r.0);
+    runs.swap_remove(0)
+}
+
+/// Select Connection on VCU118: three presses from a track of GND and from a track of the signal
+/// net with the most tracks, and one press from two hundred GND tracks. Then what is joined to a
+/// GND pad, through the planes and without them, as `list_connected` asks.
+#[test]
+#[ignore = "reads boards of tens of megabytes; run it in release"]
+fn select_connection_on_vcu118() {
+    let board = support::vendor(BOARDS[0]);
+    let c = Connectivity::build(&board);
+    let tracks_of = |net: &str| -> Vec<ItemId> {
+        let mut ids: Vec<ItemId> = board
+            .items()
+            .filter(
+                |(_, item)| matches!(item, BoardItem::Track(t) if t.net.as_deref() == Some(net)),
+            )
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    let mut per_net: HashMap<&str, usize> = HashMap::new();
+    for (_, item) in board.items() {
+        if let BoardItem::Track(t) = item
+            && let Some(net) = t.net.as_deref()
+        {
+            *per_net.entry(net).or_default() += 1;
+        }
+    }
+    let signal = per_net
+        .iter()
+        .filter(|(net, _)| !net.contains("GND") && !net.starts_with("VCC") && !net.contains('V'))
+        .max_by_key(|(net, n)| (**n, std::cmp::Reverse(**net)))
+        .map(|(net, _)| net.to_string())
+        .unwrap();
+    let mut slowest = Duration::ZERO;
+    for net in ["GND", signal.as_str()] {
+        let mut ids = vec![tracks_of(net)[0]];
+        for press in 1..=3 {
+            let (elapsed, got) = best(|| expand_connection(&board, &c, &ids));
+            println!(
+                "{net}, press {press}: {} items, {:.2} ms",
+                got.len(),
+                elapsed.as_secs_f64() * 1e3
+            );
+            slowest = slowest.max(elapsed);
+            ids = got;
+        }
+    }
+    let gnd: Vec<ItemId> = tracks_of("GND").into_iter().take(200).collect();
+    let (elapsed, got) = best(|| expand_connection(&board, &c, &gnd));
+    println!(
+        "200 GND tracks, one press: {} items, {:.2} ms",
+        got.len(),
+        elapsed.as_secs_f64() * 1e3
+    );
+    slowest = slowest.max(elapsed);
+    let slowest_press = slowest;
+
+    let pad = board
+        .items()
+        .find(|(_, item)| matches!(item, BoardItem::Pad(p) if p.net.as_deref() == Some("GND")))
+        .map(|(id, _)| *id)
+        .unwrap();
+    let mut slowest = Duration::ZERO;
+    // Nearly everything on VCU118 is one cluster through copper of any net; a track alone is
+    // one of the few that aren't.
+    let alone = board
+        .items()
+        .find(|(id, item)| {
+            matches!(item, BoardItem::Track(_))
+                && c.connected(id, ConnectedOptions::default()).len() < 10
+        })
+        .map(|(id, _)| *id)
+        .unwrap();
+    for (label, id) in [
+        ("a GND pad", pad),
+        ("a signal track", tracks_of(&signal)[0]),
+        ("a track in a small cluster", alone),
+    ] {
+        for exclude_zones in [false, true] {
+            let opts = ConnectedOptions {
+                direct: false,
+                exclude_zones,
+            };
+            let (elapsed, got) = best(|| c.connected(&id, opts));
+            println!(
+                "connected to {label}, zones left out {exclude_zones}: {} items, {:.2} ms",
+                got.len(),
+                elapsed.as_secs_f64() * 1e3
+            );
+            slowest = slowest.max(elapsed);
+        }
+    }
+    assert!(
+        cfg!(debug_assertions) || slowest_press < SELECT_CEILING,
+        "a press took {slowest_press:?}"
+    );
+    assert!(
+        cfg!(debug_assertions) || slowest < CONNECTED_CEILING,
+        "connected took {slowest:?}"
+    );
 }

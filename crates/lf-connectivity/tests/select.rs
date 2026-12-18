@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use lf_board::{Board, ItemId};
 use lf_connectivity::{Connectivity, expand_connection, select_connection};
-use support::{board, footprint, id, pad, smd, track, via, zone};
+use support::{board, footprint, id, line, pad, smd, track, via, zone};
 
 /// A pad on B.Cu.
 fn back(n: u32, at: (f64, f64), on: &str) -> String {
@@ -147,6 +147,15 @@ fn nothing_to_add_gives_the_same_items() {
     assert_eq!(expand_connection(&b, &c, &all), all);
     // Nothing connected selected: nothing, so the caller looks under the pointer.
     assert_eq!(expand_connection(&b, &c, &[]), Vec::<ItemId>::new());
+}
+
+#[test]
+fn a_graphic_shape_off_copper_is_given_back() {
+    // KiCad follows such shapes, which isn't ported: the selection stays as it is, and the
+    // caller doesn't look under the pointer instead.
+    let b = t_net(&[line(60, (0.0, 30.0), (10.0, 30.0), "F.SilkS", "")]);
+    let c = Connectivity::build(&b);
+    assert_eq!(expand_connection(&b, &c, &ids(&[60])), ids(&[60]));
 }
 
 #[test]

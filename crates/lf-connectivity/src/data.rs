@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/connectivity/connectivity_data.cpp (CONNECTIVITY_DATA::Build, Update, RecalculateRatsnest, internalRecalculateRatsnest, updateRatsnest, IsConnectedOnLayer, GetConnectedItems, GetUnconnectedCount, RunOnUnconnectedEdges, TestTrackEndpointDangling, getMinDist), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, its connectivity steps) @ 2608f6001b
-// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. As in KiCad, `load` finds the contacts before it spreads nets and doesn't look again, so a via that takes its drill from its net class keeps those of its old drill. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`). It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first. (5) `TestTrackEndpointDangling` always ignores tracks inside a pad (`aIgnoreTracksInPads`), as the DRC asks it to. It tests an end against an item as a track of no length, which can differ by a nanometre from the test of a point. (6) `commit` is the connectivity part of `BOARD_COMMIT::Push`: it follows the named items, spreads nets, puts the changes on the board and gives them to the caller, with the nets the items had before for its undo, where KiCad adds them to the commit. `update` follows a change without spreading nets: undo, redo and a change set, which restore the nets they recorded. The engine notes whether every cluster has spread its net: not after `build`, nor after an `update` that left one to spread. Then the next commit spreads every cluster, as KiCad's does, and otherwise only those its edit may change. KiCad's undo builds the whole engine again when a pad changes. (7) An edit marks dirty the nets KiCad marks and also the nets of everything the edited items touched before or after it. Something of another net can cover the end of a line, which decides where a line to a zone ends, and KiCad would leave that net's lines as they were. So the engine always equals one built from the board. KiCad works out the dirty nets' missing connections again at the end of `Push`; here they are worked out when next asked for (`refresh_unconnected`), and asking before then is a fault. (8) After an edit the copper layers are worked out again for the pads and vias it may have changed, and those that changed are reported for drawing again (`take_flash_changes`). (9) Two engines compare equal by item ID (`PartialEq`, `difference`).
+// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. As in KiCad, `load` finds the contacts before it spreads nets and doesn't look again, so a via that takes its drill from its net class keeps those of its old drill. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`), and follows the item's contacts out from it instead of forming every cluster of the board, which finds the same items. It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first. (5) `TestTrackEndpointDangling` always ignores tracks inside a pad (`aIgnoreTracksInPads`), as the DRC asks it to. It tests an end against an item as a track of no length, which can differ by a nanometre from the test of a point. (6) `commit` is the connectivity part of `BOARD_COMMIT::Push`: it follows the named items, spreads nets, puts the changes on the board and gives them to the caller, with the nets the items had before for its undo, where KiCad adds them to the commit. `update` follows a change without spreading nets: undo, redo and a change set, which restore the nets they recorded. The engine notes whether every cluster has spread its net: not after `build`, nor after an `update` that left one to spread. Then the next commit spreads every cluster, as KiCad's does, and otherwise only those its edit may change. KiCad's undo builds the whole engine again when a pad changes. (7) An edit marks dirty the nets KiCad marks and also the nets of everything the edited items touched before or after it. Something of another net can cover the end of a line, which decides where a line to a zone ends, and KiCad would leave that net's lines as they were. So the engine always equals one built from the board. KiCad works out the dirty nets' missing connections again at the end of `Push`; here they are worked out when next asked for (`refresh_unconnected`), and asking before then is a fault. (8) After an edit the copper layers are worked out again for the pads and vias it may have changed, and those that changed are reported for drawing again (`take_flash_changes`). (9) Two engines compare equal by item ID (`PartialEq`, `difference`).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What KiCad's connectivity answers about a board.
@@ -23,6 +23,7 @@ use crate::items::{
     NetCode, Node, NodeKind, Rank, flashing_for, layers_of, ordinal, shape_position,
 };
 use crate::ratsnest::{End, OnBoard, Unconnected, net_unconnected, unconnected};
+use crate::rtree::Bounds;
 
 /// An item whose net changed, and the net it has now. `None` is no net.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -448,13 +449,70 @@ impl Connectivity {
             let contacts = |n: &u32| self.algo.nodes[*n as usize].contacts.iter().copied();
             return self.others(id, own.iter().flat_map(contacts).filter(takes_part));
         }
+        let mut seen = vec![false; self.algo.nodes.len()];
+        let joined = self.spread(&own, opts.exclude_zones, |n| {
+            !std::mem::replace(&mut seen[n as usize], true)
+        });
+        self.others(id, joined.into_iter())
+    }
+
+    /// The nodes that copper joins to the nodes `from`, whatever the nets, those of `from`
+    /// included, in no order. With `exclude_zones`, zones are neither followed nor named.
+    /// `take` marks a node found, and says whether it wasn't marked before.
+    ///
+    /// The clusters `SearchClusters` forms are the sets that contacts join, and contacts go both
+    /// ways, so following them out from `from` finds its clusters without forming the rest of
+    /// the board's.
+    pub(crate) fn spread(
+        &self,
+        from: &[u32],
+        exclude_zones: bool,
+        mut take: impl FnMut(u32) -> bool,
+    ) -> Vec<u32> {
+        let takes_part = |n: u32| {
+            let node = &self.algo.nodes[n as usize];
+            node.valid && !(exclude_zones && matches!(node.kind, NodeKind::Zone { .. }))
+        };
+        let mut found: Vec<u32> = from
+            .iter()
+            .copied()
+            .filter(|n| takes_part(*n) && take(*n))
+            .collect();
+        let mut next = 0;
+        while next < found.len() {
+            let n = found[next];
+            next += 1;
+            for other in &self.algo.nodes[n as usize].contacts {
+                if takes_part(*other) && take(*other) {
+                    found.push(*other);
+                }
+            }
+        }
+        found
+    }
+
+    /// The nodes whose box meets `bounds`, on any copper layer, in no order.
+    pub(crate) fn nodes_in(&self, bounds: &Bounds, visit: &mut impl FnMut(u32)) {
+        self.algo.tree.query_bounds(bounds, 0, 31, visit);
+    }
+
+    /// [`Connectivity::connected`] by forming every cluster, as `SearchClusters` does, to
+    /// check the walk against.
+    #[cfg(test)]
+    fn connected_by_clusters(&self, id: &ItemId, exclude_zones: bool) -> Vec<ItemId> {
+        let own: Vec<u32> = self
+            .nodes_of(id)
+            .iter()
+            .copied()
+            .filter(|n| {
+                !exclude_zones
+                    || !matches!(self.algo.nodes[*n as usize].kind, NodeKind::Zone { .. })
+            })
+            .collect();
         if own.is_empty() {
             return Vec::new();
         }
-        let follow = Follow::Copper {
-            exclude_zones: opts.exclude_zones,
-        };
-        let joined = search_clusters(&self.algo.nodes, follow)
+        let joined = search_clusters(&self.algo.nodes, Follow::Copper { exclude_zones })
             .into_iter()
             .filter(|cluster| own.iter().any(|n| cluster.items.contains(n)))
             .flat_map(|cluster| cluster.items);
@@ -1045,5 +1103,47 @@ mod tests {
         );
         let items: Vec<&[u32]> = clusters.iter().map(|c| &*c.items).collect();
         assert_eq!(items, [&[2][..], &[1], &[0], &[3, 4, 5]]);
+    }
+}
+
+#[cfg(test)]
+mod connected_tests {
+    use super::*;
+
+    /// Following contacts out from an item finds what forming every cluster finds, with zones
+    /// and without, on boards with zones, jumpers and islands.
+    #[test]
+    fn connected_follows_the_clusters() {
+        let mut checked = 0;
+        for name in [
+            "issue22267",
+            "issue17429",
+            "issue16182",
+            "issue14559",
+            "issue8909",
+        ] {
+            let path = format!(
+                "{}/../../vendor/kicad/qa/data/pcbnew/{name}.kicad_pcb",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let text = std::fs::read_to_string(&path).expect("the board is in vendor/kicad");
+            let mut board = lf_pcb_io::read_board(&text).expect("the board reads");
+            let (c, _) = Connectivity::load(&mut board);
+            for (id, _) in board.items() {
+                for exclude_zones in [false, true] {
+                    let opts = ConnectedOptions {
+                        direct: false,
+                        exclude_zones,
+                    };
+                    assert_eq!(
+                        c.connected(id, opts),
+                        c.connected_by_clusters(id, exclude_zones),
+                        "{name}: {id}, zones left out: {exclude_zones}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 1000, "only {checked} items");
     }
 }

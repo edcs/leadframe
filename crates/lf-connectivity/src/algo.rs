@@ -18,7 +18,7 @@ use lf_board::{
 use crate::items::{
     Anchors, Copper, ItemNodes, NetCode, Node, NodeKind, Rank, Source, layers_of, ordinal,
 };
-use crate::rtree::{CnRtree, Entry};
+use crate::rtree::{Bounds, CnRtree, Entry};
 use crate::union_find::UnionFind;
 use crate::zone_fill::ZoneFill;
 
@@ -664,14 +664,25 @@ impl Tree {
 
     /// `Query` for what may touch `node`.
     fn query(&self, node: &Node, visit: &mut impl FnMut(u32)) {
-        let (start, end) = (node.start_layer, node.end_layer);
-        self.packed.query(&node.bounds, start, end, &mut |n| {
+        self.query_bounds(&node.bounds, node.start_layer, node.end_layer, visit);
+    }
+
+    /// `Query`: the nodes on the copper layers `start` to `end`, as ordinals, whose box meets
+    /// `bounds`.
+    pub(crate) fn query_bounds(
+        &self,
+        bounds: &Bounds,
+        start: u8,
+        end: u8,
+        visit: &mut impl FnMut(u32),
+    ) {
+        self.packed.query(bounds, start, end, &mut |n| {
             if self.in_packed[n as usize] {
                 visit(n);
             }
         });
         for e in &self.added {
-            if e.start <= end && start <= e.end && e.bounds.intersects(&node.bounds) {
+            if e.start <= end && start <= e.end && e.bounds.intersects(bounds) {
                 visit(e.node);
             }
         }
@@ -736,7 +747,7 @@ pub(crate) struct Algo {
     /// The pads of each footprint that have nodes.
     footprint_pads: FxHashMap<ItemId, FxHashSet<ItemId>>,
     free: Vec<u32>,
-    tree: Tree,
+    pub tree: Tree,
     /// The nodes on each net, in no order.
     by_net: Vec<Vec<u32>>,
     /// The place of each node in its net's list.
