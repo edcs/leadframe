@@ -289,6 +289,7 @@ impl Session {
                                 .as_ref()
                                 .map(|p| p.text_variables.clone())
                                 .unwrap_or_default(),
+                            flashing: self.doc.connectivity().flashing().clone(),
                             revision,
                         }),
                     };

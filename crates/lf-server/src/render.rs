@@ -17,7 +17,7 @@ use lf_api::{
     ApiError, Command, Frame, Highlight, MAX_OVERLAY_SHAPES, OverlayColor, OverlayShape, PointMm,
     RenderedPng, ResolvedFrame,
 };
-use lf_board::{Board, ItemId, LayerSet, PcbLayerId};
+use lf_board::{Board, Flashing, ItemId, LayerSet, PcbLayerId};
 use lf_geom::IU_PER_MM;
 use lf_render::offscreen::{self, OffscreenError};
 use lf_render::{Color, Emphasis, LayerMask, Overlay, OverlayGeometry, ViewOptions, ZoneDisplay};
@@ -35,6 +35,8 @@ pub const DEFAULT_PX: u32 = 1024;
 pub struct RenderInput {
     pub board: Board,
     pub text_variables: BTreeMap<String, String>,
+    /// The connectivity engine's copper layers of the pads and vias.
+    pub flashing: Flashing,
     pub revision: u64,
 }
 
@@ -355,6 +357,7 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
         emphasis,
         overlay,
         text_variables: input.text_variables,
+        flashing: input.flashing,
         ..offscreen::Options::default()
     };
     let px = request.px.unwrap_or(DEFAULT_PX);

@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use lf_board::{Board, ItemId, PcbLayerId};
+use lf_board::{Board, Flashing, ItemId, PcbLayerId};
 use lf_geom::{IU_PER_MM, mm_to_iu};
 
 use crate::{
@@ -59,6 +59,9 @@ pub struct Options {
     /// Draw as KiCad's plotter does where it differs from the view: pad mask margins and text
     /// placement ([`SceneOptions::as_plotted`]). Only the render check against plots sets it.
     pub as_plotted: bool,
+    /// The copper layers of the pads and vias whose copper depends on what connects to them
+    /// ([`SceneOptions::flashing`]).
+    pub flashing: Flashing,
 }
 
 /// The scene [`render`] draws `board` with for `opts`: [`render_scene`] takes one built so.
@@ -68,6 +71,7 @@ pub fn scene(board: &Board, opts: &Options) -> Scene {
         &opts.text_variables,
         SceneOptions {
             as_plotted: opts.as_plotted,
+            flashing: opts.flashing.clone(),
             ..SceneOptions::default()
         },
     )

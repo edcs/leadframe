@@ -817,6 +817,16 @@
         "null"
       ]
     },
+    "copper_layers": {
+      "description": "For a pad or a via, the copper layers it really has copper on. One that removes its unused layers has none on a layer where nothing connects to it, though it is still on that layer (`layers` in `find_items` lists it there).",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "footprint": {
       "anyOf": [
         {

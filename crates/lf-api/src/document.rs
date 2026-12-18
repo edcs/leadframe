@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 use lf_board::net_settings::NetSettings;
-use lf_board::{Board, BoardChild, BoardItem, EmbeddedFileType, ItemId, ProjectSettings};
+use lf_board::{Board, BoardChild, BoardItem, EmbeddedFileType, Flashing, ItemId, ProjectSettings};
 use lf_commit::History;
 use lf_connectivity::Connectivity;
 use lf_geom::EdaAngle;
@@ -86,11 +86,13 @@ impl QueryIndex {
     /// can be started, the index is built when it is first needed.
     fn start(
         board: &Board,
+        flashing: &Flashing,
         nets: NetSettings,
         variables: BTreeMap<String, String>,
         hook: Option<IndexHook>,
     ) -> QueryIndex {
         let copy = board.clone();
+        let flashing = flashing.clone();
         let thread = std::thread::Builder::new()
             .name("query-index".into())
             .spawn(move || {
@@ -98,7 +100,7 @@ impl QueryIndex {
                     hook();
                 }
                 // The copy is dropped here too, off the thread that opened the board.
-                Inspector::with_text_variables(&copy, nets, variables)
+                Inspector::with_text_variables(&copy, &flashing, nets, variables)
             })
             .ok();
         QueryIndex {
@@ -207,7 +209,7 @@ impl Document {
         }
         // The index builds while the round trip below checks the board.
         let (nets, variables) = index_settings(project.as_ref());
-        let index = QueryIndex::start(&board, nets, variables, hook);
+        let index = QueryIndex::start(&board, connectivity.flashing(), nets, variables, hook);
         let lossy = lossy_reason(&board);
         let nets_sent = board.nets.len();
         Ok(Document {
@@ -240,12 +242,17 @@ impl Document {
                 && let Ok(mut inspector) = thread.join()
             {
                 if !changed.is_empty() {
-                    inspector.update(&self.board, &changed);
+                    inspector.update(&self.board, self.connectivity.flashing(), &changed);
                 }
                 return inspector;
             }
             let (nets, variables) = index_settings(self.project.as_ref());
-            Inspector::with_text_variables(&self.board, nets, variables)
+            Inspector::with_text_variables(
+                &self.board,
+                self.connectivity.flashing(),
+                nets,
+                variables,
+            )
         })
     }
 
@@ -278,7 +285,7 @@ impl Document {
             self.inspector();
         }
         if let Some(inspector) = self.index.ready.get_mut() {
-            inspector.update(&self.board, ids);
+            inspector.update(&self.board, self.connectivity.flashing(), ids);
         }
     }
 

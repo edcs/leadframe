@@ -171,8 +171,8 @@ fn a_hairline_and_a_point_are_visible() {
     assert!(around >= 5, "the point's pixels: {around}");
 }
 
-/// Times a scene build of the largest board in KiCad's test data: run it in release with
-/// `--ignored`. With `LEADFRAME_PERF` set it also fails when a build takes 10 s or more, or
+/// Times a scene build of the largest board in KiCad's test data, with its connectivity's
+/// copper layers as the editor draws it: run it in release with `--ignored`. With `LEADFRAME_PERF` set it also fails when a build takes 10 s or more, or
 /// when updating one item takes 50 ms or more. Those are generous ceilings for a release
 /// build; debug builds only print.
 #[test]
@@ -186,8 +186,18 @@ fn vcu118_scene_build_time() {
         return;
     };
     let board = lf_pcb_io::read_board(&text).expect("the board reads");
+    let flashing = lf_connectivity::Connectivity::build(&board)
+        .flashing()
+        .clone();
     let start = Instant::now();
-    let mut scene = Scene::build(&board);
+    let mut scene = Scene::build_with_options(
+        &board,
+        &Default::default(),
+        lf_render::SceneOptions {
+            flashing: flashing.clone(),
+            ..Default::default()
+        },
+    );
     let elapsed = start.elapsed();
     let count = |scene: &Scene| {
         let (mut all, mut names) = ((0, 0), (0, 0));
@@ -272,7 +282,7 @@ fn vcu118_scene_build_time() {
 
     let start = Instant::now();
     let ids: Vec<_> = board.items().take(1).map(|(id, _)| *id).collect();
-    scene.update_items(&board, &ids);
+    scene.update_items(&board, &flashing, &ids);
     let update = start.elapsed();
     println!(
         "update_items of one item: {:.3} ms",
@@ -318,7 +328,7 @@ fn vcu118_footprint_move_time() {
             .set_footprint_position(&id, Vector2I::new(at.x + dx, at.y))
             .expect("the move fits");
         let start = Instant::now();
-        scene.update_items(&board, &[id]);
+        scene.update_items(&board, &lf_board::Flashing::default(), &[id]);
         times.push(start.elapsed().as_secs_f64() * 1e3);
     }
     times.sort_by(f64::total_cmp);
@@ -351,7 +361,7 @@ fn median_footprint_move_ms(mut board: Board) -> f64 {
             .set_footprint_position(&id, Vector2I::new(at.x + dx, at.y))
             .expect("the move fits");
         let start = Instant::now();
-        scene.update_items(&board, &[id]);
+        scene.update_items(&board, &lf_board::Flashing::default(), &[id]);
         times.push(start.elapsed().as_secs_f64() * 1e3);
     }
     times.sort_by(f64::total_cmp);
@@ -1285,7 +1295,7 @@ fn preview_matches_commit_with(from_back: bool, drill_map: bool) {
     // A commit ends the preview first: a preview set over the board takes its copies from it.
     scene.clear_preview();
     board.move_items(&[id], offset).expect("the move fits");
-    scene.update_items(&board, &[id]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id]);
     for (k, e) in [&plain, &selected].into_iter().enumerate() {
         let frame = r.frame(&scene, &camera, &opts, e);
         assert_eq!(
@@ -1414,7 +1424,7 @@ fn preview_follows_a_name_relayout() {
     let previewed = r.frame(&scene, &zoomed, &opts, &emphasis);
     scene.clear_preview();
     board.move_items(&[id], offset).expect("the move fits");
-    scene.update_items(&board, &[id]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id]);
     let committed = r.frame(&scene, &zoomed, &opts, &emphasis);
     assert_eq!(pixels_differing(&previewed, &committed), 0);
 }
@@ -1574,7 +1584,7 @@ fn a_shifted_preview_settles_to_the_commit() {
     );
     scene.clear_preview();
     board.move_items(&[id], offset).expect("the move fits");
-    scene.update_items(&board, &[id]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id]);
     let committed = r.frame(&scene, &camera, &opts, &emphasis);
     assert_eq!(pixels_differing(&settled, &committed), 0);
 }
@@ -1597,11 +1607,11 @@ fn preview_follows_an_edit_to_its_item() {
     // Another client moves the footprint half a millimetre.
     let edit = Vector2I::new(mm_to_iu(0.5), 0);
     board.move_items(&[id], edit).expect("the edit fits");
-    scene.update_items(&board, &[id]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id]);
     let previewed = r.frame(&scene, &camera, &opts, &emphasis);
     scene.clear_preview();
     board.move_items(&[id], offset).expect("the move fits");
-    scene.update_items(&board, &[id]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id]);
     let committed = r.frame(&scene, &camera, &opts, &emphasis);
     assert_eq!(pixels_differing(&previewed, &committed), 0);
 }
@@ -1621,7 +1631,7 @@ fn deleting_a_previewed_item_ends_the_preview() {
     scene.set_preview(&board, &[id], offset);
     r.frame(&scene, &camera, &opts, &emphasis);
     board.remove_items(&[id]);
-    scene.update_items(&board, &[id]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id]);
     assert!(scene.preview().is_none(), "the preview ended");
     let after = r.frame(&scene, &camera, &opts, &emphasis);
     let fresh = Scene::build(&board);
@@ -1700,7 +1710,7 @@ fn previews_in_place(
     assert_eq!(r.0.uploads_since(mark), 0, "uploads as the preview ended");
     assert_eq!(pixels_differing(&before, &after), 0, "restored");
     board.move_items(&[id], offset).expect("the move fits");
-    scene.update_items(&board, &[id]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id]);
     let committed = r.frame(&scene, &camera, &opts, &emphasis);
     assert_eq!(pixels_differing(&previewed, &committed), 0, "the commit");
 }
@@ -1878,7 +1888,7 @@ fn a_previewed_image_matches_the_commit() {
         0
     );
     board.move_items(&[id], offset).expect("the move fits");
-    scene.update_items(&board, &[id]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id]);
     let committed = r.frame(&scene, &camera, &opts, &emphasis);
     assert_eq!(pixels_differing(&previewed, &committed), 0);
 }

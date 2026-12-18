@@ -299,7 +299,7 @@ fn update_items_rebuilds_only_what_changed() {
         t.end = pt(3.0, 0.0);
     }
     board.set_footprint_position(&id(3), pt(8.0, 5.0)).unwrap();
-    scene.update_items(&board, &[id(1), id(3)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(1), id(3)]);
 
     assert_eq!(
         scene
@@ -327,7 +327,7 @@ fn update_items_rebuilds_only_what_changed() {
 
     // A removed item leaves the scene.
     board.remove_item(&id(1));
-    scene.update_items(&board, &[id(1)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(1)]);
     assert!(
         scene
             .mesh(RenderLayer::Board(PcbLayerId::F_CU))
@@ -650,7 +650,7 @@ fn repeated_updates_of_one_item_stay_exact_and_bounded() {
             t.end = pt(2.0, 5.0 + at);
         }
         let before = scene.mesh(layer).unwrap().stamp();
-        scene.update_items(&board, &[id(12)]);
+        scene.update_items(&board, &lf_board::Flashing::default(), &[id(12)]);
         assert_ne!(scene.mesh(layer).unwrap().stamp(), before);
         // The scene always equals a fresh build in what it draws.
         let want = Scene::build(&board);
@@ -768,7 +768,7 @@ fn text_that_reads_a_footprint_field_follows_it() {
     if let Some(BoardItem::Field(f)) = board.item_mut(&id(12)) {
         f.text.text.text = "1000000".into();
     }
-    scene.update_items(&board, &[id(12)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(12)]);
     let fresh = Scene::build(&board);
     let after = scene.mesh(layer).unwrap().bounds().unwrap();
     assert_eq!(Some(after), fresh.mesh(layer).unwrap().bounds());
@@ -784,7 +784,7 @@ fn text_that_reads_the_title_block_follows_it() {
     assert!(scene.mesh(layer).is_none_or(|m| m.indices().is_empty()));
 
     board.title_block.title = "Power board".into();
-    scene.update_items(&board, &[]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[]);
     let fresh = Scene::build(&board);
     assert!(fresh.mesh(layer).is_some_and(|m| !m.indices().is_empty()));
     assert_eq!(
@@ -955,14 +955,14 @@ fn a_value_change_redraws_only_the_text_that_reads_it() {
     if let Some(BoardItem::Field(f)) = board.item_mut(&id(12)) {
         f.text.text.text = "2".into();
     }
-    scene.update_items(&board, &[id(12)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(12)]);
     assert_ne!(stamp(&scene, PcbLayerId::DWGS_USER), u1, "U1's reader");
     assert_eq!(stamp(&scene, PcbLayerId::ECO1_USER), own, "self readers");
     assert_eq!(stamp(&scene, PcbLayerId::CMTS_USER), u2, "U2's reader");
     assert_eq!(stamp(&scene, PcbLayerId::USER_1), title, "title reader");
 
     board.title_block.title = "Board".into();
-    scene.update_items(&board, &[]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[]);
     assert_ne!(stamp(&scene, PcbLayerId::USER_1), title);
     assert_eq!(stamp(&scene, PcbLayerId::ECO1_USER), own, "self readers");
 }
@@ -1040,7 +1040,7 @@ fn only_the_view_shifts_a_left_aligned_text() {
         ..SceneOptions::default()
     };
     let view = bounds_mm(&scene_of(false, SceneOptions::default()), layer)[0];
-    let plot = bounds_mm(&scene_of(false, plotted), layer)[0];
+    let plot = bounds_mm(&scene_of(false, plotted.clone()), layer)[0];
     // 0.16 of a 0.5 mm pen.
     assert!(
         (plot - view - 0.08).abs() < 0.002,

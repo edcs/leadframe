@@ -407,3 +407,41 @@ fn measure_every_item_of_the_demos() {
         }
     }
 }
+
+/// A four-layer board with a through via at the origin, 0.6 mm over a 0.3 mm hole, that removes
+/// its unused inner layers; a track of its net on In1.Cu that ends on it; and a track of
+/// another net on In2.Cu, starting a millimetre to its right.
+const UNUSED_LAYERS: &str = r#"(kicad_pcb (version 20260206) (generator "pcbnew") (generator_version "10.0")
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal))
+  (via (at 0 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")
+    (remove_unused_layers yes) (keep_end_layers yes) (net "A")
+    (uuid "00000000-0000-0000-0000-000000000001"))
+  (segment (start 0 0) (end -5 0) (width 0.2) (layer "In1.Cu") (net "A")
+    (uuid "00000000-0000-0000-0000-000000000002"))
+  (segment (start 1 0) (end 5 0) (width 0.2) (layer "In2.Cu") (net "B")
+    (uuid "00000000-0000-0000-0000-000000000003"))
+  (segment (start 1 0) (end 5 0) (width 0.2) (layer "In1.Cu") (net "B")
+    (uuid "00000000-0000-0000-0000-000000000004")))
+"#;
+
+#[test]
+fn measure_ignores_copper_that_is_not_there() {
+    let board = read(UNUSED_LAYERS);
+    let frame = page(&board);
+    let c = lf_connectivity::Connectivity::build(&board);
+    let inspector = Inspector::with_text_variables(
+        &board,
+        c.flashing(),
+        NetSettings::default(),
+        Default::default(),
+    );
+    let m = |to: u8, layer: PcbLayerId| {
+        inspector
+            .measure(&board, &item(1), &item(to), Some(layer), &frame)
+            .unwrap()
+    };
+    // On In2.Cu the via has no ring: the gap is to its hole, as KiCad's clearance test takes it.
+    close(gap(&m(3, PcbLayerId(6))), 1.0 - 0.1 - 0.15);
+    // On In1.Cu its ring is there.
+    close(gap(&m(4, PcbLayerId::IN1_CU)), 1.0 - 0.1 - 0.3);
+}

@@ -374,7 +374,7 @@ fn a_moved_footprint_keeps_the_visit_order() {
     board
         .set_footprint_position(&fp, Vector2I::new(mm_to_iu(120.0), mm_to_iu(80.0)))
         .expect("the move fits");
-    inspector.update(&board, &[fp]);
+    inspector.update(&board, &lf_board::Flashing::default(), &[fp]);
     let fresh = Inspector::new(&board, NetSettings::default());
     let frame = Frame::default().resolve(&board);
     let q = Query {

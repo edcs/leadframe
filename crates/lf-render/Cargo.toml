@@ -23,6 +23,7 @@ fault-injection = []
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+lf-connectivity = { path = "../lf-connectivity" }
 lf-pcb-io = { path = "../lf-pcb-io" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

@@ -873,7 +873,7 @@ fn text_survives_an_update() {
     if let Some(BoardItem::Field(f)) = board.item_mut(&id(10)) {
         f.text.text.text = "R22".into();
     }
-    scene.update_items(&board, &[id(10)]);
+    scene.update_items(&board, &lf_board::Flashing::default(), &[id(10)]);
     assert_ne!(silk_vertices(&scene), before);
     assert_eq!(silk_vertices(&scene), silk_vertices(&Scene::build(&board)));
 }

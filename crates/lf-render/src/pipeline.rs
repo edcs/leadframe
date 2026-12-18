@@ -2629,7 +2629,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(renderer.image_uploads, 1);
-        scene.update_items(&board, &[track]);
+        scene.update_items(&board, &lf_board::Flashing::default(), &[track]);
         renderer
             .draw(
                 &scene,
@@ -2640,7 +2640,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(renderer.image_uploads, 1);
-        scene.update_items(&board, &[img]);
+        scene.update_items(&board, &lf_board::Flashing::default(), &[img]);
         renderer
             .draw(
                 &scene,
@@ -2652,7 +2652,7 @@ mod tests {
             .unwrap();
         assert_eq!((renderer.image_uploads, renderer.images.len()), (2, 1));
         board.remove_item(&img);
-        scene.update_items(&board, &[img]);
+        scene.update_items(&board, &lf_board::Flashing::default(), &[img]);
         renderer
             .draw(
                 &scene,
@@ -2801,7 +2801,7 @@ mod tests {
             .unwrap();
         assert!(drawn(&r), "the text is reflected");
         board.remove_item(&id);
-        scene.update_items(&board, &[id]);
+        scene.update_items(&board, &lf_board::Flashing::default(), &[id]);
         r.draw(&scene, &camera, &LayerMask::all(), &back, &none)
             .unwrap();
         assert!(!drawn(&r), "the deleted text's reflection still draws");
@@ -2965,7 +2965,7 @@ mod tests {
             .unwrap();
         assert_eq!(r.group_box_builds, 1);
         edit_group(&mut board, gid, |g| g.name = "A much longer name".into());
-        scene.update_items(&board, &[gid]);
+        scene.update_items(&board, &lf_board::Flashing::default(), &[gid]);
         r.draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
             .unwrap();
         assert_eq!(r.group_box_builds, 2, "the renamed group's box is stale");
@@ -2994,7 +2994,7 @@ mod tests {
         let before = r.read_pixels().unwrap();
         let second = lf_board::Kiid::from_bytes([2; 16]);
         edit_group(&mut board, gid, |g| g.members.retain(|m| *m != second));
-        scene.update_items(&board, &[gid]);
+        scene.update_items(&board, &lf_board::Flashing::default(), &[gid]);
         r.draw(&scene, &TEST_CAMERA, &all, &opts, &selected)
             .unwrap();
         let after = r.read_pixels().unwrap();

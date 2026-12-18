@@ -964,6 +964,15 @@ impl Document {
             properties: Some(item_properties(&self.board, &key, &at.resolved)),
             approximate: Some(self.inspector().is_approximate(&self.board, &key)),
             net_classes: item_net(item).map(|net| self.inspector().net_classes(net)),
+            copper_layers: matches!(item, BoardItem::Pad(_) | BoardItem::Via(_)).then(|| {
+                self.connectivity
+                    .flashing()
+                    .copper_layers(&self.board, &key)
+                    .seq()
+                    .into_iter()
+                    .map(lf_board::PcbLayerId::name)
+                    .collect()
+            }),
             frame: at.echo,
         };
         match item {

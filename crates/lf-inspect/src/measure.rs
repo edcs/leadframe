@@ -1,5 +1,5 @@
 // Ported from KiCad: common/preview_items/ruler_item.cpp (RULER_ITEM's θ: `-EDA_ANGLE( rulerVec )`), pcbnew/pad.cpp (PAD::buildEffectiveShape), pcbnew/footprint.cpp (FOOTPRINT::GetEffectiveShape), pcbnew/zone.cpp (ZONE::GetEffectiveShape, ZONE::GetPosition), pcbnew/pcb_track.cpp (PCB_ARC::GetPosition), common/eda_shape.cpp (EDA_SHAPE::getCenter, EDA_SHAPE::getPosition) @ 2608f6001b
-// Deliberate differences: KiCad has no "measure two items" command; this combines the ruler's numbers with the minimum distance DRC computes between effective shapes, computed exactly by `crate::distance` (see its header). Segments, arcs (a track's, a drawn shape's, and an arc inside a drawn polygon's or a zone's chains), circles and polygons are exact, as is a drawn rectangle's rounded corners. Flattened, at the board's max error, as KiCad's own effective shapes polygonise them: a chamfered or custom pad (its polygons), a footprint's courtyard outline, and an ellipse or elliptical arc (ellipse_points at the board's max error); a bezier is flattened too. Text, text boxes, tables, dimensions, targets and points measure on the shapes hit testing uses (their boxes), not their glyph strokes. A zone that isn't a rule area measures on its fill on the layer, falling back to its outline when it has no fill there (KiCad gives such a zone no shape). A footprint off its courtyard layers measures on its pads, drawings and barcodes, as KiCad's; with no layer, every one of its shapes on every layer counts. A group or generator measures on its members. A pad's hole is not part of its shape. Anchors: a track's is its midpoint (KiCad's `GetPosition` is its start); a table's is its first cell's corner; a drill map, constraint, group or generator answers its box's centre.
+// Deliberate differences: KiCad has no "measure two items" command; this combines the ruler's numbers with the minimum distance DRC computes between effective shapes, computed exactly by `crate::distance` (see its header). Segments, arcs (a track's, a drawn shape's, and an arc inside a drawn polygon's or a zone's chains), circles and polygons are exact, as is a drawn rectangle's rounded corners. Flattened, at the board's max error, as KiCad's own effective shapes polygonise them: a chamfered or custom pad (its polygons), a footprint's courtyard outline, and an ellipse or elliptical arc (ellipse_points at the board's max error); a bezier is flattened too. Text, text boxes, tables, dimensions, targets and points measure on the shapes hit testing uses (their boxes), not their glyph strokes. A zone that isn't a rule area measures on its fill on the layer, falling back to its outline when it has no fill there (KiCad gives such a zone no shape). A footprint off its courtyard layers measures on its pads, drawings and barcodes, as KiCad's; with no layer, every one of its shapes on every layer counts. A group or generator measures on its members. A pad's hole is not part of its shape, except on a copper layer a plated pad has no copper on, where it is all of it, as `GetEffectiveShape` makes it. Without the connectivity engine's answer (`measure`, `anchor`), a pad or via has copper on every layer it may have it on. Anchors: a track's is its midpoint (KiCad's `GetPosition` is its start); a table's is its first cell's corner; a drill map, constraint, group or generator answers its box's centre.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Measurements between two points or items: the ruler's distance and angle between their
@@ -22,9 +22,11 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use lf_board::pad_shape::{round_rect_radius, shape_pos};
+use lf_board::pad_shape::{effective_hole_shape, round_rect_radius, shape_pos};
 use lf_board::padstack::PadShape;
-use lf_board::{Board, BoardItem, Footprint, ItemId, LayerSet, Pad, PcbLayerId, ShapeKind};
+use lf_board::{
+    Board, BoardItem, Flashing, Footprint, ItemId, LayerSet, Pad, PadAttrib, PcbLayerId, ShapeKind,
+};
 use lf_geom::arc::{angle_of_vector, calc_arc_center};
 use lf_geom::{IU_PER_MM, ShapePolySet, TransformTrs, Vector2I, ki_round, mm_to_iu};
 use schemars::JsonSchema;
@@ -32,7 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::distance::{Flat, chain_curves, shapes_gap};
 use crate::frame::{FrameError, PointMm, ResolvedFrame};
-use crate::geometry::{Geometry, GeometryOptions, footprint_owners, item_geometry_with_variables};
+use crate::geometry::{Geometry, GeometryOptions, footprint_owners, geometry_with_flashing};
 use crate::hit::{P, Prim, dist, f, geometry_prims, item_prims, pm};
 use crate::index::{Bbox, Inspector, bbox_union, max_error, page_frame};
 
@@ -104,7 +106,8 @@ pub fn measure(
     let owners = footprint_owners(board);
     let owner = |id: &ItemId| owners.get(id).copied();
     let variables = BTreeMap::new();
-    Ctx::new(board, &owner, &variables).measure(from, to, layer, frame)
+    let flashing = Flashing::default();
+    Ctx::new(board, &owner, &variables, &flashing).measure(from, to, layer, frame)
 }
 
 /// An item's anchor in board units, as listed in this module; the origin for an ID the board
@@ -113,13 +116,15 @@ pub fn anchor(board: &Board, id: &ItemId) -> Vector2I {
     let owners = footprint_owners(board);
     let owner = |id: &ItemId| owners.get(id).copied();
     let variables = BTreeMap::new();
-    Ctx::new(board, &owner, &variables)
+    let flashing = Flashing::default();
+    Ctx::new(board, &owner, &variables, &flashing)
         .anchor(id)
         .unwrap_or_default()
 }
 
 impl Inspector {
-    /// [`measure`] with the index's footprint owners and the project's text variables.
+    /// [`measure`] with the index's footprint owners, its copper layers of the pads and vias,
+    /// and the project's text variables.
     pub fn measure(
         &self,
         board: &Board,
@@ -129,22 +134,25 @@ impl Inspector {
         frame: &ResolvedFrame,
     ) -> Result<Measurement, MeasureError> {
         let owner = |id: &ItemId| self.owner(id).copied();
-        Ctx::new(board, &owner, self.text_variables()).measure(from, to, layer, frame)
+        Ctx::new(board, &owner, self.text_variables(), self.flashing())
+            .measure(from, to, layer, frame)
     }
 
     /// [`anchor`] with the index's footprint owners: `None` for an ID the board doesn't have.
     /// It doesn't walk the board, so a viewer can ask it on every mouse move.
     pub fn anchor(&self, board: &Board, id: &ItemId) -> Option<Vector2I> {
         let owner = |id: &ItemId| self.owner(id).copied();
-        Ctx::new(board, &owner, self.text_variables()).anchor(id)
+        Ctx::new(board, &owner, self.text_variables(), self.flashing()).anchor(id)
     }
 }
 
-/// What measuring reads: the board, each item's footprint, and the project's text variables.
+/// What measuring reads: the board, each item's footprint, the project's text variables and
+/// the copper layers of the pads and vias.
 struct Ctx<'a> {
     board: &'a Board,
     owner: &'a dyn Fn(&ItemId) -> Option<ItemId>,
     variables: &'a BTreeMap<String, String>,
+    flashing: &'a Flashing,
     page: ResolvedFrame,
     max_error: i32,
 }
@@ -157,11 +165,13 @@ impl<'a> Ctx<'a> {
         board: &'a Board,
         owner: &'a dyn Fn(&ItemId) -> Option<ItemId>,
         variables: &'a BTreeMap<String, String>,
+        flashing: &'a Flashing,
     ) -> Ctx<'a> {
         Ctx {
             board,
             owner,
             variables,
+            flashing,
             page: page_frame(board),
             max_error: max_error(board),
         }
@@ -227,13 +237,14 @@ impl<'a> Ctx<'a> {
 
     fn geometry(&self, id: &ItemId) -> Option<Geometry> {
         let owner = (self.owner)(id);
-        item_geometry_with_variables(
+        geometry_with_flashing(
             self.board,
             id,
             owner.as_ref(),
             &self.page,
             &GeometryOptions::default(),
             self.variables,
+            self.flashing,
         )
     }
 
@@ -385,9 +396,25 @@ impl<'a> Ctx<'a> {
                     Some(_) => Vec::new(),
                     None => layers.seq(),
                 };
+                let t = self.transform(id);
+                let has_copper = self.flashing.pad_copper(id, pad, t);
                 let mut prims = Vec::new();
                 for l in layers {
-                    unique(&mut prims, self.pad_shapes(id, pad, l));
+                    // A plated pad is its hole on a copper layer it has no copper on.
+                    let shapes =
+                        if l.is_copper() && pad.attribute() == PadAttrib::Pth && !has_copper(l) {
+                            effective_hole_shape(pad, t)
+                                .map(|(a, b, width)| Prim::Stroke {
+                                    points: vec![f(a), f(b)],
+                                    half: f64::from(width) / 2.0,
+                                    closed: false,
+                                })
+                                .into_iter()
+                                .collect()
+                        } else {
+                            self.pad_shapes(id, pad, l)
+                        };
+                    unique(&mut prims, shapes);
                 }
                 flats(prims)
             }
@@ -397,11 +424,18 @@ impl<'a> Ctx<'a> {
                     Some(_) => Vec::new(),
                     None => LayerSet(layers.0 & LayerSet::all_cu_mask().0).seq(),
                 };
+                // As the renderer reads it: the default net class gives a via without its own
+                // drill its drill.
+                let netclass = &self.board.design_settings.net_settings.default_netclass;
+                let drill = via.drill_value((netclass.via_drill, netclass.microvia_drill));
+                let has_copper = self.flashing.via_copper(id, via);
                 let mut prims = Vec::new();
                 for l in layers {
+                    // On a layer it has no copper on, a via is its hole.
+                    let diameter = if has_copper(l) { via.width(l) } else { drill };
                     let disc = Prim::Disc {
                         center: f(via.position),
-                        radius: f64::from(via.width(l) / 2),
+                        radius: f64::from(diameter / 2),
                     };
                     unique(&mut prims, vec![disc]);
                 }

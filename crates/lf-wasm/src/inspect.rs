@@ -218,8 +218,9 @@ pub fn selection_candidates(replica: &Replica, px: f64, py: f64) -> Result<Value
 }
 
 /// What the server's `get_item` carries, less the file text and the footprint and pad
-/// summaries: `{id, kind, owner, net, net_classes, properties, geometry, approximate}` (`net` is null for an item with none) and the
-/// `frame` when one was given.
+/// summaries: `{id, kind, owner, net, net_classes, copper_layers, properties, geometry,
+/// approximate}` (`net` is null for an item with none; `copper_layers`, from the replica's
+/// connectivity, is there for a pad or a via only) and the `frame` when one was given.
 pub fn describe(replica: &Replica, id: &str, frame: &str) -> Result<Value, String> {
     let (given, resolved) = frame_of(replica, frame)?;
     let board = replica.board();
@@ -239,6 +240,15 @@ pub fn describe(replica: &Replica, id: &str, frame: &str) -> Result<Value, Strin
     map.insert("net".into(), json!(item_net(item)));
     if let Some(net) = item_net(item) {
         map.insert("net_classes".into(), json!(inspector.net_classes(net)));
+    }
+    if matches!(item, BoardItem::Pad(_) | BoardItem::Via(_)) {
+        let layers = replica
+            .connectivity()
+            .flashing()
+            .copper_layers(board, &key)
+            .seq();
+        let names: Vec<String> = layers.into_iter().map(PcbLayerId::name).collect();
+        map.insert("copper_layers".into(), json!(names));
     }
     if let Some(geometry) = inspector.geometry(board, &key, &resolved, &GeometryOptions::default())
     {

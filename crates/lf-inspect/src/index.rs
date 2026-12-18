@@ -11,14 +11,14 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use lf_board::net_settings::{CompiledNetSettings, NetSettings};
-use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, LayerSet, PcbLayerId};
+use lf_board::{Board, BoardChild, BoardItem, Flashing, Footprint, ItemId, LayerSet, PcbLayerId};
 use lf_geom::flatten::chain_points;
 use lf_geom::{IU_PER_MM, Vector2I};
 
 use crate::frame::{Frame, ResolvedFrame};
 use crate::geometry::{
-    Geometry, GeometryOptions, footprint_owners, is_approximate_with_variables,
-    item_geometry_with_variables,
+    Geometry, GeometryOptions, footprint_owners, geometry_with_flashing,
+    is_approximate_with_variables,
 };
 use crate::hit::{P, Prim, item_prims};
 use crate::query::{item_net, kind_name};
@@ -265,6 +265,9 @@ impl Grid {
 pub struct Inspector {
     nets: CompiledNetSettings,
     variables: BTreeMap<String, String>,
+    /// The copper layers of the pads and vias whose copper depends on what connects to them,
+    /// as the connectivity engine had them when each was last indexed.
+    flashing: Flashing,
     /// Each footprint child's footprint.
     owners: FxHashMap<ItemId, ItemId>,
     /// Each footprint's children, as the index last saw them.
@@ -287,21 +290,25 @@ pub struct Inspector {
 }
 
 impl Inspector {
-    /// Indexes every item on the board.
+    /// Indexes every item on the board. Every pad and via has copper on each layer it may have
+    /// it on: see [`Inspector::with_text_variables`] for the connectivity engine's answer.
     pub fn new(board: &Board, nets: NetSettings) -> Inspector {
-        Inspector::with_text_variables(board, nets, BTreeMap::new())
+        Inspector::with_text_variables(board, &Flashing::default(), nets, BTreeMap::new())
     }
 
-    /// [`Inspector::new`] with the project's text variables, which text resolves `${NAME}`
-    /// against before it is measured.
+    /// [`Inspector::new`] with the connectivity engine's copper layers of the pads and vias
+    /// (`Connectivity::flashing`), which hit testing, geometry and measurements follow, and the
+    /// project's text variables, which text resolves `${NAME}` against before it is measured.
     pub fn with_text_variables(
         board: &Board,
+        flashing: &Flashing,
         nets: NetSettings,
         variables: BTreeMap<String, String>,
     ) -> Inspector {
         let mut inspector = Inspector {
             nets: CompiledNetSettings::new(nets),
             variables,
+            flashing: flashing.clone(),
             owners: FxHashMap::default(),
             children: FxHashMap::default(),
             entries: FxHashMap::default(),
@@ -368,8 +375,28 @@ impl Inspector {
 
     /// Brings the index up to date with the board after the items `ids` changed: added,
     /// edited or removed. A footprint's ID covers its children; a child's ID rebuilds its
-    /// footprint.
-    pub fn update(&mut self, board: &Board, ids: &[ItemId]) {
+    /// footprint. `flashing` is the connectivity engine's after the change: `ids` should name
+    /// the pads and vias whose copper layers it changed (`Connectivity::take_flash_changes`)
+    /// as well.
+    pub fn update(&mut self, board: &Board, flashing: &Flashing, ids: &[ItemId]) {
+        for id in ids {
+            self.flashing.copy_from(flashing, id);
+            let fp = match board.item(id) {
+                Some(BoardItem::Footprint(_)) => Some(*id),
+                _ => self.owners.get(id).copied(),
+            };
+            if let Some(BoardItem::Footprint(fp)) = fp.and_then(|fp| board.item(&fp)) {
+                for pad in &fp.pads {
+                    self.flashing.copy_from(flashing, pad);
+                }
+            }
+        }
+        self.reindex(board, ids);
+    }
+
+    /// Indexes the items `ids` again, as [`Inspector::update`] does, with the copper layers
+    /// the index has.
+    fn reindex(&mut self, board: &Board, ids: &[ItemId]) {
         let mut footprints: FxHashSet<ItemId> = FxHashSet::default();
         let mut top_level: FxHashSet<ItemId> = FxHashSet::default();
         let mut reorder = false;
@@ -517,7 +544,7 @@ impl Inspector {
                 .filter(|(_, e)| matches!(e.kind, "text" | "field" | "dimension"))
                 .map(|(id, _)| *id)
                 .collect();
-            self.update(board, &ids);
+            self.reindex(board, &ids);
         }
     }
 
@@ -539,6 +566,33 @@ impl Inspector {
         self.owners.get(id)
     }
 
+    /// The copper layers of the pads and vias, as the index has them.
+    pub fn flashing(&self) -> &Flashing {
+        &self.flashing
+    }
+
+    /// `layers` less the copper layers `id` has no copper on, when it is a pad or a via.
+    pub(crate) fn with_copper(&self, board: &Board, id: &ItemId, layers: LayerSet) -> LayerSet {
+        let has_copper: Box<dyn Fn(PcbLayerId) -> bool> = match board.item(id) {
+            Some(BoardItem::Pad(pad)) => {
+                let t = self.owner(id).and_then(|o| match board.item(o) {
+                    Some(BoardItem::Footprint(fp)) => Some(&fp.transform),
+                    _ => None,
+                });
+                Box::new(self.flashing.pad_copper(id, pad, t))
+            }
+            Some(BoardItem::Via(via)) => Box::new(self.flashing.via_copper(id, via)),
+            _ => return layers,
+        };
+        let mut out = LayerSet(layers.0 & !LayerSet::all_cu_mask().0);
+        for layer in LayerSet(layers.0 & LayerSet::all_cu_mask().0).seq() {
+            if has_copper(layer) {
+                out.set(layer);
+            }
+        }
+        out
+    }
+
     /// [`crate::item_geometry`], with the owner from the index and the project's text
     /// variables.
     pub fn geometry(
@@ -548,7 +602,15 @@ impl Inspector {
         frame: &ResolvedFrame,
         opts: &GeometryOptions,
     ) -> Option<Geometry> {
-        item_geometry_with_variables(board, id, self.owner(id), frame, opts, &self.variables)
+        geometry_with_flashing(
+            board,
+            id,
+            self.owner(id),
+            frame,
+            opts,
+            &self.variables,
+            &self.flashing,
+        )
     }
 
     /// [`crate::is_approximate`], with the owner from the index and the project's text

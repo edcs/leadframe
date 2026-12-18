@@ -15,8 +15,8 @@ use lf_connectivity::Connectivity;
 use lf_geom::{Vector2I, ki_round};
 use lf_pcb_io::{ItemTree, item_from_sexpr_in, read_board};
 use lf_render::{
-    Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, RenderLayer, Scene, StepResult,
-    ViewOptions, preset_layers,
+    Camera, ColorTheme, Emphasis, LayerMask, LayerPreset, RenderLayer, Scene, SceneOptions,
+    StepResult, ViewOptions, preset_layers,
 };
 use serde::{Deserialize, Serialize};
 
@@ -293,9 +293,17 @@ impl Replica {
         if let Some(names) = nets {
             put_nets_in_order(&mut board, &names);
         }
-        self.scene = Scene::build_with_variables(&board, &variables);
         // The server's nets have spread already, so the engine is built, not loaded.
         self.connectivity = Connectivity::build(&board);
+        // The scene draws a pad's or via's copper where the engine has it.
+        self.scene = Scene::build_with_options(
+            &board,
+            &variables,
+            SceneOptions {
+                flashing: self.connectivity.flashing().clone(),
+                ..SceneOptions::default()
+            },
+        );
         self.board = board;
         self.text_variables = variables;
         self.net_settings = net_settings;
@@ -390,8 +398,9 @@ impl Replica {
         }
         // The scene follows the board whatever happened. The connectivity is left as it was
         // after a failure, stale with the rest, until the next snapshot builds it again.
-        self.scene.update_items(&self.board, &touched);
         if let Some(e) = failure {
+            self.scene
+                .update_items(&self.board, self.connectivity.flashing(), &touched);
             self.stale = true;
             return Err(format!("{e}; the replica needs a new snapshot"));
         }
@@ -403,6 +412,10 @@ impl Replica {
         // The replica answers for the missing connections of this revision, so they are worked
         // out now.
         self.connectivity.refresh_unconnected(&self.board);
+        // The pads and vias whose copper layers the change moved are drawn again too.
+        touched.extend(self.connectivity.take_flash_changes());
+        self.scene
+            .update_items(&self.board, self.connectivity.flashing(), &touched);
         self.revision = change_set.revision;
         Ok(true)
     }

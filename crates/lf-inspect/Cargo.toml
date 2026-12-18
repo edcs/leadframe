@@ -15,5 +15,6 @@ schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 
 [dev-dependencies]
+lf-connectivity = { path = "../lf-connectivity" }
 lf-pcb-io = { path = "../lf-pcb-io" }
 serde_json = "1.0.157"
