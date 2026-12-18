@@ -219,7 +219,11 @@ impl Replica {
         self.view.from_back = preset.flips_board();
         // As `doApplyLayerPreset` does: a preset that lacks the active layer makes its first
         // layer the active one.
-        if shown.0 != 0
+        if let Some(active) = preset.active_layer()
+            && enabled.contains(active)
+        {
+            self.view.active_layer = Some(active);
+        } else if shown.0 != 0
             && !shown.contains(self.view.active())
             && let Some(first) = shown.seq().into_iter().next()
         {

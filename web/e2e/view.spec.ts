@@ -42,13 +42,20 @@ test('zone_outline_mode', async ({ page, served }) => {
 test('high_contrast_toggle', async ({ page, served }) => {
   await openApp(page, served);
   await panel(page).getByRole('combobox', { name: 'Active layer' }).selectOption(BACK);
+  const contrast = panel(page).getByRole('combobox', { name: 'High contrast' });
   const normal = await shot(page);
+  // H cycles normal, dimmed, hidden and back to normal.
   await page.keyboard.press('Control+h');
-  await expect(panel(page).getByRole('checkbox', { name: /High contrast/ })).toBeChecked();
+  await expect(contrast).toHaveValue('dimmed');
   const dimmed = await shot(page);
   expect(dimmed.equals(normal)).toBe(false);
   await page.keyboard.press('Control+h');
-  await expect(panel(page).getByRole('checkbox', { name: /High contrast/ })).not.toBeChecked();
+  await expect(contrast).toHaveValue('hidden');
+  const hidden = await shot(page);
+  expect(hidden.equals(normal)).toBe(false);
+  expect(hidden.equals(dimmed)).toBe(false);
+  await page.keyboard.press('Control+h');
+  await expect(contrast).toHaveValue('normal');
   expect((await shot(page)).equals(normal)).toBe(true);
 });
 
@@ -94,6 +101,24 @@ test('preset_front_hides_back_layers', async ({ page, served }) => {
   await expect(panel(page).getByRole('checkbox', { name: 'Back view' })).toBeChecked();
   expect(await layerState(page, FRONT)).toBe(false);
   expect(await layerState(page, BACK)).toBe(true);
+  await preset(page, 'All layers').click();
+  await expect.poll(() => layerState(page, FRONT)).toBe(true);
+});
+
+test('preset_front_assembly_hides_copper', async ({ page, served }) => {
+  await openApp(page, served);
+  const all = await shot(page);
+  await preset(page, 'Front assembly view').click();
+  await expect.poll(() => layerState(page, FRONT)).toBe(false);
+  expect(await layerState(page, BACK)).toBe(false);
+  await expect(panel(page).getByRole('checkbox', { name: 'Back view' })).not.toBeChecked();
+  // KiCad makes the front silkscreen the active layer.
+  await expect(panel(page).getByRole('combobox', { name: 'Active layer' })).toHaveValue('F.Silkscreen');
+  expect((await shot(page)).equals(all)).toBe(false);
+  await preset(page, 'Back assembly view').click();
+  await expect(panel(page).getByRole('checkbox', { name: 'Back view' })).toBeChecked();
+  await preset(page, 'No layers').click();
+  expect(await layerState(page, 'F.Silkscreen')).toBe(false);
   await preset(page, 'All layers').click();
   await expect.poll(() => layerState(page, FRONT)).toBe(true);
 });
@@ -150,13 +175,13 @@ test('pad_numbers_draw_apart_from_net_names', async ({ page, served }) => {
 test('preset_moves_the_active_layer', async ({ page, served }) => {
   await openApp(page, served);
   await page.keyboard.press('h');
-  await expect(panel(page).getByRole('checkbox', { name: 'High contrast' })).toBeChecked();
+  await expect(panel(page).getByRole('combobox', { name: 'High contrast' })).toHaveValue('dimmed');
   await preset(page, 'Back layers').click();
   // KiCad makes the preset's first layer active when the active one isn't in it.
   await expect(panel(page).getByRole('combobox', { name: 'Active layer' })).toHaveValue(BACK);
   await preset(page, 'Front layers').click();
   await expect(panel(page).getByRole('combobox', { name: 'Active layer' })).toHaveValue(FRONT);
-  await expect(panel(page).getByRole('checkbox', { name: 'High contrast' })).toBeChecked();
+  await expect(panel(page).getByRole('combobox', { name: 'High contrast' })).toHaveValue('dimmed');
 });
 
 test('measure_and_snap_in_the_back_view', async ({ page, served, agent }) => {

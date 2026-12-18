@@ -292,10 +292,11 @@ impl Viewer {
         inspect::set_highlight(&mut self.replica, json).map_err(js_error)
     }
 
-    /// Changes how the board is shown: `{high_contrast, active_layer, zone_display: "filled" |
-    /// "outline" | "hidden", from_back}`. A field left out keeps its value (`"{}"` changes
-    /// nothing); `"active_layer": null` goes back to F.Cu. Throws for a layer the board
-    /// doesn't have.
+    /// Changes how the board is shown: `{high_contrast: "normal" | "dimmed" | "hidden" (true and
+    /// false mean dimmed and normal), active_layer, zone_display: "filled" | "outline" |
+    /// "hidden", from_back}`. `view_options` reports `high_contrast` as the string. A field
+    /// left out keeps its value (`"{}"` changes nothing); `"active_layer": null` goes back to
+    /// F.Cu. Throws for a layer the board doesn't have.
     pub fn set_view_options(&mut self, json: &str) -> Result<(), JsValue> {
         inspect::set_view_options(&mut self.replica, json).map_err(js_error)
     }
@@ -306,9 +307,10 @@ impl Viewer {
         to_js(&inspect::view_options(&self.replica))
     }
 
-    /// Shows KiCad's layer preset `all`, `front`, `back`, `copper` or `inner_copper`. `back`
-    /// also shows the board from the back, as KiCad's does, and a preset without the active
-    /// layer makes its first layer the active one.
+    /// Shows KiCad's layer preset `all`, `front`, `back`, `copper`, `inner_copper`, `no_layers`,
+    /// `front_assembly` or `back_assembly`. `back` and `back_assembly` also show the board from
+    /// the back, as KiCad's do, the assembly views make F.Silkscreen or B.Silkscreen active, and
+    /// another preset without the active layer makes its first layer the active one.
     pub fn apply_preset(&mut self, name: &str) -> Result<(), JsValue> {
         inspect::apply_preset(&mut self.replica, name).map_err(js_error)
     }

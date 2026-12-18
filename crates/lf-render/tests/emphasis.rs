@@ -14,8 +14,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use lf_board::{Board, BoardItem, Group, Header, ItemId, Kiid, LayerDef, PcbLayerId, Track, Zone};
 use lf_geom::{ShapeLineChain, ShapePolySet, Vector2I, mm_to_iu};
 use lf_render::{
-    Camera, Color, Emphasis, LayerMask, LayerPreset, RenderLayer, Renderer, Scene, ViewOptions,
-    ZoneDisplay, preset_layers,
+    Camera, Color, Emphasis, HighContrast, LayerMask, LayerPreset, RenderLayer, Renderer, Scene,
+    ViewOptions, ZoneDisplay, preset_layers,
 };
 
 const SIZE: u32 = 128;
@@ -311,7 +311,7 @@ fn high_contrast_dims_inactive_layers() {
     let f = theme.render_color(RenderLayer::Board(PcbLayerId::F_CU));
     let b = theme.render_color(RenderLayer::Board(PcbLayerId::B_CU));
     let mut opts = ViewOptions {
-        high_contrast: true,
+        high_contrast: HighContrast::Dimmed,
         active_layer: Some(PcbLayerId::F_CU),
         ..ViewOptions::default()
     };
@@ -333,9 +333,54 @@ fn high_contrast_dims_inactive_layers() {
     assert_close(frame.at(0.0, -2.0), rgb(selected(f)), "selected on F.Cu");
 
     // Without high contrast nothing dims, whatever the active layer.
-    opts.high_contrast = false;
+    opts.high_contrast = HighContrast::Normal;
     let frame = Frame::draw(&mut r, &scene, &opts, &Emphasis::default());
     assert_close(frame.at(0.0, -2.0), rgb(f), "F.Cu, normal");
+}
+
+/// `HIGH_CONTRAST_MODE::HIDDEN`: only the active layer draws. Selected items stay bright, as
+/// `GetColor` skips the high-contrast block for them.
+#[test]
+fn hidden_high_contrast_draws_only_active_layers() {
+    let mut board = board();
+    track(
+        &mut board,
+        1,
+        (-5.0, -2.0),
+        (5.0, -2.0),
+        PcbLayerId::F_CU,
+        "",
+    );
+    track(&mut board, 2, (-5.0, 2.0), (5.0, 2.0), PcbLayerId::B_CU, "");
+    let scene = Scene::build(&board);
+    let Some(mut r) = renderer() else { return };
+    let bg = rgb(r.theme.background);
+    let f = rgb(r.theme.render_color(RenderLayer::Board(PcbLayerId::F_CU)));
+    let b_color = r.theme.render_color(RenderLayer::Board(PcbLayerId::B_CU));
+    let b = rgb(b_color);
+    let mut opts = ViewOptions {
+        high_contrast: HighContrast::Hidden,
+        active_layer: Some(PcbLayerId::F_CU),
+        ..ViewOptions::default()
+    };
+    let frame = Frame::draw(&mut r, &scene, &opts, &Emphasis::default());
+    assert_close(frame.at(0.0, -2.0), f, "F.Cu, active");
+    assert_close(frame.at(0.0, 2.0), bg, "B.Cu, hidden");
+    let emphasis = Emphasis {
+        selected: BTreeSet::from([id(2)]),
+        ..Emphasis::default()
+    };
+    let frame = Frame::draw(&mut r, &scene, &opts, &emphasis);
+    assert_close(
+        frame.at(0.0, 2.0),
+        rgb(selected(b_color)),
+        "selected on hidden B.Cu stays bright",
+    );
+
+    opts.active_layer = Some(PcbLayerId::B_CU);
+    let frame = Frame::draw(&mut r, &scene, &opts, &Emphasis::default());
+    assert_close(frame.at(0.0, -2.0), bg, "F.Cu, hidden");
+    assert_close(frame.at(0.0, 2.0), b, "B.Cu, active");
 }
 
 fn square(half: f64) -> ShapePolySet {
@@ -713,6 +758,22 @@ fn presets_match_kicad() {
         layers(LayerPreset::InnerCopper),
         set(&[L::IN1_CU, in2, L::EDGE_CUTS])
     );
+    // appearance_controls.cpp:400-422, with `LSET::FrontAssembly` and `BackAssembly`
+    // (lset.cpp:559-570): silk, mask, fab and courtyard, and Edge.Cuts.
+    assert!(layers(LayerPreset::NoLayers).is_empty());
+    assert_eq!(
+        layers(LayerPreset::FrontAssembly),
+        set(&[L::F_SILKS, L::F_MASK, L::F_FAB, L::F_CRTYD, L::EDGE_CUTS])
+    );
+    assert_eq!(
+        layers(LayerPreset::BackAssembly),
+        set(&[L::B_SILKS, L::B_MASK, L::B_FAB, L::B_CRTYD, L::EDGE_CUTS])
+    );
+    assert_eq!(LayerPreset::FrontAssembly.active_layer(), Some(L::F_SILKS));
+    assert_eq!(LayerPreset::BackAssembly.active_layer(), Some(L::B_SILKS));
+    assert_eq!(LayerPreset::Front.active_layer(), None);
+    assert!(LayerPreset::BackAssembly.flips_board());
+    assert!(!LayerPreset::FrontAssembly.flips_board() && !LayerPreset::NoLayers.flips_board());
     let enabled: BTreeSet<PcbLayerId> = board.layers.iter().map(|(l, _)| l).collect();
     assert_eq!(layers(LayerPreset::All), enabled);
     // The presets keep the objects shown.

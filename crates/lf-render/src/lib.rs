@@ -31,4 +31,4 @@ pub use pipeline::{RenderError, Renderer};
 pub use scene::{
     LayerMesh, LodRuns, PREVIEW_SETTLE_MS, Preview, Scene, SceneImage, SceneOptions, StepResult,
 };
-pub use view_options::{LayerPreset, ViewOptions, ZoneDisplay, preset_layers};
+pub use view_options::{HighContrast, LayerPreset, ViewOptions, ZoneDisplay, preset_layers};

@@ -418,9 +418,9 @@ export type Envelope = ({
    */
   from_back?: boolean | null;
   /**
-   * Dim every layer but the active one. Default false.
+   * How layers other than the active one draw: `normal`, `dimmed` or `hidden`. `true` means `dimmed` and `false` means `normal`. Default `normal`.
    */
-  high_contrast?: boolean | null;
+  high_contrast?: HighContrast | null;
   /**
    * Items (`{"ids": [...]}`) or a net (`{"net": "GND"}`) to emphasise.
    */
@@ -860,6 +860,13 @@ export type GetItemCommand = {
    */
   include_fill?: boolean | null;
 };
+
+/**
+ * How `render_png` draws the layers other than the active one. JSON takes `"normal"`, `"dimmed"` or `"hidden"`, and `true` (dimmed) or `false` (normal) as older clients send it.
+ */
+export type HighContrast = boolean | HighContrastMode;
+
+export type HighContrastMode = "normal" | "dimmed" | "hidden";
 
 /**
  * What `render_png` emphasises: items or a net.
@@ -1527,9 +1534,9 @@ export type RenderPngCommand = {
    */
   from_back?: boolean | null;
   /**
-   * Dim every layer but the active one. Default false.
+   * How layers other than the active one draw: `normal`, `dimmed` or `hidden`. `true` means `dimmed` and `false` means `normal`. Default `normal`.
    */
-  high_contrast?: boolean | null;
+  high_contrast?: HighContrast | null;
   /**
    * Items (`{"ids": [...]}`) or a net (`{"net": "GND"}`) to emphasise.
    */

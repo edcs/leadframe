@@ -666,6 +666,7 @@ async fn view_options_change_the_picture() {
     let plain = decode(plain["png"].as_str().unwrap());
     for options in [
         json!({"high_contrast": true, "active_layer": "B.Cu"}),
+        json!({"high_contrast": "hidden", "active_layer": "B.Cu"}),
         json!({"zone_display": "hidden"}),
         json!({"zone_display": "outline"}),
     ] {
@@ -680,6 +681,14 @@ async fn view_options_change_the_picture() {
             "{options} changes the picture"
         );
     }
+    // `hidden` is its own mode: not the picture `dimmed` (and so `true`) gives.
+    let mode = |m: &str| json!({"command": "render_png", "px": 256, "active_layer": "B.Cu", "high_contrast": m});
+    let dimmed = run(&project, mode("dimmed")).await.unwrap();
+    let hidden = run(&project, mode("hidden")).await.unwrap();
+    assert!(
+        dimmed["png"] != hidden["png"],
+        "hidden draws other layers not at all"
+    );
     // Net names show only zoomed in: compare close views of U1.
     let close = |names: bool| json!({"command": "render_png", "px": 512, "focus": ["U1"], "net_names": names});
     let on = run(&project, close(true)).await.unwrap();

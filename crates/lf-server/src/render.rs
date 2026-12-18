@@ -49,7 +49,7 @@ pub struct RenderRequest {
     pub focus: Option<Vec<String>>,
     pub highlight: Option<Highlight>,
     pub active_layer: Option<String>,
-    pub high_contrast: Option<bool>,
+    pub high_contrast: Option<lf_api::HighContrast>,
     pub from_back: Option<bool>,
     pub zone_display: Option<lf_api::ZoneDisplay>,
     pub net_names: Option<bool>,
@@ -322,7 +322,7 @@ pub fn render(input: RenderInput, request: &RenderRequest) -> Result<RenderedPng
         mask.track_netnames = false;
     }
     let opts = ViewOptions {
-        high_contrast: request.high_contrast.unwrap_or(false),
+        high_contrast: high_contrast(request.high_contrast),
         active_layer: request
             .active_layer
             .as_deref()
@@ -449,4 +449,13 @@ fn encode(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, ApiError> {
     writer.write_image_data(&rgb).map_err(fail)?;
     writer.finish().map_err(fail)?;
     Ok(out)
+}
+
+/// The mode a request asks for; `normal` when it gives none.
+fn high_contrast(mode: Option<lf_api::HighContrast>) -> lf_render::HighContrast {
+    match mode {
+        None | Some(lf_api::HighContrast::Normal) => lf_render::HighContrast::Normal,
+        Some(lf_api::HighContrast::Dimmed) => lf_render::HighContrast::Dimmed,
+        Some(lf_api::HighContrast::Hidden) => lf_render::HighContrast::Hidden,
+    }
 }

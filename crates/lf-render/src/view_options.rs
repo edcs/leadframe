@@ -1,5 +1,5 @@
-// Ported from KiCad: include/project/board_project_settings.h (ZONE_DISPLAY_MODE, HIGH_CONTRAST_MODE), pcbnew/pcb_painter.cpp (PCB_RENDER_SETTINGS::GetColor's high-contrast path, PCB_RENDER_SETTINGS::GetLayerDim, PCB_PAINTER::draw( const ZONE* ) and zoneOutlineOnly), pcbnew/pcb_draw_panel_gal.cpp (PCB_DRAW_PANEL_GAL::applyHighContrastLayer's high-contrast layers), common/settings/common_settings.cpp (appearance.hicontrast_dimming_factor), pcbnew/widgets/appearance_controls.cpp (the built-in LAYER_PRESETs), common/lset.cpp (LSET::FrontMask, BackMask, AllCuMask, InternalCuMask), common/view/view.cpp (VIEW::SetMirror) @ 2608f6001b
-// Deliberate differences: only `HIGH_CONTRAST_MODE::DIMMED` is ported (high contrast on or off). High contrast dims and hides whole layers, where `GetColor` also hides pads, vias and blind via targets one by one when they don't flash on the active layer, and keeps the points of the active layer bright, which KiCad maps to LAYER_POINTS first. The zone display modes are `SHOW_FILLED`, `SHOW_FRACTURE_BORDERS` (Outline: the fills' outlines as hairlines, found as the edges of the fill triangles that no other triangle shares, without KiCad's fracture cuts) and `SHOW_ZONE_OUTLINE` (Hidden); `SHOW_TRIANGULATION` isn't ported. In Hidden mode a teardrop's outline moves to the zone layer with the others. Zone hatch lines aren't drawn. The presets set layers only: `LayerPreset::flips_board` says which one KiCad flips the view for, for the caller to apply.
+// Ported from KiCad: include/project/board_project_settings.h (ZONE_DISPLAY_MODE, HIGH_CONTRAST_MODE), pcbnew/pcb_painter.cpp (PCB_RENDER_SETTINGS::GetColor's high-contrast path, PCB_RENDER_SETTINGS::GetLayerDim, PCB_PAINTER::draw( const ZONE* ) and zoneOutlineOnly), pcbnew/pcb_draw_panel_gal.cpp (PCB_DRAW_PANEL_GAL::applyHighContrastLayer's high-contrast layers), common/settings/common_settings.cpp (appearance.hicontrast_dimming_factor), pcbnew/widgets/appearance_controls.cpp (the built-in LAYER_PRESETs at appearance_controls.cpp:400-422, doApplyLayerPreset), common/lset.cpp (LSET::FrontMask, BackMask, FrontAssembly at 559-563, BackAssembly at 566-570, AllCuMask, InternalCuMask), common/view/view.cpp (VIEW::SetMirror) @ 2608f6001b
+// Deliberate differences: `HIGH_CONTRAST_MODE` is `NORMAL`, `DIMMED` and `HIDDEN`; hidden draws an inactive layer not at all (its net names, drag preview copies and reference images included) except Edge.Cuts, which fades as in dimmed, and except selected, brightened and net-highlighted items, which `GetColor` exempts from high contrast. High contrast dims and hides whole layers, where `GetColor` also hides pads, vias and blind via targets one by one when they don't flash on the active layer, and keeps the points of the active layer bright, which KiCad maps to LAYER_POINTS first. The zone display modes are `SHOW_FILLED`, `SHOW_FRACTURE_BORDERS` (Outline: the fills' outlines as hairlines, found as the edges of the fill triangles that no other triangle shares, without KiCad's fracture cuts) and `SHOW_ZONE_OUTLINE` (Hidden); `SHOW_TRIANGULATION` isn't ported. In Hidden mode a teardrop's outline moves to the zone layer with the others. Zone hatch lines aren't drawn. The presets set layers only, and not KiCad's `GAL_SET::DefaultVisible()` objects for the assembly views: `LayerPreset::flips_board` says which ones KiCad flips the view for and `LayerPreset::active_layer` which layer the assembly views make active, for the caller to apply.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! How the board is shown: high contrast, the active layer, the zone display mode and the side
@@ -28,12 +28,55 @@ pub enum ZoneDisplay {
     Hidden,
 }
 
+/// `HIGH_CONTRAST_MODE`: how layers other than the active one draw. As JSON it is `"normal"`,
+/// `"dimmed"` or `"hidden"`, and `true` (dimmed) or `false` (normal) from older callers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(from = "HighContrastInput")]
+pub enum HighContrast {
+    /// `NORMAL`: every layer in its own colour.
+    #[default]
+    Normal,
+    /// `DIMMED`: inactive layers fade towards the background.
+    Dimmed,
+    /// `HIDDEN`: inactive layers don't draw at all.
+    Hidden,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum HighContrastInput {
+    Flag(bool),
+    Mode(HighContrastMode),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum HighContrastMode {
+    Normal,
+    Dimmed,
+    Hidden,
+}
+
+impl From<HighContrastInput> for HighContrast {
+    fn from(input: HighContrastInput) -> Self {
+        match input {
+            HighContrastInput::Flag(true) | HighContrastInput::Mode(HighContrastMode::Dimmed) => {
+                HighContrast::Dimmed
+            }
+            HighContrastInput::Flag(false) | HighContrastInput::Mode(HighContrastMode::Normal) => {
+                HighContrast::Normal
+            }
+            HighContrastInput::Mode(HighContrastMode::Hidden) => HighContrast::Hidden,
+        }
+    }
+}
+
 /// The view options a frame is drawn with.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ViewOptions {
-    /// `HIGH_CONTRAST_MODE::DIMMED`: layers other than the active one fade towards the
-    /// background.
-    pub high_contrast: bool,
+    /// `HIGH_CONTRAST_MODE`: layers other than the active one fade towards the background
+    /// (`Dimmed`) or don't draw (`Hidden`).
+    pub high_contrast: HighContrast,
     /// The layer being edited: it and its side come to the front (`SetTopLayer`), and high
     /// contrast keeps it bright. `None` is F.Cu, KiCad's default `m_activeLayer`.
     pub active_layer: Option<PcbLayerId>,
@@ -72,12 +115,29 @@ pub enum LayerPreset {
     Copper,
     /// "Inner Copper Layers": `LSET::InternalCuMask()` and Edge.Cuts.
     InnerCopper,
+    /// "No Layers": `LSET()`.
+    NoLayers,
+    /// "Front Assembly View": `LSET::FrontAssembly()` and Edge.Cuts, with F.Silkscreen active.
+    FrontAssembly,
+    /// "Back Assembly View": `LSET::BackAssembly()` and Edge.Cuts, with B.Silkscreen active,
+    /// seen from the back.
+    BackAssembly,
 }
 
 impl LayerPreset {
     /// The preset's `flipBoard`: whether applying it shows the board from the back.
     pub fn flips_board(self) -> bool {
-        self == LayerPreset::Back
+        matches!(self, LayerPreset::Back | LayerPreset::BackAssembly)
+    }
+
+    /// The preset's `activeLayer`, when it names one (the assembly views): the layer applying
+    /// it makes active.
+    pub fn active_layer(self) -> Option<PcbLayerId> {
+        match self {
+            LayerPreset::FrontAssembly => Some(PcbLayerId::F_SILKS),
+            LayerPreset::BackAssembly => Some(PcbLayerId::B_SILKS),
+            _ => None,
+        }
     }
 
     /// The preset's `layers`.
@@ -104,6 +164,19 @@ impl LayerPreset {
         };
         match self {
             LayerPreset::All => LayerSet(u128::MAX),
+            LayerPreset::NoLayers => LayerSet(0),
+            LayerPreset::FrontAssembly => with_edge(LayerSet::from_layers(&[
+                PcbLayerId::F_SILKS,
+                PcbLayerId::F_MASK,
+                PcbLayerId::F_FAB,
+                PcbLayerId::F_CRTYD,
+            ])),
+            LayerPreset::BackAssembly => with_edge(LayerSet::from_layers(&[
+                PcbLayerId::B_SILKS,
+                PcbLayerId::B_MASK,
+                PcbLayerId::B_FAB,
+                PcbLayerId::B_CRTYD,
+            ])),
             LayerPreset::Front => {
                 let mut set = LayerSet::from_layers(&front_tech);
                 set.set(PcbLayerId::F_CU);
@@ -176,7 +249,7 @@ pub(crate) fn is_high_contrast(layer: RenderLayer, active: PcbLayerId) -> bool {
 
 /// The colour a layer's plain items draw in: `color` faded as `GetLayerDim` and `GetColor`
 /// fade it for a net highlight and for high contrast, or `None` when high contrast hides the
-/// layer (an inactive net-name layer).
+/// layer (an inactive net-name layer, or any inactive layer but Edge.Cuts in `Hidden` mode).
 pub(crate) fn layer_color(
     layer: RenderLayer,
     color: Color,
@@ -184,7 +257,16 @@ pub(crate) fn layer_color(
     net_highlight: bool,
     background: Color,
 ) -> Option<Color> {
-    let inactive = opts.high_contrast && !is_high_contrast(layer, opts.active());
+    let inactive =
+        opts.high_contrast != HighContrast::Normal && !is_high_contrast(layer, opts.active());
+    // `pcb_painter.cpp` clears every inactive layer in `HIDDEN` but Edge.Cuts, which mixes with
+    // the background as in `DIMMED`.
+    if inactive
+        && opts.high_contrast == HighContrast::Hidden
+        && layer != RenderLayer::Board(PcbLayerId::EDGE_CUTS)
+    {
+        return None;
+    }
     if let RenderLayer::Bitmap(_) = layer {
         // A reference image's colour can't be mixed, so high contrast lowers its alpha; the net
         // highlight leaves images be.
@@ -280,7 +362,7 @@ mod tests {
     #[test]
     fn high_contrast_fades_inactive_layers_and_hides_their_names() {
         let opts = ViewOptions {
-            high_contrast: true,
+            high_contrast: HighContrast::Dimmed,
             active_layer: Some(PcbLayerId::B_CU),
             ..ViewOptions::default()
         };
@@ -324,5 +406,37 @@ mod tests {
         // A net highlight on top keeps half of that.
         let both = layer_color(RenderLayer::Board(PcbLayerId::F_CU), c, &opts, true, bg).unwrap();
         assert!((both.r - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hidden_high_contrast_draws_only_active_layers() {
+        let opts = ViewOptions {
+            high_contrast: HighContrast::Hidden,
+            active_layer: Some(PcbLayerId::B_CU),
+            ..ViewOptions::default()
+        };
+        let c = Color::WHITE;
+        let bg = Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        let at = |l| layer_color(l, c, &opts, false, bg);
+        assert_eq!(at(RenderLayer::Board(PcbLayerId::B_CU)), Some(c));
+        assert_eq!(at(RenderLayer::PadCopper(PcbLayerId::B_CU)), Some(c));
+        assert_eq!(at(RenderLayer::PadBkNetnames), Some(c));
+        // Everything else draws not at all, reference images included.
+        for hidden in [
+            RenderLayer::Board(PcbLayerId::F_CU),
+            RenderLayer::Zone(PcbLayerId::F_CU),
+            RenderLayer::TrackNetnames(PcbLayerId::F_CU),
+            RenderLayer::Bitmap(PcbLayerId::F_CU),
+        ] {
+            assert_eq!(at(hidden), None, "{hidden:?}");
+        }
+        // Except Edge.Cuts, which mixes with the background at max(factor, 0.3) (pcb_painter.cpp).
+        let edge = at(RenderLayer::Board(PcbLayerId::EDGE_CUTS)).unwrap();
+        assert!((edge.r - 0.3).abs() < 1e-9);
     }
 }
