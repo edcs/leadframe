@@ -856,6 +856,32 @@ impl Replica {
         }
     }
 
+    /// Fits the view to a box in page millimetres, with the margin [`Replica::fit`] leaves.
+    /// The corners may come in either order.
+    pub fn show_box(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> Result<(), String> {
+        let (x1, y1, x2, y2) = (to_iu(x1)?, to_iu(y1)?, to_iu(x2)?, to_iu(y2)?);
+        let bounds = [
+            f64::from(x1.min(x2)),
+            f64::from(y1.min(y2)),
+            f64::from(x1.max(x2)),
+            f64::from(y1.max(y2)),
+        ];
+        let mut camera = Camera::fit(bounds, self.viewport);
+        camera.iu_per_px = camera.iu_per_px.clamp(MIN_IU_PER_PX, MAX_IU_PER_PX);
+        self.camera = camera;
+        self.sync_view();
+        Ok(())
+    }
+
+    /// Hides the ratsnest lines of these nets, by name, and shows every other net's. A name
+    /// the board lacks is kept and does nothing. Their missing connections still count.
+    pub fn set_hidden_nets(&mut self, names: BTreeSet<String>) {
+        if names != self.ratsnest.hidden_nets {
+            self.ratsnest.hidden_nets = names;
+            self.ratsnest_generation += 1;
+        }
+    }
+
     /// The canvas pixel a board point (millimetres) is at.
     pub fn to_screen(&self, x_mm: f64, y_mm: f64) -> Result<[f64; 2], String> {
         let at = Vector2I::new(to_iu(x_mm)?, to_iu(y_mm)?);

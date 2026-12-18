@@ -110,6 +110,45 @@
 		)
 		(embedded_fonts no)
 	)
+	(footprint "lib:R"
+		(layer "F.Cu")
+		(uuid "00000000-0000-4000-8000-000000000014")
+		(at 100 115)
+		(property "Reference" "R4"
+			(at 0 -2.5 0)
+			(layer "F.Fab")
+			(uuid "00000000-0000-4000-8000-000000000015")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(duplicate_pad_numbers_are_jumpers no)
+		(pad "1" smd rect
+			(at -1.5 0)
+			(size 1.5 1.5)
+			(layers "F.Cu")
+			(net "C")
+			(uuid "00000000-0000-4000-8000-000000000016")
+		)
+		(pad "2" smd rect
+			(at 1.5 0)
+			(size 1.5 1.5)
+			(layers "F.Cu")
+			(uuid "00000000-0000-4000-8000-000000000017")
+		)
+		(embedded_fonts no)
+	)
+	(segment
+		(start 112 115)
+		(end 125 115)
+		(width 0.25)
+		(layer "F.Cu")
+		(net "C")
+		(uuid "00000000-0000-4000-8000-000000000018")
+	)
 	(gr_rect
 		(start 90 90)
 		(end 150 120)

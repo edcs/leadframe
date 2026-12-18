@@ -157,6 +157,22 @@ impl Viewer {
         self.replica.fit();
     }
 
+    /// Fits the view to the box from `(x1, y1)` to `(x2, y2)`, in page mm, with a margin.
+    /// Throws for a corner that isn't a finite point on the board.
+    pub fn show_box(&mut self, x1: f64, y1: f64, x2: f64, y2: f64) -> Result<(), JsValue> {
+        self.replica.show_box(x1, y1, x2, y2).map_err(js_error)
+    }
+
+    /// Hides the ratsnest lines of the nets named in a JSON array, and shows every other
+    /// net's; `"[]"` shows them all. A name the board lacks does nothing. The nets' missing
+    /// connections still count. Throws for anything but an array of names.
+    pub fn set_hidden_nets(&mut self, names_json: &str) -> Result<(), JsValue> {
+        let names: std::collections::BTreeSet<String> = serde_json::from_str(names_json)
+            .map_err(|e| JsValue::from_str(&format!("the nets must be an array of names: {e}")))?;
+        self.replica.set_hidden_nets(names);
+        Ok(())
+    }
+
     /// Tells the viewer the canvas is now this many pixels across.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.replica.resize((f64::from(width), f64::from(height)));

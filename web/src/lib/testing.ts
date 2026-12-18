@@ -148,11 +148,24 @@ export class FakeViewer {
     if (filter && !nets.length) throw new Error(`no net is called ${filter}`);
     return { nets };
   }
+  /** The missing connections `unconnected` lists. */
+  unconnectedList: UnconnectedItem[] = [];
   unconnected(net: string | null): UnconnectedItem[] {
     if (net !== null && !this.netList.some((n) => n.name === net)) {
       throw new Error(`no net is called ${net}`);
     }
-    return [];
+    return this.unconnectedList.filter((u) => net === null || u.net === net);
+  }
+  /** Every `set_hidden_nets` argument. */
+  hiddenNets: string[][] = [];
+  set_hidden_nets(json: string) {
+    this.hiddenNets.push(JSON.parse(json) as string[]);
+  }
+  /** Every `show_box` call: x1, y1, x2, y2 in page mm. */
+  boxes: number[][] = [];
+  show_box(x1: number, y1: number, x2: number, y2: number) {
+    this.boxes.push([x1, y1, x2, y2]);
+    this.calls.push('show_box');
   }
   set_selection(json: string) {
     this.selected = JSON.parse(json) as string[];

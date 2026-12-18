@@ -5,9 +5,11 @@
 // KiCad's Local Ratsnest tool: a click on a pad switches its ratsnest lines, a click on a
 // footprint switches all its pads, and a click on nothing puts every pad back. Leaving the tool
 // puts them back too; another tool starting leaves them as they are. The switches live in the
-// viewer, which says what each one does.
+// viewer, which says what each one does. Also how the net list names a missing connection,
+// and the box the view shows it in.
 import { get, writable } from 'svelte/store';
 
+import type { UnconnectedEnd, UnconnectedItem } from './api';
 import type { HitSummary } from './selection';
 
 /** What the tool needs from the viewer. */
@@ -72,4 +74,31 @@ export class LocalRatsnestTool {
     this.viewer.toggle_local_ratsnest(null);
     this.changed();
   }
+}
+
+/** The narrowest a missing connection's view is, in mm: one with both ends on one spot still
+ * shows what is round it. */
+export const MIN_BOX_MM = 5;
+
+/** One end of a missing connection as the list names it: a pad as `REF.PAD`, anything else by
+ * its kind and the start of its id. */
+export function endLabel(end: UnconnectedEnd): string {
+  return end.ref || `${end.kind} ${end.id.slice(0, 8)}`;
+}
+
+/** A missing connection as the list reads it: `U103.1 to SW202.2, 6.45 mm`. */
+export function unconnectedLabel(item: UnconnectedItem): string {
+  return `${endLabel(item.from)} to ${endLabel(item.to)}, ${item.length_mm.toFixed(2)} mm`;
+}
+
+/** The box round both ends of a missing connection, in page mm, as `[x1, y1, x2, y2]`, at
+ * least `MIN_BOX_MM` across each way and centred on the ends. */
+export function unconnectedBox(item: UnconnectedItem): [number, number, number, number] {
+  const a = item.from.position_mm;
+  const b = item.to.position_mm;
+  const cx = (a.x + b.x) / 2;
+  const cy = (a.y + b.y) / 2;
+  const w = Math.max(Math.abs(b.x - a.x), MIN_BOX_MM) / 2;
+  const h = Math.max(Math.abs(b.y - a.y), MIN_BOX_MM) / 2;
+  return [cx - w, cy - h, cx + w, cy + h];
 }

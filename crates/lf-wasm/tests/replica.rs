@@ -1747,3 +1747,48 @@ fn a_switched_part_still_draws_its_drag_lines() {
     assert!(!expected.is_empty());
     assert_eq!(dynamic(&pair.replica), expected);
 }
+
+/// A box shown fills the view, with a margin, about its middle; the corners may come either
+/// way round.
+#[test]
+fn show_box_frames_the_box() {
+    let mut replica = loaded();
+    replica.show_box(130.0, 90.0, 110.0, 80.0).unwrap();
+    let camera = replica.camera();
+    let mm = 1_000_000.0;
+    assert!((camera.center_iu.0 - 120.0 * mm).abs() < 1.0, "{camera:?}");
+    assert!((camera.center_iu.1 - 85.0 * mm).abs() < 1.0, "{camera:?}");
+    // 20 mm across 800 pixels is the tighter fit, with a twentieth each side.
+    assert!(
+        (camera.iu_per_px - 22.0 * mm / 800.0).abs() < 1.0,
+        "{camera:?}"
+    );
+    assert!(replica.show_box(f64::NAN, 0.0, 1.0, 1.0).is_err());
+}
+
+/// Hidden nets go to the renderer with the lines, once per change, and still count.
+#[test]
+fn hidden_nets_hide_lines_but_still_count() {
+    let mut pair = Pair::open(ISSUE16182.0, ISSUE16182.1);
+    let net = pair.replica.ratsnest().lines[0].net.clone();
+    let before = lf_wasm::inspect::nets(&pair.replica, None).unwrap();
+    let generation = pair.replica.ratsnest_generation();
+    let hidden: std::collections::BTreeSet<String> =
+        [net.clone(), "NO_SUCH_NET".to_string()].into();
+    pair.replica.set_hidden_nets(hidden.clone());
+    assert_eq!(pair.replica.ratsnest().hidden_nets, hidden);
+    assert_eq!(pair.replica.ratsnest_generation(), generation + 1);
+    pair.replica.set_hidden_nets(hidden.clone());
+    assert_eq!(
+        pair.replica.ratsnest_generation(),
+        generation + 1,
+        "the same nets"
+    );
+    assert_eq!(lf_wasm::inspect::nets(&pair.replica, None).unwrap(), before);
+    // They last through a snapshot of the board.
+    pair.snapshot();
+    assert_eq!(pair.replica.ratsnest().hidden_nets, hidden);
+    pair.replica.set_hidden_nets(Default::default());
+    assert!(pair.replica.ratsnest().hidden_nets.is_empty());
+    assert_eq!(pair.replica.ratsnest_generation(), generation + 2);
+}

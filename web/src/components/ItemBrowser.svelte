@@ -1,5 +1,9 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+
+  import type { NetInfo } from '../lib/api';
   import type { BoardStore, SearchResults } from '../lib/stores';
+  import UnconnectedList from './UnconnectedList.svelte';
 
   let { store }: { store: BoardStore } = $props();
   const footprints = store.footprints;
@@ -7,15 +11,19 @@
   const selection = store.selection;
   const highlight = store.highlight;
   const revision = store.revision;
+  const hiddenNets = store.hiddenNets;
+  const openNet = store.openNet;
+  const tab = store.browserTab;
+  const onlyUnconnected = store.onlyUnconnected;
+  const browseRequest = store.browseRequest;
 
   const TABS = [
     { id: 'footprints', label: 'Footprints' },
     { id: 'nets', label: 'Nets' },
   ] as const;
-  type Tab = (typeof TABS)[number]['id'];
 
-  let tab = $state<Tab>('footprints');
   let query = $state('');
+  let netsPanel = $state<HTMLElement>();
   const LIMIT = 300;
 
   const sorted = $derived(
@@ -40,6 +48,20 @@
     return () => clearTimeout(timer);
   });
 
+  /** The Nets tab's nets: all, or those with missing connections. */
+  const shownNets = $derived($onlyUnconnected ? $nets.filter((n) => n.unconnected > 0) : $nets);
+
+  // The status bar asked for the missing connections: the search makes way for the Nets tab,
+  // and the focus goes to its first net.
+  let seenRequest = $browseRequest;
+  $effect(() => {
+    if ($browseRequest === seenRequest) return;
+    seenRequest = $browseRequest;
+    query = '';
+    results = null;
+    void tick().then(() => netsPanel?.querySelector<HTMLElement>('ul button')?.focus());
+  });
+
   const status = $derived(
     results
       ? `${results.nets.length} ${results.nets.length === 1 ? 'net' : 'nets'}, ${results.items.length}${results.truncated ? '+' : ''} ${results.items.length === 1 ? 'item' : 'items'} found`
@@ -55,7 +77,7 @@
       : -1;
     if (to < 0) return;
     e.preventDefault();
-    tab = TABS[to].id;
+    tab.set(TABS[to].id);
     (e.currentTarget as HTMLElement).parentElement
       ?.querySelectorAll<HTMLElement>('[role="tab"]')[to]
       ?.focus();
@@ -66,6 +88,10 @@
     store.setHighlight($highlight?.net === name ? null : { net: name });
   }
 
+  function toggleOpen(name: string) {
+    openNet.set($openNet === name ? null : name);
+  }
+
   function clearSearch(e: KeyboardEvent) {
     if (e.key === 'Escape' && query) {
       e.stopPropagation();
@@ -74,14 +100,48 @@
   }
 </script>
 
-{#snippet netRow(name: string, count: string)}
-  <button
-    class:selected={$highlight?.net === name}
-    aria-pressed={$highlight?.net === name}
-    onclick={() => chooseNet(name)}>
-    <span class="ref mono">{name}</span>
-    <span class="value">{count}</span>
-  </button>
+{#snippet netRow(net: NetInfo, key: string)}
+  {@const open = $openNet === net.name && net.unconnected > 0}
+  {@const hidden = $hiddenNets.has(net.name)}
+  <div class="net-row" class:selected={$highlight?.net === net.name}>
+    {#if net.unconnected > 0}
+      <button
+        class="disclose"
+        aria-expanded={open}
+        aria-controls={open ? `${key}-missing` : undefined}
+        aria-label="Missing connections"
+        aria-describedby="{key}-name"
+        title="List the missing connections"
+        onclick={() => toggleOpen(net.name)}>
+        <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M3 1.5 7 5 3 8.5z" /></svg>
+      </button>
+    {:else}
+      <span class="disclose-gap"></span>
+    {/if}
+    <button
+      class="net"
+      aria-pressed={$highlight?.net === net.name}
+      onclick={() => chooseNet(net.name)}>
+      <span class="ref mono" id="{key}-name">{net.name}</span>
+      <span class="value">{net.pads} pads</span>
+      {#if net.unconnected > 0}<span class="missing mono">{net.unconnected} unconnected</span>{/if}
+    </button>
+    <button
+      class="eye"
+      class:off={hidden}
+      aria-pressed={hidden}
+      aria-label="Hide ratsnest lines"
+      aria-describedby="{key}-name"
+      title="Hide ratsnest lines"
+      onclick={() => store.toggleNetHidden(net.name)}>
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+        <path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z" />
+        <circle cx="8" cy="8" r="2" />
+        {#if hidden}<path d="M2.5 13.5 13.5 2.5" />{/if}
+      </svg>
+    </button>
+  </div>
+  {#if open}<UnconnectedList {store} net={net.name} id="{key}-missing" />{/if}
 {/snippet}
 
 <section aria-label="Item browser">
@@ -100,8 +160,8 @@
     <div class="results" role="region" aria-label="Search results">
       <h2>Nets <span class="count mono">{results.nets.length}</span></h2>
       <ul>
-        {#each results.nets.slice(0, LIMIT) as net (net.name)}
-          <li>{@render netRow(net.name, `${net.pads} pads`)}</li>
+        {#each results.nets.slice(0, LIMIT) as net, i (net.name)}
+          <li>{@render netRow(net, `found-net-${i}`)}</li>
         {:else}
           <li class="empty">No net matches.</li>
         {/each}
@@ -134,17 +194,17 @@
         <button
           role="tab"
           id="tab-{t.id}"
-          aria-selected={tab === t.id}
-          aria-controls={tab === t.id ? `panel-${t.id}` : undefined}
-          tabindex={tab === t.id ? 0 : -1}
-          onclick={() => (tab = t.id)}
+          aria-selected={$tab === t.id}
+          aria-controls={$tab === t.id ? `panel-${t.id}` : undefined}
+          tabindex={$tab === t.id ? 0 : -1}
+          onclick={() => tab.set(t.id)}
           onkeydown={(e) => onTabKey(e, i)}>
           {t.label}
           <span class="count mono">{t.id === 'footprints' ? $footprints.length : $nets.length}</span>
         </button>
       {/each}
     </div>
-    {#if tab === 'footprints'}
+    {#if $tab === 'footprints'}
       <div role="tabpanel" id="panel-footprints" aria-labelledby="tab-footprints" class="panel">
         <ul aria-label="Footprints">
           {#each sorted.slice(0, LIMIT) as fp (fp.id)}
@@ -166,15 +226,21 @@
         </ul>
       </div>
     {:else}
-      <div role="tabpanel" id="panel-nets" aria-labelledby="tab-nets" class="panel">
-        <ul aria-label="Nets">
-          {#each $nets.slice(0, LIMIT) as net (net.name)}
-            <li>{@render netRow(net.name, `${net.pads} pads`)}</li>
+      <div role="tabpanel" id="panel-nets" aria-labelledby="tab-nets" class="panel" bind:this={netsPanel}>
+        {#if $onlyUnconnected}
+          <div class="filter">
+            <span>Nets with missing connections</span>
+            <button class="quiet" onclick={() => onlyUnconnected.set(false)}>Show all nets</button>
+          </div>
+        {/if}
+        <ul aria-label={$onlyUnconnected ? 'Nets with missing connections' : 'Nets'}>
+          {#each shownNets.slice(0, LIMIT) as net, i (net.name)}
+            <li>{@render netRow(net, `net-${i}`)}</li>
           {:else}
-            <li class="empty">No nets on this board.</li>
+            <li class="empty">{$onlyUnconnected ? 'No missing connections.' : 'No nets on this board.'}</li>
           {/each}
-          {#if $nets.length > LIMIT}
-            <li class="empty">{$nets.length - LIMIT} more. Search to find them.</li>
+          {#if shownNets.length > LIMIT}
+            <li class="empty">{shownNets.length - LIMIT} more. Search to find them.</li>
           {/if}
         </ul>
       </div>
@@ -282,5 +348,78 @@
   .empty {
     padding: var(--sp-4) var(--sp-5);
     color: var(--text-faint);
+  }
+  .filter {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+    padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-5);
+    border-bottom: 1px solid var(--line);
+    color: var(--text-dim);
+    font-size: var(--text-xs);
+  }
+  .net-row {
+    display: flex;
+    align-items: center;
+  }
+  .net-row:hover {
+    background: var(--bg-hover);
+  }
+  .net-row.selected {
+    background: var(--accent-soft);
+    box-shadow: inset 2px 0 var(--accent);
+  }
+  .net-row button.net {
+    flex: 1;
+    min-width: 0;
+    padding-left: 0;
+  }
+  .net-row button.net:hover {
+    background: transparent;
+  }
+  li .net-row button.disclose,
+  li .net-row button.eye {
+    flex: none;
+    width: 22px;
+    padding: 0;
+    justify-content: center;
+    align-items: center;
+    color: var(--text-faint);
+  }
+  li .net-row button.disclose {
+    margin-left: var(--sp-2);
+  }
+  .disclose-gap {
+    flex: none;
+    width: 22px;
+    margin-left: var(--sp-2);
+  }
+  .disclose svg {
+    fill: currentColor;
+    transition: transform 0.1s;
+  }
+  .disclose[aria-expanded='true'] svg {
+    transform: rotate(90deg);
+  }
+  li .net-row button.eye {
+    margin-right: var(--sp-3);
+  }
+  .eye svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+  }
+  li .net-row button.eye.off {
+    color: var(--warn);
+  }
+  li .net-row button.disclose:hover,
+  li .net-row button.eye:hover {
+    color: var(--text);
+  }
+  .missing {
+    flex: none;
+    margin-left: auto;
+    color: var(--warn);
   }
 </style>
