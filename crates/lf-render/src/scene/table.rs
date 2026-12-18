@@ -1,11 +1,12 @@
-// Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_TEXTBOX* ) and draw( const PCB_TABLE* ) but their text, drawChartSymbols), pcbnew/pcb_table.cpp (DrawBorders, GetCell), pcbnew/pcb_textbox.cpp (TransformTextToPolySet and TransformShapeToPolygon, for a knockout) @ 2608f6001b
-// Deliberate differences: a table's lines in a dashed or dotted style draw solid. A knockout box is its corners filled, with the text cut out; KiCad adds the border's ovals to it, which the border drawn over it covers anyway, and turns a polygonal box by its text angle a second time, which isn't done here. The locked shadow and the selection wash aren't drawn.
+// Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_TEXTBOX* ) and draw( const PCB_TABLE* ) but their text, drawChartSymbols), pcbnew/pcb_table.cpp (DrawBorders, GetCell), pcbnew/pcb_textbox.cpp (TransformTextToPolySet and TransformShapeToPolygon, for a knockout), common/stroke_params.cpp (STROKE_PARAMS::Stroke, for a table's lines) @ 2608f6001b
+// Deliberate differences: a knockout box is its corners filled, with the text cut out; KiCad adds the border's ovals to it, which the border drawn over it covers anyway, and turns a polygonal box by its text angle a second time, which isn't done here. The locked shadow and the selection wash aren't drawn.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Drawing text boxes and tables but their text: a text box's border and its knockout, a
 //! table's borders and its cells, and a drill chart's symbols.
 
 use lf_board::drill_markers::{MarkerPart, build_marker, curated_shape};
+use lf_board::stroke_params::Stroke;
 use lf_board::{BoardItem, DrillChart, Footprint, Table, TableCell, TextBox};
 use lf_geom::Vector2I;
 
@@ -100,12 +101,14 @@ pub(super) fn draw_table(ctx: &Context, sink: &mut Sink, table: &Table, fp: Opti
         };
         draw_text_box(ctx, sink, &cell.text_box, fp, Some(&at));
     }
-    draw_borders(sink, table, fp);
+    draw_borders(ctx, sink, table, fp);
 }
 
-/// `PCB_TABLE::DrawBorders`, each line drawn as `DrawLine` draws it: square ends, the
-/// stroke's width.
-fn draw_borders(sink: &mut Sink, table: &Table, fp: Option<&Footprint>) {
+/// `PCB_TABLE::DrawBorders`, each line drawn as the callback in `draw( const PCB_TABLE* )`
+/// draws it (pcb_painter.cpp:3643-3668): in the stroke's style, `STROKE_PARAMS::Stroke` over
+/// a `SHAPE_SEGMENT` cutting it into dashes and dots, each piece a `DrawLine` with square
+/// ends, the stroke's width. A solid or default style is one `DrawLine`.
+fn draw_borders(ctx: &Context, sink: &mut Sink, table: &Table, fp: Option<&Footprint>) {
     let cols = table.col_count;
     let rows = table.row_count();
     if cols <= 0 || rows <= 0 {
@@ -119,7 +122,7 @@ fn draw_borders(sink: &mut Sink, table: &Table, fp: Option<&Footprint>) {
     let corners = |row: i32, col: i32| {
         cell_at(table, row, col).map(|c| c.text_box.corners_in_sequence(t, draw_angle))
     };
-    let mut lines: Vec<(Vector2I, Vector2I, i32)> = Vec::new();
+    let mut lines: Vec<(Vector2I, Vector2I, &Stroke)> = Vec::new();
 
     for col in 0..cols - 1 {
         for row in 0..rows {
@@ -137,7 +140,7 @@ fn draw_borders(sink: &mut Sink, table: &Table, fp: Option<&Footprint>) {
                 continue;
             }
             if let Some(c) = corners(row, col).filter(|c| c.len() == 4) {
-                lines.push((c[1], c[2], stroke.width));
+                lines.push((c[1], c[2], stroke));
             }
         }
     }
@@ -157,12 +160,12 @@ fn draw_borders(sink: &mut Sink, table: &Table, fp: Option<&Footprint>) {
                 continue;
             }
             if let Some(c) = corners(row, col).filter(|c| c.len() == 4) {
-                lines.push((c[2], c[3], stroke.width));
+                lines.push((c[2], c[3], stroke));
             }
         }
     }
     if table.stroke_external && table.border_stroke.width >= 0 {
-        let w = table.border_stroke.width;
+        let w = &table.border_stroke;
         let corner = |row, col, i: usize| corners(row, col).and_then(|c| c.get(i).copied());
         if let (Some(tl), Some(tr), Some(br), Some(bl)) = (
             corner(0, 0, 0),
@@ -175,9 +178,32 @@ fn draw_borders(sink: &mut Sink, table: &Table, fp: Option<&Footprint>) {
     }
 
     let previous = sink.transform.take();
+    let plot = &ctx.board.design_settings.plot_params;
     sink.draw(RenderLayer::Board(table.layer), |m| {
-        for (a, b, width) in lines {
-            m.add_line(point(a), point(b), f64::from(width));
+        for (a, b, stroke) in lines {
+            let width = f64::from(stroke.width);
+            let pattern = Pattern::new(
+                stroke.style,
+                width,
+                plot.dashed_line_dash_ratio,
+                plot.dashed_line_gap_ratio,
+            );
+            let (a, b) = (point(a), point(b));
+            let Some(pattern) = pattern else {
+                m.add_line(a, b, width);
+                continue;
+            };
+            let mut pieces = Vec::new();
+            pattern.segment(a, b, &mut pieces);
+            for (a, b) in pieces {
+                // `DrawLine` has problems with lines of no length, so a piece that rounds to
+                // one starts a nanometre off (`a+1`).
+                if (a.0.round(), a.1.round()) == (b.0.round(), b.1.round()) {
+                    m.add_line((a.0 + 1.0, a.1 + 1.0), b, width);
+                } else {
+                    m.add_line(a, b, width);
+                }
+            }
         }
     });
     sink.transform = previous;

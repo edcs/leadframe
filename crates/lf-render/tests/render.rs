@@ -606,6 +606,9 @@ fn table_grid_lines() {
     for cell in &mut table.cells {
         cell.text_box.text.text.clear();
     }
+    // The board's table strokes are dashed and dash-dot-dot; this is the lines whole.
+    table.border_stroke.style = lf_board::stroke_params::LineStyle::Solid;
+    table.separators_stroke.style = lf_board::stroke_params::LineStyle::Solid;
     let area = layer_area_mm2(&Scene::build(&board), PcbLayerId::DWGS_USER);
     let outside = 2.0 * 48.0 * 0.15 + 2.0 * 24.5 * 0.15;
     let header = 48.0 * 0.15;
@@ -615,6 +618,58 @@ fn table_grid_lines() {
         "{area} vs {}",
         outside + header + columns
     );
+}
+
+/// A table's borders and separators are cut into dashes in their `STROKE_PARAMS` style, each
+/// piece a `DrawLine` with square ends (`draw( const PCB_TABLE* )`): the kitchen-sink table
+/// with a dashed border draws the dashes' area where it drew the whole lines.
+#[test]
+fn dashed_table_border_draws_dashes() {
+    use lf_board::stroke_params::LineStyle;
+
+    let Some(mut board) = corpus_board("api_kitchen_sink.kicad_pcb") else {
+        return;
+    };
+    let id = uuid("92ad191f-2e6f-469e-907b-17d31887e14d");
+    keep_only(&mut board, |i, _| *i == id);
+    let plot = &board.design_settings.plot_params;
+    let (dash_ratio, gap_ratio) = (plot.dashed_line_dash_ratio, plot.dashed_line_gap_ratio);
+    let Some(BoardItem::Table(table)) = board.item_mut(&id) else {
+        panic!("the table");
+    };
+    for cell in &mut table.cells {
+        cell.text_box.text.text.clear();
+    }
+    // The separators are solid (the board's are dash-dot-dot), the border first solid, then
+    // dashed.
+    table.border_stroke.style = LineStyle::Solid;
+    table.separators_stroke.style = LineStyle::Solid;
+    let solid = layer_area_mm2(&Scene::build(&board), PcbLayerId::DWGS_USER);
+    let Some(BoardItem::Table(table)) = board.item_mut(&id) else {
+        panic!("the table");
+    };
+    let w = f64::from(table.border_stroke.width) / 1e6;
+    table.border_stroke.style = LineStyle::Dash;
+    let dashed = layer_area_mm2(&Scene::build(&board), PcbLayerId::DWGS_USER);
+    // The pattern of a dash of (ratio - 1) widths and a gap of (ratio + 1), each line afresh,
+    // the last dash cut to the line.
+    let (dash, gap) = ((dash_ratio - 1.0) * w, (gap_ratio + 1.0) * w);
+    let drawn = |len: f64| {
+        let mut sum = 0.0;
+        let mut at = 0.0;
+        while at < len {
+            sum += dash.min(len - at);
+            at += dash + gap;
+        }
+        sum
+    };
+    // The border's lines (two of 48 mm, two of 24.5), the header separator (48 mm) and the
+    // header row's two column separators (3.5 mm) take the border's stroke; the rest stays solid.
+    let lines = 3.0 * drawn(48.0) + 2.0 * drawn(24.5) + 2.0 * drawn(3.5);
+    let whole = 3.0 * 48.0 + 2.0 * 24.5 + 2.0 * 3.5;
+    let want = solid - (whole - lines) * w;
+    assert!(dashed < solid - 5.0, "{dashed} vs {solid}");
+    assert!((dashed - want).abs() < 0.02, "{dashed} vs {want}");
 }
 
 /// `draw( PCB_POINT* )` on the point in the kitchen-sink board's first footprint, size 1 mm at
@@ -929,9 +984,20 @@ fn corpus_paths(root: &Path) -> Vec<String> {
 /// marks approximate. Groups and generators, which KiCad draws only when selected, are checked
 /// selected: their boxes change the picture. Constraints hold no geometry and KiCad's view never
 /// holds one (`PCB_DRAW_PANEL_GAL::DisplayBoard` skips them), so there is nothing to draw.
+/// Only where `LEADFRAME_REQUIRE_RENDER` is set (CI's `test` job, once); a plain `cargo test`
+/// skips it. To run it: `LEADFRAME_REQUIRE_RENDER=1 cargo test -j 8 -p lf-render --test render
+/// every_item_type_draws`.
 #[test]
 fn every_item_type_draws() {
     use std::collections::{BTreeMap, BTreeSet};
+
+    // It builds every corpus board's scene, which takes minutes: like the corpus tests, it runs
+    // where the render job asks for the renderer (`LEADFRAME_REQUIRE_RENDER`), once, and not
+    // in a plain `cargo test`.
+    if !std::env::var("LEADFRAME_REQUIRE_RENDER").is_ok_and(|v| !v.is_empty() && v != "0") {
+        println!("skipping: LEADFRAME_REQUIRE_RENDER isn't set, as it is in the render job");
+        return;
+    }
 
     use lf_board::{ItemId, KicadT};
     use lf_render::offscreen::{self, Options, View};
