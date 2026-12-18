@@ -133,7 +133,10 @@ describe('the selection on a live board', () => {
     expect(connection).not.toContain(tracks.items[0].id);
     const summary = get(store.connectionSummary)!;
     expect(summary.count).toBe(connection.length + 1);
+    // The length the press gives is the sum of the Segment Lengths the properties show.
+    const lengths = [tracks.items[0].id, ...connection].map((id) => trackLength(viewer.describe(id, '').geometry) ?? 0);
     expect(summary.length).toBeGreaterThan(0);
+    expect(summary.length).toBeCloseTo(lengths.reduce((a, b) => a + b, 0), 9);
     handleKey(
       { key: 'Escape', ctrlKey: false, metaKey: false, shiftKey: false, target: null, preventDefault() {} },
       store,

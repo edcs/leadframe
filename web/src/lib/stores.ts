@@ -22,7 +22,6 @@ import {
   footprintOf,
   itemTitle,
   PICK_LIMIT,
-  trackLength,
   type Candidates,
   type HitSummary,
 } from './selection';
@@ -100,11 +99,14 @@ export interface ViewerLike {
   describe(id: string, frameJson: string): Described;
   set_selection(idsJson: string): void;
   /** KiCad's Select Connection on the selected items (a JSON array of IDs): the items selected
-   * after the press, those given first. Empty when none of them is a footprint or connected. */
-  expand_connection(idsJson: string): string[];
+   * after the press, those given first, and their tracks' length. No items when none of them is
+   * a footprint, a connected item or a graphic shape off copper. */
+  expand_connection(idsJson: string): Connection;
   /** Select Connection with nothing connected selected: the first copper item under a pixel and
-   * what the press adds to it, that item first; empty when there is none. */
-  select_connection(px: number, py: number): string[];
+   * what the press adds to it, that item first; no items when there is none. */
+  select_connection(px: number, py: number): Connection;
+  /** The items of a JSON array of IDs that the board still has, and their tracks' length. */
+  connection_summary(idsJson: string): Connection;
   set_highlight(json: string): void;
   /** `find_items`: the items matching a query, in a frame (`''` for the page frame). */
   find(queryJson: string, frameJson: string): FoundItems;
@@ -139,6 +141,12 @@ export interface ViewerLike {
   /** Canvas pixels per CSS pixel, so the hit test reaches 5 CSS pixels. */
   set_pixel_ratio(ratio: number): void;
   render(): void;
+}
+
+/** Items selected together, and the summed length of their tracks and arcs, in mm. */
+export interface Connection {
+  items: string[];
+  length_mm: number;
 }
 
 /** What is highlighted in the picture: items brightened, a net, or both. */
@@ -517,8 +525,7 @@ export class BoardStore {
       if (this.describeSelection()) {
         const fp = footprints.find((f) => f.id === id);
         this.selectedAt.set(fp ? { x: fp.x, y: fp.y } : null);
-        // The connection keeps the items the board still has.
-        this.setConnection(get(this.connectionItems));
+        this.pruneConnection(id);
       } else {
         this.select(null);
       }
@@ -625,57 +632,64 @@ export class BoardStore {
     if (get(this.pickChoices) !== null) return;
     const selected = get(this.selection);
     if (selected !== null) {
-      let got: string[] = [];
+      let got: Connection;
       try {
         got = this.viewer.expand_connection(JSON.stringify([selected, ...get(this.connectionItems)]));
-      } catch {
-        // An item the replica no longer has: the change set that took it will tidy up.
+      } catch (e) {
+        // The selection holds only items the board has, as each change set prunes it, so this
+        // is a fault: say so, and leave the selection as it is.
+        console.error('Select Connection failed:', e);
         return;
       }
-      if (got.length > 0) {
-        this.setConnection(got.filter((id) => id !== selected));
+      if (got.items.length > 0) {
+        this.setConnection(selected, got);
         this.invalidate();
         return;
       }
     }
     const at = this.hoverAt;
-    let picked: string[] = [];
+    let picked: Connection = { items: [], length_mm: 0 };
     if (at) {
       try {
         picked = this.viewer.select_connection(at.x, at.y);
-      } catch {
-        picked = [];
+      } catch (e) {
+        console.error('Select Connection failed:', e);
+        return;
       }
     }
-    if (picked.length === 0) {
+    if (picked.items.length === 0) {
       if (selected !== null) this.select(null);
       return;
     }
-    this.select(picked[0]);
-    this.setConnection(picked.slice(1));
+    this.select(picked.items[0]);
+    this.setConnection(picked.items[0], picked);
     this.invalidate();
   }
 
-  /** Sets the items selected with `selection`, less those the board no longer has, works out
-   * what the Properties panel says of them, and draws them all as selected. */
-  private setConnection(ids: string[]): void {
-    const selected = get(this.selection);
-    if (selected === null) return;
-    const kept: string[] = [];
-    let length = 0;
-    for (const id of [selected, ...ids]) {
-      let detail: Described;
-      try {
-        detail = this.viewer.describe(id, '');
-      } catch {
-        continue;
-      }
-      if (id !== selected) kept.push(id);
-      length += trackLength(detail.geometry) ?? 0;
-    }
+  /** Sets the items selected with `selection` from a connection that holds it, with what the
+   * Properties panel says of them, and draws them all as selected. */
+  private setConnection(selected: string, got: Connection): void {
+    const kept = got.items.filter((id) => id !== selected);
     this.connectionItems.set(kept);
-    this.connectionSummary.set(kept.length > 0 ? { count: kept.length + 1, length } : null);
+    this.connectionSummary.set(kept.length > 0 ? { count: kept.length + 1, length: got.length_mm } : null);
     this.showSelection([selected, ...kept]);
+  }
+
+  /** After a change: the connection keeps the items the board still has. */
+  private pruneConnection(selected: string): void {
+    const items = get(this.connectionItems);
+    if (items.length === 0) {
+      this.showSelection([selected]);
+      return;
+    }
+    let kept: Connection;
+    try {
+      kept = this.viewer.connection_summary(JSON.stringify([selected, ...items]));
+    } catch (e) {
+      console.error('The selected connection could not be read again:', e);
+      kept = { items: [selected], length_mm: 0 };
+    }
+    this.setConnection(selected, kept);
   }
 
   // The pointer, frames and the local origin.

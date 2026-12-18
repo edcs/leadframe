@@ -120,6 +120,16 @@ describe('keys', () => {
     expect(get(store.connection)).toEqual([]);
   });
 
+  it('u on a selection it can only give back, as a graphic shape off copper, leaves it', () => {
+    store.select('t');
+    store.pointerAt({ x: 30, y: 40 });
+    viewer.underPointer = ['p'];
+    handleKey(key('u'), store);
+    expect(get(store.selection)).toBe('t');
+    expect(get(store.connection)).toEqual([]);
+    expect(viewer.pointerConnections).toEqual([]);
+  });
+
   it('u in a text field types a u', () => {
     store.select('t');
     for (const tagName of ['INPUT', 'TEXTAREA']) {

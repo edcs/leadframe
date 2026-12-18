@@ -189,20 +189,27 @@ export class FakeViewer {
     this.selected = JSON.parse(json) as string[];
   }
   /** What `expand_connection` answers for the ids given; by default, the ids themselves.
-   * Every call's ids, and every `select_connection` pixel. */
+   * Every call's ids, and every `select_connection` pixel. Each track is 1 mm long. */
   expandWith: (ids: string[]) => string[] = (ids) => ids;
   expansions: string[][] = [];
+  private connection(items: string[]) {
+    return { items, length_mm: items.filter((id) => this.others[id]?.kind === 'track').length };
+  }
   expand_connection(idsJson: string) {
     const ids = JSON.parse(idsJson) as string[];
     this.expansions.push(ids);
-    return this.expandWith(ids);
+    return this.connection(this.expandWith(ids));
   }
   /** What `select_connection` answers: the copper under the pointer and what the press adds. */
   underPointer: string[] = [];
   pointerConnections: [number, number][] = [];
   select_connection(px: number, py: number) {
     this.pointerConnections.push([px, py]);
-    return this.underPointer;
+    return this.connection(this.underPointer);
+  }
+  connection_summary(idsJson: string) {
+    const ids = JSON.parse(idsJson) as string[];
+    return this.connection(ids.filter((id) => id in this.others || this.footprintList.some((f) => f.id === id)));
   }
   set_highlight(json: string) {
     if (this.throwOnHighlight && json !== 'null') throw new Error('no such item');

@@ -10,9 +10,9 @@
 use lf_board::{Board, BoardItem, ItemId, Kiid, PcbLayerId};
 use lf_geom::{EdaAngle, Vector2I};
 use lf_inspect::{
-    Frame, GeometryOptions, HitOptions, MeasureError, MeasureTarget, PointMm, Query, QueryError,
-    ResolvedFrame, SelectOptions, item_net, item_properties, kind_name, missing_connections,
-    net_list_with, unconnected_item,
+    Frame, Geometry, GeometryOptions, HitOptions, MeasureError, MeasureTarget, PointMm, Query,
+    QueryError, ResolvedFrame, SelectOptions, item_geometry, item_net, item_properties, kind_name,
+    missing_connections, net_list_with, unconnected_item,
 };
 use lf_render::{Emphasis, HighContrast, LayerPreset, RatsnestMode, ViewOptions, ZoneDisplay};
 use serde::Deserialize;
@@ -649,20 +649,47 @@ fn ids_of(board: &Board, json: &str) -> Result<Vec<ItemId>, String> {
     names.iter().map(|n| resolve(board, n)).collect()
 }
 
-/// Select Connection (`U`) on the selection `ids`: the items selected after the press, those
-/// given first. Empty when none of them is a footprint or a connected item.
-pub fn expand_connection(replica: &Replica, ids: &str) -> Result<Vec<String>, String> {
+/// `{items, length_mm}`: the items, as IDs, and the summed length of their tracks and arcs, the
+/// Segment Length `describe` gives each.
+fn connection(replica: &Replica, items: &[ItemId]) -> Value {
+    let board = replica.board();
+    let page = Frame::default().resolve(board);
+    let length: f64 = items
+        .iter()
+        .filter(|id| {
+            matches!(
+                board.item(id),
+                Some(BoardItem::Track(_) | BoardItem::Arc(_))
+            )
+        })
+        .filter_map(|id| item_geometry(board, id, &page, &GeometryOptions::default()))
+        .filter_map(|g| match g {
+            Geometry::Segment { length_mm, .. } | Geometry::Arc { length_mm, .. } => length_mm,
+            _ => None,
+        })
+        .sum();
+    json!({
+        "items": items.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "length_mm": length,
+    })
+}
+
+/// Select Connection (`U`) on the selection `ids`: `{items, length_mm}`, the items selected
+/// after the press, those given first, and the length of their tracks. No items when none of
+/// them is a footprint, a connected item or a graphic shape off copper.
+pub fn expand_connection(replica: &Replica, ids: &str) -> Result<Value, String> {
     let board = replica.board();
     let ids = ids_of(board, ids)?;
     let got = lf_connectivity::expand_connection(board, replica.connectivity(), &ids);
-    Ok(got.iter().map(ToString::to_string).collect())
+    Ok(connection(replica, &got))
 }
 
-/// Select Connection (`U`) with nothing connected selected: the first connected item under a
-/// canvas pixel, then what the press adds to it. Empty when there is none.
-pub fn select_connection(replica: &Replica, px: f64, py: f64) -> Result<Vec<String>, String> {
+/// Select Connection (`U`) with nothing connected selected: `{items, length_mm}`, the first
+/// connected item under a canvas pixel, then what the press adds to it. No items when there is
+/// none.
+pub fn select_connection(replica: &Replica, px: f64, py: f64) -> Result<Value, String> {
     if !px.is_finite() || !py.is_finite() {
-        return Ok(Vec::new());
+        return Ok(connection(replica, &[]));
     }
     let board = replica.board();
     let at = board_point(replica, px, py)?;
@@ -675,7 +702,19 @@ pub fn select_connection(replica: &Replica, px: f64, py: f64) -> Result<Vec<Stri
         .map(|hit| hit.id)
         .collect();
     let got = lf_connectivity::select_connection(board, replica.connectivity(), &under);
-    Ok(got.iter().map(ToString::to_string).collect())
+    Ok(connection(replica, &got))
+}
+
+/// `{items, length_mm}` for the items of `ids` the board still has.
+pub fn connection_summary(replica: &Replica, ids: &str) -> Result<Value, String> {
+    let names: Vec<String> =
+        serde_json::from_str(ids).map_err(|e| format!("the selection is an array of IDs: {e}"))?;
+    let board = replica.board();
+    let kept: Vec<ItemId> = names
+        .iter()
+        .filter_map(|n| resolve(board, n).ok())
+        .collect();
+    Ok(connection(replica, &kept))
 }
 
 /// Selects these items, by UUID or footprint reference (a JSON array of strings).
