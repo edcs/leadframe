@@ -1,5 +1,5 @@
-// Ported from KiCad: libs/kimath/include/geometry/seg.h, libs/kimath/src/geometry/seg.cpp (Intersect, intersects, checkCollinearOverlap, Contains, SquaredDistance, LineProject, NearestPoint, Collide, ApproxCollinear, mutualDistanceSquared) @ 2608f6001b
-// Deliberate differences: only the queries a dimension's knockout needs, and `Intersect` only for segments, not lines, with their end points counted. Cross and dot products are worked in 128 bits, where the C++ works in 64 and could overflow on coordinates near the ends of the `int` range; the sum in the middle of a collinear overlap is worked in 64 bits for the same reason. A point past the `int` range is clamped back into it. `NearestPoint` and the mutual distances are worked in 128 bits too, so a segment spanning the `int` range keeps its answer where the C++ wraps; `Collide` leaves out the distance it reports.
+// Ported from KiCad: libs/kimath/include/geometry/seg.h, libs/kimath/src/geometry/seg.cpp (Intersect, IntersectLines, Side, intersects, checkCollinearOverlap, Contains, SquaredDistance, LineProject, NearestPoint, Collide, ApproxCollinear, mutualDistanceSquared) @ 2608f6001b
+// Deliberate differences: only the queries the ports here need, with the end points of segments counted. Cross and dot products are worked in 128 bits, where the C++ works in 64 and could overflow on coordinates near the ends of the `int` range; the sum in the middle of a collinear overlap is worked in 64 bits for the same reason. A point past the `int` range is clamped back into it. `NearestPoint` and the mutual distances are worked in 128 bits too, so a segment spanning the `int` range keeps its answer where the C++ wraps; `Collide` leaves out the distance it reports.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `SEG`: a line segment between two points.
@@ -107,6 +107,23 @@ fn rescale_wide(n: i128, v: i128, d: i128) -> i128 {
     i128::from(rescale(clamp(n), clamp(v), clamp(d)))
 }
 
+/// The point `param / determinant` of the way along `dir` from `start`, when it fits.
+fn crossing_point(
+    start: Vector2I,
+    dir: (i128, i128),
+    param: i128,
+    determinant: i128,
+) -> Option<Vector2I> {
+    let start = wide(start);
+    let x = start.0 + rescale_wide(param, dir.0, determinant);
+    let y = start.1 + rescale_wide(param, dir.1, determinant);
+    let range = i128::from(i32::MIN)..=i128::from(i32::MAX);
+    if !range.contains(&x) || !range.contains(&y) {
+        return None;
+    }
+    Some(Vector2I::new(x as i32, y as i32))
+}
+
 impl Seg {
     pub const fn new(a: Vector2I, b: Vector2I) -> Seg {
         Seg { a, b }
@@ -115,6 +132,38 @@ impl Seg {
     /// `Intersect( aSeg, false, false )`: where this segment crosses `other`, if it does.
     pub fn intersect(&self, other: &Seg) -> Option<Vector2I> {
         self.intersects(other)
+    }
+
+    /// `IntersectLines`: where the line through this segment crosses the one through `other`.
+    pub fn intersect_lines(&self, other: &Seg) -> Option<Vector2I> {
+        let sub = |p: Vector2I, q: Vector2I| {
+            let (p, q) = (wide(p), wide(q));
+            (p.0 - q.0, p.1 - q.1)
+        };
+        let dir1 = sub(self.b, self.a);
+        let dir2 = sub(other.b, other.a);
+        let offset = sub(other.a, self.a);
+        let determinant = cross(dir2, dir1);
+        if determinant == 0 {
+            if cross(dir1, offset) != 0 {
+                return None;
+            }
+            // Any point of the line will do; KiCad takes one between the two starts.
+            return Some(if other.a == other.b {
+                other.a
+            } else if self.a == self.b {
+                self.a
+            } else {
+                (self.a + other.a).div_round(2.0)
+            });
+        }
+        crossing_point(other.a, dir2, cross(dir1, offset), determinant)
+    }
+
+    /// `Side`: 1 to the right of the line as y points down, -1 to the left, 0 on it.
+    pub fn side(&self, p: Vector2I) -> i32 {
+        let ((ax, ay), (bx, by), (px, py)) = (wide(self.a), wide(self.b), wide(p));
+        cross((bx - ax, by - ay), (px - ax, py - ay)).signum() as i32
     }
 
     /// `intersects( aSeg, false, false )`: where this segment meets `other`.
@@ -164,14 +213,7 @@ impl Seg {
             return None;
         }
 
-        let start = wide(other.a);
-        let x = start.0 + rescale_wide(param1_num, dir2.0, determinant);
-        let y = start.1 + rescale_wide(param1_num, dir2.1, determinant);
-        let range = i128::from(i32::MIN)..=i128::from(i32::MAX);
-        if !range.contains(&x) || !range.contains(&y) {
-            return None;
-        }
-        Some(Vector2I::new(x as i32, y as i32))
+        crossing_point(other.a, dir2, param1_num, determinant)
     }
 
     /// `checkCollinearOverlap( aSeg, useXAxis, false, ... )`.

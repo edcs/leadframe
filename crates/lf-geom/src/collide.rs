@@ -48,6 +48,11 @@ pub enum Shape {
 }
 
 impl Outline {
+    /// The outline's points, each arc cut into its polyline.
+    pub fn points(&self) -> &[Vector2I] {
+        &self.chain.points
+    }
+
     /// What `SHAPE_LINE_CHAIN::Append( SHAPE_ARC )` makes of each arc of `chain`: a polyline
     /// of its points, with the arc kept beside it.
     fn new(chain: &ShapeLineChain, close: bool) -> Outline {

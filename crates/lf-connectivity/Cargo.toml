@@ -1,0 +1,15 @@
+[package]
+name = "lf-connectivity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+lf-board = { path = "../lf-board" }
+lf-geom = { path = "../lf-geom" }
+rustc-hash = "2.1.4"
+
+[dev-dependencies]
+lf-pcb-io = { path = "../lf-pcb-io" }

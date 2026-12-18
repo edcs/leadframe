@@ -213,9 +213,10 @@ fn a_track_and_an_arc_are_a_segment_and_an_arc() {
 }
 
 #[test]
-fn only_copper_items_on_copper_layers_have_a_shape() {
+fn only_copper_items_have_a_shape() {
     let track = BoardItem::Track(Track::default());
-    assert!(effective_shape(&board(), &track, None, PcbLayerId::F_MASK, Flash::Always).is_none());
+    let none = PcbLayerId::UNDEFINED;
+    assert!(effective_shape(&board(), &track, None, none, Flash::Always).is_none());
     assert!(effective_shape(&board(), &track, None, F_CU, Flash::Always).is_some());
     let zone = BoardItem::Zone(Box::default());
     assert!(effective_shape(&board(), &zone, None, F_CU, Flash::Always).is_none());
@@ -720,4 +721,201 @@ fn shapes_at_the_edge_of_the_range_do_not_overflow() {
     // An unfilled rectangle is its outline.
     assert!(shape.collides_point(v(far - 3 * MM / 2, far)));
     assert!(!shape.collides_point(v(far - 3 * MM / 2, far - 3 * MM / 2)));
+}
+
+/// A board with the solder mask expansion `expansion`.
+fn mask_board(expansion: i32) -> Board {
+    let mut board = board();
+    board.design_settings.solder_mask_expansion = expansion;
+    board
+}
+
+fn mask_shape(expansion: i32, item: &BoardItem, flash: Flash) -> Shape {
+    effective_shape(
+        &mask_board(expansion),
+        item,
+        None,
+        PcbLayerId::F_MASK,
+        flash,
+    )
+    .expect("the item has an opening")
+}
+
+/// How far the shape reaches along +X from the origin, to 100 nm.
+fn reach(shape: &Shape) -> i32 {
+    let (mut lo, mut hi) = (0, 10 * MM);
+    while hi - lo > 100 {
+        let mid = lo + (hi - lo) / 2;
+        if shape.collides_point(v(mid, 0)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+#[test]
+fn tracks_arcs_and_vias_widen_on_the_mask() {
+    let mut track = Track::default();
+    track.end = v(MM, 0);
+    track.width = 200_000;
+    let width = |expansion, track: &Track| match mask_shape(
+        expansion,
+        &BoardItem::Track(track.clone()),
+        Flash::Never,
+    ) {
+        Shape::Segment { width, .. } => width,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(width(50_000, &track), 300_000);
+    // Never less than nothing.
+    assert_eq!(width(-500_000, &track), 0);
+    track.solder_mask_margin = Some(10_000);
+    assert_eq!(width(50_000, &track), 220_000);
+
+    let mut arc = Arc::default();
+    arc.track = track;
+    arc.mid = v(MM / 2, MM / 2);
+    let shape = mask_shape(50_000, &BoardItem::Arc(arc), Flash::Never);
+    assert!(
+        matches!(shape, Shape::Arc { width: 220_000, .. }),
+        "{shape:?}"
+    );
+
+    let via = BoardItem::Via(Box::new(via(600_000, 300_000)));
+    let radius = |expansion, flash| match mask_shape(expansion, &via, flash) {
+        Shape::Circle(c) => c.radius,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(radius(50_000, Flash::Always), 350_000);
+    assert_eq!(radius(-MM, Flash::Always), 0);
+    // The hole has no expansion.
+    assert_eq!(radius(50_000, Flash::Never), 150_000);
+}
+
+#[test]
+fn a_vias_mask_takes_the_width_of_its_side() {
+    let mut via = via(600_000, 300_000);
+    via.padstack
+        .set_mode(lf_board::PadstackMode::FrontInnerBack);
+    via.set_width(F_CU, 600_000);
+    via.set_width(IN1_CU, 400_000);
+    via.set_width(B_CU, 800_000);
+    let item = BoardItem::Via(Box::new(via));
+    let radius = |layer| match shape_of(item.clone(), layer, Flash::Always) {
+        Shape::Circle(c) => c.radius,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(radius(PcbLayerId::F_MASK), 300_000);
+    assert_eq!(radius(PcbLayerId::B_MASK), 400_000);
+    assert_eq!(radius(PcbLayerId::USER_1), 200_000);
+}
+
+#[test]
+fn a_shapes_body_keeps_its_width_on_the_mask_and_its_endings_grow() {
+    let mut line = PcbShape::default();
+    line.layer = F_CU;
+    line.end = v(MM, 0);
+    line.stroke.width = 200_000;
+    line.has_solder_mask = true;
+    let bottom = |line: &PcbShape| {
+        let item = BoardItem::Shape(Box::new(line.clone()));
+        mask_shape(50_000, &item, Flash::Never)
+            .bbox()
+            .expect("a box")
+            .bottom()
+    };
+    assert_eq!(bottom(&line), 100_000);
+    line.end_ending.style = lf_board::LineEndingStyle::ArrowOpen;
+    line.end_ending.length = 300_000;
+    line.end_ending.width = 300_000;
+    let with_mask = bottom(&line);
+    line.has_solder_mask = false;
+    assert_eq!(with_mask - bottom(&line), 50_000);
+
+    // A closed arrow cuts the body back, and the body still keeps its own width.
+    line.has_solder_mask = true;
+    line.end_ending.style = lf_board::LineEndingStyle::Arrow;
+    let body = parts(mask_shape(
+        50_000,
+        &BoardItem::Shape(Box::new(line)),
+        Flash::Never,
+    ));
+    match &body[0] {
+        Shape::Segment { seg, width } => {
+            assert!(seg.b.x < MM, "{seg:?}");
+            assert_eq!(*width, 200_000);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_pads_mask_opening_is_its_shape_grown() {
+    for shape in [
+        PadShape::Circle,
+        PadShape::Oval,
+        PadShape::Rectangle,
+        PadShape::Trapezoid,
+        PadShape::RoundRect,
+        PadShape::ChamferedRect,
+        PadShape::Custom,
+    ] {
+        let size = if shape == PadShape::Circle {
+            v(MM, MM)
+        } else {
+            v(MM, 600_000)
+        };
+        let item = BoardItem::Pad(Box::new(smd_pad(shape, size)));
+        let copper = reach(&shape_of(item.clone(), F_CU, Flash::Always));
+        assert!((copper - 500_000).abs() <= 100, "{shape:?}: {copper}");
+        // No expansion gives the copper's own shape.
+        assert_eq!(reach(&mask_shape(0, &item, Flash::Always)), copper);
+        // Round parts are cut on the outside, so they may pass by the maximum error.
+        let grown = reach(&mask_shape(100_000, &item, Flash::Always)) - copper;
+        assert!(
+            (99_900..=100_100 + MAX_ERROR).contains(&grown),
+            "{shape:?} grew {grown}"
+        );
+        if shape != PadShape::Custom {
+            let shrunk = copper - reach(&mask_shape(-100_000, &item, Flash::Always));
+            assert!(
+                (99_900 - MAX_ERROR..=100_100).contains(&shrunk),
+                "{shape:?} shrank {shrunk}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_custom_pads_primitives_grow_on_the_mask() {
+    let mut pad = smd_pad(PadShape::Custom, v(200_000, 200_000));
+    let mut line = PcbShape::default();
+    line.end = v(2 * MM, 0);
+    line.stroke.width = 100_000;
+    pad.padstack.add_primitive(
+        PadPrimitive {
+            shape: line,
+            is_proxy_item: false,
+        },
+        F_CU,
+    );
+    let item = BoardItem::Pad(Box::new(pad));
+    assert!((reach(&shape_of(item.clone(), F_CU, Flash::Always)) - 2_050_000).abs() <= 100);
+    let grown = reach(&mask_shape(100_000, &item, Flash::Always));
+    assert!((grown - 2_155_000).abs() <= 100, "{grown}");
+}
+
+#[test]
+fn on_edge_cuts_a_pad_is_its_hole() {
+    let mut pth = Pad::default();
+    pth.padstack.set_size(v(2 * MM, 2 * MM), F_CU);
+    pth.padstack.drill.size = v(MM, MM);
+    let edge = |pad: &Pad| {
+        let item = BoardItem::Pad(Box::new(pad.clone()));
+        parts(shape_of(item, PcbLayerId::EDGE_CUTS, Flash::Always))
+    };
+    assert!(matches!(edge(&pth)[..], [Shape::Segment { width: MM, .. }]));
+    assert!(edge(&smd_pad(PadShape::Circle, v(MM, MM))).is_empty());
 }

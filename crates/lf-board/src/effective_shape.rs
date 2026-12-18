@@ -1,11 +1,12 @@
-// Ported from KiCad: pcbnew/pad.cpp (PAD::GetEffectiveShape, PAD::BuildEffectiveShapes, PAD::buildEffectiveShape), pcbnew/pcb_track.cpp (PCB_TRACK::GetEffectiveShape, PCB_VIA::GetEffectiveShape, PCB_ARC::GetEffectiveShape, PCB_VIA::GetDrillValue), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetEffectiveShape), common/eda_shape.cpp (EDA_SHAPE::makeEffectiveShapes, GetRadius, CalcArcAngles, GetArcAngle, buildBezierToSegmentsPointsList, buildShapeEllipse), libs/kimath/src/geometry/roundrect.cpp (ROUNDRECT::TransformToPolygon) @ 2608f6001b
-// Deliberate differences: only copper layers are built. A solder mask layer would need the mask expansion, and a pad on `Edge_Cuts` gives its hole, which the connectivity engine never asks for; both answer `None`, as does `UNDEFINED_LAYER`, whose via diameter needs the board's copper count. `Flash::Default` is not ported: a caller asks `pad_flashes` or `via_flashes` and passes `Always` or `Never`. A pad is given the layer it is asked about, where KiCad builds one shape per unique layer of the padstack and maps the layer to it; `PADSTACK::CopperLayer` does the same mapping inside every accessor. A via with no drill of its own takes the drill of its net's first class that sets one, then the default class's, from the classes and `add_net` assignments the board file carries (an old board); a class that only the project file holds (`.kicad_pro`) is not known to the board, so it is not seen. The maximum error is the board's own (`legacy.max_error`). A pad's size and `IsRound` read the board frame through the footprint's transform, and its corner radius the library frame, as `PAD::GetSize` and `PADSTACK::RoundRectRadius` do. A shape's width isn't scaled by a footprint (`fpScaleLinear`), a custom pad's primitives included, and those primitives get no line endings, as `MakeEffectiveShapes` has none. The fill of a rounded rectangle shape is cut at the error a chain cuts its arcs to, where `ROUNDRECT::TransformToPolygon` cuts it at a fifth of the board's error. A shape's arc centre is worked out from its three points where KiCad keeps the one it computed at load.
+// Ported from KiCad: pcbnew/pad.cpp (PAD::GetEffectiveShape, PAD::getMaskShape, PAD::BuildEffectiveShapes, PAD::buildEffectiveShape), pcbnew/pcb_track.cpp (PCB_TRACK::GetEffectiveShape, PCB_VIA::GetEffectiveShape, PCB_ARC::GetEffectiveShape, PCB_VIA::GetDrillValue), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetEffectiveShape), common/eda_shape.cpp (EDA_SHAPE::makeEffectiveShapes, GetRadius, CalcArcAngles, GetArcAngle, buildBezierToSegmentsPointsList, buildShapeEllipse), libs/kimath/src/geometry/roundrect.cpp (ROUNDRECT::TransformToPolygon) @ 2608f6001b
+// Deliberate differences: `UNDEFINED_LAYER` answers `None`, as no caller here needs a shape for every layer at once, and so does an item that can't be connected. A custom pad's mask opening isn't merged into one polygon, inflated and fractured, as there is no polygon clipper here: each of its shapes is widened by the expansion and the maximum error, which covers the same area to within that error, and an expansion below minus the maximum error, which KiCad shrinks the polygon by, leaves the opening as large as the copper. `Flash::Default` is not ported: a caller asks `pad_flashes` or `via_flashes` and passes `Always` or `Never`. A pad is given the layer it is asked about, where KiCad builds one shape per unique layer of the padstack and maps the layer to it; `PADSTACK::CopperLayer` does the same mapping inside every accessor. A via with no drill of its own takes the drill of its net's first class that sets one, then the default class's, from the classes and `add_net` assignments the board file carries (an old board); a class that only the project file holds (`.kicad_pro`) is not known to the board, so it is not seen. The maximum error is the board's own (`legacy.max_error`). A pad's size and `IsRound` read the board frame through the footprint's transform, and its corner radius the library frame, as `PAD::GetSize` and `PADSTACK::RoundRectRadius` do. A shape's width isn't scaled by a footprint (`fpScaleLinear`), a custom pad's primitives included, and those primitives get no line endings, as `MakeEffectiveShapes` has none. The fill of a rounded rectangle shape is cut at the error a chain cuts its arcs to, where `ROUNDRECT::TransformToPolygon` cuts it at a fifth of the board's error. A shape's arc centre is worked out from its three points where KiCad keeps the one it computed at load.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The copper of a pad, track, arc, via or copper shape, as the shapes KiCad's connectivity
-//! tests for contact.
+//! What a pad, track, arc, via or copper shape covers on each of its layers, as the shapes
+//! KiCad's connectivity tests for contact.
 
 use lf_geom::arc::{angle_of_vector, calc_arc_center};
+use lf_geom::shape_polygon::ArcError;
 use lf_geom::{
     BezierPoly, Box2I, Circle, EdaAngle, Seg, Shape, ShapeArc, ShapeEllipse, ShapeLineChain,
     TransformTrs, Vector2I, arc_from_center, arc_is_effective_line, ki_round, mm_to_iu,
@@ -14,12 +15,16 @@ use lf_geom::{
 
 use crate::Shape as PcbShape;
 use crate::net_settings::NetSettings as NetClassSettings;
-use crate::pad_shape::{effective_hole_segment, is_round, round_rect_radius, shape_pos};
+use crate::pad_shape::{
+    PadPolygon, effective_hole_segment, is_round, round_rect_radius, shape_pos,
+    solder_mask_expansion, transform_shape_to_polygon,
+};
 use crate::padstack::PadShape;
 use crate::pcb_shape::FillMode;
 use crate::pcb_track::is_copper_layer;
 use crate::shape_line_endings::shapes_with_line_endings;
-use crate::{Board, BoardItem, Footprint, Pad, PadAttrib, PcbLayerId, ShapeKind, Via};
+use crate::solder_mask::is_solder_mask_layer;
+use crate::{Board, BoardItem, Footprint, Pad, PadAttrib, PcbLayerId, ShapeKind, Track, Via};
 
 /// `FLASHING`, without the `DEFAULT` that asks `FlashLayer`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,13 +33,20 @@ pub enum Flash {
     Never,
 }
 
-/// The copper of a pad, track, arc, via or copper shape on `layer`; `None` for anything else.
+/// What a pad, track, arc, via or copper shape covers on `layer`; `None` for anything else.
+///
+/// On a solder mask layer that is the opening: the copper widened by the item's mask expansion,
+/// which `GetSolderMaskExpansion` takes from the item, then a pad's footprint, then the board.
+/// A shape's own outline isn't widened, only its line endings, which is what KiCad does. On
+/// `Edge.Cuts` a pad is its hole, or nothing when it has none. On any other layer an item
+/// covers what it does on copper, a padstack giving the shape of the side the layer is on. No
+/// layer is checked against the item's own.
 ///
 /// `fp` is a pad's footprint, whose transform moves the pad; it is not read for any other
 /// item. A footprint's own copper graphic is built from its library-frame geometry and is not
 /// moved by the footprint's transform. With `Flash::Never`, a plated pad or a via gives its
-/// hole. The maximum error is the board's, and a via with no drill of its own takes the
-/// default net class's.
+/// hole, with no expansion on a mask layer. The maximum error is the board's, and a via with no
+/// drill of its own takes the default net class's.
 pub fn effective_shape(
     board: &Board,
     item: &BoardItem,
@@ -42,38 +54,53 @@ pub fn effective_shape(
     layer: PcbLayerId,
     flash: Flash,
 ) -> Option<Shape> {
-    if !is_copper_layer(layer) {
+    if layer.0 < 0 {
         return None;
     }
     let max_error = board.design_settings.legacy.max_error;
+    let on_mask = is_solder_mask_layer(layer);
+    // A track's width, or its mask opening's.
+    let width = |t: &Track| {
+        if on_mask {
+            t.width
+                .saturating_add(t.solder_mask_expansion(board).saturating_mul(2))
+        } else {
+            t.width
+        }
+    };
     match item {
-        BoardItem::Pad(pad) => Some(pad_effective_shape(
-            pad,
-            fp.map(|f| &f.transform),
-            layer,
-            flash,
-            max_error,
-        )),
+        BoardItem::Pad(pad) => Some(pad_effective_shape(board, pad, fp, layer, flash)),
         BoardItem::Track(t) => Some(Shape::Segment {
             seg: Seg::new(t.start, t.end),
-            width: t.width,
+            width: width(t),
         }),
         BoardItem::Arc(a) => Some(arc_effective_shape(
             a.track.start,
             a.mid,
             a.track.end,
-            a.track.width,
+            width(&a.track),
         )),
         BoardItem::Via(via) => Some(via_effective_shape(board, via, item.net(), layer, flash)),
-        BoardItem::Shape(s) if is_copper_layer(s.layer) => Some(Shape::Compound(
-            shapes_with_line_endings(s, s.width(None), max_error),
-        )),
+        BoardItem::Shape(s) if is_copper_layer(s.layer) => {
+            let mut width = s.width(None);
+            if on_mask && s.has_solder_mask {
+                width = width.saturating_add(s.solder_mask_expansion(board).saturating_mul(2));
+            }
+            Some(Shape::Compound(shapes_with_line_endings(
+                s, width, max_error,
+            )))
+        }
         _ => None,
     }
 }
 
 /// `PCB_ARC::GetEffectiveShape`.
-fn arc_effective_shape(start: Vector2I, mid: Vector2I, end: Vector2I, width: i32) -> Shape {
+pub(crate) fn arc_effective_shape(
+    start: Vector2I,
+    mid: Vector2I,
+    end: Vector2I,
+    width: i32,
+) -> Shape {
     let arc = ShapeArc {
         start,
         mid,
@@ -90,7 +117,7 @@ fn arc_effective_shape(start: Vector2I, mid: Vector2I, end: Vector2I, width: i32
     }
 }
 
-/// `PCB_VIA::GetEffectiveShape` on a copper layer: the ring's circle, or the hole's.
+/// `PCB_VIA::GetEffectiveShape`: the circle of the ring or the mask opening, or the hole's.
 fn via_effective_shape(
     board: &Board,
     via: &Via,
@@ -99,8 +126,16 @@ fn via_effective_shape(
     flash: Flash,
 ) -> Shape {
     let diameter = match flash {
-        Flash::Always => via.width(layer),
-        // As `GetDrillValue` reads it, with the net's class.
+        Flash::Always => {
+            let width = via.width(via.padstack.effective_layer_for(layer));
+            if is_solder_mask_layer(layer) {
+                width.saturating_add(via.solder_mask_expansion(board).saturating_mul(2))
+            } else {
+                width
+            }
+        }
+        // As `GetDrillValue` reads it: the net's class is asked only when the via has no drill.
+        Flash::Never if via.drill() > 0 => via.drill(),
         Flash::Never => via.drill_value(net_class_drills(board, net)),
     };
     Shape::Circle(Circle::new(via.position, diameter / 2))
@@ -144,22 +179,131 @@ fn net_class_drills(board: &Board, net: Option<&str>) -> (Option<i32>, Option<i3
     (pick(|c| c.via_drill), pick(|c| c.microvia_drill))
 }
 
-/// `PAD::GetEffectiveShape` on a copper layer.
+/// `PAD::GetEffectiveShape`.
 fn pad_effective_shape(
+    board: &Board,
+    pad: &Pad,
+    fp: Option<&Footprint>,
+    layer: PcbLayerId,
+    flash: Flash,
+) -> Shape {
+    let transform = fp.map(|f| &f.transform);
+    let plated = pad.attribute() == PadAttrib::Pth;
+    let hole = || {
+        let (a, b, width) = effective_hole_segment(pad, transform);
+        Shape::Compound(vec![Shape::Segment {
+            seg: Seg::new(a, b),
+            width,
+        }])
+    };
+    if layer == PcbLayerId::EDGE_CUTS {
+        return if plated || pad.attribute() == PadAttrib::Npth {
+            hole()
+        } else {
+            // `SHAPE_NULL`, which touches nothing.
+            Shape::Compound(Vec::new())
+        };
+    }
+    if plated && flash == Flash::Never {
+        return hole();
+    }
+    let max_error = board.design_settings.legacy.max_error;
+    if is_solder_mask_layer(layer) {
+        let expansion = solder_mask_expansion(pad, layer, fp.map(|f| (f, &f.transform)), board);
+        if expansion != 0 {
+            return pad_mask_shape(pad, transform, layer, expansion, max_error);
+        }
+    }
+    let layer = pad.padstack.effective_layer_for(layer);
+    pad_flashed_shape(pad, transform, layer, max_error)
+}
+
+/// The pad's shape on one of its padstack's unique layers, as `BuildEffectiveShapes` keeps it.
+pub(crate) fn pad_flashed_shape(
     pad: &Pad,
     fp: Option<&TransformTrs>,
     layer: PcbLayerId,
-    flash: Flash,
     max_error: i32,
 ) -> Shape {
-    if pad.attribute() == PadAttrib::Pth && flash == Flash::Never {
-        let (a, b, width) = effective_hole_segment(pad, fp);
-        return Shape::Compound(vec![Shape::Segment {
-            seg: Seg::new(a, b),
-            width,
-        }]);
-    }
     Shape::Compound(build_effective_shape(pad, fp, layer, max_error))
+}
+
+/// `PAD::getMaskShape`: the polygon of the pad's shape grown by `expansion`, with its arcs cut
+/// on the outside.
+fn pad_mask_shape(
+    pad: &Pad,
+    fp: Option<&TransformTrs>,
+    layer: PcbLayerId,
+    expansion: i32,
+    max_error: i32,
+) -> Shape {
+    let polygon = transform_shape_to_polygon(
+        pad,
+        layer,
+        fp,
+        pad.size(layer, fp),
+        round_rect_radius(pad, layer, pad.padstack.size(layer)),
+        expansion,
+        ArcError::outside(max_error),
+    );
+    Shape::Compound(match polygon {
+        PadPolygon::Convex(points) => {
+            vec![Shape::simple(ShapeLineChain::from_points(points, true))]
+        }
+        PadPolygon::Custom { .. } => {
+            let body = build_effective_shape(pad, fp, layer, max_error);
+            let by = expansion.saturating_add(max_error);
+            if by > 0 {
+                body.into_iter().flat_map(|s| widened(s, by)).collect()
+            } else {
+                body
+            }
+        }
+    })
+}
+
+/// Shapes that cover everything within `by` of a shape, with round corners.
+fn widened(shape: Shape, by: i32) -> Vec<Shape> {
+    let width_by = by.saturating_mul(2);
+    let outlined = |points: &[Vector2I]| -> Vec<Shape> {
+        (0..points.len())
+            .map(|i| Shape::Segment {
+                seg: Seg::new(points[i], points[(i + 1) % points.len()]),
+                width: width_by,
+            })
+            .collect()
+    };
+    match shape {
+        Shape::Circle(c) => vec![Shape::Circle(Circle::new(
+            c.center,
+            c.radius.saturating_add(by),
+        ))],
+        Shape::Segment { seg, width } => vec![Shape::Segment {
+            seg,
+            width: width.saturating_add(width_by),
+        }],
+        Shape::Arc { arc, width } => {
+            let width = width.saturating_add(width_by);
+            vec![Shape::Arc {
+                arc: ShapeArc { width, ..arc },
+                width,
+            }]
+        }
+        Shape::Rect(r) => {
+            let (a, b) = (r.origin, r.end());
+            let corners = [a, Vector2I::new(b.x, a.y), b, Vector2I::new(a.x, b.y)];
+            let mut out = outlined(&corners);
+            out.push(shape);
+            out
+        }
+        Shape::Simple(ref outline) => {
+            let mut out = outlined(outline.points());
+            out.push(shape);
+            out
+        }
+        // A pad is made of neither.
+        Shape::Chain { .. } | Shape::Compound(_) => vec![shape],
+    }
 }
 
 /// `PAD::buildEffectiveShape`: the pad's body, then its custom primitives.
@@ -444,6 +588,23 @@ pub(crate) fn radius(s: &PcbShape) -> i32 {
     ki_round(radius).max(1)
 }
 
+/// `EDA_SHAPE::buildShapeEllipse`.
+pub(crate) fn ellipse_of(s: &PcbShape) -> ShapeEllipse {
+    let e = &s.ellipse;
+    if s.kind == ShapeKind::EllipseArc {
+        ShapeEllipse::new_arc(
+            e.center,
+            e.major_radius,
+            e.minor_radius,
+            e.rotation,
+            e.start_angle,
+            e.end_angle,
+        )
+    } else {
+        ShapeEllipse::new(e.center, e.major_radius, e.minor_radius, e.rotation)
+    }
+}
+
 /// `EDA_SHAPE::makeEffectiveShapes( false )` for a shape's stroke width and fill.
 pub(crate) fn shape_parts(s: &PcbShape, max_error: i32) -> Vec<Part> {
     let width = s.width(None);
@@ -517,21 +678,8 @@ pub(crate) fn shape_parts(s: &PcbShape, max_error: i32) -> Vec<Part> {
             }
         }
         ShapeKind::Ellipse | ShapeKind::EllipseArc => {
-            let e = &s.ellipse;
             let is_arc = s.kind == ShapeKind::EllipseArc;
-            let chain = if is_arc {
-                ShapeEllipse::new_arc(
-                    e.center,
-                    e.major_radius,
-                    e.minor_radius,
-                    e.rotation,
-                    e.start_angle,
-                    e.end_angle,
-                )
-            } else {
-                ShapeEllipse::new(e.center, e.major_radius, e.minor_radius, e.rotation)
-            }
-            .convert_to_polyline(max_error);
+            let chain = ellipse_of(s).convert_to_polyline(max_error);
             if solid_fill && !is_arc {
                 out.push(Part::Simple(chain_of(&chain.points)));
             }

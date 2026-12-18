@@ -1,5 +1,5 @@
-// Ported from KiCad: common/eda_shape.cpp (EDA_SHAPE::MakeEffectiveShapesWithLineEndings, makeShortenedBodyShapes, MakeLineEndingEffectiveShapes, addLineEndingEffectiveShapes, lineEndingClosedChain, GetEndingTangents, GetLineEndingEndpoints, ShortenSegmentForEndings, ShortenArcForEndings, ShortenedBezierCurve, ShortenedBezierPolyline, ShortenPolyForEndings, ShortenBodyPolyPoints, GetShortenedBodyPolyPoints, bezierSpeedAt, bezierLength, findBezierTAtLength, recalcEllipseArcEndpoints), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetEffectiveShape) @ 2608f6001b
-// Deliberate differences: a shape's line width is passed in, where KiCad asks `GetEffectiveWidth()`, which is the same number for a copper layer. The arc centre is worked out from the three points, where KiCad keeps the one it computed at load. The proxy-item test is dropped, since a board shape is never a proxy item. An ellipse arc's ends are worked out as `recalcEllipseArcEndpoints` does, since the model keeps none. A `VECTOR2D` made into a `VECTOR2I` truncates and saturates, as the C++ conversion does, with NaN as 0.
+// Ported from KiCad: common/eda_shape.cpp (EDA_SHAPE::MakeEffectiveShapesWithLineEndings, makeShortenedBodyShapes, MakeLineEndingEffectiveShapes, GetLineEndingsBoundingBox, addLineEndingEffectiveShapes, lineEndingClosedChain, GetEndingTangents, GetLineEndingEndpoints, ShortenSegmentForEndings, ShortenArcForEndings, ShortenedBezierCurve, ShortenedBezierPolyline, ShortenPolyForEndings, ShortenBodyPolyPoints, GetShortenedBodyPolyPoints, bezierSpeedAt, bezierLength, findBezierTAtLength, recalcEllipseArcEndpoints), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetEffectiveShape) @ 2608f6001b
+// Deliberate differences: The arc centre is worked out from the three points, where KiCad keeps the one it computed at load. The proxy-item test is dropped, since a board shape is never a proxy item. An ellipse arc's ends are worked out as `recalcEllipseArcEndpoints` does, since the model keeps none. A `VECTOR2D` made into a `VECTOR2I` truncates and saturates, as the C++ conversion does, with NaN as 0.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A board shape's body cut back for its line endings, and the endings themselves, as the
@@ -7,8 +7,9 @@
 
 use lf_geom::arc::{angle_of_vector, calc_arc_center};
 use lf_geom::{
-    Bezier, BezierPoly, EdaAngle, Seg, Shape, ShapeArc, ShapeEllipse, ShapeLineChain, Vector2I,
-    arc_central_angle, arc_end_angle, arc_from_center, arc_start_angle, ki_round, polyline_of,
+    Bezier, BezierPoly, Box2I, EdaAngle, Seg, Shape, ShapeArc, ShapeEllipse, ShapeLineChain,
+    Vector2I, arc_central_angle, arc_end_angle, arc_from_center, arc_start_angle, ki_round,
+    polyline_of,
 };
 
 use crate::Shape as PcbShape;
@@ -18,7 +19,8 @@ use crate::pcb_shape::FillMode;
 use crate::stroke_params::{LineEnding, LineEndingStyle};
 
 /// `MakeEffectiveShapesWithLineEndings( width )`: the body, cut short where an ending sits on
-/// it, then the endings.
+/// it, then the endings. Only the endings, and how far they cut the body back, take `width`.
+/// The body keeps the shape's own, so a wider mask opening doesn't widen it.
 pub(crate) fn shapes_with_line_endings(s: &PcbShape, width: i32, max_error: i32) -> Vec<Shape> {
     let mut out: Vec<Shape> = shortened_body_shapes(s, width, max_error)
         .into_iter()
@@ -46,18 +48,27 @@ fn norm(v: (f64, f64)) -> f64 {
     (v.0 * v.0 + v.1 * v.1).sqrt()
 }
 
-/// `makeShortenedBodyShapes( width, false )`.
-fn shortened_body_shapes(s: &PcbShape, width: i32, max_error: i32) -> Vec<Part> {
-    let shorten = s.start_ending.shorten_depth(width) > 0 || s.end_ending.shorten_depth(width) > 0;
+/// `makeShortenedBodyShapes( lineWidth, false )`.
+fn shortened_body_shapes(s: &PcbShape, line_width: i32, max_error: i32) -> Vec<Part> {
+    let shorten =
+        s.start_ending.shorten_depth(line_width) > 0 || s.end_ending.shorten_depth(line_width) > 0;
     if !shorten {
         return shape_parts(s, max_error);
     }
+    // `GetEffectiveWidth()`.
+    let width = s.width(None);
     let mut out = Vec::new();
 
     match s.kind {
         ShapeKind::Segment => {
             let (mut start, mut end) = (s.start, s.end);
-            if shorten_segment(&mut start, &mut end, &s.start_ending, &s.end_ending, width) {
+            if shorten_segment(
+                &mut start,
+                &mut end,
+                &s.start_ending,
+                &s.end_ending,
+                line_width,
+            ) {
                 out.push(Part::Segment(Seg::new(start, end), width));
             }
         }
@@ -66,7 +77,13 @@ fn shortened_body_shapes(s: &PcbShape, width: i32, max_error: i32) -> Vec<Part> 
             let (mut start_angle, end_angle) = calc_arc_angles(s);
             let original_start_angle = start_angle;
             let mut angle = end_angle - start_angle;
-            if shorten_arc(&mut start_angle, &mut angle, f64::from(radius(s)), s, width) {
+            if shorten_arc(
+                &mut start_angle,
+                &mut angle,
+                f64::from(radius(s)),
+                s,
+                line_width,
+            ) {
                 let start_point = s
                     .start
                     .rotate_about(center, -(start_angle - original_start_angle));
@@ -77,7 +94,7 @@ fn shortened_body_shapes(s: &PcbShape, width: i32, max_error: i32) -> Vec<Part> 
             }
         }
         ShapeKind::Bezier => {
-            let pts = shortened_bezier_polyline(s, width, max_error);
+            let pts = shortened_bezier_polyline(s, line_width, max_error);
             for pair in pts.windows(2) {
                 out.push(Part::Segment(
                     Seg::new(trunc(pair[0]), trunc(pair[1])),
@@ -96,7 +113,7 @@ fn shortened_body_shapes(s: &PcbShape, width: i32, max_error: i32) -> Vec<Part> 
                     continue;
                 }
                 let mut pts = outline.points.clone();
-                if shorten_body_poly_points(s, &mut pts, i, width) {
+                if shorten_body_poly_points(s, &mut pts, i, line_width) {
                     for pair in pts.windows(2) {
                         out.push(Part::Segment(Seg::new(pair[0], pair[1]), width));
                     }
@@ -117,6 +134,7 @@ fn shortened_body_shapes(s: &PcbShape, width: i32, max_error: i32) -> Vec<Part> 
                 e.end_angle,
             )
             .convert_to_polyline(max_error);
+            // KiCad cuts this one back by the shape's own width too.
             if chain.point_count() >= 2 {
                 let mut pts = chain.points.clone();
                 if shorten_body_poly_points(s, &mut pts, 0, width) {
@@ -655,6 +673,41 @@ fn add_line_ending_shapes(
             });
         }
     }
+}
+
+/// `GetLineEndingsBoundingBox`: the box of the endings' points and half their strokes.
+pub(crate) fn line_endings_bounding_box(
+    s: &PcbShape,
+    line_width: i32,
+    max_error: i32,
+) -> Option<Box2I> {
+    if s.start_ending.style == LineEndingStyle::None && s.end_ending.style == LineEndingStyle::None
+    {
+        return None;
+    }
+    let (start, end) = line_ending_endpoints(s, max_error)?;
+    let (start_tangent, end_tangent) = ending_tangents(s, line_width, max_error);
+    let mut points = Vec::new();
+    for (ending, point, tangent) in [
+        (&s.start_ending, start, start_tangent),
+        (&s.end_ending, end, end_tangent),
+    ] {
+        if ending.style == LineEndingStyle::None {
+            continue;
+        }
+        let polygon = ending.shapes(point, tangent, line_width);
+        if polygon.is_empty() {
+            continue;
+        }
+        let mut stroke = ending.stroke.width;
+        if ending.style == LineEndingStyle::ArrowOpen && stroke <= 0 {
+            stroke = line_width;
+        }
+        let mut b = Shape::simple(closed_chain(&polygon)).bbox()?;
+        b.inflate(stroke.max(0) / 2, stroke.max(0) / 2);
+        points.extend([b.origin, b.end()]);
+    }
+    Shape::simple(ShapeLineChain::from_points(points, false)).bbox()
 }
 
 /// `MakeLineEndingEffectiveShapes`.

@@ -1,10 +1,11 @@
-// Ported from KiCad: libs/kimath/src/geometry/shape_ellipse.cpp (SHAPE_ELLIPSE constructors, normalize, updateCache, ConvertToPolyline, sweepRange, subdivideEllipseArc) @ 2608f6001b
-// Deliberate differences: only what builds the polyline. The ellipse holds its centre, radii and angles, and the sine and cosine of its rotation as `updateCache` keeps them.
+// Ported from KiCad: libs/kimath/src/geometry/shape_ellipse.cpp (SHAPE_ELLIPSE constructors, normalize, updateCache, ConvertToPolyline, sweepRange, isAngleInSweep, BBox, subdivideEllipseArc) @ 2608f6001b
+// Deliberate differences: only what builds the polyline and the box. The ellipse holds its centre, radii and angles, and the sine and cosine of its rotation as `updateCache` keeps them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `SHAPE_ELLIPSE`: an ellipse or an elliptical arc as a polyline.
 
 use crate::angle::EdaAngle;
+use crate::box2::Box2I;
 use crate::poly::ShapeLineChain;
 use crate::units::ki_round;
 use crate::vector::Vector2I;
@@ -110,6 +111,61 @@ impl ShapeEllipse {
             end += two_pi;
         }
         (start, end)
+    }
+
+    /// `isAngleInSweep`.
+    fn is_angle_in_sweep(&self, angle: f64) -> bool {
+        let two_pi = 2.0 * std::f64::consts::PI;
+        let (start, end) = self.sweep_range();
+        let mut t = angle;
+        while t < start {
+            t += two_pi;
+        }
+        while t >= start + two_pi {
+            t -= two_pi;
+        }
+        t <= end
+    }
+
+    /// `BBox( 0 )`.
+    pub fn bbox(&self) -> Box2I {
+        let (a, b) = (f64::from(self.major_radius), f64::from(self.minor_radius));
+        let (sin, cos) = (self.sin_rot, self.cos_rot);
+        let (x0, y0, x1, y1) = if self.is_arc {
+            let eval = |theta: f64| {
+                let (ct, st) = (theta.cos(), theta.sin());
+                (a * ct * cos - b * st * sin, a * ct * sin + b * st * cos)
+            };
+            let (p0, p1) = (
+                eval(self.start_angle.as_radians()),
+                eval(self.end_angle.as_radians()),
+            );
+            let (mut x0, mut x1) = (p0.0.min(p1.0), p0.0.max(p1.0));
+            let (mut y0, mut y1) = (p0.1.min(p1.1), p0.1.max(p1.1));
+            let theta_x = (-b * sin).atan2(a * cos);
+            let theta_y = (b * cos).atan2(a * sin);
+            let pi = std::f64::consts::PI;
+            for c in [theta_x, theta_x + pi, theta_y, theta_y + pi] {
+                if self.is_angle_in_sweep(c) {
+                    let p = eval(c);
+                    (x0, x1) = (x0.min(p.0), x1.max(p.0));
+                    (y0, y1) = (y0.min(p.1), y1.max(p.1));
+                }
+            }
+            (x0.floor(), y0.floor(), x1.ceil(), y1.ceil())
+        } else {
+            let (cos2, sin2) = (cos * cos, sin * sin);
+            let dx = (a * a * cos2 + b * b * sin2).sqrt().ceil();
+            let dy = (a * a * sin2 + b * b * cos2).sqrt().ceil();
+            (-dx, -dy, dx, dy)
+        };
+        Box2I::new(
+            Vector2I::new(
+                self.center.x.saturating_add(x0 as i32),
+                self.center.y.saturating_add(y0 as i32),
+            ),
+            Vector2I::new((x1 - x0) as i32, (y1 - y0) as i32),
+        )
     }
 
     /// `ConvertToPolyline( aMaxError )`: an arc is an open chain, a whole ellipse a closed one.

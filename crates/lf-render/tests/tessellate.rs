@@ -578,6 +578,31 @@ fn an_untented_via_opens_the_mask() {
     );
 }
 
+/// `PCB_TRACK::GetSolderMaskExpansion` goes no lower than minus half the track's width, so a
+/// margin below that leaves a hairline along the track, where a negative width would draw
+/// nothing.
+#[test]
+fn a_tracks_mask_opening_never_shrinks_past_its_line() {
+    let mask = |margin: f64| {
+        let mut board = Board::new(header());
+        let line = track(pt(0.0, 0.0), pt(10.0, 0.0), mm(0.2), PcbLayerId::F_CU);
+        let BoardItem::Track(mut line) = line else {
+            panic!("a track");
+        };
+        line.has_solder_mask = true;
+        line.solder_mask_margin = Some(mm(margin));
+        board.add_item(id(1), BoardItem::Track(line)).unwrap();
+        let scene = Scene::build(&board);
+        let mesh = scene.mesh(RenderLayer::Board(PcbLayerId::F_MASK));
+        mesh.and_then(|m| m.bounds())
+            .map(|_| bounds_mm(&scene, RenderLayer::Board(PcbLayerId::F_MASK)))
+    };
+    assert_eq!(mask(-0.05), Some([-0.05, -0.05, 10.05, 0.05]));
+    let hairline = mask(-0.1);
+    assert!(hairline.is_some());
+    assert_eq!(mask(-0.5), hairline);
+}
+
 #[test]
 fn camera_maps_pixels_to_board_units() {
     let camera = Camera {

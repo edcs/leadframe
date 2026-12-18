@@ -8,6 +8,7 @@ pub mod arena;
 pub mod board;
 pub mod board_item;
 pub mod board_stackup;
+pub mod bounding_box;
 pub mod design_settings;
 pub mod drill_chart_model;
 pub mod drill_enumerator;
@@ -52,6 +53,7 @@ pub mod pcb_textbox;
 pub mod pcb_track;
 pub mod project;
 pub mod shape_line_endings;
+pub mod solder_mask;
 pub mod stroke_params;
 pub mod teardrop;
 pub mod text_vars;
@@ -66,6 +68,7 @@ pub use board_stackup::{
     BoardStackup, BoardStackupItem, BoardStackupItemType, DielectricModel, DielectricPrms,
     EdgeConnectorConstraints,
 };
+pub use bounding_box::bounding_box;
 pub use design_settings::{
     BoardDesignSettings, DrillGroupKey, DrillMarkMode, DrillMarkPolicy, DrillSymbolAssignment,
     DrillSymbolProfile, LAYER_CLASS_COUNT, LayerClass, LegacyDesignSettings, NetSettings,

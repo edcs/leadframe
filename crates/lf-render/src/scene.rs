@@ -44,6 +44,7 @@ use lf_board::pad_shape::{
     PadPolygon, effective_hole_shape, round_rect_radius, solder_mask_expansion,
     solder_paste_margin, transform_shape_to_polygon,
 };
+use lf_board::solder_mask::mask_over;
 use lf_board::text_vars::TextReads;
 use lf_geom::flatten::{bezier_points, poly_contours};
 use lf_geom::shape_polygon::{RectPlacement, transform_round_chamfered_rect_to_polygon};
@@ -1217,10 +1218,6 @@ impl<'a> Context<'a> {
             None => self.board.item(id),
         }
     }
-
-    fn mask_expansion(&self, local: Option<i32>) -> i32 {
-        local.unwrap_or(self.board.design_settings.solder_mask_expansion)
-    }
 }
 
 /// Where an item's triangles go while it is drawn.
@@ -1499,20 +1496,11 @@ fn draw_track(ctx: &Context, sink: &mut Sink, track: &Track, mid: Option<Vector2
         }
     };
     sink.draw(RenderLayer::Board(track.layer), |m| shape(m, width));
-    if let Some(mask) = mask_layer(track.layer, track.has_solder_mask) {
-        let w = width + 2.0 * f64::from(ctx.mask_expansion(track.solder_mask_margin));
+    if let Some(mask) = mask_over(track.layer, track.has_solder_mask) {
+        let w = width + 2.0 * f64::from(track.solder_mask_expansion(ctx.board));
         sink.draw(RenderLayer::Board(mask), |m| shape(m, w));
     }
     netname::note_track(sink, track, mid);
-}
-
-/// The mask layer over a copper layer, for an item with a solder-mask opening.
-fn mask_layer(layer: PcbLayerId, has_solder_mask: bool) -> Option<PcbLayerId> {
-    match (has_solder_mask, layer) {
-        (true, PcbLayerId::F_CU) => Some(PcbLayerId::F_MASK),
-        (true, PcbLayerId::B_CU) => Some(PcbLayerId::B_MASK),
-        _ => None,
-    }
 }
 
 /// `PCB_VIA::FlashLayer` without connectivity.
@@ -1553,36 +1541,25 @@ fn draw_via(ctx: &Context, sink: &mut Sink, via: &Via) {
     }
     // On a mask layer it is on, `PCB_VIA::IsOnLayer`: reaching that side's copper and not
     // tented there. The opening is the via's width and `GetSolderMaskExpansion`, the board's.
-    let ds = &ctx.board.design_settings;
+    let margin = f64::from(via.solder_mask_expansion(ctx.board));
     let sides = [
         (
             PcbLayerId::F_MASK,
             PcbLayerId::F_CU,
             via.padstack.drill.start == PcbLayerId::F_CU,
-            via.padstack
-                .front_outer
-                .has_solder_mask
-                .unwrap_or(ds.tent_vias_front),
         ),
         (
             PcbLayerId::B_MASK,
             PcbLayerId::B_CU,
             via.padstack.drill.end == PcbLayerId::B_CU,
-            via.padstack
-                .back_outer
-                .has_solder_mask
-                .unwrap_or(ds.tent_vias_back),
         ),
     ];
-    for (mask, copper, reaches, tented) in sides {
-        if !reaches || tented {
+    for (mask, copper, reaches) in sides {
+        if !reaches || via.is_tented(ctx.board, mask) {
             continue;
         }
         let width = via.width(copper);
-        let margin = ds
-            .solder_mask_expansion
-            .max(-via.width(via.layer_pair().0) / 2);
-        let radius = f64::from(width) / 2.0 + f64::from(margin);
+        let radius = f64::from(width) / 2.0 + margin;
         sink.draw(RenderLayer::Board(mask), |m| {
             m.add_circle(center, radius, ctx.max_error)
         });
@@ -1842,14 +1819,14 @@ fn line_thickness(width: i32) -> i32 {
 fn draw_shape(ctx: &Context, sink: &mut Sink, shape: &Shape, t: Option<TransformTrs>) {
     let previous = std::mem::replace(&mut sink.transform, t);
     draw_shape_on(ctx, sink, shape, RenderLayer::Board(shape.layer));
-    if let Some(mask) = mask_layer(shape.layer, shape.has_solder_mask) {
+    if let Some(mask) = mask_over(shape.layer, shape.has_solder_mask) {
         let mut grown = shape.clone();
         // A mask opening is solid whatever the line's style.
         grown.stroke.style = lf_board::stroke_params::LineStyle::Solid;
         grown.stroke.width = grown
             .stroke
             .width
-            .saturating_add(2 * ctx.mask_expansion(shape.solder_mask_margin));
+            .saturating_add(2 * shape.solder_mask_expansion(ctx.board));
         draw_shape_on(ctx, sink, &grown, RenderLayer::Board(mask));
     }
     sink.transform = previous;
