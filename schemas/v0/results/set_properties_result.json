@@ -1,0 +1,212 @@
+{
+  "$defs": {
+    "Frame": {
+      "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/FrameOrigin",
+          "default": "page",
+          "description": "Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres."
+        },
+        "y_up": {
+          "default": false,
+          "description": "Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "FrameOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedOrigin"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
+    },
+    "ItemSummary": {
+      "description": "A changed top-level item, in brief.",
+      "properties": {
+        "deleted": {
+          "description": "True when the change removed the item.",
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "position_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointMm"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rotation_deg": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "deleted"
+      ],
+      "type": "object"
+    },
+    "NamedOrigin": {
+      "description": "A named origin, as the interface spells it.",
+      "enum": [
+        "page",
+        "aux",
+        "grid"
+      ],
+      "type": "string"
+    },
+    "PointMm": {
+      "description": "A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "Short": {
+      "description": "A changed item whose copper now touches copper of another net.",
+      "properties": {
+        "id": {
+          "description": "The changed item's UUID.",
+          "type": "string"
+        },
+        "net": {
+          "description": "Its net.",
+          "type": "string"
+        },
+        "other_net": {
+          "description": "That item's net.",
+          "type": "string"
+        },
+        "touches": {
+          "description": "The UUID of the item it touches.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "net",
+        "touches",
+        "other_net"
+      ],
+      "type": "object"
+    },
+    "Skipped": {
+      "description": "A property `set_properties` left alone on an item that doesn't have it.",
+      "properties": {
+        "id": {
+          "description": "The item's UUID.",
+          "type": "string"
+        },
+        "property": {
+          "description": "The property's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "property"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `set_properties`.",
+  "properties": {
+    "changed": {
+      "description": "The top-level items that changed, with those whose net the change spread through copper. A change to a pad or field shows as its footprint.",
+      "items": {
+        "$ref": "#/$defs/ItemSummary"
+      },
+      "type": "array"
+    },
+    "frame": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Frame"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The frame the coordinates are in, when the command was given one."
+    },
+    "nets_added": {
+      "description": "The nets the call added to the board, with `create_nets`.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "revision": {
+      "description": "The board's revision afterwards; the same when nothing changed.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "shorted": {
+      "description": "Each changed item that now touches copper of another net, with what it touches.",
+      "items": {
+        "$ref": "#/$defs/Short"
+      },
+      "type": "array"
+    },
+    "skipped": {
+      "description": "Each property an item doesn't have, by item.",
+      "items": {
+        "$ref": "#/$defs/Skipped"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "revision",
+    "changed",
+    "skipped",
+    "shorted",
+    "nets_added"
+  ],
+  "title": "SetPropertiesResult",
+  "type": "object"
+}

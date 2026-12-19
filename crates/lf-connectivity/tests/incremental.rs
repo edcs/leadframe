@@ -269,6 +269,47 @@ fn nets_are_numbered_as_a_build_numbers_them() {
     assert_fresh(&b, &mut c, "after the list changed");
 }
 
+/// Nets added at the end of the board's list, as a command that makes nets adds them, take the
+/// next numbers, as a build gives them; taken off again, as an undo does, they leave the engine.
+#[test]
+fn nets_added_at_the_end_of_the_list_are_numbered_as_a_build_numbers_them() {
+    let mut b = board(&[
+        track(1, (0.0, 0.0), (10.0, 0.0), "F.Cu", "A"),
+        track(2, (0.0, 5.0), (10.0, 5.0), "F.Cu", "B"),
+        track(3, (0.0, 10.0), (10.0, 10.0), "F.Cu", "A"),
+        track(4, (0.0, 15.0), (10.0, 15.0), "F.Cu", "B"),
+    ]);
+    let (mut c, _) = Connectivity::load(&mut b);
+    let nets = |c: &mut Connectivity, b: &Board| {
+        c.refresh_unconnected(b);
+        c.unconnected()
+            .map(|l| c.net_name(l.net).to_string())
+            .collect::<Vec<_>>()
+    };
+    let renamed = |b: &mut Board, n: u32, net: &str| {
+        b.item_mut(&id(n)).unwrap().set_net(Some(net.to_string()));
+    };
+    b.find_or_add_net("Z");
+    b.find_or_add_net("D");
+    for (n, net) in [(1, "D"), (2, "Z"), (3, "D"), (4, "Z")] {
+        renamed(&mut b, n, net);
+    }
+    c.commit(&mut b, &ids(&[1, 2, 3, 4]));
+    assert_eq!(nets(&mut c, &b), ["Z", "D"]);
+    assert_fresh(&b, &mut c, "after two nets were added");
+
+    // One net more, on one item only, and then taken back off.
+    b.find_or_add_net("E");
+    renamed(&mut b, 1, "E");
+    c.commit(&mut b, &ids(&[1]));
+    assert_fresh(&b, &mut c, "after a third net was added");
+    renamed(&mut b, 1, "D");
+    b.nets.retain(|n| n.name != "E");
+    c.update(&b, &ids(&[1]));
+    assert_eq!(nets(&mut c, &b), ["Z", "D"]);
+    assert_fresh(&b, &mut c, "after the third net was taken off");
+}
+
 /// A pad of A with a loose track on it, and a part of B far off.
 fn a_track_to_spread() -> Board {
     board(&[

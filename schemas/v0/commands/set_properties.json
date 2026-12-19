@@ -1,0 +1,114 @@
+{
+  "$defs": {
+    "Frame": {
+      "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/FrameOrigin",
+          "default": "page",
+          "description": "Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres."
+        },
+        "y_up": {
+          "default": false,
+          "description": "Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "FrameOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedOrigin"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
+    },
+    "NamedOrigin": {
+      "description": "A named origin, as the interface spells it.",
+      "enum": [
+        "page",
+        "aux",
+        "grid"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Set properties of items, named as `describe_properties` lists them, applied in KiCad's panel order. `ids`: UUIDs, footprint references or pads as `REF.PAD`. Values as `get_item` gives them: mm and degrees, in the `frame`. An item without a property skips it. An equal value is no change. One undo step. Returns `revision`, `changed`, `skipped`, `shorted` and `nets_added`. Errors: `invalid_argument` (a hidden or read-only property, a bad value, a new net without `create_nets`, a locked item without `include_locked`), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "set_properties",
+      "type": "string"
+    },
+    "create_nets": {
+      "description": "Add a net the board lacks, rather than refuse it. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "frame": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Frame"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The coordinate frame for the command's coordinates, in and out: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates."
+    },
+    "ids": {
+      "description": "UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "include_locked": {
+      "description": "Change locked items, and the pads and fields of locked footprints. Default false. `Locked` itself can always be set.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "properties": {
+      "additionalProperties": true,
+      "description": "Property names and values, such as `{\"Width\": 0.25, \"Net\": \"GND\"}`.",
+      "type": "object"
+    }
+  },
+  "required": [
+    "command",
+    "ids",
+    "properties"
+  ],
+  "title": "set_properties",
+  "type": "object"
+}

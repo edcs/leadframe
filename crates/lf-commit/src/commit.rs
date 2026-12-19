@@ -43,6 +43,12 @@ pub struct Commit {
     /// Where each removed top-level item sat in `Board::children`, so a revert puts it back
     /// there. Filled by [`Commit::remove`]; an item without an entry goes to the end.
     positions: Vec<(ItemId, usize)>,
+    /// Nets the board lacks that the commit adds, at the end of `Board::nets` in this order,
+    /// before its items change, so an item can name them. A revert takes them off again.
+    pub nets_added: Vec<String>,
+    /// Nets the commit takes off the board after its items change: an inverse's, the nets the
+    /// commit it undoes added.
+    pub nets_removed: Vec<String>,
 }
 
 /// Why a commit was refused. The board is unchanged in every case.
@@ -119,7 +125,15 @@ impl Commit {
             origin,
             changes,
             positions: Vec::new(),
+            nets_added: Vec::new(),
+            nets_removed: Vec::new(),
         }
+    }
+
+    /// The same commit, adding these nets before its items change.
+    pub fn with_nets_added(mut self, nets: Vec<String>) -> Commit {
+        self.nets_added = nets;
+        self
     }
 
     pub fn with_message(mut self, message: impl Into<String>) -> Commit {
@@ -278,6 +292,8 @@ impl Commit {
                 })
                 .collect(),
             positions: self.positions.clone(),
+            nets_added: self.nets_removed.clone(),
+            nets_removed: self.nets_added.clone(),
         }
     }
 }
@@ -327,6 +343,9 @@ fn needs_owner(item: &BoardItem) -> bool {
 ///
 /// An added item that no footprint lists becomes top-level, at its recorded place when the
 /// commit has one and at the end of `children` otherwise.
+///
+/// The commit's `nets_added` go on the board's net list before the items change, and its
+/// `nets_removed` come off after them.
 pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
     let mut changed = HashSet::new();
     for change in &commit.changes {
@@ -341,6 +360,9 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
         }
     }
 
+    // The new nets go on first, so the items can name them; a refusal takes them off again.
+    let added_nets = add_nets(board, &commit.nets_added);
+
     // A commit that only modifies items, each keeping what it owns, the members it names and
     // its UUIDs, can't break what the checks look for, so it needs none of the board-wide
     // work: a move or a rotation costs what the footprint costs.
@@ -350,6 +372,7 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
                 board.replace_item(&change.id, after.clone());
             }
         }
+        remove_nets(board, &commit.nets_removed);
         return Ok(());
     }
 
@@ -384,6 +407,7 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
             } else if board.add_owned_item(change.id, after.clone()).is_err() {
                 // Nothing is removed yet, so `children` is as it was.
                 rollback(board, commit, Vec::new());
+                remove_nets(board, &added_nets);
                 return Err(CommitError::StaleBefore { id: change.id });
             }
         }
@@ -399,10 +423,12 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
     match check(board, commit, &dangling_before) {
         Ok(top_level) => {
             insert_top_level(board, commit, top_level);
+            remove_nets(board, &commit.nets_removed);
             Ok(())
         }
         Err(e) => {
             rollback(board, commit, slots);
+            remove_nets(board, &added_nets);
             Err(e)
         }
     }
@@ -418,6 +444,25 @@ fn keeps_links(change: &Change) -> bool {
         && Board::member_uuids(before) == Board::member_uuids(after)
         && before.file_uuid() == after.file_uuid()
         && Board::raw_uuids(before) == Board::raw_uuids(after)
+}
+
+/// Adds the nets of `names` the board lacks, at the end of its list, and gives those it added.
+fn add_nets(board: &mut Board, names: &[String]) -> Vec<String> {
+    let mut added = Vec::new();
+    for name in names {
+        if !name.is_empty() && board.find_net(name).is_none() {
+            board.find_or_add_net(name);
+            added.push(name.clone());
+        }
+    }
+    added
+}
+
+/// Takes the nets of `names` off the board's list.
+fn remove_nets(board: &mut Board, names: &[String]) {
+    if !names.is_empty() {
+        board.nets.retain(|net| !names.contains(&net.name));
+    }
 }
 
 /// Applies the inverse of `commit` with the same checks as [`apply`].

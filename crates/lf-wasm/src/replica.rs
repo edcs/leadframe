@@ -47,6 +47,10 @@ pub struct ChangeSet {
     /// The nets the server's board gained, in its order. Empty from an older server.
     #[serde(default)]
     pub nets: Vec<String>,
+    /// The nets the server's board lost, as an undo of a command that made them takes them
+    /// off. Empty from an older server.
+    #[serde(default)]
+    pub nets_removed: Vec<String>,
 }
 
 /// One changed top-level item.
@@ -509,6 +513,12 @@ impl Replica {
                 .update_items(&self.board, self.connectivity.flashing(), &touched);
             self.stale = true;
             return Err(format!("{e}; the replica needs a new snapshot"));
+        }
+        // The nets the server took off go after the items that named them have changed, as
+        // the server's commit takes them off.
+        if !change_set.nets_removed.is_empty() {
+            let gone = &change_set.nets_removed;
+            self.board.nets.retain(|net| !gone.contains(&net.name));
         }
         // Every item the set names is searched again.
         self.connectivity.update(&self.board, &touched);

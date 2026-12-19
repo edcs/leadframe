@@ -854,6 +854,27 @@ impl Algo {
         }
     }
 
+    /// Numbers the nets the board's list gained at its end, as a command that makes nets adds
+    /// them, when the engine's names are the rest of the list: each takes the next number, as a
+    /// build would give it, and no node changes. Any other change to the list is left for
+    /// [`Algo::renumber_nets`].
+    fn take_appended_nets(&mut self, board: &Board) {
+        let known = self.net_names.len();
+        if board.nets.len() <= known
+            || !board.nets[..known]
+                .iter()
+                .zip(&self.net_names)
+                .all(|(net, name)| net.name == *name)
+        {
+            return;
+        }
+        for net in &board.nets[known..] {
+            self.net_names.push(net.name.clone());
+            let code = NetCode(self.net_names.len() as u32);
+            self.net_codes.entry(net.name.clone()).or_insert(code);
+        }
+    }
+
     /// Whether the numbers of the nets are still those of the board's list.
     fn same_nets(&self, board: &Board) -> bool {
         board.nets.len() <= self.net_names.len()
@@ -1155,6 +1176,7 @@ impl Algo {
     pub fn follow(&mut self, board: &Board, ids: &[ItemId], threads: usize) -> Followed {
         let mut followed = Followed::default();
         let items = self.named(board, ids);
+        self.take_appended_nets(board);
         let stale_nets = !self.same_nets(board);
 
         // The footprint each item's pad had, and the rank each top-level item had.

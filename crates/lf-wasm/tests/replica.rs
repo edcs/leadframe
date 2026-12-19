@@ -1912,3 +1912,86 @@ fn hidden_nets_hide_lines_but_still_count() {
     assert!(pair.replica.ratsnest().hidden_nets.is_empty());
     assert_eq!(pair.replica.ratsnest_generation(), generation + 2);
 }
+
+/// The first pad of each of the first two footprints, as `REF.PAD`.
+fn two_pads(pair: &Pair) -> (String, String) {
+    let board = &pair.doc().board;
+    let mut pads = pair.replica.footprints().into_iter().filter_map(|fp| {
+        let Some(BoardItem::Footprint(f)) =
+            lf_board::Kiid::parse(&fp.id).and_then(|id| board.item(&id))
+        else {
+            return None;
+        };
+        let pad = f.pads.first()?;
+        match board.item(pad) {
+            Some(BoardItem::Pad(p)) if !p.number.is_empty() => {
+                Some(format!("{}.{}", fp.reference, p.number))
+            }
+            _ => None,
+        }
+    });
+    (pads.next().unwrap(), pads.next().unwrap())
+}
+
+fn new_net(pad: &str, net: &str) -> Command {
+    serde_json::from_value(json!({
+        "command": "set_properties",
+        "ids": [pad],
+        "properties": {"Net": net},
+        "create_nets": true,
+    }))
+    .unwrap()
+}
+
+fn net_names(board: &lf_board::Board) -> Vec<String> {
+    board.nets.iter().map(|n| n.name.clone()).collect()
+}
+
+#[test]
+fn a_new_net_reaches_the_replica() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let (pad, _) = two_pads(&pair);
+    pair.edit(new_net(&pad, "NEW_NET")).unwrap();
+    assert_eq!(
+        net_names(pair.replica.board()),
+        net_names(&pair.doc().board)
+    );
+    assert!(net_names(pair.replica.board()).contains(&"NEW_NET".to_string()));
+    pair.assert_agree("a pad on a new net");
+}
+
+/// A net that an undo takes off the server leaves the replica too, so a net made afterwards
+/// gets the server's number; a redo brings it back as the server has it.
+#[test]
+fn an_undone_net_leaves_the_replica() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let (first, second) = two_pads(&pair);
+    pair.edit(new_net(&first, "NET_N")).unwrap();
+    pair.edit(Command::Undo).unwrap();
+    assert!(!net_names(pair.replica.board()).contains(&"NET_N".to_string()));
+    assert_eq!(
+        net_names(pair.replica.board()),
+        net_names(&pair.doc().board)
+    );
+    pair.assert_agree("after the undo");
+    pair.edit(new_net(&second, "NET_M")).unwrap();
+    assert_eq!(
+        net_names(pair.replica.board()),
+        net_names(&pair.doc().board)
+    );
+    pair.assert_agree("a second new net");
+
+    pair.edit(Command::Undo).unwrap();
+    pair.edit(Command::Redo).unwrap();
+    assert_eq!(
+        net_names(pair.replica.board()),
+        net_names(&pair.doc().board)
+    );
+    pair.assert_agree("after a redo");
+}

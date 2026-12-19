@@ -26,7 +26,7 @@ export type Area = BoxMm | {
 };
 
 /**
- * Apply `move_footprint`, `rotate_footprint` and `move_group` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.
+ * Apply `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.
  */
 export type BatchCommand = {
   /**
@@ -35,7 +35,7 @@ export type BatchCommand = {
   board?: string | null;
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint`, `rotate_footprint` and `move_group` only, at most 1000 of them.
+   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -49,7 +49,7 @@ export type BatchCommand = {
 };
 
 /**
- * A command that can go in a batch: `move_footprint`, `rotate_footprint` or `move_group`.
+ * A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group` or `set_properties`.
  */
 export type BatchStep = {
   command: "move_footprint";
@@ -89,6 +89,24 @@ export type BatchStep = {
    * A group's UUID or its name.
    */
   id: string;
+} | {
+  command: "set_properties";
+  /**
+   * Add a net the board lacks. Default false.
+   */
+  create_nets?: boolean | null;
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Change locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * Property names and values.
+   */
+  properties: Record<string, unknown>;
 };
 
 /**
@@ -244,6 +262,10 @@ export type ChangeSet = {
    */
   nets?: string[];
   /**
+   * The nets the change took off the board, as an undo of `set_properties` with `create_nets` does. Left out when there are none. A client that keeps the server's net order removes these after it reads the items.
+   */
+  nets_removed?: string[];
+  /**
    * Who made the change.
    */
   origin: Origin;
@@ -274,7 +296,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DescribePropertiesCommand | FindItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | UndoCommand;
+export type Command = BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DescribePropertiesCommand | FindItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -465,7 +487,7 @@ export type Envelope = ({
 } | {
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint`, `rotate_footprint` and `move_group` only, at most 1000 of them.
+   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -646,6 +668,24 @@ export type Envelope = ({
    * A kind of item, such as `via`.
    */
   kind?: string | null;
+} | {
+  command: "set_properties";
+  /**
+   * Add a net the board lacks, rather than refuse it. Default false.
+   */
+  create_nets?: boolean | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
+   */
+  ids: string[];
+  /**
+   * Change locked items, and the pads and fields of locked footprints. Default false. `Locked` itself can always be set.
+   */
+  include_locked?: boolean | null;
+  /**
+   * Property names and values, such as `{"Width": 0.25, "Net": "GND"}`.
+   */
+  properties: Record<string, unknown>;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -1946,6 +1986,107 @@ export type Saved = {
    * What the save left out of the file on purpose, by kind, in the form `open_board` uses for `warnings`. Left out of the result when there is nothing to report.
    */
   warnings?: ReadWarning[];
+};
+
+/**
+ * Set properties of items, named as `describe_properties` lists them, applied in KiCad's panel order. `ids`: UUIDs, footprint references or pads as `REF.PAD`. Values as `get_item` gives them: mm and degrees, in the `frame`. An item without a property skips it. An equal value is no change. One undo step. Returns `revision`, `changed`, `skipped`, `shorted` and `nets_added`. Errors: `invalid_argument` (a hidden or read-only property, a bad value, a new net without `create_nets`, a locked item without `include_locked`), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type SetPropertiesCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "set_properties";
+  /**
+   * Add a net the board lacks, rather than refuse it. Default false.
+   */
+  create_nets?: boolean | null;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
+   */
+  ids: string[];
+  /**
+   * Change locked items, and the pads and fields of locked footprints. Default false. `Locked` itself can always be set.
+   */
+  include_locked?: boolean | null;
+  /**
+   * Property names and values, such as `{"Width": 0.25, "Net": "GND"}`.
+   */
+  properties: Record<string, unknown>;
+};
+
+/**
+ * The result of `set_properties`.
+ */
+export type SetPropertiesResult = {
+  /**
+   * The top-level items that changed, with those whose net the change spread through copper. A change to a pad or field shows as its footprint.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The nets the call added to the board, with `create_nets`.
+   */
+  nets_added: string[];
+  /**
+   * The board's revision afterwards; the same when nothing changed.
+   */
+  revision: number;
+  /**
+   * Each changed item that now touches copper of another net, with what it touches.
+   */
+  shorted: Short[];
+  /**
+   * Each property an item doesn't have, by item.
+   */
+  skipped: Skipped[];
+};
+
+/**
+ * A changed item whose copper now touches copper of another net.
+ */
+export type Short = {
+  /**
+   * The changed item's UUID.
+   */
+  id: string;
+  /**
+   * Its net.
+   */
+  net: string;
+  /**
+   * That item's net.
+   */
+  other_net: string;
+  /**
+   * The UUID of the item it touches.
+   */
+  touches: string;
+};
+
+/**
+ * A property `set_properties` left alone on an item that doesn't have it.
+ */
+export type Skipped = {
+  /**
+   * The item's UUID.
+   */
+  id: string;
+  /**
+   * The property's name.
+   */
+  property: string;
 };
 
 /**

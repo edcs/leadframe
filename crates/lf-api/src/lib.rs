@@ -13,6 +13,7 @@ pub mod command;
 pub mod describe;
 pub mod dispatch;
 pub mod document;
+pub mod edit;
 pub mod error;
 pub mod result;
 pub mod schema;
@@ -30,5 +31,5 @@ pub use result::{
     FieldInfo, FootprintDetail, FootprintList, FootprintSummary, FoundItems, Frame, ItemDetail,
     ItemSummary, LayerInfo, Measured, Mutation, NetInfo, NetList, OpenBoards, OutlineResult,
     PadInfo, PointMm, PropertyInfo, PropertyList, ReadWarning, RenderedPng, ResolvedFrame, Saved,
-    UnconnectedEnd, UnconnectedItem, UnconnectedList,
+    SetPropertiesResult, Short, Skipped, UnconnectedEnd, UnconnectedItem, UnconnectedList,
 };
