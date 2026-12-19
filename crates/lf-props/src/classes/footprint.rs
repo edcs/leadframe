@@ -121,18 +121,19 @@ fn scratch(
 
 /// The children a footprint's change moves: from the board's footprint `id` to `new`, the
 /// footprint's clone after its properties are set, replays `Flip` (when the layer changed),
-/// `SetOrientation` and `SetPosition` on a scratch board, and returns each child that then
-/// differs from the board's, with the child changes `linked` holds (a field's text) kept.
+/// `SetOrientation` and `SetPosition` on a scratch board, starting from each child as `linked`
+/// has it (a field whose text was set) or else as the board has it, and puts each child that
+/// moved into `linked`.
 ///
-/// Task 8's command calls it once per footprint, after setting that footprint's properties,
-/// as it calls `check_pad` for a pad, and commits the footprint, the returned children and
-/// `linked` together.
+/// Task 8's command calls it once per footprint, after setting all that footprint's
+/// properties with the same `linked`, as it calls `check_pad` for a pad. It then commits one
+/// set: the footprint and every item in `linked`.
 pub fn footprint_children(
     board: &Board,
     id: &ItemId,
     new: &BoardItem,
-    linked: &Linked,
-) -> Result<Vec<(ItemId, BoardItem)>, PropError> {
+    linked: &mut Linked,
+) -> Result<(), PropError> {
     let Some(BoardItem::Footprint(old)) = board.item(id) else {
         return Err(PropError::Unsupported(format!(
             "item {id} isn't a footprint"
@@ -157,12 +158,15 @@ pub fn footprint_children(
         b.set_footprint_position(id, new.position())
             .map_err(board_error)?;
     }
-    Ok(children(old)
-        .filter_map(|child| {
-            let after = b.item(child)?;
-            (board.item(child) != Some(after)).then(|| (*child, after.clone()))
-        })
-        .collect())
+    for child in children(old) {
+        let Some(after) = b.item(child) else {
+            continue;
+        };
+        if linked.get(child).or_else(|| board.item(child)) != Some(after) {
+            linked.insert(*child, after.clone());
+        }
+    }
+    Ok(())
 }
 
 // The basic properties.

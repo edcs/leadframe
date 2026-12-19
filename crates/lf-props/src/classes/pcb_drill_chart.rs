@@ -1,10 +1,10 @@
 // Ported from KiCad: pcbnew/pcb_drill_chart.cpp (PCB_DRILL_CHART_DESC, SetShowTotals), pcbnew/pcb_drill_chart.h (SetIncludePlated, SetIncludeNonPlated, SetIncludeVias, SetIncludeSlots, SetIncludeBackdrills, SetIncludeCastellated), pcbnew/pcb_generated_table.cpp (PCB_GENERATED_TABLE_DESC, GetRowHeightProp, GetFontNameProp, GetFontSizeProp, dataRows, firstCell), pcbnew/pcb_generated_table.h (SetUnits, GetUnits, SetPrecision, GetPrecision) @ 2608f6001b
-// Deliberate differences: KiCad leaves a changed chart to the commit, which rebuilds a generated table whose settings changed; here the setters of `Show Totals`, the `Include Holes` flags, `Units` and `Decimal Places` rebuild the cells at once (`RebuildCells`) when the setting changed, with the board's drill symbols as they are. `Row Height`, `Font Name` and `Font Size` are read as KiCad reads them (the first data row's height, the first cell's font) and a change is refused until board-wide tools come (milestone 2): setting them lays every cell out again. A chart that differs between cells shows the first one's value, where KiCad's panel shows it as mixed.
+// Deliberate differences: KiCad leaves a changed chart to the commit, which rebuilds a generated table whose settings changed; here the setters of `Show Totals`, the `Include Holes` flags, `Units` and `Decimal Places` rebuild the cells at once when the setting changed, as the commit's `RefreshGeneratedTables` would (`RebuildCells` with a `GENERATED_TABLE_REFRESH`). A change that would give a hole class a new drill symbol is refused until board-wide tools come (milestone 2): the symbol goes into the board's drill symbol profile, which is board state, not an item a property can change. `Row Height`, `Font Name` and `Font Size` are read as KiCad reads them (the first data row's height, the first cell's font) and a change is refused until board-wide tools come (milestone 2): setting them lays every cell out again. A chart that differs between cells shows the first one's value, where KiCad's panel shows it as mixed.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `PCB_DRILL_CHART`'s and `PCB_GENERATED_TABLE`'s properties, and the drill chart table.
 
-use lf_board::{Board, BoardItem, DrillChart, GeneratedUnits, ItemId};
+use lf_board::{Board, BoardItem, DrillChart, GeneratedTableRefresh, GeneratedUnits, ItemId};
 
 use crate::classes::{board_item, pcb_table};
 use crate::desc::{PropError, PropType, PropertyDesc};
@@ -18,7 +18,8 @@ const INCLUDE_GROUP: &str = "Include Holes";
 const GENERATOR_GROUP: &str = "Table Generator";
 const TABLE_GROUP: &str = "Table Properties";
 const FONT_GROUP: &str = "Font";
-/// Who brings a change to a generated table's row height and font.
+/// Who brings a change to a generated table's row height and font, and a change that needs a
+/// new drill symbol.
 pub const LAYOUT_OWNER: &str = "milestone 2: board-wide tools";
 
 /// `ENUM_MAP<GENERATED_TABLE_UNITS>`.
@@ -38,7 +39,9 @@ fn read(item: &BoardItem, f: impl FnOnce(&DrillChart) -> PropValue) -> PropValue
     }
 }
 
-/// Changes the chart's settings, then rebuilds its cells from the board when they changed.
+/// Changes the chart's settings, then, when they changed, rebuilds its cells as the commit's
+/// refresh does (`RebuildCells( aBoard, &aRefresh )`). A rebuild that gives a hole class a
+/// new symbol changes the board's symbol profile, which isn't an item, so it is refused.
 fn rebuilt(
     board: &Board,
     item: &mut BoardItem,
@@ -49,7 +52,14 @@ fn rebuilt(
             let before = c.clone();
             f(c);
             if **c != *before {
-                c.rebuild_cells(board);
+                let mut refresh = GeneratedTableRefresh::default();
+                c.rebuild_cells_with(board, &mut refresh);
+                if refresh.drill_profile(board) != &board.design_settings.drill_symbol_profile {
+                    return Err(PropError::Unsupported(format!(
+                        "this gives a hole class a new drill symbol, which changes the board's \
+                         drill symbol profile; that waits for {LAYOUT_OWNER}"
+                    )));
+                }
             }
             Ok(())
         }

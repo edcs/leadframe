@@ -365,9 +365,13 @@ getter!(get_keep_aligned, |d, _b, _i, _f| PropValue::Bool(
 setter!(set_keep_aligned, |d, v, _b, _i, _t, _f| {
     d.keep_text_aligned = as_bool(&KEEP_ALIGNED, &v)?;
 });
-// `GetTextAngleDegrees`: the text's own angle.
-getter!(get_orientation, |d, _b, _i, frame| PropValue::Number(
-    frame.angle_to_frame(d.text.text.attributes.angle)
+// `GetTextAngleDegrees`: `PCB_TEXT::GetTextAngle`, the board angle, which in a footprint is
+// the library angle plus the footprint's turn.
+getter!(get_orientation, |d, b, i, frame| PropValue::Number(
+    frame.angle_to_frame(match owner_transform(b, i) {
+        Some(t) => d.text.fp_text_angle(&t),
+        None => d.text.text_angle(),
+    })
 ));
 // `ChangeTextAngleDegrees`: `SetTextAngle`, which takes a footprint's turn off, then
 // `Update`.

@@ -216,7 +216,12 @@ impl PropertyDesc {
         value: PropValue,
         frame: &ResolvedFrame,
     ) -> Result<(), PropError> {
-        if self.is_linked() && self.differs(board, id, item, &value, frame)? {
+        // A read-only property refuses a change as `ReadOnly` whether it is linked or not;
+        // `apply_linked` gives that answer.
+        if self.is_linked()
+            && self.differs(board, id, item, &value, frame)?
+            && (self.writable)(board, id, item)
+        {
             return Err(PropError::Unsupported(format!(
                 "{} changes other items too; set it with apply_linked",
                 self.name
