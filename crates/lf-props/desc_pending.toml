@@ -98,9 +98,28 @@ owner = "colour values"
 class = "PCB_TABLECELL"
 owner = "table cells"
 
+# Backdrills: not listed by `get_item` yet, as for vias.
 [[pending]]
 class = "PAD"
-owner = "pad properties"
+properties = [
+    "Backdrill Mode",
+    "Bottom Backdrill Size",
+    "Bottom Backdrill Must-Cut",
+    "Top Backdrill Size",
+    "Top Backdrill Must-Cut",
+]
+owner = "properties for every item"
+
+# A pad whose padstack differs between layers (front/inner/back or custom) hides `Pad Shape`,
+# `Size X`, `Size Y` and the corner radius, as KiCad's panel does; editing each layer's shape is
+# the pad dialog's, which registers no property, so it has no entry here. Owner: milestone 6,
+# the pad dialog.
+
+# A time (`PT_TIME`) needs a value format and a unit.
+[[pending]]
+class = "PAD"
+properties = ["Pad To Die Delay"]
+owner = "time values"
 
 [[pending]]
 class = "FOOTPRINT"

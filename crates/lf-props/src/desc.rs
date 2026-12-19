@@ -60,6 +60,9 @@ pub enum PropError {
     BadValue(String),
     /// The change needs something Leadframe doesn't do yet; the message says what.
     Unsupported(String),
+    /// The value names a net the board doesn't have. The command decides: it refuses the
+    /// change, or adds the net and sets it again.
+    UnknownNet(String),
 }
 
 impl fmt::Display for PropError {
@@ -68,6 +71,7 @@ impl fmt::Display for PropError {
             PropError::ReadOnly => write!(f, "the property is read-only"),
             PropError::NotShown => write!(f, "the property isn't shown for this item"),
             PropError::BadValue(m) | PropError::Unsupported(m) => write!(f, "{m}"),
+            PropError::UnknownNet(name) => write!(f, "the board has no net named {name}"),
         }
     }
 }
