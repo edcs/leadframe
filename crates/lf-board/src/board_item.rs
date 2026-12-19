@@ -221,6 +221,21 @@ impl BoardItem {
         }
     }
 
+    /// `BOARD_ITEM::SetPosition` of a shape, text, text box or table: the item moves by
+    /// `offset` as its own `Move` does (a footprint's child takes the offset in the library
+    /// frame). `false`, and no change, for any other kind: a footprint, group or generator
+    /// moves through `Board::move_items`, which sees the items it holds.
+    pub fn move_drawing_by(&mut self, offset: Vector2I) -> bool {
+        if !matches!(
+            self,
+            BoardItem::Shape(_) | BoardItem::Text(_) | BoardItem::TextBox(_) | BoardItem::Table(_)
+        ) {
+            return false;
+        }
+        self.move_by(offset);
+        true
+    }
+
     /// `BOARD_CONNECTED_ITEM::GetNetname`: the name of the net a pad, track, arc, via, shape or
     /// zone is on. `None` for the unconnected net and for items that have no net.
     pub fn net(&self) -> Option<&str> {

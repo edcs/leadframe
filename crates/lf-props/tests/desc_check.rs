@@ -409,15 +409,28 @@ fn enum_maps(text: &str, maps: &mut BTreeMap<String, Vec<String>>) {
         let ty = text[lt + 1..gt - 1].trim().to_string();
         let rest = &text[gt..];
         let mut chains = Vec::new();
-        if let Some(chain) = rest.strip_prefix("::Instance()") {
-            chains.push(&chain[..chain.find(';').unwrap_or(chain.len())]);
-        } else if let Some(var) = rest.strip_prefix('&') {
-            // `ENUM_MAP<T>& var = ENUM_MAP<T>::Instance();`, then `var.Map( ... )` chains.
+        // The map's variable: `ENUM_MAP<T>& var = ENUM_MAP<T>::Instance();` names it after the
+        // type, and `auto& var = ENUM_MAP<T>::Instance();` before it.
+        let declared = if let Some(var) = rest.strip_prefix('&') {
             let var = var.trim_start();
             let end = var
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .unwrap_or(var.len());
-            let var = &var[..end];
+            Some(var[..end].to_string())
+        } else if rest.starts_with("::Instance()") {
+            let before = text[..at].trim_end();
+            before.strip_suffix('=').and_then(|b| {
+                let b = b.trim_end();
+                let start = b
+                    .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .map_or(0, |i| i + 1);
+                let var = &b[start..];
+                (!var.is_empty()).then(|| var.to_string())
+            })
+        } else {
+            None
+        };
+        if let Some(var) = declared {
             let mut search = 0;
             let pattern = format!("{var}.");
             while let Some(p) = rest[search..].find(&pattern) {
@@ -426,6 +439,8 @@ fn enum_maps(text: &str, maps: &mut BTreeMap<String, Vec<String>>) {
                 chains.push(&chain[..chain.find(';').unwrap_or(chain.len())]);
                 search = p;
             }
+        } else if let Some(chain) = rest.strip_prefix("::Instance()") {
+            chains.push(&chain[..chain.find(';').unwrap_or(chain.len())]);
         }
         let mut names = Vec::new();
         for chain in chains {
@@ -439,6 +454,9 @@ fn enum_maps(text: &str, maps: &mut BTreeMap<String, Vec<String>>) {
                 c = open;
             }
         }
+        // A chain that starts at `Choices()` and one that starts at the first `Map` overlap.
+        let mut seen = BTreeSet::new();
+        names.retain(|n| seen.insert(n.clone()));
         if !names.is_empty() {
             maps.entry(ty).or_insert(names);
         }
