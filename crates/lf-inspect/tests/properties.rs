@@ -110,3 +110,82 @@ fn properties_pad_type_names() {
     }
     assert_eq!(value(&props(&board, &id), "Pad Type"), "Non-component");
 }
+
+/// Boards that between them hold every kind of item, small enough for a debug test.
+const SNAPSHOT_BOARDS: &[&str] = &[
+    "demos/pic_programmer/pic_programmer.kicad_pcb",
+    "demos/constraints/constraints.kicad_pcb",
+    "qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
+    "qa/data/pcbnew/padstacks.kicad_pcb",
+    "qa/data/pcbnew/tracks_arcs_vias.kicad_pcb",
+    "qa/data/pcbnew/via_stacks.kicad_pcb",
+    "qa/data/pcbnew/reference_images_load_save.kicad_pcb",
+    "qa/data/pcbnew/groups_load_save.kicad_pcb",
+    "qa/data/pcbnew/tuning_generators_load_save.kicad_pcb",
+    "qa/data/pcbnew/issue24525/issue24525.kicad_pcb",
+    "qa/data/pcbnew/issue7567.kicad_pcb",
+];
+
+/// FNV-1a, 64 bits: a digest that stays the same across Rust releases.
+fn fnv1a(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Every item's properties, one line per property, in item order, in the page frame and in
+/// a frame with its own origin and Y up.
+fn dump(board: &Board) -> String {
+    let frames = [
+        Frame::default(),
+        Frame {
+            origin: lf_inspect::Origin::Point(12.345, -6.789),
+            y_up: true,
+        },
+    ];
+    let mut out = String::new();
+    for frame in frames {
+        let frame = frame.resolve(board);
+        for (id, item) in board.items() {
+            out.push_str(&format!("{} {id:?}\n", lf_inspect::kind_name(item)));
+            for p in item_properties(board, id, &frame) {
+                let unit = p.unit.as_deref().unwrap_or("");
+                out.push_str(&format!("  {} = {} {unit}\n", p.name, p.value));
+            }
+        }
+    }
+    out
+}
+
+/// `get_item`'s properties stay as they were for every item of every kind. The digests in
+/// `properties_snapshot.txt` were taken before the property tables replaced the hand-written
+/// readers; run with `LF_UPDATE_SNAPSHOT=1` to record new ones after a deliberate change.
+#[test]
+fn properties_snapshot_every_kind() {
+    let path = format!(
+        "{}/tests/properties_snapshot.txt",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut kinds = std::collections::BTreeSet::new();
+    let mut lines = Vec::new();
+    for name in SNAPSHOT_BOARDS {
+        let board = demo(&format!("../{name}"));
+        kinds.extend(board.items().map(|(_, item)| lf_inspect::kind_name(item)));
+        lines.push(format!("{name} {:016x}", fnv1a(&dump(&board))));
+    }
+    assert_eq!(
+        kinds.len(),
+        lf_inspect::KINDS.len(),
+        "the boards hold every kind: {kinds:?}"
+    );
+    let now = lines.join("\n") + "\n";
+    if std::env::var_os("LF_UPDATE_SNAPSHOT").is_some() {
+        std::fs::write(&path, &now).expect("the snapshot writes");
+    }
+    let recorded = std::fs::read_to_string(&path).expect("the snapshot is recorded");
+    let changed: Vec<&str> = now
+        .lines()
+        .filter(|l| !recorded.lines().any(|r| r == *l))
+        .collect();
+    assert!(changed.is_empty(), "properties changed on: {changed:?}");
+}
