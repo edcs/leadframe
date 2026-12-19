@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_track.h (PCB_TRACK::Move, PCB_ARC::Move), pcbnew/pcb_track.cpp (the constructors, PCB_VIA::SetLayerPair, LayerPair, SanitizeLayers, GetLayerSet, GetZoneLayerOverride, SetZoneLayerOverride, GetDrillValue, cmp_tracks), pcbnew/pcb_track_types.h, include/layer_ids.h (IsCopperLayer, IsCopperLayerLowerThan) @ 2608f6001b
-// Deliberate differences: a via keeps its padstack, its zone-layer overrides and its teardrop parameters as plain fields, and there is no connectivity or clearance cache to invalidate. `SanitizeLayers` takes the board's copper layer count, where KiCad asks the via's board (none is zero), and `set_layer_pair` passes none, as a via off the board has no stack. The net is held as its name, so no net code is kept. An arc holds a track and the middle point, since `PCB_ARC` adds only that to `PCB_TRACK`. A via's drill from the net class (`GetDrillValue`) reads the board's default class, because the project file's class assignments aren't part of the board model.
+// Deliberate differences: a via keeps its padstack, its zone-layer overrides and its teardrop parameters as plain fields, and there is no connectivity or clearance cache to invalidate. `SanitizeLayers` takes the board's copper layer count, where KiCad asks the via's board (none is zero), and `set_layer_pair` passes 32, which `BoardCopperLayerCount` reports for an item off the board. The net is held as its name, so no net code is kept. An arc holds a track and the middle point, since `PCB_ARC` adds only that to `PCB_TRACK`. A via's drill from the net class (`GetDrillValue`) reads the board's default class, because the project file's class assignments aren't part of the board model.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
@@ -317,12 +317,16 @@ impl Via {
         sanitize_backdrill(&mut self.padstack.tertiary_drill);
     }
 
-    /// `PCB_VIA::SetLayerPair`.
+    /// `PCB_VIA::SetLayerPair` for a via off the board, whose `BoardCopperLayerCount` is 32.
     pub fn set_layer_pair(&mut self, top: PcbLayerId, bottom: PcbLayerId) {
+        self.set_layer_pair_in(top, bottom, 32);
+    }
+
+    /// `PCB_VIA::SetLayerPair` for a via on a board of `copper_count` copper layers.
+    pub fn set_layer_pair_in(&mut self, top: PcbLayerId, bottom: PcbLayerId, copper_count: usize) {
         self.padstack.drill.start = top;
         self.padstack.drill.end = bottom;
-        // A via set up here isn't on a board yet, as in the reader, so no stack is known.
-        self.sanitize_layers(0);
+        self.sanitize_layers(copper_count);
     }
 
     /// `PCB_VIA::LayerPair`: the top and bottom layers.

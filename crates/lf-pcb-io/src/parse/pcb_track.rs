@@ -498,7 +498,7 @@ pub(crate) fn parse_pcb_via(node: &Node, ctx: &mut ReadContext) -> Result<Via, R
                 let name = |n: Option<&Node>| symbol_or_number(n, S, "layer name");
                 let layer1 = ctx.look_up_layer(&name(args.first())?);
                 let layer2 = ctx.look_up_layer(&name(args.get(1))?);
-                via.set_layer_pair(layer1, layer2);
+                via.set_layer_pair_in(layer1, layer2, ctx.copper_layer_count);
                 end(args, 2, S)?;
             }
             "net" => via.net = parse_net(args, ctx, S)?,
