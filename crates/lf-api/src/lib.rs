@@ -10,6 +10,7 @@
 //! top-left corner, Y points down, and angles turn counter-clockwise as KiCad shows them.
 
 pub mod command;
+pub mod describe;
 pub mod dispatch;
 pub mod document;
 pub mod error;

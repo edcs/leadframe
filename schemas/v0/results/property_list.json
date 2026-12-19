@@ -71,6 +71,13 @@
         "$ref": "#/$defs/PropertyInfo"
       },
       "type": "array"
+    },
+    "subtype": {
+      "description": "For a `generator` or a `dimension`, the subclass the properties are of, since each has a table of its own: `kind` alone describes a `via_stack` generator and an `aligned` dimension, and `id` gives the item's own subclass and table. Left out for the rest.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

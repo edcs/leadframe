@@ -212,30 +212,52 @@ fn describes_an_item_with_shown() {
     );
 }
 
+/// A property whose class has a setter, but whose rule refuses the item now: a hatch's
+/// orientation on a zone with a solid fill.
 #[test]
-fn a_footprint_item_has_a_read_only_property() {
-    let mut ws = opened("a_footprint_item_has_a_read_only_property");
-    let pad = first_of(&mut ws, "pad");
-    let list = describe(&mut ws, None, Some(&pad)).unwrap();
-    let kind = describe(&mut ws, Some("pad"), None).unwrap();
-    for p in list["properties"].as_array().unwrap() {
-        // With an item, a property is read-only when the class has no setter or the item
-        // doesn't allow it, so it is never writable where the class isn't.
-        let class = property(&kind, p["name"].as_str().unwrap());
-        if class["read_only"] == true {
-            assert_eq!(p["read_only"], true, "{p}");
-        }
-    }
+fn an_item_can_refuse_a_property_its_class_sets() {
+    let mut ws = opened("an_item_can_refuse_a_property_its_class_sets");
+    let kind = describe(&mut ws, Some("zone"), None).unwrap();
+    assert_eq!(property(&kind, "Hatch Orientation")["read_only"], false);
+    let zone = first_of(&mut ws, "zone");
+    let list = describe(&mut ws, None, Some(&zone)).unwrap();
+    let orientation = property(&list, "Hatch Orientation");
+    assert_eq!(orientation["read_only"], true, "{orientation}");
+    assert_eq!(orientation["shown"], true, "{orientation}");
+}
+
+#[test]
+fn layers_come_in_kicads_ui_order() {
+    let mut ws = opened("layers_come_in_kicads_ui_order");
+    let list = describe(&mut ws, Some("shape"), None).unwrap();
+    let choices = strings(&property(&list, "Layer")["choices"]);
+    let at = |name: &str| choices.iter().position(|c| *c == name).unwrap();
+    assert_eq!(&choices[..2], ["F.Cu", "B.Cu"], "{choices:?}");
+    assert!(at("F.Paste") < at("F.SilkS"), "{choices:?}");
+}
+
+#[test]
+fn a_generator_or_dimension_kind_names_its_subtype() {
+    let mut ws = opened("a_generator_or_dimension_kind_names_its_subtype");
+    let generator = describe(&mut ws, Some("generator"), None).unwrap();
+    assert_eq!(generator["subtype"], "via_stack");
+    let dimension = describe(&mut ws, Some("dimension"), None).unwrap();
+    assert_eq!(dimension["subtype"], "aligned");
+    let via = describe(&mut ws, Some("via"), None).unwrap();
+    assert!(via.get("subtype").is_none());
 }
 
 #[test]
 fn kind_and_id_together_is_invalid() {
     let mut ws = opened("kind_and_id_together_is_invalid");
     let via = first_of(&mut ws, "via");
-    for (kind, id) in [(Some("via"), Some(via.as_str())), (None, None)] {
-        let err = describe(&mut ws, kind, id).unwrap_err();
+    let both = describe(&mut ws, Some("via"), Some(&via)).unwrap_err();
+    let neither = describe(&mut ws, None, None).unwrap_err();
+    for err in [&both, &neither] {
         assert_eq!(err.code, ErrorCode::InvalidArgument, "{err:?}");
     }
+    assert!(both.message.contains("not both"), "{}", both.message);
+    assert!(neither.message.contains("neither"), "{}", neither.message);
 }
 
 #[test]

@@ -39,7 +39,7 @@ fn set_layer(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = parse_layer(&LAYER, board, &v, false, board_item::layer(item))?;
+    let layer = parse_layer(&LAYER, board, &v, board_item::layer(item))?;
     image_mut(item)?.layer = layer;
     Ok(())
 }

@@ -347,7 +347,7 @@ export type Delta = {
 };
 
 /**
- * List the properties `get_item` shows and `set_properties` sets, with their type, unit, choices and whether each is read-only. Give exactly one of `kind` (such as `via`) for the kind's properties in KiCad's panel order, or `id` for one item's, with `shown` and `read_only` as that item has them now. Layer choices are the board's enabled layers. Errors: `invalid_argument` (an unknown kind lists the valid ones), `not_found`.
+ * List the properties `get_item` shows and `set_properties` sets, with their type, unit, choices and whether each is read-only. Give exactly one of `kind` (such as `via`) for the kind's properties in KiCad's panel order (a `generator` or `dimension` kind describes one subtype), or `id` for one item's, with `shown` and `read_only` as that item has them now. Layer choices are the board's enabled layers. Errors: `invalid_argument` (an unknown kind lists the valid ones), `not_found`, `ambiguous_ref`.
  */
 export type DescribePropertiesCommand = {
   /**
@@ -1720,6 +1720,10 @@ export type PropertyList = {
    * In KiCad's panel order.
    */
   properties: PropertyInfo[];
+  /**
+   * For a `generator` or a `dimension`, the subclass the properties are of, since each has a table of its own: `kind` alone describes a `via_stack` generator and an `aligned` dimension, and `id` gives the item's own subclass and table. Left out for the rest.
+   */
+  subtype?: string | null;
 };
 
 /**

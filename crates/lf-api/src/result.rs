@@ -219,6 +219,11 @@ pub struct PropertyInfo {
 pub struct PropertyList {
     /// The kind the properties are of: the one asked for, or the item's.
     pub kind: String,
+    /// For a `generator` or a `dimension`, the subclass the properties are of, since each has
+    /// a table of its own: `kind` alone describes a `via_stack` generator and an `aligned`
+    /// dimension, and `id` gives the item's own subclass and table. Left out for the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
     /// In KiCad's panel order.
     pub properties: Vec<PropertyInfo>,
 }

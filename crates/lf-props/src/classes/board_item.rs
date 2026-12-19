@@ -295,34 +295,29 @@ pub(crate) fn unported(item: &BoardItem) -> PropError {
     ))
 }
 
-/// A layer by its canonical name, enabled on the board (or the item's `current` layer), and
-/// copper when `copper` is set, as the panel's choices allow
+/// A layer by its canonical name, one of the property's choices on this board
+/// ([`PropertyDesc::choices_on`]) or the item's `current` layer, as the panel's choices allow
 /// (`PCB_PROPERTIES_PANEL::updateLists`).
 pub(crate) fn parse_layer(
     desc: &PropertyDesc,
     board: &Board,
     value: &PropValue,
-    copper: bool,
     current: Option<PcbLayerId>,
 ) -> Result<PcbLayerId, PropError> {
     let name = as_text(desc, value)?;
     let layer = PcbLayerId::from_name(name)
         .ok_or_else(|| PropError::BadValue(format!("{}: no layer is named {name}", desc.name)))?;
-    // The item's own layer is accepted whether or not the board enables it, as `SetLayer`
-    // would; any other layer must be enabled.
-    if Some(layer) != current && !board.layers.is_enabled(layer) {
-        return Err(PropError::BadValue(format!(
-            "{}: {name} isn't enabled on the board",
-            desc.name
-        )));
+    let choices = desc.choices_on(board, current);
+    if choices.iter().any(|c| c == name) {
+        return Ok(layer);
     }
-    if copper && !layer.is_copper() {
-        return Err(PropError::BadValue(format!(
-            "{}: {name} isn't a copper layer",
-            desc.name
-        )));
-    }
-    Ok(layer)
+    Err(PropError::BadValue(if !desc.choices.is_empty() {
+        format!("{} takes one of {}", desc.name, choices.join(", "))
+    } else if !board.layers.is_enabled(layer) {
+        format!("{}: {name} isn't enabled on the board", desc.name)
+    } else {
+        format!("{}: {name} isn't a copper layer", desc.name)
+    }))
 }
 
 pub(crate) fn layer_value(layer: Option<PcbLayerId>) -> PropValue {
@@ -372,7 +367,7 @@ fn set_layer_prop(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = parse_layer(&LAYER, board, &v, false, layer(item))?;
+    let layer = parse_layer(&LAYER, board, &v, layer(item))?;
     set_layer(item, layer)
 }
 
@@ -402,3 +397,43 @@ pub static LOCKED: PropertyDesc =
 
 /// The properties `BOARD_ITEM_DESC` registers that are ported, in its order.
 pub static PROPERTIES: &[&PropertyDesc] = &[&POSITION_X, &POSITION_Y, &LAYER, &LOCKED];
+
+#[cfg(test)]
+mod tests {
+    use lf_board::Header;
+
+    use super::*;
+    use crate::registry::ported;
+
+    /// What a layer property lists is what its setter takes, with or without a current layer
+    /// the board doesn't enable.
+    #[test]
+    fn layer_choices_are_what_parse_layer_accepts() {
+        let board = Board::new(Header {
+            version: 20260101,
+            generator: "test".into(),
+            generator_version: None,
+        });
+        let currents = [None, Some(PcbLayerId::IN1_CU), Some(PcbLayerId::F_CU)];
+        let mut seen = 0;
+        for desc in ported().filter(|d| d.ty == PropType::Layer) {
+            seen += 1;
+            for current in currents {
+                let choices = desc.choices_on(&board, current);
+                for n in 0..64 {
+                    let layer = PcbLayerId(n);
+                    let accepted =
+                        parse_layer(desc, &board, &PropValue::Text(layer.name()), current).is_ok();
+                    assert_eq!(
+                        accepted,
+                        choices.contains(&layer.name()),
+                        "{} {} with current {current:?}",
+                        desc.name,
+                        layer.name()
+                    );
+                }
+            }
+        }
+        assert!(seen > 5, "{seen}");
+    }
+}
