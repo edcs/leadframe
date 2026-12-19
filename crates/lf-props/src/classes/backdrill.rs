@@ -146,7 +146,8 @@ fn set_layer(
     v: &PropValue,
     top: bool,
 ) -> Result<(), PropError> {
-    let layer = board_item::parse_layer(desc, board, v, true)?;
+    let current = padstack(item).map(|p| p.backdrill_end_layer(top));
+    let layer = board_item::parse_layer(desc, board, v, true, current)?;
     padstack_mut(item)?.set_backdrill_end_layer(top, layer);
     Ok(())
 }

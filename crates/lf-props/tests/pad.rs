@@ -638,7 +638,7 @@ fn backdrill_size_shown_only_with_a_backdrill_mode() {
     );
     assert_eq!(value(&top, &id, "Top Backdrill Must-Cut"), "F.Cu");
 
-    // A pad's backdrill has no writeability rule: an SMD pad takes a mode too.
+    // Both sides.
     let item = set(&top, &id, "Backdrill Mode", json!("Backdrill both")).unwrap();
     let both = with(&top, &id, item);
     let shown = names(&both, &id);
@@ -702,20 +702,44 @@ fn pad_backdrill_setters_give_back_what_the_getters_read() {
                 let v = parse_value(desc, &json!(shown)).unwrap();
                 (desc.set.expect("a setter"))(&board, id, &mut copy, v, &f)
                     .unwrap_or_else(|e| panic!("{path} {name} = {shown}: {e}"));
-                // Only a backdrill's shape may differ, which the mode and the sizes set.
-                let BoardItem::Pad(after) = &copy else {
-                    unreachable!("a pad");
+                // Only the shape of a backdrill the file gave none may differ: round, on the
+                // sides the setter touches (the mode both, a size one, a layer none).
+                let sides = match name {
+                    "Backdrill Mode" => [true, true],
+                    "Top Backdrill Size" => [true, false],
+                    "Bottom Backdrill Size" => [false, true],
+                    _ => [false, false],
                 };
-                let mut after = after.clone();
-                let mut before = before.clone();
-                for p in [&mut after, &mut before] {
-                    p.padstack.secondary_drill.shape = DrillShape::Undefined;
-                    p.padstack.tertiary_drill.shape = DrillShape::Undefined;
+                let mut expected = before.clone();
+                for drill in [
+                    &mut expected.padstack.secondary_drill,
+                    &mut expected.padstack.tertiary_drill,
+                ] {
+                    let touched = (sides[0] && drill.start == PcbLayerId::F_CU)
+                        || (sides[1] && drill.start == PcbLayerId::B_CU);
+                    if touched && drill.size.x > 0 && drill.shape == DrillShape::Undefined {
+                        drill.shape = DrillShape::Circle;
+                    }
                 }
-                assert_eq!(after, before, "{path} {name} = {shown}");
+                assert_eq!(copy, BoardItem::Pad(expected), "{path} {name} = {shown}");
                 checked += 1;
             }
         }
     }
     assert!(checked > 0);
+}
+
+#[test]
+fn an_smd_pad_takes_a_backdrill_mode_too() {
+    // `Backdrill Mode` has no writeability rule, unlike the hole's properties.
+    let board = board(PIC);
+    let id = first(&board, |p| p.attribute() == PadAttrib::Smd);
+    let item = set(&board, &id, "Backdrill Mode", json!("Backdrill top")).unwrap();
+    // With no hole to size it from, the backdrill has size 0 and so doesn't exist (KiCad keys
+    // its presence on the size); the setter still ran.
+    assert_eq!(pad(&item).padstack.secondary_drill.start, PcbLayerId::F_CU);
+    assert_eq!(
+        pad(&item).padstack.backdrill_mode(),
+        lf_board::BackdrillMode::NoBackdrill
+    );
 }

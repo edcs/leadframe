@@ -203,7 +203,7 @@ fn set_top(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = board_item::parse_layer(&LAYER_TOP, board, &v, true)?;
+    let layer = board_item::parse_layer(&LAYER_TOP, board, &v, true, board_item::layer(item))?;
     let via = via_mut(item)?;
     let end = via.padstack.drill.end;
     validate(
@@ -231,7 +231,13 @@ fn set_bottom(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = board_item::parse_layer(&LAYER_BOTTOM, board, &v, true)?;
+    let layer = board_item::parse_layer(
+        &LAYER_BOTTOM,
+        board,
+        &v,
+        true,
+        via(item).map(|v| v.padstack.drill.end),
+    )?;
     let via = via_mut(item)?;
     let start = via.padstack.drill.start;
     validate(

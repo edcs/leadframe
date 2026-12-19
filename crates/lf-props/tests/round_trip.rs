@@ -864,8 +864,13 @@ const EVERY_ITEM_BOARDS: &[&str] = &[
     "qa/data/pcbnew/issue7567.kicad_pcb",
 ];
 
-/// A board whose vias have backdrills.
-const BACKDRILL_BOARDS: &[&str] = &["qa/data/pcbnew/issue25021/backdrill.kicad_pcb"];
+/// Boards whose vias and pads have backdrills.
+const BACKDRILL_BOARDS: &[&str] = &[
+    "qa/data/pcbnew/issue25021/backdrill.kicad_pcb",
+    "qa/data/pcbnew/odbpp/pad_backdrill.kicad_pcb",
+    "qa/data/pcbnew/odbpp/slot_machining.kicad_pcb",
+    "qa/data/pcbnew/odbpp/reverse_backdrill.kicad_pcb",
+];
 
 const REMAINING_KINDS: &[&str] = &[
     "footprint",
@@ -1083,10 +1088,11 @@ fn bottom_backdrill_made_round(_: &Board, _: &ItemId, b: &BoardItem, a: &BoardIt
     backdrill_made_round([false, true], b, a)
 }
 
-/// Only the corner ratio moved, and by floating-point noise.
-fn ratio_noise(_: &Board, _: &ItemId, before: &BoardItem, after: &BoardItem) -> bool {
+/// The pad's corner ratio before and after, and `after` with the ratio put back: it equals
+/// `before` when only the ratio moved.
+fn ratio_change(before: &BoardItem, after: &BoardItem) -> Option<(f64, f64, bool, i32)> {
     let (BoardItem::Pad(b), BoardItem::Pad(a)) = (before, after) else {
-        return false;
+        return None;
     };
     let layer = PcbLayerId::F_CU;
     let (rb, ra) = (
@@ -1095,7 +1101,42 @@ fn ratio_noise(_: &Board, _: &ItemId, before: &BoardItem, after: &BoardItem) -> 
     );
     let mut restored = a.clone();
     restored.padstack.set_round_rect_radius_ratio(rb, layer);
-    (rb - ra).abs() < 1e-6 && restored == *b
+    let size = b.padstack.size(layer);
+    Some((rb, ra, restored == *b, size.x.min(size.y)))
+}
+
+/// `Corner Radius Size` is a length in whole nanometres, so the ratio worked out from it again
+/// is off by the rounding of that length over the shorter side: half a nanometre, and in a
+/// scaled footprint, where the length is shown and set through the scale, half a nanometre
+/// of the shown length (half of one over the smaller scale in the pad's own) plus the
+/// half a nanometre the set length rounds by. Only the ratio moved.
+fn ratio_noise(board: &Board, id: &ItemId, before: &BoardItem, after: &BoardItem) -> bool {
+    let Some((rb, ra, only_ratio, shorter)) = ratio_change(before, after) else {
+        return false;
+    };
+    let scale = board
+        .index()
+        .listed_by(id)
+        .iter()
+        .find_map(|o| match board.item(o) {
+            Some(BoardItem::Footprint(fp)) => {
+                Some(fp.transform.scale_x.abs().min(fp.transform.scale_y.abs()))
+            }
+            _ => None,
+        })
+        .unwrap_or(1.0);
+    let size_error = if scale == 1.0 { 0.5 } else { 0.5 / scale + 0.5 };
+    shorter > 0 && only_ratio && (rb - ra).abs() <= size_error / f64::from(shorter) + 1e-12
+}
+
+/// `get_item` shows a ratio to six decimals; a ratio the file gave with more comes back
+/// rounded to them. Only the ratio moved, and to the shown value.
+fn ratio_beyond_display(_: &Board, _: &ItemId, before: &BoardItem, after: &BoardItem) -> bool {
+    let Some((rb, ra, only_ratio, _)) = ratio_change(before, after) else {
+        return false;
+    };
+    let shown = (rb * 1e6).round() / 1e6;
+    only_ratio && shown != rb && (ra - shown).abs() < 1e-12
 }
 
 /// A QR, micro QR or Data Matrix code that isn't square.
@@ -1320,6 +1361,12 @@ const EXPECTED_DIFFERENCES: &[Difference] = &[
         name: "Corner Radius Size",
         when: ratio_noise,
         why: "the ratio is worked out again from the size, in floating point",
+    },
+    Difference {
+        kind: "pad",
+        name: "Corner Radius Ratio",
+        when: ratio_beyond_display,
+        why: "the display keeps six decimals, and the file's ratio has more",
     },
     Difference {
         kind: "barcode",

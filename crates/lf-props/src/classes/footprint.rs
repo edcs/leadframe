@@ -183,7 +183,7 @@ fn set_layer(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = parse_layer(&LAYER, board, &v, true)?;
+    let layer = parse_layer(&LAYER, board, &v, true, board_item::layer(item))?;
     if layer != PcbLayerId::F_CU && layer != PcbLayerId::B_CU {
         return Err(PropError::BadValue(format!(
             "Layer takes one of {}",
