@@ -10,6 +10,7 @@ publish = false
 lf-board = { path = "../lf-board" }
 lf-connectivity = { path = "../lf-connectivity" }
 lf-geom = { path = "../lf-geom" }
+lf-props = { path = "../lf-props" }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 rustc-hash = "2.1.4"
 schemars = "1.2.3"

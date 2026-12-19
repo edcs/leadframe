@@ -1,0 +1,182 @@
+# Properties KiCad registers in a `_DESC` block (under vendor/kicad/pcbnew and common) that
+# Leadframe's tables don't have yet. `tests/desc_check.rs` fails for a KiCad property that is
+# neither in a table nor here, and for an entry here that is now in a table.
+#
+# Each entry is a C++ class, with `properties` when only some of its properties wait (no
+# `properties` means the whole class waits), and `owner`, the work that brings them.
+
+# Hidden from KiCad's panel; custom DRC rules read them.
+[[pending]]
+class = "EDA_ITEM"
+owner = "custom rules"
+
+[[pending]]
+class = "BOARD_ITEM"
+properties = ["Parent"]
+owner = "custom rules"
+
+[[pending]]
+class = "BOARD_CONNECTED_ITEM"
+properties = ["Net Class", "NetClass", "NetName"]
+owner = "custom rules"
+
+# Teardrops are rebuilt by the zone filling work.
+[[pending]]
+class = "BOARD_CONNECTED_ITEM"
+properties = [
+    "Enable Teardrops",
+    "Best Length Ratio",
+    "Max Length",
+    "Best Width Ratio",
+    "Max Width",
+    "Curved Teardrops",
+    "Prefer Zone Connections",
+    "Allow Teardrops To Span Two Tracks",
+    "Max Width Ratio",
+]
+owner = "zone filling"
+
+# Not listed by `get_item` yet; they come with the remaining kinds, when its output may grow.
+[[pending]]
+class = "PCB_VIA"
+properties = [
+    "Front Tenting",
+    "Back Tenting",
+    "Front Covering",
+    "Back Covering",
+    "Front Plugging",
+    "Back Plugging",
+    "Capping",
+    "Filling",
+    "Backdrill Mode",
+    "Bottom Backdrill Size",
+    "Bottom Backdrill Must-Cut",
+    "Top Backdrill Size",
+    "Top Backdrill Must-Cut",
+    "Front Post-machining",
+    "Front Post-machining Size",
+    "Front Post-machining Depth",
+    "Front Post-machining Angle",
+    "Back Post-machining",
+    "Back Post-machining Size",
+    "Back Post-machining Depth",
+    "Back Post-machining Angle",
+]
+owner = "properties for every item"
+
+[[pending]]
+class = "EDA_SHAPE"
+owner = "shape and text properties"
+
+[[pending]]
+class = "PCB_SHAPE"
+owner = "shape and text properties"
+
+[[pending]]
+class = "EDA_TEXT"
+owner = "shape and text properties"
+
+[[pending]]
+class = "PCB_TEXT"
+owner = "shape and text properties"
+
+[[pending]]
+class = "PCB_FIELD"
+owner = "shape and text properties"
+
+[[pending]]
+class = "PCB_TEXTBOX"
+owner = "shape and text properties"
+
+[[pending]]
+class = "PCB_TABLE"
+owner = "shape and text properties"
+
+[[pending]]
+class = "PCB_TABLECELL"
+owner = "shape and text properties"
+
+[[pending]]
+class = "PAD"
+owner = "pad properties"
+
+[[pending]]
+class = "FOOTPRINT"
+owner = "properties for every item"
+
+[[pending]]
+class = "ZONE"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_DIMENSION_BASE"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_DIM_ALIGNED"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_DIM_LEADER"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_DIM_RADIAL"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_POINT"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_TARGET"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_BARCODE"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_REFERENCE_IMAGE"
+owner = "properties for every item"
+
+[[pending]]
+class = "EDA_GROUP"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_GENERATOR"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_CONSTRAINT"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_DRILL_CHART"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_DRILL_MAP"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_GENERATED_TABLE"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_GRID_ITEM"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_VIA_STACK"
+owner = "properties for every item"
+
+[[pending]]
+class = "PCB_VIA_STITCH"
+owner = "properties for every item"
+
+# Tuning patterns are length tuning, which comes with interactive routing.
+[[pending]]
+class = "PCB_TUNING_PATTERN"
+owner = "length tuning"

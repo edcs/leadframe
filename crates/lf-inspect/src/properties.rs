@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/board_item.cpp, pcbnew/board_connected_item.cpp, pcbnew/pcb_track.cpp, pcbnew/pad.cpp, pcbnew/footprint.cpp, pcbnew/pcb_shape.cpp, common/eda_shape.cpp, pcbnew/zone.cpp, common/eda_text.cpp, pcbnew/pcb_text.cpp, pcbnew/pcb_field.cpp (the property descriptions each registers with PROPERTY_MANAGER), common/properties/property_mgr.cpp (CLASS_DESC::collectPropsRecur: a base class's properties come first, and a replaced property keeps its base's place) @ 2608f6001b
-// Deliberate differences: a read-only list of the properties a board file sets, not the editable property grid: each type gives the properties KiCad's panel shows for it that the board model holds, in the order its classes register them, with KiCad's groups flattened into that order. Properties that need DRC, connectivity, the project's net classes or a user interface setting (colours, teardrops, post-machining, backdrills, simulation) are left out. Values are strings: lengths and coordinates in millimetres in the caller's frame, angles in degrees, flags as `true` or `false`, choices with KiCad's display names.
+// Ported from KiCad: pcbnew/board_item.cpp, pcbnew/pad.cpp, pcbnew/footprint.cpp, pcbnew/pcb_shape.cpp, common/eda_shape.cpp, pcbnew/zone.cpp, common/eda_text.cpp, pcbnew/pcb_text.cpp, pcbnew/pcb_field.cpp (the property descriptions each registers with PROPERTY_MANAGER), common/properties/property_mgr.cpp (CLASS_DESC::collectPropsRecur: a base class's properties come first, and a replaced property keeps its base's place) @ 2608f6001b
+// Deliberate differences: a read-only list of the properties a board file sets, not the editable property grid: each type gives the properties KiCad's panel shows for it that the board model holds, in the order its classes register them, with KiCad's groups flattened into that order. Properties that need DRC, connectivity, the project's net classes or a user interface setting (colours, teardrops, post-machining, backdrills, simulation) are left out. Values are strings: lengths and coordinates in millimetres in the caller's frame, angles in degrees, flags as `true` or `false`, choices with KiCad's display names. Kinds whose tables are ported to `lf-props` (tracks, arcs and vias so far) are read from there; the rest keep the readers here until theirs are.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Item properties, as KiCad's Properties panel lists them.
@@ -9,38 +9,14 @@ use lf_board::padstack::DrillShape;
 use lf_board::{
     ArrowDirection, Board, BoardItem, ConstraintAnchor, ConstraintType, DimUnits, Dimension,
     DimensionKind, EdaText, FillMode, Footprint, ItemId, LineStyle, Pad, PadAttrib, PadShape,
-    PcbLayerId, Shape, ShapeKind, Text, Track, Via, ViaType, Zone,
+    PcbLayerId, Shape, ShapeKind, Text, Zone,
 };
 use lf_geom::{EdaAngle, IU_PER_MM, TransformTrs, Vector2I};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+pub use lf_props::Property;
+use lf_props::number;
 
 use crate::frame::ResolvedFrame;
 use crate::geometry::owner_footprint;
-
-/// One property: its name as KiCad's panel shows it, its value, and the value's unit (`mm`
-/// or `deg`) when it has one.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Property {
-    pub name: String,
-    pub value: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unit: Option<String>,
-}
-
-/// A number with no more than six decimals and no trailing zeros.
-fn number(v: f64) -> String {
-    let mut s = format!("{v:.6}");
-    if s.contains('.') {
-        while s.ends_with('0') {
-            s.pop();
-        }
-        if s.ends_with('.') {
-            s.pop();
-        }
-    }
-    if s == "-0" { "0".to_string() } else { s }
-}
 
 /// The list being built, in the frame.
 struct Props<'a> {
@@ -100,6 +76,9 @@ pub fn item_properties(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Vec
     let Some(item) = board.item(id) else {
         return p.list;
     };
+    if !lf_props::properties_of(lf_props::kind_name(item)).is_empty() {
+        return lf_props::item_properties(board, id, frame);
+    }
     let fp = match item {
         BoardItem::Footprint(_) | BoardItem::Track(_) | BoardItem::Arc(_) | BoardItem::Via(_) => {
             None
@@ -108,9 +87,8 @@ pub fn item_properties(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Vec
     };
     let t = fp.map(|f| &f.transform);
     match item {
-        BoardItem::Track(track) => track_props(&mut p, track),
-        BoardItem::Arc(arc) => track_props(&mut p, &arc.track),
-        BoardItem::Via(via) => via_props(&mut p, board, via),
+        // Ported to `lf-props`, which answered above.
+        BoardItem::Track(_) | BoardItem::Arc(_) | BoardItem::Via(_) => {}
         BoardItem::Pad(pad) => pad_props(&mut p, pad, fp),
         BoardItem::Footprint(fp) => footprint_props(&mut p, board, fp),
         BoardItem::Shape(shape) => shape_props(&mut p, shape, t),
@@ -193,48 +171,6 @@ pub fn item_properties(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Vec
         }
     }
     p.list
-}
-
-/// `PCB_TRACK`: `Start X` and `Start Y` replace the base position.
-fn track_props(p: &mut Props, track: &Track) {
-    p.point("Start X", "Start Y", track.start);
-    p.layer("Layer", track.layer);
-    p.flag("Locked", track.locked);
-    p.net(&track.net);
-    p.length("Width", f64::from(track.width));
-    p.point("End X", "End Y", track.end);
-    if track.layer == PcbLayerId::F_CU || track.layer == PcbLayerId::B_CU {
-        p.flag("Soldermask", track.has_solder_mask);
-        if let Some(margin) = track.solder_mask_margin {
-            p.length("Soldermask Margin Override", f64::from(margin));
-        }
-    }
-}
-
-/// `PCB_VIA`: the base layer is masked; the via names its two ends.
-fn via_props(p: &mut Props, board: &Board, via: &Via) {
-    p.point("Position X", "Position Y", via.position);
-    p.flag("Locked", via.locked);
-    p.net(&via.net);
-    p.flag("Automatically Update Net", !via.is_free);
-    let (top, bottom) = via.layer_pair();
-    let netclass = &board.design_settings.net_settings.default_netclass;
-    p.length("Diameter", f64::from(via.width(top)));
-    p.length(
-        "Hole",
-        f64::from(via.drill_value((netclass.via_drill, netclass.microvia_drill))),
-    );
-    p.layer("Layer Top", top);
-    p.layer("Layer Bottom", bottom);
-    p.text(
-        "Via Type",
-        match via.via_type {
-            ViaType::Through => "Through",
-            ViaType::Blind => "Blind",
-            ViaType::Buried => "Buried",
-            ViaType::Microvia => "Micro",
-        },
-    );
 }
 
 fn pad_shape_name(shape: PadShape) -> &'static str {

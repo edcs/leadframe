@@ -243,7 +243,7 @@ These match the CI jobs:
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -j 8
-cargo build --target wasm32-unknown-unknown -p lf-sexpr -p lf-geom -p lf-board -p lf-inspect -p lf-pcb-io -p lf-commit -p lf-api -p lf-render -p lf-wasm
+cargo build --target wasm32-unknown-unknown -p lf-sexpr -p lf-geom -p lf-board -p lf-props -p lf-inspect -p lf-pcb-io -p lf-commit -p lf-api -p lf-render -p lf-wasm
 ```
 
 The render tests need a graphics adapter, and a software one such as Mesa's lavapipe will do. Without one they skip, unless `LEADFRAME_REQUIRE_RENDER=1` is set, as it is in CI. That variable also switches on `every_item_type_draws`, which builds every corpus board and takes minutes, so a plain local `cargo test` skips it. Run it with `LEADFRAME_REQUIRE_RENDER=1 cargo test -j 8 -p lf-render --test render every_item_type_draws`.
@@ -412,7 +412,8 @@ gh run download <run-id> --name kicad-oracle --dir target/oracle
 | `crates/lf-sexpr` | S-expression lexer, node tree and writers |
 | `crates/lf-geom` | Units and geometry, and KiCad's polygon approximations of shapes |
 | `crates/lf-board` | The board model, pad shapes, text variables and the stroke font |
-| `crates/lf-inspect` | The query core for the server and the browser: coordinate frames, item geometry and properties, hit testing and what a click selects |
+| `crates/lf-props` | KiCad's item properties, one table per class: how each is read and set, and when it shows; and the coordinate frames they use |
+| `crates/lf-inspect` | The query core for the server and the browser: item geometry and properties, hit testing and what a click selects |
 | `crates/lf-pcb-io` | Reading and writing `.kicad_pcb` files |
 | `crates/lf-commit` | Commits and undo history |
 | `crates/lf-api` | The public command interface |
