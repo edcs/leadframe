@@ -1,0 +1,15 @@
+# A board text's size set to 2.5 by 2.5 mm.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.UpdateItems"
+items = [
+    { "@type" = "type.googleapis.com/kiapi.board.types.BoardText", id = { value = "14a6c3ac-e639-40b6-838b-1677460b7b74" }, text = { attributes = { size = { x_nm = 2500000, y_nm = 2500000 } } } },
+]
+
+[[leadframe]]
+command = "set_properties"
+ids = ["14a6c3ac-e639-40b6-838b-1677460b7b74"]
+properties = { Width = 2.5, Height = 2.5 }
