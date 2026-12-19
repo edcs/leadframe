@@ -190,6 +190,10 @@ pub struct Zone {
     /// `m_insulatedIslands`: the indices of the fill polygons that are islands.
     pub islands: BTreeMap<PcbLayerId, BTreeSet<usize>>,
     pub custom_properties: BTreeMap<String, String>,
+    /// The stored fill no longer matches the zone's settings: an edit changed them and the
+    /// fill was kept, as KiCad keeps it with automatic refill off. Never written to the file;
+    /// a board read from one starts with it clear.
+    pub fill_stale: bool,
 }
 
 impl Default for Zone {
@@ -250,6 +254,7 @@ impl Default for Zone {
             filled: BTreeMap::new(),
             islands: BTreeMap::new(),
             custom_properties: BTreeMap::new(),
+            fill_stale: false,
         }
     }
 }

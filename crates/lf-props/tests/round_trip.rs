@@ -7,7 +7,8 @@
 use lf_board::{Board, BoardItem, ItemId, PcbLayerId, ShapeKind, ViaType};
 use lf_props::frame::{Frame, Origin, ResolvedFrame};
 use lf_props::{
-    PropError, PropType, PropValue, PropertyDesc, item_properties, parse_value, properties_of,
+    Linked, PropError, PropType, PropValue, PropertyDesc, item_properties, parse_value,
+    properties_of, table_of,
 };
 use serde_json::json;
 
@@ -44,6 +45,15 @@ fn desc(kind: &str, name: &str) -> &'static PropertyDesc {
         .copied()
         .find(|d| d.name == name)
         .unwrap_or_else(|| panic!("{kind} has {name}"))
+}
+
+/// The property of this item's table named `name`.
+fn item_desc(item: &BoardItem, name: &str) -> &'static PropertyDesc {
+    table_of(item)
+        .iter()
+        .copied()
+        .find(|d| d.name == name)
+        .unwrap_or_else(|| panic!("{} has {name}", kind(item)))
 }
 
 fn first(board: &Board, pick: impl Fn(&BoardItem) -> bool) -> ItemId {
@@ -280,13 +290,19 @@ fn round_trip(paths: &[&str], kinds: &[&str]) -> std::collections::BTreeMap<Stri
                     continue;
                 }
                 for prop in item_properties(&board, id, &frame) {
-                    let desc = desc(kind, &prop.name);
+                    let desc = item_desc(item, &prop.name);
                     let mut copy = item.clone();
                     let value = parse_value(desc, &json!(prop.value))
                         .unwrap_or_else(|e| panic!("{path} {kind} {}: {e}", prop.name));
-                    desc.apply(&board, id, &mut copy, value, &frame)
+                    let mut linked = Linked::new();
+                    desc.apply_linked(&board, id, &mut copy, value, &frame, &mut linked)
                         .unwrap_or_else(|e| panic!("{path} {kind} {}: {e}", prop.name));
                     assert_eq!(&copy, item, "{path} {kind} {} = {}", prop.name, prop.value);
+                    assert!(
+                        linked.is_empty(),
+                        "{path} {kind} {} changed others",
+                        prop.name
+                    );
                     *checked.entry(kind.to_string()).or_default() += 1;
                 }
             }
@@ -832,4 +848,531 @@ fn ellipse_property_sets() {
     };
     assert_eq!(e.ellipse.major_radius, 3_500_000);
     assert_eq!(e.ellipse.minor_radius, 1_000_000);
+}
+
+/// Boards with footprints, zones, dimensions, points, barcodes, reference images, groups,
+/// constraints, generators, drill maps, drill charts and targets.
+const EVERY_ITEM_BOARDS: &[&str] = &[
+    "demos/pic_programmer/pic_programmer.kicad_pcb",
+    "demos/constraints/constraints.kicad_pcb",
+    "qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
+    "qa/data/pcbnew/via_stacks.kicad_pcb",
+    "qa/data/pcbnew/reference_images_load_save.kicad_pcb",
+    "qa/data/pcbnew/groups_load_save.kicad_pcb",
+    "qa/data/pcbnew/tuning_generators_load_save.kicad_pcb",
+    "qa/data/pcbnew/issue7567.kicad_pcb",
+];
+
+const REMAINING_KINDS: &[&str] = &[
+    "footprint",
+    "zone",
+    "dimension",
+    "point",
+    "target",
+    "barcode",
+    "reference_image",
+    "group",
+    "constraint",
+    "generator",
+    "drill_map",
+    "drill_chart",
+];
+
+#[test]
+fn remaining_kinds_values_go_back_unchanged() {
+    let checked = round_trip(EVERY_ITEM_BOARDS, REMAINING_KINDS);
+    let missing: Vec<_> = REMAINING_KINDS
+        .iter()
+        .filter(|k| !checked.contains_key(**k))
+        .collect();
+    assert!(missing.is_empty(), "no board has {missing:?}: {checked:?}");
+}
+
+/// Properties whose setter, given the value its getter reads, can't leave every item as it
+/// was, with the reason.
+const EXPECTED_DIFFERENCES: &[(&str, &str, &str)] = &[
+    ("shape", "Start X", ARC),
+    ("shape", "Start Y", ARC),
+    ("shape", "End X", ARC),
+    ("shape", "End Y", ARC),
+    ("shape", "Angle", ARC),
+    ("shape", "Radius", ARC),
+    ("shape", "Line Style", DEFAULT_STYLE),
+    ("drill_chart", "Border Style", DEFAULT_STYLE),
+    ("drill_chart", "Separators Style", DEFAULT_STYLE),
+    ("table", "Border Style", DEFAULT_STYLE),
+    ("table", "Separators Style", DEFAULT_STYLE),
+    (
+        "field",
+        "Thickness",
+        "an unset thickness (0) reads as the pen width it draws with",
+    ),
+    (
+        "text",
+        "Thickness",
+        "an unset thickness (0) reads as the pen width it draws with",
+    ),
+    (
+        "dimension",
+        "Thickness",
+        "an unset thickness (0) reads as the pen width it draws with",
+    ),
+    ("field", "Width", SCALED_TEXT),
+    ("field", "Height", SCALED_TEXT),
+    ("text", "Width", SCALED_TEXT),
+    ("text", "Height", SCALED_TEXT),
+    (
+        "pad",
+        "Top Post-machining",
+        "no post-machining reads as `Not post-machined`, which is stored",
+    ),
+    (
+        "pad",
+        "Bottom Post-machining",
+        "no post-machining reads as `Not post-machined`, which is stored",
+    ),
+    (
+        "pad",
+        "Corner Radius Size",
+        "the ratio is worked out again from the size, in floating point",
+    ),
+    (
+        "barcode",
+        "Width",
+        "`SetBarcodeWidth` makes a QR or Data Matrix code square",
+    ),
+    (
+        "barcode",
+        "Height",
+        "`SetBarcodeHeight` makes a QR or Data Matrix code square",
+    ),
+];
+const ARC: &str = "an arc's centre is worked out again from its points, which can move it a unit";
+const DEFAULT_STYLE: &str = "the default line style reads as Solid, which is then stored";
+const SCALED_TEXT: &str =
+    "the size reads through the footprint's scale and is set without undoing it, as KiCad does";
+
+/// Properties whose setter refuses the value its getter reads, for some items or all.
+const EXPECTED_REFUSALS: &[(&str, &str, &str)] = &[
+    (
+        "pad",
+        "Thermal Relief Spoke Width",
+        "an unset width reads as 0, below the validator's minimum",
+    ),
+    (
+        "shape",
+        "Height",
+        "a rectangle drawn upwards has a negative height, which a size can't take",
+    ),
+    (
+        "shape",
+        "Width",
+        "a rectangle drawn leftwards has a negative width, which a size can't take",
+    ),
+    (
+        "shape",
+        "Corner Radius",
+        "a rectangle with a negative side allows no radius",
+    ),
+    (
+        "dimension",
+        "Value",
+        "a driving dimension's value is its constraint's (milestone 2)",
+    ),
+    (
+        "footprint",
+        "Scale X",
+        "rescaling isn't ported (milestone 2: edit actions)",
+    ),
+    (
+        "footprint",
+        "Scale Y",
+        "rescaling isn't ported (milestone 2: edit actions)",
+    ),
+    ("drill_map", "Hole Span", "board-wide tools (milestone 2)"),
+    (
+        "drill_chart",
+        "Row Height",
+        "board-wide tools (milestone 2)",
+    ),
+    ("drill_chart", "Font Name", "board-wide tools (milestone 2)"),
+    ("drill_chart", "Font Size", "board-wide tools (milestone 2)"),
+    (
+        "point",
+        "Locked",
+        "the board file keeps no lock for a point",
+    ),
+    (
+        "target",
+        "Locked",
+        "the board file keeps no lock for a target",
+    ),
+];
+
+/// Turns and scales the first footprint with pads, so values read through its transform.
+fn turned_and_scaled(mut board: Board) -> (Board, ItemId) {
+    let id = first(
+        &board,
+        |i| matches!(i, BoardItem::Footprint(fp) if fp.pads.len() > 1),
+    );
+    if let Some(BoardItem::Footprint(fp)) = board.item_mut(&id) {
+        fp.transform.scale_x = 1.5;
+        fp.transform.scale_y = 0.75;
+    }
+    board
+        .set_footprint_orientation(&id, lf_geom::EdaAngle::from_degrees(33.0))
+        .expect("the footprint turns");
+    (board, id)
+}
+
+/// For every writable shown property of every item, the setter given the value the getter
+/// reads leaves the item as it was, unless the property is listed with its reason.
+#[test]
+fn setters_invert_getters() {
+    let (scaled, scaled_fp) = turned_and_scaled(board(EVERY_ITEM_BOARDS[0]));
+    let mut boards: Vec<(String, Board)> = EVERY_ITEM_BOARDS[..3]
+        .iter()
+        .map(|p| (p.to_string(), board(p)))
+        .collect();
+    boards.push(("turned and scaled".into(), scaled));
+    let mut problems = Vec::new();
+    let mut checked = 0usize;
+    for (path, board) in &boards {
+        for frame in [
+            Frame::default(),
+            Frame {
+                origin: Origin::Point(12.345, -6.789),
+                y_up: true,
+            },
+        ] {
+            let frame = frame.resolve(board);
+            for (id, item) in board.items() {
+                let kind = kind(item);
+                for desc in table_of(item) {
+                    if !(desc.available)(board, id, item) || !desc.is_writable(board, id, item) {
+                        continue;
+                    }
+                    let got = (desc.get)(board, id, item, &frame);
+                    let Some(shown) = got.display() else {
+                        continue;
+                    };
+                    let value = parse_value(desc, &json!(shown))
+                        .unwrap_or_else(|e| panic!("{path} {kind} {}: {e}", desc.name));
+                    let mut copy = item.clone();
+                    let mut linked = Linked::new();
+                    let result = match (desc.set, desc.set_linked) {
+                        (Some(set), _) => set(board, id, &mut copy, value, &frame),
+                        (None, Some(set)) => set(board, id, &mut copy, value, &frame, &mut linked),
+                        (None, None) => continue,
+                    };
+                    let refused = EXPECTED_REFUSALS
+                        .iter()
+                        .any(|(k, n, _)| *k == kind && *n == desc.name);
+                    match result {
+                        Err(_) if refused => continue,
+                        Err(e) => {
+                            problems.push(format!("{path} {kind} {} = {shown}: {e}", desc.name));
+                            continue;
+                        }
+                        Ok(()) => {}
+                    }
+                    let others_same = linked
+                        .iter()
+                        .all(|(other, after)| board.item(other) == Some(after));
+                    let expected = EXPECTED_DIFFERENCES
+                        .iter()
+                        .any(|(k, n, _)| *k == kind && *n == desc.name);
+                    if (&copy != item || !others_same) && !expected {
+                        let detail = match item {
+                            BoardItem::Shape(s) => format!("{:?}", s.kind),
+                            _ => String::new(),
+                        };
+                        problems.push(format!(
+                            "{path} {kind} {} = {shown} changes it {detail} {}",
+                            desc.name,
+                            first_difference(item, &copy)
+                        ));
+                    }
+                    checked += 1;
+                }
+            }
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(checked > 1000, "{checked} checked");
+    // The scaled footprint's pads went through its transform.
+    let scaled = &boards[3].1;
+    let BoardItem::Footprint(fp) = scaled.item(&scaled_fp).expect("the footprint") else {
+        panic!("a footprint")
+    };
+    assert!(!fp.pads.is_empty());
+}
+
+/// The first line where two items' debug forms differ, for a failure message.
+fn first_difference(a: &BoardItem, b: &BoardItem) -> String {
+    let (a, b) = (format!("{a:#?}"), format!("{b:#?}"));
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+    a.iter()
+        .zip(&b)
+        .position(|(x, y)| x != y)
+        .map(|i| {
+            let from = i.saturating_sub(3);
+            format!(
+                "[{} | {} -> {}]",
+                a[from..i].join(" ").trim(),
+                a[i].trim(),
+                b[i].trim()
+            )
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn reference_set_on_footprint() {
+    let board = board(EVERY_ITEM_BOARDS[0]);
+    let frame = Frame::default().resolve(&board);
+    let id = first(&board, |i| matches!(i, BoardItem::Footprint(_)));
+    let desc = item_desc(board.item(&id).expect("the footprint"), "Reference");
+    let mut fp = board.item(&id).expect("the footprint").clone();
+    // A field is another item, so the plain setter refuses a change.
+    assert!(matches!(
+        desc.apply(&board, &id, &mut fp, PropValue::Text("U99".into()), &frame),
+        Err(PropError::Unsupported(_))
+    ));
+    let mut linked = Linked::new();
+    desc.apply_linked(
+        &board,
+        &id,
+        &mut fp,
+        PropValue::Text("U99".into()),
+        &frame,
+        &mut linked,
+    )
+    .expect("the reference sets");
+    assert_eq!(
+        &fp,
+        board.item(&id).expect("the footprint"),
+        "the footprint itself is unchanged"
+    );
+    assert_eq!(linked.len(), 1);
+    let mut staged = board.clone();
+    for (field, item) in linked {
+        let BoardItem::Field(f) = &item else {
+            panic!("the reference field")
+        };
+        assert_eq!(f.name(), "Reference");
+        staged.replace_item(&field, item);
+    }
+    let props = item_properties(&staged, &id, &frame);
+    let reference = props
+        .iter()
+        .find(|p| p.name == "Reference")
+        .expect("Reference");
+    assert_eq!(reference.value, "U99");
+}
+
+#[test]
+fn zone_clearance_change_marks_fill_stale() {
+    let board = board(EVERY_ITEM_BOARDS[0]);
+    let frame = Frame::default().resolve(&board);
+    let id = first(
+        &board,
+        |i| matches!(i, BoardItem::Zone(z) if !z.is_rule_area),
+    );
+    let BoardItem::Zone(before) = board.item(&id).expect("the zone") else {
+        panic!("a zone")
+    };
+    assert!(
+        !before.fill_stale,
+        "a zone read from a file has a fresh fill"
+    );
+    let item = set(&board, &id, "Clearance", json!(0.61), &frame).expect("the clearance sets");
+    let BoardItem::Zone(after) = &item else {
+        panic!("a zone")
+    };
+    assert_eq!(after.zone_clearance, 610_000);
+    assert!(after.fill_stale);
+    assert_eq!(after.filled, before.filled, "the fill is kept");
+    assert_eq!(after.islands, before.islands);
+    // The same clearance is no change.
+    let same = format!("{}", f64::from(before.zone_clearance) / 1e6);
+    let item = set(&board, &id, "Clearance", json!(same), &frame).expect("no change");
+    assert_eq!(&item, board.item(&id).expect("the zone"));
+    // A setting the fill doesn't depend on leaves it fresh.
+    let item = set(&board, &id, "Name", json!("renamed"), &frame).expect("the name sets");
+    let BoardItem::Zone(renamed) = &item else {
+        panic!("a zone")
+    };
+    assert!(!renamed.fill_stale);
+}
+
+#[test]
+fn dimension_units_choice_is_kicads() {
+    let board = board("qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let frame = Frame::default().resolve(&board);
+    let id = first(
+        &board,
+        |i| matches!(i, BoardItem::Dimension(d) if d.kind == lf_board::DimensionKind::Aligned),
+    );
+    let units = item_desc(board.item(&id).expect("the dimension"), "Units");
+    assert_eq!(
+        units.choices,
+        ["Inches", "Mils", "Millimeters", "Automatic"]
+    );
+    assert_eq!(units.group, "Dimension Properties");
+    assert_eq!(units.class, "PCB_DIMENSION_BASE");
+    let format = item_desc(board.item(&id).expect("the dimension"), "Units Format");
+    assert_eq!(format.choices, ["1234.0", "1234.0 mm", "1234.0 (mm)"]);
+    for (choice, mode) in [
+        ("Inches", 0),
+        ("Mils", 1),
+        ("Millimeters", 2),
+        ("Automatic", 3),
+    ] {
+        let item = set(&board, &id, "Units", json!(choice), &frame).expect("the units set");
+        let BoardItem::Dimension(d) = &item else {
+            panic!("a dimension")
+        };
+        assert_eq!(d.units_mode(), mode, "{choice}");
+    }
+    assert!(matches!(
+        set(&board, &id, "Units", json!("Furlongs"), &frame),
+        Err(PropError::BadValue(_))
+    ));
+}
+
+#[test]
+fn footprint_children_match_lf_boards_transforms() {
+    let board = board("demos/tiny_tapeout/tinytapeout-demo.kicad_pcb");
+    let frame = Frame::default().resolve(&board);
+    // A footprint with a text that keeps its glyphs.
+    let id = board
+        .items()
+        .find(|(_, item)| {
+            matches!(item, BoardItem::Footprint(fp) if fp.drawings.iter().chain(&fp.fields).any(|c| {
+                matches!(board.item(c), Some(BoardItem::Text(t)) if t.text.render_cache.is_some())
+            }))
+        })
+        .map(|(id, _)| *id)
+        .expect("a footprint with a cached text");
+    let BoardItem::Footprint(old) = board.item(&id).expect("the footprint") else {
+        panic!("a footprint")
+    };
+    let (x, y) = (old.position().x, old.position().y);
+    let other_side = if old.layer == PcbLayerId::F_CU {
+        "B.Cu"
+    } else {
+        "F.Cu"
+    };
+    let mut fp = board.item(&id).expect("the footprint").clone();
+    let x_mm = f64::from(x) / 1e6 + 2.5;
+    for (name, value) in [
+        ("Layer", json!(other_side)),
+        ("Orientation", json!(45.0)),
+        ("Position X", json!(x_mm)),
+    ] {
+        let desc = item_desc(&fp, name);
+        let v = parse_value(desc, &value).expect("the value parses");
+        desc.apply(&board, &id, &mut fp, v, &frame)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    let children = lf_props::footprint_children(&board, &id, &fp, &Linked::new())
+        .expect("the children follow");
+    assert!(!children.is_empty());
+    let mut ours = board.clone();
+    ours.replace_item(&id, fp);
+    for (child, item) in children {
+        ours.replace_item(&child, item);
+    }
+
+    let mut theirs = board.clone();
+    theirs
+        .flip_footprint(
+            &id,
+            lf_geom::Vector2I::new(x, y),
+            lf_geom::FlipDirection::LeftRight,
+        )
+        .expect("the flip");
+    theirs
+        .set_footprint_orientation(&id, lf_geom::EdaAngle::from_degrees(45.0))
+        .expect("the turn");
+    theirs
+        .set_footprint_position(&id, lf_geom::Vector2I::new(x + 2_500_000, y))
+        .expect("the move");
+    let differ: Vec<String> = theirs
+        .items()
+        .filter(|(id, item)| ours.item(id) != Some(*item))
+        .map(|(id, item)| {
+            format!(
+                "{} {}",
+                kind(item),
+                first_difference(item, ours.item(id).expect("kept"))
+            )
+        })
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "differs from lf-board's own change: {differ:?}"
+    );
+    assert!(
+        ours == theirs,
+        "the same change through lf-board's functions"
+    );
+}
+
+#[test]
+fn a_net_the_board_lacks_is_an_unknown_net() {
+    let board = board(BOARDS[0]);
+    let frame = Frame::default().resolve(&board);
+    for pick in [
+        (|i: &BoardItem| matches!(i, BoardItem::Track(_))) as fn(&BoardItem) -> bool,
+        |i: &BoardItem| matches!(i, BoardItem::Via(_)),
+    ] {
+        let id = first(&board, pick);
+        assert!(matches!(
+            set(&board, &id, "Net", json!("NO_SUCH_NET"), &frame),
+            Err(PropError::UnknownNet(n)) if n == "NO_SUCH_NET"
+        ));
+    }
+}
+
+#[test]
+fn drill_chart_settings_rebuild_its_cells() {
+    let board = board(EVERY_ITEM_BOARDS[2]);
+    let frame = Frame::default().resolve(&board);
+    let id = first(&board, |i| matches!(i, BoardItem::DrillChart(_)));
+    let BoardItem::DrillChart(before) = board.item(&id).expect("the chart") else {
+        panic!("a drill chart")
+    };
+    let item = set(&board, &id, "Vias", json!(!before.filter.vias), &frame).expect("it sets");
+    let mut expected = before.clone();
+    expected.filter.vias = !before.filter.vias;
+    expected.rebuild_cells(&board);
+    assert_eq!(item, BoardItem::DrillChart(expected));
+    let BoardItem::DrillChart(after) = &item else {
+        panic!("a drill chart")
+    };
+    assert_ne!(
+        after.table.cells, before.table.cells,
+        "the cells were laid out again"
+    );
+}
+
+#[test]
+fn unported_changes_are_refused_with_their_owner() {
+    let board = board(EVERY_ITEM_BOARDS[2]);
+    let frame = Frame::default().resolve(&board);
+    let fp = first(&board, |i| matches!(i, BoardItem::Footprint(_)));
+    let refused = |r: Result<BoardItem, PropError>, owner: &str| matches!(r, Err(PropError::Unsupported(m)) if m.contains(owner));
+    assert!(refused(
+        set(&board, &fp, "Scale X", json!(2.0), &frame),
+        "milestone 2"
+    ));
+    let map = first(&board, |i| matches!(i, BoardItem::DrillMap(_)));
+    assert!(refused(
+        set(&board, &map, "Hole Span", json!(7), &frame),
+        "milestone 2"
+    ));
 }

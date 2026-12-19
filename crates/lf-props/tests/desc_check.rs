@@ -32,6 +32,28 @@ struct KicadProperty {
     display: Option<String>,
     group: String,
     file: String,
+    /// For `ReplaceProperty`, the base class whose property of that name it replaces.
+    replaces: Option<(String, String)>,
+    /// The class `IsAvailableFor` looks an override up by: the template's third argument, or
+    /// the class.
+    base: String,
+}
+
+/// A class's `InheritsAfter` bases, in order, and the base properties it masks.
+#[derive(Debug, Default, Clone)]
+struct ClassInfo {
+    bases: Vec<String>,
+    masked: BTreeSet<(String, String)>,
+    /// `OverrideAvailability( this, base, name, []{ return false; } )`: never shown for an item
+    /// of this class.
+    never: BTreeSet<(String, String)>,
+}
+
+/// What the `_DESC` blocks register.
+struct Kicad {
+    props: Vec<KicadProperty>,
+    enums: BTreeMap<String, Vec<String>>,
+    classes: BTreeMap<String, ClassInfo>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -291,6 +313,8 @@ fn properties_of_expr(
                 display: None,
                 group: group.into(),
                 file: file.into(),
+                replaces: None,
+                base: "FOOTPRINT".into(),
             })
             .collect();
     }
@@ -310,6 +334,8 @@ fn properties_of_expr(
         display: display(&inner[1..].join(",")),
         group: group.into(),
         file: file.into(),
+        replaces: None,
+        base: template.get(2).unwrap_or(&template[0]).clone(),
     }]
 }
 
@@ -326,18 +352,19 @@ fn group_of(expr: Option<&String>, text: &str, file: &str) -> String {
 }
 
 /// Every property registered in every `_DESC` block.
-fn kicad_properties() -> (Vec<KicadProperty>, BTreeMap<String, Vec<String>>) {
+fn kicad_properties() -> Kicad {
     let mut files = Vec::new();
     cpp_files(&vendor().join("pcbnew"), &mut files);
     cpp_files(&vendor().join("common"), &mut files);
     let mut props = Vec::new();
     let mut enums = BTreeMap::new();
+    let mut classes = BTreeMap::new();
     for path in files {
         let src = std::fs::read_to_string(&path).expect("the file reads");
         if !src.contains("_DESC") && !src.contains("ENUM_MAP<") {
             continue;
         }
-        let text = strip_comments(&src);
+        let text = without_undefined(&strip_comments(&src));
         let file = path
             .strip_prefix(vendor())
             .unwrap_or(&path)
@@ -364,9 +391,83 @@ fn kicad_properties() -> (Vec<KicadProperty>, BTreeMap<String, Vec<String>>) {
             let end = close(head, open, b'{', b'}');
             let block = &head[open..end];
             props.extend(block_properties(block, &text, &file));
+            class_info(block, &mut classes);
         }
     }
-    (props, enums)
+    Kicad {
+        props,
+        enums,
+        classes,
+    }
+}
+
+/// Macros no KiCad build defines: a `_DESC` block inside `#ifdef` one of them registers
+/// nothing (`PCB_GENERATOR_DESC` is inside `#ifdef GENERATOR_ORDER`).
+const UNDEFINED_MACROS: &[&str] = &["GENERATOR_ORDER"];
+
+/// The text without the parts inside `#ifdef` an undefined macro.
+fn without_undefined(text: &str) -> String {
+    let mut out = text.to_string();
+    for m in UNDEFINED_MACROS {
+        let open = format!("#ifdef {m}");
+        while let Some(at) = out.find(&open) {
+            let end = out[at..]
+                .find("#endif")
+                .map_or(out.len(), |e| at + e + "#endif".len());
+            out.replace_range(at..end, "");
+        }
+    }
+    out
+}
+
+/// The class in `TYPE_HASH( X )`.
+fn type_hash(expr: &str) -> Option<String> {
+    let rest = expr.trim().strip_prefix("TYPE_HASH")?.trim_start();
+    let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
+    Some(inner.trim().to_string())
+}
+
+/// The block's `InheritsAfter` and `Mask` calls.
+fn class_info(block: &str, classes: &mut BTreeMap<String, ClassInfo>) {
+    let mut from = 0;
+    while let Some(at) = block[from..].find("OverrideAvailability(") {
+        let open = from + at + "OverrideAvailability".len();
+        from = open + 1;
+        let a = args(block, open);
+        let never = a
+            .get(3)
+            .is_some_and(|f| f.replace(' ', "").ends_with("{returnfalse;}"));
+        if let (true, Some(derived), Some(base), Some(name)) =
+            (never, type_hash(&a[0]), type_hash(&a[1]), literal(&a[2]))
+        {
+            classes
+                .entry(derived)
+                .or_default()
+                .never
+                .insert((base, name));
+        }
+    }
+    for (call, mask) in [("InheritsAfter(", false), (".Mask(", true)] {
+        let mut from = 0;
+        while let Some(at) = block[from..].find(call) {
+            let open = from + at + call.len() - 1;
+            from = open + 1;
+            let a = args(block, open);
+            let (Some(derived), Some(base)) = (
+                a.first().and_then(|e| type_hash(e)),
+                a.get(1).and_then(|e| type_hash(e)),
+            ) else {
+                continue;
+            };
+            let info = classes.entry(derived).or_default();
+            if mask {
+                let name = literal(&a[2]).expect("a masked property's name");
+                info.masked.insert((base, name));
+            } else {
+                info.bases.push(base);
+            }
+        }
+    }
 }
 
 fn block_properties(block: &str, text: &str, file: &str) -> Vec<KicadProperty> {
@@ -391,7 +492,15 @@ fn block_properties(block: &str, text: &str, file: &str) -> Vec<KicadProperty> {
             (&a[0], a.get(1))
         };
         let group = group_of(group, text, file);
-        out.extend(properties_of_expr(expr, block, &block[..at], &group, file));
+        let mut found = properties_of_expr(expr, block, &block[..at], &group, file);
+        if is_replace {
+            let base = type_hash(&a[0]).expect("the replaced property's class");
+            let name = literal(&a[1]).expect("the replaced property's name");
+            for p in &mut found {
+                p.replaces = Some((base.clone(), name.clone()));
+            }
+        }
+        out.extend(found);
         from = open;
     }
     out
@@ -463,6 +572,15 @@ fn enum_maps(text: &str, maps: &mut BTreeMap<String, Vec<String>>) {
     }
 }
 
+/// Ported properties whose type isn't the one KiCad's C++ type gives, each with the reason.
+const TYPE_EXCEPTIONS: &[(&str, &str, PropType, &str)] = &[(
+    "PCB_DRILL_MAP",
+    "Hole Span",
+    PropType::Int,
+    "its choices are the board's drill spans, which the panel fills in from the stackup, so it \
+     reads as the span's index until board-wide tools come (milestone 2)",
+)];
+
 /// The type a ported property must have, from KiCad's C++ type and display.
 fn expected_type(p: &KicadProperty) -> Option<PropType> {
     let display = p.display.as_deref();
@@ -487,13 +605,16 @@ fn expected_type(p: &KicadProperty) -> Option<PropType> {
         "EDA_ANGLE" => Some(PropType::Angle),
         "LSET" => Some(PropType::LayerSet),
         "COLOR4D" | "KIGFX::COLOR4D" => Some(PropType::Color),
-        "int" | "unsignedint" | "longlong" | "long" => match display {
-            Some("PT_SIZE") => Some(PropType::Length),
-            Some("PT_COORD") => Some(PropType::Coord),
-            Some("PT_DEGREE" | "PT_DECIDEGREE") => Some(PropType::Angle),
-            None | Some("PT_DEFAULT") => Some(PropType::Int),
-            _ => None,
-        },
+        "int" | "unsigned" | "unsignedint" | "uint32_t" | "longlong" | "longlongint" | "long" => {
+            match display {
+                Some("PT_SIZE") => Some(PropType::Length),
+                Some("PT_COORD") => Some(PropType::Coord),
+                Some("PT_AREA") => Some(PropType::Area),
+                Some("PT_DEGREE" | "PT_DECIDEGREE") => Some(PropType::Angle),
+                None | Some("PT_DEFAULT") => Some(PropType::Int),
+                _ => None,
+            }
+        }
         "double" | "float" => match display {
             Some("PT_RATIO") => Some(PropType::Ratio),
             Some("PT_DEGREE" | "PT_DECIDEGREE") => Some(PropType::Angle),
@@ -514,7 +635,11 @@ fn pending() -> Vec<PendingEntry> {
 
 #[test]
 fn every_kicad_property_is_ported_or_pending() {
-    let (kicad, enums) = kicad_properties();
+    let Kicad {
+        props: kicad,
+        enums,
+        ..
+    } = kicad_properties();
     assert!(kicad.len() > 300, "the parser finds KiCad's properties");
     let ported: Vec<&PropertyDesc> = lf_props::ported().collect();
     let pending = pending();
@@ -549,7 +674,11 @@ fn every_kicad_property_is_ported_or_pending() {
                         p.class, p.name
                     ));
                 }
+                let excepted = TYPE_EXCEPTIONS
+                    .iter()
+                    .any(|(c, n, ty, _)| *c == p.class && *n == p.name && *ty == d.ty);
                 match expected_type(p) {
+                    _ if excepted => {}
                     Some(ty) if ty == d.ty => {}
                     ty => problems.push(format!(
                         "{} {:?}: KiCad's {} {} {:?} is {ty:?}, ported as {:?}",
@@ -611,4 +740,266 @@ fn every_kicad_property_is_ported_or_pending() {
     }
 
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// One property as the panel knows it: its class and name.
+type Key = (String, String);
+
+/// What `PROPERTY_MANAGER::CLASS_DESC` holds for one class: its own properties in the order it
+/// added them (a second one with a name already taken is dropped, as `AddProperty` drops it),
+/// its groups in the order it first used them, after the unnamed one, and the base
+/// properties it replaces.
+struct ClassDesc {
+    /// Name, group and the class overrides look it up by.
+    own: Vec<(String, String, String)>,
+    groups: Vec<String>,
+    replaced: BTreeSet<Key>,
+    info: ClassInfo,
+}
+
+fn class_descs(kicad: &Kicad) -> BTreeMap<String, ClassDesc> {
+    let mut out: BTreeMap<String, ClassDesc> = BTreeMap::new();
+    let mut names: BTreeSet<String> = kicad.classes.keys().cloned().collect();
+    names.extend(kicad.props.iter().map(|p| p.class.clone()));
+    for info in kicad.classes.values() {
+        names.extend(info.bases.iter().cloned());
+    }
+    for name in names {
+        out.insert(
+            name.clone(),
+            ClassDesc {
+                own: Vec::new(),
+                groups: vec![NO_GROUP.to_string()],
+                replaced: BTreeSet::new(),
+                info: kicad.classes.get(&name).cloned().unwrap_or_default(),
+            },
+        );
+    }
+    for p in &kicad.props {
+        let c = out.get_mut(&p.class).expect("the class");
+        if let Some(r) = &p.replaces {
+            c.replaced.insert(r.clone());
+        }
+        if c.own.iter().any(|(n, _, _)| *n == p.name) {
+            continue;
+        }
+        c.own
+            .push((p.name.clone(), p.group.clone(), p.base.clone()));
+        if !c.groups.contains(&p.group) {
+            c.groups.push(p.group.clone());
+        }
+    }
+    out
+}
+
+/// `CLASS_DESC::collectPropsRecur`: the class's own properties take numbers below every one
+/// given so far, then its bases are walked in reverse. A replaced or masked property is left
+/// out from the moment the class that replaces or masks it has been walked, so a base walked
+/// earlier on another path still lists it. A property walked twice keeps its later number.
+fn collect(
+    classes: &BTreeMap<String, ClassDesc>,
+    class: &str,
+    result: &mut Vec<Key>,
+    order: &mut BTreeMap<Key, i64>,
+    replaced: &mut BTreeSet<Key>,
+    masked: &mut BTreeSet<Key>,
+) {
+    let c = &classes[class];
+    replaced.extend(c.replaced.iter().cloned());
+    masked.extend(c.info.masked.iter().cloned());
+    let start = order.values().min().map_or(0, |m| m - c.own.len() as i64);
+    let mut idx = 0;
+    for (name, _, _) in &c.own {
+        let key = (class.to_string(), name.clone());
+        if replaced.contains(&key) || masked.contains(&key) {
+            continue;
+        }
+        order.insert(key.clone(), start + idx);
+        idx += 1;
+        result.push(key);
+    }
+    for base in c.info.bases.iter().rev() {
+        collect(classes, base, result, order, replaced, masked);
+    }
+}
+
+/// `CLASS_DESC::rebuild`'s group order: the class's own groups, then each base's, depth
+/// first in `InheritsAfter` order, each once.
+fn group_order(classes: &BTreeMap<String, ClassDesc>, class: &str, out: &mut Vec<String>) {
+    let c = &classes[class];
+    for g in &c.groups {
+        if !out.contains(g) {
+            out.push(g.clone());
+        }
+    }
+    for base in &c.info.bases {
+        group_order(classes, base, out);
+    }
+}
+
+/// The properties `PROPERTIES_PANEL::rebuildProperties` lists for one item of `class`, hidden
+/// or not: by group in the class's group order, and in display order within a group. Two
+/// properties that share a name are one row; the one walked first (the most derived) is kept.
+/// KiCad keeps the one at the lower address, so this is a choice where KiCad's is arbitrary;
+/// only a dimension has such a pair (`EDA_TEXT`'s and its own `Text`), and the `EDA_TEXT` one
+/// is never shown for a dimension. A property the class overrides to never show is dropped.
+fn panel_order(classes: &BTreeMap<String, ClassDesc>, class: &str) -> Vec<Key> {
+    let (mut result, mut order) = (Vec::new(), BTreeMap::new());
+    collect(
+        classes,
+        class,
+        &mut result,
+        &mut order,
+        &mut BTreeSet::new(),
+        &mut BTreeSet::new(),
+    );
+    let mut seen = BTreeSet::new();
+    result.retain(|k| seen.insert(k.1.clone()));
+    let never = &classes[class].info.never;
+    result.retain(|k| {
+        let base = &classes[&k.0]
+            .own
+            .iter()
+            .find(|(n, _, _)| *n == k.1)
+            .expect("an own property")
+            .2;
+        !never.contains(&(base.clone(), k.1.clone()))
+    });
+    let mut groups = Vec::new();
+    group_order(classes, class, &mut groups);
+    let group_of = |k: &Key| {
+        let g = &classes[&k.0]
+            .own
+            .iter()
+            .find(|(n, _, _)| *n == k.1)
+            .expect("an own property")
+            .1;
+        groups.iter().position(|x| x == g).expect("a known group")
+    };
+    result.sort_by_key(|k| (group_of(k), order[k]));
+    result
+}
+
+/// Each kind of item and the C++ classes an item of it can be.
+const KIND_CLASSES: &[(&str, &[&str])] = &[
+    ("footprint", &["FOOTPRINT"]),
+    ("pad", &["PAD"]),
+    ("track", &["PCB_TRACK"]),
+    ("arc", &["PCB_ARC"]),
+    ("via", &["PCB_VIA"]),
+    ("shape", &["PCB_SHAPE"]),
+    ("text", &["PCB_TEXT"]),
+    ("field", &["PCB_FIELD"]),
+    ("text_box", &["PCB_TEXTBOX"]),
+    ("zone", &["ZONE"]),
+    ("point", &["PCB_POINT"]),
+    ("target", &["PCB_TARGET"]),
+    ("group", &["PCB_GROUP"]),
+    (
+        "generator",
+        &["PCB_VIA_STACK", "PCB_VIA_STITCH", "PCB_TUNING_PATTERN"],
+    ),
+    ("constraint", &["PCB_CONSTRAINT"]),
+    ("drill_chart", &["PCB_DRILL_CHART"]),
+    ("drill_map", &["PCB_DRILL_MAP"]),
+    ("barcode", &["PCB_BARCODE"]),
+    ("reference_image", &["PCB_REFERENCE_IMAGE"]),
+    ("table", &["PCB_TABLE"]),
+    (
+        "dimension",
+        &[
+            "PCB_DIM_ALIGNED",
+            "PCB_DIM_ORTHOGONAL",
+            "PCB_DIM_RADIAL",
+            "PCB_DIM_LEADER",
+            "PCB_DIM_CENTER",
+        ],
+    ),
+];
+
+/// The table an item of `kind` that is a `class` lists: a generator's and a dimension's depend on
+/// the class.
+fn class_table(kind: &str, class: &str) -> &'static [&'static PropertyDesc] {
+    use lf_props::classes::{pcb_dimension, pcb_generator};
+    match class {
+        "PCB_VIA_STACK" => pcb_generator::STACK_TABLE,
+        "PCB_VIA_STITCH" => pcb_generator::STITCH_TABLE,
+        "PCB_TUNING_PATTERN" => pcb_generator::TUNING_TABLE,
+        "PCB_DIM_CENTER" | "PCB_DIM_ORTHOGONAL" => pcb_dimension::TEXT_FIRST_TABLE,
+        _ => lf_props::properties_of(kind),
+    }
+}
+
+/// Each kind's table lists its properties as KiCad's panel does: for every class an item of
+/// the kind can be, every property the panel can show for it is in the table or pending, and
+/// the table's properties that class has come in the panel's order, each from the class KiCad
+/// registers it in.
+#[test]
+fn tables_list_properties_in_kicads_panel_order() {
+    let kicad = kicad_properties();
+    let classes = class_descs(&kicad);
+    let pending = pending();
+    let mut problems = Vec::new();
+    for (kind, kind_classes) in KIND_CLASSES {
+        if lf_props::properties_of(kind).is_empty() {
+            problems.push(format!("{kind} has no table"));
+            continue;
+        }
+        let mut covered = BTreeSet::new();
+        let tables: Vec<_> = kind_classes.iter().map(|c| class_table(kind, c)).collect();
+        for (class, table) in kind_classes.iter().zip(&tables) {
+            let table = *table;
+            let panel = panel_order(&classes, class);
+            let expected: Vec<Key> = panel
+                .iter()
+                .filter(|(c, n)| table.iter().any(|d| d.class == c && d.name == n))
+                .cloned()
+                .collect();
+            let actual: Vec<Key> = table
+                .iter()
+                .filter(|d| panel.iter().any(|(c, n)| d.class == c && d.name == n))
+                .map(|d| (d.class.to_string(), d.name.to_string()))
+                .collect();
+            covered.extend(actual.iter().cloned());
+            for (c, n) in &panel {
+                let in_table = table.iter().any(|d| d.class == c && d.name == n);
+                let waits = pending.iter().any(|e| {
+                    e.class == *c && e.properties.as_ref().is_none_or(|ps| ps.contains(n))
+                });
+                if !in_table && !waits {
+                    problems.push(format!("{kind} as {class}: {c} {n:?} is missing"));
+                }
+            }
+            if expected != actual {
+                problems.push(format!(
+                    "{kind} as {class}:\n  KiCad's panel: {:?}\n  the table:     {:?}",
+                    expected.iter().map(|k| &k.1).collect::<Vec<_>>(),
+                    actual.iter().map(|k| &k.1).collect::<Vec<_>>()
+                ));
+            }
+        }
+        for d in tables.iter().flat_map(|t| t.iter()) {
+            if !covered.contains(&(d.class.to_string(), d.name.to_string())) {
+                problems.push(format!(
+                    "{kind}: {} {:?} isn't a property of {kind_classes:?}",
+                    d.class, d.name
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Every pending entry names the later milestone, project or task that brings it.
+#[test]
+fn desc_pending_names_an_owner_for_every_entry() {
+    let owners = ["milestone ", "project ", "task ", "4b:", "4c:"];
+    for e in pending() {
+        assert!(
+            owners.iter().any(|o| e.owner.starts_with(o)),
+            "{}: the owner {:?} names no milestone, project or task",
+            e.class,
+            e.owner
+        );
+    }
 }
