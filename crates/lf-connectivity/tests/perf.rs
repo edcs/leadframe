@@ -8,7 +8,8 @@
 //! followed quickly, and taking away or putting back the largest part must not look through the
 //! whole board for each pad. The lines that follow a drag of the largest part must keep up with
 //! the pointer. A press of Select Connection, and what is connected to an item, must be quick
-//! enough for the browser.
+//! enough for the browser. Adding or deleting one item, and undoing or redoing that, must be
+//! as quick as a small part's move.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -43,6 +44,11 @@ const SELECT_CEILING: Duration = Duration::from_millis(30);
 
 /// What is connected to one item, as `list_connected` asks, on VCU118.
 const CONNECTED_CEILING: Duration = Duration::from_millis(10);
+
+/// The median time, on one thread, to follow one item added, deleted, undone or redone and
+/// work out its missing connections: the time a small part's move takes through the API. It
+/// guards against ranking every node again for each new one.
+const ONE_ITEM_CEILING: Duration = Duration::from_millis(5);
 
 const BOARDS: [&str; 2] = [
     "qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
@@ -516,4 +522,104 @@ fn select_connection_on_vcu118() {
         cfg!(debug_assertions) || slowest < CONNECTED_CEILING,
         "connected took {slowest:?}"
     );
+}
+
+/// The net with the fewest tracks on VCU118, and one of its tracks.
+fn track_of_a_small_net(board: &Board) -> BoardItem {
+    let mut per_net: HashMap<&str, Vec<&BoardItem>> = HashMap::new();
+    for (_, item) in board.items() {
+        if let BoardItem::Track(t) = item
+            && let Some(net) = t.net.as_deref()
+            && !net.is_empty()
+        {
+            per_net.entry(net).or_default().push(item);
+        }
+    }
+    let (_, tracks) = per_net
+        .into_iter()
+        .min_by_key(|(net, tracks)| (tracks.len(), *net))
+        .expect("a track with a net");
+    tracks[0].clone()
+}
+
+/// Commits as `Document` does, with nets spread, and gives the time the engine took.
+fn timed_commit(
+    board: &mut Board,
+    history: &mut lf_commit::History,
+    c: &mut Connectivity,
+    commit: lf_commit::Commit,
+) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    history
+        .commit_with(board, commit, |board, ids| {
+            let start = Instant::now();
+            c.commit(board, ids);
+            c.refresh_unconnected(board);
+            elapsed = start.elapsed();
+            Vec::new()
+        })
+        .unwrap();
+    elapsed
+}
+
+/// The engine following an undo or a redo of `ids`.
+fn timed_update(board: &Board, c: &mut Connectivity, ids: &[ItemId]) -> Duration {
+    let start = Instant::now();
+    c.update(board, ids);
+    c.refresh_unconnected(board);
+    start.elapsed()
+}
+
+/// One track added at the end of VCU118's list, undone, redone and deleted, 50 times: each step
+/// must be followed as quickly as a small part's move, without ranking every node again.
+///
+/// Run with `cargo test --release -p lf-connectivity --test perf -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads boards of tens of megabytes; run it in release"]
+fn vcu118_add_undo_redo_no_full_rerank() {
+    let mut board = support::vendor(BOARDS[0]);
+    let (mut c, _) = Connectivity::load_on(&mut board, 1);
+    let mut history = lf_commit::History::default();
+    let track = track_of_a_small_net(&board);
+    let mut times: [Vec<Duration>; 4] = Default::default();
+    for n in 0..50u8 {
+        let id = lf_board::Kiid::from_bytes([0xE7, n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+        let mut item = track.clone();
+        item.set_file_uuid(Some(id));
+        let add = lf_commit::Commit::add(vec![(id, item)]);
+        times[0].push(timed_commit(&mut board, &mut history, &mut c, add));
+
+        let undone = history.undo(&mut board).unwrap();
+        let ids: Vec<ItemId> = undone.changes.iter().map(|c| c.id).collect();
+        times[1].push(timed_update(&board, &mut c, &ids));
+        assert!(board.item(&id).is_none());
+
+        assert!(history.redo(&mut board));
+        let ids: Vec<ItemId> = history
+            .latest()
+            .unwrap()
+            .changes
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        times[2].push(timed_update(&board, &mut c, &ids));
+
+        let delete = lf_commit::Commit::remove(&board, &id).unwrap();
+        times[3].push(timed_commit(&mut board, &mut history, &mut c, delete));
+        assert!(board.item(&id).is_none());
+    }
+    let mut slow = Vec::new();
+    for (step, mut times) in ["add", "undo", "redo", "delete"].into_iter().zip(times) {
+        times.sort_unstable();
+        let (median, worst) = (times[times.len() / 2], times[times.len() - 1]);
+        println!(
+            "VCU118, one track, {step}: median {:.3} ms, worst {:.3} ms",
+            median.as_secs_f64() * 1000.0,
+            worst.as_secs_f64() * 1000.0
+        );
+        if !cfg!(debug_assertions) && median >= ONE_ITEM_CEILING {
+            slow.push(format!("{step}: {median:?}"));
+        }
+    }
+    assert!(slow.is_empty(), "{slow:?}");
 }

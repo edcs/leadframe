@@ -719,6 +719,32 @@ impl Connectivity {
         items.into_iter().map(|(_, id)| id).collect()
     }
 
+    /// Every node, as its item and its place among the item's nodes, in order of rank: the
+    /// order KiCad keeps its items in. For tests, to compare with a fresh build's. Panics when
+    /// two nodes share a rank, which no two may.
+    pub fn node_order(&self) -> Vec<(ItemId, usize)> {
+        let algo = &self.algo;
+        let mut nodes: Vec<u32> = (0..algo.nodes.len() as u32)
+            .filter(|n| algo.live[*n as usize])
+            .collect();
+        nodes.sort_unstable_by_key(|n| algo.nodes[*n as usize].rank);
+        let rank = |n: &u32| algo.nodes[*n as usize].rank;
+        if let Some(pair) = nodes.windows(2).find(|w| rank(&w[0]) == rank(&w[1])) {
+            panic!(
+                "two nodes share a rank: {:?} and {:?}",
+                self.name_node(pair[0]),
+                self.name_node(pair[1])
+            );
+        }
+        nodes.into_iter().map(|n| self.name_node(n)).collect()
+    }
+
+    /// How many times following an edit ranked every node again, because the edit left no
+    /// rank between two items. For tests.
+    pub fn full_reranks(&self) -> usize {
+        self.algo.full_reranks
+    }
+
     /// A node as its item and its place among the item's nodes.
     fn name_node(&self, n: u32) -> (ItemId, usize) {
         let id = self.algo.nodes[n as usize].id;
