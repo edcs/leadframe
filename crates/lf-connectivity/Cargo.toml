@@ -13,5 +13,6 @@ rustc-hash = "2.1.4"
 smallvec = { version = "1.16.6", features = ["union", "const_generics"] }
 
 [dev-dependencies]
+lf-commit = { path = "../lf-commit" }
 lf-pcb-io = { path = "../lf-pcb-io" }
 lf-conformance = { path = "../lf-conformance" }

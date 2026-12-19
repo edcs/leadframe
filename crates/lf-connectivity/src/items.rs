@@ -31,10 +31,23 @@ pub struct NetCode(pub u32);
 pub(crate) struct Rank {
     /// Zones, then tracks, pads and drawings.
     pub group: u8,
-    /// The item's place among the board's children; for a pad, its footprint's.
-    pub item: u32,
+    /// The item's place among the board's children, for a pad its footprint's, as a number
+    /// that need only be in the list's order: [`RANK_STEP`] apart after a build, so that an
+    /// item put between two takes a number between theirs and no other changes.
+    pub item: u64,
     /// The pad within its footprint, or the island within its zone.
     pub part: u32,
+}
+
+/// The step between the ranks of neighbouring items after a build: an item put between two
+/// takes the rank halfway between theirs, so 32 can go between the same two before every node
+/// is ranked again.
+pub(crate) const RANK_STEP: u64 = 1 << 32;
+
+/// The rank of the item at `place` among the board's children, after a build. None is 0,
+/// which leaves room before the first.
+pub(crate) fn spaced(place: usize) -> u64 {
+    (place as u64 + 1) * RANK_STEP
 }
 
 /// What a node stands for.
