@@ -168,10 +168,13 @@ fn properties_snapshot_every_kind() {
     );
     let mut kinds = std::collections::BTreeSet::new();
     let mut lines = Vec::new();
+    let mut dumps = Vec::new();
     for name in SNAPSHOT_BOARDS {
         let board = demo(&format!("../{name}"));
         kinds.extend(board.items().map(|(_, item)| lf_inspect::kind_name(item)));
-        lines.push(format!("{name} {:016x}", fnv1a(&dump(&board))));
+        let text = dump(&board);
+        lines.push(format!("{name} {:016x}", fnv1a(&text)));
+        dumps.push((*name, text));
     }
     assert_eq!(
         kinds.len(),
@@ -187,5 +190,20 @@ fn properties_snapshot_every_kind() {
         .lines()
         .filter(|l| !recorded.lines().any(|r| r == *l))
         .collect();
-    assert!(changed.is_empty(), "properties changed on: {changed:?}");
+    if changed.is_empty() {
+        return;
+    }
+    // Write each changed board's full dump, to diff against one taken before the change.
+    let dir = format!(
+        "{}/../../target/tmp/properties-snapshot",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::create_dir_all(&dir).expect("the dump directory");
+    for (name, text) in &dumps {
+        if changed.iter().any(|l| l.starts_with(&format!("{name} "))) {
+            let file = format!("{dir}/{}.txt", name.replace('/', "__"));
+            std::fs::write(&file, text).expect("the dump writes");
+        }
+    }
+    panic!("properties changed on: {changed:?}; their dumps are in {dir}");
 }

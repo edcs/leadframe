@@ -162,7 +162,9 @@ impl PropertyDesc {
     }
 
     /// Sets the property on `item` as KiCad's panel does: refused when it isn't shown or
-    /// can't be written for the item, otherwise through its setter.
+    /// can't be written for the item. A value equal to the one the property reports now, as
+    /// `get_item` writes it, is no change: the setter isn't called, as the panel calls a setter
+    /// only for a value the user edits. Otherwise the setter runs.
     pub fn apply(
         &self,
         board: &Board,
@@ -174,10 +176,13 @@ impl PropertyDesc {
         if !(self.available)(board, id, item) {
             return Err(PropError::NotShown);
         }
-        match self.set {
-            Some(set) if (self.writable)(board, id, item) => set(board, id, item, value, frame),
-            _ => Err(PropError::ReadOnly),
+        let Some(set) = self.set.filter(|_| (self.writable)(board, id, item)) else {
+            return Err(PropError::ReadOnly);
+        };
+        if value.display() == (self.get)(board, id, item, frame).display() {
+            return Ok(());
         }
+        set(board, id, item, value, frame)
     }
 }
 

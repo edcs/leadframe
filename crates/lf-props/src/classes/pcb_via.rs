@@ -1,10 +1,10 @@
-// Ported from KiCad: pcbnew/pcb_track.cpp (TRACK_VIA_DESC: the PCB_VIA part with its validators, PCB_VIA::ValidateViaParameters, SetTopLayer, SetBottomLayer, TopLayer, BottomLayer), pcbnew/pcb_track.h (PCB_VIA::SetViaType, SetFrontWidth, GetFrontWidth, SetDrill, SetIsNotFree, GetIsNotFree), pcbnew/dialogs/dialog_track_via_properties.cpp (the layer pair greyed out for a through via) @ 2608f6001b
-// Deliberate differences: `Layer Top` and `Layer Bottom` can't be written on a through via, as KiCad's via dialog greys them out; its panel lets them be set, and `SanitizeLayers` puts them straight back. Setting the layers or the type keeps the zone layer overrides, as `SanitizeLayers` does; `Via::sanitize_layers` clears them, so they are put back. A validator's refusal is the setter's `BadValue`, with KiCad's message; the backdrill checks are left out with the backdrill properties. The net class's drill is the board's default class's (see `Via::drill_value`). The table lists the base classes' properties first, as `get_item` has always listed them. Tenting, covering, plugging, capping, filling, backdrill and post-machining are left out (see desc_pending.toml).
+// Ported from KiCad: pcbnew/pcb_track.cpp (TRACK_VIA_DESC: the PCB_VIA part with its validators, PCB_VIA::ValidateViaParameters, SetTopLayer, SetBottomLayer, TopLayer, BottomLayer), pcbnew/pcb_track.h (PCB_VIA::SetViaType, SetFrontWidth, GetFrontWidth, SetDrill, SetIsNotFree, GetIsNotFree) @ 2608f6001b
+// Deliberate differences: `SanitizeLayers` (`Via::sanitize_layers`) doesn't sanitize the secondary and tertiary (backdrill) drills while backdrill is pending. A validator's refusal is the setter's `BadValue`, with KiCad's message; the backdrill checks are left out with the backdrill properties. The net class's drill is the board's default class's (see `Via::drill_value`). The table lists the base classes' properties first, as `get_item` has always listed them. Tenting, covering, plugging, capping, filling, backdrill and post-machining are left out (see desc_pending.toml).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `PCB_VIA`'s properties, and the via table.
 
-use lf_board::{Board, BoardItem, ItemId, PcbLayerId, Via, ViaType, ZoneLayerOverride};
+use lf_board::{Board, BoardItem, ItemId, PcbLayerId, Via, ViaType};
 
 use crate::classes::{board_connected_item, board_item};
 use crate::desc::{PropError, PropType, PropertyDesc};
@@ -50,8 +50,11 @@ fn in_stack(layer: PcbLayerId, copper_count: usize) -> bool {
     if layer == PcbLayerId::F_CU || layer == PcbLayerId::B_CU {
         return true;
     }
+    if layer.0 < PcbLayerId::IN1_CU.0 {
+        return false;
+    }
     let inner = (layer.0 - PcbLayerId::IN1_CU.0) / 2;
-    layer.0 >= PcbLayerId::IN1_CU.0 && (inner as usize) < copper_count.saturating_sub(2)
+    (inner as usize) < copper_count.saturating_sub(2)
 }
 
 /// `PCB_VIA::ValidateViaParameters` for the primary drill: KiCad's message when the
@@ -89,24 +92,6 @@ fn validate(
         return refuse("Via start layer and end layer cannot be the same");
     }
     Ok(())
-}
-
-/// `PCB_VIA::SanitizeLayers` as KiCad has it: the layers are put right and the zone layer
-/// overrides kept. `Via::sanitize_layers` also clears the overrides, so they are put back.
-fn sanitize_layers(via: &mut Via) {
-    let overrides: Vec<_> = (0..PcbLayerId::COUNT)
-        .map(PcbLayerId)
-        .map(|l| (l, via.zone_layer_override(l)))
-        .filter(|(_, o)| *o != ZoneLayerOverride::None)
-        .collect();
-    via.sanitize_layers();
-    for (layer, o) in overrides {
-        via.set_zone_layer_override(layer, o);
-    }
-}
-
-fn not_through(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
-    via(item).is_some_and(|v| v.via_type != ViaType::Through)
 }
 
 fn get_auto_net(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropValue {
@@ -208,9 +193,11 @@ fn set_top(
         layer,
         end,
     )?;
+    // `SetTopLayer`'s own refusal; `validate` has already refused equal ends, so this mirrors
+    // KiCad rather than ever stopping anything.
     if layer != end {
         via.padstack.drill.start = layer;
-        sanitize_layers(via);
+        via.sanitize_layers();
     }
     Ok(())
 }
@@ -233,9 +220,10 @@ fn set_bottom(
         start,
         layer,
     )?;
+    // `SetBottomLayer`'s own refusal, mirrored as `set_top`'s is.
     if layer != start {
         via.padstack.drill.end = layer;
-        sanitize_layers(via);
+        via.sanitize_layers();
     }
     Ok(())
 }
@@ -275,7 +263,7 @@ fn set_type(
     })?;
     let via = via_mut(item)?;
     via.via_type = via_type;
-    sanitize_layers(via);
+    via.sanitize_layers();
     Ok(())
 }
 
@@ -293,9 +281,7 @@ pub static DIAMETER: PropertyDesc =
 pub static HOLE: PropertyDesc =
     PropertyDesc::new("Hole", VIA_GROUP, CLASS, PropType::Length, get_hole).with_set(set_hole);
 pub static LAYER_TOP: PropertyDesc =
-    PropertyDesc::new("Layer Top", VIA_GROUP, CLASS, PropType::Layer, get_top)
-        .with_set(set_top)
-        .with_writable(not_through);
+    PropertyDesc::new("Layer Top", VIA_GROUP, CLASS, PropType::Layer, get_top).with_set(set_top);
 pub static LAYER_BOTTOM: PropertyDesc = PropertyDesc::new(
     "Layer Bottom",
     VIA_GROUP,
@@ -303,8 +289,7 @@ pub static LAYER_BOTTOM: PropertyDesc = PropertyDesc::new(
     PropType::Layer,
     get_bottom,
 )
-.with_set(set_bottom)
-.with_writable(not_through);
+.with_set(set_bottom);
 pub static VIA_TYPE: PropertyDesc =
     PropertyDesc::new("Via Type", VIA_GROUP, CLASS, PropType::Choice, get_type)
         .with_set(set_type)

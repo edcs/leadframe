@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_track.h (PCB_TRACK::Move, PCB_ARC::Move), pcbnew/pcb_track.cpp (the constructors, PCB_VIA::SetLayerPair, LayerPair, SanitizeLayers, GetLayerSet, GetZoneLayerOverride, SetZoneLayerOverride, GetDrillValue, cmp_tracks), pcbnew/pcb_track_types.h, include/layer_ids.h (IsCopperLayer, IsCopperLayerLowerThan) @ 2608f6001b
-// Deliberate differences: a via keeps its padstack, its zone-layer overrides and its teardrop parameters as plain fields, and there is no connectivity or clearance cache to invalidate. The net is held as its name, so no net code is kept. An arc holds a track and the middle point, since `PCB_ARC` adds only that to `PCB_TRACK`. A via's drill from the net class (`GetDrillValue`) reads the board's default class, because the project file's class assignments aren't part of the board model.
+// Deliberate differences: a via keeps its padstack, its zone-layer overrides and its teardrop parameters as plain fields, and there is no connectivity or clearance cache to invalidate. `SanitizeLayers` leaves the secondary and tertiary (backdrill) drills as they are, as nothing edits them yet. The net is held as its name, so no net code is kept. An arc holds a track and the middle point, since `PCB_ARC` adds only that to `PCB_TRACK`. A via's drill from the net class (`GetDrillValue`) reads the board's default class, because the project file's class assignments aren't part of the board model.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
@@ -286,8 +286,9 @@ impl Via {
         }
     }
 
-    /// `PCB_VIA::SanitizeLayers`: a through via spans the board, the pair is ordered top to
-    /// bottom, and the zone overrides are cleared.
+    /// `PCB_VIA::SanitizeLayers`: a through via spans the board, and the pair is ordered top to
+    /// bottom. The zone overrides stay. The backdrill drills aren't sanitized, as they aren't
+    /// edited yet.
     pub fn sanitize_layers(&mut self) {
         if self.via_type == ViaType::Through {
             self.padstack.drill.start = PcbLayerId::F_CU;
@@ -297,7 +298,6 @@ impl Via {
             let d = &mut self.padstack.drill;
             std::mem::swap(&mut d.start, &mut d.end);
         }
-        self.zone_layer_overrides.clear();
     }
 
     /// `PCB_VIA::SetLayerPair`.
@@ -367,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn set_layer_pair_orders_top_to_bottom_and_clears_overrides() {
+    fn set_layer_pair_orders_top_to_bottom_and_keeps_overrides() {
         let mut via = Via {
             via_type: ViaType::Blind,
             ..Via::default()
@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(via.layer_pair(), (PcbLayerId::IN1_CU, PcbLayerId::B_CU));
         assert_eq!(
             via.zone_layer_override(PcbLayerId::F_CU),
-            ZoneLayerOverride::None
+            ZoneLayerOverride::ForceFlashed
         );
         via.via_type = ViaType::Through;
         via.sanitize_layers();
