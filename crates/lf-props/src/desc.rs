@@ -118,6 +118,9 @@ pub struct PropertyDesc {
     pub ty: PropType,
     /// The names a `Choice` takes, in KiCad's order.
     pub choices: &'static [&'static str],
+    /// For a `Layer`: the choices are the board's enabled copper layers, as the setter takes
+    /// only those; otherwise they are its enabled layers, or `choices` when that lists some.
+    pub copper_layers: bool,
     /// The availability rule in plain words, when the property doesn't always show.
     pub shown_when: Option<&'static str>,
     /// `PROPERTY_BASE::Available`: whether the property shows for this item now.
@@ -151,6 +154,7 @@ impl PropertyDesc {
             class,
             ty,
             choices: &[],
+            copper_layers: false,
             shown_when: None,
             available: always,
             writable: always,
@@ -170,6 +174,11 @@ impl PropertyDesc {
         self
     }
 
+    pub const fn with_copper_layers(mut self) -> PropertyDesc {
+        self.copper_layers = true;
+        self
+    }
+
     pub const fn with_choices(mut self, choices: &'static [&'static str]) -> PropertyDesc {
         self.choices = choices;
         self
@@ -186,6 +195,26 @@ impl PropertyDesc {
     pub const fn with_writable(mut self, rule: Rule) -> PropertyDesc {
         self.writable = rule;
         self
+    }
+
+    /// The names the property takes on this board: a `Choice`'s own; a `Layer`'s own when it
+    /// lists some, else the board's enabled layers, only the copper ones for a property that
+    /// takes copper layers. Empty for any other type, a net included: `list_nets` gives those.
+    pub fn choices_on(&self, board: &Board) -> Vec<String> {
+        match self.ty {
+            PropType::Choice => self.choices.iter().map(|c| c.to_string()).collect(),
+            PropType::Layer if !self.choices.is_empty() => {
+                self.choices.iter().map(|c| c.to_string()).collect()
+            }
+            PropType::Layer => board
+                .layers
+                .iter()
+                .map(|(id, _)| id)
+                .filter(|id| !self.copper_layers || id.is_copper())
+                .map(|id| id.name())
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Whether the property can be written for this item now: it has a setter and its rule

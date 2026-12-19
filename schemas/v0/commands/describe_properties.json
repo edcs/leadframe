@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "List the properties `get_item` shows and `set_properties` sets, with their type, unit, choices and whether each is read-only. Give exactly one of `kind` (such as `via`) for the kind's properties in KiCad's panel order, or `id` for one item's, with `shown` and `read_only` as that item has them now. Layer choices are the board's enabled layers. Errors: `invalid_argument` (an unknown kind lists the valid ones), `not_found`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "describe_properties",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "A UUID, or a footprint's reference designator such as `U3`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "description": "A kind of item, such as `via`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "title": "describe_properties",
+  "type": "object"
+}

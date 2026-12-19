@@ -63,7 +63,9 @@ fn set_net(
 
 /// Replaces `BOARD_ITEM`'s `Layer`, with copper layers for its choices.
 pub static LAYER: PropertyDesc =
-    PropertyDesc::new("Layer", BASIC, CLASS, PropType::Layer, get_layer).with_set(set_layer_prop);
+    PropertyDesc::new("Layer", BASIC, CLASS, PropType::Layer, get_layer)
+        .with_set(set_layer_prop)
+        .with_copper_layers();
 pub static NET: PropertyDesc =
     PropertyDesc::new("Net", BASIC, CLASS, PropType::Net, get_net).with_set(set_net);
 

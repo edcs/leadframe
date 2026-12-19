@@ -610,7 +610,9 @@ pub static DIAMETER: PropertyDesc =
 pub static HOLE: PropertyDesc =
     PropertyDesc::new("Hole", VIA_GROUP, CLASS, PropType::Length, get_hole).with_set(set_hole);
 pub static LAYER_TOP: PropertyDesc =
-    PropertyDesc::new("Layer Top", VIA_GROUP, CLASS, PropType::Layer, get_top).with_set(set_top);
+    PropertyDesc::new("Layer Top", VIA_GROUP, CLASS, PropType::Layer, get_top)
+        .with_set(set_top)
+        .with_copper_layers();
 pub static LAYER_BOTTOM: PropertyDesc = PropertyDesc::new(
     "Layer Bottom",
     VIA_GROUP,
@@ -618,7 +620,8 @@ pub static LAYER_BOTTOM: PropertyDesc = PropertyDesc::new(
     PropType::Layer,
     get_bottom,
 )
-.with_set(set_bottom);
+.with_set(set_bottom)
+.with_copper_layers();
 pub static VIA_TYPE: PropertyDesc =
     PropertyDesc::new("Via Type", VIA_GROUP, CLASS, PropType::Choice, get_type)
         .with_set(set_type)
@@ -709,6 +712,7 @@ pub static BOTTOM_BACKDRILL_LAYER: PropertyDesc = PropertyDesc::new(
     backdrill::get_bottom_layer,
 )
 .with_set(backdrill::set_bottom_layer)
+.with_copper_layers()
 .with_available(has_bottom_backdrill, BOTTOM_BACKDRILL_RULE);
 pub static TOP_BACKDRILL_SIZE: PropertyDesc = PropertyDesc::new(
     "Top Backdrill Size",
@@ -727,6 +731,7 @@ pub static TOP_BACKDRILL_LAYER: PropertyDesc = PropertyDesc::new(
     backdrill::get_top_layer,
 )
 .with_set(backdrill::set_top_layer)
+.with_copper_layers()
 .with_available(has_top_backdrill, TOP_BACKDRILL_RULE);
 
 const FRONT_SIZE_RULE: &str = "the front is counterbored or countersunk";

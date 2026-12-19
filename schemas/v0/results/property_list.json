@@ -1,0 +1,82 @@
+{
+  "$defs": {
+    "PropertyInfo": {
+      "description": "One property as `describe_properties` lists it.",
+      "properties": {
+        "choices": {
+          "description": "The names a choice or a layer takes. Empty for the rest, a net included.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "group": {
+          "description": "KiCad's group, such as `Basic Properties`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "KiCad's name, as its Properties panel shows it, and `get_item` and `set_properties` name it.",
+          "type": "string"
+        },
+        "read_only": {
+          "description": "True when the property can't be set: its class has no setter, or, for an item, the item doesn't allow it now.",
+          "type": "boolean"
+        },
+        "shown": {
+          "description": "For an item: whether the item shows the property now. Left out for a kind.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "shown_when": {
+          "description": "When the property shows, in words, if it doesn't always show.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "The value's type: `length`, `coord`, `angle`, `area`, `int`, `float`, `ratio`, `bool`, `text`, `choice`, `layer`, `layerset`, `net` or `color`.",
+          "type": "string"
+        },
+        "unit": {
+          "description": "The unit of a number: `mm` for a length or a coordinate, `deg` for an angle, `mm2` for an area. Left out for the rest.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "group",
+        "type",
+        "choices",
+        "read_only"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `describe_properties`.",
+  "properties": {
+    "kind": {
+      "description": "The kind the properties are of: the one asked for, or the item's.",
+      "type": "string"
+    },
+    "properties": {
+      "description": "In KiCad's panel order.",
+      "items": {
+        "$ref": "#/$defs/PropertyInfo"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "kind",
+    "properties"
+  ],
+  "title": "PropertyList",
+  "type": "object"
+}

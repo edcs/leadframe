@@ -417,6 +417,19 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
     },
+    /// List the properties `get_item` shows and `set_properties` sets, with their type, unit,
+    /// choices and whether each is read-only. Give exactly one of `kind` (such as `via`) for
+    /// the kind's properties in KiCad's panel order, or `id` for one item's, with `shown` and
+    /// `read_only` as that item has them now. Layer choices are the board's enabled layers.
+    /// Errors: `invalid_argument` (an unknown kind lists the valid ones), `not_found`.
+    DescribeProperties {
+        /// A kind of item, such as `via`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        /// A UUID, or a footprint's reference designator such as `U3`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
 }
 
 /// One end of a `measure`: a point or an item.
@@ -632,6 +645,7 @@ impl Command {
             Command::BoardOutline { .. } => "board_outline",
             Command::ListUnconnected { .. } => "list_unconnected",
             Command::ListConnected { .. } => "list_connected",
+            Command::DescribeProperties { .. } => "describe_properties",
         }
     }
 

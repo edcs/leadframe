@@ -18,8 +18,9 @@ use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
 use lf_inspect::{
     ConnectionError, Frame, GeometryOptions, HoleClass, KINDS, MeasureError, MeasureTarget,
     OutlineOptions, PointMm, Query, QueryError, ResolvedFrame, board_outline, connected_list,
-    item_net, item_properties, net_list_with, pad_by_ref, unconnected_list,
+    item_net, item_properties, kind_name, net_list_with, pad_by_ref, unconnected_list,
 };
+use lf_props::{properties_of, table_of};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -28,7 +29,8 @@ use crate::document::{Document, file_error};
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
     BoardInfo, BoardSummary, ChangeSet, ChangedItem, FootprintList, FoundItems, ItemDetail,
-    ItemSummary, LayerInfo, Measured, Mutation, OpenBoards, OutlineResult, Saved,
+    ItemSummary, LayerInfo, Measured, Mutation, OpenBoards, OutlineResult, PropertyInfo,
+    PropertyList, Saved,
 };
 use crate::view;
 
@@ -322,6 +324,10 @@ impl Document {
             }
             Command::GetItem { id, include_fill } => Ok((
                 to_json(&self.item_detail(&id, include_fill.unwrap_or(false), &at)?)?,
+                None,
+            )),
+            Command::DescribeProperties { kind, id } => Ok((
+                to_json(&self.describe_properties(kind.as_deref(), id.as_deref())?)?,
                 None,
             )),
             command @ (Command::MoveFootprint { .. }
@@ -990,6 +996,58 @@ impl Document {
             footprints,
             frame: at.echo,
         }
+    }
+
+    /// `describe_properties`: a kind's properties, or one item's with what it shows now.
+    fn describe_properties(
+        &self,
+        kind: Option<&str>,
+        id: Option<&str>,
+    ) -> Result<PropertyList, ApiError> {
+        let (kind, table, item) = match (kind, id) {
+            (Some(kind), None) => {
+                let Some(known) = KINDS.iter().find(|k| **k == kind) else {
+                    return Err(ApiError::invalid(format!(
+                        "unknown kind {kind:?}; the kinds are {}",
+                        KINDS.join(", ")
+                    )));
+                };
+                (*known, properties_of(known), None)
+            }
+            (None, Some(id)) => {
+                let key = resolve(&self.board, id)?;
+                let item = self
+                    .board
+                    .item(&key)
+                    .ok_or_else(|| ApiError::not_found(format!("no item {id}")))?;
+                (kind_name(item), table_of(item), Some((key, item)))
+            }
+            _ => {
+                return Err(ApiError::invalid(
+                    "give exactly one of kind and id".to_string(),
+                ));
+            }
+        };
+        let properties = table
+            .iter()
+            .map(|d| PropertyInfo {
+                name: d.name.to_string(),
+                group: d.group.to_string(),
+                r#type: format!("{:?}", d.ty).to_lowercase(),
+                unit: d.ty.unit().map(str::to_string),
+                choices: d.choices_on(&self.board),
+                read_only: match item {
+                    Some((key, item)) => !d.is_writable(&self.board, &key, item),
+                    None => d.set.is_none() && d.set_linked.is_none(),
+                },
+                shown_when: d.shown_when.map(str::to_string),
+                shown: item.map(|(key, item)| (d.available)(&self.board, &key, item)),
+            })
+            .collect();
+        Ok(PropertyList {
+            kind: kind.to_string(),
+            properties,
+        })
     }
 
     fn item_detail(

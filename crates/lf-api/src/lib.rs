@@ -28,6 +28,6 @@ pub use result::{
     BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangedItem, ConnectedItem, ConnectedList,
     FieldInfo, FootprintDetail, FootprintList, FootprintSummary, FoundItems, Frame, ItemDetail,
     ItemSummary, LayerInfo, Measured, Mutation, NetInfo, NetList, OpenBoards, OutlineResult,
-    PadInfo, PointMm, ReadWarning, RenderedPng, ResolvedFrame, Saved, UnconnectedEnd,
-    UnconnectedItem, UnconnectedList,
+    PadInfo, PointMm, PropertyInfo, PropertyList, ReadWarning, RenderedPng, ResolvedFrame, Saved,
+    UnconnectedEnd, UnconnectedItem, UnconnectedList,
 };

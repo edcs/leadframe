@@ -186,6 +186,43 @@ pub struct FootprintDetail {
     pub pads: Vec<PadInfo>,
 }
 
+/// One property as `describe_properties` lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PropertyInfo {
+    /// KiCad's name, as its Properties panel shows it, and `get_item` and `set_properties`
+    /// name it.
+    pub name: String,
+    /// KiCad's group, such as `Basic Properties`.
+    pub group: String,
+    /// The value's type: `length`, `coord`, `angle`, `area`, `int`, `float`, `ratio`, `bool`,
+    /// `text`, `choice`, `layer`, `layerset`, `net` or `color`.
+    pub r#type: String,
+    /// The unit of a number: `mm` for a length or a coordinate, `deg` for an angle, `mm2` for
+    /// an area. Left out for the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// The names a choice or a layer takes. Empty for the rest, a net included.
+    pub choices: Vec<String>,
+    /// True when the property can't be set: its class has no setter, or, for an item, the item
+    /// doesn't allow it now.
+    pub read_only: bool,
+    /// When the property shows, in words, if it doesn't always show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_when: Option<String>,
+    /// For an item: whether the item shows the property now. Left out for a kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<bool>,
+}
+
+/// The result of `describe_properties`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PropertyList {
+    /// The kind the properties are of: the one asked for, or the item's.
+    pub kind: String,
+    /// In KiCad's panel order.
+    pub properties: Vec<PropertyInfo>,
+}
+
 /// The result of `get_item`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ItemDetail {
