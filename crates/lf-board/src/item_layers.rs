@@ -179,7 +179,7 @@ impl Board {
 }
 
 /// The `(uuid ...)` or `(tstamp ...)` of a raw node.
-fn raw_uuid(node: &lf_sexpr::Node) -> Option<Kiid> {
+pub(crate) fn raw_uuid(node: &lf_sexpr::Node) -> Option<Kiid> {
     node.children().iter().find_map(|c| match c.head() {
         Some("uuid") | Some("tstamp") => match c.children() {
             [lf_sexpr::Node::Str(s) | lf_sexpr::Node::Symbol(s) | lf_sexpr::Node::Number(s)] => {

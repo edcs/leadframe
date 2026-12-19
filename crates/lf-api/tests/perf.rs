@@ -101,3 +101,56 @@ fn vcu118_footprint_move_commit_time() {
         "a footprint move took a median of {median:.3} ms, over {CEILING_MS} ms"
     );
 }
+
+/// Committing one new track to VCU118, with the connectivity following it as the command layer
+/// does, and undoing it, must take a median of under the move limit. Adding and removing check
+/// owners and members through the board's indices, not by looking at every item. No command
+/// adds items yet, so this drives the history and the engine as `Document` does.
+#[test]
+#[ignore = "a timing test: run it in a release build"]
+fn add_and_delete_one_item_vcu118() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/{NAME}.kicad_pcb"
+    ));
+    let mut board = lf_pcb_io::read_board(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let (mut connectivity, _) = lf_connectivity::Connectivity::load_on(&mut board, 1);
+    let mut history = lf_commit::History::default();
+    let (_, existing) = board
+        .items()
+        .find(|(_, item)| matches!(item, BoardItem::Track(_)))
+        .unwrap();
+    let track = existing.clone();
+
+    let mut times = Vec::new();
+    for n in 0..31u8 {
+        let id = lf_board::Kiid::from_bytes([0xE7, n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert!(board.item(&id).is_none());
+        let mut item = track.clone();
+        item.set_file_uuid(Some(id));
+        let start = Instant::now();
+        history
+            .commit_with(
+                &mut board,
+                lf_commit::Commit::add(vec![(id, item)]),
+                |board, ids| {
+                    connectivity.commit(board, ids);
+                    Vec::new()
+                },
+            )
+            .unwrap();
+        let undone = history.undo(&mut board).unwrap();
+        let ids: Vec<_> = undone.changes.iter().map(|c| c.id).collect();
+        connectivity.update(&board, &ids);
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert!(board.item(&id).is_none());
+    }
+    // The first add is a warm-up.
+    let mut times = times.split_off(1);
+    times.sort_by(f64::total_cmp);
+    let median = times[times.len() / 2];
+    println!("VCU118 add and undo of one track: {median:.3} ms median");
+    assert!(
+        median < CEILING_MS,
+        "adding and undoing one track took a median of {median:.3} ms, over {CEILING_MS} ms"
+    );
+}

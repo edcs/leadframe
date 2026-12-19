@@ -19,5 +19,6 @@ sha1 = "0.10.6"
 test-support = []
 
 [dev-dependencies]
+lf-commit = { path = "../lf-commit" }
 lf-inspect = { path = "../lf-inspect" }
 lf-pcb-io = { path = "../lf-pcb-io" }

@@ -2,7 +2,7 @@
 // Deliberate differences: COMMIT stages items by pointer and BOARD_COMMIT pushes them through the editor frame, the view and the connectivity; here a commit is a list of before and after states of arena items, applied to the board model alone. KiCad's undo list (PICKED_ITEMS_LIST) becomes the inverse commit. A footprint's pads and children are changes of their own, as the arena holds them as separate items.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 use lf_board::{Board, BoardChild, BoardItem, ItemId, Kiid};
@@ -211,51 +211,53 @@ impl Commit {
             .collect();
         // What disappears. A constraint names items by file UUID: those of the removed items,
         // unless a remaining item still has the same one. A group or generator names items by
-        // arena key: the removed keys. Both name the raw nodes inside removed footprints.
-        let mut gone = Names {
-            keys: order.iter().copied().collect(),
-            files: order
-                .iter()
-                .filter_map(|i| board.item(i).and_then(BoardItem::file_uuid))
-                .collect(),
-        };
-        let raw_gone: Vec<Kiid> = board
-            .raw_item_owners()
-            .into_iter()
-            .filter(|(_, owner)| owner.is_some_and(|o| seen.contains(&o)))
-            .map(|(uuid, _)| uuid)
-            .collect();
-        gone.files.extend(raw_gone.iter().copied());
-        gone.keys.extend(raw_gone);
-        for (i, item) in board.items() {
-            if !seen.contains(i)
-                && let Some(u) = item.file_uuid()
-            {
-                gone.files.remove(&u);
+        // arena key: the removed keys. Both name the raw nodes inside removed footprints, unless
+        // a node with the same UUID stays.
+        let index = board.index();
+        let mut raw_gone = Vec::new();
+        for item in order.iter().filter_map(|i| board.item(i)) {
+            for uuid in Board::raw_uuids(item) {
+                let holders = index.raw_holders(&uuid);
+                if holders.iter().all(|h| h.is_some_and(|o| seen.contains(&o))) {
+                    raw_gone.push(uuid);
+                }
             }
         }
-        for (i, item) in board.items() {
-            if !seen.contains(i)
+        let files: Vec<Kiid> = order
+            .iter()
+            .filter_map(|i| board.item(i).and_then(BoardItem::file_uuid))
+            .chain(raw_gone.iter().copied())
+            .collect();
+        let mut gone = Names {
+            keys: order.iter().copied().collect(),
+            files: files
+                .into_iter()
+                .filter(|u| index.with_file_uuid(u).iter().all(|h| seen.contains(h)))
+                .collect(),
+        };
+        gone.keys.extend(raw_gone);
+        // The items that name any of it, in ID order.
+        let namers: BTreeSet<ItemId> = gone
+            .keys
+            .iter()
+            .flat_map(|k| index.named_by_key(k))
+            .chain(gone.files.iter().flat_map(|u| index.named_by_file(u)))
+            .filter(|i| !seen.contains(i))
+            .copied()
+            .collect();
+        for i in namers {
+            if let Some(item) = board.item(&i)
                 && let Some(after) = without_members(item, &gone)
             {
                 changes.push(Change {
-                    id: *i,
+                    id: i,
                     before: Some(item.clone()),
                     after: Some(after),
                 });
             }
         }
-        let positions = board
-            .children
-            .iter()
-            .enumerate()
-            .filter_map(|(index, c)| match c {
-                BoardChild::Item(i) if seen.contains(i) => Some((*i, index)),
-                _ => None,
-            })
-            .collect();
         let mut commit = Commit::new(String::new(), Origin::default(), changes);
-        commit.positions = positions;
+        commit.positions = top_level_positions(board, ids, &seen);
         Ok(commit)
     }
 
@@ -278,6 +280,39 @@ impl Commit {
             positions: self.positions.clone(),
         }
     }
+}
+
+/// Up to this many items, `children` is searched for each rather than passed over once with a
+/// lookup of every child in a set, which costs more on a large board.
+const FEW_IDS: usize = 8;
+
+/// Where each removed top-level item sits in `children`, in order. Only the items asked for
+/// can be top-level: what they own is listed by its owner.
+fn top_level_positions(
+    board: &Board,
+    ids: &[ItemId],
+    seen: &HashSet<ItemId>,
+) -> Vec<(ItemId, usize)> {
+    if ids.len() > FEW_IDS {
+        return board
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(index, c)| match c {
+                BoardChild::Item(i) if seen.contains(i) => Some((*i, index)),
+                _ => None,
+            })
+            .collect();
+    }
+    let mut asked = ids.to_vec();
+    asked.sort();
+    asked.dedup();
+    let mut positions: Vec<(ItemId, usize)> = asked
+        .into_iter()
+        .filter_map(|i| board.child_position(&i).map(|index| (i, index)))
+        .collect();
+    positions.sort_by_key(|(_, index)| *index);
+    positions
 }
 
 /// Items that only a footprint can own: they are never top-level.
@@ -325,14 +360,23 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
         .filter(|c| c.after.is_none())
         .map(|c| c.id)
         .collect();
-    let slots: Vec<(usize, BoardChild)> = board
-        .children
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| matches!(c, BoardChild::Item(i) if removed.contains(i)))
-        .map(|(index, c)| (index, c.clone()))
-        .collect();
-    let known_before = known_names(board);
+    let slots: Vec<(usize, BoardChild)> = if removed.len() <= FEW_IDS {
+        let mut slots: Vec<(usize, BoardChild)> = removed
+            .iter()
+            .filter_map(|i| board.child_position(i).map(|at| (at, BoardChild::Item(*i))))
+            .collect();
+        slots.sort_by_key(|(at, _)| *at);
+        slots
+    } else {
+        board
+            .children
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| matches!(c, BoardChild::Item(i) if removed.contains(i)))
+            .map(|(index, c)| (index, c.clone()))
+            .collect()
+    };
+    let dangling_before = dangling_members(board, commit);
     for change in &commit.changes {
         if let (_, Some(after)) = (&change.before, &change.after) {
             if change.before.is_some() {
@@ -352,7 +396,7 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
         .collect();
     board.remove_items(&gone);
 
-    match check(board, commit, &changed, &known_before) {
+    match check(board, commit, &dangling_before) {
         Ok(top_level) => {
             insert_top_level(board, commit, top_level);
             Ok(())
@@ -401,52 +445,77 @@ fn rollback(board: &mut Board, commit: &Commit, slots: Vec<(usize, BoardChild)>)
 }
 
 /// Checks the board as the commit left it. Gives the added items that become top-level.
+///
+/// Only what the commit touched is looked at, through the board's indices: each changed item
+/// and what it owns or names, and the items that own or name it.
 fn check(
     board: &Board,
     commit: &Commit,
-    changed: &HashSet<ItemId>,
-    known_before: &Names,
+    dangling_before: &HashSet<Member>,
 ) -> Result<Vec<ItemId>, CommitError> {
-    let mut owners: HashMap<ItemId, ItemId> = HashMap::new();
-    for (owner, item) in board.items() {
-        for id in Board::referenced_ids(item) {
-            if owners.insert(id, *owner).is_some()
-                && (changed.contains(&id) || changed.contains(owner))
-            {
-                return Err(CommitError::DoubleOwner { id });
+    let index = board.index();
+    let added: HashSet<ItemId> = commit
+        .changes
+        .iter()
+        .filter(|c| c.before.is_none())
+        .map(|c| c.id)
+        .collect();
+    // Every owner and owned pair the commit touches: what each changed item lists now, and
+    // the items that list a changed item.
+    let mut pairs: Vec<(ItemId, ItemId)> = Vec::new();
+    // Items on the board before the commit that an owner has just started to list.
+    let mut newly_listed: HashSet<ItemId> = HashSet::new();
+    for change in &commit.changes {
+        if let Some(after) = &change.after {
+            let listed = Board::referenced_ids(after);
+            let before: HashSet<ItemId> = change
+                .before
+                .as_ref()
+                .map(Board::referenced_ids)
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            for id in &listed {
+                if !before.contains(id) && !added.contains(id) {
+                    newly_listed.insert(*id);
+                }
             }
+            pairs.extend(listed.into_iter().map(|id| (change.id, id)));
+        }
+        pairs.extend(index.listed_by(&change.id).iter().map(|o| (*o, change.id)));
+    }
+    for (_, id) in &pairs {
+        if index.listed_by(id).len() > 1 {
+            return Err(CommitError::DoubleOwner { id: *id });
         }
     }
-    for (id, owner) in &owners {
-        if board.item(id).is_none() && (changed.contains(id) || changed.contains(owner)) {
+    for (owner, id) in &pairs {
+        if board.item(id).is_none() {
             return Err(CommitError::MissingReference {
                 owner: *owner,
                 id: *id,
             });
         }
     }
-
-    let top: HashSet<ItemId> = board
-        .children
-        .iter()
-        .filter_map(|c| match c {
-            BoardChild::Item(i) => Some(*i),
-            BoardChild::Raw(_) => None,
-        })
-        .collect();
     // An owned item is written by its owner; listed in `children` too, it would be written
-    // twice.
-    for (id, owner) in &owners {
-        if top.contains(id) && (changed.contains(id) || changed.contains(owner)) {
-            return Err(CommitError::DoubleOwner { id: *id });
-        }
+    // twice. Only an item that an owner has just started to list can be both: an added one
+    // isn't in `children` yet.
+    if !newly_listed.is_empty()
+        && let Some(id) = board.children.iter().find_map(|c| match c {
+            BoardChild::Item(i) if newly_listed.contains(i) => Some(*i),
+            _ => None,
+        })
+    {
+        return Err(CommitError::DoubleOwner { id });
     }
 
     let mut top_level = Vec::new();
     for change in &commit.changes {
         if let Some(before) = &change.before {
+            // An item that was owned isn't in `children`, and a commit puts only added items
+            // there, so one that nothing lists now is orphaned.
             for id in Board::referenced_ids(before) {
-                if board.item(&id).is_some() && !owners.contains_key(&id) && !top.contains(&id) {
+                if board.item(&id).is_some() && index.listed_by(&id).is_empty() {
                     return Err(CommitError::Orphaned {
                         id,
                         former_owner: change.id,
@@ -456,7 +525,7 @@ fn check(
         }
         if let Some(after) = &change.after
             && change.before.is_none()
-            && !owners.contains_key(&change.id)
+            && index.listed_by(&change.id).is_empty()
         {
             if needs_owner(after) {
                 return Err(CommitError::NoOwner { id: change.id });
@@ -465,12 +534,13 @@ fn check(
         }
     }
 
-    check_members(board, commit, known_before)?;
+    check_members(board, commit, dangling_before)?;
     Ok(top_level)
 }
 
 /// What members can name. A group or generator member is an arena key, as the reader
 /// resolves it, and a constraint member a file UUID; either can be a raw node's UUID.
+#[derive(Default)]
 struct Names {
     keys: HashSet<Kiid>,
     files: HashSet<Kiid>,
@@ -486,7 +556,7 @@ impl Names {
 }
 
 /// A member as its item names it.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Member {
     /// A group's or a generator's: the arena key of the item.
     Key(Kiid),
@@ -511,33 +581,53 @@ fn members(item: &BoardItem) -> Vec<Member> {
     }
 }
 
-/// What members can name on `board`: the arena keys and file UUIDs of its items, and the UUIDs
-/// of the raw nodes.
-fn known_names(board: &Board) -> Names {
-    let raw: Vec<Kiid> = board.raw_item_owners().into_keys().collect();
-    let mut known = Names {
-        keys: board.items().map(|(k, _)| *k).collect(),
-        files: board.items().filter_map(|(_, i)| i.file_uuid()).collect(),
-    };
-    known.keys.extend(raw.iter().copied());
-    known.files.extend(raw);
-    known
+/// Whether a member resolves on `board`: to an item's arena key or file UUID, as the member
+/// names it, or to a raw node's UUID.
+fn known(board: &Board, member: Member) -> bool {
+    let index = board.index();
+    match member {
+        Member::Key(k) => board.item(&k).is_some() || !index.raw_holders(&k).is_empty(),
+        Member::File(u) => {
+            !index.with_file_uuid(&u).is_empty() || !index.raw_holders(&u).is_empty()
+        }
+    }
+}
+
+/// The members that a changed item names both before and after the commit and that don't
+/// resolve on the board as it is before it.
+fn dangling_members(board: &Board, commit: &Commit) -> HashSet<Member> {
+    let mut dangling = HashSet::new();
+    for change in &commit.changes {
+        let (Some(before), Some(after)) = (&change.before, &change.after) else {
+            continue;
+        };
+        let after = members(after);
+        for member in members(before) {
+            if after.contains(&member) && !known(board, member) {
+                dangling.insert(member);
+            }
+        }
+    }
+    dangling
 }
 
 /// Group and generator members name items by arena key, constraint members by file UUID. Each
 /// must resolve to an item or to a raw node, as the reader accepts them. A member the commit
 /// adds, or makes unresolvable, is refused; one that was dangling already is left alone. An
 /// item or raw node the commit removes may not stay named by an item outside it.
-fn check_members(board: &Board, commit: &Commit, known_before: &Names) -> Result<(), CommitError> {
-    let known = known_names(board);
+fn check_members(
+    board: &Board,
+    commit: &Commit,
+    dangling_before: &HashSet<Member>,
+) -> Result<(), CommitError> {
     for change in &commit.changes {
         let Some(after) = &change.after else {
             continue;
         };
         let was: Vec<Member> = change.before.as_ref().map(members).unwrap_or_default();
         for member in members(after) {
-            let already_dangling = was.contains(&member) && !known_before.contains(&member);
-            if !member.id().is_nil() && !known.contains(&member) && !already_dangling {
+            let already_dangling = was.contains(&member) && dangling_before.contains(&member);
+            if !member.id().is_nil() && !known(board, member) && !already_dangling {
                 return Err(CommitError::DanglingMember {
                     item: change.id,
                     uuid: member.id(),
@@ -545,31 +635,52 @@ fn check_members(board: &Board, commit: &Commit, known_before: &Names) -> Result
             }
         }
     }
-    let gone = Names {
-        keys: known_before.keys.difference(&known.keys).copied().collect(),
-        files: known_before
-            .files
-            .difference(&known.files)
-            .copied()
-            .collect(),
-    };
+    // What no longer resolves can only be what a changed item held before: the key of a
+    // removed item, a file UUID, or the UUID of a raw node it kept.
+    let mut gone = Names::default();
+    for change in &commit.changes {
+        let Some(before) = &change.before else {
+            continue;
+        };
+        if change.after.is_none() && !known(board, Member::Key(change.id)) {
+            gone.keys.insert(change.id);
+        }
+        if let Some(u) = before.file_uuid()
+            && !known(board, Member::File(u))
+        {
+            gone.files.insert(u);
+        }
+        for u in Board::raw_uuids(before) {
+            if !known(board, Member::Key(u)) {
+                gone.keys.insert(u);
+            }
+            if !known(board, Member::File(u)) {
+                gone.files.insert(u);
+            }
+        }
+    }
     if gone.keys.is_empty() && gone.files.is_empty() {
         return Ok(());
     }
+    let index = board.index();
     let changed: HashSet<ItemId> = commit.changes.iter().map(|c| c.id).collect();
-    for (id, item) in board.items() {
-        if !changed.contains(id) && members(item).iter().any(|m| gone.contains(m)) {
-            let removed = commit
-                .changes
-                .iter()
-                .find(|c| c.after.is_none())
-                .map(|c| c.id)
-                .unwrap_or(*id);
-            return Err(CommitError::StillReferenced {
-                id: removed,
-                by: *id,
-            });
-        }
+    let by = gone
+        .keys
+        .iter()
+        .flat_map(|k| index.named_by_key(k))
+        .chain(gone.files.iter().flat_map(|u| index.named_by_file(u)))
+        .filter(|i| !changed.contains(i))
+        .min();
+    if let Some(by) = by {
+        let removed = commit
+            .changes
+            .iter()
+            .find(|c| c.after.is_none())
+            .map_or(*by, |c| c.id);
+        return Err(CommitError::StillReferenced {
+            id: removed,
+            by: *by,
+        });
     }
     Ok(())
 }

@@ -1033,6 +1033,7 @@ dependencies = [
 name = "lf-board"
 version = "0.0.0"
 dependencies = [
+ "lf-commit",
  "lf-geom",
  "lf-inspect",
  "lf-pcb-io",
