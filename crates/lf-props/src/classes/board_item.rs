@@ -4,7 +4,7 @@
 
 //! `BOARD_ITEM`'s properties: position, layer and lock.
 
-use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, PcbLayerId, ShapeKind};
+use lf_board::{Board, BoardItem, EdaText, Footprint, ItemId, PcbLayerId, ShapeKind};
 use lf_geom::{TransformTrs, Vector2I};
 
 use crate::classes::eda_shape;
@@ -15,29 +15,18 @@ use crate::value::{PropValue, as_bool, as_text, coord_x, coord_y, with_x, with_y
 pub(crate) const CLASS: &str = "BOARD_ITEM";
 pub(crate) const BASIC: &str = "Basic Properties";
 
-/// The footprint that lists `id` among its children, if one does.
+/// The footprint that lists `id` among its children, if one does. The index also knows the
+/// groups and generators that name an item, which aren't owners here, so only a footprint is
+/// taken from what lists it.
 pub(crate) fn owner_footprint<'a>(board: &'a Board, id: &ItemId) -> Option<&'a Footprint> {
-    board.children.iter().find_map(|c| match c {
-        BoardChild::Item(fid) => match board.item(fid) {
-            Some(BoardItem::Footprint(fp))
-                if [
-                    &fp.pads,
-                    &fp.drawings,
-                    &fp.fields,
-                    &fp.zones,
-                    &fp.points,
-                    &fp.groups,
-                    &fp.constraints,
-                ]
-                .iter()
-                .any(|ids| ids.contains(id)) =>
-            {
-                Some(&**fp)
-            }
+    board
+        .index()
+        .listed_by(id)
+        .iter()
+        .find_map(|owner| match board.item(owner) {
+            Some(BoardItem::Footprint(fp)) => Some(&**fp),
             _ => None,
-        },
-        BoardChild::Raw(_) => None,
-    })
+        })
 }
 
 /// The transform of the footprint that holds `id`, which takes its library-frame values to the
@@ -70,16 +59,33 @@ fn position(board: &Board, id: &ItemId, item: &BoardItem) -> Option<Vector2I> {
     }
 }
 
-/// `BOARD_ITEM::SetPosition`: a via moves both ends, which are one point; a text sets its
-/// position (in a footprint, the library one the board position maps back to); a shape, text
-/// box or table moves by the difference, as `move( aPos - getPosition() )` does.
+/// Moves a text's cached glyphs by `delta`, a board-frame difference: the glyphs are kept in
+/// the board frame, and `EDA_TEXT::SetTextPos` takes them along (`Offset`).
+fn shift_cache(text: &mut EdaText, delta: Vector2I) {
+    if delta == Vector2I::default() {
+        return;
+    }
+    if let Some(cache) = &mut text.render_cache {
+        for glyph in &mut cache.glyphs {
+            glyph.for_each_point_mut(&mut |p| *p = *p + delta);
+        }
+    }
+}
+
+/// `BOARD_ITEM::SetPosition` from `from`, the item's board position now, to `p`: a via moves
+/// both ends, which are one point; a text sets its position (in a footprint, the library one
+/// the board position maps back to); a shape, text box or table moves by the difference, as
+/// `move( aPos - getPosition() )` does. A text's glyphs move by the board-frame difference
+/// whatever the footprint's turn, as `EDA_TEXT::SetTextPos` moves them.
 fn set_position(
     board: &Board,
     id: &ItemId,
     item: &mut BoardItem,
+    from: Vector2I,
     p: Vector2I,
 ) -> Result<(), PropError> {
     let t = owner_transform(board, id);
+    let delta = p - from;
     match item {
         BoardItem::Via(v) => {
             v.position = p;
@@ -87,6 +93,7 @@ fn set_position(
         }
         BoardItem::Text(text) if t.is_some() => {
             text.fp_set_text_pos(&t.expect("a footprint"), p);
+            shift_cache(&mut text.text, delta);
             return Ok(());
         }
         BoardItem::Field(field) => {
@@ -94,18 +101,40 @@ fn set_position(
                 Some(t) => field.text.fp_set_text_pos(t, p),
                 None => field.text.text.pos = p,
             }
+            shift_cache(&mut field.text.text, delta);
             return Ok(());
         }
         _ => {}
     }
-    let from = position(board, id, item).ok_or_else(|| unported(item))?;
+    // The move shifts a text box's glyphs by the library-frame offset; they are put back and
+    // shifted by the board-frame one.
+    let caches: Vec<_> = match &*item {
+        BoardItem::TextBox(tb) => vec![tb.text.render_cache.clone()],
+        BoardItem::Table(table) => table
+            .cells
+            .iter()
+            .map(|c| c.text_box.text.render_cache.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
     let lib = |q: Vector2I| t.map_or(q, |t| t.inverse_apply(q));
-    let offset = lib(p) - lib(from);
-    if item.move_drawing_by(offset) {
-        Ok(())
-    } else {
-        Err(unported(item))
+    if !item.move_drawing_by(lib(p) - lib(from)) {
+        return Err(unported(item));
     }
+    match item {
+        BoardItem::TextBox(tb) => {
+            tb.text.render_cache = caches.into_iter().next().flatten();
+            shift_cache(&mut tb.text, delta);
+        }
+        BoardItem::Table(table) => {
+            for (cell, cache) in table.cells.iter_mut().zip(caches) {
+                cell.text_box.text.render_cache = cache;
+                shift_cache(&mut cell.text_box.text, delta);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// `BOARD_ITEM::GetLayer`: a via's is its start layer.
@@ -215,9 +244,9 @@ fn set_x(
     v: PropValue,
     frame: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let p = position(board, id, item).ok_or_else(|| unported(item))?;
-    let p = with_x(&POSITION_X, frame, p, &v)?;
-    set_position(board, id, item, p)
+    let from = position(board, id, item).ok_or_else(|| unported(item))?;
+    let p = with_x(&POSITION_X, frame, from, &v)?;
+    set_position(board, id, item, from, p)
 }
 
 fn get_y(board: &Board, id: &ItemId, item: &BoardItem, frame: &ResolvedFrame) -> PropValue {
@@ -231,9 +260,9 @@ fn set_y(
     v: PropValue,
     frame: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let p = position(board, id, item).ok_or_else(|| unported(item))?;
-    let p = with_y(&POSITION_Y, frame, p, &v)?;
-    set_position(board, id, item, p)
+    let from = position(board, id, item).ok_or_else(|| unported(item))?;
+    let p = with_y(&POSITION_Y, frame, from, &v)?;
+    set_position(board, id, item, from, p)
 }
 
 fn get_layer(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropValue {

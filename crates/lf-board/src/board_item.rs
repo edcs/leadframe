@@ -222,8 +222,10 @@ impl BoardItem {
     }
 
     /// `BOARD_ITEM::SetPosition` of a shape, text, text box or table: the item moves by
-    /// `offset` as its own `Move` does (a footprint's child takes the offset in the library
-    /// frame). `false`, and no change, for any other kind: a footprint, group or generator
+    /// `offset` as its own `Move` does, for an item that isn't in a footprint: the offset is
+    /// in the item's own frame, and a text's cached glyphs (in the board frame) shift by that
+    /// same offset, so a caller moving a footprint's child puts them right itself. `false`, and no change,
+    /// for any other kind: a footprint, group or generator
     /// moves through `Board::move_items`, which sees the items it holds.
     pub fn move_drawing_by(&mut self, offset: Vector2I) -> bool {
         if !matches!(

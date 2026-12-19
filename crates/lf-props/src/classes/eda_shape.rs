@@ -382,12 +382,12 @@ getter!(get_corner_radius, |_b, _i, s, _t, _f| length(
 // `SetCornerRadius`, after the validator: no more than half the shorter side, no less than 0.
 setter!(set_corner_radius, |_b, _i, s, _t, v, _f| {
     let radius = length_iu(&CORNER_RADIUS, &v)?;
+    // The validator takes the rectangle's signed sides, `SetCornerRadius` clamps by their size.
     let max = s
         .end
         .x
         .wrapping_sub(s.start.x)
-        .abs()
-        .min(s.end.y.wrapping_sub(s.start.y).abs())
+        .min(s.end.y.wrapping_sub(s.start.y))
         / 2;
     if radius < 0 {
         return Err(PropError::BadValue(
@@ -400,6 +400,14 @@ setter!(set_corner_radius, |_b, _i, s, _t, v, _f| {
             number(f64::from(max) / lf_geom::IU_PER_MM)
         )));
     }
+    let size_max = s
+        .end
+        .x
+        .wrapping_sub(s.start.x)
+        .abs()
+        .min(s.end.y.wrapping_sub(s.start.y).abs())
+        / 2;
+    let radius = radius.clamp(0, size_max);
     s.corner_radius = radius;
     Ok(())
 });

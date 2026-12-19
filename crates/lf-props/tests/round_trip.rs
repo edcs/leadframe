@@ -627,3 +627,209 @@ fn arc_end_moves_with_its_centre_held() {
     let mid = lf_board::pcb_shape::computed_arc_mid(arc.start, arc.end, centre);
     assert_eq!(arc.arc_mid, mid);
 }
+
+fn cache_points(item: &BoardItem) -> Option<Vec<lf_geom::Vector2I>> {
+    let text = match item {
+        BoardItem::Text(t) => &t.text,
+        BoardItem::Field(f) => &f.text.text,
+        BoardItem::TextBox(t) => &t.text,
+        _ => return None,
+    };
+    let cache = text.render_cache.as_ref()?;
+    let mut points = Vec::new();
+    for glyph in &cache.glyphs {
+        glyph.clone().for_each_point_mut(&mut |p| points.push(*p));
+    }
+    (!points.is_empty()).then_some(points)
+}
+
+const CACHE_BOARD: &str = "qa/data/pcbnew/issue22475/issue22475.kicad_pcb";
+
+/// The cached glyphs of a footprint's text in `CACHE_BOARD`, to give to an item the files hold
+/// none for.
+fn sample_cache() -> lf_board::RenderCache {
+    let board = board(CACHE_BOARD);
+    board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Text(t) if board.owner_of(id).is_some() => t.text.render_cache.clone(),
+            _ => None,
+        })
+        .expect("a footprint text with glyphs")
+}
+
+/// Position X on a footprint's child, in a footprint turned a quarter and holding cached
+/// glyphs: every glyph point moves by the board-frame difference, and the cache is still the
+/// text's.
+fn glyphs_follow_position(path: &str, pick: impl Fn(&BoardItem) -> bool) {
+    glyphs_follow_board(board(path), pick);
+}
+
+fn glyphs_follow_board(mut board: Board, pick: impl Fn(&BoardItem) -> bool) {
+    let (id, owner) = board
+        .items()
+        .find_map(|(id, item)| {
+            if !pick(item) {
+                return None;
+            }
+            board.owner_of(id).map(|o| (*id, o))
+        })
+        .expect("a footprint child");
+    let cache = sample_cache();
+    match board.item_mut(&id).expect("the item") {
+        BoardItem::Text(t) => t.text.render_cache = Some(cache),
+        BoardItem::Field(f) => f.text.text.render_cache = Some(cache),
+        BoardItem::TextBox(t) => t.text.render_cache = Some(cache),
+        _ => panic!("a text"),
+    }
+    let Some(BoardItem::Footprint(fp)) = board.item_mut(&owner) else {
+        panic!("a footprint")
+    };
+    fp.transform.rotate = lf_geom::EdaAngle::from_degrees(90.0);
+    let frame = Frame::default().resolve(&board);
+    let before = board.item(&id).expect("the item");
+    let old = cache_points(before).expect("glyphs");
+    let x = item_properties(&board, &id, &frame)
+        .into_iter()
+        .find(|p| p.name == "Position X")
+        .expect("a position")
+        .value
+        .parse::<f64>()
+        .expect("a number");
+    let item = set(&board, &id, "Position X", json!(x + 1.0), &frame).expect("the position sets");
+    let new = cache_points(&item).expect("the glyphs are kept");
+    assert_eq!(new.len(), old.len());
+    for (a, b) in old.iter().zip(&new) {
+        assert_eq!(*b - *a, lf_geom::Vector2I::new(1_000_000, 0));
+    }
+    // The text and angle the cache was made for are untouched, so it is still drawn.
+    let header = |i: &BoardItem| match i {
+        BoardItem::Text(t) => t
+            .text
+            .render_cache
+            .as_ref()
+            .map(|c| (c.text.clone(), c.angle)),
+        BoardItem::Field(f) => f
+            .text
+            .text
+            .render_cache
+            .as_ref()
+            .map(|c| (c.text.clone(), c.angle)),
+        BoardItem::TextBox(t) => t
+            .text
+            .render_cache
+            .as_ref()
+            .map(|c| (c.text.clone(), c.angle)),
+        _ => None,
+    };
+    assert_eq!(header(&item), header(before));
+}
+
+#[test]
+fn footprint_text_glyphs_move_with_position() {
+    glyphs_follow_position(CACHE_BOARD, |i| matches!(i, BoardItem::Text(_)));
+}
+
+#[test]
+fn footprint_field_glyphs_move_with_position() {
+    glyphs_follow_position(CACHE_BOARD, |i| matches!(i, BoardItem::Field(_)));
+}
+
+#[test]
+fn footprint_text_box_glyphs_move_with_position() {
+    // No board file holds a text box in a footprint, so one of the footprint's drawings is
+    // swapped for a board text box.
+    let mut b = board(CACHE_BOARD);
+    let text_box = board("qa/data/pcbnew/api_kitchen_sink.kicad_pcb")
+        .items()
+        .find_map(|(_, i)| matches!(i, BoardItem::TextBox(_)).then(|| i.clone()))
+        .expect("a text box");
+    let id = b
+        .items()
+        .find(|(id, i)| matches!(i, BoardItem::Shape(_)) && b.owner_of(id).is_some())
+        .map(|(id, _)| *id)
+        .expect("a footprint drawing");
+    *b.item_mut(&id).expect("the drawing") = text_box;
+    glyphs_follow_board(b, |i| matches!(i, BoardItem::TextBox(_)));
+}
+
+#[test]
+fn board_shape_position_moves_the_shape() {
+    let board = board("qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let frame = Frame::default().resolve(&board);
+    let id = board
+        .items()
+        .find(|(id, i)| {
+            matches!(i, BoardItem::Shape(s) if s.kind == ShapeKind::Poly)
+                && board.owner_of(id).is_none()
+        })
+        .map(|(id, _)| *id)
+        .expect("a board polygon");
+    let read = |board: &Board| {
+        item_properties(board, &id, &frame)
+            .into_iter()
+            .find(|p| p.name == "Position X")
+            .expect("a position")
+            .value
+            .parse::<f64>()
+            .expect("a number")
+    };
+    let x = read(&board);
+    let item = set(&board, &id, "Position X", json!(x + 2.0), &frame).expect("the position sets");
+    let mut moved = board.clone();
+    *moved.item_mut(&id).expect("the polygon") = item;
+    assert!((read(&moved) - (x + 2.0)).abs() < 1e-9);
+}
+
+#[test]
+fn table_start_moves_the_table() {
+    let board = board("qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let frame = Frame::default().resolve(&board);
+    let id = first(&board, |i| matches!(i, BoardItem::Table(_)));
+    let BoardItem::Table(old) = board.item(&id).expect("the table") else {
+        panic!("a table")
+    };
+    let x = item_properties(&board, &id, &frame)
+        .into_iter()
+        .find(|p| p.name == "Start X")
+        .expect("a start")
+        .value
+        .parse::<f64>()
+        .expect("a number");
+    let item = set(&board, &id, "Start X", json!(x + 1.0), &frame).expect("the start sets");
+    let BoardItem::Table(new) = &item else {
+        panic!("a table")
+    };
+    assert_eq!(new.position().x, old.position().x + 1_000_000);
+    assert_eq!(new.position().y, old.position().y);
+    // A table property: the border width.
+    let item = set(&board, &id, "Border Width", json!(0.3), &frame).expect("the width sets");
+    let BoardItem::Table(t) = &item else {
+        panic!("a table")
+    };
+    assert_eq!(t.border_stroke.width, 300_000);
+}
+
+#[test]
+fn ellipse_property_sets() {
+    let mut board = board("qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let id = first(
+        &board,
+        |i| matches!(i, BoardItem::Shape(s) if s.kind == ShapeKind::Circle),
+    );
+    // No board file holds an ellipse, so a circle becomes one.
+    let Some(BoardItem::Shape(s)) = board.item_mut(&id) else {
+        panic!("a shape")
+    };
+    s.kind = ShapeKind::Ellipse;
+    s.ellipse.center = s.start;
+    s.ellipse.major_radius = 2_000_000;
+    s.ellipse.minor_radius = 1_000_000;
+    let frame = Frame::default().resolve(&board);
+    let item = set(&board, &id, "Major Radius", json!(3.5), &frame).expect("the radius sets");
+    let BoardItem::Shape(e) = &item else {
+        panic!("a shape")
+    };
+    assert_eq!(e.ellipse.major_radius, 3_500_000);
+    assert_eq!(e.ellipse.minor_radius, 1_000_000);
+}
