@@ -25,7 +25,13 @@ fn set_layer_prop(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = parse_layer(&LAYER, board, &v, true)?;
+    let layer = parse_layer(
+        &LAYER,
+        board,
+        &v,
+        true,
+        crate::classes::board_item::layer(item),
+    )?;
     set_layer(item, layer)
 }
 

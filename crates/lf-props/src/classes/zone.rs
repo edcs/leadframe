@@ -256,7 +256,7 @@ fn set_layer(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = parse_layer(&LAYER, board, &v, false)?;
+    let layer = parse_layer(&LAYER, board, &v, false, board_item::layer(item))?;
     let z = zone_mut(item)?;
     let before = z.clone();
     z.set_layer(layer);

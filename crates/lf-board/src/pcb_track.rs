@@ -1,12 +1,12 @@
 // Ported from KiCad: pcbnew/pcb_track.h (PCB_TRACK::Move, PCB_ARC::Move), pcbnew/pcb_track.cpp (the constructors, PCB_VIA::SetLayerPair, LayerPair, SanitizeLayers, GetLayerSet, GetZoneLayerOverride, SetZoneLayerOverride, GetDrillValue, cmp_tracks), pcbnew/pcb_track_types.h, include/layer_ids.h (IsCopperLayer, IsCopperLayerLowerThan) @ 2608f6001b
-// Deliberate differences: a via keeps its padstack, its zone-layer overrides and its teardrop parameters as plain fields, and there is no connectivity or clearance cache to invalidate. `SanitizeLayers` leaves the secondary and tertiary (backdrill) drills as they are, as nothing edits them yet. The net is held as its name, so no net code is kept. An arc holds a track and the middle point, since `PCB_ARC` adds only that to `PCB_TRACK`. A via's drill from the net class (`GetDrillValue`) reads the board's default class, because the project file's class assignments aren't part of the board model.
+// Deliberate differences: a via keeps its padstack, its zone-layer overrides and its teardrop parameters as plain fields, and there is no connectivity or clearance cache to invalidate. `SanitizeLayers` takes the board's copper layer count, where KiCad asks the via's board (none is zero), and `set_layer_pair` passes 32, which `BoardCopperLayerCount` reports for an item off the board. The net is held as its name, so no net code is kept. An arc holds a track and the middle point, since `PCB_ARC` adds only that to `PCB_TRACK`. A via's drill from the net class (`GetDrillValue`) reads the board's default class, because the project file's class assignments aren't part of the board model.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
 
 use lf_geom::Vector2I;
 
-use crate::padstack::{Padstack, UnconnectedLayerMode};
+use crate::padstack::{DrillProps, Padstack, UnconnectedLayerMode};
 use crate::teardrop::TeardropParameters;
 use crate::{Kiid, PcbLayerId};
 
@@ -286,10 +286,11 @@ impl Via {
         }
     }
 
-    /// `PCB_VIA::SanitizeLayers`: a through via spans the board, and the pair is ordered top to
-    /// bottom. The zone overrides stay. The backdrill drills aren't sanitized, as they aren't
-    /// edited yet.
-    pub fn sanitize_layers(&mut self) {
+    /// `PCB_VIA::SanitizeLayers` on a board of `copper_count` copper layers (none known is
+    /// zero): a through via spans the board, and the pair is ordered top to bottom. A backdrill
+    /// layer that isn't copper, or isn't on the board, becomes undefined, and a backdrill with
+    /// no layer to cut loses its size. The zone overrides stay.
+    pub fn sanitize_layers(&mut self, copper_count: usize) {
         if self.via_type == ViaType::Through {
             self.padstack.drill.start = PcbLayerId::F_CU;
             self.padstack.drill.end = PcbLayerId::B_CU;
@@ -298,13 +299,34 @@ impl Via {
             let d = &mut self.padstack.drill;
             std::mem::swap(&mut d.start, &mut d.end);
         }
+        let sanitize_backdrill = |drill: &mut DrillProps| {
+            for layer in [&mut drill.start, &mut drill.end] {
+                if *layer != PcbLayerId::UNDEFINED
+                    && (!layer.is_copper()
+                        || (copper_count > 0 && !layer.in_copper_stack(copper_count)))
+                {
+                    *layer = PcbLayerId::UNDEFINED;
+                }
+            }
+            // A backdrill side with no must-cut layer does not exist.
+            if drill.end == PcbLayerId::UNDEFINED {
+                drill.size = Vector2I::new(0, 0);
+            }
+        };
+        sanitize_backdrill(&mut self.padstack.secondary_drill);
+        sanitize_backdrill(&mut self.padstack.tertiary_drill);
     }
 
-    /// `PCB_VIA::SetLayerPair`.
+    /// `PCB_VIA::SetLayerPair` for a via off the board, whose `BoardCopperLayerCount` is 32.
     pub fn set_layer_pair(&mut self, top: PcbLayerId, bottom: PcbLayerId) {
+        self.set_layer_pair_in(top, bottom, 32);
+    }
+
+    /// `PCB_VIA::SetLayerPair` for a via on a board of `copper_count` copper layers.
+    pub fn set_layer_pair_in(&mut self, top: PcbLayerId, bottom: PcbLayerId, copper_count: usize) {
         self.padstack.drill.start = top;
         self.padstack.drill.end = bottom;
-        self.sanitize_layers();
+        self.sanitize_layers(copper_count);
     }
 
     /// `PCB_VIA::LayerPair`: the top and bottom layers.
@@ -381,7 +403,7 @@ mod tests {
             ZoneLayerOverride::ForceFlashed
         );
         via.via_type = ViaType::Through;
-        via.sanitize_layers();
+        via.sanitize_layers(0);
         assert_eq!(via.padstack.drill.start, PcbLayerId::F_CU);
         assert_eq!(via.padstack.drill.end, PcbLayerId::B_CU);
     }
@@ -432,5 +454,32 @@ mod tests {
         let track = Track::default();
         assert_eq!(track.width, 200_000);
         assert_eq!(track.layer, PcbLayerId::F_CU);
+    }
+
+    #[test]
+    fn sanitizing_clears_a_backdrill_with_no_layer_to_cut() {
+        let mut via = Via::default();
+        let drill = |start, end| DrillProps {
+            size: Vector2I::new(400_000, 400_000),
+            start,
+            end,
+            ..DrillProps::undefined()
+        };
+        // A layer that isn't copper is undefined, and with it the must-cut layer, the size.
+        via.padstack.secondary_drill = drill(PcbLayerId::F_CU, PcbLayerId::F_MASK);
+        // A layer outside a four-layer stack is undefined too.
+        via.padstack.tertiary_drill = drill(PcbLayerId::B_CU, PcbLayerId(2 * 5));
+        via.sanitize_layers(4);
+        assert_eq!(via.padstack.secondary_drill.start, PcbLayerId::F_CU);
+        assert_eq!(via.padstack.secondary_drill.end, PcbLayerId::UNDEFINED);
+        assert_eq!(via.padstack.secondary_drill.size.x, 0);
+        assert_eq!(via.padstack.tertiary_drill.end, PcbLayerId::UNDEFINED);
+        assert_eq!(via.padstack.tertiary_drill.size.x, 0);
+
+        // With no stack known, a copper layer stays.
+        via.padstack.tertiary_drill = drill(PcbLayerId::B_CU, PcbLayerId(2 * 5));
+        via.sanitize_layers(0);
+        assert_eq!(via.padstack.tertiary_drill.end, PcbLayerId(10));
+        assert_eq!(via.padstack.tertiary_drill.size.x, 400_000);
     }
 }

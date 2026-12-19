@@ -44,6 +44,19 @@ impl PcbLayerId {
         self.0 >= Self::F_CU.0 && self.0 <= Self::IN30_CU.0 && self.0 & 1 == 0
     }
 
+    /// `LSET::AllCuMask( copper_count ).Contains( self )`: F.Cu and B.Cu, and the first inner
+    /// layers a board of `copper_count` copper layers has.
+    pub fn in_copper_stack(self, copper_count: usize) -> bool {
+        if self == Self::F_CU || self == Self::B_CU {
+            return true;
+        }
+        if !self.is_copper() {
+            return false;
+        }
+        let inner = (self.0 - Self::IN1_CU.0) / 2;
+        (inner as usize) < copper_count.saturating_sub(2)
+    }
+
     /// `::FlipLayer`: the layer on the other side. Inner copper layers swap only on a board
     /// with at least four copper layers; layers with no partner stay as they are.
     pub fn flipped(self, copper_layer_count: usize) -> PcbLayerId {

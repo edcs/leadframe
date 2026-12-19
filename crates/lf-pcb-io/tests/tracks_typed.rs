@@ -295,6 +295,19 @@ fn a_full_via_round_trips() {
     );
 }
 
+/// `SetLayerPair` sanitizes the backdrills against the board's stack: one whose layer to cut is
+/// copper but off the board's four layers loses its size, and one inside it keeps it.
+#[test]
+fn a_backdrill_outside_the_board_stack_is_dropped_on_read() {
+    let via = "\t(via blind\n\t\t(at 1 1)\n\t\t(size 0.6)\n\t\t(drill 0.3)\n\t\t(backdrill\n\t\t\t(size 0.8)\n\t\t\t(layers \"B.Cu\" \"In5.Cu\")\n\t\t)\n\t\t(tertiary_drill\n\t\t\t(size 0.7)\n\t\t\t(layers \"F.Cu\" \"In2.Cu\")\n\t\t)\n\t\t(layers \"F.Cu\" \"In1.Cu\")\n\t\t(net \"\")\n\t)\n";
+    let board = read_board(&board_with(via)).unwrap();
+    let v = vias_of(&board)[0];
+    assert_eq!(v.padstack.secondary_drill.end, PcbLayerId::UNDEFINED);
+    assert_eq!(v.padstack.secondary_drill.size.x, 0);
+    assert_eq!(v.padstack.tertiary_drill.end, PcbLayerId(6));
+    assert_eq!(v.padstack.tertiary_drill.size.x, 700_000);
+}
+
 /// `zone_layer_connections` makes every copper layer the via is on refuse the zone, then
 /// flashes the layers listed.
 #[test]

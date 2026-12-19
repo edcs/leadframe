@@ -295,18 +295,22 @@ pub(crate) fn unported(item: &BoardItem) -> PropError {
     ))
 }
 
-/// A layer by its canonical name, enabled on the board, and copper when `copper` is set, as
-/// the panel's choices allow (`PCB_PROPERTIES_PANEL::updateLists`).
+/// A layer by its canonical name, enabled on the board (or the item's `current` layer), and
+/// copper when `copper` is set, as the panel's choices allow
+/// (`PCB_PROPERTIES_PANEL::updateLists`).
 pub(crate) fn parse_layer(
     desc: &PropertyDesc,
     board: &Board,
     value: &PropValue,
     copper: bool,
+    current: Option<PcbLayerId>,
 ) -> Result<PcbLayerId, PropError> {
     let name = as_text(desc, value)?;
     let layer = PcbLayerId::from_name(name)
         .ok_or_else(|| PropError::BadValue(format!("{}: no layer is named {name}", desc.name)))?;
-    if !board.layers.is_enabled(layer) {
+    // The item's own layer is accepted whether or not the board enables it, as `SetLayer`
+    // would; any other layer must be enabled.
+    if Some(layer) != current && !board.layers.is_enabled(layer) {
         return Err(PropError::BadValue(format!(
             "{}: {name} isn't enabled on the board",
             desc.name
@@ -368,7 +372,7 @@ fn set_layer_prop(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = parse_layer(&LAYER, board, &v, false)?;
+    let layer = parse_layer(&LAYER, board, &v, false, layer(item))?;
     set_layer(item, layer)
 }
 

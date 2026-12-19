@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/padstack.h, pcbnew/padstack.cpp (PADSTACK: the constructor, SHAPE_PROPS, CopperLayer, ForEachUniqueLayer, EffectiveLayerFor, GetMaxHoleSize, HasExplicitDefinitionForLayer, FlipLayers, Size, SetSize, Shape, SetShape, Offset, AnchorShape, SetAnchorShape, TrapezoidDeltaSize, RoundRectRadiusRatio, SetRoundRectRadiusRatio, ChamferRatio, SetChamferRatio, ChamferPositions, Clearance, SolderMaskMargin, SolderPasteMargin, SolderPasteMarginRatio, ZoneConnection, ThermalSpokeWidth, ThermalGap, DefaultThermalSpokeAngleForShape, ThermalSpokeAngle, SetThermalSpokeAngle, Primitives, AddPrimitive, ClearPrimitives), pcbnew/pad_utils.cpp (RemoveAllDrillsFromPadstack), include/layer_ids.h (IsFrontLayer, IsBackLayer, IsNonCopperLayer), libs/kimath/include/convert_basic_shapes_to_polygon.h (RECT_CHAMFER_POSITIONS), pcbnew/zones.h (ZONE_CONNECTION), pcbnew/drill/drill_span.h (DRILL_SPAN) @ 2608f6001b
+// Ported from KiCad: pcbnew/padstack.h, pcbnew/padstack.cpp (PADSTACK: the constructor, SHAPE_PROPS, CopperLayer, ForEachUniqueLayer, EffectiveLayerFor, GetMaxHoleSize, HasExplicitDefinitionForLayer, FlipLayers, Size, SetSize, Shape, SetShape, Offset, AnchorShape, SetAnchorShape, TrapezoidDeltaSize, RoundRectRadiusRatio, SetRoundRectRadiusRatio, ChamferRatio, SetChamferRatio, ChamferPositions, Clearance, SolderMaskMargin, SolderPasteMargin, SolderPasteMarginRatio, ZoneConnection, ThermalSpokeWidth, ThermalGap, DefaultThermalSpokeAngleForShape, ThermalSpokeAngle, SetThermalSpokeAngle, Primitives, AddPrimitive, ClearPrimitives), pcbnew/pad_utils.cpp (RemoveAllDrillsFromPadstack), include/layer_ids.h (IsFrontLayer, IsBackLayer, IsNonCopperLayer), libs/kimath/include/convert_basic_shapes_to_polygon.h (RECT_CHAMFER_POSITIONS), pcbnew/zones.h (ZONE_CONNECTION), pcbnew/drill/drill_span.h (DRILL_SPAN), the backdrill accessors (findBackdrillDrill, backdrillWriteSlot, clearBackdrillSide, GetBackdrillMode, SetBackdrillMode, GetBackdrillSize, SetBackdrillSize, GetBackdrillEndLayer, SetBackdrillEndLayer) @ 2608f6001b
 // Deliberate differences: the copper layer properties are kept in a map ordered by layer, where KiCad's is unordered; the custom-mode loop over unique layers therefore visits them front to back. The padstack's own orientation (`m_orientation`) is a cache of the parent's angle and isn't kept, nor is the custom IPC name, which a board file never holds. A zone connection is kept as its `ZONE_CONNECTION` number. A custom pad's primitive keeps the geometry its file gave, in the pad's frame, and whether it is a proxy (`gr_bbox`, `gr_vector`).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -105,6 +105,15 @@ pub enum PostMachiningMode {
     Counterbore,
     Countersink,
     Unknown,
+}
+
+/// `BACKDRILL_MODE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackdrillMode {
+    NoBackdrill,
+    Bottom,
+    Top,
+    Both,
 }
 
 /// `PADSTACK::POST_MACHINING_PROPS`.
@@ -285,6 +294,177 @@ impl Padstack {
             front_post_machining: PostMachiningProps::default(),
             back_post_machining: PostMachiningProps::default(),
         }
+    }
+
+    /// `PADSTACK::findBackdrillDrill`: the drill that holds one side's backdrill. A side is
+    /// found by its start layer (F.Cu is the top, B.Cu the bottom), not by its slot, and is
+    /// present when its size is positive.
+    fn backdrill_slot(&self, top: bool) -> Option<&DrillProps> {
+        let side = if top {
+            PcbLayerId::F_CU
+        } else {
+            PcbLayerId::B_CU
+        };
+        [&self.secondary_drill, &self.tertiary_drill]
+            .into_iter()
+            .find(|d| d.size.x > 0 && d.start == side)
+    }
+
+    /// `PADSTACK::backdrillWriteSlot`: the slot one side is written into, which is the one
+    /// already holding it, or else the canonical one (the top's is the secondary drill, the
+    /// bottom's the tertiary), unless that holds the other side already.
+    fn backdrill_write_slot(&mut self, top: bool) -> &mut DrillProps {
+        let side = if top {
+            PcbLayerId::F_CU
+        } else {
+            PcbLayerId::B_CU
+        };
+        let other_side = if top {
+            PcbLayerId::B_CU
+        } else {
+            PcbLayerId::F_CU
+        };
+        let holder = [&self.secondary_drill, &self.tertiary_drill]
+            .into_iter()
+            .position(|d| d.size.x > 0 && d.start == side);
+        let (home, other) = if top { (0, 1) } else { (1, 0) };
+        let slot = match holder {
+            Some(i) => i,
+            None => {
+                let home_drill = if home == 0 {
+                    &self.secondary_drill
+                } else {
+                    &self.tertiary_drill
+                };
+                if home_drill.size.x > 0 && home_drill.start == other_side {
+                    other
+                } else {
+                    home
+                }
+            }
+        };
+        if slot == 0 {
+            &mut self.secondary_drill
+        } else {
+            &mut self.tertiary_drill
+        }
+    }
+
+    /// `PADSTACK::clearBackdrillSide`: every slot that starts on this side loses its size.
+    fn clear_backdrill_side(&mut self, top: bool) {
+        let side = if top {
+            PcbLayerId::F_CU
+        } else {
+            PcbLayerId::B_CU
+        };
+        for d in [&mut self.secondary_drill, &mut self.tertiary_drill] {
+            if d.start == side {
+                d.size = Vector2I::new(0, 0);
+            }
+        }
+    }
+
+    /// `PADSTACK::GetBackdrillMode`.
+    pub fn backdrill_mode(&self) -> BackdrillMode {
+        match (
+            self.backdrill_slot(true).is_some(),
+            self.backdrill_slot(false).is_some(),
+        ) {
+            (true, true) => BackdrillMode::Both,
+            (true, false) => BackdrillMode::Top,
+            (false, true) => BackdrillMode::Bottom,
+            (false, false) => BackdrillMode::NoBackdrill,
+        }
+    }
+
+    /// `PADSTACK::SetBackdrillMode`: a side wanted gets a round drill from its outer layer, one
+    /// layer deep and 1.1 times the primary drill (cut to whole internal units) unless it has
+    /// those already; a side not wanted is cleared.
+    pub fn set_backdrill_mode(&mut self, mode: BackdrillMode) {
+        let primary = self.drill.size;
+        let apply = |this: &mut Padstack, top: bool, want: bool| {
+            if want {
+                let start = if top {
+                    PcbLayerId::F_CU
+                } else {
+                    PcbLayerId::B_CU
+                };
+                let drill = this.backdrill_write_slot(top);
+                drill.start = start;
+                drill.shape = DrillShape::Circle;
+                if drill.end == PcbLayerId::UNDEFINED {
+                    drill.end = drill.start;
+                }
+                if drill.size.x <= 0 {
+                    // `VECTOR2I * double` is a `VECTOR2D`, which the assignment casts back
+                    // to integers by truncating.
+                    drill.size = Vector2I::new(
+                        (f64::from(primary.x) * 1.1) as i32,
+                        (f64::from(primary.y) * 1.1) as i32,
+                    );
+                }
+            } else {
+                this.clear_backdrill_side(top);
+            }
+        };
+        apply(
+            self,
+            true,
+            matches!(mode, BackdrillMode::Top | BackdrillMode::Both),
+        );
+        apply(
+            self,
+            false,
+            matches!(mode, BackdrillMode::Bottom | BackdrillMode::Both),
+        );
+    }
+
+    /// `PADSTACK::GetBackdrillSize`: one side's, when it has one.
+    pub fn backdrill_size(&self, top: bool) -> Option<i32> {
+        self.backdrill_slot(top).map(|d| d.size.x)
+    }
+
+    /// `PADSTACK::SetBackdrillSize`: a size gives the side a round drill of that size from its
+    /// outer layer; none clears the side.
+    pub fn set_backdrill_size(&mut self, top: bool, size: Option<i32>) {
+        match size {
+            Some(size) => {
+                let start = if top {
+                    PcbLayerId::F_CU
+                } else {
+                    PcbLayerId::B_CU
+                };
+                let drill = self.backdrill_write_slot(top);
+                drill.size = Vector2I::new(size, size);
+                drill.shape = DrillShape::Circle;
+                drill.start = start;
+            }
+            None => self.clear_backdrill_side(top),
+        }
+    }
+
+    /// `PADSTACK::GetBackdrillEndLayer`: the layer one side must cut, undefined when it has no
+    /// backdrill.
+    pub fn backdrill_end_layer(&self, top: bool) -> PcbLayerId {
+        self.backdrill_slot(top)
+            .map_or(PcbLayerId::UNDEFINED, |d| d.end)
+    }
+
+    /// `PADSTACK::SetBackdrillEndLayer`: an undefined layer clears the side, as a backdrill
+    /// with no layer to cut doesn't exist.
+    pub fn set_backdrill_end_layer(&mut self, top: bool, layer: PcbLayerId) {
+        if layer == PcbLayerId::UNDEFINED {
+            self.clear_backdrill_side(top);
+            return;
+        }
+        let start = if top {
+            PcbLayerId::F_CU
+        } else {
+            PcbLayerId::B_CU
+        };
+        let drill = self.backdrill_write_slot(top);
+        drill.end = layer;
+        drill.start = start;
     }
 
     pub fn mode(&self) -> PadstackMode {
@@ -862,5 +1042,47 @@ mod tests {
             p.default_thermal_spoke_angle_for_shape(PcbLayerId::F_CU),
             EdaAngle::ANGLE_90
         );
+    }
+
+    #[test]
+    fn a_backdrill_mode_gives_each_side_its_own_drill() {
+        let mut p = Padstack::new();
+        p.drill.size = Vector2I::new(300_000, 300_000);
+        assert_eq!(p.backdrill_mode(), BackdrillMode::NoBackdrill);
+        p.set_backdrill_mode(BackdrillMode::Both);
+        assert_eq!(p.backdrill_mode(), BackdrillMode::Both);
+        // The top takes the secondary slot and the bottom the tertiary, one layer deep, at
+        // 1.1 times the hole.
+        assert_eq!(p.secondary_drill.start, PcbLayerId::F_CU);
+        assert_eq!(p.secondary_drill.end, PcbLayerId::F_CU);
+        assert_eq!(p.tertiary_drill.start, PcbLayerId::B_CU);
+        assert_eq!(p.backdrill_size(true), Some(330_000));
+        assert_eq!(p.backdrill_end_layer(false), PcbLayerId::B_CU);
+        p.set_backdrill_mode(BackdrillMode::Top);
+        assert_eq!(p.backdrill_size(false), None);
+        assert_eq!(p.backdrill_end_layer(false), PcbLayerId::UNDEFINED);
+        // A clear end layer clears the side.
+        p.set_backdrill_end_layer(true, PcbLayerId::UNDEFINED);
+        assert_eq!(p.backdrill_mode(), BackdrillMode::NoBackdrill);
+    }
+
+    #[test]
+    fn a_backdrill_finds_its_side_in_either_slot() {
+        // KiCad 10 stored a top backdrill in the tertiary slot.
+        let mut p = Padstack::new();
+        p.tertiary_drill = DrillProps {
+            size: Vector2I::new(400_000, 400_000),
+            start: PcbLayerId::F_CU,
+            end: PcbLayerId::IN1_CU,
+            ..DrillProps::undefined()
+        };
+        assert_eq!(p.backdrill_mode(), BackdrillMode::Top);
+        p.set_backdrill_size(true, Some(500_000));
+        assert_eq!(p.tertiary_drill.size.x, 500_000);
+        assert_eq!(p.secondary_drill.size.x, 0);
+        // The bottom goes to its own home, and the top stays where it was.
+        p.set_backdrill_mode(BackdrillMode::Both);
+        assert_eq!(p.tertiary_drill.start, PcbLayerId::F_CU);
+        assert_eq!(p.secondary_drill.start, PcbLayerId::B_CU);
     }
 }
