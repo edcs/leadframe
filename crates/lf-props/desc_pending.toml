@@ -64,37 +64,39 @@ properties = [
 ]
 owner = "properties for every item"
 
+# Masked on every board class, so no item shows them.
 [[pending]]
 class = "EDA_SHAPE"
-owner = "shape and text properties"
-
-[[pending]]
-class = "PCB_SHAPE"
-owner = "shape and text properties"
+properties = ["Line Color", "Fill Color"]
+owner = "masked on every board class"
 
 [[pending]]
 class = "EDA_TEXT"
-owner = "shape and text properties"
+properties = ["Color", "Hyperlink"]
+owner = "masked on every board class"
 
-[[pending]]
-class = "PCB_TEXT"
-owner = "shape and text properties"
-
+# Hidden from KiCad's panel; custom DRC rules read it.
 [[pending]]
 class = "PCB_FIELD"
-owner = "shape and text properties"
+properties = ["Name"]
+owner = "custom rules"
 
+# Shown only while the footprint editor edits a pad, which no board here does.
 [[pending]]
-class = "PCB_TEXTBOX"
-owner = "shape and text properties"
+class = "PCB_SHAPE"
+properties = ["Number Box", "Thermal Spoke Template"]
+owner = "footprint editor"
 
+# Colours need a value format.
 [[pending]]
 class = "PCB_TABLE"
-owner = "shape and text properties"
+properties = ["Border Color", "Separators Color"]
+owner = "colour values"
 
+# A table's cells are items of the table, not items of the board, until they are addressable.
 [[pending]]
 class = "PCB_TABLECELL"
-owner = "shape and text properties"
+owner = "table cells"
 
 [[pending]]
 class = "PAD"

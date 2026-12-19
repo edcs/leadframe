@@ -10,7 +10,7 @@
 //! A request may send a number as a JSON number or as the string `get_item` reports, and a
 //! flag as a JSON boolean or `"true"`/`"false"`, so an agent can send back what it read.
 
-use lf_geom::{IU_PER_MM, Vector2I, ki_round};
+use lf_geom::{EdaAngle, IU_PER_MM, Vector2I, ki_round};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -171,6 +171,20 @@ pub(crate) fn length(iu: i32) -> PropValue {
 
 pub(crate) fn optional_length(iu: Option<i32>) -> PropValue {
     iu.map_or(PropValue::Unset, length)
+}
+
+/// An angle as a value, in degrees in the frame.
+pub(crate) fn angle(frame: &ResolvedFrame, a: EdaAngle) -> PropValue {
+    PropValue::Number(frame.angle_to_frame(a))
+}
+
+/// The board angle for an angle value given in the frame.
+pub(crate) fn as_angle(
+    desc: &PropertyDesc,
+    frame: &ResolvedFrame,
+    v: &PropValue,
+) -> Result<EdaAngle, PropError> {
+    Ok(frame.angle_from_frame(as_number(desc, v)?))
 }
 
 /// The X of a board point, in the frame.

@@ -6,7 +6,10 @@
 
 use lf_board::{Board, BoardItem, ItemId};
 
-use crate::classes::{board_connected_item, board_item, pcb_arc, pcb_track, pcb_via};
+use crate::classes::{
+    board_connected_item, board_item, eda_shape, eda_text, pcb_arc, pcb_field, pcb_shape,
+    pcb_table, pcb_text, pcb_textbox, pcb_track, pcb_via,
+};
 use crate::desc::PropertyDesc;
 use crate::frame::ResolvedFrame;
 use crate::value::Property;
@@ -45,6 +48,11 @@ pub fn properties_of(kind: &str) -> &'static [&'static PropertyDesc] {
         "track" => pcb_track::TABLE,
         "arc" => pcb_arc::TABLE,
         "via" => pcb_via::TABLE,
+        "shape" => pcb_shape::TABLE,
+        "text" => pcb_text::TABLE,
+        "field" => pcb_field::TABLE,
+        "text_box" => pcb_textbox::TABLE,
+        "table" => pcb_table::TABLE,
         _ => &[],
     }
 }
@@ -56,6 +64,13 @@ pub fn ported() -> impl Iterator<Item = &'static PropertyDesc> {
         board_connected_item::PROPERTIES,
         pcb_track::PROPERTIES,
         pcb_via::PROPERTIES,
+        eda_shape::PROPERTIES,
+        pcb_shape::PROPERTIES,
+        eda_text::PROPERTIES,
+        pcb_text::PROPERTIES,
+        pcb_field::PROPERTIES,
+        pcb_textbox::PROPERTIES,
+        pcb_table::PROPERTIES,
     ]
     .into_iter()
     .flatten()

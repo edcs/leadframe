@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/board_connected_item.cpp (BOARD_CONNECTED_ITEM_DESC, BOARD_CONNECTED_ITEM::SetNetCode, GetNetname) @ 2608f6001b
-// Deliberate differences: the net is read and set by name, since items hold their net's name; the empty name is no net. Setting a name the board has no net for is left to the command, which refuses it or adds the net. The net-class aliases KiCad hides from the panel and the teardrop properties are left out (see desc_pending.toml).
+// Deliberate differences: a text box shows the property, as KiCad does, but no net can be set on it. The net is read and set by name, since items hold their net's name; the empty name is no net. Setting a name the board has no net for is left to the command, which refuses it or adds the net. The net-class aliases KiCad hides from the panel and the teardrop properties are left out (see desc_pending.toml).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `BOARD_CONNECTED_ITEM`'s properties: its copper layer and its net.
@@ -43,6 +43,11 @@ fn set_net(
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
     let name = as_text(&NET, &v)?;
+    if !name.is_empty() && matches!(item, BoardItem::TextBox(_)) {
+        return Err(PropError::Unsupported(
+            "a text box has no net in the board model".into(),
+        ));
+    }
     item.set_net((!name.is_empty()).then(|| name.to_string()));
     Ok(())
 }

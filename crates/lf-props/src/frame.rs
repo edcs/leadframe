@@ -241,6 +241,13 @@ impl ResolvedFrame {
         a.as_degrees()
     }
 
+    /// The board angle for an angle given in the frame: the inverse of [`angle_to_frame`].
+    ///
+    /// [`angle_to_frame`]: ResolvedFrame::angle_to_frame
+    pub fn angle_from_frame(&self, degrees: f64) -> EdaAngle {
+        EdaAngle::from_degrees(degrees)
+    }
+
     /// A length in millimetres. Frames don't scale, so this is only the unit change.
     pub fn length_to_frame(&self, iu: f64) -> f64 {
         iu / IU_PER_MM
