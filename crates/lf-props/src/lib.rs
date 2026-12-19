@@ -16,7 +16,8 @@ pub mod frame;
 pub mod registry;
 pub mod value;
 
+pub use classes::footprint::footprint_children;
 pub use classes::pad::check_pad;
-pub use desc::{PropError, PropType, PropertyDesc};
-pub use registry::{item_properties, kind_name, ported, properties_of};
+pub use desc::{Linked, PropError, PropType, PropertyDesc};
+pub use registry::{item_properties, kind_name, ported, properties_of, table_of};
 pub use value::{PropValue, Property, number, parse_value};

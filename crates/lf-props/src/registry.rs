@@ -1,5 +1,5 @@
-// Ported from KiCad: common/properties/property_mgr.cpp (PROPERTY_MANAGER::GetProperties, CLASS_DESC::collectPropsRecur: a base class's properties come first, and a replaced property keeps its base's place) @ 2608f6001b
-// Deliberate differences: the tables are static lists per kind of item, written out in order, not collected from registered classes at run time. Kinds without a table yet answer an empty list.
+// Ported from KiCad: common/properties/property_mgr.cpp (PROPERTY_MANAGER::GetProperties, CLASS_DESC::collectPropsRecur), pcbnew/widgets/pcb_properties_panel.cpp (the panel's grouping) @ 2608f6001b
+// Deliberate differences: the tables are static lists, written out in KiCad's panel order, not collected from registered classes at run time. The panel order: the groups come first in the order the item's own class uses them, with the basic group always first, then each base class's groups, depth first in `InheritsAfter` order; within a group, properties come in `collectPropsRecur`'s display order, where a base class's properties come before a derived class's and a replacement takes the replacing class's place, not its base's. `tests/desc_check.rs` works the order out from KiCad's sources and checks every table against it. A generator and a dimension have a table per class (an orthogonal dimension and a centre mark register no group of their own, so their text group comes first), which `table_of` picks.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Which properties each kind of item has, and an item's properties with their values.
@@ -7,8 +7,10 @@
 use lf_board::{Board, BoardItem, ItemId};
 
 use crate::classes::{
-    board_connected_item, board_item, eda_shape, eda_text, pad, pcb_arc, pcb_field, pcb_shape,
-    pcb_table, pcb_text, pcb_textbox, pcb_track, pcb_via,
+    board_connected_item, board_item, eda_shape, eda_text, footprint, pad, pcb_arc, pcb_barcode,
+    pcb_constraint, pcb_dimension, pcb_drill_chart, pcb_drill_map, pcb_field, pcb_generator,
+    pcb_group, pcb_point, pcb_reference_image, pcb_shape, pcb_table, pcb_target, pcb_text,
+    pcb_textbox, pcb_track, pcb_via, zone,
 };
 use crate::desc::PropertyDesc;
 use crate::frame::ResolvedFrame;
@@ -41,10 +43,23 @@ pub fn kind_name(item: &BoardItem) -> &'static str {
     }
 }
 
-/// A kind's properties in KiCad's order: base classes first, a replaced property keeping its
-/// base's place. Empty for a kind whose table isn't ported yet, or a name that isn't a kind.
+/// A kind's properties in KiCad's panel order. A generator's are a microvia stack's and a
+/// dimension's an aligned dimension's; [`table_of`] gives an item's own. Empty for a name
+/// that isn't a kind.
 pub fn properties_of(kind: &str) -> &'static [&'static PropertyDesc] {
     match kind {
+        "footprint" => footprint::TABLE,
+        "zone" => zone::TABLE,
+        "point" => pcb_point::TABLE,
+        "target" => pcb_target::TABLE,
+        "group" => pcb_group::TABLE,
+        "generator" => pcb_generator::STACK_TABLE,
+        "constraint" => pcb_constraint::TABLE,
+        "drill_chart" => pcb_drill_chart::TABLE,
+        "drill_map" => pcb_drill_map::TABLE,
+        "barcode" => pcb_barcode::TABLE,
+        "reference_image" => pcb_reference_image::TABLE,
+        "dimension" => pcb_dimension::TABLE,
         "track" => pcb_track::TABLE,
         "arc" => pcb_arc::TABLE,
         "via" => pcb_via::TABLE,
@@ -55,6 +70,16 @@ pub fn properties_of(kind: &str) -> &'static [&'static PropertyDesc] {
         "text_box" => pcb_textbox::TABLE,
         "table" => pcb_table::TABLE,
         _ => &[],
+    }
+}
+
+/// An item's properties in KiCad's panel order: its kind's, or for a generator or a dimension
+/// its class's.
+pub fn table_of(item: &BoardItem) -> &'static [&'static PropertyDesc] {
+    match item {
+        BoardItem::Generator(g) => pcb_generator::table(g.kind),
+        BoardItem::Dimension(d) => pcb_dimension::table(d.kind),
+        item => properties_of(kind_name(item)),
     }
 }
 
@@ -73,6 +98,18 @@ pub fn ported() -> impl Iterator<Item = &'static PropertyDesc> {
         pcb_field::PROPERTIES,
         pcb_textbox::PROPERTIES,
         pcb_table::PROPERTIES,
+        footprint::PROPERTIES,
+        zone::PROPERTIES,
+        pcb_point::PROPERTIES,
+        pcb_target::PROPERTIES,
+        pcb_group::PROPERTIES,
+        pcb_generator::PROPERTIES,
+        pcb_constraint::PROPERTIES,
+        pcb_drill_chart::PROPERTIES,
+        pcb_drill_map::PROPERTIES,
+        pcb_barcode::PROPERTIES,
+        pcb_reference_image::PROPERTIES,
+        pcb_dimension::PROPERTIES,
     ]
     .into_iter()
     .flatten()
@@ -80,13 +117,13 @@ pub fn ported() -> impl Iterator<Item = &'static PropertyDesc> {
 }
 
 /// The properties shown for this item now, with values, as `get_item` lists them: those
-/// its kind's table shows for it, less overrides that aren't set. Empty when the board has
-/// no item with that id, or its kind has no table yet.
+/// its table shows for it, less overrides that aren't set. Empty when the board has no item
+/// with that id.
 pub fn item_properties(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Vec<Property> {
     let Some(item) = board.item(id) else {
         return Vec::new();
     };
-    properties_of(kind_name(item))
+    table_of(item)
         .iter()
         .filter(|d| (d.available)(board, id, item))
         .filter_map(|d| {

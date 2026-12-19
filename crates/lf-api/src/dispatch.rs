@@ -1032,6 +1032,10 @@ impl Document {
                     .map(lf_board::PcbLayerId::name)
                     .collect()
             }),
+            fill_stale: match item {
+                BoardItem::Zone(zone) => Some(zone.fill_stale),
+                _ => None,
+            },
             frame: at.echo,
         };
         match item {

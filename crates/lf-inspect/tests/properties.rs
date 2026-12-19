@@ -42,7 +42,9 @@ fn value<'a>(props: &'a [Property], name: &str) -> &'a str {
 #[test]
 fn properties_dimension_order() {
     let board = demo("constraints/constraints.kicad_pcb");
-    // A radial dimension: value mode, but no arrow direction or crossbar.
+    // A radial dimension: value mode and a leader length, but no arrow direction or crossbar.
+    // KiCad's panel lists the class's own group (Dimension Properties) after the basic group,
+    // then its bases' text group.
     let radial = props(
         &board,
         &dimension(&board, "1b85eaf0-8034-4a99-a6e5-4e1fe6cb017d"),
@@ -65,6 +67,16 @@ fn properties_dimension_order() {
             "Line Thickness",
             "Arrow Length",
             "Extension Line Offset",
+            "Leader Length",
+            "Font",
+            "Auto Thickness",
+            "Thickness",
+            "Italic",
+            "Bold",
+            "Mirrored",
+            "Width",
+            "Height",
+            "Horizontal Justification",
             "Text Position",
             "Keep Aligned with Dimension",
             "Orientation",
@@ -76,8 +88,9 @@ fn properties_dimension_order() {
     assert_eq!(value(&radial, "Precision"), "0.0000");
     assert_eq!(value(&radial, "Text Position"), "Outside");
 
-    // An orthogonal dimension is an aligned one: it adds the arrow direction and, last, its
-    // crossbar and overshoot.
+    // An orthogonal dimension is an aligned one: it adds the arrow direction and, last in its
+    // dimension group, its crossbar and overshoot. It registers no group of its own, so its
+    // text group comes first, as for a centre mark.
     let ortho = props(
         &board,
         &dimension(&board, "06670b59-eefe-4a82-a48c-1e196797bb9b"),
@@ -90,6 +103,7 @@ fn properties_dimension_order() {
         ortho_names[ortho_names.len() - 2..],
         ["Crossbar Height", "Extension Line Overshoot"]
     );
+    assert!(at("Orientation") < at("Prefix"), "{ortho_names:?}");
     // Each name shows once, so a lookup by name finds the one meant.
     for list in [&radial, &ortho] {
         let mut seen = std::collections::BTreeSet::new();

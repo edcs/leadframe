@@ -138,9 +138,11 @@ pub static PROPERTIES: &[&PropertyDesc] = &[&LAYER, &SOLDERMASK, &SOLDERMASK_MAR
 pub static TABLE: &[&PropertyDesc] = &[
     &POSITION_X,
     &POSITION_Y,
-    &LAYER,
     &board_item::LOCKED,
     &NET,
+    &LAYER,
+    &SOLDERMASK,
+    &SOLDERMASK_MARGIN,
     &eda_shape::SHAPE,
     &START_X,
     &START_Y,
@@ -169,6 +171,4 @@ pub static TABLE: &[&PropertyDesc] = &[
     &eda_shape::END_LENGTH,
     &eda_shape::END_WIDTH,
     &eda_shape::END_STROKE_WIDTH,
-    &SOLDERMASK,
-    &SOLDERMASK_MARGIN,
 ];

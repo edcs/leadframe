@@ -8,17 +8,17 @@
 # Hidden from KiCad's panel; custom DRC rules read them.
 [[pending]]
 class = "EDA_ITEM"
-owner = "custom rules"
+owner = "project 6: custom rules"
 
 [[pending]]
 class = "BOARD_ITEM"
 properties = ["Parent"]
-owner = "custom rules"
+owner = "project 6: custom rules"
 
 [[pending]]
 class = "BOARD_CONNECTED_ITEM"
 properties = ["Net Class", "NetClass", "NetName"]
-owner = "custom rules"
+owner = "project 6: custom rules"
 
 # Teardrops are rebuilt by the zone filling work.
 [[pending]]
@@ -34,9 +34,9 @@ properties = [
     "Allow Teardrops To Span Two Tracks",
     "Max Width Ratio",
 ]
-owner = "zone filling"
+owner = "project 5: zones and fills"
 
-# Not listed by `get_item` yet; they come with the remaining kinds, when its output may grow.
+# Tenting, covering, plugging, capping, filling, backdrills and post-machining come together.
 [[pending]]
 class = "PCB_VIA"
 properties = [
@@ -62,43 +62,49 @@ properties = [
     "Back Post-machining Depth",
     "Back Post-machining Angle",
 ]
-owner = "properties for every item"
+owner = "task 6b"
 
 # Masked on every board class, so no item shows them.
 [[pending]]
 class = "EDA_SHAPE"
 properties = ["Line Color", "Fill Color"]
-owner = "masked on every board class"
+owner = "milestone 4: colours"
 
 [[pending]]
 class = "EDA_TEXT"
-properties = ["Color", "Hyperlink"]
-owner = "masked on every board class"
+properties = ["Color"]
+owner = "milestone 4: colours"
+
+# Masked on every board class, so no item shows it; listed for the browser's panel.
+[[pending]]
+class = "EDA_TEXT"
+properties = ["Hyperlink"]
+owner = "milestone 6: browser properties panel"
 
 # Hidden from KiCad's panel; custom DRC rules read it.
 [[pending]]
 class = "PCB_FIELD"
 properties = ["Name"]
-owner = "custom rules"
+owner = "project 6: custom rules"
 
 # Shown only while the footprint editor edits a pad, which no board here does.
 [[pending]]
 class = "PCB_SHAPE"
 properties = ["Number Box", "Thermal Spoke Template"]
-owner = "footprint editor"
+owner = "4c: footprint editor"
 
 # Colours need a value format.
 [[pending]]
 class = "PCB_TABLE"
 properties = ["Border Color", "Separators Color"]
-owner = "colour values"
+owner = "milestone 4: colours"
 
 # A table's cells are items of the table, not items of the board, until they are addressable.
 [[pending]]
 class = "PCB_TABLECELL"
-owner = "table cells"
+owner = "4b: drawing tools"
 
-# Backdrills: not listed by `get_item` yet, as for vias.
+# Backdrills come with the vias' (see above).
 [[pending]]
 class = "PAD"
 properties = [
@@ -108,7 +114,7 @@ properties = [
     "Top Backdrill Size",
     "Top Backdrill Must-Cut",
 ]
-owner = "properties for every item"
+owner = "task 6b"
 
 # A pad whose padstack differs between layers (front/inner/back or custom) hides `Pad Shape`,
 # `Size X`, `Size Y` and the corner radius, as KiCad's panel does; editing each layer's shape is
@@ -119,85 +125,27 @@ owner = "properties for every item"
 [[pending]]
 class = "PAD"
 properties = ["Pad To Die Delay"]
-owner = "time values"
+owner = "project 7: tuning"
 
-[[pending]]
-class = "FOOTPRINT"
-owner = "properties for every item"
-
+# Hidden from KiCad's panel; custom DRC rules read them.
 [[pending]]
 class = "ZONE"
-owner = "properties for every item"
+properties = ["Position X", "Position Y"]
+owner = "project 6: custom rules"
 
-[[pending]]
-class = "PCB_DIMENSION_BASE"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_DIM_ALIGNED"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_DIM_LEADER"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_DIM_RADIAL"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_POINT"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_TARGET"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_BARCODE"
-owner = "properties for every item"
-
+# The board model keeps no transform offset (nor does the file) and doesn't decode the image to
+# know its size.
 [[pending]]
 class = "PCB_REFERENCE_IMAGE"
-owner = "properties for every item"
+properties = ["Transform Offset X", "Transform Offset Y", "Width", "Height"]
+owner = "milestone 2: edit actions"
 
-[[pending]]
-class = "EDA_GROUP"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_GENERATOR"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_CONSTRAINT"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_DRILL_CHART"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_DRILL_MAP"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_GENERATED_TABLE"
-owner = "properties for every item"
-
+# Grid items are drawn with the drawing tools.
 [[pending]]
 class = "PCB_GRID_ITEM"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_VIA_STACK"
-owner = "properties for every item"
-
-[[pending]]
-class = "PCB_VIA_STITCH"
-owner = "properties for every item"
+owner = "4b: drawing tools"
 
 # Tuning patterns are length tuning, which comes with interactive routing.
 [[pending]]
 class = "PCB_TUNING_PATTERN"
-owner = "length tuning"
+owner = "project 7: tuning"
