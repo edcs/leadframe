@@ -7,7 +7,7 @@
 use lf_board::{Board, BoardItem, ItemId};
 
 use crate::classes::{
-    board_connected_item, board_item, eda_shape, eda_text, pcb_arc, pcb_field, pcb_shape,
+    board_connected_item, board_item, eda_shape, eda_text, pad, pcb_arc, pcb_field, pcb_shape,
     pcb_table, pcb_text, pcb_textbox, pcb_track, pcb_via,
 };
 use crate::desc::PropertyDesc;
@@ -48,6 +48,7 @@ pub fn properties_of(kind: &str) -> &'static [&'static PropertyDesc] {
         "track" => pcb_track::TABLE,
         "arc" => pcb_arc::TABLE,
         "via" => pcb_via::TABLE,
+        "pad" => pad::TABLE,
         "shape" => pcb_shape::TABLE,
         "text" => pcb_text::TABLE,
         "field" => pcb_field::TABLE,
@@ -64,6 +65,7 @@ pub fn ported() -> impl Iterator<Item = &'static PropertyDesc> {
         board_connected_item::PROPERTIES,
         pcb_track::PROPERTIES,
         pcb_via::PROPERTIES,
+        pad::PROPERTIES,
         eda_shape::PROPERTIES,
         pcb_shape::PROPERTIES,
         eda_text::PROPERTIES,

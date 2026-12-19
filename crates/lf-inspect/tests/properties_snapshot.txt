@@ -1,11 +1,11 @@
-demos/pic_programmer/pic_programmer.kicad_pcb 6eb96078bc04482b
+demos/pic_programmer/pic_programmer.kicad_pcb 84dbda867118d4c1
 demos/constraints/constraints.kicad_pcb 3081f30fdd8727ef
-qa/data/pcbnew/api_kitchen_sink.kicad_pcb b2d95ce86629ccf1
-qa/data/pcbnew/padstacks.kicad_pcb b860bfb84da267ae
-qa/data/pcbnew/tracks_arcs_vias.kicad_pcb b2fcc7821c27ed86
+qa/data/pcbnew/api_kitchen_sink.kicad_pcb 5b3ccace46c08ae9
+qa/data/pcbnew/padstacks.kicad_pcb c9f9594f53ffee2c
+qa/data/pcbnew/tracks_arcs_vias.kicad_pcb 47e49c259c2dc38c
 qa/data/pcbnew/via_stacks.kicad_pcb a06f0120c0390029
 qa/data/pcbnew/reference_images_load_save.kicad_pcb a1462b1480f3b148
 qa/data/pcbnew/groups_load_save.kicad_pcb fbec55b508ac6ce5
 qa/data/pcbnew/tuning_generators_load_save.kicad_pcb 17502b2ffa92a623
 qa/data/pcbnew/issue24525/issue24525.kicad_pcb 36193adde977270a
-qa/data/pcbnew/issue7567.kicad_pcb febcc6b73161c555
+qa/data/pcbnew/issue7567.kicad_pcb 6d8712fdd8b9feb5
