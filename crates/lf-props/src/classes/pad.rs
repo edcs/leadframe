@@ -1270,6 +1270,7 @@ pub static BOTTOM_BACKDRILL_LAYER: PropertyDesc = PropertyDesc::new(
     backdrill::get_bottom_layer,
 )
 .with_set(backdrill::set_bottom_layer)
+.with_copper_layers()
 .with_available(has_bottom_backdrill, BOTTOM_BACKDRILL);
 pub static TOP_BACKDRILL_SIZE: PropertyDesc = PropertyDesc::new(
     "Top Backdrill Size",
@@ -1288,6 +1289,7 @@ pub static TOP_BACKDRILL_LAYER: PropertyDesc = PropertyDesc::new(
     backdrill::get_top_layer,
 )
 .with_set(backdrill::set_top_layer)
+.with_copper_layers()
 .with_available(has_top_backdrill, TOP_BACKDRILL);
 pub static FABRICATION_PROPERTY: PropertyDesc = PropertyDesc::new(
     "Fabrication Property",

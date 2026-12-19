@@ -8,7 +8,7 @@ use lf_board::footprint::{
     FP_BOARD_ONLY, FP_DNP, FP_EXCLUDE_FROM_BOM, FP_EXCLUDE_FROM_POS_FILES, FP_EXCLUDE_FROM_SIM,
     FP_SMD, FP_THROUGH_HOLE,
 };
-use lf_board::{Board, BoardError, BoardItem, Footprint, ItemId, PcbLayerId};
+use lf_board::{Board, BoardError, BoardItem, Footprint, ItemId};
 use lf_geom::{EdaAngle, FlipDirection};
 
 use crate::classes::board_item::{self, BASIC, layer_value, parse_layer};
@@ -183,13 +183,7 @@ fn set_layer(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = parse_layer(&LAYER, board, &v, true, board_item::layer(item))?;
-    if layer != PcbLayerId::F_CU && layer != PcbLayerId::B_CU {
-        return Err(PropError::BadValue(format!(
-            "Layer takes one of {}",
-            FOOTPRINT_LAYERS.join(", ")
-        )));
-    }
+    let layer = parse_layer(&LAYER, board, &v, board_item::layer(item))?;
     let fp = footprint_mut(item)?;
     if layer == fp.layer {
         return Ok(());
