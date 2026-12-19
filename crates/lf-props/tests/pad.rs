@@ -594,3 +594,128 @@ fn hole_properties_follow_the_pad_type_and_hole_shape() {
         Err(PropError::ReadOnly)
     );
 }
+
+#[test]
+fn backdrill_size_shown_only_with_a_backdrill_mode() {
+    let board = board(PIC);
+    let id = first(&board, |p| {
+        p.attribute() == PadAttrib::Pth && p.padstack.drill.shape == DrillShape::Circle
+    });
+    let sizes = [
+        "Bottom Backdrill Size",
+        "Bottom Backdrill Must-Cut",
+        "Top Backdrill Size",
+        "Top Backdrill Must-Cut",
+    ];
+    // The mode always shows for a pad with a round hole; the sizes follow it.
+    let shown = names(&board, &id);
+    assert!(shown.iter().any(|n| n == "Backdrill Mode"), "{shown:?}");
+    assert_eq!(value(&board, &id, "Backdrill Mode"), "No backdrill");
+    for n in sizes {
+        assert!(!shown.iter().any(|x| x == n), "{n} {shown:?}");
+    }
+    assert_eq!(
+        set(&board, &id, "Top Backdrill Size", json!(0.4)),
+        Err(PropError::NotShown)
+    );
+
+    let hole = pad(board.item(&id).unwrap()).padstack.drill.size.x;
+    let item = set(&board, &id, "Backdrill Mode", json!("Backdrill top")).unwrap();
+    // KiCad sizes a new backdrill at 1.1 times the hole, truncated.
+    let size = &pad(&item).padstack.secondary_drill.size;
+    assert_eq!(size.x, (f64::from(hole) * 1.1) as i32);
+    assert_eq!(pad(&item).padstack.secondary_drill.start, PcbLayerId::F_CU);
+    let top = with(&board, &id, item);
+    let shown = names(&top, &id);
+    assert!(shown.iter().any(|n| n == "Top Backdrill Size"), "{shown:?}");
+    assert!(
+        shown.iter().any(|n| n == "Top Backdrill Must-Cut"),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|n| n.starts_with("Bottom Backdrill")),
+        "{shown:?}"
+    );
+    assert_eq!(value(&top, &id, "Top Backdrill Must-Cut"), "F.Cu");
+
+    // A pad's backdrill has no writeability rule: an SMD pad takes a mode too.
+    let item = set(&top, &id, "Backdrill Mode", json!("Backdrill both")).unwrap();
+    let both = with(&top, &id, item);
+    let shown = names(&both, &id);
+    for n in sizes {
+        assert!(shown.iter().any(|x| x == n), "{n} {shown:?}");
+    }
+    let mut item = both.item(&id).unwrap().clone();
+    set_on(
+        &both,
+        &id,
+        &mut item,
+        "Bottom Backdrill Must-Cut",
+        json!("F.Cu"),
+    )
+    .unwrap();
+    set_on(&both, &id, &mut item, "Bottom Backdrill Size", json!(1.2)).unwrap();
+    assert_eq!(pad(&item).padstack.tertiary_drill.end, PcbLayerId::F_CU);
+    assert_eq!(pad(&item).padstack.tertiary_drill.size.x, 1_200_000);
+
+    // An oblong hole shows no backdrill sizes, whatever the mode.
+    let item = set(&both, &id, "Hole Shape", json!("Oblong")).unwrap();
+    let oblong = with(&both, &id, item);
+    let shown = names(&oblong, &id);
+    assert!(shown.iter().any(|n| n == "Backdrill Mode"), "{shown:?}");
+    for n in sizes {
+        assert!(!shown.iter().any(|x| x == n), "{n} {shown:?}");
+    }
+}
+
+#[test]
+fn pad_backdrill_setters_give_back_what_the_getters_read() {
+    // The setter, given the value its getter reads, leaves the pad as it was, but for the
+    // shape of a backdrill, which `SetBackdrillMode` and `SetBackdrillSize` make round.
+    let mut checked = 0;
+    for path in [
+        "qa/data/pcbnew/odbpp/pad_backdrill.kicad_pcb",
+        "qa/data/pcbnew/odbpp/slot_machining.kicad_pcb",
+        "qa/data/pcbnew/padstacks.kicad_pcb",
+    ] {
+        let board = board(path);
+        let f = frame(&board);
+        for (id, item) in board.items() {
+            let BoardItem::Pad(before) = item else {
+                continue;
+            };
+            for name in [
+                "Backdrill Mode",
+                "Bottom Backdrill Size",
+                "Bottom Backdrill Must-Cut",
+                "Top Backdrill Size",
+                "Top Backdrill Must-Cut",
+            ] {
+                let desc = desc(name);
+                if !(desc.available)(&board, id, item) {
+                    continue;
+                }
+                let Some(shown) = (desc.get)(&board, id, item, &f).display() else {
+                    continue;
+                };
+                let mut copy = item.clone();
+                let v = parse_value(desc, &json!(shown)).unwrap();
+                (desc.set.expect("a setter"))(&board, id, &mut copy, v, &f)
+                    .unwrap_or_else(|e| panic!("{path} {name} = {shown}: {e}"));
+                // Only a backdrill's shape may differ, which the mode and the sizes set.
+                let BoardItem::Pad(after) = &copy else {
+                    unreachable!("a pad");
+                };
+                let mut after = after.clone();
+                let mut before = before.clone();
+                for p in [&mut after, &mut before] {
+                    p.padstack.secondary_drill.shape = DrillShape::Undefined;
+                    p.padstack.tertiary_drill.shape = DrillShape::Undefined;
+                }
+                assert_eq!(after, before, "{path} {name} = {shown}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+}

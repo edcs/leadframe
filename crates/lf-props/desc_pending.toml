@@ -36,34 +36,6 @@ properties = [
 ]
 owner = "project 5: zones and fills"
 
-# Tenting, covering, plugging, capping, filling, backdrills and post-machining come together.
-[[pending]]
-class = "PCB_VIA"
-properties = [
-    "Front Tenting",
-    "Back Tenting",
-    "Front Covering",
-    "Back Covering",
-    "Front Plugging",
-    "Back Plugging",
-    "Capping",
-    "Filling",
-    "Backdrill Mode",
-    "Bottom Backdrill Size",
-    "Bottom Backdrill Must-Cut",
-    "Top Backdrill Size",
-    "Top Backdrill Must-Cut",
-    "Front Post-machining",
-    "Front Post-machining Size",
-    "Front Post-machining Depth",
-    "Front Post-machining Angle",
-    "Back Post-machining",
-    "Back Post-machining Size",
-    "Back Post-machining Depth",
-    "Back Post-machining Angle",
-]
-owner = "task 6b"
-
 # Masked on every board class, so no item shows them.
 [[pending]]
 class = "EDA_SHAPE"
@@ -103,18 +75,6 @@ owner = "milestone 4: colours"
 [[pending]]
 class = "PCB_TABLECELL"
 owner = "4b: drawing tools"
-
-# Backdrills come with the vias' (see above).
-[[pending]]
-class = "PAD"
-properties = [
-    "Backdrill Mode",
-    "Bottom Backdrill Size",
-    "Bottom Backdrill Must-Cut",
-    "Top Backdrill Size",
-    "Top Backdrill Must-Cut",
-]
-owner = "task 6b"
 
 # A pad whose padstack differs between layers (front/inner/back or custom) hides `Pad Shape`,
 # `Size X`, `Size Y` and the corner radius, as KiCad's panel does; editing each layer's shape is

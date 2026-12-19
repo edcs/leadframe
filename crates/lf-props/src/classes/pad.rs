@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pad.cpp (PAD_DESC with its availability and writeability functions and validators, PAD::SetAttribute through `Pad::set_attribute`, SetFrontShape, SetSizeXProp, SetSizeYProp, SetFrontRoundRectRadiusRatio, SetFrontRoundRectRadiusSize, GetFrontRoundRectRadiusSize, SetPrimaryDrillShape, SetPrimaryDrillSizeX, SetPrimaryDrillSizeY), pcbnew/pad.h (the property accessors: GetOrientationDegrees, GetFrontShape, the post-machining accessors, getZoneConnectionProperty, getLocalThermalSpokeWidthProperty, getThermalSpokeAngleProperty, getLocalThermalGapProperty and their setters), pcbnew/pad_utils.cpp (PadHasMeaningfulRoundingRadius, GetDefaultIpcRoundingRatio, GetPadAttributeString, CheckPad and checkPadLayer: the checks the pad dialog counts as errors), pcbnew/drc/drc_item.cpp (ConvertPadCheckToDrcCode: which checks are errors), include/properties/property_validators.h (PositiveIntValidator, RangeIntValidator) @ 2608f6001b
-// Deliberate differences: `Size X` and `Size Y` refuse a size of zero or less, where `SetSizeXProp` and `SetSizeYProp` ignore it without a word. A validator's refusal is the setter's `BadValue`, with KiCad's message. The setters don't run `CheckPad`, as KiCad's panel doesn't; `check_pad` runs its errors for the command to call once per pad, as the pad dialog does on OK, and leaves out its warnings, which never refuse. Of the errors, "custom pad shape must resolve to a single polygon" isn't checked, as Leadframe doesn't merge a custom pad's primitives into one polygon, and the trapezoid check compares the library-frame delta with the library-frame size. `Pad To Die Delay` (a time) and the backdrill properties are left out (see desc_pending.toml). A post-machining mode the file leaves unknown reads as unset. Two guards KiCad doesn't have: `Corner Radius Size` is refused on a pad with no size (KiCad divides by the shorter side), and `set_shape` skips the IPC rounding ratio when it isn't finite.
+// Ported from KiCad: pcbnew/pad.cpp (PAD_DESC with its availability and writeability functions and validators, PAD::SetAttribute through `Pad::set_attribute`, SetFrontShape, SetSizeXProp, SetSizeYProp, SetFrontRoundRectRadiusRatio, SetFrontRoundRectRadiusSize, GetFrontRoundRectRadiusSize, SetPrimaryDrillShape, SetPrimaryDrillSizeX, SetPrimaryDrillSizeY), pcbnew/pad.h (the property accessors: GetOrientationDegrees, GetFrontShape, the post-machining accessors, getZoneConnectionProperty, getLocalThermalSpokeWidthProperty, getThermalSpokeAngleProperty, getLocalThermalGapProperty and their setters; the backdrill ones are in backdrill.rs), pcbnew/pad_utils.cpp (PadHasMeaningfulRoundingRadius, GetDefaultIpcRoundingRatio, GetPadAttributeString, CheckPad and checkPadLayer: the checks the pad dialog counts as errors), pcbnew/drc/drc_item.cpp (ConvertPadCheckToDrcCode: which checks are errors), include/properties/property_validators.h (PositiveIntValidator, RangeIntValidator) @ 2608f6001b
+// Deliberate differences: `Size X` and `Size Y` refuse a size of zero or less, where `SetSizeXProp` and `SetSizeYProp` ignore it without a word. A validator's refusal is the setter's `BadValue`, with KiCad's message. The setters don't run `CheckPad`, as KiCad's panel doesn't; `check_pad` runs its errors for the command to call once per pad, as the pad dialog does on OK, and leaves out its warnings, which never refuse. Of the errors, "custom pad shape must resolve to a single polygon" isn't checked, as Leadframe doesn't merge a custom pad's primitives into one polygon, and the trapezoid check compares the library-frame delta with the library-frame size. `Pad To Die Delay` (a time) is left out (see desc_pending.toml). A post-machining mode the file leaves unknown reads as unset. Two guards KiCad doesn't have: `Corner Radius Size` is refused on a pad with no size (KiCad divides by the shorter side), and `set_shape` skips the IPC rounding ratio when it isn't finite.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `PAD`'s properties, the pad table, and `CheckPad`.
@@ -13,7 +13,7 @@ use lf_board::{
 };
 use lf_geom::{EdaAngle, TransformTrs, Vector2I, ki_round};
 
-use crate::classes::{board_connected_item, board_item};
+use crate::classes::{backdrill, board_connected_item, board_item};
 use crate::desc::{PropError, PropType, PropertyDesc};
 use crate::frame::ResolvedFrame;
 use crate::value::{
@@ -24,6 +24,7 @@ use crate::value::{
 const CLASS: &str = "PAD";
 const PAD_GROUP: &str = "Pad Properties";
 const POST_MACHINING: &str = "Post-machining Properties";
+const BACKDRILL_GROUP: &str = "Backdrill Properties";
 const OVERRIDES: &str = "Overrides";
 
 /// `ENUM_MAP<PAD_ATTRIB>`.
@@ -104,7 +105,7 @@ const SIMS: [PadSimElectricalType; 3] = [
 
 /// `ENUM_MAP<PAD_DRILL_POST_MACHINING_MODE>`; `UNKNOWN` has no name.
 pub const POST_MACHINING_MODES: &[&str] = &["Not post-machined", "Counterbore", "Countersink"];
-const PM_MODES: [PostMachiningMode; 3] = [
+pub(crate) const PM_MODES: [PostMachiningMode; 3] = [
     PostMachiningMode::NotPostMachined,
     PostMachiningMode::Counterbore,
     PostMachiningMode::Countersink,
@@ -272,6 +273,15 @@ fn back_countersink(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
     pad(item).is_some_and(|p| hole_round(p) && back_mode(p) == Some(PostMachiningMode::Countersink))
 }
 
+/// The backdrill sizes' rule: a round hole, and a mode that includes the side.
+fn has_bottom_backdrill(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    pad(item).is_some_and(hole_round) && backdrill::has_side(item, false)
+}
+
+fn has_top_backdrill(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    pad(item).is_some_and(hole_round) && backdrill::has_side(item, true)
+}
+
 const COPPER_PAD: &str = "the pad isn't NPTH";
 const NORMAL: &str = "the padstack is the same on every layer";
 const SIZE_Y_RULE: &str = "the padstack is the same on every layer and the pad isn't a circle";
@@ -285,6 +295,8 @@ const FRONT_COUNTERSINK: &str = "the hole is round and countersunk on top";
 const BACK_MACHINED: &str = "the hole is round and counterbored or countersunk on the bottom";
 const BACK_COUNTERBORE: &str = "the hole is round and counterbored on the bottom";
 const BACK_COUNTERSINK: &str = "the hole is round and countersunk on the bottom";
+const BOTTOM_BACKDRILL: &str = "the hole is round and the backdrill mode includes the bottom";
+const TOP_BACKDRILL: &str = "the hole is round and the backdrill mode includes the top";
 
 // Getters and setters, in `PAD_DESC`'s order.
 
@@ -742,11 +754,11 @@ fn set_top_depth(
 
 /// A countersink's angle, kept in tenths of a degree (`PT_DECIDEGREE`); it is the drill's
 /// own angle, not turned by the frame.
-fn decidegrees(angle: i32) -> PropValue {
+pub(crate) fn decidegrees(angle: i32) -> PropValue {
     PropValue::Number(f64::from(angle) / 10.0)
 }
 
-fn as_decidegrees(desc: &PropertyDesc, v: &PropValue) -> Result<i32, PropError> {
+pub(crate) fn as_decidegrees(desc: &PropertyDesc, v: &PropValue) -> Result<i32, PropError> {
     let tenths = as_number(desc, v)? * 10.0;
     if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&tenths) {
         return Err(PropError::BadValue(format!("{} takes an angle", desc.name)));
@@ -1232,6 +1244,51 @@ pub static BOTTOM_COUNTERSINK_ANGLE: PropertyDesc = PropertyDesc::new(
 .with_set(set_bottom_angle)
 .with_writable(can_have_hole)
 .with_available(back_countersink, BACK_COUNTERSINK);
+pub static BACKDRILL_MODE: PropertyDesc = PropertyDesc::new(
+    "Backdrill Mode",
+    BACKDRILL_GROUP,
+    CLASS,
+    PropType::Choice,
+    backdrill::get_mode,
+)
+.with_set(backdrill::set_mode)
+.with_choices(backdrill::BACKDRILL_MODES);
+pub static BOTTOM_BACKDRILL_SIZE: PropertyDesc = PropertyDesc::new(
+    "Bottom Backdrill Size",
+    BACKDRILL_GROUP,
+    CLASS,
+    PropType::Length,
+    backdrill::get_bottom_size,
+)
+.with_set(backdrill::set_bottom_size)
+.with_available(has_bottom_backdrill, BOTTOM_BACKDRILL);
+pub static BOTTOM_BACKDRILL_LAYER: PropertyDesc = PropertyDesc::new(
+    "Bottom Backdrill Must-Cut",
+    BACKDRILL_GROUP,
+    CLASS,
+    PropType::Layer,
+    backdrill::get_bottom_layer,
+)
+.with_set(backdrill::set_bottom_layer)
+.with_available(has_bottom_backdrill, BOTTOM_BACKDRILL);
+pub static TOP_BACKDRILL_SIZE: PropertyDesc = PropertyDesc::new(
+    "Top Backdrill Size",
+    BACKDRILL_GROUP,
+    CLASS,
+    PropType::Length,
+    backdrill::get_top_size,
+)
+.with_set(backdrill::set_top_size)
+.with_available(has_top_backdrill, TOP_BACKDRILL);
+pub static TOP_BACKDRILL_LAYER: PropertyDesc = PropertyDesc::new(
+    "Top Backdrill Must-Cut",
+    BACKDRILL_GROUP,
+    CLASS,
+    PropType::Layer,
+    backdrill::get_top_layer,
+)
+.with_set(backdrill::set_top_layer)
+.with_available(has_top_backdrill, TOP_BACKDRILL);
 pub static FABRICATION_PROPERTY: PropertyDesc = PropertyDesc::new(
     "Fabrication Property",
     PAD_GROUP,
@@ -1352,6 +1409,11 @@ pub static PROPERTIES: &[&PropertyDesc] = &[
     &BOTTOM_POST_MACHINING_SIZE,
     &BOTTOM_COUNTERBORE_DEPTH,
     &BOTTOM_COUNTERSINK_ANGLE,
+    &BACKDRILL_MODE,
+    &BOTTOM_BACKDRILL_SIZE,
+    &BOTTOM_BACKDRILL_LAYER,
+    &TOP_BACKDRILL_SIZE,
+    &TOP_BACKDRILL_LAYER,
     &FABRICATION_PROPERTY,
     &COPPER_LAYERS,
     &PAD_TO_DIE_LENGTH,
@@ -1396,6 +1458,11 @@ pub static TABLE: &[&PropertyDesc] = &[
     &BOTTOM_POST_MACHINING_SIZE,
     &BOTTOM_COUNTERBORE_DEPTH,
     &BOTTOM_COUNTERSINK_ANGLE,
+    &BACKDRILL_MODE,
+    &BOTTOM_BACKDRILL_SIZE,
+    &BOTTOM_BACKDRILL_LAYER,
+    &TOP_BACKDRILL_SIZE,
+    &TOP_BACKDRILL_LAYER,
     &CLEARANCE,
     &SOLDERMASK_MARGIN,
     &SOLDERPASTE_MARGIN,

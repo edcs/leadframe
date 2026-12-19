@@ -4,6 +4,7 @@
 
 //! One module per class's `_DESC` block.
 
+pub mod backdrill;
 pub mod board_connected_item;
 pub mod board_item;
 pub mod eda_shape;

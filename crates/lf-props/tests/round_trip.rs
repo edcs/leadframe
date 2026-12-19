@@ -23,6 +23,7 @@ const BOARDS: &[&str] = &[
     "demos/pic_programmer/pic_programmer.kicad_pcb",
     "qa/data/pcbnew/tracks_arcs_vias.kicad_pcb",
     "qa/data/pcbnew/padstacks.kicad_pcb",
+    "qa/data/pcbnew/issue25021/backdrill.kicad_pcb",
 ];
 
 /// Boards with shapes of every kind, board and footprint texts, fields, text boxes and tables.
@@ -863,6 +864,9 @@ const EVERY_ITEM_BOARDS: &[&str] = &[
     "qa/data/pcbnew/issue7567.kicad_pcb",
 ];
 
+/// A board whose vias have backdrills.
+const BACKDRILL_BOARDS: &[&str] = &["qa/data/pcbnew/issue25021/backdrill.kicad_pcb"];
+
 const REMAINING_KINDS: &[&str] = &[
     "footprint",
     "zone",
@@ -944,14 +948,26 @@ fn rounded_through_footprint(
         && restored == *b
 }
 
-/// `EDA_SHAPE::SetRadius` puts a circle's end straight right of its centre.
+/// `EDA_SHAPE::SetRadius` puts a circle's end straight right of its centre, at the distance it
+/// was: the end differs from that point, and the circle is otherwise as it was.
 fn circle_end_not_right_of_centre(
     _: &Board,
     _: &ItemId,
     before: &BoardItem,
-    _: &BoardItem,
+    after: &BoardItem,
 ) -> bool {
-    matches!(before, BoardItem::Shape(s) if s.kind == ShapeKind::Circle && s.end.y != s.start.y)
+    let (BoardItem::Shape(b), BoardItem::Shape(a)) = (before, after) else {
+        return false;
+    };
+    if b.kind != ShapeKind::Circle {
+        return false;
+    }
+    let radius =
+        lf_geom::ki_round(f64::from(b.end.x - b.start.x).hypot(f64::from(b.end.y - b.start.y)));
+    let right = lf_geom::Vector2I::new(b.start.x + radius, b.start.y);
+    let mut expected = b.clone();
+    expected.end = right;
+    b.end != right && a == &expected
 }
 
 fn default_line_style(_: &Board, _: &ItemId, before: &BoardItem, _: &BoardItem) -> bool {
@@ -1000,6 +1016,73 @@ fn no_bottom_post_machining(_: &Board, _: &ItemId, before: &BoardItem, _: &Board
     matches!(before, BoardItem::Pad(p) if p.padstack.back_post_machining.mode.is_none())
 }
 
+/// A via whose post-machining mode on one side was unset, read as `Not post-machined`, and is
+/// now that and nothing else.
+fn via_post_machining_made_explicit(front: bool, before: &BoardItem, after: &BoardItem) -> bool {
+    let (BoardItem::Via(b), BoardItem::Via(a)) = (before, after) else {
+        return false;
+    };
+    let mut expected = b.clone();
+    let machining = if front {
+        &mut expected.padstack.front_post_machining
+    } else {
+        &mut expected.padstack.back_post_machining
+    };
+    if machining.mode.is_some() {
+        return false;
+    }
+    machining.mode = Some(lf_board::padstack::PostMachiningMode::NotPostMachined);
+    *a == expected
+}
+
+fn via_front_post_machining(_: &Board, _: &ItemId, b: &BoardItem, a: &BoardItem) -> bool {
+    via_post_machining_made_explicit(true, b, a)
+}
+
+fn via_back_post_machining(_: &Board, _: &ItemId, b: &BoardItem, a: &BoardItem) -> bool {
+    via_post_machining_made_explicit(false, b, a)
+}
+
+/// `SetBackdrillMode` and `SetBackdrillSize` give a backdrill a round shape: the item is as it
+/// was, but for the backdrills the file gave no shape, which are now round. A size sets one
+/// side's, and the mode sets both.
+fn backdrill_made_round(sides: [bool; 2], before: &BoardItem, after: &BoardItem) -> bool {
+    use lf_board::padstack::DrillShape;
+    let mut expected = before.clone();
+    let slots = match &mut expected {
+        BoardItem::Via(v) => [
+            &mut v.padstack.secondary_drill,
+            &mut v.padstack.tertiary_drill,
+        ],
+        BoardItem::Pad(p) => [
+            &mut p.padstack.secondary_drill,
+            &mut p.padstack.tertiary_drill,
+        ],
+        _ => return false,
+    };
+    for drill in slots {
+        let [top, bottom] = sides;
+        let on_side =
+            (top && drill.start == PcbLayerId::F_CU) || (bottom && drill.start == PcbLayerId::B_CU);
+        if on_side && drill.size.x > 0 && drill.shape == DrillShape::Undefined {
+            drill.shape = DrillShape::Circle;
+        }
+    }
+    &expected == after && before != after
+}
+
+fn backdrill_mode_made_round(_: &Board, _: &ItemId, b: &BoardItem, a: &BoardItem) -> bool {
+    backdrill_made_round([true, true], b, a)
+}
+
+fn top_backdrill_made_round(_: &Board, _: &ItemId, b: &BoardItem, a: &BoardItem) -> bool {
+    backdrill_made_round([true, false], b, a)
+}
+
+fn bottom_backdrill_made_round(_: &Board, _: &ItemId, b: &BoardItem, a: &BoardItem) -> bool {
+    backdrill_made_round([false, true], b, a)
+}
+
 /// Only the corner ratio moved, and by floating-point noise.
 fn ratio_noise(_: &Board, _: &ItemId, before: &BoardItem, after: &BoardItem) -> bool {
     let (BoardItem::Pad(b), BoardItem::Pad(a)) = (before, after) else {
@@ -1029,6 +1112,7 @@ const DEFAULT_STYLE: &str = "the default line style reads as Solid, which is the
 const UNSET_THICKNESS: &str = "an unset thickness (0) reads as the pen width it draws with";
 const SCALED_TEXT: &str =
     "the size reads through the footprint's scale and is set without undoing it, as KiCad does";
+const BACKDRILL_ROUND: &str = "a backdrill the file gave no shape is made round, as `SetBackdrillMode` and `SetBackdrillSize` do";
 const NO_POST_MACHINING: &str = "no post-machining reads as `Not post-machined`, which is stored";
 const SQUARE: &str = "`SetBarcodeWidth` and `SetBarcodeHeight` make a 2D code square";
 
@@ -1182,6 +1266,54 @@ const EXPECTED_DIFFERENCES: &[Difference] = &[
         name: "Bottom Post-machining",
         when: no_bottom_post_machining,
         why: NO_POST_MACHINING,
+    },
+    Difference {
+        kind: "via",
+        name: "Front Post-machining",
+        when: via_front_post_machining,
+        why: NO_POST_MACHINING,
+    },
+    Difference {
+        kind: "via",
+        name: "Back Post-machining",
+        when: via_back_post_machining,
+        why: NO_POST_MACHINING,
+    },
+    Difference {
+        kind: "via",
+        name: "Backdrill Mode",
+        when: backdrill_mode_made_round,
+        why: BACKDRILL_ROUND,
+    },
+    Difference {
+        kind: "via",
+        name: "Bottom Backdrill Size",
+        when: bottom_backdrill_made_round,
+        why: BACKDRILL_ROUND,
+    },
+    Difference {
+        kind: "via",
+        name: "Top Backdrill Size",
+        when: top_backdrill_made_round,
+        why: BACKDRILL_ROUND,
+    },
+    Difference {
+        kind: "pad",
+        name: "Backdrill Mode",
+        when: backdrill_mode_made_round,
+        why: BACKDRILL_ROUND,
+    },
+    Difference {
+        kind: "pad",
+        name: "Bottom Backdrill Size",
+        when: bottom_backdrill_made_round,
+        why: BACKDRILL_ROUND,
+    },
+    Difference {
+        kind: "pad",
+        name: "Top Backdrill Size",
+        when: top_backdrill_made_round,
+        why: BACKDRILL_ROUND,
     },
     Difference {
         kind: "pad",
@@ -1367,6 +1499,9 @@ fn setters_invert_getters() {
         .map(|p| (p.to_string(), board(p)))
         .collect();
     boards.push(("turned and scaled".into(), scaled));
+    for path in BACKDRILL_BOARDS {
+        boards.push((path.to_string(), board(path)));
+    }
     boards.push((
         "dimension in a turned footprint".into(),
         turned_dimension().0,
@@ -1916,4 +2051,389 @@ fn a_read_only_linked_property_is_read_only() {
         DESC.apply_linked(&board, &id, &mut item, new, &frame, &mut Linked::new()),
         Err(PropError::ReadOnly)
     ));
+}
+
+// Via tenting, covering, plugging, capping, filling, backdrill and post-machining.
+
+/// A through via with a drill of its own, so a backdrill can be sized from it.
+fn drilled_via() -> (Board, ItemId) {
+    let mut board = board(BOARDS[0]);
+    let id = first(
+        &board,
+        |i| matches!(i, BoardItem::Via(v) if v.via_type == ViaType::Through),
+    );
+    if let Some(BoardItem::Via(v)) = board.item_mut(&id) {
+        v.padstack.drill.size = lf_geom::Vector2I::new(300_000, 300_000);
+        v.padstack.secondary_drill = lf_board::padstack::DrillProps::undefined();
+        v.padstack.tertiary_drill = lf_board::padstack::DrillProps::undefined();
+    }
+    (board, id)
+}
+
+fn with_item(board: &Board, id: &ItemId, item: BoardItem) -> Board {
+    let mut b = board.clone();
+    b.replace_item(id, item);
+    b
+}
+
+/// A board file with its whitespace folded, so a form reads on one line.
+fn flat(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("( ", "(")
+        .replace(" )", ")")
+}
+
+fn shown(board: &Board, id: &ItemId) -> Vec<String> {
+    let frame = Frame::default().resolve(board);
+    item_properties(board, id, &frame)
+        .into_iter()
+        .map(|p| p.name)
+        .collect()
+}
+
+fn shown_value(board: &Board, id: &ItemId, name: &str) -> String {
+    let frame = Frame::default().resolve(board);
+    item_properties(board, id, &frame)
+        .into_iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("{name} is shown"))
+        .value
+}
+
+fn via_of(item: &BoardItem) -> &lf_board::Via {
+    match item {
+        BoardItem::Via(v) => v,
+        _ => panic!("a via"),
+    }
+}
+
+#[test]
+fn via_tenting_sets_both_sides_independently() {
+    let (board, id) = drilled_via();
+    let frame = Frame::default().resolve(&board);
+    let before = via_of(board.item(&id).expect("the via")).clone();
+    assert_eq!(before.padstack.front_outer.has_solder_mask, None);
+    assert_eq!(before.padstack.back_outer.has_solder_mask, None);
+
+    let item = set(&board, &id, "Front Tenting", json!("Tented"), &frame).expect("it sets");
+    let via = via_of(&item);
+    assert_eq!(via.padstack.front_outer.has_solder_mask, Some(true));
+    assert_eq!(via.padstack.back_outer, before.padstack.back_outer);
+    let tented = with_item(&board, &id, item);
+    assert_eq!(shown_value(&tented, &id, "Front Tenting"), "Tented");
+    assert_eq!(
+        shown_value(&tented, &id, "Back Tenting"),
+        "From board stackup"
+    );
+    // The file says what KiCad's `(tenting (front yes) (back none))` does.
+    let text = flat(&lf_pcb_io::write_board(&tented).expect("the board writes"));
+    assert!(text.contains("(tenting (front yes) (back none))"));
+
+    let item = set(&tented, &id, "Back Tenting", json!("Not tented"), &frame).expect("it sets");
+    let via = via_of(&item);
+    assert_eq!(via.padstack.front_outer.has_solder_mask, Some(true));
+    assert_eq!(via.padstack.back_outer.has_solder_mask, Some(false));
+    let both = with_item(&tented, &id, item);
+    let text = flat(&lf_pcb_io::write_board(&both).expect("the board writes"));
+    assert!(text.contains("(tenting (front yes) (back no))"));
+
+    // "From board stackup" clears a side again.
+    let item = set(
+        &both,
+        &id,
+        "Front Tenting",
+        json!("From board stackup"),
+        &frame,
+    )
+    .expect("it sets");
+    assert_eq!(via_of(&item).padstack.front_outer.has_solder_mask, None);
+    assert_eq!(
+        via_of(&item).padstack.back_outer.has_solder_mask,
+        Some(false)
+    );
+}
+
+#[test]
+fn via_covering_plugging_capping_and_filling_set_their_own_fields() {
+    let (board, id) = drilled_via();
+    let frame = Frame::default().resolve(&board);
+    type Field = fn(&lf_board::Via) -> Option<bool>;
+    let cases: [(&str, &str, Field); 6] = [
+        ("Front Covering", "Covered", |v| {
+            v.padstack.front_outer.has_covering
+        }),
+        ("Back Covering", "Not covered", |v| {
+            v.padstack.back_outer.has_covering
+        }),
+        ("Front Plugging", "Plugged", |v| {
+            v.padstack.front_outer.has_plugging
+        }),
+        ("Back Plugging", "Not plugged", |v| {
+            v.padstack.back_outer.has_plugging
+        }),
+        ("Capping", "Capped", |v| v.padstack.drill.is_capped),
+        ("Filling", "Not filled", |v| v.padstack.drill.is_filled),
+    ];
+    for (name, choice, field) in cases {
+        let item = set(&board, &id, name, json!(choice), &frame).expect("it sets");
+        let want = !choice.starts_with("Not");
+        assert_eq!(field(via_of(&item)), Some(want), "{name}");
+        // Nothing else changed: the other five fields are as they were.
+        for (other, _, other_field) in cases {
+            if other != name {
+                assert_eq!(
+                    other_field(via_of(&item)),
+                    other_field(via_of(board.item(&id).expect("the via"))),
+                    "{name} changed {other}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn backdrill_size_shown_only_with_a_backdrill_mode() {
+    let (board, id) = drilled_via();
+    let frame = Frame::default().resolve(&board);
+    let sizes = [
+        "Bottom Backdrill Size",
+        "Bottom Backdrill Must-Cut",
+        "Top Backdrill Size",
+        "Top Backdrill Must-Cut",
+    ];
+    // A through via shows its mode; with no backdrill, no size.
+    let names = shown(&board, &id);
+    assert!(names.iter().any(|n| n == "Backdrill Mode"), "{names:?}");
+    for n in sizes {
+        assert!(!names.iter().any(|x| x == n), "{n} {names:?}");
+    }
+    assert!(matches!(
+        set(&board, &id, "Bottom Backdrill Size", json!(0.4), &frame),
+        Err(PropError::NotShown)
+    ));
+
+    // Backdrill bottom: a size 1.1 times the hole, one layer to cut, and the bottom's two.
+    let item = set(
+        &board,
+        &id,
+        "Backdrill Mode",
+        json!("Backdrill bottom"),
+        &frame,
+    )
+    .expect("the mode sets");
+    let bottom = with_item(&board, &id, item);
+    let names = shown(&bottom, &id);
+    assert!(
+        names.iter().any(|n| n == "Bottom Backdrill Size"),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n == "Bottom Backdrill Must-Cut"),
+        "{names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n.starts_with("Top Backdrill")),
+        "{names:?}"
+    );
+    assert_eq!(
+        shown_value(&bottom, &id, "Backdrill Mode"),
+        "Backdrill bottom"
+    );
+    assert_eq!(shown_value(&bottom, &id, "Bottom Backdrill Size"), "0.33");
+    assert_eq!(
+        shown_value(&bottom, &id, "Bottom Backdrill Must-Cut"),
+        "B.Cu"
+    );
+    assert!(matches!(
+        set(&bottom, &id, "Top Backdrill Size", json!(0.4), &frame),
+        Err(PropError::NotShown)
+    ));
+
+    // Both: all four.
+    let item = set(
+        &bottom,
+        &id,
+        "Backdrill Mode",
+        json!("Backdrill both"),
+        &frame,
+    )
+    .expect("the mode sets");
+    let both = with_item(&bottom, &id, item);
+    let names = shown(&both, &id);
+    for n in sizes {
+        assert!(names.iter().any(|x| x == n), "{n} {names:?}");
+    }
+    // The bottom side kept its size; the top took KiCad's slot for it (the secondary drill).
+    let via = via_of(both.item(&id).expect("the via"));
+    assert_eq!(via.padstack.secondary_drill.start, PcbLayerId::F_CU);
+    assert_eq!(via.padstack.tertiary_drill.start, PcbLayerId::B_CU);
+
+    // Top only, then no backdrill, clear a side.
+    let item =
+        set(&both, &id, "Backdrill Mode", json!("Backdrill top"), &frame).expect("the mode sets");
+    let top = with_item(&both, &id, item);
+    let names = shown(&top, &id);
+    assert!(names.iter().any(|n| n == "Top Backdrill Size"), "{names:?}");
+    assert!(
+        !names.iter().any(|n| n.starts_with("Bottom Backdrill")),
+        "{names:?}"
+    );
+    let item =
+        set(&top, &id, "Backdrill Mode", json!("No backdrill"), &frame).expect("the mode sets");
+    assert_eq!(
+        via_of(&item).padstack.secondary_drill.size,
+        lf_geom::Vector2I::new(0, 0)
+    );
+
+    // A blind via with no backdrill has no mode to show.
+    let item = set(&board, &id, "Via Type", json!("Blind"), &frame).expect("the type sets");
+    let blind = with_item(&board, &id, item);
+    let names = shown(&blind, &id);
+    assert!(!names.iter().any(|n| n == "Backdrill Mode"), "{names:?}");
+}
+
+#[test]
+fn backdrill_sizes_and_must_cut_layers_set_and_clear() {
+    let (board, id) = drilled_via();
+    let frame = Frame::default().resolve(&board);
+    let item = set(
+        &board,
+        &id,
+        "Backdrill Mode",
+        json!("Backdrill both"),
+        &frame,
+    )
+    .expect("the mode sets");
+    let both = with_item(&board, &id, item);
+    let item = set(&both, &id, "Top Backdrill Size", json!(0.5), &frame).expect("it sets");
+    let via = via_of(&item);
+    assert_eq!(via.padstack.secondary_drill.size.x, 500_000);
+    assert_eq!(via.padstack.secondary_drill.size.y, 500_000);
+    let item = set(&both, &id, "Top Backdrill Must-Cut", json!("B.Cu"), &frame).expect("it sets");
+    assert_eq!(via_of(&item).padstack.secondary_drill.end, PcbLayerId::B_CU);
+    // `null` clears a side, as `SetBackdrillSize( nullopt )` does.
+    let item = set(&both, &id, "Top Backdrill Size", json!(null), &frame).expect("it clears");
+    let cleared = with_item(&both, &id, item);
+    assert_eq!(
+        shown_value(&cleared, &id, "Backdrill Mode"),
+        "Backdrill bottom"
+    );
+}
+
+#[test]
+fn post_machining_depth_and_angle_follow_the_mode() {
+    let (board, id) = drilled_via();
+    let frame = Frame::default().resolve(&board);
+    let front = [
+        "Front Post-machining Size",
+        "Front Post-machining Depth",
+        "Front Post-machining Angle",
+    ];
+    let names = shown(&board, &id);
+    assert!(
+        names.iter().any(|n| n == "Front Post-machining"),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n == "Back Post-machining"),
+        "{names:?}"
+    );
+    for n in front {
+        assert!(!names.iter().any(|x| x == n), "{n} {names:?}");
+    }
+    assert_eq!(
+        shown_value(&board, &id, "Front Post-machining"),
+        "Not post-machined"
+    );
+
+    // A counterbore has a size and a depth.
+    let item = set(
+        &board,
+        &id,
+        "Front Post-machining",
+        json!("Counterbore"),
+        &frame,
+    )
+    .expect("the mode sets");
+    let bore = with_item(&board, &id, item);
+    let names = shown(&bore, &id);
+    assert!(names.iter().any(|n| n == front[0]), "{names:?}");
+    assert!(names.iter().any(|n| n == front[1]), "{names:?}");
+    assert!(!names.iter().any(|n| n == front[2]), "{names:?}");
+    assert!(
+        !names.iter().any(|n| n.starts_with("Back Post-machining ")),
+        "{names:?}"
+    );
+    assert!(matches!(
+        set(&bore, &id, front[2], json!(90), &frame),
+        Err(PropError::NotShown)
+    ));
+    let item = set(&bore, &id, front[1], json!(0.4), &frame).expect("the depth sets");
+    assert_eq!(via_of(&item).padstack.front_post_machining.depth, 400_000);
+
+    // A countersink has a size and an angle, in tenths of a degree.
+    let item = set(
+        &bore,
+        &id,
+        "Front Post-machining",
+        json!("Countersink"),
+        &frame,
+    )
+    .expect("the mode sets");
+    let sink = with_item(&bore, &id, item);
+    let names = shown(&sink, &id);
+    assert!(names.iter().any(|n| n == front[0]), "{names:?}");
+    assert!(!names.iter().any(|n| n == front[1]), "{names:?}");
+    assert!(names.iter().any(|n| n == front[2]), "{names:?}");
+    let item = set(&sink, &id, front[2], json!(82.5), &frame).expect("the angle sets");
+    assert_eq!(via_of(&item).padstack.front_post_machining.angle, 825);
+    let item = with_item(&sink, &id, item);
+    assert_eq!(shown_value(&item, &id, front[2]), "82.5");
+
+    // The back follows its own mode.
+    let item = set(
+        &sink,
+        &id,
+        "Back Post-machining",
+        json!("Counterbore"),
+        &frame,
+    )
+    .expect("the mode sets");
+    let back = with_item(&sink, &id, item);
+    let names = shown(&back, &id);
+    assert!(
+        names.iter().any(|n| n == "Back Post-machining Depth"),
+        "{names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n == "Back Post-machining Angle"),
+        "{names:?}"
+    );
+    assert!(names.iter().any(|n| n == front[2]), "{names:?}");
+}
+
+#[test]
+fn a_via_hole_can_not_be_wider_than_its_backdrill() {
+    // `viaDrillPropertyValidator` hands `ValidateViaParameters` the backdrill sizes.
+    let (board, id) = drilled_via();
+    let frame = Frame::default().resolve(&board);
+    let item = set(
+        &board,
+        &id,
+        "Backdrill Mode",
+        json!("Backdrill top"),
+        &frame,
+    )
+    .expect("the mode sets");
+    let drilled = with_item(&board, &id, item);
+    // The backdrill is 0.33 mm; a 0.35 mm hole would be wider.
+    assert_eq!(
+        set(&drilled, &id, "Hole", json!(0.35), &frame),
+        Err(PropError::BadValue(
+            "Backdrill diameter is too small.".into()
+        ))
+    );
+    assert!(set(&drilled, &id, "Hole", json!(0.32), &frame).is_ok());
 }
