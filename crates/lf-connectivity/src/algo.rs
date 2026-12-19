@@ -753,6 +753,9 @@ pub(crate) struct Algo {
     /// A net with no place in the board's list was given a number, which may not be the one a
     /// build would give it.
     renumber: bool,
+    /// How many times an edit left no rank between two items, so that every node was ranked
+    /// again. For tests.
+    pub full_reranks: usize,
 }
 
 impl Algo {
@@ -790,6 +793,7 @@ impl Algo {
             net_names,
             net_codes,
             renumber: false,
+            full_reranks: 0,
         };
         for n in 0..count as u32 {
             algo.join_net(n);
@@ -1062,8 +1066,10 @@ impl Algo {
     /// whose nodes an edit made again, so that the ranks of all items with nodes are in the
     /// order of the board's list, as a build's are. Each is ranked against its nearest
     /// neighbours in the list that have a rank, in the list's order: it keeps the rank it had,
-    /// as `old` gives it, while that still lies between theirs, and otherwise takes the one
-    /// halfway between, or one [`RANK_STEP`] past the last. A footprint that keeps the nodes of
+    /// as `old` gives it, while that still lies between theirs, and otherwise takes a new one.
+    /// The items an edit puts between the same two neighbours share the gap between their
+    /// ranks evenly, so a long run put back in one edit leaves room on every side; items put
+    /// after the last are [`RANK_STEP`] apart. A footprint that keeps the nodes of
     /// pads the edit didn't name keeps their rank. `None` when two neighbours have no rank left
     /// between them, or a footprint's kept rank no longer lies between its neighbours': then
     /// every node must be ranked again.
@@ -1076,7 +1082,7 @@ impl Algo {
         tops.sort_unstable();
         tops.dedup();
         let mut ranks: FxHashMap<ItemId, u64> = FxHashMap::default();
-        for (place, id) in tops.iter() {
+        for (at, (place, id)) in tops.iter().enumerate() {
             let kept = self.item_rank(id);
             // The items still to be ranked have no rank yet, so they are passed over.
             let rank_of = |child: &BoardChild| match child {
@@ -1085,13 +1091,22 @@ impl Algo {
             };
             let place = *place as usize;
             let before = board.children[..place].iter().rev().find_map(rank_of);
-            let after = board.children[place + 1..].iter().find_map(rank_of);
+            let after = board.children[place + 1..]
+                .iter()
+                .enumerate()
+                .find_map(|(i, child)| Some((place + 1 + i, rank_of(child)?)));
             let low = before.unwrap_or(0);
             let rank = match (kept.or_else(|| old.get(id).copied()), after) {
-                (Some(rank), _) if rank > low && after.is_none_or(|high| rank < high) => rank,
+                (Some(rank), _) if rank > low && after.is_none_or(|(_, high)| rank < high) => rank,
                 _ if kept.is_some() => return None,
                 (_, None) => low.checked_add(RANK_STEP)?,
-                (_, Some(high)) => Some(low + (high - low) / 2).filter(|mid| *mid > low)?,
+                (_, Some((next, high))) => {
+                    // This item and the others still to be ranked before the same neighbour
+                    // share what is left of the gap: this one takes the first share.
+                    let run = tops.partition_point(|(p, _)| (*p as usize) < next) - at;
+                    let share = (high - low) / (run as u64 + 1);
+                    Some(low + share).filter(|rank| *rank > low && *rank < high)?
+                }
             };
             ranks.insert(*id, rank);
         }
@@ -1132,6 +1147,7 @@ impl Algo {
         for (n, rank) in ranks {
             self.nodes[n as usize].rank = rank;
         }
+        self.full_reranks += 1;
     }
 
     /// `Remove` and `Add` for the items an edit of `ids` changed, then `searchConnections` for

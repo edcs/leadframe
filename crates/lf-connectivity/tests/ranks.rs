@@ -293,7 +293,6 @@ fn ranks_match_a_fresh_rerank_after_every_edit() {
         while run.tally.values().sum::<usize>() < STEPS {
             run.step();
         }
-        println!("{name}: {:?}", run.tally);
         for what in ["add", "delete", "replace", "undo", "redo"] {
             let done: usize = run
                 .tally
@@ -327,4 +326,30 @@ fn ranks_are_worked_out_again_when_none_is_left_between_two_items() {
         c.commit(&mut b, &[id(100 + n)]);
         assert_fresh(&b, &c, &format!("after insert {n}"));
     }
+    assert!(c.full_reranks() >= 1, "every node was never ranked again");
+}
+
+/// A long run of tracks taken away in one commit and put back by its undo shares the gap
+/// between its neighbours, so no node is ranked again.
+#[test]
+fn putting_back_a_long_run_ranks_only_the_run() {
+    const RUN: u32 = 200;
+    let tracks: Vec<String> = (0..RUN + 2)
+        .map(|n| {
+            let y = f64::from(n) * 0.5;
+            track(1 + n, (0.0, y), (10.0, y), "F.Cu", "A")
+        })
+        .collect();
+    let mut b = board(&tracks);
+    let (mut c, _) = Connectivity::load(&mut b);
+    let mut history = History::default();
+    let run: Vec<ItemId> = (2..RUN + 2).map(id).collect();
+    let remove = Commit::remove_many(&b, &run).unwrap();
+    commit(&mut b, &mut history, &mut c, remove);
+    assert_fresh(&b, &c, "after the run was taken away");
+    let inverse = history.undo(&mut b).unwrap();
+    let ids: Vec<ItemId> = inverse.changes.iter().map(|c| c.id).collect();
+    c.update(&b, &ids);
+    assert_fresh(&b, &c, "after the run was put back");
+    assert_eq!(c.full_reranks(), 0, "every node was ranked again");
 }

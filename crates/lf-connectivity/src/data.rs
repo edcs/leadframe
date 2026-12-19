@@ -739,6 +739,12 @@ impl Connectivity {
         nodes.into_iter().map(|n| self.name_node(n)).collect()
     }
 
+    /// How many times following an edit ranked every node again, because the edit left no
+    /// rank between two items. For tests.
+    pub fn full_reranks(&self) -> usize {
+        self.algo.full_reranks
+    }
+
     /// A node as its item and its place among the item's nodes.
     fn name_node(&self, n: u32) -> (ItemId, usize) {
         let id = self.algo.nodes[n as usize].id;
