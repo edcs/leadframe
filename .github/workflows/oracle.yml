@@ -114,6 +114,13 @@ jobs:
           LEADFRAME_REQUIRE_ORACLE: "1"
           LEADFRAME_KICAD_CLI: kicad-cli-nightly
 
+      # An agent adds, changes and deletes items over MCP and saves; kicad-cli's DRC reads the file.
+      - name: Run the agent edits acceptance test against the oracle
+        run: cargo test -j 8 -p lf-server --test agent_edits
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"
+          LEADFRAME_KICAD_CLI: kicad-cli-nightly
+
       # Each layer of the CI set (corpus/render.toml), or of all of tier 1 on the weekly run, as
       # Leadframe draws it against kicad-cli's SVG plot. Plots missing from the cache are made
       # here and saved with it.

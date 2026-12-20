@@ -193,7 +193,8 @@ test('properties_for_zone_text_and_via', async ({ page, served }) => {
   await openApp(page, served);
   // A pad with a number, on a net: the pad's number, net, shape, size and drill.
   const cases: [kind: string, label: string, heading: RegExp, rows: string[]][] = [
-    ['zone', '', /^Zone/, ['Layer', 'Net', 'Priority', 'Clearance']],
+    // A zone has a layer set; KiCad shows `Layer` only for a copper-thieving zone.
+    ['zone', '', /^Zone/, ['Net', 'Priority', 'Clearance']],
     ['text', '', /^Text/, ['Text', 'Layer', 'Thickness', 'Position X']],
     ['via', '', /^Via/, ['Net', 'Diameter', 'Hole', 'Position X']],
     ['pad', '\\.\\w', /^Pad \S+\.\w/, ['Pad Number', 'Net', 'Pad Shape', 'Size X', 'Hole Size X']],
@@ -204,6 +205,7 @@ test('properties_for_zone_text_and_via', async ({ page, served }) => {
     expect(await selected(page), kind).toBe(spot.ids[0]);
     await expect(properties(page).getByRole('heading', { level: 3 })).toHaveText(heading);
     for (const name of names) await expect(row(page, name), `${kind} ${name}`).not.toBeEmpty();
+    if (kind === 'zone') await expect(row(page, 'Layer'), 'zone Layer').toHaveCount(0);
   }
   // Only a footprint, or a footprint's child, offers the rotation.
   await expect(properties(page).getByRole('button', { name: /^Rotate \S+ 90/ })).toBeVisible();

@@ -44,7 +44,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Move a footprint so that its anchor is at (`x`, `y`), in millimetres in the envelope's `frame`: absolute, from the page's top-left corner with Y pointing down, when it has none. Not a delta. Its pads and other children move with it. Returns the new revision and the changed items. Errors: `not_found`, `ambiguous_ref`, `invalid_argument` (not a footprint, or a coordinate that isn't finite or lies beyond ±2147.483647 mm of the page's corner), `unsupported` (the footprint holds a part that can't move yet), `revision_mismatch`.",
+  "description": "Move a footprint's anchor to (`x`, `y`) in mm in the `frame`: absolute, not a delta. Its pads and children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`, `unsupported`, `revision_mismatch`.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",

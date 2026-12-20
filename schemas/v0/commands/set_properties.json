@@ -44,7 +44,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Set properties of items, named as `describe_properties` lists them, in KiCad's panel order. `ids`: UUIDs, footprint references or `REF.PAD`. Values as `get_item` gives them (mm, degrees, in the `frame`). An item without a property skips it; an equal value is no change. One undo step. Returns `revision`, `changed`, `skipped`, `shorted`, `nets_added`. Errors: `invalid_argument` (hidden or read-only property, bad value, new net without `create_nets`, locked item: unlock first, or use `include_locked`), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+  "description": "Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",

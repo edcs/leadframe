@@ -44,7 +44,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Summarise the board: its layers, the bounding box of its board outline (Edge.Cuts) in millimetres, item counts by type, the number of nets, the revision, and the auxiliary and grid origins in millimetres. Coordinates are in the envelope's `frame`: absolute, from the page's top-left corner with Y pointing down, when it has none.",
+  "description": "Summarise the board: layers, Edge.Cuts box, item counts, nets, missing connections, origins and revision. Positions in mm, in the `frame`.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",

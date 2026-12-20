@@ -236,8 +236,8 @@ fn vcu118_footprint_move_commit_time() {
 
 /// Committing one new track to VCU118, with the connectivity following it as the command layer
 /// does, and undoing it, must take a median of under the move limit. Adding and removing check
-/// owners and members through the board's indices, not by looking at every item. No command
-/// adds items yet, so this drives the history and the engine as `Document` does.
+/// owners and members through the board's indices, not by looking at every item. This drives
+/// the history and the engine directly, as `Document` does.
 #[test]
 #[ignore = "a timing test: run it in a release build"]
 fn add_and_delete_one_item_vcu118() {

@@ -44,7 +44,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "List the board's missing connections: the lines of KiCad's ratsnest, each between two parts of one net that copper doesn't join yet. They come in net-name order, then shortest first, at most `limit` of them (500 by default, at most 10000), with `total`, how many matched, and `truncated` true when more matched than `limit` let through.\n\nEach entry has its `net`, `length_mm` (the straight distance between its ends) and its two ends, `from` and `to`. Each end has the item's `id`, `kind`, `ref` (`REF.PAD`, such as `U3.2`, for a pad, else null), `position_mm`, where the line ends, and `layers`, in the envelope's `frame`, which the result echoes with the `revision`.\n\n`net` keeps one net's; `footprint` keeps those with an end on one of its pads. Zone fills count as they are: a fill that is out of date can leave a connection missing, or make one.\n\nErrors: `not_found` (a net the board lacks, or no such footprint), `ambiguous_ref` (for `footprint`), `invalid_argument` (a `limit` over 10000, or a `footprint` that names another kind of item).",
+  "description": "List the missing connections of KiCad's ratsnest, by net then shortest: each with `net`, `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",

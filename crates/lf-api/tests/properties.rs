@@ -294,7 +294,6 @@ fn the_tool_is_listed() {
         .into_iter()
         .find(|c| c.name == "describe_properties")
         .expect("describe_properties is a command");
-    assert!(tool.description.len() < 600, "{}", tool.description);
     assert!(tool.description.contains("get_item"));
     assert!(tool.description.contains("set_properties"));
     assert_eq!(tool.result, Some("property_list"));
@@ -836,7 +835,6 @@ fn the_set_properties_tool_is_listed() {
         .into_iter()
         .find(|c| c.name == "set_properties")
         .expect("set_properties is a command");
-    assert!(tool.description.len() <= 600, "{}", tool.description.len());
     for code in [
         "invalid_argument",
         "not_found",

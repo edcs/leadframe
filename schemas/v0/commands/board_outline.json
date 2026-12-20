@@ -44,7 +44,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The board outline and its holes. Returns `outlines`, the closed Edge.Cuts outlines, each with its outer ring and its `cutouts`, flattened to `tolerance_mm`; `shapes`, every Edge.Cuts shape exactly, in footprints and on the board; `open_segments`, the runs that don't close (`outlines` is empty then); `bbox_mm`; `thickness_mm`; the `holes`; `truncated`; and the `revision` and `frame`, in which all coordinates are given.\n\nEach hole has its `class`, `position_mm` and `drill`. Unplated holes (`npth`) and mounting holes (`mounting`) are always listed. `include` adds `pth` (plated pad holes that aren't mounting holes) and `via`. At most `limit` holes are returned (500 by default, at most 10000), with `truncated` true when more matched.\n\nErrors: `invalid_argument` (a `limit` over 10000, an `include` other than `pth` and `via`, or a `tolerance_mm` that isn't a length above zero).",
+  "description": "Get the closed Edge.Cuts outlines with their cutouts, open runs, box, thickness and holes (`npth`, `mounting`; `include` adds `pth`, `via`), in the `frame`. Errors: `invalid_argument`.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",

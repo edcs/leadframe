@@ -44,7 +44,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "List the board's footprints: UUID, reference, value, library ID, position (mm), rotation (degrees, counter-clockwise), side and bounding box (mm), in the envelope's `frame`. `filter` keeps the footprints whose reference, value or library ID contains it, ignoring case.",
+  "description": "List the footprints: UUID, reference, value, library ID, position, rotation, side and box, in mm in the `frame`. `filter` keeps those whose reference, value or library ID contains it, ignoring case.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
