@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/board_item.cpp (BOARD_ITEM_DESC), include/board_item.h (BOARD_ITEM::SetX, SetY, SetLayer, SetLocked), pcbnew/pcb_text.h (GetPosition, SetPosition), common/eda_shape.cpp (EDA_SHAPE::getPosition, setPosition), pcbnew/pcb_table.cpp (PCB_TABLE::GetPosition, SetPosition) @ 2608f6001b
-// Deliberate differences: `Parent` is left out, as KiCad hides it from the panel (see desc_pending.toml). `Locked` reads and sets the item's own flag: KiCad's `IsLocked` also answers true inside a locked group, which the commands check on their own. A board here is never a footprint holder, so `Locked` always shows. The accessors cover the kinds whose tables are ported (tracks, arcs, vias, shapes, texts, fields, text boxes and tables); another kind reads as unset and refuses a change until its table comes. A footprint's shape, text or text box is read in the board frame, through the footprint's transform, and written back through its inverse.
+// Deliberate differences: `Parent` is left out, as KiCad hides it from the panel (see desc_pending.toml). `Locked` reads and sets the item's own flag: KiCad's `IsLocked` also answers true inside a locked group, which the commands check on their own. A board here is never a footprint holder, so `Locked` always shows. The accessors cover the kinds whose tables are ported (tracks, arcs, vias, pads, shapes, texts, fields, text boxes and tables); another kind reads as unset and refuses a change until its table comes. A footprint's pad, shape, text or text box is read in the board frame, through the footprint's transform, and written back through its inverse.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `BOARD_ITEM`'s properties: position, layer and lock.
@@ -41,6 +41,7 @@ fn position(board: &Board, id: &ItemId, item: &BoardItem) -> Option<Vector2I> {
     let at = |p: Vector2I| t.map_or(p, |t| t.apply(p));
     match item {
         BoardItem::Via(v) => Some(v.position),
+        BoardItem::Pad(pad) => Some(pad.position(t.as_ref())),
         BoardItem::Text(text) => Some(match &t {
             Some(t) => text.fp_text_pos(t),
             None => text.text.pos,
@@ -73,7 +74,8 @@ fn shift_cache(text: &mut EdaText, delta: Vector2I) {
 }
 
 /// `BOARD_ITEM::SetPosition` from `from`, the item's board position now, to `p`: a via moves
-/// both ends, which are one point; a text sets its position (in a footprint, the library one
+/// both ends, which are one point; a pad keeps the library position the board one maps back to
+/// (`PAD::SetPosition`); a text sets its position (in a footprint, the library one
 /// the board position maps back to); a shape, text box or table moves by the difference, as
 /// `move( aPos - getPosition() )` does. A text's glyphs move by the board-frame difference
 /// whatever the footprint's turn, as `EDA_TEXT::SetTextPos` moves them.
@@ -89,6 +91,10 @@ fn set_position(
     match item {
         BoardItem::Via(v) => {
             v.position = p;
+            return Ok(());
+        }
+        BoardItem::Pad(pad) => {
+            pad.set_position(p, t.as_ref());
             return Ok(());
         }
         BoardItem::Text(text) if t.is_some() => {

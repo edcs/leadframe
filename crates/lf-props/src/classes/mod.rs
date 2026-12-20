@@ -8,6 +8,7 @@ pub mod board_connected_item;
 pub mod board_item;
 pub mod eda_shape;
 pub mod eda_text;
+pub mod pad;
 pub mod pcb_arc;
 pub mod pcb_field;
 pub mod pcb_shape;

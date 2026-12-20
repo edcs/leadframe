@@ -1,13 +1,12 @@
-// Ported from KiCad: pcbnew/board_item.cpp, pcbnew/pad.cpp, pcbnew/footprint.cpp, pcbnew/zone.cpp (the property descriptions each registers with PROPERTY_MANAGER), common/properties/property_mgr.cpp (CLASS_DESC::collectPropsRecur: a base class's properties come first, and a replaced property keeps its base's place) @ 2608f6001b
-// Deliberate differences: a read-only list of the properties a board file sets, not the editable property grid: each type gives the properties KiCad's panel shows for it that the board model holds, in the order its classes register them, with KiCad's groups flattened into that order. Properties that need DRC, connectivity, the project's net classes or a user interface setting (colours, teardrops, post-machining, backdrills, simulation) are left out. Values are strings: lengths and coordinates in millimetres in the caller's frame, angles in degrees, flags as `true` or `false`, choices with KiCad's display names. Kinds whose tables are ported to `lf-props` (tracks, arcs, vias, shapes, texts, fields, text boxes and tables so far) are read from there; the rest keep the readers here until theirs are.
+// Ported from KiCad: pcbnew/board_item.cpp, pcbnew/footprint.cpp, pcbnew/zone.cpp (the property descriptions each registers with PROPERTY_MANAGER), common/properties/property_mgr.cpp (CLASS_DESC::collectPropsRecur: a base class's properties come first, and a replaced property keeps its base's place) @ 2608f6001b
+// Deliberate differences: a read-only list of the properties a board file sets, not the editable property grid: each type gives the properties KiCad's panel shows for it that the board model holds, in the order its classes register them, with KiCad's groups flattened into that order. Properties that need DRC, connectivity, the project's net classes or a user interface setting (colours, teardrops, backdrills, simulation) are left out. Values are strings: lengths and coordinates in millimetres in the caller's frame, angles in degrees, flags as `true` or `false`, choices with KiCad's display names. Kinds whose tables are ported to `lf-props` (tracks, arcs, vias, pads, shapes, texts, fields, text boxes and tables so far) are read from there; the rest keep the readers here until theirs are.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Item properties, as KiCad's Properties panel lists them.
 
-use lf_board::padstack::DrillShape;
 use lf_board::{
     ArrowDirection, Board, BoardItem, ConstraintAnchor, ConstraintType, DimUnits, Dimension,
-    DimensionKind, Footprint, ItemId, Pad, PadAttrib, PadShape, PcbLayerId, Zone,
+    DimensionKind, Footprint, ItemId, PcbLayerId, Zone,
 };
 use lf_geom::{EdaAngle, IU_PER_MM, Vector2I};
 pub use lf_props::Property;
@@ -93,8 +92,8 @@ pub fn item_properties(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Vec
         | BoardItem::Text(_)
         | BoardItem::Field(_)
         | BoardItem::TextBox(_)
-        | BoardItem::Table(_) => {}
-        BoardItem::Pad(pad) => pad_props(&mut p, pad, fp),
+        | BoardItem::Table(_)
+        | BoardItem::Pad(_) => {}
         BoardItem::Footprint(fp) => footprint_props(&mut p, board, fp),
         BoardItem::Zone(zone) => zone_props(&mut p, zone),
         BoardItem::DrillChart(chart) => {
@@ -160,87 +159,6 @@ pub fn item_properties(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Vec
         }
     }
     p.list
-}
-
-fn pad_shape_name(shape: PadShape) -> &'static str {
-    match shape {
-        PadShape::Circle => "Circle",
-        PadShape::Rectangle => "Rectangle",
-        PadShape::Oval => "Oval",
-        PadShape::Trapezoid => "Trapezoid",
-        PadShape::RoundRect => "Rounded rectangle",
-        PadShape::ChamferedRect => "Chamfered rectangle",
-        PadShape::Custom => "Custom",
-    }
-}
-
-/// `PAD`: layer and lock are masked; sizes are those of its first copper layer.
-fn pad_props(p: &mut Props, pad: &Pad, fp: Option<&Footprint>) {
-    let t = fp.map(|f| &f.transform);
-    p.point("Position X", "Position Y", pad.position(t));
-    p.net(&pad.net);
-    p.angle("Orientation", pad.orientation(t));
-    p.text(
-        "Pad Type",
-        match pad.attribute() {
-            PadAttrib::Pth => "Through-hole",
-            PadAttrib::Smd => "SMD",
-            PadAttrib::Conn => "Edge connector",
-            PadAttrib::Npth => "NPTH, mechanical",
-            PadAttrib::NonComponent => "Non-component",
-        },
-    );
-    let layer = PcbLayerId::F_CU;
-    let shape = pad.shape(layer);
-    p.text("Pad Shape", pad_shape_name(shape));
-    p.text("Pad Number", pad.number.clone());
-    p.text("Pin Name", pad.pin_function.clone());
-    p.text("Pin Type", pad.pin_type.clone());
-    let size = pad.size(layer, t);
-    p.length("Size X", f64::from(size.x));
-    p.length("Size Y", f64::from(size.y));
-    if matches!(shape, PadShape::RoundRect | PadShape::ChamferedRect) {
-        let ratio = pad.padstack.round_rect_radius_ratio(layer);
-        p.text("Corner Radius Ratio", number(ratio));
-        p.length(
-            "Corner Radius Size",
-            f64::from(lf_board::pad_shape::round_rect_radius(pad, layer, size)),
-        );
-    }
-    let drill = pad.drill_size(t);
-    if drill.x > 0 && drill.y > 0 {
-        p.text(
-            "Hole Shape",
-            match pad.padstack.drill.shape {
-                DrillShape::Oblong => "Oblong",
-                _ => "Round",
-            },
-        );
-        p.length("Hole Size X", f64::from(drill.x));
-        p.length("Hole Size Y", f64::from(drill.y));
-    }
-    let copper: Vec<String> = pad
-        .layer_set()
-        .seq()
-        .into_iter()
-        .filter(|l| l.is_copper())
-        .map(|l| l.name())
-        .collect();
-    p.text("Copper Layers", copper.join(", "));
-    p.length("Pad To Die Length", f64::from(pad.length_pad_to_die));
-    let outer = &pad.padstack.front_outer;
-    if let Some(m) = pad.padstack.copper_layer(layer).clearance {
-        p.length("Clearance Override", f64::from(m));
-    }
-    if let Some(m) = outer.solder_mask_margin {
-        p.length("Soldermask Margin Override", f64::from(m));
-    }
-    if let Some(m) = outer.solder_paste_margin {
-        p.length("Solderpaste Margin Override", f64::from(m));
-    }
-    if let Some(r) = outer.solder_paste_margin_ratio {
-        p.text("Solderpaste Margin Ratio Override", number(r));
-    }
 }
 
 /// `FOOTPRINT`.
