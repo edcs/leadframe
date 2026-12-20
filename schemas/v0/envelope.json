@@ -27,7 +27,7 @@
       "description": "A region of the board, in the caller's frame."
     },
     "BatchStep": {
-      "description": "A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group` or `set_properties`.",
+      "description": "A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` or `add_items`.",
       "oneOf": [
         {
           "description": "As the `move_footprint` command: the anchor to (`x`, `y`) in millimetres.",
@@ -151,6 +151,34 @@
             "command",
             "ids",
             "properties"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `add_items` command: new items, by S-expression or by kind and properties.",
+          "properties": {
+            "command": {
+              "const": "add_items",
+              "type": "string"
+            },
+            "create_nets": {
+              "description": "Add a net the board lacks. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "items": {
+              "description": "The items, in order.",
+              "items": {
+                "$ref": "#/$defs/NewItem"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "command",
+            "items"
           ],
           "type": "object"
         }
@@ -297,6 +325,45 @@
         "grid"
       ],
       "type": "string"
+    },
+    "NewItem": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "A top-level item as a board file writes it, such as `(segment (start 0 0) ...)` or a whole `(footprint ...)` with its pads.",
+          "properties": {
+            "sexpr": {
+              "description": "The item's S-expression.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sexpr"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An item of a kind, made as KiCad's tools make it, then given these properties.",
+          "properties": {
+            "kind": {
+              "description": "`track`, `arc`, `via`, `shape` (a line) or `text`.",
+              "type": "string"
+            },
+            "properties": {
+              "additionalProperties": true,
+              "default": {},
+              "description": "Property names and values, as `set_properties` takes them.",
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "One item `add_items` makes: its S-expression, or its kind and properties."
     },
     "OverlayColor": {
       "description": "An overlay shape's colour, from a small fixed palette.",
@@ -703,14 +770,14 @@
       "type": "object"
     },
     {
-      "description": "Apply `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
+      "description": "Apply `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
       "properties": {
         "command": {
           "const": "batch",
           "type": "string"
         },
         "commands": {
-          "description": "The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` only, at most 1000 of them.",
+          "description": "The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` only, at most 1000 of them.",
           "items": {
             "$ref": "#/$defs/BatchStep"
           },
@@ -1232,6 +1299,34 @@
         "command",
         "ids",
         "properties"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. All get new UUIDs. One undo step. Returns `revision`, `changed`, `added`, `nets_added`. Errors: `invalid_argument` (lone pad or field, bad property, new net without `create_nets`), `unsupported` (outline-font text).",
+      "properties": {
+        "command": {
+          "const": "add_items",
+          "type": "string"
+        },
+        "create_nets": {
+          "description": "Add a net the board lacks, rather than refuse it. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "items": {
+          "description": "The items, in order.",
+          "items": {
+            "$ref": "#/$defs/NewItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "items"
       ],
       "type": "object"
     }

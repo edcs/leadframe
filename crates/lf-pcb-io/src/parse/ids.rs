@@ -47,6 +47,12 @@ impl IdAllocator {
         id
     }
 
+    /// Makes up keys for items with no UUID from `base`, as if it were the last key handed
+    /// out: the first such item gets `base` itself unless the file uses it.
+    pub fn start_from(&mut self, base: Kiid) {
+        self.last = Some(base);
+    }
+
     fn made_up(&mut self, base: Kiid) -> Kiid {
         let mut id = self.cursors.get(&base).copied().unwrap_or(base);
         while id.is_nil() || self.taken.contains(&id) || self.in_file.contains(&id) {

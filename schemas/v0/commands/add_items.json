@@ -1,0 +1,140 @@
+{
+  "$defs": {
+    "Frame": {
+      "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/FrameOrigin",
+          "default": "page",
+          "description": "Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres."
+        },
+        "y_up": {
+          "default": false,
+          "description": "Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "FrameOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedOrigin"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
+    },
+    "NamedOrigin": {
+      "description": "A named origin, as the interface spells it.",
+      "enum": [
+        "page",
+        "aux",
+        "grid"
+      ],
+      "type": "string"
+    },
+    "NewItem": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "A top-level item as a board file writes it, such as `(segment (start 0 0) ...)` or a whole `(footprint ...)` with its pads.",
+          "properties": {
+            "sexpr": {
+              "description": "The item's S-expression.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sexpr"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An item of a kind, made as KiCad's tools make it, then given these properties.",
+          "properties": {
+            "kind": {
+              "description": "`track`, `arc`, `via`, `shape` (a line) or `text`.",
+              "type": "string"
+            },
+            "properties": {
+              "additionalProperties": true,
+              "default": {},
+              "description": "Property names and values, as `set_properties` takes them.",
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "One item `add_items` makes: its S-expression, or its kind and properties."
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. All get new UUIDs. One undo step. Returns `revision`, `changed`, `added`, `nets_added`. Errors: `invalid_argument` (lone pad or field, bad property, new net without `create_nets`), `unsupported` (outline-font text).",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "add_items",
+      "type": "string"
+    },
+    "create_nets": {
+      "description": "Add a net the board lacks, rather than refuse it. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "frame": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Frame"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The coordinate frame for the command's coordinates, in and out: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates."
+    },
+    "items": {
+      "description": "The items, in order.",
+      "items": {
+        "$ref": "#/$defs/NewItem"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "command",
+    "items"
+  ],
+  "title": "add_items",
+  "type": "object"
+}

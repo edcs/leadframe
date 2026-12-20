@@ -26,11 +26,13 @@ use serde_json::Value;
 use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::describe::{Target, describe_properties};
 use crate::document::{Document, file_error};
-use crate::edit::{Request, Staged, stage_set_properties};
+use crate::edit::{
+    AddRequest, NewItemDefaults, Request, Staged, StagedAdd, stage_add_items, stage_set_properties,
+};
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
-    BoardInfo, BoardSummary, ChangeSet, ChangedItem, FootprintList, FoundItems, ItemDetail,
-    ItemSummary, LayerInfo, Measured, Mutation, OpenBoards, OutlineResult, Saved,
+    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, FootprintList, FoundItems,
+    ItemDetail, ItemSummary, LayerInfo, Measured, Mutation, OpenBoards, OutlineResult, Saved,
     SetPropertiesResult, Short,
 };
 use crate::view;
@@ -381,6 +383,29 @@ impl Document {
                     changed: mutation.changed,
                     skipped,
                     shorted,
+                    nets_added,
+                    frame: mutation.frame,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::AddItems { .. } => {
+                let request = AddRequest::of(&command)
+                    .ok_or_else(|| ApiError::internal("add_items has no request"))?;
+                let defaults = NewItemDefaults::of(&self.board, self.project.as_ref());
+                let StagedAdd {
+                    changes,
+                    nets_added,
+                    added,
+                } = stage_add_items(&mut self.board, request, &defaults, &at.resolved)?;
+                let (mutation, set) = self.commit("add_items", changes, nets_added, origin, &at)?;
+                let nets_added = self
+                    .history
+                    .latest()
+                    .map_or_else(Vec::new, |c| c.nets_added.clone());
+                let result = AddItemsResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    added: added.iter().map(ToString::to_string).collect(),
                     nets_added,
                     frame: mutation.frame,
                 };
@@ -851,9 +876,17 @@ impl Document {
                         .map(|s| (s.changes, s.nets_added)),
                     None => Err(ApiError::internal("set_properties has no request")),
                 },
+                Command::AddItems { .. } => match AddRequest::of(command) {
+                    Some(request) => {
+                        let defaults = NewItemDefaults::of(&self.board, self.project.as_ref());
+                        stage_add_items(&mut self.board, request, &defaults, &at.resolved)
+                            .map(|s| (s.changes, s.nets_added))
+                    }
+                    None => Err(ApiError::internal("add_items has no request")),
+                },
                 other => Err(ApiError::unsupported(format!(
-                    "{} can't go in a batch; only move_footprint, rotate_footprint, move_group \
-                     and set_properties can",
+                    "{} can't go in a batch; only move_footprint, rotate_footprint, move_group, \
+                     set_properties and add_items can",
                     other.name()
                 ))),
             };

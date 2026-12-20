@@ -50,7 +50,7 @@
       "schema": "commands/move_group.json"
     },
     {
-      "description": "Apply `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
+      "description": "Apply `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
       "name": "batch",
       "result": "results/mutation.json",
       "schema": "commands/batch.json"
@@ -126,6 +126,12 @@
       "name": "set_properties",
       "result": "results/set_properties_result.json",
       "schema": "commands/set_properties.json"
+    },
+    {
+      "description": "Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. All get new UUIDs. One undo step. Returns `revision`, `changed`, `added`, `nets_added`. Errors: `invalid_argument` (lone pad or field, bad property, new net without `create_nets`), `unsupported` (outline-font text).",
+      "name": "add_items",
+      "result": "results/add_items_result.json",
+      "schema": "commands/add_items.json"
     }
   ],
   "envelope": "envelope.json",

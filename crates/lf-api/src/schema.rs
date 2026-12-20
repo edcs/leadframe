@@ -13,9 +13,9 @@ use serde_json::{Map, Value, json};
 use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
-    BoardInfo, BoardSummary, ChangeSet, ConnectedList, FootprintList, FoundItems, ItemDetail,
-    Measured, Mutation, NetList, OpenBoards, OutlineResult, PropertyList, RenderedPng, Saved,
-    SetPropertiesResult, UnconnectedList,
+    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ConnectedList, FootprintList, FoundItems,
+    ItemDetail, Measured, Mutation, NetList, OpenBoards, OutlineResult, PropertyList, RenderedPng,
+    Saved, SetPropertiesResult, UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -56,6 +56,7 @@ fn result_of(command: &str) -> Option<&'static str> {
         "list_connected" => "connected_list",
         "describe_properties" => "property_list",
         "set_properties" => "set_properties_result",
+        "add_items" => "add_items_result",
         _ => return None,
     })
 }
@@ -200,6 +201,7 @@ pub fn results() -> Vec<(&'static str, Value)> {
             "set_properties_result",
             schema_value::<SetPropertiesResult>(),
         ),
+        ("add_items_result", schema_value::<AddItemsResult>()),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -281,7 +283,8 @@ mod tests {
                 "list_unconnected",
                 "list_connected",
                 "describe_properties",
-                "set_properties"
+                "set_properties",
+                "add_items"
             ]
         );
         for c in &commands {

@@ -5,8 +5,9 @@
 //! In a release build, moving one footprint of VCU118 through the command layer, which commits
 //! it to the history (the generated tables are refreshed after it) and updates the query index,
 //! must take a median of under 5 ms. A scan of every item in either step costs most of that
-//! on this board. Setting one property of one item must take a median of under 50 ms. Run them
-//! with `cargo test --release -p lf-api --test perf -- --ignored`.
+//! on this board. Setting one property of one item must take a median of under 50 ms, and adding
+//! one track through `add_items` under 5 ms. Run them with
+//! `cargo test --release -p lf-api --test perf -- --ignored`.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -283,5 +284,36 @@ fn add_and_delete_one_item_vcu118() {
     assert!(
         median < CEILING_MS,
         "adding and undoing one track took a median of {median:.3} ms, over {CEILING_MS} ms"
+    );
+}
+
+/// Adding one track to VCU118 through `add_items`, as an agent sends it, takes a median of
+/// under the move limit: the call reads one item and commits it, with no look at every item.
+#[test]
+#[ignore = "a timing test: run it in a release build"]
+fn add_items_one_track_vcu118() {
+    let (_scratch, mut ws) = opened_vcu118("perf-add-items");
+    let add: Command = serde_json::from_value(json!({
+        "command": "add_items",
+        "items": [{"sexpr": "(segment (start 10 10) (end 20 10) (width 0.2) (layer \"F.Cu\") \
+                             (uuid \"0a1ce213-315a-410d-b535-00fcd4bfc037\"))"}],
+    }))
+    .unwrap();
+    let mut times = Vec::new();
+    // One warm-up, then 50.
+    for _ in 0..51 {
+        let start = Instant::now();
+        let (result, _) = ws.execute(Envelope::new(add.clone()), origin()).unwrap();
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(result["added"].as_array().unwrap().len(), 1, "{result}");
+        ws.execute(Envelope::new(Command::Undo), origin()).unwrap();
+    }
+    let mut times = times.split_off(1);
+    times.sort_by(f64::total_cmp);
+    let median = times[times.len() / 2];
+    println!("VCU118 add_items of one track: {median:.3} ms median");
+    assert!(
+        median < CEILING_MS,
+        "adding one track took a median of {median:.3} ms, over {CEILING_MS} ms"
     );
 }

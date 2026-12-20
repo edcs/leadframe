@@ -43,10 +43,13 @@ pub fn parse_project(text: &str) -> Result<ProjectSettings, ReadError> {
         .unwrap_or_default();
     let net_classes = net_settings.classes.clone();
 
-    let design_rules = root
-        .get("board")
-        .and_then(|b| b.get("design_settings"))
+    let design_settings = root.get("board").and_then(|b| b.get("design_settings"));
+    let design_rules = design_settings
         .and_then(|d| d.get("rules"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let design_defaults = design_settings
+        .and_then(|d| d.get("defaults"))
         .cloned()
         .unwrap_or(Value::Null);
 
@@ -54,6 +57,7 @@ pub fn parse_project(text: &str) -> Result<ProjectSettings, ReadError> {
         text_variables,
         net_classes,
         design_rules,
+        design_defaults,
         net_settings,
     })
 }
