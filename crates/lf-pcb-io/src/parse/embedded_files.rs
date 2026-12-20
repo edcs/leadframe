@@ -117,11 +117,20 @@ pub(crate) fn fixup_embedded_data(board: &mut Board) {
 pub(crate) fn fixup_footprint_embedded_data(board: &mut Board, id: &lf_board::ItemId) {
     let files = board.embedded_files.clone();
     if let Some(BoardItem::Footprint(fp)) = board.item_mut(id) {
-        for (name, file) in &mut fp.embedded_files {
-            if let Some(board_file) = files.get(name) {
-                file.data.clone_from(&board_file.data);
-                file.checksum.clone_from(&board_file.checksum);
-            }
+        fill_footprint_embedded_data(&files, fp);
+    }
+}
+
+/// [`fixup_footprint_embedded_data`] for a footprint not yet on the board, given the board's
+/// files.
+pub fn fill_footprint_embedded_data(
+    files: &std::collections::BTreeMap<String, lf_board::EmbeddedFile>,
+    fp: &mut lf_board::Footprint,
+) {
+    for (name, file) in &mut fp.embedded_files {
+        if let Some(board_file) = files.get(name) {
+            file.data.clone_from(&board_file.data);
+            file.checksum.clone_from(&board_file.checksum);
         }
     }
 }

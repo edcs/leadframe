@@ -15,7 +15,7 @@ use lf_geom::Vector2I;
 use lf_pcb_io::{item_to_sexpr_transport, read_board, write_board_transport};
 use lf_render::{Ratsnest, RatsnestLine, RatsnestMode, RenderLayer, ViewOptions};
 use lf_wasm::replica::{FootprintInfo, Replica};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn loaded() -> Replica {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -608,10 +608,16 @@ impl Pair {
     /// connections, in the same order and with the same items at each end.
     #[track_caller]
     fn assert_agree(&self, what: &str) {
+        self.assert_agrees_with(&self.replica, what);
+    }
+
+    /// As [`Pair::assert_agree`], for another client's replica of the same board.
+    #[track_caller]
+    fn assert_agrees_with(&self, replica: &Replica, what: &str) {
         let theirs = &self.engine();
-        let mine = self.replica.connectivity();
+        let mine = replica.connectivity();
         if mine != theirs {
-            let why = mine.difference(theirs, self.replica.board());
+            let why = mine.difference(theirs, replica.board());
             panic!("{what}: the engines differ: {why:?}");
         }
         let ends = |c: &Connectivity| -> Vec<(String, ItemId, ItemId)> {
@@ -1994,4 +2000,105 @@ fn an_undone_net_leaves_the_replica() {
         net_names(&pair.doc().board)
     );
     pair.assert_agree("after a redo");
+}
+
+/// Two clients, each with its own replica, take turns adding items and changing them. After
+/// each step both replicas hold the server's items and agree with its engine.
+#[test]
+fn two_clients_agree_after_adds_changes_and_deletes() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let mut other = Replica::new((800.0, 600.0));
+    let (text, nets) = snapshot_of(&pair.doc().board);
+    other
+        .load_snapshot(&text, pair.doc().revision(), "{}", "{}", &nets)
+        .unwrap();
+    let client = |name: &str| Origin::Agent {
+        client: name.into(),
+    };
+    let step = |pair: &mut Pair, other: &mut Replica, who: &str, command: Value| -> Value {
+        let command: Command = serde_json::from_value(command).unwrap();
+        let (result, set) = pair
+            .ws
+            .execute(Envelope::new(command), client(who))
+            .unwrap_or_else(|e| panic!("{who}: {e:?}"));
+        let json = serde_json::to_string(&set.expect("a change")).unwrap();
+        assert!(pair.replica.apply_change_set(&json).unwrap());
+        assert!(other.apply_change_set(&json).unwrap());
+        result
+    };
+    let keys =
+        |board: &lf_board::Board| -> Vec<ItemId> { board.items().map(|(k, _)| *k).collect() };
+    let check = |pair: &Pair, other: &Replica, what: &str| {
+        assert_eq!(
+            keys(pair.replica.board()),
+            keys(&pair.doc().board),
+            "{what}"
+        );
+        assert_eq!(keys(other.board()), keys(&pair.doc().board), "{what}");
+        assert_eq!(
+            net_names(other.board()),
+            net_names(&pair.doc().board),
+            "{what}"
+        );
+        pair.assert_agree(what);
+        pair.assert_agrees_with(other, what);
+    };
+
+    // A track on GND and a via by its properties, from the first client.
+    let added = step(
+        &mut pair,
+        &mut other,
+        "a",
+        json!({"command": "add_items", "items": [
+            {"sexpr": "(segment (start 100 80) (end 110 80) (width 0.25) (layer \"F.Cu\") (net \"GND\") (uuid \"0a1ce213-315a-410d-b535-00fcd4bfc037\"))"},
+            {"kind": "via", "properties": {"Position X": 110, "Position Y": 80, "Net": "GND"}},
+        ]}),
+    );
+    check(&pair, &other, "after the first adds");
+    let track = added["added"][0].as_str().unwrap().to_string();
+    let via = added["added"][1].as_str().unwrap().to_string();
+
+    // The second client widens the track and moves the via onto a new net.
+    step(
+        &mut pair,
+        &mut other,
+        "b",
+        json!({"command": "set_properties", "ids": [track], "properties": {"Width": 0.4}}),
+    );
+    check(&pair, &other, "after the second client's change");
+    step(
+        &mut pair,
+        &mut other,
+        "b",
+        json!({"command": "set_properties", "ids": [via], "properties": {"Net": "NEW_NET"}, "create_nets": true}),
+    );
+    check(&pair, &other, "after a new net");
+
+    // The first client adds a footprint from another board, and a line.
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/demos/ecc83/ecc83-pp.kicad_pcb"),
+    )
+    .unwrap();
+    let start = source.find("\t(footprint \"Footprints:C_Disc").unwrap();
+    let end = start + source[start..].find("\n\t)\n").unwrap() + 3;
+    step(
+        &mut pair,
+        &mut other,
+        "a",
+        json!({"command": "add_items", "create_nets": true, "items": [
+            {"sexpr": &source[start..end]},
+            {"kind": "shape", "properties": {"Start X": 90, "Start Y": 70, "End X": 95, "End Y": 70}},
+        ]}),
+    );
+    check(&pair, &other, "after a pasted footprint");
+
+    // Undo and redo reach both clients too.
+    step(&mut pair, &mut other, "b", json!({"command": "undo"}));
+    check(&pair, &other, "after an undo");
+    step(&mut pair, &mut other, "a", json!({"command": "redo"}));
+    check(&pair, &other, "after a redo");
 }

@@ -282,8 +282,9 @@ pub struct Inspector {
     grid: Grid,
     /// Every item in the order `BOARD::Visit` reaches it with `AllBoardItems`.
     visit: Vec<ItemId>,
-    /// Each item's place in `visit`.
-    rank: FxHashMap<ItemId, u32>,
+    /// Each item's place in `visit`, as a number that orders them: ranks rise along `visit`
+    /// with gaps between them, so an item can come or go without the others' changing.
+    rank: FxHashMap<ItemId, u64>,
     /// Each group's and generator's members, as the index last saw them.
     group_members: FxHashMap<ItemId, Vec<ItemId>>,
     /// Each member's group (`GetParentGroup`), so the selection tool finds an item's group
@@ -401,13 +402,15 @@ impl Inspector {
     fn reindex(&mut self, board: &Board, ids: &[ItemId]) {
         let mut footprints: FxHashSet<ItemId> = FxHashSet::default();
         let mut top_level: FxHashSet<ItemId> = FxHashSet::default();
+        // Whether the visit order must be worked out again from the board: when a footprint
+        // that keeps its place gains or loses children. Items that come or go on their own
+        // are put in or taken out of it where they belong.
         let mut reorder = false;
         let mut unknown = Vec::new();
+        // The children of footprints that left the board.
+        let mut gone_children = Vec::new();
         for id in ids {
             let now = board.item(id);
-            if now.is_none() || !self.rank.contains_key(id) {
-                reorder = true;
-            }
             if matches!(now, Some(BoardItem::Footprint(_))) || self.children.contains_key(id) {
                 // A footprint moved, turned or edited keeps its place in the visit order; only
                 // a change to its children (checked below) or to the footprint's presence
@@ -421,18 +424,15 @@ impl Inspector {
                 top_level.insert(*id);
             }
         }
-        // An item the index hasn't seen may be a footprint's new child.
-        if !unknown.is_empty() {
-            let owners = footprint_owners(board);
-            for id in unknown {
-                match owners.get(&id) {
-                    Some(owner) => {
-                        footprints.insert(*owner);
-                        reorder = true;
-                    }
-                    None => {
-                        top_level.insert(id);
-                    }
+        // An item the index hasn't seen may be a footprint's new child: the board's own index
+        // names the footprint that lists it.
+        for id in unknown {
+            match board.index().listed_by(&id).first() {
+                Some(owner) => {
+                    footprints.insert(*owner);
+                }
+                None => {
+                    top_level.insert(id);
                 }
             }
         }
@@ -461,10 +461,12 @@ impl Inspector {
                     self.owners.insert(child, *fp_id);
                 }
                 self.compute_footprint(board, &page, fp_id, fp);
-                if self
-                    .children
-                    .get(fp_id)
-                    .map_or(!before.is_empty(), |now| *now != before)
+                // A new footprint is put in the order whole, below.
+                if self.rank.contains_key(fp_id)
+                    && self
+                        .children
+                        .get(fp_id)
+                        .map_or(!before.is_empty(), |now| *now != before)
                 {
                     reorder = true;
                 }
@@ -472,6 +474,8 @@ impl Inspector {
                 for child in self.children.get(fp_id).cloned().unwrap_or_default() {
                     self.place(&child);
                 }
+            } else {
+                gone_children.extend(before);
             }
         }
         for id in &top_level {
@@ -495,9 +499,142 @@ impl Inspector {
                 self.place(&id);
             }
         }
-        if reorder {
+        if reorder || !self.follow_order(board, ids, &gone_children) {
             self.rebuild_order(board);
         }
+    }
+
+    /// Takes the items that left the board out of the visit order, and puts those that came
+    /// onto it in, each where [`Inspector::rebuild_order`] would: a new top-level item before
+    /// the next top-level item of its list in `children`, or at the end of its list, and a new
+    /// footprint with its children. Only the items `ids` and `gone` are looked at, and the
+    /// part of `children` after a new item. False when there is no room between two ranks,
+    /// and the order must be worked out again.
+    fn follow_order(&mut self, board: &Board, ids: &[ItemId], gone: &[ItemId]) -> bool {
+        let leaving: Vec<ItemId> = ids
+            .iter()
+            .chain(gone)
+            .filter(|id| board.item(id).is_none() && self.rank.contains_key(*id))
+            .copied()
+            .collect();
+        if leaving.len() <= FEW {
+            for id in &leaving {
+                let at = self.place_of(id);
+                self.visit.remove(at);
+            }
+        } else {
+            let leaving: FxHashSet<ItemId> = leaving.iter().copied().collect();
+            self.visit.retain(|id| !leaving.contains(id));
+        }
+        for id in &leaving {
+            self.rank.remove(id);
+        }
+
+        let mut arriving: Vec<(usize, ItemId)> = ids
+            .iter()
+            .filter(|id| {
+                board.item(id).is_some()
+                    && !self.rank.contains_key(*id)
+                    && board.index().listed_by(id).is_empty()
+            })
+            .filter_map(|id| board.child_position(id).map(|at| (at, *id)))
+            .collect();
+        arriving.sort_unstable();
+        arriving.dedup();
+        for (at, id) in arriving {
+            let list = self.list_of(board, &id);
+            let block: Vec<ItemId> = match board.item(&id) {
+                Some(BoardItem::Footprint(fp)) => {
+                    let mut seen = FxHashSet::default();
+                    visit_block(&id, fp)
+                        .into_iter()
+                        .filter(|k| {
+                            board.item(k).is_some() && !self.rank.contains_key(k) && seen.insert(*k)
+                        })
+                        .collect()
+                }
+                _ => vec![id],
+            };
+            // The next top-level item of the same list that the order has already.
+            let next = board.children[at + 1..].iter().find_map(|c| match c {
+                BoardChild::Item(k)
+                    if self.rank.contains_key(k) && self.list_of(board, k) == list =>
+                {
+                    Some(*k)
+                }
+                _ => None,
+            });
+            let place = match next {
+                Some(k) => match board.item(&k) {
+                    Some(BoardItem::Footprint(fp)) => visit_block(&k, fp)
+                        .iter()
+                        .filter(|c| self.rank.contains_key(*c))
+                        .map(|c| self.place_of(c))
+                        .min()
+                        .unwrap_or_else(|| self.place_of(&k)),
+                    _ => self.place_of(&k),
+                },
+                None => self
+                    .visit
+                    .partition_point(|k| self.list_of(board, k) <= list),
+            };
+            if !self.insert_in_order(place, &block) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Where `id`, which the order has, sits in `visit`.
+    fn place_of(&self, id: &ItemId) -> usize {
+        let rank = self.rank.get(id).copied().unwrap_or(0);
+        self.visit
+            .partition_point(|k| self.rank.get(k).copied().unwrap_or(0) < rank)
+    }
+
+    /// Which of `BOARD::Visit`'s lists an item of the order falls in: 0 for a footprint and
+    /// its children, then the board's drawings, tracks, groups, zones, points, generators and
+    /// constraints, as [`Inspector::rebuild_order`] lists them.
+    fn list_of(&self, board: &Board, id: &ItemId) -> u8 {
+        if self.owners.contains_key(id) {
+            return 0;
+        }
+        match board.item(id) {
+            Some(BoardItem::Footprint(_)) | None => 0,
+            Some(BoardItem::Track(_) | BoardItem::Arc(_) | BoardItem::Via(_)) => 2,
+            Some(BoardItem::Group(_)) => 3,
+            Some(BoardItem::Zone(_)) => 4,
+            Some(BoardItem::Point(_)) => 5,
+            Some(BoardItem::Generator(_)) => 6,
+            Some(BoardItem::Constraint(_)) => 7,
+            Some(_) => 1,
+        }
+    }
+
+    /// Puts `block` into `visit` at `place`, ranked between its neighbours. False when there
+    /// is no room between their ranks.
+    fn insert_in_order(&mut self, place: usize, block: &[ItemId]) -> bool {
+        if block.is_empty() {
+            return true;
+        }
+        let count = block.len() as u64 + 1;
+        let low = place
+            .checked_sub(1)
+            .and_then(|at| self.rank.get(&self.visit[at]).copied())
+            .unwrap_or(0);
+        let high = match self.visit.get(place) {
+            Some(k) => self.rank.get(k).copied().unwrap_or(0),
+            None => low.saturating_add(RANK_GAP.saturating_mul(count)),
+        };
+        let step = high.saturating_sub(low) / count;
+        if step == 0 {
+            return false;
+        }
+        for (n, id) in block.iter().enumerate() {
+            self.rank.insert(*id, low + step * (n as u64 + 1));
+        }
+        self.visit.splice(place..place, block.iter().copied());
+        true
     }
 
     /// Whether any of `top_level`, or any child of `footprints`, is in the index on Edge.Cuts.
@@ -678,7 +815,7 @@ impl Inspector {
         }
         let mut found = Vec::new();
         self.grid.query(b, &mut found);
-        let mut ranked: Vec<(u32, ItemId)> = found
+        let mut ranked: Vec<(u64, ItemId)> = found
             .into_iter()
             .filter(overlaps)
             .filter_map(|id| self.rank.get(&id).map(|r| (*r, id)))
@@ -1030,14 +1167,7 @@ impl Inspector {
         }
         let mut visit = Vec::with_capacity(self.entries.len().max(board.children.len()));
         for (id, fp) in footprints {
-            visit.extend(&fp.drawings);
-            visit.extend(&fp.pads);
-            visit.extend(&fp.fields);
-            visit.push(id);
-            visit.extend(&fp.groups);
-            visit.extend(&fp.zones);
-            visit.extend(&fp.points);
-            visit.extend(&fp.constraints);
+            visit.extend(visit_block(&id, fp));
         }
         for list in [
             drawings,
@@ -1052,12 +1182,34 @@ impl Inspector {
         }
         let mut rank = FxHashMap::with_capacity_and_hasher(visit.len(), Default::default());
         visit.retain(|id| {
-            let next = rank.len() as u32;
+            let next = (rank.len() as u64 + 1) * RANK_GAP;
             board.item(id).is_some() && rank.insert(*id, next).is_none()
         });
         self.visit = visit;
         self.rank = rank;
     }
+}
+
+/// The space between neighbouring ranks when the order is worked out from the board, so that
+/// items can be put between them.
+const RANK_GAP: u64 = 1 << 24;
+
+/// Up to this many items leave the order one by one; more are taken out in one pass.
+const FEW: usize = 8;
+
+/// `FOOTPRINT::Visit`'s order: the footprint's drawings, pads and fields, the footprint, then
+/// its groups, zones and points, with its constraints last.
+fn visit_block(id: &ItemId, fp: &Footprint) -> Vec<ItemId> {
+    let mut block = Vec::new();
+    block.extend(&fp.drawings);
+    block.extend(&fp.pads);
+    block.extend(&fp.fields);
+    block.push(*id);
+    block.extend(&fp.groups);
+    block.extend(&fp.zones);
+    block.extend(&fp.points);
+    block.extend(&fp.constraints);
+    block
 }
 
 /// Every child a footprint lists.

@@ -19,14 +19,15 @@ pub mod writer;
 
 pub use format::footprint::str_num_cmp;
 pub use normalise::{normalise_as_saved, normalise_as_saved_keeping_keys};
+pub use parse::embedded_files::fill_footprint_embedded_data;
 pub use project::{parse_legacy_project, parse_project};
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::{read_board_project, read_project};
 pub use reader::{
     DROP_ARC_OFF_COPPER, DROP_FILL_SEGMENTS, DROP_GENERATOR_WITHOUT_MEMBERS,
     DROP_LEGACY_STROKED_FILL, DROP_PAD_ORPHANED_NET, DROP_STRAIGHT_ARC, DROP_TRACK_OFF_COPPER,
-    DROP_UNKNOWN_LAYER, DROP_ZONE_WITHOUT_OUTLINE, ItemTree, ReadDrop, ReadError, item_from_sexpr,
-    item_from_sexpr_in, read_board, read_board_reporting,
+    DROP_UNKNOWN_LAYER, DROP_ZONE_WITHOUT_OUTLINE, ItemTree, ReadDrop, ReadError,
+    item_from_node_in, item_from_sexpr, item_from_sexpr_in, read_board, read_board_reporting,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use save::{save_atomic, stray_temp_files};

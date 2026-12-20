@@ -2,6 +2,59 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
+ * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. All get new UUIDs. One undo step. Returns `revision`, `changed`, `added`, `nets_added`. Errors: `invalid_argument` (lone pad or field, bad property, new net without `create_nets`), `unsupported` (outline-font text).
+ */
+export type AddItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "add_items";
+  /**
+   * Add a net the board lacks, rather than refuse it. Default false.
+   */
+  create_nets?: boolean | null;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * The items, in order.
+   */
+  items: NewItem[];
+};
+
+/**
+ * The result of `add_items`.
+ */
+export type AddItemsResult = {
+  /**
+   * The UUID of each new item, in the order the call gave them.
+   */
+  added: string[];
+  /**
+   * The top-level items that changed: the new ones, with those whose net the change spread through copper.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The nets the call added to the board, with `create_nets`.
+   */
+  nets_added: string[];
+  /**
+   * The board's revision afterwards.
+   */
+  revision: number;
+};
+
+/**
  * A refused command: the code to act on, a message for people, and the context some codes carry.
  */
 export type ApiError = {
@@ -26,7 +79,7 @@ export type Area = BoxMm | {
 };
 
 /**
- * Apply `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.
+ * Apply `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.
  */
 export type BatchCommand = {
   /**
@@ -35,7 +88,7 @@ export type BatchCommand = {
   board?: string | null;
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` only, at most 1000 of them.
+   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -49,7 +102,7 @@ export type BatchCommand = {
 };
 
 /**
- * A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group` or `set_properties`.
+ * A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` or `add_items`.
  */
 export type BatchStep = {
   command: "move_footprint";
@@ -107,6 +160,16 @@ export type BatchStep = {
    * Property names and values.
    */
   properties: Record<string, unknown>;
+} | {
+  command: "add_items";
+  /**
+   * Add a net the board lacks. Default false.
+   */
+  create_nets?: boolean | null;
+  /**
+   * The items, in order.
+   */
+  items: NewItem[];
 };
 
 /**
@@ -296,7 +359,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DescribePropertiesCommand | FindItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
+export type Command = AddItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DescribePropertiesCommand | FindItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -487,7 +550,7 @@ export type Envelope = ({
 } | {
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` only, at most 1000 of them.
+   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -686,6 +749,16 @@ export type Envelope = ({
    * Property names and values, such as `{"Width": 0.25, "Net": "GND"}`.
    */
   properties: Record<string, unknown>;
+} | {
+  command: "add_items";
+  /**
+   * Add a net the board lacks, rather than refuse it. Default false.
+   */
+  create_nets?: boolean | null;
+  /**
+   * The items, in order.
+   */
+  items: NewItem[];
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -1500,6 +1573,25 @@ export type NetList = {
    * The nets, sorted by name. The unnamed net (no connection) isn't listed.
    */
   nets: NetInfo[];
+};
+
+/**
+ * One item `add_items` makes: its S-expression, or its kind and properties.
+ */
+export type NewItem = {
+  /**
+   * The item's S-expression.
+   */
+  sexpr: string;
+} | {
+  /**
+   * `track`, `arc`, `via`, `shape` (a line) or `text`.
+   */
+  kind: string;
+  /**
+   * Property names and values, as `set_properties` takes them.
+   */
+  properties?: Record<string, unknown>;
 };
 
 /**

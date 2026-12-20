@@ -345,6 +345,23 @@ pub struct SetPropertiesResult {
     pub frame: Option<Frame>,
 }
 
+/// The result of `add_items`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AddItemsResult {
+    /// The board's revision afterwards.
+    pub revision: u64,
+    /// The top-level items that changed: the new ones, with those whose net the change spread
+    /// through copper.
+    pub changed: Vec<ItemSummary>,
+    /// The UUID of each new item, in the order the call gave them.
+    pub added: Vec<String>,
+    /// The nets the call added to the board, with `create_nets`.
+    pub nets_added: Vec<String>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
 /// The result of `save`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Saved {

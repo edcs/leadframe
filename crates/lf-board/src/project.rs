@@ -59,6 +59,9 @@ pub struct ProjectSettings {
     /// `board.design_settings.rules`: the board's design rule minima, as the JSON the file
     /// holds. `Null` when the file has none.
     pub design_rules: serde_json::Value,
+    /// `board.design_settings.defaults`: the line widths and text styles new drawings take,
+    /// by layer class, as the JSON the file holds. `Null` when the file has none.
+    pub design_defaults: serde_json::Value,
     /// `net_settings`: the classes plus the pattern and explicit assignments that give each
     /// net its classes.
     pub net_settings: NetSettings,

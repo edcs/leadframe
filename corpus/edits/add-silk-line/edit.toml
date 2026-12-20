@@ -1,0 +1,16 @@
+# A line on F.SilkS: the line width the line tool takes from the project's silkscreen defaults
+# (0.381 mm) and the default line style. The replay opens `before` without its project, so
+# Leadframe is given the width.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+new_ids = "in_order"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.CreateItems"
+items = [
+    { "@type" = "type.googleapis.com/kiapi.board.types.BoardGraphicShape", layer = "BL_F_SilkS", locked = "LS_UNLOCKED", shape = { attributes = { fill = { fill_type = "GFT_UNFILLED" }, stroke = { style = "SLS_DEFAULT", width = { value_nm = 381000 } } }, segment = { start = { x_nm = 20000000, y_nm = 30000000 }, end = { x_nm = 30000000, y_nm = 30000000 } } } },
+]
+
+[[leadframe]]
+command = "add_items"
+items = [{ kind = "shape", properties = { "Start X" = 20.0, "Start Y" = 30.0, "End X" = 30.0, "End Y" = 30.0, "Line Width" = 0.381 } }]

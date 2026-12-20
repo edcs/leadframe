@@ -386,3 +386,190 @@ fn a_moved_footprint_keeps_the_visit_order() {
         fresh.find(&board, &q, &frame).unwrap()
     );
 }
+
+/// Items added and removed, a footprint with its children among them, and a track put back in
+/// the middle of the board's list, as an undo of a removal puts it, keep the visit order a
+/// fresh index gives.
+#[test]
+fn added_and_removed_items_keep_the_visit_order() {
+    let mut board = pic_programmer();
+    let mut inspector = Inspector::new(&board, NetSettings::default());
+    let mut changed = Vec::new();
+    let mut next = 0u8;
+    let mut fresh_id = || {
+        next += 1;
+        Kiid::from_bytes([0xE5, next, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+    };
+
+    // A track and a text at the end of the list.
+    let track = fresh_id();
+    board
+        .add_item(
+            track,
+            BoardItem::Track(Track {
+                start: pt(10.0, 10.0),
+                end: pt(20.0, 10.0),
+                width: mm_to_iu(0.2),
+                ..Track::default()
+            }),
+        )
+        .unwrap();
+    changed.push(track);
+    let text = fresh_id();
+    let mut item = lf_board::Text::default();
+    item.text.text = "NEW".into();
+    item.text.pos = pt(15.0, 15.0);
+    board
+        .add_item(text, BoardItem::Text(Box::new(item)))
+        .unwrap();
+    changed.push(text);
+
+    // A copy of a footprint, its children under new keys.
+    let (source, fp) = board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) if fp.groups.is_empty() => Some((*id, (**fp).clone())),
+            _ => None,
+        })
+        .unwrap();
+    let mut copy = fp.clone();
+    for list in [
+        &mut copy.drawings,
+        &mut copy.pads,
+        &mut copy.fields,
+        &mut copy.zones,
+        &mut copy.points,
+        &mut copy.constraints,
+    ] {
+        for child in list.iter_mut() {
+            let item = board.item(child).unwrap().clone();
+            let key = fresh_id();
+            board.add_owned_item(key, item).unwrap();
+            changed.push(key);
+            *child = key;
+        }
+    }
+    let footprint = fresh_id();
+    board
+        .add_item(footprint, BoardItem::Footprint(Box::new(copy)))
+        .unwrap();
+    changed.push(footprint);
+
+    // The source footprint and an existing track leave.
+    for child in Board::referenced_ids(board.item(&source).unwrap()) {
+        board.remove_owned_item(&child);
+        changed.push(child);
+    }
+    board.remove_item(&source);
+    changed.push(source);
+    let old_track = board
+        .items()
+        .find_map(|(id, item)| matches!(item, BoardItem::Track(_)).then_some(*id))
+        .filter(|id| *id != track)
+        .unwrap();
+    board.remove_item(&old_track);
+    changed.push(old_track);
+
+    // A group of the new track and text, and a group put early in the list, where groups
+    // come after the tracks in the visit order.
+    let group = fresh_id();
+    board
+        .add_item(
+            group,
+            BoardItem::Group(Box::new(lf_board::Group {
+                name: "new".into(),
+                members: vec![track, text],
+                ..lf_board::Group::default()
+            })),
+        )
+        .unwrap();
+    changed.push(group);
+    let early_group = fresh_id();
+    board
+        .add_owned_item(
+            early_group,
+            BoardItem::Group(Box::new(lf_board::Group {
+                name: "early".into(),
+                ..lf_board::Group::default()
+            })),
+        )
+        .unwrap();
+    board
+        .children
+        .insert(1, lf_board::BoardChild::Item(early_group));
+    changed.push(early_group);
+
+    // A track put back early in the list.
+    let early = fresh_id();
+    board
+        .add_owned_item(
+            early,
+            BoardItem::Track(Track {
+                start: pt(12.0, 12.0),
+                end: pt(22.0, 12.0),
+                width: mm_to_iu(0.2),
+                ..Track::default()
+            }),
+        )
+        .unwrap();
+    board.children.insert(3, lf_board::BoardChild::Item(early));
+    changed.push(early);
+
+    inspector.update(&board, &lf_board::Flashing::default(), &changed);
+    let fresh = Inspector::new(&board, NetSettings::default());
+    let frame = Frame::default().resolve(&board);
+    let q = Query {
+        limit: Some(10_000),
+        ..Query::default()
+    };
+    let ours = inspector.find(&board, &q, &frame).unwrap();
+    assert!(ours.items.iter().any(|i| i.id == footprint.to_string()));
+    assert_eq!(ours, fresh.find(&board, &q, &frame).unwrap());
+}
+
+/// Tracks put one after another at one place in the board's list, each update its own, run
+/// out of room between two ranks; the index then works the order out again and still matches
+/// a fresh one.
+#[test]
+fn items_put_at_one_place_many_times_keep_the_visit_order() {
+    let mut board = pic_programmer();
+    let mut inspector = Inspector::new(&board, NetSettings::default());
+    let frame = Frame::default().resolve(&board);
+    let q = Query {
+        limit: Some(10_000),
+        ..Query::default()
+    };
+    // Each new track goes in just before the same old item, halving the room left there,
+    // so the ranks' gap of 2^24 runs out well within 40 tracks.
+    for n in 0..40u8 {
+        let id = Kiid::from_bytes([0xE6, n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        board
+            .add_owned_item(
+                id,
+                BoardItem::Track(Track {
+                    start: pt(10.0, 10.0 + f64::from(n)),
+                    end: pt(20.0, 10.0 + f64::from(n)),
+                    width: mm_to_iu(0.2),
+                    ..Track::default()
+                }),
+            )
+            .unwrap();
+        let before = board
+            .children
+            .iter()
+            .position(|c| {
+                matches!(c, lf_board::BoardChild::Item(k)
+                    if matches!(board.item(k), Some(BoardItem::Track(_))) && k.as_bytes()[0] != 0xE6)
+            })
+            .unwrap();
+        board
+            .children
+            .insert(before, lf_board::BoardChild::Item(id));
+        inspector.update(&board, &lf_board::Flashing::default(), &[id]);
+    }
+    let fresh = Inspector::new(&board, NetSettings::default());
+    assert_eq!(
+        inspector.find(&board, &q, &frame).unwrap(),
+        fresh.find(&board, &q, &frame).unwrap()
+    );
+}

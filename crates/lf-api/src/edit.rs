@@ -1,22 +1,30 @@
-// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it) @ 2608f6001b
-// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set.
+// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, and a pasted footprint loses its path), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values) @ 2608f6001b
+// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, and a constraint member none has is refused, as the board can't hold it dangling. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `set_properties`: the changes that setting properties on items makes, staged on copies of
-//! the items, for one commit.
+//! `set_properties` and `add_items`: the changes that setting properties on items, or adding
+//! items, makes, staged on copies of the items, for one commit.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use lf_board::{Board, BoardItem, ItemId};
+use lf_board::eda_text::is_stroke_font_name;
+use lf_board::padstack::is_back_layer;
+use lf_board::{
+    Arc, Board, BoardChild, BoardItem, EdaText, HorizAlign, ItemId, Kiid, LAYER_CLASS_COUNT,
+    LayerClass, NetClass, PcbLayerId, ProjectSettings, Shape, Text, Track, VertAlign, Via,
+};
 use lf_commit::Change;
+use lf_geom::{Vector2I, mm_to_iu};
 use lf_inspect::{ResolvedFrame, pad_by_ref};
+use lf_pcb_io::{fill_footprint_embedded_data, item_from_node_in};
 use lf_props::{
     Linked, PropError, PropValue, PropertyDesc, check_pad, footprint_children, kind_name,
     parse_value, ported, table_of,
 };
+use lf_sexpr::Node;
 use serde_json::Value;
 
-use crate::command::Command;
+use crate::command::{Command, NewItem};
 use crate::dispatch::{connection_error, resolve};
 use crate::error::ApiError;
 use crate::result::Skipped;
@@ -262,4 +270,635 @@ fn is_locked(board: &Board, id: &ItemId, item: &BoardItem, frame: &ResolvedFrame
             .item(owner)
             .is_some_and(|o| matches!(o, BoardItem::Footprint(fp) if fp.locked))
     })
+}
+
+/// What an `add_items` call adds.
+#[derive(Debug, Default)]
+pub struct StagedAdd {
+    /// Every new item, what each owns included, from absent to its state.
+    pub changes: Vec<Change>,
+    /// The nets the board lacks that the new items name, to be added by the commit.
+    pub nets_added: Vec<String>,
+    /// The key of each new item the call gave, in its order.
+    pub added: Vec<ItemId>,
+}
+
+/// What an `add_items` call asks for.
+#[derive(Debug, Clone, Copy)]
+pub struct AddRequest<'a> {
+    pub items: &'a [NewItem],
+    pub create_nets: bool,
+}
+
+impl<'a> AddRequest<'a> {
+    /// The request of an `add_items` command; `None` for any other command.
+    pub fn of(command: &'a Command) -> Option<AddRequest<'a>> {
+        match command {
+            Command::AddItems { items, create_nets } => Some(AddRequest {
+                items,
+                create_nets: create_nets.unwrap_or(false),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The message for an item that only a footprint can hold.
+const IN_FOOTPRINT: &str = "items inside a footprint are made in the footprint editor";
+
+/// The values KiCad's tools give a new item from the board's design settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewItemDefaults {
+    /// `GetCurrentTrackWidth`.
+    pub track_width: i32,
+    /// `GetCurrentViaSize`.
+    pub via_diameter: i32,
+    /// `GetCurrentViaDrill`: the drill, or -1 when the class gives none.
+    pub via_drill: i32,
+    /// `m_LineThickness`, by [`LayerClass`].
+    pub line_thickness: [i32; LAYER_CLASS_COUNT],
+    /// `m_TextSize`, by [`LayerClass`]: width and height.
+    pub text_size: [(i32, i32); LAYER_CLASS_COUNT],
+    /// `m_TextThickness`.
+    pub text_thickness: [i32; LAYER_CLASS_COUNT],
+    /// `m_TextItalic`.
+    pub text_italic: [bool; LAYER_CLASS_COUNT],
+    /// `m_TextUpright`.
+    pub text_upright: [bool; LAYER_CLASS_COUNT],
+}
+
+impl NewItemDefaults {
+    /// The defaults of a board and its project. With no size picked in the toolbar (the
+    /// headless index 0), the current track width and via size are the default net class's
+    /// (`GetCurrentTrackWidth`, `GetCurrentViaSize`, `GetCurrentViaDrill`), the project's when
+    /// it has one, with `NETCLASS`'s defaults for a value it leaves unset. The line widths and
+    /// text styles are the project's `board.design_settings.defaults`, and the board's own
+    /// (the `BOARD_DESIGN_SETTINGS` constructor's, or a legacy file's `setup`) for any it lacks.
+    pub fn of(board: &Board, project: Option<&ProjectSettings>) -> NewItemDefaults {
+        let class: &NetClass = project
+            .and_then(|p| p.net_settings.classes.iter().find(|c| c.is_default()))
+            .unwrap_or(&board.design_settings.net_settings.default_netclass);
+        // `DEFAULT_TRACK_WIDTH`, `DEFAULT_VIA_DIAMETER` and `DEFAULT_VIA_DRILL` in netclass.cpp.
+        let drill = class.via_drill.unwrap_or_else(|| mm_to_iu(0.3));
+        let legacy = &board.design_settings.legacy;
+        let mut defaults = NewItemDefaults {
+            track_width: class.track_width.unwrap_or_else(|| mm_to_iu(0.2)),
+            via_diameter: class.via_diameter.unwrap_or_else(|| mm_to_iu(0.6)),
+            via_drill: if drill > 0 { drill } else { -1 },
+            line_thickness: legacy.line_thickness,
+            text_size: legacy.text_size,
+            text_thickness: legacy.text_thickness,
+            text_italic: legacy.text_italic,
+            text_upright: legacy.text_upright,
+        };
+        if let Some(json) = project.map(|p| &p.design_defaults) {
+            defaults.read_project(json);
+        }
+        defaults
+    }
+
+    /// The `defaults.*` parameters `BOARD_DESIGN_SETTINGS` reads from the project file.
+    fn read_project(&mut self, json: &Value) {
+        let length = |key: &str| json.get(key).and_then(Value::as_f64).map(mm_to_iu);
+        let flag = |key: &str| json.get(key).and_then(Value::as_bool);
+        let lines = [
+            ("silk_line_width", LayerClass::Silk),
+            ("copper_line_width", LayerClass::Copper),
+            ("board_outline_line_width", LayerClass::Edges),
+            ("courtyard_line_width", LayerClass::Courtyard),
+            ("fab_line_width", LayerClass::Fab),
+            ("other_line_width", LayerClass::Others),
+        ];
+        for (key, class) in lines {
+            if let Some(v) = length(key) {
+                self.line_thickness[class as usize] = v;
+            }
+        }
+        let texts = [
+            ("silk", LayerClass::Silk),
+            ("copper", LayerClass::Copper),
+            ("fab", LayerClass::Fab),
+            ("other", LayerClass::Others),
+        ];
+        for (name, class) in texts {
+            let at = class as usize;
+            if let Some(v) = length(&format!("{name}_text_size_h")) {
+                self.text_size[at].0 = v;
+            }
+            if let Some(v) = length(&format!("{name}_text_size_v")) {
+                self.text_size[at].1 = v;
+            }
+            if let Some(v) = length(&format!("{name}_text_thickness")) {
+                self.text_thickness[at] = v;
+            }
+            if let Some(v) = flag(&format!("{name}_text_italic")) {
+                self.text_italic[at] = v;
+            }
+            if let Some(v) = flag(&format!("{name}_text_upright")) {
+                self.text_upright[at] = v;
+            }
+        }
+    }
+}
+
+/// A new UUID, as `KIID()` makes one: random, version 4.
+fn fresh_kiid() -> Result<Kiid, ApiError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| ApiError::internal(format!("no random source for a new UUID: {e}")))?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(Kiid::from_bytes(bytes))
+}
+
+/// The items `add_items` adds, staged off the board: the board is left as it was.
+pub fn stage_add_items(
+    board: &mut Board,
+    request: AddRequest,
+    defaults: &NewItemDefaults,
+    frame: &ResolvedFrame,
+) -> Result<StagedAdd, ApiError> {
+    // As for `set_properties`: a net made for the call is on the board's list while it is
+    // staged, and comes off again. The commit adds it.
+    let listed = board.nets.len();
+    let staged = stage_add(board, request, defaults, frame);
+    board.nets.truncate(listed);
+    staged
+}
+
+fn stage_add(
+    board: &mut Board,
+    request: AddRequest,
+    defaults: &NewItemDefaults,
+    frame: &ResolvedFrame,
+) -> Result<StagedAdd, ApiError> {
+    if request.items.is_empty() {
+        return Err(ApiError::invalid("give the items to add in items"));
+    }
+    // The pasted texts, each read once. Each then gets new UUIDs of its own, so two copies of
+    // one text are two items, and an item that names another of the call's items by UUID (a
+    // group's member) names its new UUID.
+    let mut nodes: Vec<Option<Node>> = Vec::with_capacity(request.items.len());
+    for (n, item) in request.items.iter().enumerate() {
+        nodes.push(match item {
+            NewItem::Sexpr { sexpr } => {
+                let node = lf_sexpr::parse(sexpr)
+                    .map_err(|e| ApiError::invalid(format!("items[{n}]: {e}")))?;
+                if matches!(
+                    node.head(),
+                    Some("pad" | "property" | "fp_text" | "table_cell")
+                ) {
+                    return Err(ApiError::invalid(format!("items[{n}]: {IN_FOOTPRINT}")));
+                }
+                Some(node)
+            }
+            NewItem::Kind { .. } => None,
+        });
+    }
+    let mut own: Vec<Renamed> = Vec::with_capacity(nodes.len());
+    for node in &mut nodes {
+        let mut renamed = Renamed::new();
+        if let Some(node) = node {
+            new_uuids(node, &mut renamed)?;
+        }
+        own.push(renamed);
+    }
+    // Each old UUID with the new UUID of the one item that defines it, or `None` when two or
+    // more of the call's items do.
+    let mut call: Renamed = Renamed::new();
+    for renamed in &own {
+        for (old, new) in renamed {
+            call.entry(old.clone())
+                .and_modify(|seen| *seen = None)
+                .or_insert(*new);
+        }
+    }
+    for (n, node) in nodes.iter_mut().enumerate() {
+        if let Some(node) = node {
+            let names = Names {
+                own: &own[n],
+                call: &call,
+            };
+            rename_members(node, &names)
+                .map_err(|e| ApiError::invalid(format!("items[{n}]: {e}")))?;
+        }
+    }
+    // Zone names already taken, read only when a named zone is pasted.
+    let mut zone_names: Option<HashSet<String>> = None;
+
+    let mut staged = StagedAdd::default();
+    let mut cx = Context {
+        board,
+        frame,
+        work: Linked::new(),
+        create_nets: request.create_nets,
+    };
+    let mut keys: HashSet<ItemId> = HashSet::new();
+    for (n, (item, node)) in request.items.iter().zip(&nodes).enumerate() {
+        let given = format!("items[{n}]");
+        let tree = match (item, node) {
+            (NewItem::Sexpr { .. }, Some(node)) => {
+                let tree = item_from_node_in(cx.board, node, Some(fresh_kiid()?))
+                    .map_err(|e| ApiError::invalid(format!("{given}: {e}")))?;
+                for name in tree.net_refs() {
+                    if name.is_empty() || cx.board.find_net(name).is_some() {
+                        continue;
+                    }
+                    if !request.create_nets {
+                        return Err(ApiError::invalid(format!(
+                            "{given}: the board has no net named {name:?}; give create_nets: \
+                             true to add it"
+                        )));
+                    }
+                    cx.board.find_or_add_net(name);
+                    staged.nets_added.push(name.clone());
+                }
+                tree.into_items()
+            }
+            (NewItem::Kind { kind, properties }, _) => {
+                let id = fresh_kiid()?;
+                let item = new_of_kind(&mut cx, &given, &id, kind, properties, defaults)?;
+                staged.nets_added.extend(item.1);
+                vec![(id, item.0)]
+            }
+            (NewItem::Sexpr { .. }, None) => {
+                return Err(ApiError::internal(format!("{given} wasn't read")));
+            }
+        };
+        if matches!(
+            tree.first(),
+            Some((_, BoardItem::Pad(_) | BoardItem::Field(_)))
+        ) {
+            return Err(ApiError::invalid(format!("{given}: {IN_FOOTPRINT}")));
+        }
+        for (at, (id, mut item)) in tree.into_iter().enumerate() {
+            if at == 0 {
+                match &mut item {
+                    // `placeBoardItems`: a pasted zone doesn't reuse a name already on the board
+                    // (`BOARD::GetUniqueZoneName`).
+                    BoardItem::Zone(zone) if !zone.name.is_empty() => {
+                        let taken = zone_names.get_or_insert_with(|| board_zone_names(cx.board));
+                        zone.name = unique_zone_name(&zone.name, taken);
+                    }
+                    // As `ItemTree::insert_into`: the board file holds an embedded file's data
+                    // once, so a footprint's file of the same name as the board's takes its data.
+                    BoardItem::Footprint(fp) => {
+                        fill_footprint_embedded_data(&cx.board.embedded_files, fp);
+                    }
+                    _ => {}
+                }
+            }
+            if outline_text_without_cache(&item) {
+                return Err(ApiError::unsupported(format!(
+                    "{given}: a {} in an outline font needs its render cache until text layout \
+                     is ported",
+                    kind_name(&item)
+                )));
+            }
+            // A key another item holds, as its key or as its UUID, can't be written for a
+            // second item. Every UUID the text gives is replaced by a random one and the keys
+            // made up for items without one start from a random seed, so no input does this.
+            let index = cx.board.index();
+            if cx.board.item(&id).is_some()
+                || !index.with_file_uuid(&id).is_empty()
+                || !keys.insert(id)
+            {
+                return Err(ApiError::internal(format!(
+                    "{given}: the new UUID {id} is in use"
+                )));
+            }
+            // Every item is written with its own UUID, as `ResetUuid` gives one.
+            item.set_file_uuid(Some(id));
+            if staged.added.len() == n {
+                staged.added.push(id);
+            }
+            staged.changes.push(Change {
+                id,
+                before: None,
+                after: Some(item),
+            });
+        }
+    }
+    Ok(staged)
+}
+
+/// Old UUIDs, as text in their usual form, with the new UUID each takes: `None` for one given
+/// by more than one item, which a member can't name.
+type Renamed = HashMap<String, Option<Kiid>>;
+
+/// A UUID's text in its usual form, so a member names it however it is spelled.
+fn uuid_key(text: &str) -> String {
+    Kiid::parse(text).map_or_else(|| text.to_string(), |k| k.to_string())
+}
+
+/// `ResetUuid` for one pasted item and everything in it: every `(uuid ...)` and
+/// `(tstamp ...)` gets a new UUID of its own, even one the text gives twice. Notes in `renamed`
+/// the new UUID of each old one.
+fn new_uuids(node: &mut Node, renamed: &mut Renamed) -> Result<(), ApiError> {
+    let uuid = matches!(node.head(), Some("uuid" | "tstamp"));
+    if let Node::List(children) = node {
+        if uuid {
+            if let Some(old) = children.get(1).and_then(atom).map(uuid_key) {
+                let new = fresh_kiid()?;
+                renamed
+                    .entry(old)
+                    .and_modify(|seen| *seen = None)
+                    .or_insert(Some(new));
+                children[1] = Node::Str(new.to_string());
+            }
+            return Ok(());
+        }
+        for child in children {
+            new_uuids(child, renamed)?;
+        }
+    }
+    Ok(())
+}
+
+/// The new UUIDs a member of one pasted item can name: its own item's first, then those of
+/// the call's other items.
+struct Names<'a> {
+    own: &'a Renamed,
+    call: &'a Renamed,
+}
+
+impl Names<'_> {
+    /// The new UUID of the item `old` names. `Ok(None)` when no item of the call has it.
+    fn of(&self, old: &str) -> Result<Option<Kiid>, String> {
+        let key = uuid_key(old);
+        match self.own.get(&key).or_else(|| self.call.get(&key)) {
+            Some(Some(new)) => Ok(Some(*new)),
+            Some(None) => Err(format!(
+                "a member names {old:?}, which more than one of the items has; give each item \
+                 its own UUID"
+            )),
+            None => Ok(None),
+        }
+    }
+}
+
+fn atom(node: &Node) -> Option<&str> {
+    match node {
+        Node::Str(s) | Node::Symbol(s) | Node::Number(s) => Some(s),
+        Node::List(_) => None,
+    }
+}
+
+/// `placeBoardItems` for one pasted item, after its UUIDs are new: each member a group,
+/// generator or constraint names becomes the new UUID of that item (`RemapKIIDs`). A
+/// footprint's `path` goes (`SetPath( KIID_PATH() )`).
+fn rename_members(node: &mut Node, names: &Names) -> Result<(), String> {
+    let head = node.head().map(str::to_string);
+    let Node::List(children) = node else {
+        return Ok(());
+    };
+    match head.as_deref() {
+        Some("uuid" | "tstamp") => return Ok(()),
+        Some("members") => {
+            let mut kept = vec![children[0].clone()];
+            for member in children.drain(1..) {
+                match &member {
+                    // A group's or a generator's member: one no item of the call has is
+                    // dropped, as `resolveGroups` drops one the clipboard lacks.
+                    Node::Str(_) | Node::Symbol(_) | Node::Number(_) => {
+                        if let Some(new) = names.of(atom(&member).unwrap_or(""))? {
+                            kept.push(Node::Str(new.to_string()));
+                        }
+                    }
+                    // A constraint's `(member "uuid" anchor ...)`.
+                    Node::List(parts) => {
+                        let old = parts.get(1).and_then(atom).unwrap_or("");
+                        let Some(new) = names.of(old)? else {
+                            return Err(format!(
+                                "a constraint names {old:?}, which none of the items has"
+                            ));
+                        };
+                        let mut parts = parts.clone();
+                        parts[1] = Node::Str(new.to_string());
+                        kept.push(Node::List(parts));
+                    }
+                }
+            }
+            *children = kept;
+            return Ok(());
+        }
+        Some("footprint") => children.retain(|c| c.head() != Some("path")),
+        _ => {}
+    }
+    let members = |children: &[Node]| {
+        children
+            .iter()
+            .filter(|c| c.head() == Some("members"))
+            .map(|c| c.children().len())
+            .sum::<usize>()
+    };
+    let had = members(children);
+    for child in children.iter_mut() {
+        rename_members(child, names)?;
+    }
+    // A generator is made of its members: with all of them outside the call, there is
+    // nothing to add.
+    if head.as_deref() == Some("generated") && had > 0 && members(children) == 0 {
+        return Err("a generator needs its members in the same call".to_string());
+    }
+    Ok(())
+}
+
+/// The names of the board's zones, as `BOARD::GetUniqueZoneName` looks them up.
+fn board_zone_names(board: &Board) -> HashSet<String> {
+    board
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            BoardChild::Item(id) => match board.item(id) {
+                Some(BoardItem::Zone(zone)) if !zone.name.is_empty() => Some(zone.name.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// `BOARD::MakeUniqueZoneName`: `base` when no zone has it, else `root_1`, `root_2`, and so on,
+/// where `root` is `base` without a trailing `_<digits>`.
+fn unique_zone_name(base: &str, taken: &HashSet<String>) -> String {
+    if !taken.contains(base) {
+        return base.to_string();
+    }
+    let root = match base.rsplit_once('_') {
+        Some((root, suffix))
+            if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            root
+        }
+        _ => base,
+    };
+    (1..)
+        .map(|i| format!("{root}_{i}"))
+        .find(|name| !taken.contains(name))
+        .unwrap_or_else(|| base.to_string())
+}
+
+/// The kinds `add_items` makes from properties.
+const KINDS_BY_PROPERTIES: [&str; 5] = ["track", "arc", "via", "shape", "text"];
+
+/// A new item of `kind`, as KiCad's tools make one, given `properties` in its table's order.
+/// Gives the item and the nets the call adds for it.
+fn new_of_kind(
+    cx: &mut Context,
+    given: &str,
+    id: &ItemId,
+    kind: &str,
+    properties: &BTreeMap<String, Value>,
+    defaults: &NewItemDefaults,
+) -> Result<(BoardItem, Vec<String>), ApiError> {
+    let copper = match kind {
+        "track" | "arc" | "via" => true,
+        "shape" | "text" => false,
+        "pad" | "field" => return Err(ApiError::invalid(format!("{given}: {IN_FOOTPRINT}"))),
+        other => {
+            return Err(ApiError::invalid(format!(
+                "{given}: a {other:?} can't be made from properties; give its sexpr, or one \
+                 of the kinds {}",
+                KINDS_BY_PROPERTIES.join(", ")
+            )));
+        }
+    };
+    let known: HashSet<&str> = lf_props::properties_of(kind)
+        .iter()
+        .map(|d| d.name)
+        .collect();
+    if let Some(name) = properties.keys().find(|n| !known.contains(n.as_str())) {
+        return Err(ApiError::invalid(format!(
+            "{given}: a {kind} has no property {name:?}; describe_properties lists them"
+        )));
+    }
+    // A missing `Layer` is F.Cu for copper and F.SilkS for graphics. A given one is set first,
+    // so the defaults are the layer's own, as the tools take the active layer's.
+    let mut nets = Vec::new();
+    let layer = if copper {
+        PcbLayerId::F_CU
+    } else {
+        PcbLayerId::F_SILKS
+    };
+    let mut item = made(kind, layer, defaults);
+    if let Some(raw) = properties.get("Layer")
+        && let Some(desc) = table_of(&item).iter().find(|d| d.name == "Layer")
+    {
+        let value = parse_value(desc, raw).map_err(|e| refusal(given, desc.name, &item, e))?;
+        nets.extend(
+            cx.set(id, &mut item, desc, value)
+                .map_err(|e| refusal(given, desc.name, &item, e))?,
+        );
+        let layer = item_layer(&item);
+        item = made(kind, layer, defaults);
+    }
+    for desc in table_of(&item) {
+        let Some(raw) = properties.get(desc.name) else {
+            continue;
+        };
+        let value = parse_value(desc, raw).map_err(|e| refusal(given, desc.name, &item, e))?;
+        nets.extend(
+            cx.set(id, &mut item, desc, value)
+                .map_err(|e| refusal(given, desc.name, &item, e))?,
+        );
+    }
+    // The text tool drops a text with nothing to print (`NoPrintableChars`).
+    if let BoardItem::Text(text) = &item
+        && text.text.text.trim().is_empty()
+    {
+        return Err(ApiError::invalid(format!(
+            "{given}: a text needs a Text with something to print"
+        )));
+    }
+    Ok((item, nets))
+}
+
+/// The layer a kind's item is on: a via's top layer, or its own.
+fn item_layer(item: &BoardItem) -> PcbLayerId {
+    match item {
+        BoardItem::Track(t) => t.layer,
+        BoardItem::Arc(a) => a.track.layer,
+        BoardItem::Via(v) => v.layer(),
+        BoardItem::Shape(s) => s.layer,
+        BoardItem::Text(t) => t.layer,
+        _ => PcbLayerId::F_CU,
+    }
+}
+
+/// A new item of one of [`KINDS_BY_PROPERTIES`] on `layer`, with the board's defaults.
+fn made(kind: &str, layer: PcbLayerId, defaults: &NewItemDefaults) -> BoardItem {
+    let class = LayerClass::of(layer) as usize;
+    match kind {
+        // `PCB_TRACK( board )`, then the router's width: `ImportSizes` takes
+        // `GetCurrentTrackWidth` when no rule or existing track gives one.
+        "track" => BoardItem::Track(Track {
+            width: defaults.track_width,
+            layer,
+            ..Track::default()
+        }),
+        // `PCB_ARC( board )`, with the router's width as for a track.
+        "arc" => BoardItem::Arc(Arc {
+            track: Track {
+                width: defaults.track_width,
+                layer,
+                ..Track::default()
+            },
+            mid: Vector2I::default(),
+        }),
+        // `PCB_VIA( board )`, then `VIA_PLACER::CreateItem`: no net, the current via type
+        // (through), F.Cu to B.Cu, a normal pad stack, `GetCurrentViaSize` and
+        // `GetCurrentViaDrill`.
+        "via" => {
+            let mut via = Via::default();
+            via.set_width(PcbLayerId::F_CU, defaults.via_diameter);
+            via.set_drill(defaults.via_drill);
+            BoardItem::Via(Box::new(via))
+        }
+        // `PCB_SHAPE( board )` as `DrawLine` makes it, a segment, with the stroke
+        // `DRAWING_TOOL::Reset` takes: `GetLineThickness( layer )` and the default style.
+        "shape" => {
+            let mut shape = Shape {
+                layer,
+                ..Shape::default()
+            };
+            shape.stroke.width = defaults.line_thickness[class];
+            BoardItem::Shape(Box::new(shape))
+        }
+        // `PCB_TEXT( board )`, then `PlaceText`'s attributes: `GetTextSize`,
+        // `GetTextThickness`, `GetTextItalic` and `GetTextUpright` of the layer, mirrored on a
+        // back layer, aligned left and to the bottom.
+        _ => {
+            let (w, h) = defaults.text_size[class];
+            let mut text = EdaText::default();
+            let attributes = &mut text.attributes;
+            attributes.size = Vector2I::new(w, h);
+            attributes.stroke_width = defaults.text_thickness[class];
+            attributes.italic = defaults.text_italic[class];
+            attributes.keep_upright = defaults.text_upright[class];
+            attributes.mirrored = is_back_layer(layer);
+            attributes.h_align = HorizAlign::Left;
+            attributes.v_align = VertAlign::Bottom;
+            BoardItem::Text(Box::new(Text {
+                text,
+                layer,
+                ..Text::default()
+            }))
+        }
+    }
+}
+
+/// Whether the item holds text in an outline font without the glyphs a board file caches
+/// for it, which can't be laid out until text layout is ported.
+fn outline_text_without_cache(item: &BoardItem) -> bool {
+    let bare =
+        |t: &EdaText| !is_stroke_font_name(&t.attributes.font_name) && t.render_cache.is_none();
+    match item {
+        BoardItem::Text(t) => bare(&t.text),
+        BoardItem::Field(f) => bare(&f.text.text),
+        BoardItem::TextBox(t) => bare(&t.text),
+        BoardItem::Dimension(d) => bare(&d.text.text),
+        BoardItem::Table(t) => t.cells.iter().any(|c| bare(&c.text_box.text)),
+        _ => false,
+    }
 }

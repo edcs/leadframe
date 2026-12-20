@@ -110,15 +110,15 @@ pub enum Command {
         /// The shift along Y in millimetres, in the request's frame.
         dy: f64,
     },
-    /// Apply `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` commands as one change: one new revision
+    /// Apply `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` commands as one change: one new revision
     /// and one undo step. Each command sees the effect of the ones before it. If any command
     /// fails, none is applied and the error is `batch_failed`, with `failed_index` naming the
     /// command and the message giving its own error. Other commands can't go in a batch. A
     /// batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's
     /// `frame` applies to every command in it.
     Batch {
-        /// The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`
-        /// and `set_properties` only, at most 1000 of them.
+        /// The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`,
+        /// `set_properties` and `add_items` only, at most 1000 of them.
         #[schemars(with = "Vec<BatchStep>")]
         commands: Vec<Command>,
         /// The revision the batch expects the board to be at; on the wire it is the
@@ -452,6 +452,38 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape,
+    /// text) with `properties` as `set_properties` takes them. All get new UUIDs. One undo
+    /// step. Returns `revision`, `changed`, `added`, `nets_added`. Errors: `invalid_argument`
+    /// (lone pad or field, bad property, new net without `create_nets`), `unsupported`
+    /// (outline-font text).
+    AddItems {
+        /// The items, in order.
+        items: Vec<NewItem>,
+        /// Add a net the board lacks, rather than refuse it. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        create_nets: Option<bool>,
+    },
+}
+
+/// One item `add_items` makes: its S-expression, or its kind and properties.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum NewItem {
+    /// A top-level item as a board file writes it, such as `(segment (start 0 0) ...)` or a
+    /// whole `(footprint ...)` with its pads.
+    Sexpr {
+        /// The item's S-expression.
+        sexpr: String,
+    },
+    /// An item of a kind, made as KiCad's tools make it, then given these properties.
+    Kind {
+        /// `track`, `arc`, `via`, `shape` (a line) or `text`.
+        kind: String,
+        /// Property names and values, as `set_properties` takes them.
+        #[serde(default)]
+        properties: BTreeMap<String, serde_json::Value>,
+    },
 }
 
 /// One end of a `measure`: a point or an item.
@@ -669,6 +701,7 @@ impl Command {
             Command::ListConnected { .. } => "list_connected",
             Command::DescribeProperties { .. } => "describe_properties",
             Command::SetProperties { .. } => "set_properties",
+            Command::AddItems { .. } => "add_items",
         }
     }
 
@@ -680,6 +713,7 @@ impl Command {
                 | Command::RotateFootprint { .. }
                 | Command::MoveGroup { .. }
                 | Command::SetProperties { .. }
+                | Command::AddItems { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -694,7 +728,7 @@ impl Command {
 }
 
 /// The commands the envelope's `frame` applies to; the rest ignore it.
-pub const FRAME_COMMANDS: [&str; 13] = [
+pub const FRAME_COMMANDS: [&str; 14] = [
     "board_summary",
     "list_footprints",
     "get_item",
@@ -708,12 +742,13 @@ pub const FRAME_COMMANDS: [&str; 13] = [
     "board_outline",
     "list_unconnected",
     "set_properties",
+    "add_items",
 ];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
 // refuses any kind but these with `batch_failed`.
-/// A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group` or
-/// `set_properties`.
+/// A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`,
+/// `set_properties` or `add_items`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum BatchStep {
@@ -754,6 +789,14 @@ pub enum BatchStep {
         /// Change locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
+    },
+    /// As the `add_items` command: new items, by S-expression or by kind and properties.
+    AddItems {
+        /// The items, in order.
+        items: Vec<NewItem>,
+        /// Add a net the board lacks. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        create_nets: Option<bool>,
     },
 }
 

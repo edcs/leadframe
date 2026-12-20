@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use lf_board::{Board, BoardChild, BoardItem, Header, ItemId};
+use lf_board::{Board, BoardChild, BoardItem, Header, ItemId, Kiid};
 use lf_sexpr::Node;
 
 use crate::parse::embedded_files::{
@@ -281,14 +281,27 @@ pub struct ItemTree {
 ///
 /// The board is only read. [`ItemTree::insert_into`] puts the result on a board.
 pub fn item_from_sexpr_in(board: &Board, text: &str) -> Result<ItemTree, ReadError> {
-    let node = lf_sexpr::parse(text)?;
-    let mut ctx = ReadContext::new(SEXPR_BOARD_FILE_VERSION, &node);
+    item_from_node_in(board, &lf_sexpr::parse(text)?, None)
+}
+
+/// [`item_from_sexpr_in`] for text already parsed. With `fresh`, an item with no UUID is keyed
+/// from it rather than from the reader's fixed seed, so the keys of a new item made up for it
+/// don't fall among those another read gave the board.
+pub fn item_from_node_in(
+    board: &Board,
+    node: &Node,
+    fresh: Option<Kiid>,
+) -> Result<ItemTree, ReadError> {
+    let mut ctx = ReadContext::new(SEXPR_BOARD_FILE_VERSION, node);
+    if let Some(base) = fresh {
+        ctx.ids.start_from(base);
+    }
     ctx.copper_layer_count = board.layers.copper_layer_count();
     ctx.text_defaults = board.design_settings.legacy.clone();
     for (id, def) in board.layers.iter() {
         ctx.layer_names.insert(def.name.clone(), id);
     }
-    match parse_item(&node, &mut ctx)? {
+    match parse_item(node, &mut ctx)? {
         Parsed::Item(parsed) => Ok(ItemTree {
             parsed,
             net_refs: std::mem::take(&mut ctx.net_refs),
@@ -303,6 +316,25 @@ impl ItemTree {
     /// The arena key of the item itself.
     pub fn id(&self) -> ItemId {
         self.parsed.id
+    }
+
+    /// The nets the item and what it owns name, in the order they do; a name can repeat.
+    pub fn net_refs(&self) -> &[String] {
+        &self.net_refs
+    }
+
+    /// The item and everything it owns, each under its key: the item first, then what it
+    /// owns, depth first, as [`ItemTree::ids`] lists them.
+    pub fn into_items(self) -> Vec<(ItemId, BoardItem)> {
+        fn walk(item: ParsedItem, out: &mut Vec<(ItemId, BoardItem)>) {
+            out.push((item.id, item.item));
+            for owned in item.owned {
+                walk(owned, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self.parsed, &mut out);
+        out
     }
 
     /// The keys of the item and everything it owns.

@@ -7,6 +7,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+getrandom = "0.3.4"
 lf-board = { path = "../lf-board" }
 lf-commit = { path = "../lf-commit" }
 lf-connectivity = { path = "../lf-connectivity" }
