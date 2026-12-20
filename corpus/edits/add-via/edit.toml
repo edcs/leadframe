@@ -1,0 +1,16 @@
+# A new via: the size and hole the via tool takes from the project's Default net class (1.6 mm,
+# 0.6 mm), and the rest as a new via has it. The replay opens `before` without its project, so
+# Leadframe is given the size and hole.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+new_ids = "in_order"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.CreateItems"
+items = [
+    { "@type" = "type.googleapis.com/kiapi.board.types.Via", locked = "LS_UNLOCKED", type = "VT_THROUGH", position = { x_nm = 25000000, y_nm = 25000000 }, pad_stack = { type = "PST_NORMAL", layers = ["BL_F_Cu", "BL_B_Cu"], unconnected_layer_removal = "ULR_KEEP", copper_layers = [{ layer = "BL_F_Cu", shape = "PSS_CIRCLE", custom_anchor_shape = "PSS_RECTANGLE", size = { x_nm = 1600000, y_nm = 1600000 } }], drill = { start_layer = "BL_F_Cu", end_layer = "BL_B_Cu", diameter = { x_nm = 600000, y_nm = 600000 }, shape = "DS_CIRCLE" }, zone_settings = { zone_connection = "ZCS_INHERITED", thermal_spokes = { angle = { value_degrees = 45.0 } } } }, teardrop = { mode = "PTM_DISABLED", allow_multiple_track_segments = true, best_length_ratio = 0.5, best_width_ratio = 1.0, max_length = { value_nm = 1000000 }, max_track_width_ratio = 0.9, max_width = { value_nm = 2000000 }, prefer_zone_connection = true } },
+]
+
+[[leadframe]]
+command = "add_items"
+items = [{ kind = "via", properties = { "Position X" = 25.0, "Position Y" = 25.0, "Diameter" = 1.6, "Hole" = 0.6 } }]

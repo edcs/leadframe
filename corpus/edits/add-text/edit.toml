@@ -1,0 +1,16 @@
+# A stroke-font text on F.SilkS: the size, thickness and upright setting the text tool takes
+# from the project's silkscreen defaults, aligned left and to the bottom. The replay opens
+# `before` without its project, so Leadframe is given the size and thickness.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+new_ids = "in_order"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.CreateItems"
+items = [
+    { "@type" = "type.googleapis.com/kiapi.board.types.BoardText", layer = "BL_F_SilkS", locked = "LS_UNLOCKED", text = { position = { x_nm = 20000000, y_nm = 40000000 }, text = "HELLO", attributes = { horizontal_alignment = "HA_LEFT", vertical_alignment = "VA_BOTTOM", line_spacing = 1.0, multiline = true, visible = true, keep_upright = true, size = { x_nm = 1524000, y_nm = 1524000 }, stroke_width = { value_nm = 304800 } } } },
+]
+
+[[leadframe]]
+command = "add_items"
+items = [{ kind = "text", properties = { "Text" = "HELLO", "Position X" = 20.0, "Position Y" = 40.0, "Width" = 1.524, "Height" = 1.524, "Thickness" = 0.3048 } }]

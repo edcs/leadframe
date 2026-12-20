@@ -1,0 +1,14 @@
+# A track on GND added from its S-expression, clear of the board's copper.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+new_ids = "in_order"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.CreateItems"
+items = [
+    { "@type" = "type.googleapis.com/kiapi.board.types.Track", start = { x_nm = 20000000, y_nm = 20000000 }, end = { x_nm = 30000000, y_nm = 20000000 }, width = { value_nm = 250000 }, layer = "BL_F_Cu", net = { name = "GND" }, locked = "LS_UNLOCKED" },
+]
+
+[[leadframe]]
+command = "add_items"
+items = [{ sexpr = "(segment (start 20 20) (end 30 20) (width 0.25) (layer \"F.Cu\") (net \"GND\") (uuid \"0a1ce213-315a-410d-b535-00fcd4bfc037\"))" }]

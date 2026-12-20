@@ -56,7 +56,9 @@ stay put. Only child types the tool knows are moved; a footprint with any other 
 is refused, naming the type.
 
 Leadframe commands are envelopes as the public interface takes them, run in order on the
-`before` board. When the edit adds items, each side makes up its own UUIDs: with
+`before` board. KiCad opens the source with its project, but the replay opens `before` without
+one, so a command whose result rests on the project's settings, such as the default net class's
+via size, gives those values itself. When the edit adds items, each side makes up its own UUIDs: with
 `new_ids = "in_order"` the UUIDs new in Leadframe's save are renamed, in file order, to those
 new in KiCad's before the two are compared.
 
@@ -66,6 +68,12 @@ new in KiCad's before the two are compared.
 `ISC_INVALID_TYPE` ("Tried to create a pad in UNDEFINED, which is not a footprint"), and the
 board doesn't change. A pad's own properties, such as its shape, can only change through its
 footprint's `definition`, so `set_properties` has no pair for a pad.
+
+`ParseAndCreateItemsFromString` creates nothing in this build: the handler checks the document
+and returns an empty `CreateItemsResponse` (`handleParseAndCreateItemsFromString` in
+`pcbnew/api/api_handler_board.cpp`), and the board saves unchanged. So `add_items` has no pair
+for pasted text, such as a footprint copied from another board. `add-track` gives a track as
+pasted text, and KiCad makes it through `CreateItems`.
 
 ## Checking
 
