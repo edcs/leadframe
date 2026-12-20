@@ -264,8 +264,12 @@ fn deleting_a_pad_changes_its_footprint() {
     );
     undo(&mut ws);
     assert_eq!(state(&ws), before);
+}
 
-    // A field that isn't one of the mandatory four goes from its footprint too.
+#[test]
+fn deleting_a_field_hides_it() {
+    let mut ws = opened("deleting_a_field_hides_it");
+    // A footprint with a visible user field.
     let source = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../vendor/kicad/demos/ecc83/ecc83-pp.kicad_pcb"),
@@ -275,20 +279,49 @@ fn deleting_a_pad_changes_its_footprint() {
     let end = start + source[start..].find("\n\t)\n").unwrap() + 3;
     let text = source[start..end].replacen(
         "(property \"Datasheet\"",
-        "(property \"MPN\" \"X1\" (at 0 0 90) (layer \"F.Fab\") (hide yes) \
+        "(property \"MPN\" \"X1\" (at 0 0 90) (layer \"F.Fab\") \
          (uuid \"cccccccc-0000-4000-8000-000000000001\") \
          (effects (font (size 1 1) (thickness 0.15))))\n\t\t(property \"Datasheet\"",
         1,
     );
     let pasted = add(&mut ws, json!([{ "sexpr": text }]));
+    let fp = pasted[0].clone();
     // The pasted footprint's reference is taken on this board, so it goes by UUID.
-    let mpn = field(&ws, &pasted[0], "MPN");
-    let added = state(&ws);
-    let (result, _) = delete(&mut ws, &[&mpn]).unwrap();
-    assert_eq!(result["changed"][0]["id"], pasted[0]);
-    assert!(!exists(&ws, &mpn));
+    let mpn = field(&ws, &fp, "MPN");
+    let visible = |ws: &Workspace| match ws.documents()[0].board.item(&key(&mpn)) {
+        Some(BoardItem::Field(f)) => f.text.text.visible,
+        _ => panic!("the field is gone"),
+    };
+    assert!(visible(&ws));
+    let before = state(&ws);
+    let fields = |ws: &Workspace| match ws.documents()[0].board.item(&key(&fp)) {
+        Some(BoardItem::Footprint(f)) => f.fields.clone(),
+        _ => panic!("no footprint"),
+    };
+    let listed = fields(&ws);
+
+    // As KiCad's commit does for a removed field: it stays, hidden, and the footprint changed.
+    let (result, set) = delete(&mut ws, &[&mpn]).unwrap();
+    assert_eq!(result["revision"], 2);
+    let changed = result["changed"].as_array().unwrap();
+    assert_eq!(changed.len(), 1, "{result}");
+    assert_eq!(changed[0]["id"], fp);
+    assert_eq!(changed[0]["deleted"], false);
+    assert!(set.items.iter().any(|i| i.id == fp && !i.deleted));
+    assert!(!visible(&ws));
+    assert_eq!(fields(&ws), listed);
+    // Hidden already, it is no change.
+    let (again, _) = execute(
+        &mut ws,
+        command(json!({"command": "delete_items", "ids": [mpn]})),
+    )
+    .unwrap();
+    assert_eq!(again["revision"], 2);
     undo(&mut ws);
-    assert_eq!(state(&ws), added);
+    assert!(visible(&ws));
+    assert_eq!(state(&ws), before);
+    redo(&mut ws);
+    assert!(!visible(&ws));
 }
 
 #[test]

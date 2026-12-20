@@ -432,7 +432,7 @@ export type Courtyard = {
 };
 
 /**
- * Delete items by UUID, footprint reference or `REF.PAD`. A pad or field leaves its footprint, which changes; mandatory fields can't go. One undo step. Returns `revision`, `changed`. Errors: `not_found`, `invalid_argument` (mandatory field, locked item: unlock first, or use `include_locked`), `unsupported` (tuning pattern).
+ * Delete items by UUID, footprint reference or `REF.PAD`. A pad leaves its footprint, which changes; a field is hidden, and mandatory fields can't go. One undo step. Returns `revision`, `changed`. Errors: `not_found`, `invalid_argument` (mandatory field, locked item: unlock first, or use `include_locked`), `unsupported` (tuning pattern).
  */
 export type DeleteItemsCommand = {
   /**
