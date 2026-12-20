@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, and a pasted footprint loses its path), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values) @ 2608f6001b
-// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, and a constraint member none has is refused, as the board can't hold it dangling. A pasted zone keeps its name, where paste makes it unique. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet.
+// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, and a constraint member none has is refused, as the board can't hold it dangling. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `set_properties` and `add_items`: the changes that setting properties on items, or adding
@@ -10,13 +10,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use lf_board::eda_text::is_stroke_font_name;
 use lf_board::padstack::is_back_layer;
 use lf_board::{
-    Arc, Board, BoardItem, EdaText, HorizAlign, ItemId, Kiid, LAYER_CLASS_COUNT, LayerClass,
-    NetClass, PcbLayerId, ProjectSettings, Shape, Text, Track, VertAlign, Via,
+    Arc, Board, BoardChild, BoardItem, EdaText, HorizAlign, ItemId, Kiid, LAYER_CLASS_COUNT,
+    LayerClass, NetClass, PcbLayerId, ProjectSettings, Shape, Text, Track, VertAlign, Via,
 };
 use lf_commit::Change;
 use lf_geom::{Vector2I, mm_to_iu};
 use lf_inspect::{ResolvedFrame, pad_by_ref};
-use lf_pcb_io::item_from_node_in;
+use lf_pcb_io::{fill_footprint_embedded_data, item_from_node_in};
 use lf_props::{
     Linked, PropError, PropValue, PropertyDesc, check_pad, footprint_children, kind_name,
     parse_value, ported, table_of,
@@ -435,8 +435,9 @@ fn stage_add(
     if request.items.is_empty() {
         return Err(ApiError::invalid("give the items to add in items"));
     }
-    // The pasted texts, each read once, then given new UUIDs together, so an item that names
-    // another of the call's items by UUID (a group's member) names its new UUID.
+    // The pasted texts, each read once. Each then gets new UUIDs of its own, so two copies of
+    // one text are two items, and an item that names another of the call's items by UUID (a
+    // group's member) names its new UUID.
     let mut nodes: Vec<Option<Node>> = Vec::with_capacity(request.items.len());
     for (n, item) in request.items.iter().enumerate() {
         nodes.push(match item {
@@ -454,16 +455,36 @@ fn stage_add(
             NewItem::Kind { .. } => None,
         });
     }
-    let mut renamed: HashMap<Kiid, Kiid> = HashMap::new();
-    for node in nodes.iter().flatten() {
-        collect_uuids(node, &mut renamed)?;
+    let mut own: Vec<Renamed> = Vec::with_capacity(nodes.len());
+    for node in &mut nodes {
+        let mut renamed = Renamed::new();
+        if let Some(node) = node {
+            new_uuids(node, &mut renamed)?;
+        }
+        own.push(renamed);
+    }
+    // Each old UUID with the new UUID of the one item that defines it, or `None` when two or
+    // more of the call's items do.
+    let mut call: Renamed = Renamed::new();
+    for renamed in &own {
+        for (old, new) in renamed {
+            call.entry(old.clone())
+                .and_modify(|seen| *seen = None)
+                .or_insert(*new);
+        }
     }
     for (n, node) in nodes.iter_mut().enumerate() {
         if let Some(node) = node {
-            rename_uuids(node, &renamed)
+            let names = Names {
+                own: &own[n],
+                call: &call,
+            };
+            rename_members(node, &names)
                 .map_err(|e| ApiError::invalid(format!("items[{n}]: {e}")))?;
         }
     }
+    // Zone names already taken, read only when a named zone is pasted.
+    let mut zone_names: Option<HashSet<String>> = None;
 
     let mut staged = StagedAdd::default();
     let mut cx = Context {
@@ -510,7 +531,23 @@ fn stage_add(
         ) {
             return Err(ApiError::invalid(format!("{given}: {IN_FOOTPRINT}")));
         }
-        for (id, mut item) in tree {
+        for (at, (id, mut item)) in tree.into_iter().enumerate() {
+            if at == 0 {
+                match &mut item {
+                    // `placeBoardItems`: a pasted zone doesn't reuse a name already on the board
+                    // (`BOARD::GetUniqueZoneName`).
+                    BoardItem::Zone(zone) if !zone.name.is_empty() => {
+                        let taken = zone_names.get_or_insert_with(|| board_zone_names(cx.board));
+                        zone.name = unique_zone_name(&zone.name, taken);
+                    }
+                    // As `ItemTree::insert_into`: the board file holds an embedded file's data
+                    // once, so a footprint's file of the same name as the board's takes its data.
+                    BoardItem::Footprint(fp) => {
+                        fill_footprint_embedded_data(&cx.board.embedded_files, fp);
+                    }
+                    _ => {}
+                }
+            }
             if outline_text_without_cache(&item) {
                 return Err(ApiError::unsupported(format!(
                     "{given}: a {} in an outline font needs its render cache until text layout \
@@ -519,7 +556,8 @@ fn stage_add(
                 )));
             }
             // A key another item holds, as its key or as its UUID, can't be written for a
-            // second item. New keys are random, so this doesn't happen.
+            // second item. Every UUID the text gives is replaced by a random one and the keys
+            // made up for items without one start from a random seed, so no input does this.
             let index = cx.board.index();
             if cx.board.item(&id).is_some()
                 || !index.with_file_uuid(&id).is_empty()
@@ -544,21 +582,59 @@ fn stage_add(
     Ok(staged)
 }
 
-/// Gives every `(uuid ...)` and `(tstamp ...)` in `node` a new UUID, in the order they come.
-/// A UUID given twice keeps one new UUID.
-fn collect_uuids(node: &Node, renamed: &mut HashMap<Kiid, Kiid>) -> Result<(), ApiError> {
+/// Old UUIDs, as text in their usual form, with the new UUID each takes: `None` for one given
+/// by more than one item, which a member can't name.
+type Renamed = HashMap<String, Option<Kiid>>;
+
+/// A UUID's text in its usual form, so a member names it however it is spelled.
+fn uuid_key(text: &str) -> String {
+    Kiid::parse(text).map_or_else(|| text.to_string(), |k| k.to_string())
+}
+
+/// `ResetUuid` for one pasted item and everything in it: every `(uuid ...)` and
+/// `(tstamp ...)` gets a new UUID of its own, even one the text gives twice. Notes in `renamed`
+/// the new UUID of each old one.
+fn new_uuids(node: &mut Node, renamed: &mut Renamed) -> Result<(), ApiError> {
+    let uuid = matches!(node.head(), Some("uuid" | "tstamp"));
     if let Node::List(children) = node {
-        if matches!(node.head(), Some("uuid" | "tstamp"))
-            && let Some(old) = children.get(1).and_then(atom).and_then(Kiid::parse)
-            && !renamed.contains_key(&old)
-        {
-            renamed.insert(old, fresh_kiid()?);
+        if uuid {
+            if let Some(old) = children.get(1).and_then(atom).map(uuid_key) {
+                let new = fresh_kiid()?;
+                renamed
+                    .entry(old)
+                    .and_modify(|seen| *seen = None)
+                    .or_insert(Some(new));
+                children[1] = Node::Str(new.to_string());
+            }
+            return Ok(());
         }
         for child in children {
-            collect_uuids(child, renamed)?;
+            new_uuids(child, renamed)?;
         }
     }
     Ok(())
+}
+
+/// The new UUIDs a member of one pasted item can name: its own item's first, then those of
+/// the call's other items.
+struct Names<'a> {
+    own: &'a Renamed,
+    call: &'a Renamed,
+}
+
+impl Names<'_> {
+    /// The new UUID of the item `old` names. `Ok(None)` when no item of the call has it.
+    fn of(&self, old: &str) -> Result<Option<Kiid>, String> {
+        let key = uuid_key(old);
+        match self.own.get(&key).or_else(|| self.call.get(&key)) {
+            Some(Some(new)) => Ok(Some(*new)),
+            Some(None) => Err(format!(
+                "a member names {old:?}, which more than one of the items has; give each item \
+                 its own UUID"
+            )),
+            None => Ok(None),
+        }
+    }
 }
 
 fn atom(node: &Node) -> Option<&str> {
@@ -568,22 +644,16 @@ fn atom(node: &Node) -> Option<&str> {
     }
 }
 
-/// `placeBoardItems` for one pasted item, after `ResetUuid`: each UUID becomes its new one,
-/// and so does each member a group, generator or constraint names (`RemapKIIDs`). A
+/// `placeBoardItems` for one pasted item, after its UUIDs are new: each member a group,
+/// generator or constraint names becomes the new UUID of that item (`RemapKIIDs`). A
 /// footprint's `path` goes (`SetPath( KIID_PATH() )`).
-fn rename_uuids(node: &mut Node, renamed: &HashMap<Kiid, Kiid>) -> Result<(), String> {
-    let new_of = |text: &str| Kiid::parse(text).and_then(|k| renamed.get(&k)).copied();
+fn rename_members(node: &mut Node, names: &Names) -> Result<(), String> {
     let head = node.head().map(str::to_string);
     let Node::List(children) = node else {
         return Ok(());
     };
     match head.as_deref() {
-        Some("uuid" | "tstamp") => {
-            if let Some(new) = children.get(1).and_then(atom).and_then(new_of) {
-                children[1] = Node::Str(new.to_string());
-            }
-            return Ok(());
-        }
+        Some("uuid" | "tstamp") => return Ok(()),
         Some("members") => {
             let mut kept = vec![children[0].clone()];
             for member in children.drain(1..) {
@@ -591,14 +661,14 @@ fn rename_uuids(node: &mut Node, renamed: &HashMap<Kiid, Kiid>) -> Result<(), St
                     // A group's or a generator's member: one no item of the call has is
                     // dropped, as `resolveGroups` drops one the clipboard lacks.
                     Node::Str(_) | Node::Symbol(_) | Node::Number(_) => {
-                        if let Some(new) = atom(&member).and_then(new_of) {
+                        if let Some(new) = names.of(atom(&member).unwrap_or(""))? {
                             kept.push(Node::Str(new.to_string()));
                         }
                     }
                     // A constraint's `(member "uuid" anchor ...)`.
                     Node::List(parts) => {
                         let old = parts.get(1).and_then(atom).unwrap_or("");
-                        let Some(new) = new_of(old) else {
+                        let Some(new) = names.of(old)? else {
                             return Err(format!(
                                 "a constraint names {old:?}, which none of the items has"
                             ));
@@ -615,10 +685,58 @@ fn rename_uuids(node: &mut Node, renamed: &HashMap<Kiid, Kiid>) -> Result<(), St
         Some("footprint") => children.retain(|c| c.head() != Some("path")),
         _ => {}
     }
+    let members = |children: &[Node]| {
+        children
+            .iter()
+            .filter(|c| c.head() == Some("members"))
+            .map(|c| c.children().len())
+            .sum::<usize>()
+    };
+    let had = members(children);
     for child in children.iter_mut() {
-        rename_uuids(child, renamed)?;
+        rename_members(child, names)?;
+    }
+    // A generator is made of its members: with all of them outside the call, there is
+    // nothing to add.
+    if head.as_deref() == Some("generated") && had > 0 && members(children) == 0 {
+        return Err("a generator needs its members in the same call".to_string());
     }
     Ok(())
+}
+
+/// The names of the board's zones, as `BOARD::GetUniqueZoneName` looks them up.
+fn board_zone_names(board: &Board) -> HashSet<String> {
+    board
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            BoardChild::Item(id) => match board.item(id) {
+                Some(BoardItem::Zone(zone)) if !zone.name.is_empty() => Some(zone.name.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// `BOARD::MakeUniqueZoneName`: `base` when no zone has it, else `root_1`, `root_2`, and so on,
+/// where `root` is `base` without a trailing `_<digits>`.
+fn unique_zone_name(base: &str, taken: &HashSet<String>) -> String {
+    if !taken.contains(base) {
+        return base.to_string();
+    }
+    let root = match base.rsplit_once('_') {
+        Some((root, suffix))
+            if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            root
+        }
+        _ => base,
+    };
+    (1..)
+        .map(|i| format!("{root}_{i}"))
+        .find(|name| !taken.contains(name))
+        .unwrap_or_else(|| base.to_string())
 }
 
 /// The kinds `add_items` makes from properties.

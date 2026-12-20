@@ -462,3 +462,185 @@ fn add_items_goes_in_a_batch() {
     assert_eq!(e.code, ErrorCode::BatchFailed, "{e:?}");
     assert_eq!(item_count(&ws), before);
 }
+
+/// A line on F.SilkS with the UUID `id`, at height `y`.
+fn silk_line(id: &str, y: f64) -> String {
+    format!(
+        "(gr_line (start 100 {y}) (end 110 {y}) (stroke (width 0.1) (type solid)) \
+         (layer \"F.SilkS\") (uuid \"{id}\"))"
+    )
+}
+
+/// The key of every item an added item holds, itself first.
+fn keys_of(board: &Board, id: &Kiid) -> Vec<Kiid> {
+    let mut keys = vec![*id];
+    keys.extend(Board::referenced_ids(board.item(id).unwrap()));
+    keys
+}
+
+#[test]
+fn the_same_text_twice_adds_two_items() {
+    let mut ws = opened("the_same_text_twice_adds_two_items");
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/demos/ecc83/ecc83-pp.kicad_pcb"),
+    )
+    .unwrap();
+    let footprint = footprint_text(&source, "C2");
+    let via = "(via (at 20 25) (size 0.8) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") \
+               (uuid \"cccccccc-0000-4000-8000-000000000001\"))";
+    let items_before = item_count(&ws);
+    let result = run(
+        &mut ws,
+        command(json!({
+            "command": "add_items",
+            "items": [{"sexpr": via}, {"sexpr": via}, {"sexpr": footprint}, {"sexpr": footprint}],
+            "create_nets": true,
+        })),
+    )
+    .unwrap();
+    let ids: Vec<Kiid> = added(&result)
+        .iter()
+        .map(|s| Kiid::parse(s).unwrap())
+        .collect();
+    assert_eq!(ids.len(), 4);
+    let board = &ws.documents()[0].board;
+    let mut all: Vec<Kiid> = ids.iter().flat_map(|id| keys_of(board, id)).collect();
+    let count = all.len();
+    assert!(count > 6, "two vias and two footprints with their children");
+    assert_eq!(item_count(&ws), items_before + count);
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), count, "every key is distinct");
+    for key in &all {
+        assert_eq!(board.item(key).unwrap().file_uuid(), Some(*key));
+    }
+}
+
+#[test]
+fn a_group_naming_a_duplicated_uuid_is_refused() {
+    let mut ws = opened("a_group_naming_a_duplicated_uuid_is_refused");
+    let a = "dddddddd-0000-4000-8000-000000000001";
+    let group = format!(
+        "(group \"pair\" (uuid \"dddddddd-0000-4000-8000-000000000003\") (members \"{a}\"))"
+    );
+    let line = silk_line(a, 80.0);
+    let e = add(
+        &mut ws,
+        json!([{"sexpr": line}, {"sexpr": line}, {"sexpr": group}]),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    assert!(e.message.contains(a), "{e:?}");
+    assert_eq!(revision(&ws), 0, "nothing was applied");
+}
+
+#[test]
+fn a_group_member_outside_the_call_is_dropped() {
+    let mut ws = opened("a_group_member_outside_the_call_is_dropped");
+    let a = "eeeeeeee-0000-4000-8000-000000000001";
+    let elsewhere = "eeeeeeee-0000-4000-8000-000000000002";
+    let group = format!(
+        "(group \"pair\" (uuid \"eeeeeeee-0000-4000-8000-000000000003\") \
+         (members \"{a}\" \"{elsewhere}\"))"
+    );
+    let result = add(
+        &mut ws,
+        json!([{"sexpr": silk_line(a, 80.0)}, {"sexpr": group}]),
+    )
+    .unwrap();
+    let ids: Vec<Kiid> = added(&result)
+        .iter()
+        .map(|s| Kiid::parse(s).unwrap())
+        .collect();
+    let Some(BoardItem::Group(g)) = ws.documents()[0].board.item(&ids[1]) else {
+        panic!("a group");
+    };
+    assert_eq!(g.members, [ids[0]]);
+}
+
+#[test]
+fn a_constraint_member_outside_the_call_is_refused() {
+    let mut ws = opened("a_constraint_member_outside_the_call_is_refused");
+    let constraint = "(constraint (type horizontal) \
+                      (uuid \"ffffffff-0000-4000-8000-000000000003\") \
+                      (members (member \"ffffffff-0000-4000-8000-000000000001\" whole)))";
+    let e = add(&mut ws, json!([{ "sexpr": constraint }])).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    assert!(e.message.contains("none of the items has"), "{e:?}");
+    assert_eq!(revision(&ws), 0);
+}
+
+#[test]
+fn a_generator_without_its_members_is_refused() {
+    let mut ws = opened("a_generator_without_its_members_is_refused");
+    let generator = "(generated (uuid \"abababab-0000-4000-8000-000000000003\") \
+                     (type tuning_pattern) (name \"Tuning Pattern\") (layer \"F.Cu\") \
+                     (members \"abababab-0000-4000-8000-000000000001\"))";
+    let e = add(&mut ws, json!([{ "sexpr": generator }])).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    assert!(
+        e.message
+            .contains("a generator needs its members in the same call"),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_lone_field_text_or_table_cell_is_invalid() {
+    let mut ws = opened("a_lone_field_text_or_table_cell_is_invalid");
+    for sexpr in [
+        "(property \"Reference\" \"R1\" (at 0 0 0) (layer \"F.SilkS\"))",
+        "(fp_text reference \"R1\" (at 0 0) (layer \"F.SilkS\"))",
+        "(table_cell \"x\" (start 0 0) (end 1 1) (layer \"F.SilkS\"))",
+    ] {
+        let e = add(&mut ws, json!([{ "sexpr": sexpr }])).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+        assert!(
+            e.message
+                .contains("items inside a footprint are made in the footprint editor"),
+            "{e:?}"
+        );
+    }
+    assert_eq!(revision(&ws), 0);
+}
+
+#[test]
+fn a_pasted_zone_takes_a_name_no_zone_has() {
+    let mut ws = opened("a_pasted_zone_takes_a_name_no_zone_has");
+    let zone = |name: &str, id: &str| {
+        format!(
+            "(zone (net 0) (net_name \"\") (layer \"F.Cu\") (uuid \"{id}\") (name \"{name}\") \
+             (hatch edge 0.5) (connect_pads (clearance 0.5)) (min_thickness 0.25) \
+             (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) \
+             (polygon (pts (xy 10 10) (xy 20 10) (xy 20 20) (xy 10 20))))"
+        )
+    };
+    let first = add(
+        &mut ws,
+        json!([{"sexpr": zone("pour", "acacacac-0000-4000-8000-000000000001")}]),
+    )
+    .unwrap();
+    let second = add(
+        &mut ws,
+        json!([{"sexpr": zone("pour", "acacacac-0000-4000-8000-000000000002")}]),
+    )
+    .unwrap();
+    let third = add(
+        &mut ws,
+        json!([{"sexpr": zone("pour_1", "acacacac-0000-4000-8000-000000000003")}]),
+    )
+    .unwrap();
+    let board = &ws.documents()[0].board;
+    let name = |result: &Value| match board.item(&Kiid::parse(&added(result)[0]).unwrap()) {
+        Some(BoardItem::Zone(z)) => z.name.clone(),
+        _ => panic!("a zone"),
+    };
+    assert_eq!(name(&first), "pour");
+    assert_eq!(name(&second), "pour_1");
+    assert_eq!(
+        name(&third),
+        "pour_2",
+        "the root counts on, as foo_1 -> foo_2"
+    );
+}
