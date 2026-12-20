@@ -1078,6 +1078,7 @@ name = "lf-connectivity"
 version = "0.0.0"
 dependencies = [
  "lf-board",
+ "lf-commit",
  "lf-conformance",
  "lf-geom",
  "lf-pcb-io",
