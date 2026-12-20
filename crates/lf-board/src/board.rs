@@ -7,6 +7,7 @@ use std::fmt;
 
 use lf_sexpr::Node;
 
+use crate::board_index::{IndexCell, holds_links};
 use crate::{
     Arena, BoardDesignSettings, BoardItem, EmbeddedFile, ItemId, LayerTable, NetInfo, PageInfo,
     TitleBlock,
@@ -129,6 +130,8 @@ pub struct Board {
     pub embedded_files: BTreeMap<String, EmbeddedFile>,
     pub children: Vec<BoardChild>,
     items: Arena,
+    /// Who owns and who names each item: see [`Board::index`].
+    pub(crate) index: IndexCell,
 }
 
 impl Board {
@@ -147,6 +150,7 @@ impl Board {
             embedded_files: BTreeMap::new(),
             children: Vec::new(),
             items: Arena::new(),
+            index: IndexCell::default(),
         }
     }
 
@@ -174,14 +178,28 @@ impl Board {
     }
 
     /// The item under an ID, for editing in place.
+    ///
+    /// Taking a footprint, group, generator or constraint here drops the indices
+    /// ([`Board::index`]), to be built again when next asked for, as its links may change.
+    /// Other items have only their file UUID as a link: change that with
+    /// [`Board::replace_item`], which the indices see.
     pub fn item_mut(&mut self, id: &ItemId) -> Option<&mut BoardItem> {
-        self.items.get_mut(id)
+        let item = self.items.get_mut(id)?;
+        if holds_links(item) {
+            self.index.forget();
+        }
+        Some(item)
     }
 
     /// Swaps the item under an existing ID and returns the old one. Gives `None`, and changes
     /// nothing, when no item has that ID.
     pub fn replace_item(&mut self, id: &ItemId, item: BoardItem) -> Option<BoardItem> {
-        self.items.replace(id, item)
+        let old = self.items.replace(id, item)?;
+        self.index.removed(id, &old);
+        if let Some(new) = self.items.get(id) {
+            self.index.added(id, new);
+        }
+        Some(old)
     }
 
     /// Adds a top-level item: it goes into the arena and onto the end of `children`.
@@ -196,13 +214,17 @@ impl Board {
     pub fn add_owned_item(&mut self, id: ItemId, item: BoardItem) -> Result<(), BoardError> {
         self.items
             .insert(id, item)
-            .map_err(|_| BoardError::DuplicateId(id))
+            .map_err(|_| BoardError::DuplicateId(id))?;
+        if let Some(item) = self.items.get(&id) {
+            self.index.added(&id, item);
+        }
+        Ok(())
     }
 
     /// Removes an item from the arena and, if it is a top-level child, from `children`. The
     /// owner of an owned item must drop its own reference.
     pub fn remove_item(&mut self, id: &ItemId) -> Option<BoardItem> {
-        let item = self.items.remove(id)?;
+        let item = self.remove_owned_item(id)?;
         self.children
             .retain(|c| !matches!(c, BoardChild::Item(i) if i == id));
         Some(item)
@@ -211,19 +233,29 @@ impl Board {
     /// Removes an item from the arena only, leaving `children` as it is: for an owned item, or
     /// for a caller that fixes `children` itself.
     pub fn remove_owned_item(&mut self, id: &ItemId) -> Option<BoardItem> {
-        self.items.remove(id)
+        let item = self.items.remove(id)?;
+        self.index.removed(id, &item);
+        Some(item)
     }
 
-    /// Removes several items as [`Board::remove_item`] does, with one pass over `children`
-    /// rather than one per item. IDs no item has are skipped.
+    /// Removes several items as [`Board::remove_item`] does. For more than a few, `children`
+    /// is passed over once rather than searched for each. IDs no item has are skipped.
     pub fn remove_items(&mut self, ids: &[ItemId]) {
+        /// Up to this many, searching for each costs less than looking every child up in a set.
+        const FEW: usize = 8;
         let mut gone = std::collections::HashSet::with_capacity(ids.len());
         for id in ids {
-            if self.items.remove(id).is_some() {
+            if self.remove_owned_item(id).is_some() {
                 gone.insert(*id);
             }
         }
-        if !gone.is_empty() {
+        if gone.len() <= FEW {
+            for id in &gone {
+                if let Some(at) = self.child_position(id) {
+                    self.children.remove(at);
+                }
+            }
+        } else {
             self.children
                 .retain(|c| !matches!(c, BoardChild::Item(i) if gone.contains(i)));
         }
