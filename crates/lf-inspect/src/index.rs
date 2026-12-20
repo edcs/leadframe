@@ -402,10 +402,10 @@ impl Inspector {
     fn reindex(&mut self, board: &Board, ids: &[ItemId]) {
         let mut footprints: FxHashSet<ItemId> = FxHashSet::default();
         let mut top_level: FxHashSet<ItemId> = FxHashSet::default();
-        // Whether the visit order must be worked out again from the board: when a footprint
-        // that keeps its place gains or loses children. Items that come or go on their own
-        // are put in or taken out of it where they belong.
-        let mut reorder = false;
+        // The footprints that keep their place but gain or lose children, each with the
+        // children it had: their blocks of the visit order are put together again in place.
+        // Items that come or go on their own are put in or taken out of it where they belong.
+        let mut regrown: Vec<(ItemId, Vec<ItemId>)> = Vec::new();
         let mut unknown = Vec::new();
         // The children of footprints that left the board.
         let mut gone_children = Vec::new();
@@ -462,17 +462,13 @@ impl Inspector {
                 }
                 self.compute_footprint(board, &page, fp_id, fp);
                 // A new footprint is put in the order whole, below.
-                if self.rank.contains_key(fp_id)
-                    && self
-                        .children
-                        .get(fp_id)
-                        .map_or(!before.is_empty(), |now| *now != before)
-                {
-                    reorder = true;
-                }
+                let now = self.children.get(fp_id).cloned().unwrap_or_default();
                 self.place(fp_id);
-                for child in self.children.get(fp_id).cloned().unwrap_or_default() {
-                    self.place(&child);
+                for child in &now {
+                    self.place(child);
+                }
+                if self.rank.contains_key(fp_id) && now != before {
+                    regrown.push((*fp_id, before));
                 }
             } else {
                 gone_children.extend(before);
@@ -499,9 +495,68 @@ impl Inspector {
                 self.place(&id);
             }
         }
-        if reorder || !self.follow_order(board, ids, &gone_children) {
+        let in_place = regrown
+            .iter()
+            .all(|(fp, before)| self.regrow_block(board, fp, before));
+        if !in_place || !self.follow_order(board, ids, &gone_children) {
             self.rebuild_order(board);
         }
+    }
+
+    /// Puts the block of a footprint that keeps its place, whose children were `before`,
+    /// together again in the visit order as [`Inspector::rebuild_order`] would: in place of
+    /// its old block, ranked between that block's neighbours. False when it can't, and the
+    /// order must be worked out again: the old block isn't one run of the order, an item of
+    /// the new block has a place elsewhere, or there is no room between the ranks.
+    fn regrow_block(&mut self, board: &Board, fp_id: &ItemId, before: &[ItemId]) -> bool {
+        let Some(BoardItem::Footprint(fp)) = board.item(fp_id) else {
+            return false;
+        };
+        let old: FxHashSet<ItemId> = before
+            .iter()
+            .chain(std::iter::once(fp_id))
+            .filter(|k| self.rank.contains_key(*k))
+            .copied()
+            .collect();
+        let Some(start) = old.iter().map(|k| self.place_of(k)).min() else {
+            return false;
+        };
+        let end = start + old.len();
+        if self.visit.len() < end || !self.visit[start..end].iter().all(|k| old.contains(k)) {
+            return false;
+        }
+        let mut seen = FxHashSet::default();
+        let block: Vec<ItemId> = visit_block(fp_id, fp)
+            .into_iter()
+            .filter(|k| board.item(k).is_some() && seen.insert(*k))
+            .collect();
+        if block
+            .iter()
+            .any(|k| self.rank.contains_key(k) && !old.contains(k))
+        {
+            return false;
+        }
+        let count = block.len() as u64 + 1;
+        let low = start
+            .checked_sub(1)
+            .and_then(|at| self.rank.get(&self.visit[at]).copied())
+            .unwrap_or(0);
+        let high = match self.visit.get(end) {
+            Some(k) => self.rank.get(k).copied().unwrap_or(0),
+            None => low.saturating_add(RANK_GAP.saturating_mul(count)),
+        };
+        let step = high.saturating_sub(low) / count;
+        if step == 0 {
+            return false;
+        }
+        for k in &old {
+            self.rank.remove(k);
+        }
+        for (n, k) in block.iter().enumerate() {
+            self.rank.insert(*k, low + step * (n as u64 + 1));
+        }
+        self.visit.splice(start..end, block);
+        true
     }
 
     /// Takes the items that left the board out of the visit order, and puts those that came

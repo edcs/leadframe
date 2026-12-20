@@ -527,6 +527,74 @@ fn added_and_removed_items_keep_the_visit_order() {
     assert_eq!(ours, fresh.find(&board, &q, &frame).unwrap());
 }
 
+/// A pad from the middle of a footprint and one of its fields leave it and come back, each
+/// change its own update; the index splices them out of and into the footprint's block of the
+/// visit order, and matches a fresh one each time.
+#[test]
+fn removed_and_restored_pads_and_fields_keep_the_visit_order() {
+    let mut board = pic_programmer();
+    let mut inspector = Inspector::new(&board, NetSettings::default());
+    let q = Query {
+        limit: Some(10_000),
+        ..Query::default()
+    };
+    let check = |inspector: &Inspector, board: &Board, what: &str| {
+        let frame = Frame::default().resolve(board);
+        let fresh = Inspector::new(board, NetSettings::default());
+        assert_eq!(
+            inspector.find(board, &q, &frame).unwrap(),
+            fresh.find(board, &q, &frame).unwrap(),
+            "{what}"
+        );
+    };
+    let (fp_id, pads, fields) = board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) if fp.pads.len() >= 3 && fp.fields.len() >= 3 => {
+                Some((*id, fp.pads.clone(), fp.fields.clone()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    fn footprint<'a>(board: &'a mut Board, id: &ItemId) -> &'a mut lf_board::Footprint {
+        match board.item_mut(id) {
+            Some(BoardItem::Footprint(fp)) => fp,
+            _ => panic!("the footprint"),
+        }
+    }
+
+    let pad = pads[pads.len() / 2];
+    let at = pads.len() / 2;
+    footprint(&mut board, &fp_id).pads.remove(at);
+    let pad_item = board.remove_owned_item(&pad).unwrap();
+    inspector.update(&board, &lf_board::Flashing::default(), &[pad, fp_id]);
+    check(&inspector, &board, "a pad removed");
+
+    let field = fields[fields.len() - 1];
+    footprint(&mut board, &fp_id).fields.pop();
+    let field_item = board.remove_owned_item(&field).unwrap();
+    inspector.update(&board, &lf_board::Flashing::default(), &[field]);
+    check(&inspector, &board, "a field removed");
+
+    board.add_owned_item(pad, pad_item).unwrap();
+    footprint(&mut board, &fp_id).pads.insert(at, pad);
+    inspector.update(&board, &lf_board::Flashing::default(), &[pad, fp_id]);
+    check(&inspector, &board, "the pad restored");
+
+    board.add_owned_item(field, field_item).unwrap();
+    footprint(&mut board, &fp_id).fields.push(field);
+    inspector.update(&board, &lf_board::Flashing::default(), &[field]);
+    check(&inspector, &board, "the field restored");
+    assert!(
+        inspector
+            .find(&board, &q, &Frame::default().resolve(&board))
+            .unwrap()
+            .items
+            .iter()
+            .any(|i| i.id == pad.to_string())
+    );
+}
+
 /// Tracks put one after another at one place in the board's list, each update its own, run
 /// out of room between two ranks; the index then works the order out again and still matches
 /// a fresh one.

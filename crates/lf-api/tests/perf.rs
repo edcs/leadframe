@@ -6,7 +6,8 @@
 //! it to the history (the generated tables are refreshed after it) and updates the query index,
 //! must take a median of under 5 ms. A scan of every item in either step costs most of that
 //! on this board. Setting one property of one item must take a median of under 50 ms, and adding
-//! one track through `add_items` or deleting one through `delete_items` under 5 ms. Run them with
+//! one track through `add_items`, deleting one through `delete_items`, and deleting one pad and
+//! undoing that, under 5 ms. Run them with
 //! `cargo test --release -p lf-api --test perf -- --ignored`.
 
 #![cfg(not(target_arch = "wasm32"))]
@@ -350,5 +351,66 @@ fn delete_items_one_track_vcu118() {
     assert!(
         median < CEILING_MS,
         "deleting one track took a median of {median:.3} ms, over {CEILING_MS} ms"
+    );
+}
+
+/// Deleting one pad of VCU118 through `delete_items`, by `REF.PAD`, and undoing it, each take a
+/// median of under the move limit: the pad leaves its footprint, and comes back, without the
+/// query index working out the whole visit order again.
+#[test]
+#[ignore = "a timing test: run it in a release build"]
+fn delete_items_one_pad_vcu118() {
+    let (_scratch, mut ws) = opened_vcu118("perf-delete-pad");
+    let nets: Command =
+        serde_json::from_value(json!({"command": "list_nets", "net": "GND"})).unwrap();
+    let (gnd, _) = ws.execute(Envelope::new(nets), origin()).unwrap();
+    let refs: Vec<String> = gnd["nets"][0]["pad_refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap().to_string())
+        .collect();
+    // A pad from the middle of the list, as a footprint's other pads sit on either side of it;
+    // the first after it that can be deleted.
+    let delete = |pad: &str| -> Command {
+        serde_json::from_value(json!({"command": "delete_items", "ids": [pad]})).unwrap()
+    };
+    let pad = refs[refs.len() / 2..]
+        .iter()
+        .find(|pad| {
+            let ok = ws.execute(Envelope::new(delete(pad)), origin()).is_ok();
+            if ok {
+                ws.execute(Envelope::new(Command::Undo), origin()).unwrap();
+            }
+            ok
+        })
+        .expect("a pad on GND that can be deleted")
+        .clone();
+    let mut deletes = Vec::new();
+    let mut undos = Vec::new();
+    // One warm-up, then 50.
+    for _ in 0..51 {
+        let start = Instant::now();
+        let (result, _) = ws.execute(Envelope::new(delete(&pad)), origin()).unwrap();
+        deletes.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(result["changed"][0]["kind"], "footprint", "{result}");
+        let start = Instant::now();
+        ws.execute(Envelope::new(Command::Undo), origin()).unwrap();
+        undos.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    let median = |times: &mut Vec<f64>| {
+        let mut times = times.split_off(1);
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    };
+    let (delete, undo) = (median(&mut deletes), median(&mut undos));
+    println!("VCU118 delete_items of one pad ({pad}): {delete:.3} ms median, undo {undo:.3} ms");
+    assert!(
+        delete < CEILING_MS,
+        "deleting one pad took a median of {delete:.3} ms, over {CEILING_MS} ms"
+    );
+    assert!(
+        undo < CEILING_MS,
+        "undoing a pad's delete took a median of {undo:.3} ms, over {CEILING_MS} ms"
     );
 }
