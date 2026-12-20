@@ -9,7 +9,6 @@
 
 pub mod chain;
 mod distance;
-pub mod frame;
 pub mod geometry;
 pub mod hit;
 pub mod image_decode;
@@ -21,6 +20,9 @@ pub mod outline;
 pub mod properties;
 pub mod query;
 pub mod select;
+
+/// Coordinate frames, which live with the property tables that read and write in them.
+pub use lf_props::frame;
 
 pub use frame::{BoxMm, Frame, FrameError, Origin, PointMm, ResolvedFrame};
 pub use geometry::{

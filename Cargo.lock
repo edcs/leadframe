@@ -1102,6 +1102,7 @@ dependencies = [
  "lf-connectivity",
  "lf-geom",
  "lf-pcb-io",
+ "lf-props",
  "rustc-hash 2.1.4",
  "schemars",
  "serde",
@@ -1118,6 +1119,19 @@ dependencies = [
  "ruzstd",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "lf-props"
+version = "0.0.0"
+dependencies = [
+ "lf-board",
+ "lf-geom",
+ "lf-pcb-io",
+ "schemars",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
