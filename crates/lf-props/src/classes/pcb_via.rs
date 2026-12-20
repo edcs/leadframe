@@ -1,19 +1,23 @@
-// Ported from KiCad: pcbnew/pcb_track.cpp (TRACK_VIA_DESC: the PCB_VIA part with its validators, PCB_VIA::ValidateViaParameters, SetTopLayer, SetBottomLayer, TopLayer, BottomLayer), pcbnew/pcb_track.h (PCB_VIA::SetViaType, SetFrontWidth, GetFrontWidth, SetDrill, SetIsNotFree, GetIsNotFree) @ 2608f6001b
-// Deliberate differences: `SanitizeLayers` (`Via::sanitize_layers`) doesn't sanitize the secondary and tertiary (backdrill) drills while backdrill is pending. A validator's refusal is the setter's `BadValue`, with KiCad's message; the backdrill checks are left out with the backdrill properties. The net class's drill is the board's default class's (see `Via::drill_value`). Tenting, covering, plugging, capping, filling, backdrill and post-machining are left out (see desc_pending.toml).
+// Ported from KiCad: pcbnew/pcb_track.cpp (TRACK_VIA_DESC: the PCB_VIA part with its validators, PCB_VIA::ValidateViaParameters, SetTopLayer, SetBottomLayer, TopLayer, BottomLayer, the tenting, covering, plugging, capping and filling accessors, SanitizeLayers), pcbnew/pcb_track.h (PCB_VIA::SetViaType, SetFrontWidth, GetFrontWidth, SetDrill, SetIsNotFree, GetIsNotFree, the post-machining accessors) @ 2608f6001b
+// Deliberate differences: A validator's refusal is the setter's `BadValue`, with KiCad's message. The net class's drill is the board's default class's (see `Via::drill_value`). A post-machining mode the file leaves unknown reads as unset. The backdrill properties are shared with pads (see backdrill.rs), and `Bottom Backdrill Must-Cut` and `Top Backdrill Must-Cut` don't take `null`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `PCB_VIA`'s properties, and the via table.
 
+use lf_board::padstack::{DrillProps, PostMachiningMode, PostMachiningProps};
 use lf_board::{Board, BoardItem, ItemId, PcbLayerId, Via, ViaType};
 
-use crate::classes::{board_connected_item, board_item};
+use crate::classes::pad::{PM_MODES, POST_MACHINING_MODES, as_decidegrees, decidegrees};
+use crate::classes::{backdrill, board_connected_item, board_item};
 use crate::desc::{PropError, PropType, PropertyDesc};
 use crate::frame::ResolvedFrame;
-use crate::value::{PropValue, as_bool, as_text, length, size_iu};
+use crate::value::{PropValue, as_bool, as_text, choice, choice_name, length, size_iu};
 
 const CLASS: &str = "PCB_VIA";
 const BASIC: &str = board_item::BASIC;
 const VIA_GROUP: &str = "Via Properties";
+const BACKDRILL_GROUP: &str = "Backdrill";
+const POST_MACHINING_GROUP: &str = "Post-machining";
 
 /// `GEOMETRY_MIN_SIZE`: 0.001 mm.
 const GEOMETRY_MIN_SIZE: i32 = 1_000;
@@ -45,26 +49,25 @@ fn drill_value(board: &Board, via: &Via) -> i32 {
     via.drill_value((class.via_drill, class.microvia_drill))
 }
 
-/// `LSET::AllCuMask( count ).Contains( layer )`.
-fn in_stack(layer: PcbLayerId, copper_count: usize) -> bool {
-    if layer == PcbLayerId::F_CU || layer == PcbLayerId::B_CU {
-        return true;
-    }
-    if layer.0 < PcbLayerId::IN1_CU.0 {
-        return false;
-    }
-    let inner = (layer.0 - PcbLayerId::IN1_CU.0) / 2;
-    (inner as usize) < copper_count.saturating_sub(2)
+/// A backdrill as `ValidateViaParameters` takes it: its size, and the layers it starts and ends
+/// on.
+type Backdrill = (i32, PcbLayerId, PcbLayerId);
+
+/// The secondary or tertiary drill as the validators pass it: none when it has no size.
+fn backdrill_of(drill: &DrillProps) -> Option<Backdrill> {
+    (drill.size.x > 0).then_some((drill.size.x, drill.start, drill.end))
 }
 
-/// `PCB_VIA::ValidateViaParameters` for the primary drill: KiCad's message when the
-/// diameter, drill or layers don't make a via.
+/// `PCB_VIA::ValidateViaParameters`: KiCad's message when the diameter, drill, layers or
+/// backdrills don't make a via. `secondary` and `tertiary` are the backdrills a validator
+/// passes; the diameter's validator passes neither.
 fn validate(
     board: &Board,
     diameter: i32,
     drill: i32,
-    start: PcbLayerId,
-    end: PcbLayerId,
+    (start, end): (PcbLayerId, PcbLayerId),
+    secondary: Option<Backdrill>,
+    tertiary: Option<Backdrill>,
 ) -> Result<(), PropError> {
     let refuse = |m: &str| Err(PropError::BadValue(m.to_string()));
     if diameter < GEOMETRY_MIN_SIZE {
@@ -77,19 +80,34 @@ fn validate(
         return refuse("Via hole size must be smaller than via diameter");
     }
     let count = board.layers.copper_layer_count();
-    for layer in [start, end] {
+    let check_layer = |layer: PcbLayerId| {
         if layer == PcbLayerId::UNDEFINED {
-            continue;
+            return Ok(());
         }
         if !layer.is_copper() {
             return refuse("Via layer must be a copper layer.");
         }
-        if count > 0 && !in_stack(layer, count) {
+        if count > 0 && !layer.in_copper_stack(count) {
             return refuse("Via layer is outside the board stack.");
         }
-    }
+        Ok(())
+    };
+    check_layer(start)?;
+    check_layer(end)?;
     if start == end && start != PcbLayerId::UNDEFINED {
         return refuse("Via start layer and end layer cannot be the same");
+    }
+    for (backdrill, too_small) in [
+        (secondary, "Backdrill diameter is too small."),
+        (tertiary, "Tertiary backdrill diameter is too small."),
+    ] {
+        if let Some((size, backdrill_start, backdrill_end)) = backdrill {
+            if size < drill {
+                return refuse(too_small);
+            }
+            check_layer(backdrill_start)?;
+            check_layer(backdrill_end)?;
+        }
     }
     Ok(())
 }
@@ -131,8 +149,9 @@ fn set_diameter(
         board,
         diameter,
         drill,
-        via.padstack.drill.start,
-        via.padstack.drill.end,
+        (via.padstack.drill.start, via.padstack.drill.end),
+        None,
+        None,
     )?;
     via.set_width(PcbLayerId::F_CU, diameter);
     Ok(())
@@ -157,8 +176,9 @@ fn set_hole(
         board,
         via.width(PcbLayerId::F_CU),
         drill,
-        via.padstack.drill.start,
-        via.padstack.drill.end,
+        (via.padstack.drill.start, via.padstack.drill.end),
+        backdrill_of(&via.padstack.secondary_drill),
+        backdrill_of(&via.padstack.tertiary_drill),
     )?;
     via.set_drill(drill);
     Ok(())
@@ -183,21 +203,22 @@ fn set_top(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = board_item::parse_layer(&LAYER_TOP, board, &v, true)?;
+    let layer = board_item::parse_layer(&LAYER_TOP, board, &v, true, board_item::layer(item))?;
     let via = via_mut(item)?;
     let end = via.padstack.drill.end;
     validate(
         board,
         via.width(PcbLayerId::F_CU),
         drill_value(board, via),
-        layer,
-        end,
+        (layer, end),
+        backdrill_of(&via.padstack.secondary_drill),
+        None,
     )?;
     // `SetTopLayer`'s own refusal; `validate` has already refused equal ends, so this mirrors
     // KiCad rather than ever stopping anything.
     if layer != end {
         via.padstack.drill.start = layer;
-        via.sanitize_layers();
+        via.sanitize_layers(board.layers.copper_layer_count());
     }
     Ok(())
 }
@@ -210,20 +231,27 @@ fn set_bottom(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = board_item::parse_layer(&LAYER_BOTTOM, board, &v, true)?;
+    let layer = board_item::parse_layer(
+        &LAYER_BOTTOM,
+        board,
+        &v,
+        true,
+        via(item).map(|v| v.padstack.drill.end),
+    )?;
     let via = via_mut(item)?;
     let start = via.padstack.drill.start;
     validate(
         board,
         via.width(PcbLayerId::F_CU),
         drill_value(board, via),
-        start,
-        layer,
+        (start, layer),
+        backdrill_of(&via.padstack.secondary_drill),
+        None,
     )?;
     // `SetBottomLayer`'s own refusal, mirrored as `set_top`'s is.
     if layer != start {
         via.padstack.drill.end = layer;
-        via.sanitize_layers();
+        via.sanitize_layers(board.layers.copper_layer_count());
     }
     Ok(())
 }
@@ -243,7 +271,7 @@ fn get_type(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropV
 
 /// `SetViaType`, which sanitizes the layers: a through via goes from F.Cu to B.Cu.
 fn set_type(
-    _: &Board,
+    board: &Board,
     _: &ItemId,
     item: &mut BoardItem,
     v: PropValue,
@@ -263,9 +291,310 @@ fn set_type(
     })?;
     let via = via_mut(item)?;
     via.via_type = via_type;
-    via.sanitize_layers();
+    via.sanitize_layers(board.layers.copper_layer_count());
     Ok(())
 }
+
+// Tenting, covering, plugging, capping and filling: each is a choice between the board's
+// setting and a yes or a no, kept as an optional flag in the padstack.
+
+/// `ENUM_MAP<TENTING_MODE>`.
+pub const TENTING_MODES: &[&str] = &["From board stackup", "Tented", "Not tented"];
+/// `ENUM_MAP<COVERING_MODE>`.
+pub const COVERING_MODES: &[&str] = &["From board stackup", "Covered", "Not covered"];
+/// `ENUM_MAP<PLUGGING_MODE>`.
+pub const PLUGGING_MODES: &[&str] = &["From board stackup", "Plugged", "Not plugged"];
+/// `ENUM_MAP<CAPPING_MODE>`.
+pub const CAPPING_MODES: &[&str] = &["From board stackup", "Capped", "Not capped"];
+/// `ENUM_MAP<FILLING_MODE>`.
+pub const FILLING_MODES: &[&str] = &["From board stackup", "Filled", "Not filled"];
+const FLAGS: [Option<bool>; 3] = [None, Some(true), Some(false)];
+
+/// A getter and a setter for one of the padstack's optional flags, by its path.
+macro_rules! flag_accessors {
+    ($get:ident, $set:ident, $desc:ident, $names:ident, $($path:ident).+) => {
+        fn $get(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropValue {
+            via(item).map_or(PropValue::Unset, |v| {
+                choice_name($names, &FLAGS, &v.padstack.$($path).+)
+            })
+        }
+
+        fn $set(
+            _: &Board,
+            _: &ItemId,
+            item: &mut BoardItem,
+            v: PropValue,
+            _: &ResolvedFrame,
+        ) -> Result<(), PropError> {
+            let value = choice(&$desc, &FLAGS, &v)?;
+            via_mut(item)?.padstack.$($path).+ = value;
+            Ok(())
+        }
+    };
+}
+
+flag_accessors!(
+    get_front_tenting,
+    set_front_tenting,
+    FRONT_TENTING,
+    TENTING_MODES,
+    front_outer.has_solder_mask
+);
+flag_accessors!(
+    get_back_tenting,
+    set_back_tenting,
+    BACK_TENTING,
+    TENTING_MODES,
+    back_outer.has_solder_mask
+);
+flag_accessors!(
+    get_front_covering,
+    set_front_covering,
+    FRONT_COVERING,
+    COVERING_MODES,
+    front_outer.has_covering
+);
+flag_accessors!(
+    get_back_covering,
+    set_back_covering,
+    BACK_COVERING,
+    COVERING_MODES,
+    back_outer.has_covering
+);
+flag_accessors!(
+    get_front_plugging,
+    set_front_plugging,
+    FRONT_PLUGGING,
+    PLUGGING_MODES,
+    front_outer.has_plugging
+);
+flag_accessors!(
+    get_back_plugging,
+    set_back_plugging,
+    BACK_PLUGGING,
+    PLUGGING_MODES,
+    back_outer.has_plugging
+);
+flag_accessors!(
+    get_capping,
+    set_capping,
+    CAPPING,
+    CAPPING_MODES,
+    drill.is_capped
+);
+flag_accessors!(
+    get_filling,
+    set_filling,
+    FILLING,
+    FILLING_MODES,
+    drill.is_filled
+);
+
+// Backdrill: the properties are shared with pads (see backdrill.rs); the rules are the via's.
+
+/// `Backdrill Mode`'s rule: a through via, or any via that has a backdrill.
+fn has_backdrill_mode(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    via(item).is_some_and(|v| {
+        v.via_type == ViaType::Through
+            || v.padstack.backdrill_mode() != lf_board::BackdrillMode::NoBackdrill
+    })
+}
+
+fn has_bottom_backdrill(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    backdrill::has_side(item, false)
+}
+
+fn has_top_backdrill(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    backdrill::has_side(item, true)
+}
+
+// Post-machining of the front and the back.
+
+fn machining(v: &Via, front: bool) -> &PostMachiningProps {
+    if front {
+        &v.padstack.front_post_machining
+    } else {
+        &v.padstack.back_post_machining
+    }
+}
+
+fn machining_mut(item: &mut BoardItem, front: bool) -> Result<&mut PostMachiningProps, PropError> {
+    let v = via_mut(item)?;
+    Ok(if front {
+        &mut v.padstack.front_post_machining
+    } else {
+        &mut v.padstack.back_post_machining
+    })
+}
+
+fn machined(v: &Via, front: bool) -> Option<PostMachiningMode> {
+    machining(v, front).mode
+}
+
+fn machined_with_size(item: &BoardItem, front: bool) -> bool {
+    via(item).is_some_and(|v| {
+        matches!(
+            machined(v, front),
+            Some(PostMachiningMode::Counterbore | PostMachiningMode::Countersink)
+        )
+    })
+}
+
+fn machined_as(item: &BoardItem, front: bool, mode: PostMachiningMode) -> bool {
+    via(item).is_some_and(|v| machined(v, front) == Some(mode))
+}
+
+fn has_front_size(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    machined_with_size(item, true)
+}
+fn has_front_depth(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    machined_as(item, true, PostMachiningMode::Counterbore)
+}
+fn has_front_angle(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    machined_as(item, true, PostMachiningMode::Countersink)
+}
+fn has_back_size(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    machined_with_size(item, false)
+}
+fn has_back_depth(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    machined_as(item, false, PostMachiningMode::Counterbore)
+}
+fn has_back_angle(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    machined_as(item, false, PostMachiningMode::Countersink)
+}
+
+/// `GetFrontPostMachiningMode`, `GetBackPostMachiningMode`: none set is not post-machined.
+fn read_mode(item: &BoardItem, front: bool) -> PropValue {
+    via(item).map_or(PropValue::Unset, |v| {
+        let mode = machining(v, front)
+            .mode
+            .unwrap_or(PostMachiningMode::NotPostMachined);
+        choice_name(POST_MACHINING_MODES, &PM_MODES, &mode)
+    })
+}
+
+fn write_mode(
+    desc: &PropertyDesc,
+    item: &mut BoardItem,
+    v: &PropValue,
+    front: bool,
+) -> Result<(), PropError> {
+    let mode = choice(desc, &PM_MODES, v)?;
+    machining_mut(item, front)?.mode = Some(mode);
+    Ok(())
+}
+
+/// A getter and a setter for one of a side's post-machining values.
+macro_rules! machining_accessors {
+    ($get:ident, $set:ident, $desc:ident, $front:expr, mode) => {
+        fn $get(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropValue {
+            read_mode(item, $front)
+        }
+
+        fn $set(
+            _: &Board,
+            _: &ItemId,
+            item: &mut BoardItem,
+            v: PropValue,
+            _: &ResolvedFrame,
+        ) -> Result<(), PropError> {
+            write_mode(&$desc, item, &v, $front)
+        }
+    };
+    ($get:ident, $set:ident, $desc:ident, $front:expr, angle) => {
+        fn $get(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropValue {
+            via(item).map_or(PropValue::Unset, |v| {
+                decidegrees(machining(v, $front).angle)
+            })
+        }
+
+        fn $set(
+            _: &Board,
+            _: &ItemId,
+            item: &mut BoardItem,
+            v: PropValue,
+            _: &ResolvedFrame,
+        ) -> Result<(), PropError> {
+            let angle = as_decidegrees(&$desc, &v)?;
+            machining_mut(item, $front)?.angle = angle;
+            Ok(())
+        }
+    };
+    ($get:ident, $set:ident, $desc:ident, $front:expr, $field:ident) => {
+        fn $get(_: &Board, _: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropValue {
+            via(item).map_or(PropValue::Unset, |v| length(machining(v, $front).$field))
+        }
+
+        fn $set(
+            _: &Board,
+            _: &ItemId,
+            item: &mut BoardItem,
+            v: PropValue,
+            _: &ResolvedFrame,
+        ) -> Result<(), PropError> {
+            let size = size_iu(&$desc, &v)?;
+            machining_mut(item, $front)?.$field = size;
+            Ok(())
+        }
+    };
+}
+
+machining_accessors!(
+    get_front_mode,
+    set_front_mode,
+    FRONT_POST_MACHINING,
+    true,
+    mode
+);
+machining_accessors!(
+    get_front_size,
+    set_front_size,
+    FRONT_POST_MACHINING_SIZE,
+    true,
+    size
+);
+machining_accessors!(
+    get_front_depth,
+    set_front_depth,
+    FRONT_POST_MACHINING_DEPTH,
+    true,
+    depth
+);
+machining_accessors!(
+    get_front_angle,
+    set_front_angle,
+    FRONT_POST_MACHINING_ANGLE,
+    true,
+    angle
+);
+machining_accessors!(
+    get_back_mode,
+    set_back_mode,
+    BACK_POST_MACHINING,
+    false,
+    mode
+);
+machining_accessors!(
+    get_back_size,
+    set_back_size,
+    BACK_POST_MACHINING_SIZE,
+    false,
+    size
+);
+machining_accessors!(
+    get_back_depth,
+    set_back_depth,
+    BACK_POST_MACHINING_DEPTH,
+    false,
+    depth
+);
+machining_accessors!(
+    get_back_angle,
+    set_back_angle,
+    BACK_POST_MACHINING_ANGLE,
+    false,
+    angle
+);
 
 pub static AUTO_NET: PropertyDesc = PropertyDesc::new(
     "Automatically Update Net",
@@ -295,6 +624,191 @@ pub static VIA_TYPE: PropertyDesc =
         .with_set(set_type)
         .with_choices(VIA_TYPES);
 
+macro_rules! flag_desc {
+    ($name:ident, $title:literal, $get:ident, $set:ident, $names:ident) => {
+        pub static $name: PropertyDesc =
+            PropertyDesc::new($title, VIA_GROUP, CLASS, PropType::Choice, $get)
+                .with_set($set)
+                .with_choices($names);
+    };
+}
+
+flag_desc!(
+    FRONT_TENTING,
+    "Front Tenting",
+    get_front_tenting,
+    set_front_tenting,
+    TENTING_MODES
+);
+flag_desc!(
+    BACK_TENTING,
+    "Back Tenting",
+    get_back_tenting,
+    set_back_tenting,
+    TENTING_MODES
+);
+flag_desc!(
+    FRONT_COVERING,
+    "Front Covering",
+    get_front_covering,
+    set_front_covering,
+    COVERING_MODES
+);
+flag_desc!(
+    BACK_COVERING,
+    "Back Covering",
+    get_back_covering,
+    set_back_covering,
+    COVERING_MODES
+);
+flag_desc!(
+    FRONT_PLUGGING,
+    "Front Plugging",
+    get_front_plugging,
+    set_front_plugging,
+    PLUGGING_MODES
+);
+flag_desc!(
+    BACK_PLUGGING,
+    "Back Plugging",
+    get_back_plugging,
+    set_back_plugging,
+    PLUGGING_MODES
+);
+flag_desc!(CAPPING, "Capping", get_capping, set_capping, CAPPING_MODES);
+flag_desc!(FILLING, "Filling", get_filling, set_filling, FILLING_MODES);
+
+const BACKDRILL_MODE_RULE: &str = "the via is a through via, or has a backdrill";
+const BOTTOM_BACKDRILL_RULE: &str = "the backdrill mode includes the bottom";
+const TOP_BACKDRILL_RULE: &str = "the backdrill mode includes the top";
+
+pub static BACKDRILL_MODE: PropertyDesc = PropertyDesc::new(
+    "Backdrill Mode",
+    BACKDRILL_GROUP,
+    CLASS,
+    PropType::Choice,
+    backdrill::get_mode,
+)
+.with_set(backdrill::set_mode)
+.with_choices(backdrill::BACKDRILL_MODES)
+.with_available(has_backdrill_mode, BACKDRILL_MODE_RULE);
+pub static BOTTOM_BACKDRILL_SIZE: PropertyDesc = PropertyDesc::new(
+    "Bottom Backdrill Size",
+    BACKDRILL_GROUP,
+    CLASS,
+    PropType::Length,
+    backdrill::get_bottom_size,
+)
+.with_set(backdrill::set_bottom_size)
+.with_available(has_bottom_backdrill, BOTTOM_BACKDRILL_RULE);
+pub static BOTTOM_BACKDRILL_LAYER: PropertyDesc = PropertyDesc::new(
+    "Bottom Backdrill Must-Cut",
+    BACKDRILL_GROUP,
+    CLASS,
+    PropType::Layer,
+    backdrill::get_bottom_layer,
+)
+.with_set(backdrill::set_bottom_layer)
+.with_available(has_bottom_backdrill, BOTTOM_BACKDRILL_RULE);
+pub static TOP_BACKDRILL_SIZE: PropertyDesc = PropertyDesc::new(
+    "Top Backdrill Size",
+    BACKDRILL_GROUP,
+    CLASS,
+    PropType::Length,
+    backdrill::get_top_size,
+)
+.with_set(backdrill::set_top_size)
+.with_available(has_top_backdrill, TOP_BACKDRILL_RULE);
+pub static TOP_BACKDRILL_LAYER: PropertyDesc = PropertyDesc::new(
+    "Top Backdrill Must-Cut",
+    BACKDRILL_GROUP,
+    CLASS,
+    PropType::Layer,
+    backdrill::get_top_layer,
+)
+.with_set(backdrill::set_top_layer)
+.with_available(has_top_backdrill, TOP_BACKDRILL_RULE);
+
+const FRONT_SIZE_RULE: &str = "the front is counterbored or countersunk";
+const FRONT_DEPTH_RULE: &str = "the front is counterbored";
+const FRONT_ANGLE_RULE: &str = "the front is countersunk";
+const BACK_SIZE_RULE: &str = "the back is counterbored or countersunk";
+const BACK_DEPTH_RULE: &str = "the back is counterbored";
+const BACK_ANGLE_RULE: &str = "the back is countersunk";
+
+pub static FRONT_POST_MACHINING: PropertyDesc = PropertyDesc::new(
+    "Front Post-machining",
+    POST_MACHINING_GROUP,
+    CLASS,
+    PropType::Choice,
+    get_front_mode,
+)
+.with_set(set_front_mode)
+.with_choices(POST_MACHINING_MODES);
+pub static FRONT_POST_MACHINING_SIZE: PropertyDesc = PropertyDesc::new(
+    "Front Post-machining Size",
+    POST_MACHINING_GROUP,
+    CLASS,
+    PropType::Length,
+    get_front_size,
+)
+.with_set(set_front_size)
+.with_available(has_front_size, FRONT_SIZE_RULE);
+pub static FRONT_POST_MACHINING_DEPTH: PropertyDesc = PropertyDesc::new(
+    "Front Post-machining Depth",
+    POST_MACHINING_GROUP,
+    CLASS,
+    PropType::Length,
+    get_front_depth,
+)
+.with_set(set_front_depth)
+.with_available(has_front_depth, FRONT_DEPTH_RULE);
+pub static FRONT_POST_MACHINING_ANGLE: PropertyDesc = PropertyDesc::new(
+    "Front Post-machining Angle",
+    POST_MACHINING_GROUP,
+    CLASS,
+    PropType::Angle,
+    get_front_angle,
+)
+.with_set(set_front_angle)
+.with_available(has_front_angle, FRONT_ANGLE_RULE);
+pub static BACK_POST_MACHINING: PropertyDesc = PropertyDesc::new(
+    "Back Post-machining",
+    POST_MACHINING_GROUP,
+    CLASS,
+    PropType::Choice,
+    get_back_mode,
+)
+.with_set(set_back_mode)
+.with_choices(POST_MACHINING_MODES);
+pub static BACK_POST_MACHINING_SIZE: PropertyDesc = PropertyDesc::new(
+    "Back Post-machining Size",
+    POST_MACHINING_GROUP,
+    CLASS,
+    PropType::Length,
+    get_back_size,
+)
+.with_set(set_back_size)
+.with_available(has_back_size, BACK_SIZE_RULE);
+pub static BACK_POST_MACHINING_DEPTH: PropertyDesc = PropertyDesc::new(
+    "Back Post-machining Depth",
+    POST_MACHINING_GROUP,
+    CLASS,
+    PropType::Length,
+    get_back_depth,
+)
+.with_set(set_back_depth)
+.with_available(has_back_depth, BACK_DEPTH_RULE);
+pub static BACK_POST_MACHINING_ANGLE: PropertyDesc = PropertyDesc::new(
+    "Back Post-machining Angle",
+    POST_MACHINING_GROUP,
+    CLASS,
+    PropType::Angle,
+    get_back_angle,
+)
+.with_set(set_back_angle)
+.with_available(has_back_angle, BACK_ANGLE_RULE);
+
 /// The properties `TRACK_VIA_DESC` registers for `PCB_VIA` that are ported, in its order.
 pub static PROPERTIES: &[&PropertyDesc] = &[
     &AUTO_NET,
@@ -303,6 +817,27 @@ pub static PROPERTIES: &[&PropertyDesc] = &[
     &LAYER_TOP,
     &LAYER_BOTTOM,
     &VIA_TYPE,
+    &FRONT_TENTING,
+    &BACK_TENTING,
+    &FRONT_COVERING,
+    &BACK_COVERING,
+    &FRONT_PLUGGING,
+    &BACK_PLUGGING,
+    &CAPPING,
+    &FILLING,
+    &BACKDRILL_MODE,
+    &BOTTOM_BACKDRILL_SIZE,
+    &BOTTOM_BACKDRILL_LAYER,
+    &TOP_BACKDRILL_SIZE,
+    &TOP_BACKDRILL_LAYER,
+    &FRONT_POST_MACHINING,
+    &FRONT_POST_MACHINING_SIZE,
+    &FRONT_POST_MACHINING_DEPTH,
+    &FRONT_POST_MACHINING_ANGLE,
+    &BACK_POST_MACHINING,
+    &BACK_POST_MACHINING_SIZE,
+    &BACK_POST_MACHINING_DEPTH,
+    &BACK_POST_MACHINING_ANGLE,
 ];
 
 /// A via's properties. `BOARD_CONNECTED_ITEM`'s `Layer` is masked: a via names its two ends.
@@ -317,4 +852,25 @@ pub static TABLE: &[&PropertyDesc] = &[
     &LAYER_TOP,
     &LAYER_BOTTOM,
     &VIA_TYPE,
+    &FRONT_TENTING,
+    &BACK_TENTING,
+    &FRONT_COVERING,
+    &BACK_COVERING,
+    &FRONT_PLUGGING,
+    &BACK_PLUGGING,
+    &CAPPING,
+    &FILLING,
+    &BACKDRILL_MODE,
+    &BOTTOM_BACKDRILL_SIZE,
+    &BOTTOM_BACKDRILL_LAYER,
+    &TOP_BACKDRILL_SIZE,
+    &TOP_BACKDRILL_LAYER,
+    &FRONT_POST_MACHINING,
+    &FRONT_POST_MACHINING_SIZE,
+    &FRONT_POST_MACHINING_DEPTH,
+    &FRONT_POST_MACHINING_ANGLE,
+    &BACK_POST_MACHINING,
+    &BACK_POST_MACHINING_SIZE,
+    &BACK_POST_MACHINING_DEPTH,
+    &BACK_POST_MACHINING_ANGLE,
 ];

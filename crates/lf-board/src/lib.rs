@@ -89,9 +89,9 @@ pub use layer::{LayerDef, LayerSet, LayerTable, LayerType, PcbLayerId};
 pub use netinfo::NetInfo;
 pub use pad::{Pad, PadAttrib, PadProp, PadSimElectricalType};
 pub use padstack::{
-    CopperLayerProps, CustomShapeZoneMode, DrillProps, DrillShape, DrillSpan, MaskLayerProps,
-    PadPrimitive, PadShape, Padstack, PadstackMode, PostMachiningMode, PostMachiningProps,
-    ShapeProps, UnconnectedLayerMode,
+    BackdrillMode, CopperLayerProps, CustomShapeZoneMode, DrillProps, DrillShape, DrillSpan,
+    MaskLayerProps, PadPrimitive, PadShape, Padstack, PadstackMode, PostMachiningMode,
+    PostMachiningProps, ShapeProps, UnconnectedLayerMode,
 };
 pub use page_info::{PageInfo, PageSizeType};
 pub use pcb_barcode::{Barcode, BarcodeEcc, BarcodeKind};

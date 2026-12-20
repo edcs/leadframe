@@ -594,3 +594,152 @@ fn hole_properties_follow_the_pad_type_and_hole_shape() {
         Err(PropError::ReadOnly)
     );
 }
+
+#[test]
+fn backdrill_size_shown_only_with_a_backdrill_mode() {
+    let board = board(PIC);
+    let id = first(&board, |p| {
+        p.attribute() == PadAttrib::Pth && p.padstack.drill.shape == DrillShape::Circle
+    });
+    let sizes = [
+        "Bottom Backdrill Size",
+        "Bottom Backdrill Must-Cut",
+        "Top Backdrill Size",
+        "Top Backdrill Must-Cut",
+    ];
+    // The mode always shows for a pad with a round hole; the sizes follow it.
+    let shown = names(&board, &id);
+    assert!(shown.iter().any(|n| n == "Backdrill Mode"), "{shown:?}");
+    assert_eq!(value(&board, &id, "Backdrill Mode"), "No backdrill");
+    for n in sizes {
+        assert!(!shown.iter().any(|x| x == n), "{n} {shown:?}");
+    }
+    assert_eq!(
+        set(&board, &id, "Top Backdrill Size", json!(0.4)),
+        Err(PropError::NotShown)
+    );
+
+    let hole = pad(board.item(&id).unwrap()).padstack.drill.size.x;
+    let item = set(&board, &id, "Backdrill Mode", json!("Backdrill top")).unwrap();
+    // KiCad sizes a new backdrill at 1.1 times the hole, truncated.
+    let size = &pad(&item).padstack.secondary_drill.size;
+    assert_eq!(size.x, (f64::from(hole) * 1.1) as i32);
+    assert_eq!(pad(&item).padstack.secondary_drill.start, PcbLayerId::F_CU);
+    let top = with(&board, &id, item);
+    let shown = names(&top, &id);
+    assert!(shown.iter().any(|n| n == "Top Backdrill Size"), "{shown:?}");
+    assert!(
+        shown.iter().any(|n| n == "Top Backdrill Must-Cut"),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|n| n.starts_with("Bottom Backdrill")),
+        "{shown:?}"
+    );
+    assert_eq!(value(&top, &id, "Top Backdrill Must-Cut"), "F.Cu");
+
+    // Both sides.
+    let item = set(&top, &id, "Backdrill Mode", json!("Backdrill both")).unwrap();
+    let both = with(&top, &id, item);
+    let shown = names(&both, &id);
+    for n in sizes {
+        assert!(shown.iter().any(|x| x == n), "{n} {shown:?}");
+    }
+    let mut item = both.item(&id).unwrap().clone();
+    set_on(
+        &both,
+        &id,
+        &mut item,
+        "Bottom Backdrill Must-Cut",
+        json!("F.Cu"),
+    )
+    .unwrap();
+    set_on(&both, &id, &mut item, "Bottom Backdrill Size", json!(1.2)).unwrap();
+    assert_eq!(pad(&item).padstack.tertiary_drill.end, PcbLayerId::F_CU);
+    assert_eq!(pad(&item).padstack.tertiary_drill.size.x, 1_200_000);
+
+    // An oblong hole shows no backdrill sizes, whatever the mode.
+    let item = set(&both, &id, "Hole Shape", json!("Oblong")).unwrap();
+    let oblong = with(&both, &id, item);
+    let shown = names(&oblong, &id);
+    assert!(shown.iter().any(|n| n == "Backdrill Mode"), "{shown:?}");
+    for n in sizes {
+        assert!(!shown.iter().any(|x| x == n), "{n} {shown:?}");
+    }
+}
+
+#[test]
+fn pad_backdrill_setters_give_back_what_the_getters_read() {
+    // The setter, given the value its getter reads, leaves the pad as it was, but for the
+    // shape of a backdrill, which `SetBackdrillMode` and `SetBackdrillSize` make round.
+    let mut checked = 0;
+    for path in [
+        "qa/data/pcbnew/odbpp/pad_backdrill.kicad_pcb",
+        "qa/data/pcbnew/odbpp/slot_machining.kicad_pcb",
+        "qa/data/pcbnew/padstacks.kicad_pcb",
+    ] {
+        let board = board(path);
+        let f = frame(&board);
+        for (id, item) in board.items() {
+            let BoardItem::Pad(before) = item else {
+                continue;
+            };
+            for name in [
+                "Backdrill Mode",
+                "Bottom Backdrill Size",
+                "Bottom Backdrill Must-Cut",
+                "Top Backdrill Size",
+                "Top Backdrill Must-Cut",
+            ] {
+                let desc = desc(name);
+                if !(desc.available)(&board, id, item) {
+                    continue;
+                }
+                let Some(shown) = (desc.get)(&board, id, item, &f).display() else {
+                    continue;
+                };
+                let mut copy = item.clone();
+                let v = parse_value(desc, &json!(shown)).unwrap();
+                (desc.set.expect("a setter"))(&board, id, &mut copy, v, &f)
+                    .unwrap_or_else(|e| panic!("{path} {name} = {shown}: {e}"));
+                // Only the shape of a backdrill the file gave none may differ: round, on the
+                // sides the setter touches (the mode both, a size one, a layer none).
+                let sides = match name {
+                    "Backdrill Mode" => [true, true],
+                    "Top Backdrill Size" => [true, false],
+                    "Bottom Backdrill Size" => [false, true],
+                    _ => [false, false],
+                };
+                let mut expected = before.clone();
+                for drill in [
+                    &mut expected.padstack.secondary_drill,
+                    &mut expected.padstack.tertiary_drill,
+                ] {
+                    let touched = (sides[0] && drill.start == PcbLayerId::F_CU)
+                        || (sides[1] && drill.start == PcbLayerId::B_CU);
+                    if touched && drill.size.x > 0 && drill.shape == DrillShape::Undefined {
+                        drill.shape = DrillShape::Circle;
+                    }
+                }
+                assert_eq!(copy, BoardItem::Pad(expected), "{path} {name} = {shown}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn an_smd_pad_takes_a_backdrill_mode_too() {
+    // `Backdrill Mode` has no writeability rule, unlike the hole's properties.
+    let board = board(PIC);
+    let id = first(&board, |p| p.attribute() == PadAttrib::Smd);
+    let item = set(&board, &id, "Backdrill Mode", json!("Backdrill top")).unwrap();
+    // With no hole to size it from, the backdrill has size 0 and so doesn't exist (KiCad keys
+    // its presence on the size); the setter still ran.
+    assert_eq!(pad(&item).padstack.secondary_drill.start, PcbLayerId::F_CU);
+    assert_eq!(
+        pad(&item).padstack.backdrill_mode(),
+        lf_board::BackdrillMode::NoBackdrill
+    );
+}
