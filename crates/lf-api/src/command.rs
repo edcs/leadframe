@@ -110,7 +110,7 @@ pub enum Command {
         /// The shift along Y in millimetres, in the request's frame.
         dy: f64,
     },
-    /// Apply `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` commands as one change: one new revision
+    /// Apply `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` commands as one change: one new revision
     /// and one undo step. Each command sees the effect of the ones before it. If any command
     /// fails, none is applied and the error is `batch_failed`, with `failed_index` naming the
     /// command and the message giving its own error. Other commands can't go in a batch. A
@@ -118,7 +118,7 @@ pub enum Command {
     /// `frame` applies to every command in it.
     Batch {
         /// The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`,
-        /// `set_properties` and `add_items` only, at most 1000 of them.
+        /// `set_properties`, `add_items` and `delete_items` only, at most 1000 of them.
         #[schemars(with = "Vec<BatchStep>")]
         commands: Vec<Command>,
         /// The revision the batch expects the board to be at; on the wire it is the
@@ -464,6 +464,17 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         create_nets: Option<bool>,
     },
+    /// Delete items by UUID, footprint reference or `REF.PAD`. A pad leaves its footprint, which
+    /// changes; a field is hidden, and mandatory fields can't go. One undo step. Returns `revision`,
+    /// `changed`. Errors: `not_found`, `invalid_argument` (mandatory field, locked item: unlock
+    /// first, or use `include_locked`), `unsupported` (tuning pattern).
+    DeleteItems {
+        /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
+        ids: Vec<String>,
+        /// Delete locked items, and the pads and fields of locked footprints. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
 }
 
 /// One item `add_items` makes: its S-expression, or its kind and properties.
@@ -702,6 +713,7 @@ impl Command {
             Command::DescribeProperties { .. } => "describe_properties",
             Command::SetProperties { .. } => "set_properties",
             Command::AddItems { .. } => "add_items",
+            Command::DeleteItems { .. } => "delete_items",
         }
     }
 
@@ -714,6 +726,7 @@ impl Command {
                 | Command::MoveGroup { .. }
                 | Command::SetProperties { .. }
                 | Command::AddItems { .. }
+                | Command::DeleteItems { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -748,7 +761,7 @@ pub const FRAME_COMMANDS: [&str; 14] = [
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
 // refuses any kind but these with `batch_failed`.
 /// A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`,
-/// `set_properties` or `add_items`.
+/// `set_properties`, `add_items` or `delete_items`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum BatchStep {
@@ -797,6 +810,14 @@ pub enum BatchStep {
         /// Add a net the board lacks. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         create_nets: Option<bool>,
+    },
+    /// As the `delete_items` command: items, by UUID, reference or `REF.PAD`.
+    DeleteItems {
+        /// UUIDs, footprint references or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// Delete locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
     },
 }
 

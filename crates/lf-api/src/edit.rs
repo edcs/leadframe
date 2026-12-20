@@ -1,19 +1,20 @@
-// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, and a pasted footprint loses its path), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values) @ 2608f6001b
-// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, and a constraint member none has is refused, as the board can't hold it dangling. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet.
+// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, and a pasted footprint loses its path), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline) @ 2608f6001b
+// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `set_properties` and `add_items`: the changes that setting properties on items, or adding
-//! items, makes, staged on copies of the items, for one commit.
+//! `set_properties`, `add_items` and `delete_items`: the changes that setting properties on
+//! items, adding items or deleting them makes, staged on copies of the items, for one commit.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lf_board::eda_text::is_stroke_font_name;
 use lf_board::padstack::is_back_layer;
 use lf_board::{
-    Arc, Board, BoardChild, BoardItem, EdaText, HorizAlign, ItemId, Kiid, LAYER_CLASS_COUNT,
-    LayerClass, NetClass, PcbLayerId, ProjectSettings, Shape, Text, Track, VertAlign, Via,
+    Arc, Board, BoardChild, BoardItem, EdaText, Footprint, GeneratorKind, HorizAlign, ItemId, Kiid,
+    LAYER_CLASS_COUNT, LayerClass, NetClass, PcbLayerId, ProjectSettings, Shape, Text, Track,
+    VertAlign, Via,
 };
-use lf_commit::Change;
+use lf_commit::{Change, Commit};
 use lf_geom::{Vector2I, mm_to_iu};
 use lf_inspect::{ResolvedFrame, pad_by_ref};
 use lf_pcb_io::{fill_footprint_embedded_data, item_from_node_in};
@@ -188,11 +189,10 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
             let changing = (desc.available)(board, &id, &item)
                 && value.display() != (desc.get)(board, &id, &item, frame).display();
             if changing && locked && !request.include_locked && desc.name != "Locked" {
-                return Err(ApiError::invalid(format!(
-                    "{given} is locked, so {} can't change; unlock it first, or give \
-                     include_locked: true",
-                    desc.name
-                )));
+                return Err(locked_refusal(
+                    given,
+                    &format!("{} can't change", desc.name),
+                ));
             }
             cx.set(&id, &mut item, desc, value)
                 .map_err(|e| refusal(given, desc.name, &item, e))?
@@ -253,6 +253,13 @@ fn refusal(given: &str, property: &str, item: &BoardItem, e: PropError) -> ApiEr
     })
 }
 
+/// The refusal of an edit to a locked item: `what` says what can't be done.
+fn locked_refusal(given: &str, what: &str) -> ApiError {
+    ApiError::invalid(format!(
+        "{given} is locked, so {what}; unlock it first, or give include_locked: true"
+    ))
+}
+
 /// Whether an item is locked, or belongs to a locked footprint.
 fn is_locked(board: &Board, id: &ItemId, item: &BoardItem, frame: &ResolvedFrame) -> bool {
     let own = table_of(item)
@@ -270,6 +277,187 @@ fn is_locked(board: &Board, id: &ItemId, item: &BoardItem, frame: &ResolvedFrame
             .item(owner)
             .is_some_and(|o| matches!(o, BoardItem::Footprint(fp) if fp.locked))
     })
+}
+
+/// What a `delete_items` call asks for.
+#[derive(Debug, Clone, Copy)]
+pub struct DeleteRequest<'a> {
+    pub ids: &'a [String],
+    pub include_locked: bool,
+}
+
+impl<'a> DeleteRequest<'a> {
+    /// The request of a `delete_items` command; `None` for any other command.
+    pub fn of(command: &'a Command) -> Option<DeleteRequest<'a>> {
+        match command {
+            Command::DeleteItems {
+                ids,
+                include_locked,
+            } => Some(DeleteRequest {
+                ids,
+                include_locked: include_locked.unwrap_or(false),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The changes `delete_items` makes, staged off the board: the board is left as it was.
+///
+/// As `deleteItemsInternal` with `BOARD_COMMIT::Push`: each item goes with what it owns, and
+/// leaves the groups and generators that list it (`parentGroup->RemoveItem`), which stay even
+/// when emptied. A constraint naming it is left as it is, its member dangling. A pad or another
+/// child of a footprint leaves its footprint, which is a change to the footprint
+/// (`parentFP->Remove`). A field is hidden instead, as `CHT_REMOVE` of a `PCB_FIELD_T` only
+/// calls `SetVisible( false )`; one hidden already is no change. A footprint's mandatory fields (`PCB_FIELD::IsMandatory`: Reference,
+/// Value, Datasheet and Description) are refused, as the API answers `IDS_IMMUTABLE`. A via
+/// stack or via stitching area goes with its vias, as its `Remove` takes them; a tuning
+/// pattern's `Remove` puts its tracks back on the baseline through the router, so it is
+/// refused as unsupported. A net that loses its last item stays on the board.
+pub fn stage_delete_items(
+    board: &Board,
+    request: DeleteRequest,
+    frame: &ResolvedFrame,
+) -> Result<Vec<Change>, ApiError> {
+    if request.ids.is_empty() {
+        return Err(ApiError::invalid("give the items to delete in ids"));
+    }
+    let mut named: Vec<(&str, ItemId)> = Vec::with_capacity(request.ids.len());
+    for given in request.ids {
+        let id = match pad_by_ref(board, given).map_err(|e| connection_error(&e))? {
+            Some(pad) => pad,
+            None => resolve(board, given)?,
+        };
+        if board.item(&id).is_none() {
+            return Err(ApiError::not_found(format!("no item {given}")));
+        }
+        named.push((given, id));
+    }
+    let index = board.index();
+    let asked: HashSet<ItemId> = named.iter().map(|(_, id)| *id).collect();
+    let mut targets: Vec<ItemId> = Vec::with_capacity(named.len());
+    let mut seen: HashSet<ItemId> = HashSet::new();
+    for (given, id) in named {
+        let Some(item) = board.item(&id) else {
+            return Err(ApiError::not_found(format!("no item {given}")));
+        };
+        // A mandatory field named with its own footprint goes with the footprint, as KiCad
+        // deletes the footprint.
+        let owner_goes = index
+            .listed_by(&id)
+            .first()
+            .is_some_and(|owner| asked.contains(owner));
+        match item {
+            BoardItem::Field(field) if field.is_mandatory() && !owner_goes => {
+                return Err(ApiError::invalid(format!(
+                    "{given} is the footprint's {} field, which every footprint keeps, so it \
+                     can't be deleted",
+                    field.name()
+                )));
+            }
+            BoardItem::Generator(g) if g.kind == GeneratorKind::TuningPattern => {
+                return Err(ApiError::unsupported(format!(
+                    "{given} is a tuning pattern, whose removal puts its tracks back on their \
+                     baseline through the router, which isn't ported yet"
+                )));
+            }
+            _ => {}
+        }
+        if !request.include_locked && is_locked(board, &id, item, frame) {
+            return Err(locked_refusal(given, "it can't be deleted"));
+        }
+        if seen.insert(id) {
+            targets.push(id);
+        }
+    }
+    // `PCB_VIA_STACK::Remove` and `PCB_VIA_STITCH::Remove` take their vias with them.
+    for at in 0..targets.len() {
+        if let Some(BoardItem::Generator(g)) = board.item(&targets[at])
+            && matches!(g.kind, GeneratorKind::ViaStack | GeneratorKind::ViaStitch)
+        {
+            for member in &g.members {
+                if board.item(member).is_some() && seen.insert(*member) {
+                    targets.push(*member);
+                }
+            }
+        }
+    }
+    // A footprint's child leaves its footprint, unless the footprint goes too, taking it. A
+    // field is hidden instead: `CHT_REMOVE` of a `PCB_FIELD_T` only calls `SetVisible( false )`.
+    let mut emptied: Vec<(ItemId, Vec<ItemId>)> = Vec::new();
+    let mut hidden: Vec<Change> = Vec::new();
+    for id in &targets {
+        let Some(owner) = index.listed_by(id).first() else {
+            continue;
+        };
+        if seen.contains(owner) {
+            continue;
+        }
+        if let Some(BoardItem::Field(field)) = board.item(id) {
+            if field.text.text.visible {
+                let mut after = field.clone();
+                after.text.text.visible = false;
+                hidden.push(Change {
+                    id: *id,
+                    before: Some(BoardItem::Field(field.clone())),
+                    after: Some(BoardItem::Field(after)),
+                });
+            }
+            continue;
+        }
+        match emptied.iter_mut().find(|(o, _)| o == owner) {
+            Some((_, children)) => children.push(*id),
+            None => emptied.push((*owner, vec![*id])),
+        }
+    }
+    let gone: Vec<ItemId> = targets
+        .iter()
+        .filter(|id| match index.listed_by(id).first() {
+            Some(owner) => {
+                !seen.contains(owner) && !matches!(board.item(id), Some(BoardItem::Field(_)))
+            }
+            None => true,
+        })
+        .copied()
+        .collect();
+    let mut changes = if gone.is_empty() {
+        Vec::new()
+    } else {
+        // The commit records the places of the removed items once, on all of its changes.
+        Commit::removal_changes(board, &gone)
+            .map_err(|e| ApiError::internal(format!("the items can't be removed: {e}")))?
+    };
+    changes.extend(hidden);
+    for (owner, children) in emptied {
+        let Some(BoardItem::Footprint(fp)) = board.item(&owner) else {
+            return Err(ApiError::internal(format!(
+                "{owner} lists items but isn't a footprint"
+            )));
+        };
+        let mut after = fp.clone();
+        without_children(&mut after, &children);
+        changes.push(Change {
+            id: owner,
+            before: Some(BoardItem::Footprint(fp.clone())),
+            after: Some(BoardItem::Footprint(after)),
+        });
+    }
+    Ok(changes)
+}
+
+/// `FOOTPRINT::Remove` for each of `children`: the footprint stops listing it.
+fn without_children(fp: &mut Footprint, children: &[ItemId]) {
+    for list in [
+        &mut fp.fields,
+        &mut fp.drawings,
+        &mut fp.pads,
+        &mut fp.zones,
+        &mut fp.points,
+        &mut fp.groups,
+        &mut fp.constraints,
+    ] {
+        list.retain(|id| !children.contains(id));
+    }
 }
 
 /// What an `add_items` call adds.

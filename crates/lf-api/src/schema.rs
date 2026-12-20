@@ -43,9 +43,8 @@ fn result_of(command: &str) -> Option<&'static str> {
         "board_summary" => "board_summary",
         "list_footprints" => "footprint_list",
         "get_item" => "item_detail",
-        "move_footprint" | "rotate_footprint" | "move_group" | "batch" | "undo" | "redo" => {
-            "mutation"
-        }
+        "move_footprint" | "rotate_footprint" | "move_group" | "batch" | "undo" | "redo"
+        | "delete_items" => "mutation",
         "save" => "saved",
         "render_png" => "rendered_png",
         "find_items" => "found_items",
@@ -284,7 +283,8 @@ mod tests {
                 "list_connected",
                 "describe_properties",
                 "set_properties",
-                "add_items"
+                "add_items",
+                "delete_items"
             ]
         );
         for c in &commands {

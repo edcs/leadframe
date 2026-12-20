@@ -2085,20 +2085,136 @@ fn two_clients_agree_after_adds_changes_and_deletes() {
     .unwrap();
     let start = source.find("\t(footprint \"Footprints:C_Disc").unwrap();
     let end = start + source[start..].find("\n\t)\n").unwrap() + 3;
-    step(
+    // With a user field, which a delete hides.
+    let with_mpn = source[start..end].replacen(
+        "(property \"Datasheet\"",
+        "(property \"MPN\" \"X1\" (at 0 0 90) (layer \"F.Fab\") \
+         (uuid \"cccccccc-0000-4000-8000-000000000001\") \
+         (effects (font (size 1 1) (thickness 0.15))))\n\t\t(property \"Datasheet\"",
+        1,
+    );
+    let pasted = step(
         &mut pair,
         &mut other,
         "a",
         json!({"command": "add_items", "create_nets": true, "items": [
-            {"sexpr": &source[start..end]},
+            {"sexpr": with_mpn},
             {"kind": "shape", "properties": {"Start X": 90, "Start Y": 70, "End X": 95, "End Y": 70}},
         ]}),
     );
     check(&pair, &other, "after a pasted footprint");
+    let footprint = pasted["added"][0].as_str().unwrap().to_string();
+    let mpn = {
+        let board = &pair.doc().board;
+        let Some(BoardItem::Footprint(fp)) = board.item(&ItemId::parse(&footprint).unwrap()) else {
+            panic!("a footprint");
+        };
+        fp.fields
+            .iter()
+            .find(
+                |f| matches!(board.item(f), Some(BoardItem::Field(field)) if field.name() == "MPN"),
+            )
+            .unwrap()
+            .to_string()
+    };
 
     // Undo and redo reach both clients too.
     step(&mut pair, &mut other, "b", json!({"command": "undo"}));
     check(&pair, &other, "after an undo");
     step(&mut pair, &mut other, "a", json!({"command": "redo"}));
     check(&pair, &other, "after a redo");
+
+    // A group of two lines, then deletes: a track, a pad, a footprint and a group member.
+    let line = |id: &str, y: f64| {
+        format!(
+            "(gr_line (start 100 {y}) (end 110 {y}) (stroke (width 0.1) (type solid)) \
+             (layer \"F.SilkS\") (uuid \"{id}\"))"
+        )
+    };
+    let grouped = step(
+        &mut pair,
+        &mut other,
+        "a",
+        json!({"command": "add_items", "items": [
+            {"sexpr": line("aaaaaaaa-0000-4000-8000-000000000001", 60.0)},
+            {"sexpr": line("aaaaaaaa-0000-4000-8000-000000000002", 62.0)},
+            {"sexpr": "(group \"pair\" (uuid \"aaaaaaaa-0000-4000-8000-000000000003\") (members \"aaaaaaaa-0000-4000-8000-000000000001\" \"aaaaaaaa-0000-4000-8000-000000000002\"))"},
+        ]}),
+    );
+    check(&pair, &other, "after a group");
+    let member = grouped["added"][0].as_str().unwrap().to_string();
+    let group = ItemId::parse(grouped["added"][2].as_str().unwrap()).unwrap();
+    let same_group = |pair: &Pair, other: &Replica, what: &str| {
+        let theirs = pair.doc().board.item(&group);
+        assert_eq!(pair.replica.board().item(&group), theirs, "{what}");
+        assert_eq!(other.board().item(&group), theirs, "{what}");
+    };
+    step(
+        &mut pair,
+        &mut other,
+        "b",
+        json!({"command": "delete_items", "ids": [track]}),
+    );
+    check(&pair, &other, "after a track is deleted");
+    step(
+        &mut pair,
+        &mut other,
+        "a",
+        json!({"command": "delete_items", "ids": ["U1.1"]}),
+    );
+    check(&pair, &other, "after a pad is deleted");
+    step(
+        &mut pair,
+        &mut other,
+        "b",
+        json!({"command": "delete_items", "ids": [mpn]}),
+    );
+    check(&pair, &other, "after a field is hidden");
+    let hidden = |board: &lf_board::Board| match board.item(&ItemId::parse(&mpn).unwrap()) {
+        Some(BoardItem::Field(f)) => !f.text.text.visible,
+        _ => panic!("no field"),
+    };
+    assert!(hidden(&pair.doc().board));
+    assert!(hidden(pair.replica.board()) && hidden(other.board()));
+    step(
+        &mut pair,
+        &mut other,
+        "b",
+        json!({"command": "delete_items", "ids": [footprint]}),
+    );
+    check(&pair, &other, "after a footprint is deleted");
+    step(
+        &mut pair,
+        &mut other,
+        "a",
+        json!({"command": "delete_items", "ids": [member]}),
+    );
+    check(&pair, &other, "after a group member is deleted");
+    same_group(&pair, &other, "after a group member is deleted");
+    // The other member too: the group is left empty, which the server writes as nothing.
+    let last = grouped["added"][1].as_str().unwrap().to_string();
+    step(
+        &mut pair,
+        &mut other,
+        "b",
+        json!({"command": "delete_items", "ids": [last]}),
+    );
+    check(&pair, &other, "after a group is emptied");
+    same_group(&pair, &other, "after a group is emptied");
+    match pair.doc().board.item(&group) {
+        Some(BoardItem::Group(g)) => assert!(g.members.is_empty()),
+        _ => panic!("the group stays"),
+    }
+    for (who, what) in [
+        ("a", "undo"),
+        ("b", "undo"),
+        ("a", "undo"),
+        ("b", "redo"),
+        ("a", "redo"),
+        ("b", "redo"),
+    ] {
+        step(&mut pair, &mut other, who, json!({ "command": what }));
+        check(&pair, &other, &format!("after a delete's {what} by {who}"));
+        same_group(&pair, &other, &format!("after a delete's {what} by {who}"));
+    }
 }

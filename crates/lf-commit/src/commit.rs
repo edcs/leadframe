@@ -182,11 +182,13 @@ impl Commit {
     /// doesn't hold are skipped.
     ///
     /// Like `BOARD_COMMIT` (`CHT_REMOVE` calls `parentGroup->RemoveItem`), it also drops each
-    /// removed item from the groups, generators and constraints that name it, as `modify`
-    /// changes, so the inverse restores the membership. That covers the raw nodes inside a
-    /// removed footprint too. A group left with no members stays, as in KiCad's commit. A
-    /// hand-built commit gets no such changes, and `apply` refuses it while a member is
-    /// still named.
+    /// removed item from the groups and generators that name it, as `modify` changes, so the
+    /// inverse restores the membership. That covers the raw nodes inside a removed footprint
+    /// too. A group left with no members stays, as in KiCad's commit. A constraint isn't a
+    /// parent group: KiCad's commit leaves it naming the removed item, dangling, as a board
+    /// file may (`resolveConstraints` keeps such a member), so it is left as it is. A
+    /// hand-built commit gets no such changes, and `apply` refuses it while a group or
+    /// generator still names a removed item.
     pub fn remove(board: &Board, id: &ItemId) -> Result<Commit, CommitError> {
         Commit::remove_many(board, std::slice::from_ref(id))
     }
@@ -197,6 +199,14 @@ impl Commit {
     /// and a group, generator or constraint that names several removed items are each handled
     /// once. The other rules are those of [`Commit::remove`].
     pub fn remove_many(board: &Board, ids: &[ItemId]) -> Result<Commit, CommitError> {
+        let changes = Commit::removal_changes(board, ids)?;
+        Ok(Commit::new(String::new(), Origin::default(), changes).with_places(board))
+    }
+
+    /// The changes of [`Commit::remove_many`], without the places of the removed items: for a
+    /// caller that joins them with other changes and records the places once, with
+    /// [`Commit::with_places`], on the whole commit.
+    pub fn removal_changes(board: &Board, ids: &[ItemId]) -> Result<Vec<Change>, CommitError> {
         if let Some(missing) = ids.iter().find(|id| board.item(id).is_none()) {
             return Err(CommitError::NoSuchItem { id: *missing });
         }
@@ -223,39 +233,23 @@ impl Commit {
                 })
             })
             .collect();
-        // What disappears. A constraint names items by file UUID: those of the removed items,
-        // unless a remaining item still has the same one. A group or generator names items by
-        // arena key: the removed keys. Both name the raw nodes inside removed footprints, unless
-        // a node with the same UUID stays.
+        // What disappears from the groups and generators, which name items by arena key: the
+        // removed keys, and the raw nodes inside removed footprints, unless a node with the same
+        // UUID stays. Constraints, which name items by file UUID, are left as they are.
         let index = board.index();
-        let mut raw_gone = Vec::new();
+        let mut gone: HashSet<Kiid> = order.iter().copied().collect();
         for item in order.iter().filter_map(|i| board.item(i)) {
             for uuid in Board::raw_uuids(item) {
                 let holders = index.raw_holders(&uuid);
                 if holders.iter().all(|h| h.is_some_and(|o| seen.contains(&o))) {
-                    raw_gone.push(uuid);
+                    gone.insert(uuid);
                 }
             }
         }
-        let files: Vec<Kiid> = order
-            .iter()
-            .filter_map(|i| board.item(i).and_then(BoardItem::file_uuid))
-            .chain(raw_gone.iter().copied())
-            .collect();
-        let mut gone = Names {
-            keys: order.iter().copied().collect(),
-            files: files
-                .into_iter()
-                .filter(|u| index.with_file_uuid(u).iter().all(|h| seen.contains(h)))
-                .collect(),
-        };
-        gone.keys.extend(raw_gone);
-        // The items that name any of it, in ID order.
+        // The groups and generators that name any of it, in ID order.
         let namers: BTreeSet<ItemId> = gone
-            .keys
             .iter()
             .flat_map(|k| index.named_by_key(k))
-            .chain(gone.files.iter().flat_map(|u| index.named_by_file(u)))
             .filter(|i| !seen.contains(i))
             .copied()
             .collect();
@@ -270,9 +264,29 @@ impl Commit {
                 });
             }
         }
-        let mut commit = Commit::new(String::new(), Origin::default(), changes);
-        commit.positions = top_level_positions(board, ids, &seen);
-        Ok(commit)
+        Ok(changes)
+    }
+
+    /// The same commit, recording where each top-level item it removes sits in `children` on
+    /// `board`, as the board is before the commit, so a revert puts it back there. An item
+    /// that a change's before state owns (a footprint's pad) isn't top-level. Places already
+    /// recorded are replaced.
+    pub fn with_places(mut self, board: &Board) -> Commit {
+        let owned: HashSet<ItemId> = self
+            .changes
+            .iter()
+            .filter_map(|c| c.before.as_ref())
+            .flat_map(Board::referenced_ids)
+            .collect();
+        let removed: Vec<ItemId> = self
+            .changes
+            .iter()
+            .filter(|c| c.before.is_some() && c.after.is_none() && !owned.contains(&c.id))
+            .map(|c| c.id)
+            .collect();
+        let seen: HashSet<ItemId> = removed.iter().copied().collect();
+        self.positions = top_level_positions(board, &removed, &seen);
+        self
     }
 
     /// The commit that undoes this one: each change swapped, in reverse order. A removed
@@ -583,23 +597,6 @@ fn check(
     Ok(top_level)
 }
 
-/// What members can name. A group or generator member is an arena key, as the reader
-/// resolves it, and a constraint member a file UUID; either can be a raw node's UUID.
-#[derive(Default)]
-struct Names {
-    keys: HashSet<Kiid>,
-    files: HashSet<Kiid>,
-}
-
-impl Names {
-    fn contains(&self, member: &Member) -> bool {
-        match member {
-            Member::Key(k) => self.keys.contains(k),
-            Member::File(u) => self.files.contains(u),
-        }
-    }
-}
-
 /// A member as its item names it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Member {
@@ -671,7 +668,10 @@ fn check_members(
         };
         let was: Vec<Member> = change.before.as_ref().map(members).unwrap_or_default();
         for member in members(after) {
-            let already_dangling = was.contains(&member) && dangling_before.contains(&member);
+            // A constraint may keep naming an item that goes, as in KiCad; see
+            // [`Commit::remove`].
+            let kept = matches!(member, Member::File(_)) || dangling_before.contains(&member);
+            let already_dangling = was.contains(&member) && kept;
             if !member.id().is_nil() && !known(board, member) && !already_dangling {
                 return Err(CommitError::DanglingMember {
                     item: change.id,
@@ -680,40 +680,31 @@ fn check_members(
             }
         }
     }
-    // What no longer resolves can only be what a changed item held before: the key of a
-    // removed item, a file UUID, or the UUID of a raw node it kept.
-    let mut gone = Names::default();
+    // What no longer resolves for a group or generator can only be what a changed item held
+    // before: the key of a removed item, or the UUID of a raw node it kept. A constraint may
+    // go on naming it.
+    let mut gone: HashSet<Kiid> = HashSet::new();
     for change in &commit.changes {
         let Some(before) = &change.before else {
             continue;
         };
         if change.after.is_none() && !known(board, Member::Key(change.id)) {
-            gone.keys.insert(change.id);
-        }
-        if let Some(u) = before.file_uuid()
-            && !known(board, Member::File(u))
-        {
-            gone.files.insert(u);
+            gone.insert(change.id);
         }
         for u in Board::raw_uuids(before) {
             if !known(board, Member::Key(u)) {
-                gone.keys.insert(u);
-            }
-            if !known(board, Member::File(u)) {
-                gone.files.insert(u);
+                gone.insert(u);
             }
         }
     }
-    if gone.keys.is_empty() && gone.files.is_empty() {
+    if gone.is_empty() {
         return Ok(());
     }
     let index = board.index();
     let changed: HashSet<ItemId> = commit.changes.iter().map(|c| c.id).collect();
     let by = gone
-        .keys
         .iter()
         .flat_map(|k| index.named_by_key(k))
-        .chain(gone.files.iter().flat_map(|u| index.named_by_file(u)))
         .filter(|i| !changed.contains(i))
         .min();
     if let Some(by) = by {
@@ -730,19 +721,18 @@ fn check_members(
     Ok(())
 }
 
-/// `item` with the members named in `gone` dropped, or `None` when it names none of them.
-fn without_members(item: &BoardItem, gone: &Names) -> Option<BoardItem> {
-    if !members(item).iter().any(|m| gone.contains(m)) {
-        return None;
-    }
+/// A group or generator with the members whose keys are in `gone` dropped, or `None` when it
+/// names none of them or is something else.
+fn without_members(item: &BoardItem, gone: &HashSet<Kiid>) -> Option<BoardItem> {
     let mut item = item.clone();
-    match &mut item {
-        BoardItem::Group(g) => g.members.retain(|k| !gone.keys.contains(k)),
-        BoardItem::Generator(g) => g.members.retain(|k| !gone.keys.contains(k)),
-        BoardItem::Constraint(c) => c.members.retain(|m| !gone.files.contains(&m.item)),
+    let members = match &mut item {
+        BoardItem::Group(g) => &mut g.members,
+        BoardItem::Generator(g) => &mut g.members,
         _ => return None,
-    }
-    Some(item)
+    };
+    let had = members.len();
+    members.retain(|k| !gone.contains(k));
+    (members.len() != had).then_some(item)
 }
 
 fn insert_top_level(board: &mut Board, commit: &Commit, top_level: Vec<ItemId>) {

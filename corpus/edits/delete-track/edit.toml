@@ -1,0 +1,12 @@
+# A track deleted.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.DeleteItems"
+item_ids = [{ value = "234aa39b-64ad-4fb9-b7a9-cdc8cbfb4541" }]
+
+[[leadframe]]
+command = "delete_items"
+ids = ["234aa39b-64ad-4fb9-b7a9-cdc8cbfb4541"]

@@ -1,0 +1,678 @@
+// Ported from KiCad: none (Leadframe's public command interface)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use lf_api::{ChangeSet, Command, Envelope, ErrorCode, Workspace};
+use lf_board::{BoardChild, BoardItem, ItemId, Kiid};
+use lf_commit::Origin;
+use serde_json::{Value, json};
+
+const DEMO: &str = "pic_programmer";
+
+/// A fresh directory under `target/tmp` holding a copy of the demo board and its project.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-delete-items")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let demo =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/demos/pic_programmer");
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        std::fs::copy(
+            demo.join(format!("{DEMO}.{ext}")),
+            dir.join(format!("{DEMO}.{ext}")),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+fn opened(name: &str) -> Workspace {
+    let mut ws = Workspace::new(scratch(name));
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: format!("{DEMO}.kicad_pcb"),
+        },
+    )
+    .unwrap();
+    ws
+}
+
+fn command(value: Value) -> Command {
+    serde_json::from_value(value).unwrap()
+}
+
+fn execute(
+    ws: &mut Workspace,
+    command: Command,
+) -> Result<(Value, Option<ChangeSet>), lf_api::ApiError> {
+    ws.execute(
+        Envelope::new(command),
+        Origin::Agent {
+            client: "test".into(),
+        },
+    )
+}
+
+fn run(ws: &mut Workspace, command: Command) -> Result<Value, lf_api::ApiError> {
+    execute(ws, command).map(|(v, _)| v)
+}
+
+fn delete(ws: &mut Workspace, ids: &[&str]) -> Result<(Value, ChangeSet), lf_api::ApiError> {
+    execute(ws, command(json!({"command": "delete_items", "ids": ids})))
+        .map(|(v, set)| (v, set.expect("a change set")))
+}
+
+fn add(ws: &mut Workspace, items: Value) -> Vec<String> {
+    let result = run(
+        ws,
+        command(json!({"command": "add_items", "items": items, "create_nets": true})),
+    )
+    .unwrap();
+    result["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect()
+}
+
+fn undo(ws: &mut Workspace) {
+    run(ws, Command::Undo).unwrap();
+}
+
+fn redo(ws: &mut Workspace) {
+    run(ws, Command::Redo).unwrap();
+}
+
+fn key(id: &str) -> ItemId {
+    Kiid::parse(id).unwrap()
+}
+
+/// The board as saved, and its top-level children in order: what an undo must give back.
+fn state(ws: &Workspace) -> (String, Vec<BoardChild>) {
+    let board = &ws.documents()[0].board;
+    (
+        lf_pcb_io::save_board(board).unwrap(),
+        board.children.clone(),
+    )
+}
+
+fn exists(ws: &Workspace, id: &str) -> bool {
+    ws.documents()[0].board.item(&key(id)).is_some()
+}
+
+fn revision(ws: &Workspace) -> u64 {
+    ws.documents()[0].revision()
+}
+
+#[track_caller]
+fn assert_error(
+    result: Result<(Value, ChangeSet), lf_api::ApiError>,
+    code: ErrorCode,
+    says: &[&str],
+) {
+    let e = result.map(|(v, _)| v).unwrap_err();
+    assert_eq!(e.code, code, "{e:?}");
+    for part in says {
+        assert!(e.message.contains(part), "{part:?} not in {:?}", e.message);
+    }
+}
+
+/// The first top-level track, by UUID, with its place among the board's children.
+fn first_track(ws: &Workspace) -> (String, usize) {
+    let board = &ws.documents()[0].board;
+    board
+        .children
+        .iter()
+        .enumerate()
+        .find_map(|(at, c)| match c {
+            BoardChild::Item(id) if matches!(board.item(id), Some(BoardItem::Track(_))) => {
+                Some((id.to_string(), at))
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A footprint's key and the keys of its pads, by reference.
+fn footprint(ws: &Workspace, reference: &str) -> (ItemId, Vec<ItemId>) {
+    let board = &ws.documents()[0].board;
+    let id = lf_api::resolve(board, reference).unwrap();
+    let Some(BoardItem::Footprint(fp)) = board.item(&id) else {
+        panic!("{reference} is not a footprint");
+    };
+    (id, fp.pads.clone())
+}
+
+/// The key of a footprint's field by name.
+fn field(ws: &Workspace, reference: &str, name: &str) -> String {
+    let board = &ws.documents()[0].board;
+    let id = lf_api::resolve(board, reference).unwrap();
+    let Some(BoardItem::Footprint(fp)) = board.item(&id) else {
+        panic!("{reference} is not a footprint");
+    };
+    fp.fields
+        .iter()
+        .find(|f| matches!(board.item(f), Some(BoardItem::Field(field)) if field.name() == name))
+        .unwrap_or_else(|| panic!("{reference} has no field {name}"))
+        .to_string()
+}
+
+#[test]
+fn deletes_a_track_and_undo_restores() {
+    let mut ws = opened("deletes_a_track_and_undo_restores");
+    let (track, at) = first_track(&ws);
+    let before = state(&ws);
+    let nets = ws.documents()[0].board.nets.len();
+    let (result, set) = delete(&mut ws, &[&track]).unwrap();
+    assert_eq!(result["revision"], 1);
+    assert!(result.get("shorted").is_none(), "{result}");
+    let changed = result["changed"].as_array().unwrap();
+    assert!(
+        changed
+            .iter()
+            .any(|c| c["id"] == track && c["deleted"] == true && c["kind"] == "track"),
+        "{result}"
+    );
+    assert!(!exists(&ws, &track));
+    let item = set.items.iter().find(|i| i.id == track).unwrap();
+    assert!(item.deleted && item.sexpr.is_none());
+    assert!(set.nets_removed.is_empty());
+    assert_eq!(ws.documents()[0].board.nets.len(), nets);
+
+    undo(&mut ws);
+    assert!(exists(&ws, &track));
+    assert_eq!(
+        ws.documents()[0].board.children[at],
+        BoardChild::Item(key(&track))
+    );
+    assert_eq!(
+        state(&ws),
+        before,
+        "the undo gives the board back as it was"
+    );
+    redo(&mut ws);
+    assert!(!exists(&ws, &track));
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+
+    // An unknown id deletes nothing, however many known ones come with it.
+    let missing = "abcdef00-0000-4000-8000-000000000000";
+    assert_error(
+        delete(&mut ws, &[&track, missing]),
+        ErrorCode::NotFound,
+        &[missing],
+    );
+    assert!(exists(&ws, &track));
+    assert_error(
+        delete(&mut ws, &[&track, "NOPE9"]),
+        ErrorCode::NotFound,
+        &[],
+    );
+    assert!(exists(&ws, &track));
+    assert_error(delete(&mut ws, &[]), ErrorCode::InvalidArgument, &["ids"]);
+    assert_eq!(revision(&ws), 4);
+}
+
+#[test]
+fn deleting_a_pad_changes_its_footprint() {
+    let mut ws = opened("deleting_a_pad_changes_its_footprint");
+    let (fp, pads) = footprint(&ws, "U1");
+    let before = state(&ws);
+    let (result, set) = delete(&mut ws, &["U1.1"]).unwrap();
+    // The footprint changed; the pad isn't an item of its own to a client.
+    let changed = result["changed"].as_array().unwrap();
+    assert_eq!(changed.len(), 1, "{result}");
+    assert_eq!(changed[0]["id"], fp.to_string());
+    assert_eq!(changed[0]["kind"], "footprint");
+    assert_eq!(changed[0]["deleted"], false);
+    let item = set.items.iter().find(|i| i.id == fp.to_string()).unwrap();
+    assert!(!item.deleted);
+    assert!(
+        !item
+            .sexpr
+            .as_deref()
+            .unwrap()
+            .contains(&pads[0].to_string())
+    );
+    let (_, now) = footprint(&ws, "U1");
+    assert_eq!(now, pads[1..]);
+    assert!(!exists(&ws, &pads[0].to_string()));
+    undo(&mut ws);
+    assert_eq!(footprint(&ws, "U1").1, pads, "the pad is back in its place");
+    assert_eq!(state(&ws), before);
+
+    // A pad named twice, and with its footprint, deletes once: the footprint goes, pads and all.
+    let pad = pads[1].to_string();
+    let (result, _) = delete(&mut ws, &["U1.2", &pad, "U1", &fp.to_string()]).unwrap();
+    assert!(!exists(&ws, &fp.to_string()));
+    assert!(pads.iter().all(|p| !exists(&ws, &p.to_string())));
+    let changed = result["changed"].as_array().unwrap();
+    assert!(
+        changed
+            .iter()
+            .any(|c| c["id"] == fp.to_string() && c["deleted"] == true),
+        "{result}"
+    );
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+}
+
+/// ecc83's C2 with a visible user field, `MPN`.
+fn footprint_with_mpn() -> String {
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/demos/ecc83/ecc83-pp.kicad_pcb"),
+    )
+    .unwrap();
+    let start = source.find("\t(footprint \"Footprints:C_Disc").unwrap();
+    let end = start + source[start..].find("\n\t)\n").unwrap() + 3;
+    source[start..end].replacen(
+        "(property \"Datasheet\"",
+        "(property \"MPN\" \"X1\" (at 0 0 90) (layer \"F.Fab\") \
+         (uuid \"cccccccc-0000-4000-8000-000000000001\") \
+         (effects (font (size 1 1) (thickness 0.15))))\n\t\t(property \"Datasheet\"",
+        1,
+    )
+}
+
+#[test]
+fn deleting_a_field_hides_it() {
+    let mut ws = opened("deleting_a_field_hides_it");
+    let pasted = add(&mut ws, json!([{ "sexpr": footprint_with_mpn() }]));
+    let fp = pasted[0].clone();
+    // The pasted footprint's reference is taken on this board, so it goes by UUID.
+    let mpn = field(&ws, &fp, "MPN");
+    let visible = |ws: &Workspace| match ws.documents()[0].board.item(&key(&mpn)) {
+        Some(BoardItem::Field(f)) => f.text.text.visible,
+        _ => panic!("the field is gone"),
+    };
+    assert!(visible(&ws));
+    let before = state(&ws);
+    let fields = |ws: &Workspace| match ws.documents()[0].board.item(&key(&fp)) {
+        Some(BoardItem::Footprint(f)) => f.fields.clone(),
+        _ => panic!("no footprint"),
+    };
+    let listed = fields(&ws);
+
+    // As KiCad's commit does for a removed field: it stays, hidden, and the footprint changed.
+    let (result, set) = delete(&mut ws, &[&mpn]).unwrap();
+    assert_eq!(result["revision"], 2);
+    let changed = result["changed"].as_array().unwrap();
+    assert_eq!(changed.len(), 1, "{result}");
+    assert_eq!(changed[0]["id"], fp);
+    assert_eq!(changed[0]["deleted"], false);
+    let text = set
+        .items
+        .iter()
+        .find(|i| i.id == fp && !i.deleted)
+        .and_then(|i| i.sexpr.clone())
+        .unwrap();
+    let at = text.find("(property \"MPN\"").unwrap();
+    let property = &text[at..at + text[at..].find("(effects").unwrap()];
+    assert!(property.contains("(hide yes)"), "{property}");
+    assert!(!visible(&ws));
+    assert_eq!(fields(&ws), listed);
+    // Hidden already, it is no change.
+    let (again, _) = execute(
+        &mut ws,
+        command(json!({"command": "delete_items", "ids": [mpn]})),
+    )
+    .unwrap();
+    assert_eq!(again["revision"], 2);
+    undo(&mut ws);
+    assert!(visible(&ws));
+    assert_eq!(state(&ws), before);
+    redo(&mut ws);
+    assert!(!visible(&ws));
+}
+
+#[test]
+fn reference_field_cant_be_deleted() {
+    let mut ws = opened("reference_field_cant_be_deleted");
+    let before = state(&ws);
+    let track = first_track(&ws).0;
+    // KiCad's mandatory fields, as `PCB_FIELD::IsMandatory` names them.
+    for name in ["Reference", "Value", "Datasheet", "Description"] {
+        let id = field(&ws, "U1", name);
+        assert_error(
+            delete(&mut ws, &[&track, &id]),
+            ErrorCode::InvalidArgument,
+            &[&id, name],
+        );
+    }
+    assert_eq!(state(&ws), before, "nothing was deleted");
+    assert_eq!(revision(&ws), 0);
+
+    // Named with its own footprint, a mandatory field goes with it, as KiCad deletes the
+    // footprint.
+    let reference = field(&ws, "U1", "Reference");
+    let (fp, _) = footprint(&ws, "U1");
+    delete(&mut ws, &[&reference, "U1"]).unwrap();
+    assert!(!exists(&ws, &fp.to_string()) && !exists(&ws, &reference));
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+}
+
+#[test]
+fn pointed_at_items_restore_exactly() {
+    let mut ws = opened("pointed_at_items_restore_exactly");
+    let line = |id: &str, y: f64| {
+        format!(
+            "(gr_line (start 100 {y}) (end 110 {y}) (stroke (width 0.1) (type solid)) \
+             (layer \"F.SilkS\") (uuid \"{id}\"))"
+        )
+    };
+    let (a, b, c) = (
+        "aaaaaaaa-0000-4000-8000-000000000001",
+        "aaaaaaaa-0000-4000-8000-000000000002",
+        "aaaaaaaa-0000-4000-8000-000000000003",
+    );
+    let group = format!(
+        "(group \"three\" (uuid \"aaaaaaaa-0000-4000-8000-000000000004\") \
+         (members \"{a}\" \"{b}\" \"{c}\"))"
+    );
+    let ids = add(
+        &mut ws,
+        json!([{"sexpr": line(a, 80.0)}, {"sexpr": line(b, 82.0)}, {"sexpr": line(c, 84.0)}, {"sexpr": group}]),
+    );
+    let members = |ws: &Workspace| match ws.documents()[0].board.item(&key(&ids[3])) {
+        Some(BoardItem::Group(g)) => g.members.clone(),
+        _ => panic!("no group"),
+    };
+    let all: Vec<ItemId> = ids[..3].iter().map(|i| key(i)).collect();
+    assert_eq!(members(&ws), all);
+
+    // A group member: the group loses it and the undo puts it back in its place.
+    let before = state(&ws);
+    let (_, set) = delete(&mut ws, &[&ids[1]]).unwrap();
+    assert_eq!(members(&ws), [all[0], all[2]]);
+    assert!(set.items.iter().any(|i| i.id == ids[3] && !i.deleted));
+    undo(&mut ws);
+    assert_eq!(members(&ws), all);
+    assert_eq!(state(&ws), before);
+
+    // Every member: the group stays, empty, as in KiCad's commit, and a save leaves it out.
+    delete(&mut ws, &[&ids[0], &ids[1], &ids[2]]).unwrap();
+    assert!(exists(&ws, &ids[3]));
+    assert!(members(&ws).is_empty());
+    assert!(!state(&ws).0.contains("\"three\""));
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+
+    // The group itself goes without its members, as the API's `DeleteItems` removes it.
+    delete(&mut ws, &[&ids[3]]).unwrap();
+    assert!(!exists(&ws, &ids[3]));
+    assert!(ids[..3].iter().all(|i| exists(&ws, i)));
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+
+    // A footprint in a group.
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/kicad/demos/ecc83/ecc83-pp.kicad_pcb"),
+    )
+    .unwrap();
+    let start = source.find("\t(footprint \"Footprints:C_Disc").unwrap();
+    let end = start + source[start..].find("\n\t)\n").unwrap() + 3;
+    let fp_text = &source[start..end];
+    let fp_uuid = "00000000-0000-0000-0000-000054a581ea";
+    assert!(fp_text.contains(fp_uuid));
+    let d = "aaaaaaaa-0000-4000-8000-000000000005";
+    let pair = format!(
+        "(group \"pair\" (uuid \"aaaaaaaa-0000-4000-8000-000000000006\") \
+         (members \"{fp_uuid}\" \"{d}\"))"
+    );
+    let ids = add(
+        &mut ws,
+        json!([{"sexpr": fp_text}, {"sexpr": line(d, 90.0)}, {"sexpr": pair}]),
+    );
+    let before = state(&ws);
+    delete(&mut ws, &[&ids[0]]).unwrap();
+    assert!(!exists(&ws, &ids[0]));
+    match ws.documents()[0].board.item(&key(&ids[2])) {
+        Some(BoardItem::Group(g)) => assert_eq!(g.members, [key(&ids[1])]),
+        _ => panic!("no group"),
+    }
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+
+    // A constraint's item: the constraint keeps naming it, as KiCad leaves it.
+    let e = "aaaaaaaa-0000-4000-8000-000000000007";
+    let constraint = format!(
+        "(constraint (type horizontal) (uuid \"aaaaaaaa-0000-4000-8000-000000000008\") \
+         (members (member \"{e}\" whole)))"
+    );
+    let ids = add(
+        &mut ws,
+        json!([{"sexpr": line(e, 95.0)}, {"sexpr": constraint}]),
+    );
+    let constraint_before = ws.documents()[0].board.item(&key(&ids[1])).cloned();
+    let before = state(&ws);
+    let (_, set) = delete(&mut ws, &[&ids[0]]).unwrap();
+    assert!(!exists(&ws, &ids[0]));
+    assert_eq!(
+        ws.documents()[0].board.item(&key(&ids[1])).cloned(),
+        constraint_before
+    );
+    assert!(
+        set.items.iter().all(|i| i.id != ids[1]),
+        "the constraint didn't change"
+    );
+    assert!(
+        state(&ws).0.contains(&ids[0]),
+        "the saved constraint still names it"
+    );
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+    redo(&mut ws);
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+
+    // A pad from the middle of its footprint's list goes back to its place.
+    let (_, pads) = footprint(&ws, "U1");
+    assert!(pads.len() > 4);
+    let before = state(&ws);
+    delete(&mut ws, &["U1.4"]).unwrap();
+    assert_eq!(footprint(&ws, "U1").1.len(), pads.len() - 1);
+    undo(&mut ws);
+    assert_eq!(footprint(&ws, "U1").1, pads);
+    assert_eq!(state(&ws), before);
+
+    // A net's last pad: the net stays, as in KiCad until cleanup.
+    let board = &ws.documents()[0].board;
+    let mut on_net: HashMap<String, Vec<ItemId>> = HashMap::new();
+    for (id, item) in board.items() {
+        if let Some(net) = item.net().filter(|n| !n.is_empty()) {
+            on_net.entry(net.to_string()).or_default().push(*id);
+        }
+    }
+    let (net, pad) = on_net
+        .iter()
+        .find_map(|(net, ids)| match ids.as_slice() {
+            [one] if matches!(board.item(one), Some(BoardItem::Pad(_))) => {
+                Some((net.clone(), one.to_string()))
+            }
+            _ => None,
+        })
+        .expect("a net with one pad");
+    let before = state(&ws);
+    let (_, set) = delete(&mut ws, &[&pad]).unwrap();
+    assert!(set.nets_removed.is_empty());
+    assert!(ws.documents()[0].board.find_net(&net).is_some());
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+}
+
+#[test]
+fn generators_go_as_kicad_removes_them() {
+    let mut ws = opened("generators_go_as_kicad_removes_them");
+    let via = "(via (at 100 80) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") \
+               (uuid \"abababab-0000-4000-8000-000000000001\"))";
+    let stack = "(generated (uuid \"abababab-0000-4000-8000-000000000002\") \
+                 (type via_stack) (name \"Via Stack\") (layer \"F.Cu\") \
+                 (members \"abababab-0000-4000-8000-000000000001\"))";
+    let ids = add(&mut ws, json!([{"sexpr": via}, {"sexpr": stack}]));
+    let before = state(&ws);
+    // `PCB_VIA_STACK::Remove` takes its vias with it.
+    delete(&mut ws, &[&ids[1]]).unwrap();
+    assert!(!exists(&ws, &ids[0]) && !exists(&ws, &ids[1]));
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+
+    // One via of a stack of two: the stack keeps the other, and the undo restores it exactly.
+    let via = |n: u8, x: f64| {
+        format!(
+            "(via (at {x} 85) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") \
+             (uuid \"abababab-0000-4000-8000-0000000000{n:02}\"))"
+        )
+    };
+    let two = "(generated (uuid \"abababab-0000-4000-8000-000000000012\") \
+               (type via_stack) (name \"Via Stack\") (layer \"F.Cu\") \
+               (members \"abababab-0000-4000-8000-000000000010\" \
+               \"abababab-0000-4000-8000-000000000011\"))";
+    let ids = add(
+        &mut ws,
+        json!([{"sexpr": via(10, 100.0)}, {"sexpr": via(11, 102.0)}, {"sexpr": two}]),
+    );
+    let before = state(&ws);
+    delete(&mut ws, &[&ids[0]]).unwrap();
+    match ws.documents()[0].board.item(&key(&ids[2])) {
+        Some(BoardItem::Generator(g)) => assert_eq!(g.members, [key(&ids[1])]),
+        _ => panic!("no generator"),
+    }
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+
+    // A tuning pattern's removal puts its tracks back on their baseline through the router.
+    let track = "(segment (start 100 90) (end 110 90) (width 0.25) (layer \"F.Cu\") \
+                 (uuid \"abababab-0000-4000-8000-000000000003\"))";
+    let pattern = "(generated (uuid \"abababab-0000-4000-8000-000000000004\") \
+                   (type tuning_pattern) (name \"Tuning Pattern\") (layer \"F.Cu\") \
+                   (members \"abababab-0000-4000-8000-000000000003\"))";
+    let ids = add(&mut ws, json!([{"sexpr": track}, {"sexpr": pattern}]));
+    assert_error(
+        delete(&mut ws, &[&ids[1]]),
+        ErrorCode::Unsupported,
+        &["tuning pattern"],
+    );
+    assert!(exists(&ws, &ids[1]));
+}
+
+#[test]
+fn locked_needs_include_locked() {
+    let mut ws = opened("locked_needs_include_locked");
+    let (track, _) = first_track(&ws);
+    run(
+        &mut ws,
+        command(
+            json!({"command": "set_properties", "ids": [track], "properties": {"Locked": true}}),
+        ),
+    )
+    .unwrap();
+    let other = {
+        let board = &ws.documents()[0].board;
+        board
+            .items()
+            .find_map(|(id, item)| {
+                (matches!(item, BoardItem::Track(_)) && id.to_string() != track)
+                    .then(|| id.to_string())
+            })
+            .unwrap()
+    };
+    assert_error(
+        delete(&mut ws, &[&other, &track]),
+        ErrorCode::InvalidArgument,
+        &[&track, "locked", "unlock it first", "include_locked"],
+    );
+    assert!(exists(&ws, &track) && exists(&ws, &other));
+    let (result, _) = execute(
+        &mut ws,
+        command(json!({"command": "delete_items", "ids": [track], "include_locked": true})),
+    )
+    .unwrap();
+    assert!(!exists(&ws, &track), "{result}");
+
+    // A pad or a field of a locked footprint is locked too.
+    run(
+        &mut ws,
+        command(
+            json!({"command": "set_properties", "ids": ["U1"], "properties": {"Locked": true}}),
+        ),
+    )
+    .unwrap();
+    assert_error(
+        delete(&mut ws, &["U1.1"]),
+        ErrorCode::InvalidArgument,
+        &["U1.1", "locked"],
+    );
+    assert_error(
+        delete(&mut ws, &["U1"]),
+        ErrorCode::InvalidArgument,
+        &["U1", "locked"],
+    );
+    // So is a user field of a locked footprint.
+    let locked = add(&mut ws, json!([{ "sexpr": footprint_with_mpn() }]))[0].clone();
+    let mpn = field(&ws, &locked, "MPN");
+    run(
+        &mut ws,
+        command(
+            json!({"command": "set_properties", "ids": [locked], "properties": {"Locked": true}}),
+        ),
+    )
+    .unwrap();
+    assert_error(
+        delete(&mut ws, &[&mpn]),
+        ErrorCode::InvalidArgument,
+        &[&mpn, "locked"],
+    );
+}
+
+#[test]
+fn delete_items_goes_in_a_batch() {
+    let mut ws = opened("delete_items_goes_in_a_batch");
+    let (track, at) = first_track(&ws);
+    let before = state(&ws);
+    let batch = |steps: Value| command(json!({"command": "batch", "commands": steps}));
+    let result = run(
+        &mut ws,
+        batch(json!([
+            {"command": "set_properties", "ids": [track], "properties": {"Width": 0.9}},
+            {"command": "delete_items", "ids": [track]},
+            {"command": "move_footprint", "id": "U1", "x": 120.0, "y": 80.0},
+        ])),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1);
+    assert!(!exists(&ws, &track));
+    undo(&mut ws);
+    assert_eq!(
+        state(&ws),
+        before,
+        "one undo step takes back the whole batch"
+    );
+    assert_eq!(
+        ws.documents()[0].board.children[at],
+        BoardChild::Item(key(&track))
+    );
+
+    // A batch that fails after a delete leaves the board as it was, in its order.
+    let e = run(
+        &mut ws,
+        batch(json!([
+            {"command": "delete_items", "ids": [track]},
+            {"command": "delete_items", "ids": [track]},
+        ])),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::BatchFailed, "{e:?}");
+    assert_eq!(state(&ws), before);
+}

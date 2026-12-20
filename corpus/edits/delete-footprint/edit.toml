@@ -1,0 +1,12 @@
+# U1 deleted, with its pads and fields.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.DeleteItems"
+item_ids = [{ value = "00000000-0000-0000-0000-00005a212a32" }]
+
+[[leadframe]]
+command = "delete_items"
+ids = ["U1"]

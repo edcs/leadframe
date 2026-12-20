@@ -79,7 +79,7 @@ export type Area = BoxMm | {
 };
 
 /**
- * Apply `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.
+ * Apply `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.
  */
 export type BatchCommand = {
   /**
@@ -88,7 +88,7 @@ export type BatchCommand = {
   board?: string | null;
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` only, at most 1000 of them.
+   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -102,7 +102,7 @@ export type BatchCommand = {
 };
 
 /**
- * A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` or `add_items`.
+ * A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` or `delete_items`.
  */
 export type BatchStep = {
   command: "move_footprint";
@@ -170,6 +170,16 @@ export type BatchStep = {
    * The items, in order.
    */
   items: NewItem[];
+} | {
+  command: "delete_items";
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Delete locked items. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**
@@ -359,7 +369,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DescribePropertiesCommand | FindItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
+export type Command = AddItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | FindItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -419,6 +429,29 @@ export type ConnectedList = {
 export type Courtyard = {
   back: PolygonMm[];
   front: PolygonMm[];
+};
+
+/**
+ * Delete items by UUID, footprint reference or `REF.PAD`. A pad leaves its footprint, which changes; a field is hidden, and mandatory fields can't go. One undo step. Returns `revision`, `changed`. Errors: `not_found`, `invalid_argument` (mandatory field, locked item: unlock first, or use `include_locked`), `unsupported` (tuning pattern).
+ */
+export type DeleteItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "delete_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
+   */
+  ids: string[];
+  /**
+   * Delete locked items, and the pads and fields of locked footprints. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**
@@ -550,7 +583,7 @@ export type Envelope = ({
 } | {
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` only, at most 1000 of them.
+   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -759,6 +792,16 @@ export type Envelope = ({
    * The items, in order.
    */
   items: NewItem[];
+} | {
+  command: "delete_items";
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
+   */
+  ids: string[];
+  /**
+   * Delete locked items, and the pads and fields of locked footprints. Default false.
+   */
+  include_locked?: boolean | null;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
