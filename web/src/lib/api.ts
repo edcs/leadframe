@@ -274,7 +274,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = BatchCommand | BoardOutlineCommand | BoardSummaryCommand | FindItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | UndoCommand;
+export type Command = BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DescribePropertiesCommand | FindItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | UndoCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -344,6 +344,29 @@ export type Delta = {
   distance: number;
   dx: number;
   dy: number;
+};
+
+/**
+ * List the properties `get_item` shows and `set_properties` sets, with their type, unit, choices and whether each is read-only. Give exactly one of `kind` (such as `via`) for the kind's properties in KiCad's panel order (a `generator` or `dimension` kind describes one subtype), or `id` for one item's, with `shown` and `read_only` as that item has them now. Layer choices are the board's enabled layers. Errors: `invalid_argument` (an unknown kind lists the valid ones), `not_found`, `ambiguous_ref`.
+ */
+export type DescribePropertiesCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "describe_properties";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * A UUID, or a footprint's reference designator such as `U3`.
+   */
+  id?: string | null;
+  /**
+   * A kind of item, such as `via`.
+   */
+  kind?: string | null;
 };
 
 /**
@@ -613,6 +636,16 @@ export type Envelope = ({
    * The most items to return: 500 by default, at most 10000.
    */
   limit?: number | null;
+} | {
+  command: "describe_properties";
+  /**
+   * A UUID, or a footprint's reference designator such as `U3`.
+   */
+  id?: string | null;
+  /**
+   * A kind of item, such as `via`.
+   */
+  kind?: string | null;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -1635,6 +1668,62 @@ export type Property = {
   name: string;
   unit?: string | null;
   value: string;
+};
+
+/**
+ * One property as `describe_properties` lists it.
+ */
+export type PropertyInfo = {
+  /**
+   * The names a choice or a layer takes. Empty for the rest, a net included.
+   */
+  choices: string[];
+  /**
+   * KiCad's group, such as `Basic Properties`.
+   */
+  group: string;
+  /**
+   * KiCad's name, as its Properties panel shows it, and `get_item` and `set_properties` name it.
+   */
+  name: string;
+  /**
+   * True when the property can't be set: its class has no setter, or, for an item, the item doesn't allow it now.
+   */
+  read_only: boolean;
+  /**
+   * For an item: whether the item shows the property now. Left out for a kind.
+   */
+  shown?: boolean | null;
+  /**
+   * When the property shows, in words, if it doesn't always show.
+   */
+  shown_when?: string | null;
+  /**
+   * The value's type: `length`, `coord`, `angle`, `area`, `int`, `float`, `ratio`, `bool`, `text`, `choice`, `layer`, `layerset`, `net` or `color`.
+   */
+  type: string;
+  /**
+   * The unit of a number: `mm` for a length or a coordinate, `deg` for an angle, `mm2` for an area. Left out for the rest.
+   */
+  unit?: string | null;
+};
+
+/**
+ * The result of `describe_properties`.
+ */
+export type PropertyList = {
+  /**
+   * The kind the properties are of: the one asked for, or the item's.
+   */
+  kind: string;
+  /**
+   * In KiCad's panel order.
+   */
+  properties: PropertyInfo[];
+  /**
+   * For a `generator` or a `dimension`, the subclass the properties are of, since each has a table of its own: `kind` alone describes a `via_stack` generator and an `aligned` dimension, and `id` gives the item's own subclass and table. Left out for the rest.
+   */
+  subtype?: string | null;
 };
 
 /**

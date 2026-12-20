@@ -24,6 +24,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
+use crate::describe::{Target, describe_properties};
 use crate::document::{Document, file_error};
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
@@ -324,6 +325,28 @@ impl Document {
                 to_json(&self.item_detail(&id, include_fill.unwrap_or(false), &at)?)?,
                 None,
             )),
+            Command::DescribeProperties { kind, id } => {
+                let list = match (kind.as_deref(), id.as_deref()) {
+                    (Some(kind), None) => describe_properties(&self.board, Target::Kind(kind))?,
+                    (None, Some(id)) => {
+                        let key = resolve(&self.board, id)?;
+                        let item = self
+                            .board
+                            .item(&key)
+                            .ok_or_else(|| ApiError::not_found(format!("no item {id}")))?;
+                        describe_properties(&self.board, Target::Item(&key, item))?
+                    }
+                    (Some(_), Some(_)) => {
+                        return Err(ApiError::invalid(
+                            "give kind or id, not both: kind lists a kind's properties, id an item's",
+                        ));
+                    }
+                    (None, None) => {
+                        return Err(ApiError::invalid("give kind or id; neither was given"));
+                    }
+                };
+                Ok((to_json(&list)?, None))
+            }
             command @ (Command::MoveFootprint { .. }
             | Command::RotateFootprint { .. }
             | Command::MoveGroup { .. }) => {

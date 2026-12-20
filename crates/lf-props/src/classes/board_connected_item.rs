@@ -25,13 +25,7 @@ fn set_layer_prop(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let layer = parse_layer(
-        &LAYER,
-        board,
-        &v,
-        true,
-        crate::classes::board_item::layer(item),
-    )?;
+    let layer = parse_layer(&LAYER, board, &v, crate::classes::board_item::layer(item))?;
     set_layer(item, layer)
 }
 
@@ -63,7 +57,9 @@ fn set_net(
 
 /// Replaces `BOARD_ITEM`'s `Layer`, with copper layers for its choices.
 pub static LAYER: PropertyDesc =
-    PropertyDesc::new("Layer", BASIC, CLASS, PropType::Layer, get_layer).with_set(set_layer_prop);
+    PropertyDesc::new("Layer", BASIC, CLASS, PropType::Layer, get_layer)
+        .with_set(set_layer_prop)
+        .with_copper_layers();
 pub static NET: PropertyDesc =
     PropertyDesc::new("Net", BASIC, CLASS, PropType::Net, get_net).with_set(set_net);
 

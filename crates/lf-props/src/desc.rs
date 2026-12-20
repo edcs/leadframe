@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use lf_board::{Board, BoardItem, ItemId};
+use lf_board::{Board, BoardItem, ItemId, PcbLayerId};
 
 use crate::frame::ResolvedFrame;
 use crate::value::PropValue;
@@ -42,6 +42,26 @@ pub enum PropType {
 }
 
 impl PropType {
+    /// The name `describe_properties` gives the type.
+    pub fn name(self) -> &'static str {
+        match self {
+            PropType::Length => "length",
+            PropType::Coord => "coord",
+            PropType::Angle => "angle",
+            PropType::Area => "area",
+            PropType::Int => "int",
+            PropType::Float => "float",
+            PropType::Ratio => "ratio",
+            PropType::Bool => "bool",
+            PropType::Text => "text",
+            PropType::Choice => "choice",
+            PropType::Layer => "layer",
+            PropType::LayerSet => "layerset",
+            PropType::Net => "net",
+            PropType::Color => "color",
+        }
+    }
+
     /// The unit `get_item` reports with a value of this type.
     pub fn unit(self) -> Option<&'static str> {
         match self {
@@ -118,6 +138,9 @@ pub struct PropertyDesc {
     pub ty: PropType,
     /// The names a `Choice` takes, in KiCad's order.
     pub choices: &'static [&'static str],
+    /// For a `Layer`: the choices are the board's enabled copper layers, as the setter takes
+    /// only those; otherwise they are its enabled layers, or `choices` when that lists some.
+    pub copper_layers: bool,
     /// The availability rule in plain words, when the property doesn't always show.
     pub shown_when: Option<&'static str>,
     /// `PROPERTY_BASE::Available`: whether the property shows for this item now.
@@ -151,6 +174,7 @@ impl PropertyDesc {
             class,
             ty,
             choices: &[],
+            copper_layers: false,
             shown_when: None,
             available: always,
             writable: always,
@@ -170,6 +194,11 @@ impl PropertyDesc {
         self
     }
 
+    pub const fn with_copper_layers(mut self) -> PropertyDesc {
+        self.copper_layers = true;
+        self
+    }
+
     pub const fn with_choices(mut self, choices: &'static [&'static str]) -> PropertyDesc {
         self.choices = choices;
         self
@@ -186,6 +215,36 @@ impl PropertyDesc {
     pub const fn with_writable(mut self, rule: Rule) -> PropertyDesc {
         self.writable = rule;
         self
+    }
+
+    /// The names the property takes on this board: a `Choice`'s own; a `Layer`'s own when it
+    /// lists some, else the board's enabled layers in KiCad's UI order (copper from the front
+    /// to the back, then the technical and user layers), only the copper ones for a property
+    /// that takes copper layers. A layer property also takes the item's `current` layer, which
+    /// is listed last when the rest doesn't have it, as `SetLayer` accepts an item's own layer
+    /// whether or not the board enables it. Empty for any other type, a net included:
+    /// `list_nets` gives those. This is the one rule: the setters accept exactly these.
+    pub fn choices_on(&self, board: &Board, current: Option<PcbLayerId>) -> Vec<String> {
+        let mut names: Vec<String> = match self.ty {
+            PropType::Choice => return self.choices.iter().map(|c| c.to_string()).collect(),
+            PropType::Layer if !self.choices.is_empty() => {
+                self.choices.iter().map(|c| c.to_string()).collect()
+            }
+            PropType::Layer => {
+                let mut layers = board.layers.cu_stack();
+                if !self.copper_layers {
+                    layers.extend(board.layers.tech_and_user_order());
+                }
+                layers.into_iter().map(|id| id.name()).collect()
+            }
+            _ => return Vec::new(),
+        };
+        if let Some(current) = current.map(PcbLayerId::name)
+            && !names.contains(&current)
+        {
+            names.push(current);
+        }
+        names
     }
 
     /// Whether the property can be written for this item now: it has a setter and its rule
