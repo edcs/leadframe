@@ -83,11 +83,13 @@ These medians come from `cargo test --release -p lf-api --test perf -- --ignored
 | Action on VCU118 | Median | Limit |
 | --- | --- | --- |
 | `set_properties` on a track, by UUID | 0.05 ms | 50 ms |
-| `set_properties` on a pad, by `REF.PAD` | 4.0 ms | 50 ms |
-| `add_items` of one track | 0.13 ms | 5 ms |
+| `set_properties` on a pad, by `REF.PAD` | 0.9 ms | 50 ms |
+| `add_items` of one track | 0.12 ms | 5 ms |
 | `delete_items` of one track | 0.14 ms | 5 ms |
+| `delete_items` of one pad, by `REF.PAD` | 0.9 ms | 5 ms |
+| Undo that pad's delete | 0.34 ms | 5 ms |
 | Add one track and undo it | 0.16 ms | 5 ms |
-| Move one footprint | 0.55 ms | 5 ms |
+| Move one footprint | 0.57 ms | 5 ms |
 
 ### Speed and memory
 
