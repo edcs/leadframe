@@ -274,7 +274,7 @@ pub enum Command {
     /// Set properties of items by name, as `describe_properties` lists them, with values as
     /// `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or
     /// pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`,
-    /// `ambiguous_ref`, `revision_mismatch`.
+    /// `ambiguous_ref`, `unsupported` (not ported yet), `revision_mismatch`.
     SetProperties {
         /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
         ids: Vec<String>,

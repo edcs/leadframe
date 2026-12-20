@@ -819,13 +819,17 @@ fn outline_font_text_is_unsupported() {
         "qa/data/pcbnew",
         "issue14549",
     );
-    assert_invalid(
-        set(
-            &mut ws,
-            &["8966225b-8a98-45ac-9e7e-e1a7fe2449ee"],
-            serde_json::json!({"Height": 2.5}),
-        ),
-        &["outline-font text can't be changed until text layout is ported"],
+    let e = set(
+        &mut ws,
+        &["8966225b-8a98-45ac-9e7e-e1a7fe2449ee"],
+        serde_json::json!({"Height": 2.5}),
+    )
+    .expect_err("the call is refused");
+    assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
+    assert!(
+        e.message
+            .contains("outline-font text can't be changed until text layout is ported"),
+        "{e:?}"
     );
 }
 
@@ -839,6 +843,7 @@ fn the_set_properties_tool_is_listed() {
         "invalid_argument",
         "not_found",
         "ambiguous_ref",
+        "unsupported",
         "revision_mismatch",
     ] {
         assert!(tool.description.contains(code), "{code}");

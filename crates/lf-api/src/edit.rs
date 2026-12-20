@@ -240,17 +240,18 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
 /// A property that can't be set, as the error the call gives, naming the item and the
 /// property.
 fn refusal(given: &str, property: &str, item: &BoardItem, e: PropError) -> ApiError {
-    ApiError::invalid(match e {
-        PropError::NotShown => format!(
+    match e {
+        PropError::NotShown => ApiError::invalid(format!(
             "{given}: {property} isn't shown for this {} now, so it can't be set",
             kind_name(item)
-        ),
-        PropError::ReadOnly => format!("{given}: {property} is read-only"),
-        PropError::BadValue(m) | PropError::Unsupported(m) => format!("{given}: {m}"),
-        PropError::UnknownNet(name) => format!(
+        )),
+        PropError::ReadOnly => ApiError::invalid(format!("{given}: {property} is read-only")),
+        PropError::BadValue(m) => ApiError::invalid(format!("{given}: {m}")),
+        PropError::Unsupported(m) => ApiError::unsupported(format!("{given}: {m}")),
+        PropError::UnknownNet(name) => ApiError::invalid(format!(
             "{given}: the board has no net named {name:?}; give create_nets: true to add it"
-        ),
-    })
+        )),
+    }
 }
 
 /// The refusal of an edit to a locked item: `what` says what can't be done.
