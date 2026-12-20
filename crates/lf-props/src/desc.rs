@@ -83,6 +83,7 @@ pub type Setter =
     fn(&Board, &ItemId, &mut BoardItem, PropValue, &ResolvedFrame) -> Result<(), PropError>;
 
 /// One property as a class's `_DESC` block registers it.
+#[derive(Clone, Copy)]
 pub struct PropertyDesc {
     /// KiCad's name, as its Properties panel shows it, e.g. `Width`.
     pub name: &'static str,
@@ -161,10 +162,11 @@ impl PropertyDesc {
         self.set.is_some() && (self.writable)(board, id, item)
     }
 
-    /// Sets the property on `item` as KiCad's panel does: refused when it isn't shown or
-    /// can't be written for the item. A value equal to the one the property reports now, as
-    /// `get_item` writes it, is no change: the setter isn't called, as the panel calls a setter
-    /// only for a value the user edits. Otherwise the setter runs.
+    /// Sets the property on `item` as KiCad's panel does: refused when it isn't shown. A value
+    /// equal to the one the property reports now, as `get_item` writes it, is no change: the
+    /// setter isn't called, as the panel calls a setter only for a value the user edits, so it
+    /// is accepted even for a read-only property. Any other value is refused when the property
+    /// has no setter or isn't writable for the item now, and otherwise the setter runs.
     pub fn apply(
         &self,
         board: &Board,
@@ -176,12 +178,12 @@ impl PropertyDesc {
         if !(self.available)(board, id, item) {
             return Err(PropError::NotShown);
         }
-        let Some(set) = self.set.filter(|_| (self.writable)(board, id, item)) else {
-            return Err(PropError::ReadOnly);
-        };
         if value.display() == (self.get)(board, id, item, frame).display() {
             return Ok(());
         }
+        let Some(set) = self.set.filter(|_| (self.writable)(board, id, item)) else {
+            return Err(PropError::ReadOnly);
+        };
         set(board, id, item, value, frame)
     }
 }

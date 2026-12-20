@@ -1,17 +1,15 @@
-// Ported from KiCad: pcbnew/board_item.cpp, pcbnew/pad.cpp, pcbnew/footprint.cpp, pcbnew/pcb_shape.cpp, common/eda_shape.cpp, pcbnew/zone.cpp, common/eda_text.cpp, pcbnew/pcb_text.cpp, pcbnew/pcb_field.cpp (the property descriptions each registers with PROPERTY_MANAGER), common/properties/property_mgr.cpp (CLASS_DESC::collectPropsRecur: a base class's properties come first, and a replaced property keeps its base's place) @ 2608f6001b
-// Deliberate differences: a read-only list of the properties a board file sets, not the editable property grid: each type gives the properties KiCad's panel shows for it that the board model holds, in the order its classes register them, with KiCad's groups flattened into that order. Properties that need DRC, connectivity, the project's net classes or a user interface setting (colours, teardrops, post-machining, backdrills, simulation) are left out. Values are strings: lengths and coordinates in millimetres in the caller's frame, angles in degrees, flags as `true` or `false`, choices with KiCad's display names. Kinds whose tables are ported to `lf-props` (tracks, arcs and vias so far) are read from there; the rest keep the readers here until theirs are.
+// Ported from KiCad: pcbnew/board_item.cpp, pcbnew/pad.cpp, pcbnew/footprint.cpp, pcbnew/zone.cpp (the property descriptions each registers with PROPERTY_MANAGER), common/properties/property_mgr.cpp (CLASS_DESC::collectPropsRecur: a base class's properties come first, and a replaced property keeps its base's place) @ 2608f6001b
+// Deliberate differences: a read-only list of the properties a board file sets, not the editable property grid: each type gives the properties KiCad's panel shows for it that the board model holds, in the order its classes register them, with KiCad's groups flattened into that order. Properties that need DRC, connectivity, the project's net classes or a user interface setting (colours, teardrops, post-machining, backdrills, simulation) are left out. Values are strings: lengths and coordinates in millimetres in the caller's frame, angles in degrees, flags as `true` or `false`, choices with KiCad's display names. Kinds whose tables are ported to `lf-props` (tracks, arcs, vias, shapes, texts, fields, text boxes and tables so far) are read from there; the rest keep the readers here until theirs are.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Item properties, as KiCad's Properties panel lists them.
 
-use lf_board::eda_text::{HorizAlign, VertAlign};
 use lf_board::padstack::DrillShape;
 use lf_board::{
     ArrowDirection, Board, BoardItem, ConstraintAnchor, ConstraintType, DimUnits, Dimension,
-    DimensionKind, EdaText, FillMode, Footprint, ItemId, LineStyle, Pad, PadAttrib, PadShape,
-    PcbLayerId, Shape, ShapeKind, Text, Zone,
+    DimensionKind, Footprint, ItemId, Pad, PadAttrib, PadShape, PcbLayerId, Zone,
 };
-use lf_geom::{EdaAngle, IU_PER_MM, TransformTrs, Vector2I};
+use lf_geom::{EdaAngle, IU_PER_MM, Vector2I};
 pub use lf_props::Property;
 use lf_props::number;
 
@@ -88,26 +86,17 @@ pub fn item_properties(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Vec
     let t = fp.map(|f| &f.transform);
     match item {
         // Ported to `lf-props`, which answered above.
-        BoardItem::Track(_) | BoardItem::Arc(_) | BoardItem::Via(_) => {}
+        BoardItem::Track(_)
+        | BoardItem::Arc(_)
+        | BoardItem::Via(_)
+        | BoardItem::Shape(_)
+        | BoardItem::Text(_)
+        | BoardItem::Field(_)
+        | BoardItem::TextBox(_)
+        | BoardItem::Table(_) => {}
         BoardItem::Pad(pad) => pad_props(&mut p, pad, fp),
         BoardItem::Footprint(fp) => footprint_props(&mut p, board, fp),
-        BoardItem::Shape(shape) => shape_props(&mut p, shape, t),
-        BoardItem::Text(text) => text_props(&mut p, text, t),
-        BoardItem::Field(field) => text_props(&mut p, &field.text, t),
         BoardItem::Zone(zone) => zone_props(&mut p, zone),
-        BoardItem::TextBox(tb) => {
-            p.layer("Layer", tb.shape.layer);
-            p.flag("Locked", tb.locked);
-            eda_text_props(&mut p, &tb.text, None);
-            p.flag("Border", tb.border);
-            p.flag("Knockout", tb.knockout);
-        }
-        BoardItem::Table(table) => {
-            p.layer("Layer", table.layer);
-            p.flag("Locked", table.locked);
-            p.text("Columns", table.col_count.to_string());
-            p.text("Rows", table.row_count().to_string());
-        }
         BoardItem::DrillChart(chart) => {
             p.layer("Layer", chart.table.layer);
             p.flag("Locked", chart.table.locked);
@@ -292,156 +281,6 @@ fn footprint_props(p: &mut Props, board: &Board, fp: &Footprint) {
     }
     if let Some(r) = fp.local_solder_paste_margin_ratio {
         p.text("Solderpaste Margin Ratio Override", number(r));
-    }
-}
-
-/// `PCB_SHAPE` and `EDA_SHAPE`: the shape's own points stand in for the base position.
-fn shape_props(p: &mut Props, shape: &Shape, t: Option<&TransformTrs>) {
-    let at = |v: Vector2I| t.map_or(v, |t| t.apply(v));
-    p.layer("Layer", shape.layer);
-    p.flag("Locked", shape.locked);
-    if shape.layer.is_copper() {
-        p.net(&shape.net);
-    }
-    p.text(
-        "Shape",
-        match shape.kind {
-            ShapeKind::Segment => "Segment",
-            ShapeKind::Rectangle => "Rectangle",
-            ShapeKind::Arc => "Arc",
-            ShapeKind::Circle => "Circle",
-            ShapeKind::Poly => "Polygon",
-            ShapeKind::Bezier => "Bezier",
-            ShapeKind::Ellipse => "Ellipse",
-            ShapeKind::EllipseArc => "Elliptical Arc",
-        },
-    );
-    match shape.kind {
-        ShapeKind::Segment | ShapeKind::Rectangle | ShapeKind::Bezier => {
-            p.point("Start X", "Start Y", at(shape.start));
-            p.point("End X", "End Y", at(shape.end));
-        }
-        ShapeKind::Arc => {
-            p.point("Start X", "Start Y", at(shape.start));
-            p.point(
-                "Center X",
-                "Center Y",
-                at(lf_geom::arc::calc_arc_center(
-                    shape.start,
-                    shape.arc_mid,
-                    shape.end,
-                )),
-            );
-            p.point("End X", "End Y", at(shape.end));
-        }
-        ShapeKind::Circle => {
-            p.point("Center X", "Center Y", at(shape.start));
-            let r = f64::from(shape.start.x - shape.end.x)
-                .hypot(f64::from(shape.start.y - shape.end.y));
-            p.length("Radius", t.map_or(r, |t| t.apply_linear_scale(r)));
-        }
-        ShapeKind::Ellipse | ShapeKind::EllipseArc => {
-            let e = &shape.ellipse;
-            p.point("Center X", "Center Y", at(e.center));
-            let scale = |v: i32| t.map_or(f64::from(v), |t| t.apply_linear_scale(f64::from(v)));
-            p.length("Major Radius", scale(e.major_radius));
-            p.length("Minor Radius", scale(e.minor_radius));
-            p.angle("Ellipse Rotation", e.rotation);
-            if shape.kind == ShapeKind::EllipseArc {
-                p.angle("Arc Start Angle", e.start_angle);
-                p.angle("Arc End Angle", e.end_angle);
-            }
-        }
-        ShapeKind::Poly => {}
-    }
-    if shape.kind == ShapeKind::Rectangle {
-        p.length("Corner Radius", f64::from(shape.corner_radius));
-    }
-    p.length("Line Width", f64::from(shape.width(t)));
-    p.text(
-        "Line Style",
-        match shape.stroke.style {
-            LineStyle::Default => "Default",
-            LineStyle::Solid => "Solid",
-            LineStyle::Dash => "Dashed",
-            LineStyle::Dot => "Dotted",
-            LineStyle::DashDot => "Dash-Dot",
-            LineStyle::DashDotDot => "Dash-Dot-Dot",
-        },
-    );
-    if shape.is_closed() {
-        p.text(
-            "Fill",
-            match shape.fill {
-                FillMode::NoFill => "None",
-                FillMode::FilledShape => "Solid",
-                FillMode::Hatch => "Hatch",
-                FillMode::ReverseHatch => "Reverse Hatch",
-                FillMode::CrossHatch => "Cross-hatch",
-            },
-        );
-    }
-    if shape.layer == PcbLayerId::F_CU || shape.layer == PcbLayerId::B_CU {
-        p.flag("Soldermask", shape.has_solder_mask);
-        if let Some(m) = shape.solder_mask_margin {
-            p.length("Soldermask Margin Override", f64::from(m));
-        }
-    }
-}
-
-/// `EDA_TEXT`'s properties after the base ones.
-fn eda_text_props(p: &mut Props, text: &EdaText, angle: Option<EdaAngle>) {
-    let a = &text.attributes;
-    p.angle("Orientation", angle.unwrap_or(a.angle));
-    p.text("Text", text.text.clone());
-    p.text(
-        "Font",
-        if a.font_name.is_empty() {
-            "KiCad Font".to_string()
-        } else {
-            a.font_name.clone()
-        },
-    );
-    p.flag("Auto Thickness", text.auto_thickness());
-    p.length("Thickness", f64::from(a.stroke_width));
-    p.flag("Italic", a.italic);
-    p.flag("Bold", a.bold);
-    p.flag("Mirrored", a.mirrored);
-    p.flag("Visible", text.visible);
-    p.length("Width", f64::from(a.size.x));
-    p.length("Height", f64::from(a.size.y));
-    p.text(
-        "Horizontal Justification",
-        match a.h_align {
-            HorizAlign::Left => "Left",
-            HorizAlign::Center => "Center",
-            HorizAlign::Right => "Right",
-        },
-    );
-    p.text(
-        "Vertical Justification",
-        match a.v_align {
-            VertAlign::Top => "Top",
-            VertAlign::Center => "Center",
-            VertAlign::Bottom => "Bottom",
-        },
-    );
-}
-
-/// `PCB_TEXT` and `PCB_FIELD`. A field's name is hidden from the panel, so it isn't listed.
-fn text_props(p: &mut Props, text: &Text, t: Option<&TransformTrs>) {
-    p.point(
-        "Position X",
-        "Position Y",
-        t.map_or(text.text.pos, |t| text.fp_text_pos(t)),
-    );
-    p.layer("Layer", text.layer);
-    p.flag("Locked", text.locked);
-    let angle = t.map_or(text.text_angle(), |t| text.fp_text_angle(t));
-    eda_text_props(p, &text.text, Some(angle));
-    p.flag("Knockout", text.knockout);
-    if t.is_some() {
-        p.flag("Keep Upright", text.text.attributes.keep_upright);
     }
 }
 
