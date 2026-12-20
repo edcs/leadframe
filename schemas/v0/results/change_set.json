@@ -95,6 +95,13 @@
       },
       "type": "array"
     },
+    "nets_removed": {
+      "description": "The nets the change took off the board, as an undo of `set_properties` with `create_nets` does. Left out when there are none. A client that keeps the server's net order removes these after it reads the items.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "origin": {
       "$ref": "#/$defs/Origin",
       "description": "Who made the change."

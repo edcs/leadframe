@@ -733,3 +733,53 @@ fn a_refused_commit_never_calls_after() {
     assert_eq!(history.revision(), 0);
     assert!(!history.can_undo());
 }
+
+/// A commit's new nets go on before its items, undo takes them off, and redo puts them back. A
+/// refused commit leaves the net list as it was.
+#[test]
+fn a_commits_new_nets_come_and_go_with_it() {
+    let mut b = board();
+    b.find_or_add_net("GND");
+    let mut history = History::default();
+    let track = |net: Option<&str>| {
+        BoardItem::Track(Track {
+            net: net.map(str::to_string),
+            ..Track::default()
+        })
+    };
+    let names = |b: &Board| -> Vec<String> { b.nets.iter().map(|n| n.name.clone()).collect() };
+    history
+        .commit(
+            &mut b,
+            commit(vec![Change {
+                id: id(1),
+                before: None,
+                after: Some(track(None)),
+            }]),
+        )
+        .unwrap();
+    let set = commit(vec![Change {
+        id: id(1),
+        before: Some(track(None)),
+        after: Some(track(Some("NEW"))),
+    }])
+    .with_nets_added(vec!["NEW".into()]);
+    history.commit(&mut b, set).unwrap();
+    assert_eq!(names(&b), ["GND", "NEW"]);
+    let inverse = history.undo(&mut b).unwrap();
+    assert_eq!(inverse.nets_removed, ["NEW"]);
+    assert_eq!(names(&b), ["GND"]);
+    assert!(history.redo(&mut b));
+    assert_eq!(names(&b), ["GND", "NEW"]);
+
+    // A pad that no footprint lists is refused after the nets went on, and its net doesn't
+    // stay.
+    let refused = commit(vec![Change {
+        id: id(9),
+        before: None,
+        after: Some(pad()),
+    }])
+    .with_nets_added(vec!["OTHER".into()]);
+    assert!(apply(&mut b, &refused).is_err());
+    assert_eq!(names(&b), ["GND", "NEW"]);
+}

@@ -1,0 +1,15 @@
+# An aligned dimension's units set to inches.
+source = "vendor/kicad/demos/video/video.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.UpdateItems"
+items = [
+    { "@type" = "type.googleapis.com/kiapi.board.types.Dimension", id = { value = "3f62efdb-e07b-4f17-b7c8-a12860e64cf4" }, unit = "DU_INCHES" },
+]
+
+[[leadframe]]
+command = "set_properties"
+ids = ["3f62efdb-e07b-4f17-b7c8-a12860e64cf4"]
+properties = { Units = "Inches" }

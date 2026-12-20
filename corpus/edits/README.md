@@ -60,6 +60,13 @@ Leadframe commands are envelopes as the public interface takes them, run in orde
 `new_ids = "in_order"` the UUIDs new in Leadframe's save are renamed, in file order, to those
 new in KiCad's before the two are compared.
 
+## Edits KiCad's API can't make
+
+`UpdateItems` refuses a pad on its own: the reply is `IRS_OK`, but the item's status is
+`ISC_INVALID_TYPE` ("Tried to create a pad in UNDEFINED, which is not a footprint"), and the
+board doesn't change. A pad's own properties, such as its shape, can only change through its
+footprint's `definition`, so `set_properties` has no pair for a pad.
+
 ## Checking
 
 `cargo test -j 8 -p lf-conformance --test edit_pairs` replays every pair from the committed

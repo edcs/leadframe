@@ -304,6 +304,47 @@ pub struct Mutation {
     pub frame: Option<Frame>,
 }
 
+/// A property `set_properties` left alone on an item that doesn't have it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Skipped {
+    /// The item's UUID.
+    pub id: String,
+    /// The property's name.
+    pub property: String,
+}
+
+/// A changed item whose copper now touches copper of another net.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Short {
+    /// The changed item's UUID.
+    pub id: String,
+    /// Its net.
+    pub net: String,
+    /// The UUID of the item it touches.
+    pub touches: String,
+    /// That item's net.
+    pub other_net: String,
+}
+
+/// The result of `set_properties`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SetPropertiesResult {
+    /// The board's revision afterwards; the same when nothing changed.
+    pub revision: u64,
+    /// The top-level items that changed, with those whose net the change spread through copper.
+    /// A change to a pad or field shows as its footprint.
+    pub changed: Vec<ItemSummary>,
+    /// Each property an item doesn't have, by item.
+    pub skipped: Vec<Skipped>,
+    /// Each changed item that now touches copper of another net, with what it touches.
+    pub shorted: Vec<Short>,
+    /// The nets the call added to the board, with `create_nets`.
+    pub nets_added: Vec<String>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
 /// The result of `save`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Saved {
@@ -388,6 +429,11 @@ pub struct ChangeSet {
     /// the server's net order adds these, in this order, before it reads the items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nets: Vec<String>,
+    /// The nets the change took off the board, as an undo of `set_properties` with
+    /// `create_nets` does. Left out when there are none. A client that keeps the server's net
+    /// order removes these after it reads the items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nets_removed: Vec<String>,
 }
 
 /// One changed top-level item.

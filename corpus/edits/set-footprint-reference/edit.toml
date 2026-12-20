@@ -1,0 +1,15 @@
+# U1's reference set to U99.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.UpdateItems"
+items = [
+    { "@type" = "type.googleapis.com/kiapi.board.types.FootprintInstance", id = { value = "00000000-0000-0000-0000-00005a212a32" }, reference_field = { text = { text = { text = "U99" } } } },
+]
+
+[[leadframe]]
+command = "set_properties"
+ids = ["U1"]
+properties = { Reference = "U99" }

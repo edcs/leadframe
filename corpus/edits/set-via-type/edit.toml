@@ -1,0 +1,15 @@
+# A through via made a microvia.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.UpdateItems"
+items = [
+    { "@type" = "type.googleapis.com/kiapi.board.types.Via", id = { value = "00c62925-76e5-4da4-9776-805e7e214afd" }, type = "VT_MICRO" },
+]
+
+[[leadframe]]
+command = "set_properties"
+ids = ["00c62925-76e5-4da4-9776-805e7e214afd"]
+properties = { "Via Type" = "Micro" }

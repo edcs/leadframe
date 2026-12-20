@@ -26,10 +26,12 @@ use serde_json::Value;
 use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::describe::{Target, describe_properties};
 use crate::document::{Document, file_error};
+use crate::edit::{Request, Staged, stage_set_properties};
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
     BoardInfo, BoardSummary, ChangeSet, ChangedItem, FootprintList, FoundItems, ItemDetail,
     ItemSummary, LayerInfo, Measured, Mutation, OpenBoards, OutlineResult, Saved,
+    SetPropertiesResult, Short,
 };
 use crate::view;
 
@@ -351,7 +353,38 @@ impl Document {
             | Command::RotateFootprint { .. }
             | Command::MoveGroup { .. }) => {
                 let changes = self.stage(&command, &at)?;
-                self.commit(command.name(), changes, origin, &at)
+                let (mutation, set) =
+                    self.commit(command.name(), changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::SetProperties { .. } => {
+                let request = Request::of(&command)
+                    .ok_or_else(|| ApiError::internal("set_properties has no request"))?;
+                let Staged {
+                    changes,
+                    nets_added,
+                    skipped,
+                } = stage_set_properties(&mut self.board, request, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("set_properties", changes, nets_added, origin, &at)?;
+                let (shorted, nets_added) = match &set {
+                    Some(_) => (
+                        self.shorted(),
+                        self.history
+                            .latest()
+                            .map_or_else(Vec::new, |c| c.nets_added.clone()),
+                    ),
+                    None => (Vec::new(), Vec::new()),
+                };
+                let result = SetPropertiesResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    skipped,
+                    shorted,
+                    nets_added,
+                    frame: mutation.frame,
+                };
+                Ok((to_json(&result)?, set))
             }
             Command::Batch { commands, .. } => {
                 if commands.len() > MAX_BATCH_STEPS {
@@ -360,8 +393,9 @@ impl Document {
                         commands.len()
                     )));
                 }
-                let changes = self.stage_batch(&commands, &at)?;
-                self.commit("batch", changes, origin, &at)
+                let (changes, nets) = self.stage_batch(&commands, &at)?;
+                let (mutation, set) = self.commit("batch", changes, nets, origin, &at)?;
+                Ok((to_json(&mutation)?, set))
             }
             Command::Undo => {
                 if !self.history.can_undo() {
@@ -377,7 +411,14 @@ impl Document {
                 let ids: Vec<ItemId> = applied.changes.iter().map(|c| c.id).collect();
                 self.follow_recorded(&ids);
                 let nets = self.new_nets();
-                self.changed(&applied.changes, nets, origin, &InFrame::page(&self.board))
+                let (mutation, set) = self.changed(
+                    &applied.changes,
+                    nets,
+                    applied.nets_removed,
+                    origin,
+                    &InFrame::page(&self.board),
+                )?;
+                Ok((to_json(&mutation)?, Some(set)))
             }
             Command::Redo => {
                 if !self.history.can_redo() {
@@ -402,7 +443,14 @@ impl Document {
                 self.follow_recorded(&ids);
                 let nets = self.new_nets();
                 let applied = self.history.latest().map_or(&[][..], |c| &c.changes);
-                self.changed(applied, nets, origin, &InFrame::page(&self.board))
+                let (mutation, set) = self.changed(
+                    applied,
+                    nets,
+                    Vec::new(),
+                    origin,
+                    &InFrame::page(&self.board),
+                )?;
+                Ok((to_json(&mutation)?, Some(set)))
             }
             Command::Save { force } => {
                 let warnings = self.save(force)?;
@@ -584,23 +632,25 @@ impl Document {
         }
     }
 
-    /// Applies the changes as one commit. No changes make no commit: the revision stays.
+    /// Applies the changes as one commit, adding the nets `nets_added` first. No changes make
+    /// no commit: the revision stays.
     fn commit(
         &mut self,
         message: &str,
         changes: Vec<Change>,
+        nets_added: Vec<String>,
         origin: Origin,
         at: &InFrame,
-    ) -> Result<Outcome, ApiError> {
+    ) -> Result<(Mutation, Option<ChangeSet>), ApiError> {
         if changes.is_empty() {
             let mutation = Mutation {
                 revision: self.revision(),
                 changed: Vec::new(),
                 frame: at.echo,
             };
-            return Ok((to_json(&mutation)?, None));
+            return Ok((mutation, None));
         }
-        let commit = Commit::new(message, origin.clone(), changes);
+        let commit = Commit::new(message, origin.clone(), changes).with_nets_added(nets_added);
         let Document {
             history,
             board,
@@ -652,11 +702,43 @@ impl Document {
             );
         }
         let nets = self.new_nets();
-        self.changed(&applied, nets, origin, at)
+        let (mutation, set) = self.changed(&applied, nets, Vec::new(), origin, at)?;
+        Ok((mutation, Some(set)))
+    }
+
+    /// The items the latest commit changed that now touch copper of another net, with what
+    /// each touches, in the commit's order.
+    fn shorted(&self) -> Vec<Short> {
+        let Some(commit) = self.history.latest() else {
+            return Vec::new();
+        };
+        let mut shorts = Vec::new();
+        // A pair whose two ends both changed is listed once, from the end that comes first.
+        let mut seen: HashSet<(ItemId, ItemId)> = HashSet::new();
+        for change in &commit.changes {
+            let Some(net) = self.board.item(&change.id).and_then(BoardItem::net) else {
+                continue;
+            };
+            for other in self.connectivity.touching(&change.id) {
+                if let Some(other_net) = self.board.item(&other).and_then(BoardItem::net)
+                    && other_net != net
+                    && seen.insert((change.id.min(other), change.id.max(other)))
+                {
+                    shorts.push(Short {
+                        id: change.id.to_string(),
+                        net: net.to_string(),
+                        touches: other.to_string(),
+                        other_net: other_net.to_string(),
+                    });
+                }
+            }
+        }
+        shorts
     }
 
     /// The nets the board gained since clients were last told, in its order, which are then
-    /// counted as told. Nets are only ever added, at the end of the board's list.
+    /// counted as told. Nets are added at the end of the board's list, and an undo takes them
+    /// off its end again, which clients are told of with the undo's own change set.
     fn new_nets(&mut self) -> Vec<String> {
         let from = self.nets_sent.min(self.board.nets.len());
         self.nets_sent = self.board.nets.len();
@@ -680,9 +762,10 @@ impl Document {
         &self,
         changes: &[Change],
         nets: Vec<String>,
+        nets_removed: Vec<String>,
         origin: Origin,
         at: &InFrame,
-    ) -> Result<Outcome, ApiError> {
+    ) -> Result<(Mutation, ChangeSet), ApiError> {
         let roots = top_level_roots(&self.board, changes);
         let mut items = Vec::with_capacity(roots.len());
         let mut summaries = Vec::with_capacity(roots.len());
@@ -727,8 +810,9 @@ impl Document {
             origin,
             items,
             nets,
+            nets_removed,
         };
-        Ok((to_json(&mutation)?, Some(change_set)))
+        Ok((mutation, change_set))
     }
 
     fn item_summary(&self, id: &ItemId, item: &BoardItem, frame: &ResolvedFrame) -> ItemSummary {
@@ -750,21 +834,32 @@ impl Document {
 
     /// The changes of a batch: each command is staged and applied in turn, so the next sees
     /// it, then all are taken back off and merged into one set of changes.
-    fn stage_batch(&mut self, commands: &[Command], at: &InFrame) -> Result<Vec<Change>, ApiError> {
+    fn stage_batch(
+        &mut self,
+        commands: &[Command],
+        at: &InFrame,
+    ) -> Result<(Vec<Change>, Vec<String>), ApiError> {
         let mut applied: Vec<Commit> = Vec::new();
         let mut failure = None;
         for (index, command) in commands.iter().enumerate() {
             let step = match command {
                 Command::MoveFootprint { .. }
                 | Command::RotateFootprint { .. }
-                | Command::MoveGroup { .. } => self.stage(command, at),
+                | Command::MoveGroup { .. } => self.stage(command, at).map(|c| (c, Vec::new())),
+                Command::SetProperties { .. } => match Request::of(command) {
+                    Some(request) => stage_set_properties(&mut self.board, request, &at.resolved)
+                        .map(|s| (s.changes, s.nets_added)),
+                    None => Err(ApiError::internal("set_properties has no request")),
+                },
                 other => Err(ApiError::unsupported(format!(
-                    "{} can't go in a batch; only move_footprint, rotate_footprint and move_group can",
+                    "{} can't go in a batch; only move_footprint, rotate_footprint, move_group \
+                     and set_properties can",
                     other.name()
                 ))),
             };
-            let result = step.and_then(|changes| {
-                let commit = Commit::new(command.name(), Origin::Server, changes);
+            let result = step.and_then(|(changes, nets)| {
+                let commit =
+                    Commit::new(command.name(), Origin::Server, changes).with_nets_added(nets);
                 apply(&mut self.board, &commit)
                     .map(|()| commit)
                     .map_err(|e| ApiError::internal(format!("the change was refused: {e}")))
@@ -798,7 +893,8 @@ impl Document {
         if let Some(e) = failure {
             return Err(e);
         }
-        Ok(merge(applied.into_iter().flat_map(|c| c.changes)))
+        let nets = applied.iter().flat_map(|c| c.nets_added.clone()).collect();
+        Ok((merge(applied.into_iter().flat_map(|c| c.changes)), nets))
     }
 
     /// The changes one edit command would make, its coordinates in the frame. The board is left
@@ -1026,8 +1122,7 @@ impl Document {
             .board
             .item(&key)
             .ok_or_else(|| ApiError::not_found(format!("no item {id}")))?;
-        let owners = owner_map(&self.board, &[]);
-        let owner = owners.get(&key).copied();
+        let owner = self.board.index().listed_by(&key).first().copied();
         let sexpr = written(&self.board, &key)
             .map_err(|e| ApiError::unsupported(format!("item {id} can't be written yet: {e}")))?;
         let mut detail = ItemDetail {
@@ -1182,7 +1277,7 @@ fn query_error(e: &QueryError) -> ApiError {
 }
 
 /// A `list_unconnected` or `list_connected` that can't answer, as the error it gives.
-fn connection_error(e: &ConnectionError) -> ApiError {
+pub(crate) fn connection_error(e: &ConnectionError) -> ApiError {
     let code = match e {
         ConnectionError::LimitTooLarge(_) | ConnectionError::NotCopper(..) => {
             ErrorCode::InvalidArgument
@@ -1247,12 +1342,9 @@ fn merge(changes: impl Iterator<Item = Change>) -> Vec<Change> {
         .collect()
 }
 
-/// Each owned item's owner: from the board, and from the before-states of `changes` for
-/// items that are gone.
-///
-/// When every changed item is a footprint or is listed by a changed footprint, as for a move,
-/// the changes alone give the answer and the board isn't scanned.
-fn owner_map(board: &Board, changes: &[Change]) -> HashMap<ItemId, ItemId> {
+/// The owner of each item that the changes' states list: for an item that is gone, its owner is
+/// known only from them.
+fn owners_in(changes: &[Change]) -> HashMap<ItemId, ItemId> {
     let mut owners = HashMap::new();
     for change in changes {
         for state in [&change.before, &change.after].into_iter().flatten() {
@@ -1261,50 +1353,31 @@ fn owner_map(board: &Board, changes: &[Change]) -> HashMap<ItemId, ItemId> {
             }
         }
     }
-    let covered = changes.iter().all(|c| {
-        owners.contains_key(&c.id)
-            || [&c.before, &c.after]
-                .into_iter()
-                .flatten()
-                .all(|item| matches!(item, BoardItem::Footprint(_)))
-    });
-    if covered
-        && !changes.is_empty()
-        && changes
-            .iter()
-            .all(|c| c.before.is_some() && c.after.is_some())
-    {
-        return owners;
-    }
-    owners.clear();
-    for change in changes {
-        if let Some(before) = &change.before {
-            for child in Board::referenced_ids(before) {
-                owners.insert(child, change.id);
-            }
-        }
-    }
-    for (id, item) in board.items() {
-        for child in Board::referenced_ids(item) {
-            owners.insert(child, *id);
-        }
-    }
     owners
+}
+
+/// The item that owns `id`: from the changes' states, else from the board's index, so no item
+/// is looked at but those the changes name.
+fn owner_of(board: &Board, owners: &HashMap<ItemId, ItemId>, id: &ItemId) -> Option<ItemId> {
+    owners
+        .get(id)
+        .copied()
+        .or_else(|| board.index().listed_by(id).first().copied())
 }
 
 /// The top-level items the changes touch, each once, in the order first touched, with the
 /// kind each had.
 fn top_level_roots(board: &Board, changes: &[Change]) -> Vec<(ItemId, &'static str)> {
-    let owners = owner_map(board, changes);
+    let owners = owners_in(changes);
     let mut seen = HashSet::new();
     let mut roots = Vec::new();
     for change in changes {
         let mut root = change.id;
         let mut steps = 0;
-        while let Some(owner) = owners.get(&root) {
-            root = *owner;
+        while let Some(owner) = owner_of(board, &owners, &root) {
+            root = owner;
             steps += 1;
-            if steps > owners.len() {
+            if steps > 64 {
                 break; // An ownership loop; the model forbids it.
             }
         }

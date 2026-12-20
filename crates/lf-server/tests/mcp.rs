@@ -234,7 +234,7 @@ async fn the_tool_list_matches_the_schema_files() {
     let index = read("index.json");
     let commands = index["commands"].as_array().unwrap();
     assert_eq!(tools.len(), commands.len());
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 21);
     for (tool, command) in tools.iter().zip(commands) {
         assert_eq!(tool["name"], command["name"]);
         assert_eq!(tool["description"], command["description"]);
@@ -259,6 +259,7 @@ async fn the_tool_list_matches_the_schema_files() {
     }
     assert!(tools.iter().any(|t| t["name"] == "render_png"));
     assert!(tools.iter().any(|t| t["name"] == "describe_properties"));
+    assert!(tools.iter().any(|t| t["name"] == "set_properties"));
     server.shutdown().await;
 }
 
@@ -494,7 +495,7 @@ async fn the_bridge_relays_initialize_and_tools_list() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "leadframe");
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 20);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 21);
     assert_eq!(lines[2]["result"]["isError"], false);
 
     // A server that isn't there gives the client an error for its request, not silence.

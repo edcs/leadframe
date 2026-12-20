@@ -1,7 +1,7 @@
 {
   "$defs": {
     "BatchStep": {
-      "description": "A command that can go in a batch: `move_footprint`, `rotate_footprint` or `move_group`.",
+      "description": "A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group` or `set_properties`.",
       "oneOf": [
         {
           "description": "As the `move_footprint` command: the anchor to (`x`, `y`) in millimetres.",
@@ -86,6 +86,47 @@
             "dy"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `set_properties` command: properties of items, by name.",
+          "properties": {
+            "command": {
+              "const": "set_properties",
+              "type": "string"
+            },
+            "create_nets": {
+              "description": "Add a net the board lacks. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "ids": {
+              "description": "UUIDs, footprint references or pads as `REF.PAD`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Change locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "properties": {
+              "additionalProperties": true,
+              "description": "Property names and values.",
+              "type": "object"
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "properties"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -133,7 +174,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Apply `move_footprint`, `rotate_footprint` and `move_group` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
+  "description": "Apply `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
@@ -147,7 +188,7 @@
       "type": "string"
     },
     "commands": {
-      "description": "The commands, applied in order: `move_footprint`, `rotate_footprint` and `move_group` only, at most 1000 of them.",
+      "description": "The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group` and `set_properties` only, at most 1000 of them.",
       "items": {
         "$ref": "#/$defs/BatchStep"
       },

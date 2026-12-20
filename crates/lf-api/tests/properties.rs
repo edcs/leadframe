@@ -306,3 +306,658 @@ fn the_tool_is_listed() {
     }
     assert!(tool.input_schema["properties"].get("frame").is_none());
 }
+
+// set_properties.
+
+/// A fresh directory under `target/tmp` holding a copy of a board from `vendor/kicad`, with its
+/// project when it has one, opened in a workspace.
+fn opened_copy(name: &str, dir: &str, stem: &str) -> Workspace {
+    let to = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-properties")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&to);
+    std::fs::create_dir_all(&to).unwrap();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad")
+        .join(dir);
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        let file = format!("{stem}.{ext}");
+        if from.join(&file).exists() {
+            std::fs::copy(from.join(&file), to.join(&file)).unwrap();
+        }
+    }
+    let mut ws = Workspace::new(to);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: format!("{stem}.kicad_pcb"),
+        },
+    )
+    .unwrap();
+    ws
+}
+
+fn set_command(
+    ids: &[&str],
+    properties: Value,
+    create_nets: bool,
+    include_locked: bool,
+) -> Command {
+    Command::SetProperties {
+        ids: ids.iter().map(|s| s.to_string()).collect(),
+        properties: serde_json::from_value(properties).unwrap(),
+        create_nets: create_nets.then_some(true),
+        include_locked: include_locked.then_some(true),
+    }
+}
+
+fn set(ws: &mut Workspace, ids: &[&str], properties: Value) -> Result<Value, lf_api::ApiError> {
+    run(ws, set_command(ids, properties, false, false))
+}
+
+/// The value `get_item` reports for a property, or `None` when it lists none.
+fn value_of(ws: &mut Workspace, id: &str, name: &str) -> Option<String> {
+    let item = run(
+        ws,
+        Command::GetItem {
+            id: id.into(),
+            include_fill: None,
+        },
+    )
+    .unwrap();
+    item["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .map(|p| p["value"].as_str().unwrap().to_string())
+}
+
+fn revision(ws: &mut Workspace) -> u64 {
+    run(ws, Command::BoardSummary).unwrap()["revision"]
+        .as_u64()
+        .unwrap()
+}
+
+#[track_caller]
+fn assert_invalid(result: Result<Value, lf_api::ApiError>, needles: &[&str]) {
+    let e = result.expect_err("the call is refused");
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    for needle in needles {
+        assert!(e.message.contains(needle), "{needle:?} in {:?}", e.message);
+    }
+}
+
+/// A track on a net, and a pad it touches, as `REF.PAD` and by UUID, and the net.
+fn track_and_pad(ws: &mut Workspace) -> (String, String, String, String) {
+    let found = run(
+        ws,
+        Command::FindItems {
+            kinds: Some(vec!["track".into()]),
+            layers: None,
+            nets: None,
+            footprint: None,
+            text: None,
+            area: None,
+            limit: Some(10000),
+        },
+    )
+    .unwrap();
+    for track in found["items"].as_array().unwrap() {
+        let id = track["id"].as_str().unwrap();
+        let Some(net) = track["net"].as_str() else {
+            continue;
+        };
+        let touching = run(
+            ws,
+            Command::ListConnected {
+                id: id.into(),
+                direct: Some(true),
+                exclude_zones: None,
+                limit: None,
+            },
+        )
+        .unwrap();
+        if let Some(pad) = touching["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "pad" && i["net"] == net)
+        {
+            return (
+                id.to_string(),
+                pad["ref"].as_str().unwrap().to_string(),
+                pad["id"].as_str().unwrap().to_string(),
+                net.to_string(),
+            );
+        }
+    }
+    panic!("no track touches a pad of its net");
+}
+
+#[test]
+fn sets_a_track_width() {
+    let mut ws = opened("sets_a_track_width");
+    let track = first_of(&mut ws, "track");
+    let width = value_of(&mut ws, &track, "Width").unwrap();
+    assert_ne!(width, "0.5");
+    let before = revision(&mut ws);
+    let result = set(&mut ws, &[&track], serde_json::json!({"Width": 0.5})).unwrap();
+    assert_eq!(result["revision"], before + 1);
+    assert_eq!(result["changed"][0]["id"], track.as_str());
+    assert!(result["skipped"].as_array().unwrap().is_empty());
+    assert!(result["shorted"].as_array().unwrap().is_empty());
+    assert!(result["nets_added"].as_array().unwrap().is_empty());
+    assert_eq!(value_of(&mut ws, &track, "Width").unwrap(), "0.5");
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(value_of(&mut ws, &track, "Width").unwrap(), width);
+}
+
+/// Review Focus 1: a selection of a track and a via, each given a property only the other has,
+/// sets each its own and reports the other as skipped.
+#[test]
+fn mixed_selection_skips_and_reports() {
+    let mut ws = opened("mixed_selection_skips_and_reports");
+    let track = first_of(&mut ws, "track");
+    let via = first_of(&mut ws, "via");
+    let result = set(
+        &mut ws,
+        &[&track, &via],
+        serde_json::json!({"Width": 0.4, "Diameter": "1.1"}),
+    )
+    .unwrap();
+    assert_eq!(value_of(&mut ws, &track, "Width").unwrap(), "0.4");
+    assert_eq!(value_of(&mut ws, &via, "Diameter").unwrap(), "1.1");
+    let skipped: Vec<(String, String)> = result["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["id"].as_str().unwrap().to_string(),
+                s["property"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (track.clone(), "Diameter".into()),
+            (via.clone(), "Width".into())
+        ]
+    );
+    // One undo step takes back both.
+    run(&mut ws, Command::Undo).unwrap();
+    assert_ne!(value_of(&mut ws, &track, "Width").unwrap(), "0.4");
+
+    // Nothing to set on any item is refused.
+    assert_invalid(
+        set(&mut ws, &[&via], serde_json::json!({"Width": 0.4})),
+        &["Width"],
+    );
+    // So is a name no item has.
+    assert_invalid(
+        set(&mut ws, &[&track], serde_json::json!({"Widht": 0.4})),
+        &["Widht"],
+    );
+}
+
+/// Review Focus 2: every value `get_item` reports, sent back, leaves the board as it was: no
+/// error, no change and the same revision.
+#[test]
+fn get_item_values_go_back_unchanged() {
+    let mut ws = opened("get_item_values_go_back_unchanged");
+    let found = run(
+        &mut ws,
+        Command::FindItems {
+            kinds: None,
+            layers: None,
+            nets: None,
+            footprint: None,
+            text: None,
+            area: None,
+            limit: Some(10000),
+        },
+    )
+    .unwrap();
+    assert_eq!(found["truncated"], false);
+    let start = revision(&mut ws);
+    let mut sent = 0;
+    for item in found["items"].as_array().unwrap() {
+        let id = item["id"].as_str().unwrap();
+        // `get_item` can't write a field on its own yet; its properties are the ones it would
+        // list.
+        let listed = match run(
+            &mut ws,
+            Command::GetItem {
+                id: id.into(),
+                include_fill: None,
+            },
+        ) {
+            Ok(detail) => detail["properties"].as_array().unwrap().clone(),
+            Err(e) if e.code == ErrorCode::Unsupported => {
+                let board = &ws.documents()[0].board;
+                let key = lf_board::Kiid::parse(id).unwrap();
+                let page = lf_inspect::Frame::default().resolve(board);
+                serde_json::to_value(lf_inspect::item_properties(board, &key, &page))
+                    .unwrap()
+                    .as_array()
+                    .unwrap()
+                    .clone()
+            }
+            Err(e) => panic!("{id}: {e:?}"),
+        };
+        let properties: serde_json::Map<String, Value> = listed
+            .iter()
+            .map(|p| (p["name"].as_str().unwrap().to_string(), p["value"].clone()))
+            .collect();
+        if properties.is_empty() {
+            continue;
+        }
+        let result = set(&mut ws, &[id], Value::Object(properties))
+            .unwrap_or_else(|e| panic!("{} {id}: {e:?}", item["kind"]));
+        assert_eq!(result["revision"], start, "{} {id}", item["kind"]);
+        assert!(
+            result["changed"].as_array().unwrap().is_empty(),
+            "{} {id}",
+            item["kind"]
+        );
+        sent += 1;
+    }
+    assert!(sent > 500, "only {sent} items");
+    assert_eq!(revision(&mut ws), start);
+}
+
+#[test]
+fn hidden_and_read_only_are_invalid_and_named() {
+    let mut ws = opened("hidden_and_read_only_are_invalid_and_named");
+    // A through via doesn't show its blind layers' settings, whatever the value.
+    let via = first_of(&mut ws, "via");
+    let list = describe(&mut ws, None, Some(&via)).unwrap();
+    let hidden = list["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["shown"] == false && p["type"] == "length")
+        .expect("a via hides a length")["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_invalid(
+        set(&mut ws, &[&via], serde_json::json!({ hidden.clone(): 0.1 })),
+        &[&via, &hidden],
+    );
+    // A property that is shown and can't be written, on the first kind that has one.
+    let (id, name, kind) = [
+        "footprint",
+        "pad",
+        "track",
+        "zone",
+        "shape",
+        "text",
+        "field",
+    ]
+    .iter()
+    .find_map(|kind| {
+        let id = first_of(&mut ws, kind);
+        let list = describe(&mut ws, None, Some(&id)).unwrap();
+        let p = list["properties"].as_array().unwrap().iter().find(|p| {
+            p["shown"] == true
+                && p["read_only"] == true
+                && ["length", "text", "int", "float"].contains(&p["type"].as_str().unwrap())
+        })?;
+        Some((
+            id,
+            p["name"].as_str().unwrap().to_string(),
+            p["type"].as_str().unwrap().to_string(),
+        ))
+    })
+    .expect("some item has a read-only property");
+    let changed = if kind == "text" {
+        serde_json::json!("not what it was")
+    } else {
+        serde_json::json!(123)
+    };
+    assert_invalid(
+        set(
+            &mut ws,
+            &[&id],
+            serde_json::json!({ name.clone(): changed }),
+        ),
+        &[&id, &name, "read-only"],
+    );
+    // Its own value is no change, and is accepted.
+    let now = value_of(&mut ws, &id, &name).unwrap();
+    set(&mut ws, &[&id], serde_json::json!({ name: now })).unwrap();
+}
+
+#[test]
+fn unknown_net_refused_then_created() {
+    let mut ws = opened("unknown_net_refused_then_created");
+    let (_, pad, pad_id, _) = track_and_pad(&mut ws);
+    assert_invalid(
+        set(&mut ws, &[&pad], serde_json::json!({"Net": "BRAND_NEW"})),
+        &["BRAND_NEW", "create_nets"],
+    );
+    let (result, change_set) = ws
+        .execute(
+            Envelope::new(set_command(
+                &[&pad],
+                serde_json::json!({"Net": "BRAND_NEW"}),
+                true,
+                false,
+            )),
+            Origin::Agent {
+                client: "test".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(result["nets_added"], serde_json::json!(["BRAND_NEW"]));
+    let change_set = change_set.expect("the board changed");
+    assert_eq!(change_set.nets, ["BRAND_NEW"]);
+    assert!(change_set.nets_removed.is_empty());
+    assert_eq!(value_of(&mut ws, &pad_id, "Net").unwrap(), "BRAND_NEW");
+    let listed = |ws: &mut Workspace| {
+        run(
+            ws,
+            Command::ListNets {
+                net: Some("BRAND_NEW".into()),
+                name_contains: None,
+            },
+        )
+    };
+    assert!(listed(&mut ws).is_ok());
+
+    // Undo takes the net off the board, and says so.
+    let (_, undone) = ws
+        .execute(
+            Envelope::new(Command::Undo),
+            Origin::Agent {
+                client: "test".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(undone.unwrap().nets_removed, ["BRAND_NEW"]);
+    assert_eq!(listed(&mut ws).unwrap_err().code, ErrorCode::NotFound);
+    // Redo brings it back, as a new net.
+    let (_, redone) = ws
+        .execute(
+            Envelope::new(Command::Redo),
+            Origin::Agent {
+                client: "test".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(redone.unwrap().nets, ["BRAND_NEW"]);
+    assert!(listed(&mut ws).is_ok());
+}
+
+#[test]
+fn net_change_onto_another_nets_pad_reports_shorted() {
+    let mut ws = opened("net_change_onto_another_nets_pad_reports_shorted");
+    let (track, pad, pad_id, net) = track_and_pad(&mut ws);
+    let nets = run(
+        &mut ws,
+        Command::ListNets {
+            net: None,
+            name_contains: None,
+        },
+    )
+    .unwrap();
+    let other = nets["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["name"].as_str().unwrap())
+        .find(|n| *n != net)
+        .unwrap()
+        .to_string();
+    let result = set(&mut ws, &[&pad], serde_json::json!({"Net": other})).unwrap();
+    let shorted = result["shorted"].as_array().unwrap();
+    assert!(!shorted.is_empty(), "{result}");
+    for short in shorted {
+        assert_ne!(short["net"], short["other_net"], "{short}");
+    }
+    // The pad keeps the net it was given, and the track it sits on stays on its old net, or
+    // takes the new one: either way the two are on different nets, and the pair is listed
+    // once, from whichever end comes first.
+    let pair = |s: &&Value| {
+        let ends = [s["id"].as_str().unwrap(), s["touches"].as_str().unwrap()];
+        ends.contains(&pad_id.as_str()) && ends.contains(&track.as_str())
+    };
+    assert_eq!(shorted.iter().filter(pair).count(), 1, "{result}");
+}
+
+#[test]
+fn locked_needs_include_locked() {
+    let mut ws = opened("locked_needs_include_locked");
+    let track = first_of(&mut ws, "track");
+    set(&mut ws, &[&track], serde_json::json!({"Locked": true})).unwrap();
+    assert_invalid(
+        set(&mut ws, &[&track], serde_json::json!({"Width": 0.7})),
+        &[&track, "locked", "include_locked"],
+    );
+    // The lock is the board's before the call: unlocking in the same call doesn't count.
+    assert_invalid(
+        set(
+            &mut ws,
+            &[&track],
+            serde_json::json!({"Locked": false, "Width": 0.7}),
+        ),
+        &[&track, "unlock it first", "include_locked"],
+    );
+    run(
+        &mut ws,
+        set_command(&[&track], serde_json::json!({"Width": 0.7}), false, true),
+    )
+    .unwrap();
+    assert_eq!(value_of(&mut ws, &track, "Width").unwrap(), "0.7");
+
+    // A pad of a locked footprint is locked too.
+    let (_, pad, _, _) = track_and_pad(&mut ws);
+    let reference = pad.rsplit_once('.').unwrap().0.to_string();
+    set(&mut ws, &[&reference], serde_json::json!({"Locked": true})).unwrap();
+    assert_invalid(
+        set(&mut ws, &[&pad], serde_json::json!({"Size X": 3.3})),
+        &[&pad, "locked"],
+    );
+    // So is a field of it.
+    let field = reference_field(&ws, &reference);
+    assert_invalid(
+        set(&mut ws, &[&field], serde_json::json!({"Height": 2.2})),
+        &[&field, "locked"],
+    );
+}
+
+/// The UUID of a footprint's Reference field.
+fn reference_field(ws: &Workspace, reference: &str) -> String {
+    let board = &ws.documents()[0].board;
+    let fp = lf_api::resolve(board, reference).unwrap();
+    let Some(lf_board::BoardItem::Footprint(fp)) = board.item(&fp) else {
+        panic!("{reference} is not a footprint");
+    };
+    fp.fields
+        .iter()
+        .find(|f| matches!(board.item(f), Some(lf_board::BoardItem::Field(field)) if field.name() == "Reference"))
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn locked_can_be_unlocked() {
+    let mut ws = opened("locked_can_be_unlocked");
+    let track = first_of(&mut ws, "track");
+    set(&mut ws, &[&track], serde_json::json!({"Locked": true})).unwrap();
+    set(&mut ws, &[&track], serde_json::json!({"Locked": false})).unwrap();
+    assert_eq!(value_of(&mut ws, &track, "Locked").unwrap(), "false");
+}
+
+#[test]
+fn set_properties_goes_in_a_batch() {
+    let mut ws = opened("set_properties_goes_in_a_batch");
+    let track = first_of(&mut ws, "track");
+    let width = value_of(&mut ws, &track, "Width").unwrap();
+    let before = revision(&mut ws);
+    let batch: Command = serde_json::from_value(serde_json::json!({
+        "command": "batch",
+        "commands": [
+            {"command": "set_properties", "ids": [track], "properties": {"Width": 0.9}},
+            {"command": "move_footprint", "id": "U1", "x": 120.0, "y": 80.0},
+        ],
+    }))
+    .unwrap();
+    let result = run(&mut ws, batch).unwrap();
+    assert_eq!(result["revision"], before + 1);
+    assert_eq!(value_of(&mut ws, &track, "Width").unwrap(), "0.9");
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(value_of(&mut ws, &track, "Width").unwrap(), width);
+}
+
+#[test]
+fn outline_font_text_is_unsupported() {
+    let mut ws = opened_copy(
+        "outline_font_text_is_unsupported",
+        "qa/data/pcbnew",
+        "issue14549",
+    );
+    assert_invalid(
+        set(
+            &mut ws,
+            &["8966225b-8a98-45ac-9e7e-e1a7fe2449ee"],
+            serde_json::json!({"Height": 2.5}),
+        ),
+        &["outline-font text can't be changed until text layout is ported"],
+    );
+}
+
+#[test]
+fn the_set_properties_tool_is_listed() {
+    let tool = lf_api::schema::commands()
+        .into_iter()
+        .find(|c| c.name == "set_properties")
+        .expect("set_properties is a command");
+    assert!(tool.description.len() <= 600, "{}", tool.description.len());
+    for code in [
+        "invalid_argument",
+        "not_found",
+        "ambiguous_ref",
+        "revision_mismatch",
+    ] {
+        assert!(tool.description.contains(code), "{code}");
+    }
+    assert_eq!(tool.result, Some("set_properties_result"));
+    assert!(tool.input_schema["properties"].get("frame").is_some());
+}
+
+/// A footprint's position and reference set together: its pads follow it, its reference field
+/// takes the text, and one undo takes back all of it.
+#[test]
+fn a_footprints_position_and_reference_carry_its_children() {
+    let mut ws = opened("a_footprints_position_and_reference_carry_its_children");
+    let (_, pad, pad_id, _) = track_and_pad(&mut ws);
+    let reference = pad.rsplit_once('.').unwrap().0.to_string();
+    let x = |ws: &mut Workspace, id: &str| -> f64 {
+        value_of(ws, id, "Position X").unwrap().parse().unwrap()
+    };
+    let field = reference_field(&ws, &reference);
+    let field_x = |ws: &Workspace| -> f64 {
+        let board = &ws.documents()[0].board;
+        let page = lf_inspect::Frame::default().resolve(board);
+        let key = lf_board::Kiid::parse(&field).unwrap();
+        lf_inspect::item_properties(board, &key, &page)
+            .into_iter()
+            .find(|p| p.name == "Position X")
+            .unwrap()
+            .value
+            .parse()
+            .unwrap()
+    };
+    let (fp_x, pad_x, ref_x) = (x(&mut ws, &reference), x(&mut ws, &pad_id), field_x(&ws));
+    let result = set(
+        &mut ws,
+        &[&reference],
+        serde_json::json!({"Position X": fp_x + 5.0, "Reference": "MOVED1"}),
+    )
+    .unwrap();
+    assert_eq!(result["changed"].as_array().unwrap().len(), 1, "{result}");
+    assert!((x(&mut ws, &pad_id) - (pad_x + 5.0)).abs() < 1e-6);
+    assert!((field_x(&ws) - (ref_x + 5.0)).abs() < 1e-6);
+    assert_eq!(value_of(&mut ws, "MOVED1", "Reference").unwrap(), "MOVED1");
+    run(&mut ws, Command::Undo).unwrap();
+    assert!((x(&mut ws, &pad_id) - pad_x).abs() < 1e-6);
+    assert!(value_of(&mut ws, &reference, "Reference").is_some());
+}
+
+/// A refused call changes nothing, whichever item refuses: an unknown id after a good one, or a
+/// pad that KiCad's pad checks refuse, whose message the error carries.
+#[test]
+fn a_refused_call_changes_nothing() {
+    let mut ws = opened("a_refused_call_changes_nothing");
+    let track = first_of(&mut ws, "track");
+    let width = value_of(&mut ws, &track, "Width").unwrap();
+    let before = revision(&mut ws);
+    let e = set(
+        &mut ws,
+        &[&track, "NO_SUCH_PART"],
+        serde_json::json!({"Width": 0.9}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
+    assert_eq!(revision(&mut ws), before);
+    assert_eq!(value_of(&mut ws, &track, "Width").unwrap(), width);
+
+    // A through-hole pad with no hole fails KiCad's pad check, as the pad dialog's OK does.
+    let (_, pad, _, _) = track_and_pad(&mut ws);
+    assert_invalid(
+        set(
+            &mut ws,
+            &[&track, &pad],
+            serde_json::json!({"Width": 0.9, "Hole Size X": 0}),
+        ),
+        &[&pad, "Through hole pad has no hole."],
+    );
+    assert_eq!(revision(&mut ws), before);
+    assert_eq!(value_of(&mut ws, &track, "Width").unwrap(), width);
+}
+
+/// `create_nets` works inside a batch, and a batch that fails takes the net it made back off.
+#[test]
+fn create_nets_in_a_batch() {
+    let mut ws = opened("create_nets_in_a_batch");
+    let (_, pad, _, _) = track_and_pad(&mut ws);
+    let listed = |ws: &mut Workspace, net: &str| {
+        run(
+            ws,
+            Command::ListNets {
+                net: Some(net.into()),
+                name_contains: None,
+            },
+        )
+        .is_ok()
+    };
+    let batch = |steps: Value| -> Command {
+        serde_json::from_value(serde_json::json!({"command": "batch", "commands": steps})).unwrap()
+    };
+    run(
+        &mut ws,
+        batch(serde_json::json!([
+            {"command": "set_properties", "ids": [pad], "properties": {"Net": "IN_A_BATCH"}, "create_nets": true},
+        ])),
+    )
+    .unwrap();
+    assert!(listed(&mut ws, "IN_A_BATCH"));
+
+    let before = revision(&mut ws);
+    let e = run(
+        &mut ws,
+        batch(serde_json::json!([
+            {"command": "set_properties", "ids": [pad], "properties": {"Net": "NEVER_MADE"}, "create_nets": true},
+            {"command": "move_footprint", "id": "NO_SUCH_PART", "x": 1.0, "y": 1.0},
+        ])),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::BatchFailed, "{e:?}");
+    assert_eq!(revision(&mut ws), before);
+    assert!(!listed(&mut ws, "NEVER_MADE"));
+    assert!(ws.documents()[0].board.find_net("NEVER_MADE").is_none());
+}

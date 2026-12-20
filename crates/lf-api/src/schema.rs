@@ -15,7 +15,7 @@ use crate::error::ApiError;
 use crate::result::{
     BoardInfo, BoardSummary, ChangeSet, ConnectedList, FootprintList, FoundItems, ItemDetail,
     Measured, Mutation, NetList, OpenBoards, OutlineResult, PropertyList, RenderedPng, Saved,
-    UnconnectedList,
+    SetPropertiesResult, UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -55,6 +55,7 @@ fn result_of(command: &str) -> Option<&'static str> {
         "list_unconnected" => "unconnected_list",
         "list_connected" => "connected_list",
         "describe_properties" => "property_list",
+        "set_properties" => "set_properties_result",
         _ => return None,
     })
 }
@@ -195,6 +196,10 @@ pub fn results() -> Vec<(&'static str, Value)> {
         ("unconnected_list", schema_value::<UnconnectedList>()),
         ("connected_list", schema_value::<ConnectedList>()),
         ("property_list", schema_value::<PropertyList>()),
+        (
+            "set_properties_result",
+            schema_value::<SetPropertiesResult>(),
+        ),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -275,7 +280,8 @@ mod tests {
                 "board_outline",
                 "list_unconnected",
                 "list_connected",
-                "describe_properties"
+                "describe_properties",
+                "set_properties"
             ]
         );
         for c in &commands {
