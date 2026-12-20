@@ -432,13 +432,13 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
-    /// Set properties of items, named as `describe_properties` lists them, applied in KiCad's
-    /// panel order. `ids`: UUIDs, footprint references or pads as `REF.PAD`. Values as
-    /// `get_item` gives them: mm and degrees, in the `frame`. An item without a property skips
-    /// it. An equal value is no change. One undo step. Returns `revision`, `changed`,
-    /// `skipped`, `shorted` and `nets_added`. Errors: `invalid_argument` (a hidden or
-    /// read-only property, a bad value, a new net without `create_nets`, a locked item without
-    /// `include_locked`), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    /// Set properties of items, named as `describe_properties` lists them, in KiCad's panel
+    /// order. `ids`: UUIDs, footprint references or `REF.PAD`. Values as `get_item` gives them
+    /// (mm, degrees, in the `frame`). An item without a property skips it; an equal value is no
+    /// change. One undo step. Returns `revision`, `changed`, `skipped`, `shorted`, `nets_added`.
+    /// Errors: `invalid_argument` (hidden or read-only property, bad value, new net without
+    /// `create_nets`, locked item: unlock first, or use `include_locked`), `not_found`,
+    /// `ambiguous_ref`, `revision_mismatch`.
     SetProperties {
         /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
         ids: Vec<String>,

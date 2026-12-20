@@ -11,11 +11,12 @@ use lf_board::{Board, BoardItem, ItemId};
 use lf_commit::Change;
 use lf_inspect::{ResolvedFrame, pad_by_ref};
 use lf_props::{
-    Linked, PropError, PropValue, check_pad, footprint_children, kind_name, parse_value, ported,
-    table_of,
+    Linked, PropError, PropValue, PropertyDesc, check_pad, footprint_children, kind_name,
+    parse_value, ported, table_of,
 };
 use serde_json::Value;
 
+use crate::command::Command;
 use crate::dispatch::{connection_error, resolve};
 use crate::error::ApiError;
 use crate::result::Skipped;
@@ -40,10 +41,63 @@ pub struct Request<'a> {
     pub include_locked: bool,
 }
 
+impl<'a> Request<'a> {
+    /// The request of a `set_properties` command; `None` for any other command.
+    pub fn of(command: &'a Command) -> Option<Request<'a>> {
+        match command {
+            Command::SetProperties {
+                ids,
+                properties,
+                create_nets,
+                include_locked,
+            } => Some(Request {
+                ids,
+                properties,
+                create_nets: create_nets.unwrap_or(false),
+                include_locked: include_locked.unwrap_or(false),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// What setting one property needs besides the item: the board, the frame, the new states of
+/// the items the call changed so far, and whether it may make nets.
+struct Context<'a> {
+    board: &'a mut Board,
+    frame: &'a ResolvedFrame,
+    work: Linked,
+    create_nets: bool,
+}
+
+impl Context<'_> {
+    /// Sets one property, adding the net it names when the call may make nets. Gives the net
+    /// it added, if any.
+    fn set(
+        &mut self,
+        id: &ItemId,
+        item: &mut BoardItem,
+        desc: &PropertyDesc,
+        value: PropValue,
+    ) -> Result<Option<String>, PropError> {
+        let (board, frame, work) = (&mut *self.board, self.frame, &mut self.work);
+        match desc.apply_linked(board, id, item, value.clone(), frame, work) {
+            Err(PropError::UnknownNet(name))
+                if self.create_nets && board.find_net(&name).is_none() =>
+            {
+                board.find_or_add_net(&name);
+                desc.apply_linked(board, id, item, value, frame, work)?;
+                Ok(Some(name))
+            }
+            result => result.map(|()| None),
+        }
+    }
+}
+
 /// The changes `set_properties` makes, staged on copies of the items: the board is left as it
-/// was. Each item's properties are set in its table's order; a changed pad is then checked as
-/// the pad dialog checks it, and a footprint that moved, turned or changed side takes its
-/// children with it.
+/// was. Each item's properties are set in its table's order. A pad whose own properties changed
+/// is then checked as the pad dialog checks it, and a footprint that moved, turned or changed
+/// side takes its children with it.
 pub fn stage_set_properties(
     board: &mut Board,
     request: Request,
@@ -88,14 +142,23 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
     }
 
     let mut staged = Staged::default();
-    // The new state of every item the call changes so far, the item being set aside.
-    let mut work = Linked::new();
+    // `work` holds the new state of every item the call changes so far, the item being set
+    // aside.
+    let mut cx = Context {
+        board,
+        frame,
+        work: Linked::new(),
+        create_nets: request.create_nets,
+    };
     let mut matched = false;
     for (given, id) in targets {
-        let Some(original) = board.item(&id).cloned() else {
+        let Some(original) = cx.board.item(&id).cloned() else {
             return Err(ApiError::not_found(format!("no item {given}")));
         };
-        let mut item = work.remove(&id).unwrap_or_else(|| original.clone());
+        let mut item = cx.work.remove(&id).unwrap_or_else(|| original.clone());
+        // The item before its own properties are set: a footprint set earlier in the call may
+        // have moved it already.
+        let unset = item.clone();
         let table = table_of(&item);
         for name in request.properties.keys() {
             if !table.iter().any(|d| d.name == name) {
@@ -105,7 +168,7 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
                 });
             }
         }
-        let locked = is_locked(board, &id, &original, frame);
+        let locked = is_locked(cx.board, &id, &original, frame);
         for desc in table {
             let Some(raw) = request.properties.get(desc.name) else {
                 continue;
@@ -113,37 +176,35 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
             matched = true;
             let refused = |e: PropError| refusal(given, desc.name, &item, e);
             let value = parse_value(desc, raw).map_err(refused)?;
+            let board = &*cx.board;
             let changing = (desc.available)(board, &id, &item)
                 && value.display() != (desc.get)(board, &id, &item, frame).display();
             if changing && locked && !request.include_locked && desc.name != "Locked" {
                 return Err(ApiError::invalid(format!(
-                    "{given} is locked, so {} can't change; give include_locked: true to change \
-                     it anyway",
+                    "{given} is locked, so {} can't change; unlock it first, or give \
+                     include_locked: true",
                     desc.name
                 )));
             }
-            set(
-                board, &id, &mut item, desc, value, frame, &mut work, request,
-            )
-            .map_err(|e| refusal(given, desc.name, &item, e))?
-            .into_iter()
-            .for_each(|net| staged.nets_added.push(net));
+            cx.set(&id, &mut item, desc, value)
+                .map_err(|e| refusal(given, desc.name, &item, e))?
+                .into_iter()
+                .for_each(|net| staged.nets_added.push(net));
         }
-        if item != original {
-            if matches!(item, BoardItem::Pad(_)) {
-                check_pad(board, &id, &item)
-                    .map_err(|e| ApiError::invalid(format!("{given}: {e}")))?;
-            }
-            if let (BoardItem::Footprint(old), BoardItem::Footprint(new)) = (&original, &item)
-                && (old.position() != new.position()
-                    || old.orientation() != new.orientation()
-                    || old.layer != new.layer)
-            {
-                footprint_children(board, &id, &item, &mut work)
-                    .map_err(|e| ApiError::invalid(format!("{given}: {e}")))?;
-            }
+        // As the pad dialog checks the pad it edits: only a pad whose own properties changed.
+        if item != unset && matches!(item, BoardItem::Pad(_)) {
+            check_pad(cx.board, &id, &item)
+                .map_err(|e| ApiError::invalid(format!("{given}: {e}")))?;
         }
-        work.insert(id, item);
+        if let (BoardItem::Footprint(old), BoardItem::Footprint(new)) = (&original, &item)
+            && (old.position() != new.position()
+                || old.orientation() != new.orientation()
+                || old.layer != new.layer)
+        {
+            footprint_children(cx.board, &id, &item, &mut cx.work)
+                .map_err(|e| ApiError::invalid(format!("{given}: {e}")))?;
+        }
+        cx.work.insert(id, item);
     }
     if !matched {
         let names: Vec<&str> = request.properties.keys().map(String::as_str).collect();
@@ -152,7 +213,9 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
             names.join(", ")
         )));
     }
-    staged.changes = work
+    let board = &*cx.board;
+    staged.changes = cx
+        .work
         .into_iter()
         .filter_map(|(id, after)| {
             let before = board.item(&id)?.clone();
@@ -164,31 +227,6 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
         })
         .collect();
     Ok(staged)
-}
-
-/// Sets one property, adding the net it names when the call may make nets. Gives the net it
-/// added, if any.
-#[allow(clippy::too_many_arguments)]
-fn set(
-    board: &mut Board,
-    id: &ItemId,
-    item: &mut BoardItem,
-    desc: &lf_props::PropertyDesc,
-    value: PropValue,
-    frame: &ResolvedFrame,
-    work: &mut Linked,
-    request: Request,
-) -> Result<Option<String>, PropError> {
-    match desc.apply_linked(board, id, item, value.clone(), frame, work) {
-        Err(PropError::UnknownNet(name))
-            if request.create_nets && board.find_net(&name).is_none() =>
-        {
-            board.find_or_add_net(&name);
-            desc.apply_linked(board, id, item, value, frame, work)?;
-            Ok(Some(name))
-        }
-        result => result.map(|()| None),
-    }
 }
 
 /// A property that can't be set, as the error the call gives, naming the item and the

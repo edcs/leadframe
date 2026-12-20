@@ -357,18 +357,9 @@ impl Document {
                     self.commit(command.name(), changes, Vec::new(), origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
-            Command::SetProperties {
-                ids,
-                properties,
-                create_nets,
-                include_locked,
-            } => {
-                let request = Request {
-                    ids: &ids,
-                    properties: &properties,
-                    create_nets: create_nets.unwrap_or(false),
-                    include_locked: include_locked.unwrap_or(false),
-                };
+            command @ Command::SetProperties { .. } => {
+                let request = Request::of(&command)
+                    .ok_or_else(|| ApiError::internal("set_properties has no request"))?;
                 let Staged {
                     changes,
                     nets_added,
@@ -722,6 +713,8 @@ impl Document {
             return Vec::new();
         };
         let mut shorts = Vec::new();
+        // A pair whose two ends both changed is listed once, from the end that comes first.
+        let mut seen: HashSet<(ItemId, ItemId)> = HashSet::new();
         for change in &commit.changes {
             let Some(net) = self.board.item(&change.id).and_then(BoardItem::net) else {
                 continue;
@@ -729,6 +722,7 @@ impl Document {
             for other in self.connectivity.touching(&change.id) {
                 if let Some(other_net) = self.board.item(&other).and_then(BoardItem::net)
                     && other_net != net
+                    && seen.insert((change.id.min(other), change.id.max(other)))
                 {
                     shorts.push(Short {
                         id: change.id.to_string(),
@@ -852,22 +846,11 @@ impl Document {
                 Command::MoveFootprint { .. }
                 | Command::RotateFootprint { .. }
                 | Command::MoveGroup { .. } => self.stage(command, at).map(|c| (c, Vec::new())),
-                Command::SetProperties {
-                    ids,
-                    properties,
-                    create_nets,
-                    include_locked,
-                } => stage_set_properties(
-                    &mut self.board,
-                    Request {
-                        ids,
-                        properties,
-                        create_nets: create_nets.unwrap_or(false),
-                        include_locked: include_locked.unwrap_or(false),
-                    },
-                    &at.resolved,
-                )
-                .map(|s| (s.changes, s.nets_added)),
+                Command::SetProperties { .. } => match Request::of(command) {
+                    Some(request) => stage_set_properties(&mut self.board, request, &at.resolved)
+                        .map(|s| (s.changes, s.nets_added)),
+                    None => Err(ApiError::internal("set_properties has no request")),
+                },
                 other => Err(ApiError::unsupported(format!(
                     "{} can't go in a batch; only move_footprint, rotate_footprint, move_group \
                      and set_properties can",
@@ -1139,8 +1122,7 @@ impl Document {
             .board
             .item(&key)
             .ok_or_else(|| ApiError::not_found(format!("no item {id}")))?;
-        let owners = owner_map(&self.board, &[]);
-        let owner = owners.get(&key).copied();
+        let owner = self.board.index().listed_by(&key).first().copied();
         let sexpr = written(&self.board, &key)
             .map_err(|e| ApiError::unsupported(format!("item {id} can't be written yet: {e}")))?;
         let mut detail = ItemDetail {
@@ -1360,12 +1342,9 @@ fn merge(changes: impl Iterator<Item = Change>) -> Vec<Change> {
         .collect()
 }
 
-/// Each owned item's owner: from the board, and from the before-states of `changes` for
-/// items that are gone.
-///
-/// When every changed item is a footprint or is listed by a changed footprint, as for a move,
-/// the changes alone give the answer and the board isn't scanned.
-fn owner_map(board: &Board, changes: &[Change]) -> HashMap<ItemId, ItemId> {
+/// The owner of each item that the changes' states list: for an item that is gone, its owner is
+/// known only from them.
+fn owners_in(changes: &[Change]) -> HashMap<ItemId, ItemId> {
     let mut owners = HashMap::new();
     for change in changes {
         for state in [&change.before, &change.after].into_iter().flatten() {
@@ -1374,50 +1353,31 @@ fn owner_map(board: &Board, changes: &[Change]) -> HashMap<ItemId, ItemId> {
             }
         }
     }
-    let covered = changes.iter().all(|c| {
-        owners.contains_key(&c.id)
-            || [&c.before, &c.after]
-                .into_iter()
-                .flatten()
-                .all(|item| matches!(item, BoardItem::Footprint(_)))
-    });
-    if covered
-        && !changes.is_empty()
-        && changes
-            .iter()
-            .all(|c| c.before.is_some() && c.after.is_some())
-    {
-        return owners;
-    }
-    owners.clear();
-    for change in changes {
-        if let Some(before) = &change.before {
-            for child in Board::referenced_ids(before) {
-                owners.insert(child, change.id);
-            }
-        }
-    }
-    for (id, item) in board.items() {
-        for child in Board::referenced_ids(item) {
-            owners.insert(child, *id);
-        }
-    }
     owners
+}
+
+/// The item that owns `id`: from the changes' states, else from the board's index, so no item
+/// is looked at but those the changes name.
+fn owner_of(board: &Board, owners: &HashMap<ItemId, ItemId>, id: &ItemId) -> Option<ItemId> {
+    owners
+        .get(id)
+        .copied()
+        .or_else(|| board.index().listed_by(id).first().copied())
 }
 
 /// The top-level items the changes touch, each once, in the order first touched, with the
 /// kind each had.
 fn top_level_roots(board: &Board, changes: &[Change]) -> Vec<(ItemId, &'static str)> {
-    let owners = owner_map(board, changes);
+    let owners = owners_in(changes);
     let mut seen = HashSet::new();
     let mut roots = Vec::new();
     for change in changes {
         let mut root = change.id;
         let mut steps = 0;
-        while let Some(owner) = owners.get(&root) {
-            root = *owner;
+        while let Some(owner) = owner_of(board, &owners, &root) {
+            root = owner;
             steps += 1;
-            if steps > owners.len() {
+            if steps > 64 {
                 break; // An ownership loop; the model forbids it.
             }
         }

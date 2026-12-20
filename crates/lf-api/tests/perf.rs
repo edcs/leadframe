@@ -5,7 +5,8 @@
 //! In a release build, moving one footprint of VCU118 through the command layer, which commits
 //! it to the history (the generated tables are refreshed after it) and updates the query index,
 //! must take a median of under 5 ms. A scan of every item in either step costs most of that
-//! on this board. Run it with `cargo test --release -p lf-api --test perf -- --ignored`.
+//! on this board. Setting one property of one item must take a median of under 50 ms. Run them
+//! with `cargo test --release -p lf-api --test perf -- --ignored`.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -33,6 +34,136 @@ struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A copy of VCU118 with its project in `target/tmp/lf-api/<name>`, opened, with its query index
+/// built, and the scratch directory that removes the copy when dropped. The scratch is declared
+/// before the workspace by the caller, so it is dropped after it.
+fn opened_vcu118(name: &str) -> (Scratch, Workspace) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scratch = Scratch(dir.clone());
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0");
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        std::fs::copy(
+            src.join(format!("{NAME}.{ext}")),
+            dir.join(format!("{NAME}.{ext}")),
+        )
+        .unwrap();
+    }
+    let mut ws = Workspace::new(&dir);
+    let open = Command::OpenBoard {
+        path: format!("{NAME}.kicad_pcb"),
+    };
+    ws.execute(Envelope::new(open), origin()).unwrap();
+    // The first query waits for the index, so the edits below update it.
+    let find: Command = serde_json::from_value(
+        json!({"command": "find_items", "kinds": ["footprint"], "limit": 1}),
+    )
+    .unwrap();
+    ws.execute(Envelope::new(find), origin()).unwrap();
+    (scratch, ws)
+}
+
+const PROPERTY_CEILING_MS: f64 = 50.0;
+
+/// The median time of 50 `set_properties` calls that change one property of `id`, each undone
+/// before the next. Only the set is timed.
+fn median_set_ms(ws: &mut Workspace, id: &str, property: &str, value: f64) -> f64 {
+    let set: Command = serde_json::from_value(json!({
+        "command": "set_properties",
+        "ids": [id],
+        "properties": {property: value},
+    }))
+    .unwrap();
+    let mut times = Vec::new();
+    // One warm-up, then 50.
+    for _ in 0..51 {
+        let start = Instant::now();
+        let (result, _) = ws.execute(Envelope::new(set.clone()), origin()).unwrap();
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert!(
+            !result["changed"].as_array().unwrap().is_empty(),
+            "{result}"
+        );
+        ws.execute(Envelope::new(Command::Undo), origin()).unwrap();
+    }
+    let mut times = times.split_off(1);
+    times.sort_by(f64::total_cmp);
+    times[times.len() / 2]
+}
+
+/// Setting one property of one item of VCU118, by UUID and by `REF.PAD`, takes a median of
+/// under 50 ms: the call stages only the item, and finds a pad without looking at every item.
+#[test]
+#[ignore = "a timing test: run it in a release build"]
+fn set_property_vcu118() {
+    let (_scratch, mut ws) = opened_vcu118("perf-set-property");
+    let board = &ws.documents()[0].board;
+    let (track, width) = board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Track(t) => Some((id.to_string(), f64::from(t.width) / 1e6)),
+            _ => None,
+        })
+        .unwrap();
+    // A pad whose footprint's reference and whose number are each one of a kind, and that
+    // KiCad's pad checks pass, as some of this imported board's holes don't.
+    let reference = |fp: &lf_board::Footprint| lf_api::view::field_text(board, fp, "Reference");
+    let mut counts = std::collections::HashMap::new();
+    for (_, item) in board.items() {
+        if let BoardItem::Footprint(fp) = item {
+            *counts.entry(reference(fp)).or_insert(0) += 1;
+        }
+    }
+    let (pad_ref, size) = board
+        .items()
+        .find_map(|(_, item)| {
+            let BoardItem::Footprint(fp) = item else {
+                return None;
+            };
+            let name = reference(fp);
+            if name.is_empty() || counts[&name] != 1 {
+                return None;
+            }
+            let pads: Vec<(&lf_board::ItemId, &lf_board::Pad)> = fp
+                .pads
+                .iter()
+                .filter_map(|p| match board.item(p) {
+                    Some(BoardItem::Pad(pad)) => Some((p, &**pad)),
+                    _ => None,
+                })
+                .collect();
+            let (first_id, first) = *pads.first()?;
+            let unique = pads
+                .iter()
+                .filter(|(_, p)| p.number == first.number)
+                .count()
+                == 1;
+            let item = board.item(first_id)?;
+            let unique = unique && lf_props::check_pad(board, first_id, item).is_ok();
+            (unique && !first.number.is_empty()).then(|| {
+                let size = first.padstack.size(lf_board::PcbLayerId::F_CU).x;
+                (format!("{name}.{}", first.number), f64::from(size) / 1e6)
+            })
+        })
+        .unwrap();
+
+    let by_uuid = median_set_ms(&mut ws, &track, "Width", width + 0.05);
+    println!("VCU118 set_properties on a track by UUID: {by_uuid:.3} ms median");
+    let by_ref = median_set_ms(&mut ws, &pad_ref, "Size X", size + 0.05);
+    println!("VCU118 set_properties on {pad_ref} by REF.PAD: {by_ref:.3} ms median");
+    for (what, median) in [("a track by UUID", by_uuid), ("a pad by REF.PAD", by_ref)] {
+        assert!(
+            median < PROPERTY_CEILING_MS,
+            "setting a property of {what} took a median of {median:.3} ms, over \
+             {PROPERTY_CEILING_MS} ms"
+        );
     }
 }
 
