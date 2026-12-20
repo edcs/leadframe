@@ -265,6 +265,27 @@ async fn the_tool_list_matches_the_schema_files() {
     server.shutdown().await;
 }
 
+/// Every tool's description is read on every `tools/list`, so they stay short: the detail
+/// lives in `interface/v0.md`.
+#[tokio::test]
+async fn tool_descriptions_stay_short() {
+    let dir = scratch("tool_descriptions_stay_short");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::connect(server.local_addr(), "t").await;
+    let reply = mcp.rpc("tools/list", json!({})).await;
+    let tools = reply["result"]["tools"].as_array().unwrap().clone();
+    let mut total = 0;
+    for tool in &tools {
+        let description = tool["description"].as_str().unwrap();
+        assert!(!description.is_empty(), "{}", tool["name"]);
+        let chars = description.chars().count();
+        assert!(chars <= 600, "{} has {chars} characters", tool["name"]);
+        total += description.len();
+    }
+    assert!(total <= 6144, "the descriptions total {total} bytes");
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_connectivity_tools_answer_with_structured_content() {
     let dir = scratch("the_connectivity_tools_answer_with_structured_content");

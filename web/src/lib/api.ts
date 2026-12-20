@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. All get new UUIDs. One undo step. Returns `revision`, `changed`, `added`, `nets_added`. Errors: `invalid_argument` (lone pad or field, bad property, new net without `create_nets`), `unsupported` (outline-font text).
+ * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline-font text), `revision_mismatch`.
  */
 export type AddItemsCommand = {
   /**
@@ -79,7 +79,7 @@ export type Area = BoxMm | {
 };
 
 /**
- * Apply `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.
+ * Apply up to 1000 `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` commands as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.
  */
 export type BatchCommand = {
   /**
@@ -218,11 +218,7 @@ export type BoardInfo = {
 };
 
 /**
- * The board outline and its holes. Returns `outlines`, the closed Edge.Cuts outlines, each with its outer ring and its `cutouts`, flattened to `tolerance_mm`; `shapes`, every Edge.Cuts shape exactly, in footprints and on the board; `open_segments`, the runs that don't close (`outlines` is empty then); `bbox_mm`; `thickness_mm`; the `holes`; `truncated`; and the `revision` and `frame`, in which all coordinates are given.
- *
- * Each hole has its `class`, `position_mm` and `drill`. Unplated holes (`npth`) and mounting holes (`mounting`) are always listed. `include` adds `pth` (plated pad holes that aren't mounting holes) and `via`. At most `limit` holes are returned (500 by default, at most 10000), with `truncated` true when more matched.
- *
- * Errors: `invalid_argument` (a `limit` over 10000, an `include` other than `pth` and `via`, or a `tolerance_mm` that isn't a length above zero).
+ * Get the closed Edge.Cuts outlines with their cutouts, open runs, box, thickness and holes (`npth`, `mounting`; `include` adds `pth`, `via`), in the `frame`. Errors: `invalid_argument`.
  */
 export type BoardOutlineCommand = {
   /**
@@ -294,7 +290,7 @@ export type BoardSummary = {
 };
 
 /**
- * Summarise the board: its layers, the bounding box of its board outline (Edge.Cuts) in millimetres, item counts by type, the number of nets, the revision, and the auxiliary and grid origins in millimetres. Coordinates are in the envelope's `frame`: absolute, from the page's top-left corner with Y pointing down, when it has none.
+ * Summarise the board: layers, Edge.Cuts box, item counts, nets, missing connections, origins and revision. Positions in mm, in the `frame`.
  */
 export type BoardSummaryCommand = {
   /**
@@ -432,7 +428,7 @@ export type Courtyard = {
 };
 
 /**
- * Delete items by UUID, footprint reference or `REF.PAD`. A pad leaves its footprint, which changes; a field is hidden, and mandatory fields can't go. One undo step. Returns `revision`, `changed`. Errors: `not_found`, `invalid_argument` (mandatory field, locked item: unlock first, or use `include_locked`), `unsupported` (tuning pattern).
+ * Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Unlock locked items first, or pass `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
  */
 export type DeleteItemsCommand = {
   /**
@@ -465,7 +461,7 @@ export type Delta = {
 };
 
 /**
- * List the properties `get_item` shows and `set_properties` sets, with their type, unit, choices and whether each is read-only. Give exactly one of `kind` (such as `via`) for the kind's properties in KiCad's panel order (a `generator` or `dimension` kind describes one subtype), or `id` for one item's, with `shown` and `read_only` as that item has them now. Layer choices are the board's enabled layers. Errors: `invalid_argument` (an unknown kind lists the valid ones), `not_found`, `ambiguous_ref`.
+ * List the properties `get_item` shows and `set_properties` sets, with type, unit, choices and whether read-only. Give one of `kind` or `id`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.
  */
 export type DescribePropertiesCommand = {
   /**
@@ -831,11 +827,7 @@ export type FieldInfo = {
 };
 
 /**
- * Find items by kind, layer, net, footprint, text and area. Every filter given must match; one left out matches everything. Items come in the order KiCad visits the board (footprints with their children, then tracks, and so on), at most `limit` of them (500 by default, at most 10000), with `truncated` true when more matched.
- *
- * Each item has its `id`, `kind`, `owner` (its footprint's UUID, if it belongs to one), `layers`, `net` (for an item that carries one), `position_mm` and `bbox_mm`, in the envelope's `frame`, which the result echoes with the `revision`. A constraint has no position or box. Pass an `id` to `get_item` for its full shape and properties.
- *
- * Errors: `invalid_argument` (a `limit` over 10000, a kind or layer name that doesn't exist, which the message names, an `area` point off the board's range, or a circle `area` whose `radius` isn't a finite length above zero), `not_found` and `ambiguous_ref` (for `footprint`).
+ * Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Returns each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.
  */
 export type FindItemsCommand = {
   /**
@@ -1118,9 +1110,7 @@ export type Geometry = {
 };
 
 /**
- * Describe one item in full: its kind, its owner if it has one, and its KiCad S-expression, in which every item carries its id as `(uuid ...)`, as in change sets, even where the file gave it none. A footprint also gets its fields and its pads with their board positions (mm); a pad gets its position, rotation, size and net. `id` is the item's UUID, or a footprint's reference designator when only one footprint has it.
- *
- * Every item also gets `geometry`, its exact shape (a `type` such as `segment`, `arc`, `circle`, `polygon`, `pad` or `via`, with points in millimetres and arcs flattened), `properties`, the name, value and unit of each property as KiCad's Properties panel lists them, and `approximate`, true when its shape is a stand-in (a barcode, a reference image that isn't a PNG or JPEG it can decode, or text in a font the file doesn't carry). An item on a net also gets `net_classes`, its net's classes. Positions are in the envelope's `frame`. A zone's fill is left out unless `include_fill` is true; it can be large. Errors: `not_found`, `ambiguous_ref`.
+ * Describe one item by UUID or unique reference: its kind, owner, S-expression, `geometry` and `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds its fields and pads. `include_fill` adds a zone's fill. Errors: `not_found`, `ambiguous_ref`.
  */
 export type GetItemCommand = {
   /**
@@ -1290,13 +1280,7 @@ export type LayerInfo = {
 };
 
 /**
- * List what an item is joined to through copper: a pad, track, arc, via, copper shape or zone. It follows copper across nets, as KiCad's Select/Expand Connection does, so an entry can be on another net than the item. It doesn't find shorts: two items that touch but whose nets can't change, such as overlapping pads on different nets, aren't joined, and nothing beyond either is found through them.
- *
- * `direct: true` gives only what touches the item, which includes the pads that a jumper joins a pad to (a footprint's jumper pad groups, or its pads sharing a number when the footprint says those are jumpers). `exclude_zones: true` follows no path through a zone and lists no zone. Zone fills count as they are, even when out of date.
- *
- * Returns the item's UUID as `id`, the `revision`, `total`, `truncated` and `items`, at most `limit` of them (500 by default, at most 10000), in the engine's order: zones, then tracks, arcs and vias, then pads, then copper shapes. Each has its `id`, `kind`, `ref` (`REF.PAD` for a pad, else null), `net` and `layers`.
- *
- * Errors: `not_found` (no such item, footprint or pad), `ambiguous_ref` (a reference more than one footprint has, or a pad number two of its pads share; the message lists their UUIDs), `invalid_argument` (an item of another kind, such as a footprint or a text, or a `limit` over 10000).
+ * List what a pad, track, arc, via, copper shape or zone (UUID or `REF.PAD`) is joined to through copper, across nets. It doesn't find shorts. `direct` keeps what touches it. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.
  */
 export type ListConnectedCommand = {
   /**
@@ -1327,7 +1311,7 @@ export type ListConnectedCommand = {
 };
 
 /**
- * List the board's footprints: UUID, reference, value, library ID, position (mm), rotation (degrees, counter-clockwise), side and bounding box (mm), in the envelope's `frame`. `filter` keeps the footprints whose reference, value or library ID contains it, ignoring case.
+ * List the footprints: UUID, reference, value, library ID, position, rotation, side and box, in mm in the `frame`. `filter` keeps those whose reference, value or library ID contains it, ignoring case.
  */
 export type ListFootprintsCommand = {
   /**
@@ -1350,7 +1334,7 @@ export type ListFootprintsCommand = {
 };
 
 /**
- * List the board's nets, sorted by name: each net's `name`, its `classes` from the project's net class assignments and patterns (`["Default"]` when none applies), and how many `pads`, `tracks` (arc tracks included) and `vias` carry it. The unnamed net isn't listed. Give `net` for that net alone, with `pad_refs`, each of its pads as `REF.PAD` (such as `U3.2`). Give `name_contains` for the nets whose names contain that text, ignoring case. Errors: `not_found` (no net has that name).
+ * List the nets by name, with their classes and pad, track and via counts. `net` gives one net with its pads as `REF.PAD`; `name_contains` filters, ignoring case. Errors: `not_found`.
  */
 export type ListNetsCommand = {
   /**
@@ -1388,13 +1372,7 @@ export type ListOpenCommand = {
 };
 
 /**
- * List the board's missing connections: the lines of KiCad's ratsnest, each between two parts of one net that copper doesn't join yet. They come in net-name order, then shortest first, at most `limit` of them (500 by default, at most 10000), with `total`, how many matched, and `truncated` true when more matched than `limit` let through.
- *
- * Each entry has its `net`, `length_mm` (the straight distance between its ends) and its two ends, `from` and `to`. Each end has the item's `id`, `kind`, `ref` (`REF.PAD`, such as `U3.2`, for a pad, else null), `position_mm`, where the line ends, and `layers`, in the envelope's `frame`, which the result echoes with the `revision`.
- *
- * `net` keeps one net's; `footprint` keeps those with an end on one of its pads. Zone fills count as they are: a fill that is out of date can leave a connection missing, or make one.
- *
- * Errors: `not_found` (a net the board lacks, or no such footprint), `ambiguous_ref` (for `footprint`), `invalid_argument` (a `limit` over 10000, or a `footprint` that names another kind of item).
+ * List the missing connections of KiCad's ratsnest, by net then shortest: each with `net`, `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.
  */
 export type ListUnconnectedCommand = {
   /**
@@ -1425,13 +1403,7 @@ export type ListUnconnectedCommand = {
 };
 
 /**
- * Measure from one point or item to another, in millimetres in the envelope's `frame`. `from` and `to` are each a point `[x, y]` in the frame, or an item: a UUID, or a footprint's reference designator when only one footprint has it.
- *
- * Returns `anchors` and `bbox_centers`, each the ruler between two places as `dx` and `dy` along the frame's axes (so `dy` changes sign with `y_up`), `distance` (the same in every frame) and `angle_deg`, KiCad's ruler angle: degrees, positive anticlockwise as seen on screen, in every frame, whatever `y_up` says. `anchors` run between the two anchors; a point is its own anchor. An item's anchor is its position: a footprint's origin; a pad's or via's centre; a track's midpoint; an arc's or circle's centre; the centre of the box around a rectangle, polygon or curve; a zone's first outline corner; a text's position; a text box's or table's first corner; a dimension's start; a target's, point's, barcode's or reference image's position; and the centre of the box for a group, generator, drill map or constraint. `bbox_centers` run between the centres of the boxes around the two (a point is its own box).
- *
- * Between two items, `gap_mm` is the least distance between their shapes, 0 when they touch or overlap. With `layer`, only their shapes on that layer count. `gap_mm` is absent when either end is a point, and when an item has no shapes (an empty group, for one) and no `layer` was given.
- *
- * The result also carries `revision` and `frame`. Errors: `not_found` (no such item), `ambiguous_ref` (a reference more than one footprint has), `invalid_argument` (an unknown `layer`, which the message names; a layer that one of the two items has no shape on; a point that isn't finite or lies beyond ±2147.483647 mm of the page's corner).
+ * Measure from `from` to `to`, each a point `[x, y]` or an item, in mm in the `frame`: rulers between anchors and box centres, and `gap_mm` between two items' shapes, on `layer` if given. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.
  */
 export type MeasureCommand = {
   /**
@@ -1493,7 +1465,7 @@ export type Measured = {
 };
 
 /**
- * Move a footprint so that its anchor is at (`x`, `y`), in millimetres in the envelope's `frame`: absolute, from the page's top-left corner with Y pointing down, when it has none. Not a delta. Its pads and other children move with it. Returns the new revision and the changed items. Errors: `not_found`, `ambiguous_ref`, `invalid_argument` (not a footprint, or a coordinate that isn't finite or lies beyond ±2147.483647 mm of the page's corner), `unsupported` (the footprint holds a part that can't move yet), `revision_mismatch`.
+ * Move a footprint's anchor to (`x`, `y`) in mm in the `frame`: absolute, not a delta. Its pads and children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`, `unsupported`, `revision_mismatch`.
  */
 export type MoveFootprintCommand = {
   /**
@@ -1524,7 +1496,7 @@ export type MoveFootprintCommand = {
 };
 
 /**
- * Move a group and everything in it by (`dx`, `dy`), in millimetres in the envelope's `frame`: a delta, so the Y sign follows the frame (with `y_up`, a positive `dy` moves the members up the page). Members in nested groups move too, each once; a footprint carries its pads and other children, and a zone moves with its fills. A zone inside a footprint loses its fill, as in KiCad. One undo step. Returns the new revision and the changed items. Errors: `not_found` (no such group), `invalid_argument` (the id names something that isn't a group, several groups share the name, a delta that isn't finite, or a move that would carry any member beyond ±2147.483647 mm of the page's corner, which changes nothing), `unsupported`, `revision_mismatch`.
+ * Move a group and all its members by (`dx`, `dy`) in mm: a delta in the `frame`. `id` is a UUID or a unique name. Errors: `not_found`, `invalid_argument`, `unsupported`, `revision_mismatch`.
  */
 export type MoveGroupCommand = {
   /**
@@ -1638,7 +1610,7 @@ export type NewItem = {
 };
 
 /**
- * Open a `.kicad_pcb` board file inside the workspace directory and return its handle (`board`), revision and whether it can be saved without loss. `path` is relative to the workspace directory. The sibling `.kicad_pro` is read if there is one, and never written. Opening a board that is already open returns it as it is. Errors: `not_found` (no such file), `invalid_argument` (not a `.kicad_pcb`, or outside the workspace), `io` (the file can't be read or parsed).
+ * Open a `.kicad_pcb` in the workspace; `path` is relative to it. Returns the `board` handle, the revision and `lossless_save`. Errors: `not_found`, `invalid_argument`, `io`.
  */
 export type OpenBoardCommand = {
   /**
@@ -1916,7 +1888,7 @@ export type ReadWarning = {
 };
 
 /**
- * Redo the latest undone change. Returns the new revision and the changed items. Errors: `nothing_to_redo`, `revision_mismatch`.
+ * Redo the latest undone change. Errors: `nothing_to_redo`, `revision_mismatch`.
  */
 export type RedoCommand = {
   /**
@@ -1931,23 +1903,7 @@ export type RedoCommand = {
 };
 
 /**
- * Draw the board as a PNG picture, so you can see what you are editing.
- *
- * Returns `png` (the image, base64), `width` and `height` in pixels, `center`, `width_mm` and `height_mm` of the view drawn (millimetres; `center` is in the envelope's `frame`, and with none in the sheet coordinates every other command uses: origin at the top-left, Y pointing down), the `layers` shown and the board's `revision`.
- *
- * With no arguments it draws the whole board, fitted to the Edge.Cuts outline (to everything drawn when there is none), with the layers the board shows by default on KiCad's dark background. `px` is the length of the picture's longer side, 1024 by default: the width for a wide board, the height for a tall one. The other side follows the board's shape, and is never under a quarter of `px`.
- *
- * To zoom in, give `center` and `width_mm`: the picture then shows that many millimetres across. Either can be left out alone: `center` then stays on the board's middle and `width_mm` on the board's width. `center` may be up to 2000 mm from the frame's origin, and from the page's corner, on each axis, and `width_mm` up to 2000.
- *
- * The default view fits Edge.Cuts, so items that hang past the outline can be clipped. Give a larger `width_mm` and a `center` to see them.
- *
- * Rendering is slow compared with other commands: the first one starts the renderer, and a large board takes a few seconds. It doesn't block other commands. It shows the board as it is now, including unsaved edits.
- *
- * `focus` fits the view to items instead of the board: the box around what they draw, with a margin. `center` and `width_mm`, when given, still win over it, as over the default fit. `highlight` emphasises items (`{"ids": [...]}`, drawn as KiCad draws a selection) or a net (`{"net": "GND"}`, brightened with everything else dimmed). `active_layer`, `high_contrast`, `zone_display` (`filled`, `outline` or `hidden`) and `from_back` (the board seen from below, mirrored left to right) are KiCad's view options; `net_names: false` hides pad numbers and net names, along with the `x` and `*` that mark no-connect and free pads.
- *
- * `overlay` draws up to 2000 shapes over the board, above every layer: `polyline`, `polygon` (a closed outline), `circle` and `point` (a small cross), in the envelope's `frame`, each 2 pixels wide whatever the zoom, with an optional `label` and a `color` from `red`, `green`, `blue`, `yellow` (the default), `magenta`, `cyan` and `white`.
- *
- * Errors: `invalid_argument` (`px` 0 or over 4096, a `width_mm` that is not above 0 and at most 2000, a `center` out of range, a layer the board doesn't have, which the message names, an unknown net, an empty `focus`, `focus` or `highlight` naming over 1000 items, focus items that draw nothing, more than 2000 overlay shapes or 100000 points between them, an overlay point off the board's range, a polyline under 2 points, a polygon under 3, a `radius` that isn't above 0, a label over 200 characters, labels over 20000 characters between them, or an unknown colour), `not_found` and `ambiguous_ref` (for `focus` and `highlight` ids), `revision_mismatch`, `unsupported` when the server has no graphics adapter, not even a software one.
+ * Draw the board as a PNG, 1024 px by default, to see it. Zoom with `center` and `width_mm` or `focus`. `highlight` items or a net, draw an `overlay` or the `ratsnest`, and set KiCad's view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.
  */
 export type RenderPngCommand = {
   /**
@@ -2060,7 +2016,7 @@ export type RenderedPng = {
 };
 
 /**
- * Turn a footprint about its anchor to the absolute orientation `angle`, in degrees, counter-clockwise as KiCad shows it, in every frame. Not a delta. The stored angle is folded into (-180, 180]. Returns the new revision and the changed items. Errors: as `move_footprint`.
+ * Turn a footprint about its anchor to the absolute `angle`, in degrees counter-clockwise. Errors: as `move_footprint`.
  */
 export type RotateFootprintCommand = {
   /**
@@ -2087,7 +2043,7 @@ export type RotateFootprintCommand = {
 };
 
 /**
- * Write the board to its file. Only the `.kicad_pcb` is written; the project file is not. Errors: `save_conflict` when the file changed on disk since it was opened or saved (`force: true` writes over it), `lossy_save` when this board can't be written without losing data (`force` doesn't override that), `io`.
+ * Write the board to its `.kicad_pcb`. Errors: `save_conflict` (the file changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `io`.
  */
 export type SaveCommand = {
   /**
@@ -2124,7 +2080,7 @@ export type Saved = {
 };
 
 /**
- * Set properties of items, named as `describe_properties` lists them, in KiCad's panel order. `ids`: UUIDs, footprint references or `REF.PAD`. Values as `get_item` gives them (mm, degrees, in the `frame`). An item without a property skips it; an equal value is no change. One undo step. Returns `revision`, `changed`, `skipped`, `shorted`, `nets_added`. Errors: `invalid_argument` (hidden or read-only property, bad value, new net without `create_nets`, locked item: unlock first, or use `include_locked`), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ * Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
  */
 export type SetPropertiesCommand = {
   /**
@@ -2290,7 +2246,7 @@ export type UnconnectedList = {
 };
 
 /**
- * Undo the latest change to the board, whoever made it: the history is shared by every agent and browser. Returns the new revision (undo counts as a change) and the changed items. Errors: `nothing_to_undo`, `revision_mismatch`.
+ * Undo the latest change, whoever made it: agents and browsers share one history. Errors: `nothing_to_undo`, `revision_mismatch`.
  */
 export type UndoCommand = {
   /**

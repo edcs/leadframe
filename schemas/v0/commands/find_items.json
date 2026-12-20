@@ -116,7 +116,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Find items by kind, layer, net, footprint, text and area. Every filter given must match; one left out matches everything. Items come in the order KiCad visits the board (footprints with their children, then tracks, and so on), at most `limit` of them (500 by default, at most 10000), with `truncated` true when more matched.\n\nEach item has its `id`, `kind`, `owner` (its footprint's UUID, if it belongs to one), `layers`, `net` (for an item that carries one), `position_mm` and `bbox_mm`, in the envelope's `frame`, which the result echoes with the `revision`. A constraint has no position or box. Pass an `id` to `get_item` for its full shape and properties.\n\nErrors: `invalid_argument` (a `limit` over 10000, a kind or layer name that doesn't exist, which the message names, an `area` point off the board's range, or a circle `area` whose `radius` isn't a finite length above zero), `not_found` and `ambiguous_ref` (for `footprint`).",
+  "description": "Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Returns each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.",
   "properties": {
     "area": {
       "anyOf": [
