@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT_DESC, SetLayerAndFlip, GetFootprintType, SetFootprintType, GetComponentClassAsString), pcbnew/footprint.h (SetOrientationDegrees, GetOrientationDegrees, GetScaleX, GetScaleY, SetReference, GetReferenceAsString, GetFPIDAsString, GetLibDescription, GetKeywords, SetHeight, GetHeight, SetBoardOnly, SetExcludedFromPosFiles, SetExcludedFromBOM, SetExcludedFromSim, SetDNP, SetAllowMissingCourtyard, SetLocalClearance, SetLocalSolderPasteMargin, SetLocalSolderPasteMarginRatio, SetLocalZoneConnection), pcbnew/pcb_footprint_field_property.h (PCB_FOOTPRINT_FIELD_PROPERTY), pcbnew/component_classes/component_class_manager.cpp (GetFullClassNameForConstituents) @ 2608f6001b
-// Deliberate differences: KiCad's `SetPosition`, `SetOrientation` and `Flip` move the footprint's children with it; here the setters of `Position X`, `Position Y`, `Orientation` and `Layer` change the footprint alone, and `footprint_children` works out the children afterwards, through lf-board's footprint transforms on a scratch board, so a command commits them with the footprint. A position out of the board's range is refused there, not by the setter. `Scale X` and `Scale Y` are read; a different scale is refused until rescaling is ported (milestone 2: edit actions), as `OnFootprintRescaled` isn't. The field properties (`Reference`, `Value`, `Datasheet`, `Description`) set the field's text, which is another item, so they are set through `apply_linked`; a footprint without the field reads it as empty and refuses a change. `Component Class` is the footprint's own classes joined as KiCad names a composite class; classes that custom rules assign wait with custom rules (project 6). Dynamic properties (a footprint's user fields and custom properties, `GetDynamicProperties`) aren't in KiCad's `_DESC` tables and are left out: a user field is a field item with its own id, and the browser's properties panel brings the rest (milestone 6). A board here is never a footprint holder, so every property shows.
+// Deliberate differences: KiCad's `SetPosition`, `SetOrientation` and `Flip` move the footprint's children with it; here the setters of `Position X`, `Position Y`, `Orientation` and `Layer` change the footprint alone, and `footprint_children` works out the children afterwards, through lf-board's footprint transforms on a scratch board, so a command commits them with the footprint. A position out of the board's range is refused there, not by the setter. `Scale X` and `Scale Y` are read; a different scale is refused until rescaling comes with edit actions, as `OnFootprintRescaled` isn't ported. The field properties (`Reference`, `Value`, `Datasheet`, `Description`) set the field's text, which is another item, so they are set through `apply_linked`; a footprint without the field reads it as empty and refuses a change. `Component Class` is the footprint's own classes joined as KiCad names a composite class; classes that custom rules assign wait for custom rules. Dynamic properties (a footprint's user fields and custom properties, `GetDynamicProperties`) aren't in KiCad's `_DESC` tables and are left out: a user field is a field item with its own id, and the browser's properties panel brings the rest. A board here is never a footprint holder, so every property shows.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `FOOTPRINT`'s properties, the footprint table, and the children a footprint's change moves.
@@ -26,7 +26,7 @@ const PROPERTIES_GROUP: &str = "Footprint Properties";
 const ATTRIBUTES: &str = "Attributes";
 const OVERRIDES: &str = "Overrides";
 /// Who brings a change of a footprint's scale.
-pub const SCALE_OWNER: &str = "milestone 2: edit actions";
+pub const SCALE_OWNER: &str = "edit actions";
 
 /// The layers a footprint can be placed on.
 pub const FOOTPRINT_LAYERS: &[&str] = &["F.Cu", "B.Cu"];
@@ -125,7 +125,7 @@ fn scratch(
 /// has it (a field whose text was set) or else as the board has it, and puts each child that
 /// moved into `linked`.
 ///
-/// Task 8's command calls it once per footprint, after setting all that footprint's
+/// A command calls it once per footprint, after setting all that footprint's
 /// properties with the same `linked`, as it calls `check_pad` for a pad. It then commits one
 /// set: the footprint and every item in `linked`.
 pub fn footprint_children(
@@ -220,7 +220,7 @@ fn refuse_scale(
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
     Err(PropError::Unsupported(format!(
-        "rescaling a footprint isn't ported yet ({SCALE_OWNER})"
+        "rescaling a footprint waits for {SCALE_OWNER}"
     )))
 }
 

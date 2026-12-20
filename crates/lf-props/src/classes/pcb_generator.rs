@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_generator.h (GetPosition, SetPosition), pcbnew/generators/pcb_via_stack.cpp (PCB_VIA_STACK_DESC, GetNetCode), pcbnew/generators/pcb_via_stack.h (GetStartLayer, GetEndLayer, GetStyle, GetUseNetclass, GetViaSize, GetViaDrill, GetPitch, IsFilled, IsCapped), pcbnew/generators/pcb_via_stitch.cpp (PCB_VIA_STITCH_DESC, GetPosition, GetViaSize, GetViaDrill) @ 2608f6001b
-// Deliberate differences: `PCB_GENERATOR_DESC` is compiled out in KiCad (`GENERATOR_ORDER` is never defined), so a generator has only its own class's properties and `BOARD_ITEM`'s. A via stitching area's properties are read, and a change to any of them, or to its position, is refused until zones and fills come (project 5): its vias are placed again from them, which isn't ported. A via stack's properties are read-only, as in KiCad; with no member on a net, its net reads as none (KiCad falls back to the net it stored, which the file doesn't keep). A tuning pattern's properties wait for length tuning (project 7), so a tuning pattern lists only `BOARD_ITEM`'s.
+// Deliberate differences: `PCB_GENERATOR_DESC` is compiled out in KiCad (`GENERATOR_ORDER` is never defined), so a generator has only its own class's properties and `BOARD_ITEM`'s. A via stitching area's properties are read, and a change to any of them, or to its position, is refused until zones and fills come: its vias are placed again from them, which isn't ported. A via stack's properties are read-only, as in KiCad; with no member on a net, its net reads as none (KiCad falls back to the net it stored, which the file doesn't keep). A tuning pattern's properties wait for length tuning, so a tuning pattern lists only `BOARD_ITEM`'s.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The generators' properties: a microvia stack's and a via stitching area's.
@@ -16,7 +16,7 @@ const STACK: &str = "PCB_VIA_STACK";
 const STITCH: &str = "PCB_VIA_STITCH";
 const STACK_GROUP: &str = "Microvia Stack Properties";
 /// Who brings a change to a via stitching area.
-pub const STITCH_OWNER: &str = "project 5: zones and fills";
+pub const STITCH_OWNER: &str = "zones and fills";
 
 /// `ENUM_MAP<VIA_STACK_STYLE>`.
 pub const STACK_STYLES: &[&str] = &["Stacked", "Staggered"];
