@@ -76,7 +76,10 @@ fn set_keep_upright(
 
 /// `isFootprintText`: the text has a parent footprint.
 fn is_footprint_text(board: &Board, id: &ItemId, item: &BoardItem) -> bool {
-    matches!(item, BoardItem::Text(_) | BoardItem::Field(_)) && owner_transform(board, id).is_some()
+    matches!(
+        item,
+        BoardItem::Text(_) | BoardItem::Field(_) | BoardItem::Dimension(_)
+    ) && owner_transform(board, id).is_some()
 }
 
 pub static KNOCKOUT: PropertyDesc =

@@ -1030,6 +1030,10 @@ export type ItemDetail = {
    * For a pad or a via, the copper layers it really has copper on. One that removes its unused layers has none on a layer where nothing connects to it, though it is still on that layer (`layers` in `find_items` lists it there). An unplated pad has none on a layer where it is a round pad on a round hole or an oval pad on an oblong hole, with no offset and no bigger than the hole, though its geometry keeps its shape.
    */
   copper_layers?: string[] | null;
+  /**
+   * For a zone, true when a property the fill depends on changed after the fill was made: the fill shown is the old one until the zone is filled again. Never saved to the file.
+   */
+  fill_stale?: boolean | null;
   footprint?: FootprintDetail | null;
   /**
    * The frame the coordinates are in, when the command was given one.

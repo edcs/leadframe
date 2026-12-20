@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pad.cpp (PAD_DESC with its availability and writeability functions and validators, PAD::SetAttribute through `Pad::set_attribute`, SetFrontShape, SetSizeXProp, SetSizeYProp, SetFrontRoundRectRadiusRatio, SetFrontRoundRectRadiusSize, GetFrontRoundRectRadiusSize, SetPrimaryDrillShape, SetPrimaryDrillSizeX, SetPrimaryDrillSizeY), pcbnew/pad.h (the property accessors: GetOrientationDegrees, GetFrontShape, the post-machining accessors, getZoneConnectionProperty, getLocalThermalSpokeWidthProperty, getThermalSpokeAngleProperty, getLocalThermalGapProperty and their setters), pcbnew/pad_utils.cpp (PadHasMeaningfulRoundingRadius, GetDefaultIpcRoundingRatio, GetPadAttributeString, CheckPad and checkPadLayer: the checks the pad dialog counts as errors), pcbnew/drc/drc_item.cpp (ConvertPadCheckToDrcCode: which checks are errors), include/properties/property_validators.h (PositiveIntValidator, RangeIntValidator) @ 2608f6001b
-// Deliberate differences: `Size X` and `Size Y` refuse a size of zero or less, where `SetSizeXProp` and `SetSizeYProp` ignore it without a word. A validator's refusal is the setter's `BadValue`, with KiCad's message. The setters don't run `CheckPad`, as KiCad's panel doesn't; `check_pad` runs its errors for the command to call once per pad, as the pad dialog does on OK, and leaves out its warnings, which never refuse. Of the errors, "custom pad shape must resolve to a single polygon" isn't checked, as Leadframe doesn't merge a custom pad's primitives into one polygon, and the trapezoid check compares the library-frame delta with the library-frame size. `Pad To Die Delay` (a time) and the backdrill properties are left out (see desc_pending.toml). A post-machining mode the file leaves unknown reads as unset.
+// Deliberate differences: `Size X` and `Size Y` refuse a size of zero or less, where `SetSizeXProp` and `SetSizeYProp` ignore it without a word. A validator's refusal is the setter's `BadValue`, with KiCad's message. The setters don't run `CheckPad`, as KiCad's panel doesn't; `check_pad` runs its errors for the command to call once per pad, as the pad dialog does on OK, and leaves out its warnings, which never refuse. Of the errors, "custom pad shape must resolve to a single polygon" isn't checked, as Leadframe doesn't merge a custom pad's primitives into one polygon, and the trapezoid check compares the library-frame delta with the library-frame size. `Pad To Die Delay` (a time) and the backdrill properties are left out (see desc_pending.toml). A post-machining mode the file leaves unknown reads as unset. Two guards KiCad doesn't have: `Corner Radius Size` is refused on a pad with no size (KiCad divides by the shorter side), and `set_shape` skips the IPC rounding ratio when it isn't finite.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `PAD`'s properties, the pad table, and `CheckPad`.
@@ -17,8 +17,8 @@ use crate::classes::{board_connected_item, board_item};
 use crate::desc::{PropError, PropType, PropertyDesc};
 use crate::frame::ResolvedFrame;
 use crate::value::{
-    PropValue, angle, as_angle, as_number, as_text, length, optional_length, optional_length_iu,
-    size_iu,
+    PropValue, angle, as_angle, as_number, as_text, choice, length, optional_length,
+    optional_length_iu, size_iu,
 };
 
 const CLASS: &str = "PAD";
@@ -167,22 +167,6 @@ fn name_of<T: PartialEq>(values: &[T], names: &'static [&'static str], v: T) -> 
         .iter()
         .position(|x| *x == v)
         .map_or(PropValue::Unset, |i| PropValue::Text(names[i].into()))
-}
-
-/// The value a choice names.
-fn choice<T: Copy>(desc: &PropertyDesc, values: &[T], v: &PropValue) -> Result<T, PropError> {
-    let name = as_text(desc, v)?;
-    desc.choices
-        .iter()
-        .position(|n| *n == name)
-        .map(|i| values[i])
-        .ok_or_else(|| {
-            PropError::BadValue(format!(
-                "{} takes one of {}",
-                desc.name,
-                desc.choices.join(", ")
-            ))
-        })
 }
 
 /// A validator's refusal of a value below `min`, as `VALIDATION_ERROR_TOO_SMALL` words it.
@@ -1401,6 +1385,9 @@ pub static TABLE: &[&PropertyDesc] = &[
     &HOLE_SHAPE,
     &HOLE_SIZE_X,
     &HOLE_SIZE_Y,
+    &FABRICATION_PROPERTY,
+    &COPPER_LAYERS,
+    &PAD_TO_DIE_LENGTH,
     &TOP_POST_MACHINING,
     &TOP_POST_MACHINING_SIZE,
     &TOP_COUNTERBORE_DEPTH,
@@ -1409,9 +1396,6 @@ pub static TABLE: &[&PropertyDesc] = &[
     &BOTTOM_POST_MACHINING_SIZE,
     &BOTTOM_COUNTERBORE_DEPTH,
     &BOTTOM_COUNTERSINK_ANGLE,
-    &FABRICATION_PROPERTY,
-    &COPPER_LAYERS,
-    &PAD_TO_DIE_LENGTH,
     &CLEARANCE,
     &SOLDERMASK_MARGIN,
     &SOLDERPASTE_MARGIN,

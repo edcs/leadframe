@@ -1984,3 +1984,31 @@ fn high_contrast_true_means_dimmed() {
         .is_err()
     );
 }
+
+/// `get_item` says whether a zone's fill is stale, and says nothing of it for other items.
+#[test]
+fn get_item_reports_a_zones_fill_stale() {
+    let (mut ws, _dir) = opened("get_item_fill_stale");
+    let zone = board(&ws)
+        .items()
+        .find(|(_, item)| matches!(item, BoardItem::Zone(_)))
+        .map(|(id, _)| id.to_string())
+        .expect("the demo has a zone");
+    let get = |ws: &mut Workspace, id: String| {
+        run(
+            ws,
+            Command::GetItem {
+                id,
+                include_fill: None,
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(get(&mut ws, zone)["fill_stale"], Value::Bool(false));
+    let track = board(&ws)
+        .items()
+        .find(|(_, item)| matches!(item, BoardItem::Track(_)))
+        .map(|(id, _)| id.to_string())
+        .expect("the demo has a track");
+    assert!(get(&mut ws, track).get("fill_stale").is_none());
+}

@@ -4,10 +4,11 @@
 
 //! Reading a property and writing it back, and the rules for when a property shows.
 
-use lf_board::{Board, BoardItem, ItemId, PcbLayerId, ShapeKind, ViaType};
+use lf_board::{Board, BoardItem, ItemId, LineStyle, PcbLayerId, ShapeKind, ViaType};
 use lf_props::frame::{Frame, Origin, ResolvedFrame};
 use lf_props::{
-    PropError, PropType, PropValue, PropertyDesc, item_properties, parse_value, properties_of,
+    Linked, PropError, PropType, PropValue, PropertyDesc, item_properties, parse_value,
+    properties_of, table_of,
 };
 use serde_json::json;
 
@@ -44,6 +45,15 @@ fn desc(kind: &str, name: &str) -> &'static PropertyDesc {
         .copied()
         .find(|d| d.name == name)
         .unwrap_or_else(|| panic!("{kind} has {name}"))
+}
+
+/// The property of this item's table named `name`.
+fn item_desc(item: &BoardItem, name: &str) -> &'static PropertyDesc {
+    table_of(item)
+        .iter()
+        .copied()
+        .find(|d| d.name == name)
+        .unwrap_or_else(|| panic!("{} has {name}", kind(item)))
 }
 
 fn first(board: &Board, pick: impl Fn(&BoardItem) -> bool) -> ItemId {
@@ -280,13 +290,19 @@ fn round_trip(paths: &[&str], kinds: &[&str]) -> std::collections::BTreeMap<Stri
                     continue;
                 }
                 for prop in item_properties(&board, id, &frame) {
-                    let desc = desc(kind, &prop.name);
+                    let desc = item_desc(item, &prop.name);
                     let mut copy = item.clone();
                     let value = parse_value(desc, &json!(prop.value))
                         .unwrap_or_else(|e| panic!("{path} {kind} {}: {e}", prop.name));
-                    desc.apply(&board, id, &mut copy, value, &frame)
+                    let mut linked = Linked::new();
+                    desc.apply_linked(&board, id, &mut copy, value, &frame, &mut linked)
                         .unwrap_or_else(|e| panic!("{path} {kind} {}: {e}", prop.name));
                     assert_eq!(&copy, item, "{path} {kind} {} = {}", prop.name, prop.value);
+                    assert!(
+                        linked.is_empty(),
+                        "{path} {kind} {} changed others",
+                        prop.name
+                    );
                     *checked.entry(kind.to_string()).or_default() += 1;
                 }
             }
@@ -832,4 +848,1072 @@ fn ellipse_property_sets() {
     };
     assert_eq!(e.ellipse.major_radius, 3_500_000);
     assert_eq!(e.ellipse.minor_radius, 1_000_000);
+}
+
+/// Boards with footprints, zones, dimensions, points, barcodes, reference images, groups,
+/// constraints, generators, drill maps, drill charts and targets.
+const EVERY_ITEM_BOARDS: &[&str] = &[
+    "demos/pic_programmer/pic_programmer.kicad_pcb",
+    "demos/constraints/constraints.kicad_pcb",
+    "qa/data/pcbnew/api_kitchen_sink.kicad_pcb",
+    "qa/data/pcbnew/via_stacks.kicad_pcb",
+    "qa/data/pcbnew/reference_images_load_save.kicad_pcb",
+    "qa/data/pcbnew/groups_load_save.kicad_pcb",
+    "qa/data/pcbnew/tuning_generators_load_save.kicad_pcb",
+    "qa/data/pcbnew/issue7567.kicad_pcb",
+];
+
+const REMAINING_KINDS: &[&str] = &[
+    "footprint",
+    "zone",
+    "dimension",
+    "point",
+    "target",
+    "barcode",
+    "reference_image",
+    "group",
+    "constraint",
+    "generator",
+    "drill_map",
+    "drill_chart",
+];
+
+#[test]
+fn remaining_kinds_values_go_back_unchanged() {
+    let checked = round_trip(EVERY_ITEM_BOARDS, REMAINING_KINDS);
+    let missing: Vec<_> = REMAINING_KINDS
+        .iter()
+        .filter(|k| !checked.contains_key(**k))
+        .collect();
+    assert!(missing.is_empty(), "no board has {missing:?}: {checked:?}");
+}
+
+/// A property whose setter, given the value its getter reads, can't leave an item as it was:
+/// for an item `when` accepts, given the item before and after, with the reason.
+struct Difference {
+    kind: &'static str,
+    name: &'static str,
+    when: fn(&Board, &ItemId, &BoardItem, &BoardItem) -> bool,
+    why: &'static str,
+}
+
+/// A property whose setter refuses the value its getter reads, for an item `when` accepts,
+/// with an error `error` accepts.
+struct Refusal {
+    kind: &'static str,
+    name: &'static str,
+    when: fn(&Board, &ItemId, &BoardItem) -> bool,
+    error: fn(&PropError) -> bool,
+    why: &'static str,
+}
+
+fn is_arc(_: &Board, _: &ItemId, before: &BoardItem, _: &BoardItem) -> bool {
+    matches!(before, BoardItem::Shape(s) if s.kind == ShapeKind::Arc)
+}
+
+/// A shape in a turned or scaled footprint whose points moved by one unit at most, with
+/// nothing else changed: the library point is the board point through the inverse transform,
+/// rounded.
+fn rounded_through_footprint(
+    board: &Board,
+    id: &ItemId,
+    before: &BoardItem,
+    after: &BoardItem,
+) -> bool {
+    let (BoardItem::Shape(b), BoardItem::Shape(a)) = (before, after) else {
+        return false;
+    };
+    let transformed = board.items().any(|(_, item)| {
+        matches!(item, BoardItem::Footprint(fp)
+            if fp.drawings.contains(id)
+                && (fp.transform.scale_x != 1.0
+                    || fp.transform.scale_y != 1.0
+                    || fp.transform.rotate.as_degrees() % 90.0 != 0.0))
+    });
+    let near = |p: lf_geom::Vector2I, q: lf_geom::Vector2I| {
+        (p.x - q.x).abs() <= 1 && (p.y - q.y).abs() <= 1
+    };
+    let mut restored = a.clone();
+    restored.start = b.start;
+    restored.end = b.end;
+    restored.arc_mid = b.arc_mid;
+    transformed
+        && near(a.start, b.start)
+        && near(a.end, b.end)
+        && near(a.arc_mid, b.arc_mid)
+        && restored == *b
+}
+
+/// `EDA_SHAPE::SetRadius` puts a circle's end straight right of its centre.
+fn circle_end_not_right_of_centre(
+    _: &Board,
+    _: &ItemId,
+    before: &BoardItem,
+    _: &BoardItem,
+) -> bool {
+    matches!(before, BoardItem::Shape(s) if s.kind == ShapeKind::Circle && s.end.y != s.start.y)
+}
+
+fn default_line_style(_: &Board, _: &ItemId, before: &BoardItem, _: &BoardItem) -> bool {
+    matches!(before, BoardItem::Shape(s) if s.stroke.style == LineStyle::Default)
+}
+
+fn table_of_item(item: &BoardItem) -> Option<&lf_board::Table> {
+    match item {
+        BoardItem::Table(t) => Some(t),
+        BoardItem::DrillChart(c) => Some(&c.table),
+        _ => None,
+    }
+}
+
+fn default_border_style(_: &Board, _: &ItemId, before: &BoardItem, _: &BoardItem) -> bool {
+    table_of_item(before).is_some_and(|t| t.border_stroke.style == LineStyle::Default)
+}
+
+fn default_separators_style(_: &Board, _: &ItemId, before: &BoardItem, _: &BoardItem) -> bool {
+    table_of_item(before).is_some_and(|t| t.separators_stroke.style == LineStyle::Default)
+}
+
+fn unset_thickness(_: &Board, _: &ItemId, before: &BoardItem, _: &BoardItem) -> bool {
+    let width = match before {
+        BoardItem::Text(t) => t.text.attributes.stroke_width,
+        BoardItem::Field(f) => f.text.text.attributes.stroke_width,
+        BoardItem::Dimension(d) => d.text.text.attributes.stroke_width,
+        _ => return false,
+    };
+    width == 0
+}
+
+fn in_scaled_footprint(board: &Board, id: &ItemId, _: &BoardItem, _: &BoardItem) -> bool {
+    board.items().any(|(_, item)| {
+        matches!(item, BoardItem::Footprint(fp)
+            if (fp.transform.scale_x != 1.0 || fp.transform.scale_y != 1.0)
+                && fp.fields.iter().chain(&fp.drawings).any(|c| c == id))
+    })
+}
+
+fn no_top_post_machining(_: &Board, _: &ItemId, before: &BoardItem, _: &BoardItem) -> bool {
+    matches!(before, BoardItem::Pad(p) if p.padstack.front_post_machining.mode.is_none())
+}
+
+fn no_bottom_post_machining(_: &Board, _: &ItemId, before: &BoardItem, _: &BoardItem) -> bool {
+    matches!(before, BoardItem::Pad(p) if p.padstack.back_post_machining.mode.is_none())
+}
+
+/// Only the corner ratio moved, and by floating-point noise.
+fn ratio_noise(_: &Board, _: &ItemId, before: &BoardItem, after: &BoardItem) -> bool {
+    let (BoardItem::Pad(b), BoardItem::Pad(a)) = (before, after) else {
+        return false;
+    };
+    let layer = PcbLayerId::F_CU;
+    let (rb, ra) = (
+        b.padstack.round_rect_radius_ratio(layer),
+        a.padstack.round_rect_radius_ratio(layer),
+    );
+    let mut restored = a.clone();
+    restored.padstack.set_round_rect_radius_ratio(rb, layer);
+    (rb - ra).abs() < 1e-6 && restored == *b
+}
+
+/// A QR, micro QR or Data Matrix code that isn't square.
+fn unsquare_2d_code(_: &Board, _: &ItemId, before: &BoardItem, _: &BoardItem) -> bool {
+    use lf_board::BarcodeKind::{DataMatrix, MicroQrCode, QrCode};
+    matches!(before, BoardItem::Barcode(b)
+        if matches!(b.kind, QrCode | MicroQrCode | DataMatrix) && b.width != b.height)
+}
+
+const ARC: &str = "an arc's centre is worked out again from its points, which can move it a unit";
+const ROUNDED: &str =
+    "a turned or scaled footprint's inverse transform rounds the library point by a unit";
+const DEFAULT_STYLE: &str = "the default line style reads as Solid, which is then stored";
+const UNSET_THICKNESS: &str = "an unset thickness (0) reads as the pen width it draws with";
+const SCALED_TEXT: &str =
+    "the size reads through the footprint's scale and is set without undoing it, as KiCad does";
+const NO_POST_MACHINING: &str = "no post-machining reads as `Not post-machined`, which is stored";
+const SQUARE: &str = "`SetBarcodeWidth` and `SetBarcodeHeight` make a 2D code square";
+
+const EXPECTED_DIFFERENCES: &[Difference] = &[
+    Difference {
+        kind: "shape",
+        name: "Start X",
+        when: is_arc,
+        why: ARC,
+    },
+    Difference {
+        kind: "shape",
+        name: "Start X",
+        when: rounded_through_footprint,
+        why: ROUNDED,
+    },
+    Difference {
+        kind: "shape",
+        name: "Start Y",
+        when: is_arc,
+        why: ARC,
+    },
+    Difference {
+        kind: "shape",
+        name: "Start Y",
+        when: rounded_through_footprint,
+        why: ROUNDED,
+    },
+    Difference {
+        kind: "shape",
+        name: "End X",
+        when: is_arc,
+        why: ARC,
+    },
+    Difference {
+        kind: "shape",
+        name: "End X",
+        when: rounded_through_footprint,
+        why: ROUNDED,
+    },
+    Difference {
+        kind: "shape",
+        name: "End Y",
+        when: is_arc,
+        why: ARC,
+    },
+    Difference {
+        kind: "shape",
+        name: "End Y",
+        when: rounded_through_footprint,
+        why: ROUNDED,
+    },
+    Difference {
+        kind: "shape",
+        name: "Angle",
+        when: is_arc,
+        why: ARC,
+    },
+    Difference {
+        kind: "shape",
+        name: "Radius",
+        when: is_arc,
+        why: ARC,
+    },
+    Difference {
+        kind: "shape",
+        name: "Radius",
+        when: circle_end_not_right_of_centre,
+        why: "`SetRadius` puts the circle's end straight right of its centre",
+    },
+    Difference {
+        kind: "shape",
+        name: "Line Style",
+        when: default_line_style,
+        why: DEFAULT_STYLE,
+    },
+    Difference {
+        kind: "drill_chart",
+        name: "Border Style",
+        when: default_border_style,
+        why: DEFAULT_STYLE,
+    },
+    Difference {
+        kind: "drill_chart",
+        name: "Separators Style",
+        when: default_separators_style,
+        why: DEFAULT_STYLE,
+    },
+    Difference {
+        kind: "table",
+        name: "Border Style",
+        when: default_border_style,
+        why: DEFAULT_STYLE,
+    },
+    Difference {
+        kind: "table",
+        name: "Separators Style",
+        when: default_separators_style,
+        why: DEFAULT_STYLE,
+    },
+    Difference {
+        kind: "field",
+        name: "Thickness",
+        when: unset_thickness,
+        why: UNSET_THICKNESS,
+    },
+    Difference {
+        kind: "text",
+        name: "Thickness",
+        when: unset_thickness,
+        why: UNSET_THICKNESS,
+    },
+    Difference {
+        kind: "dimension",
+        name: "Thickness",
+        when: unset_thickness,
+        why: UNSET_THICKNESS,
+    },
+    Difference {
+        kind: "field",
+        name: "Width",
+        when: in_scaled_footprint,
+        why: SCALED_TEXT,
+    },
+    Difference {
+        kind: "field",
+        name: "Height",
+        when: in_scaled_footprint,
+        why: SCALED_TEXT,
+    },
+    Difference {
+        kind: "text",
+        name: "Width",
+        when: in_scaled_footprint,
+        why: SCALED_TEXT,
+    },
+    Difference {
+        kind: "text",
+        name: "Height",
+        when: in_scaled_footprint,
+        why: SCALED_TEXT,
+    },
+    Difference {
+        kind: "pad",
+        name: "Top Post-machining",
+        when: no_top_post_machining,
+        why: NO_POST_MACHINING,
+    },
+    Difference {
+        kind: "pad",
+        name: "Bottom Post-machining",
+        when: no_bottom_post_machining,
+        why: NO_POST_MACHINING,
+    },
+    Difference {
+        kind: "pad",
+        name: "Corner Radius Size",
+        when: ratio_noise,
+        why: "the ratio is worked out again from the size, in floating point",
+    },
+    Difference {
+        kind: "barcode",
+        name: "Width",
+        when: unsquare_2d_code,
+        why: SQUARE,
+    },
+    Difference {
+        kind: "barcode",
+        name: "Height",
+        when: unsquare_2d_code,
+        why: SQUARE,
+    },
+];
+
+fn always(_: &Board, _: &ItemId, _: &BoardItem) -> bool {
+    true
+}
+
+fn bad_value(e: &PropError) -> bool {
+    matches!(e, PropError::BadValue(_))
+}
+
+fn unsupported(e: &PropError) -> bool {
+    matches!(e, PropError::Unsupported(_))
+}
+
+fn spoke_below_minimum(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    matches!(item, BoardItem::Pad(p)
+        if p.padstack.thermal_spoke_width(PcbLayerId::F_CU).is_none_or(|w| w < 25_000))
+}
+
+fn rectangle(item: &BoardItem) -> Option<&lf_board::Shape> {
+    match item {
+        BoardItem::Shape(s) if s.kind == ShapeKind::Rectangle => Some(s),
+        _ => None,
+    }
+}
+
+fn leftward_rectangle(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    rectangle(item).is_some_and(|s| s.end.x < s.start.x)
+}
+
+fn upward_rectangle(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+    rectangle(item).is_some_and(|s| s.end.y < s.start.y)
+}
+
+fn rectangle_with_a_negative_side(b: &Board, id: &ItemId, item: &BoardItem) -> bool {
+    leftward_rectangle(b, id, item) || upward_rectangle(b, id, item)
+}
+
+fn driving_dimension(board: &Board, id: &ItemId, item: &BoardItem) -> bool {
+    let frame = Frame::default().resolve(board);
+    let mode = item_desc(item, "Value Mode");
+    (mode.get)(board, id, item, &frame).display().as_deref() == Some("Driving")
+}
+
+const MILESTONE_2: &str = "waits for milestone 2";
+
+const EXPECTED_REFUSALS: &[Refusal] = &[
+    Refusal {
+        kind: "pad",
+        name: "Thermal Relief Spoke Width",
+        when: spoke_below_minimum,
+        error: bad_value,
+        why: "an unset width reads as 0, below the validator's minimum",
+    },
+    Refusal {
+        kind: "shape",
+        name: "Width",
+        when: leftward_rectangle,
+        error: bad_value,
+        why: "a rectangle drawn leftwards has a negative width, which a size can't take",
+    },
+    Refusal {
+        kind: "shape",
+        name: "Height",
+        when: upward_rectangle,
+        error: bad_value,
+        why: "a rectangle drawn upwards has a negative height, which a size can't take",
+    },
+    Refusal {
+        kind: "shape",
+        name: "Corner Radius",
+        when: rectangle_with_a_negative_side,
+        error: bad_value,
+        why: "a rectangle with a negative side allows no radius",
+    },
+    Refusal {
+        kind: "dimension",
+        name: "Value",
+        when: driving_dimension,
+        error: unsupported,
+        why: "a driving dimension's value is its constraint's",
+    },
+    Refusal {
+        kind: "footprint",
+        name: "Scale X",
+        when: always,
+        error: unsupported,
+        why: MILESTONE_2,
+    },
+    Refusal {
+        kind: "footprint",
+        name: "Scale Y",
+        when: always,
+        error: unsupported,
+        why: MILESTONE_2,
+    },
+    Refusal {
+        kind: "drill_map",
+        name: "Hole Span",
+        when: always,
+        error: unsupported,
+        why: MILESTONE_2,
+    },
+    Refusal {
+        kind: "drill_chart",
+        name: "Row Height",
+        when: always,
+        error: unsupported,
+        why: MILESTONE_2,
+    },
+    Refusal {
+        kind: "drill_chart",
+        name: "Font Name",
+        when: always,
+        error: unsupported,
+        why: MILESTONE_2,
+    },
+    Refusal {
+        kind: "drill_chart",
+        name: "Font Size",
+        when: always,
+        error: unsupported,
+        why: MILESTONE_2,
+    },
+    Refusal {
+        kind: "point",
+        name: "Locked",
+        when: always,
+        error: unsupported,
+        why: "the board file keeps no lock for a point",
+    },
+    Refusal {
+        kind: "target",
+        name: "Locked",
+        when: always,
+        error: unsupported,
+        why: "the board file keeps no lock for a target",
+    },
+];
+
+/// Turns and scales the first footprint with pads, so values read through its transform.
+fn turned_and_scaled(mut board: Board) -> (Board, ItemId) {
+    let id = first(
+        &board,
+        |i| matches!(i, BoardItem::Footprint(fp) if fp.pads.len() > 1),
+    );
+    if let Some(BoardItem::Footprint(fp)) = board.item_mut(&id) {
+        fp.transform.scale_x = 1.5;
+        fp.transform.scale_y = 0.75;
+    }
+    board
+        .set_footprint_orientation(&id, lf_geom::EdaAngle::from_degrees(33.0))
+        .expect("the footprint turns");
+    (board, id)
+}
+
+/// For every writable shown property of every item, the setter given the value the getter
+/// reads leaves the item as it was, unless the property is listed with its reason.
+#[test]
+fn setters_invert_getters() {
+    let (scaled, scaled_fp) = turned_and_scaled(board(EVERY_ITEM_BOARDS[0]));
+    let mut boards: Vec<(String, Board)> = EVERY_ITEM_BOARDS[..3]
+        .iter()
+        .map(|p| (p.to_string(), board(p)))
+        .collect();
+    boards.push(("turned and scaled".into(), scaled));
+    boards.push((
+        "dimension in a turned footprint".into(),
+        turned_dimension().0,
+    ));
+    let mut problems = Vec::new();
+    let mut checked = 0usize;
+    for (path, board) in &boards {
+        for frame in [
+            Frame::default(),
+            Frame {
+                origin: Origin::Point(12.345, -6.789),
+                y_up: true,
+            },
+        ] {
+            let frame = frame.resolve(board);
+            for (id, item) in board.items() {
+                let kind = kind(item);
+                for desc in table_of(item) {
+                    if !(desc.available)(board, id, item) || !desc.is_writable(board, id, item) {
+                        continue;
+                    }
+                    let got = (desc.get)(board, id, item, &frame);
+                    let Some(shown) = got.display() else {
+                        continue;
+                    };
+                    let value = parse_value(desc, &json!(shown))
+                        .unwrap_or_else(|e| panic!("{path} {kind} {}: {e}", desc.name));
+                    let mut copy = item.clone();
+                    let mut linked = Linked::new();
+                    let result = match (desc.set, desc.set_linked) {
+                        (Some(set), _) => set(board, id, &mut copy, value, &frame),
+                        (None, Some(set)) => set(board, id, &mut copy, value, &frame, &mut linked),
+                        (None, None) => continue,
+                    };
+                    match result {
+                        Err(e)
+                            if EXPECTED_REFUSALS.iter().any(|r| {
+                                r.kind == kind
+                                    && r.name == desc.name
+                                    && (r.when)(board, id, item)
+                                    && (r.error)(&e)
+                                    && !r.why.is_empty()
+                            }) =>
+                        {
+                            continue;
+                        }
+                        Err(e) => {
+                            problems.push(format!("{path} {kind} {} = {shown}: {e}", desc.name));
+                            continue;
+                        }
+                        Ok(()) => {}
+                    }
+                    let others_same = linked
+                        .iter()
+                        .all(|(other, after)| board.item(other) == Some(after));
+                    let expected = EXPECTED_DIFFERENCES.iter().any(|d| {
+                        d.kind == kind
+                            && d.name == desc.name
+                            && (d.when)(board, id, item, &copy)
+                            && !d.why.is_empty()
+                    });
+                    if (&copy != item || !others_same) && !expected {
+                        let detail = match item {
+                            BoardItem::Shape(s) => format!("{:?}", s.kind),
+                            _ => String::new(),
+                        };
+                        problems.push(format!(
+                            "{path} {kind} {} = {shown} changes it {detail} {}",
+                            desc.name,
+                            first_difference(item, &copy)
+                        ));
+                    }
+                    checked += 1;
+                }
+            }
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(checked > 1000, "{checked} checked");
+    // The scaled footprint's pads went through its transform.
+    let scaled = &boards[3].1;
+    let BoardItem::Footprint(fp) = scaled.item(&scaled_fp).expect("the footprint") else {
+        panic!("a footprint")
+    };
+    assert!(!fp.pads.is_empty());
+}
+
+/// The first line where two items' debug forms differ, for a failure message.
+fn first_difference(a: &BoardItem, b: &BoardItem) -> String {
+    let (a, b) = (format!("{a:#?}"), format!("{b:#?}"));
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+    a.iter()
+        .zip(&b)
+        .position(|(x, y)| x != y)
+        .map(|i| {
+            let from = i.saturating_sub(3);
+            format!(
+                "[{} | {} -> {}]",
+                a[from..i].join(" ").trim(),
+                a[i].trim(),
+                b[i].trim()
+            )
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn reference_set_on_footprint() {
+    let board = board(EVERY_ITEM_BOARDS[0]);
+    let frame = Frame::default().resolve(&board);
+    let id = first(&board, |i| matches!(i, BoardItem::Footprint(_)));
+    let desc = item_desc(board.item(&id).expect("the footprint"), "Reference");
+    let mut fp = board.item(&id).expect("the footprint").clone();
+    // A field is another item, so the plain setter refuses a change.
+    assert!(matches!(
+        desc.apply(&board, &id, &mut fp, PropValue::Text("U99".into()), &frame),
+        Err(PropError::Unsupported(_))
+    ));
+    let mut linked = Linked::new();
+    desc.apply_linked(
+        &board,
+        &id,
+        &mut fp,
+        PropValue::Text("U99".into()),
+        &frame,
+        &mut linked,
+    )
+    .expect("the reference sets");
+    assert_eq!(
+        &fp,
+        board.item(&id).expect("the footprint"),
+        "the footprint itself is unchanged"
+    );
+    assert_eq!(linked.len(), 1);
+    let mut staged = board.clone();
+    for (field, item) in linked {
+        let BoardItem::Field(f) = &item else {
+            panic!("the reference field")
+        };
+        assert_eq!(f.name(), "Reference");
+        staged.replace_item(&field, item);
+    }
+    let props = item_properties(&staged, &id, &frame);
+    let reference = props
+        .iter()
+        .find(|p| p.name == "Reference")
+        .expect("Reference");
+    assert_eq!(reference.value, "U99");
+}
+
+#[test]
+fn zone_clearance_change_marks_fill_stale() {
+    let board = board(EVERY_ITEM_BOARDS[0]);
+    let frame = Frame::default().resolve(&board);
+    let id = first(
+        &board,
+        |i| matches!(i, BoardItem::Zone(z) if !z.is_rule_area),
+    );
+    let BoardItem::Zone(before) = board.item(&id).expect("the zone") else {
+        panic!("a zone")
+    };
+    assert!(
+        !before.fill_stale,
+        "a zone read from a file has a fresh fill"
+    );
+    let item = set(&board, &id, "Clearance", json!(0.61), &frame).expect("the clearance sets");
+    let BoardItem::Zone(after) = &item else {
+        panic!("a zone")
+    };
+    assert_eq!(after.zone_clearance, 610_000);
+    assert!(after.fill_stale);
+    assert_eq!(after.filled, before.filled, "the fill is kept");
+    assert_eq!(after.islands, before.islands);
+    // The same clearance is no change.
+    let same = format!("{}", f64::from(before.zone_clearance) / 1e6);
+    let item = set(&board, &id, "Clearance", json!(same), &frame).expect("no change");
+    assert_eq!(&item, board.item(&id).expect("the zone"));
+    // A setting the fill doesn't depend on leaves it fresh.
+    let item = set(&board, &id, "Name", json!("renamed"), &frame).expect("the name sets");
+    let BoardItem::Zone(renamed) = &item else {
+        panic!("a zone")
+    };
+    assert!(!renamed.fill_stale);
+}
+
+#[test]
+fn dimension_units_choice_is_kicads() {
+    let board = board("qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let frame = Frame::default().resolve(&board);
+    let id = first(
+        &board,
+        |i| matches!(i, BoardItem::Dimension(d) if d.kind == lf_board::DimensionKind::Aligned),
+    );
+    let units = item_desc(board.item(&id).expect("the dimension"), "Units");
+    assert_eq!(
+        units.choices,
+        ["Inches", "Mils", "Millimeters", "Automatic"]
+    );
+    assert_eq!(units.group, "Dimension Properties");
+    assert_eq!(units.class, "PCB_DIMENSION_BASE");
+    let format = item_desc(board.item(&id).expect("the dimension"), "Units Format");
+    assert_eq!(format.choices, ["1234.0", "1234.0 mm", "1234.0 (mm)"]);
+    for (choice, mode) in [
+        ("Inches", 0),
+        ("Mils", 1),
+        ("Millimeters", 2),
+        ("Automatic", 3),
+    ] {
+        let item = set(&board, &id, "Units", json!(choice), &frame).expect("the units set");
+        let BoardItem::Dimension(d) = &item else {
+            panic!("a dimension")
+        };
+        assert_eq!(d.units_mode(), mode, "{choice}");
+    }
+    assert!(matches!(
+        set(&board, &id, "Units", json!("Furlongs"), &frame),
+        Err(PropError::BadValue(_))
+    ));
+}
+
+/// A footprint whose Reference field is in an outline font and keeps its glyphs.
+const FIELD_WITH_GLYPHS: &str = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+  (footprint \"G\" (layer \"F.Cu\") (at 20 30 15)\n\
+    (property \"Reference\" \"G1\" (at 1 -2 15) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-0000000000b1\")\n\
+      (effects (font (face \"Liberation Mono\") (size 1.8 1.8) (thickness 0.15)))\n\
+      (render_cache \"G1\" 15 (polygon (pts (xy 20.5 27.5) (xy 21.5 27.5) (xy 21.5 28.5) (xy 20.5 28.5)))))\n\
+    (pad \"1\" smd rect (at 0 0 15) (size 1 1) (layers \"F.Cu\") (uuid \"00000000-0000-0000-0000-0000000000b2\"))\n\
+  )\n)\n";
+
+/// The first footprint with a child `cached` accepts.
+fn footprint_with(board: &Board, cached: impl Fn(&BoardItem) -> bool) -> ItemId {
+    board
+        .items()
+        .find(|(_, item)| {
+            matches!(item, BoardItem::Footprint(fp)
+                if fp.drawings.iter().chain(&fp.fields).any(|c| board.item(c).is_some_and(&cached)))
+        })
+        .map(|(id, _)| *id)
+        .expect("a footprint with such a child")
+}
+
+/// Flips, turns and moves footprint `id` through its properties and `footprint_children`, and
+/// checks the board is the one lf-board's own functions make.
+fn children_match_lf_board(board: &Board, id: ItemId) {
+    let frame = Frame::default().resolve(board);
+    let BoardItem::Footprint(old) = board.item(&id).expect("the footprint") else {
+        panic!("a footprint")
+    };
+    let (x, y) = (old.position().x, old.position().y);
+    let other_side = if old.layer == PcbLayerId::F_CU {
+        "B.Cu"
+    } else {
+        "F.Cu"
+    };
+    let mut fp = board.item(&id).expect("the footprint").clone();
+    let x_mm = f64::from(x) / 1e6 + 2.5;
+    for (name, value) in [
+        ("Layer", json!(other_side)),
+        ("Orientation", json!(45.0)),
+        ("Position X", json!(x_mm)),
+    ] {
+        let desc = item_desc(&fp, name);
+        let v = parse_value(desc, &value).expect("the value parses");
+        desc.apply(board, &id, &mut fp, v, &frame)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    let mut linked = Linked::new();
+    lf_props::footprint_children(board, &id, &fp, &mut linked).expect("the children follow");
+    assert!(!linked.is_empty());
+    let mut ours = board.clone();
+    ours.replace_item(&id, fp);
+    for (child, item) in linked {
+        ours.replace_item(&child, item);
+    }
+
+    let mut theirs = board.clone();
+    theirs
+        .flip_footprint(
+            &id,
+            lf_geom::Vector2I::new(x, y),
+            lf_geom::FlipDirection::LeftRight,
+        )
+        .expect("the flip");
+    theirs
+        .set_footprint_orientation(&id, lf_geom::EdaAngle::from_degrees(45.0))
+        .expect("the turn");
+    theirs
+        .set_footprint_position(&id, lf_geom::Vector2I::new(x + 2_500_000, y))
+        .expect("the move");
+    let differ: Vec<String> = theirs
+        .items()
+        .filter(|(id, item)| ours.item(id) != Some(*item))
+        .map(|(id, item)| {
+            format!(
+                "{} {}",
+                kind(item),
+                first_difference(item, ours.item(id).expect("kept"))
+            )
+        })
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "differs from lf-board's own change: {differ:?}"
+    );
+    assert!(
+        ours == theirs,
+        "the same change through lf-board's functions"
+    );
+}
+
+#[test]
+fn footprint_children_match_lf_boards_transforms() {
+    // A footprint text that keeps its glyphs.
+    let board = board("demos/tiny_tapeout/tinytapeout-demo.kicad_pcb");
+    let id = footprint_with(
+        &board,
+        |c| matches!(c, BoardItem::Text(t) if t.text.render_cache.is_some()),
+    );
+    children_match_lf_board(&board, id);
+    // A field that keeps its glyphs.
+    let board = lf_pcb_io::read_board(FIELD_WITH_GLYPHS).expect("the fixture reads");
+    let id = footprint_with(
+        &board,
+        |c| matches!(c, BoardItem::Field(f) if f.text.text.render_cache.is_some()),
+    );
+    children_match_lf_board(&board, id);
+}
+
+/// Setting Reference and moving the footprint in one change: the moved field has the new
+/// text, and its glyphs moved with it.
+#[test]
+fn reference_and_move_in_one_change() {
+    let board = lf_pcb_io::read_board(FIELD_WITH_GLYPHS).expect("the fixture reads");
+    let frame = Frame::default().resolve(&board);
+    let id = first(&board, |i| matches!(i, BoardItem::Footprint(_)));
+    let field = first(&board, |i| matches!(i, BoardItem::Field(_)));
+    let mut fp = board.item(&id).expect("the footprint").clone();
+    let mut linked = Linked::new();
+    for (name, value) in [("Reference", json!("G42")), ("Position X", json!(25.0))] {
+        let desc = item_desc(&fp, name);
+        let v = parse_value(desc, &value).expect("the value parses");
+        desc.apply_linked(&board, &id, &mut fp, v, &frame, &mut linked)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    lf_props::footprint_children(&board, &id, &fp, &mut linked).expect("the children follow");
+    let Some(BoardItem::Field(moved)) = linked.get(&field) else {
+        panic!("the field changed")
+    };
+    let Some(BoardItem::Field(before)) = board.item(&field) else {
+        panic!("a field")
+    };
+    assert_eq!(moved.text.text.text, "G42");
+    assert_ne!(
+        moved.text.text.render_cache, before.text.text.render_cache,
+        "the glyphs moved"
+    );
+    let mut staged = board.clone();
+    staged.replace_item(&id, fp);
+    for (child, item) in linked {
+        staged.replace_item(&child, item);
+    }
+    let props = item_properties(&staged, &field, &frame);
+    let value = |n: &str| props.iter().find(|p| p.name == n).expect(n).value.clone();
+    let before_props = item_properties(&board, &field, &frame);
+    let before_x: f64 = before_props
+        .iter()
+        .find(|p| p.name == "Position X")
+        .expect("Position X")
+        .value
+        .parse()
+        .expect("a number");
+    let after_x: f64 = value("Position X").parse().expect("a number");
+    assert!(
+        (after_x - before_x - 5.0).abs() < 1e-6,
+        "{before_x} -> {after_x}"
+    );
+    assert_eq!(value("Text"), "G42");
+}
+
+#[test]
+fn a_net_the_board_lacks_is_an_unknown_net() {
+    let board = board(BOARDS[0]);
+    let frame = Frame::default().resolve(&board);
+    for pick in [
+        (|i: &BoardItem| matches!(i, BoardItem::Track(_))) as fn(&BoardItem) -> bool,
+        |i: &BoardItem| matches!(i, BoardItem::Via(_)),
+    ] {
+        let id = first(&board, pick);
+        assert!(matches!(
+            set(&board, &id, "Net", json!("NO_SUCH_NET"), &frame),
+            Err(PropError::UnknownNet(n)) if n == "NO_SUCH_NET"
+        ));
+    }
+}
+
+#[test]
+fn drill_chart_settings_rebuild_its_cells() {
+    let board = board(EVERY_ITEM_BOARDS[2]);
+    let frame = Frame::default().resolve(&board);
+    let id = first(&board, |i| matches!(i, BoardItem::DrillChart(_)));
+    let BoardItem::DrillChart(before) = board.item(&id).expect("the chart") else {
+        panic!("a drill chart")
+    };
+    let item = set(&board, &id, "Vias", json!(!before.filter.vias), &frame).expect("it sets");
+    let mut expected = before.clone();
+    expected.filter.vias = !before.filter.vias;
+    let mut refresh = lf_board::GeneratedTableRefresh::default();
+    expected.rebuild_cells_with(&board, &mut refresh);
+    assert_eq!(
+        refresh.drill_profile(&board),
+        &board.design_settings.drill_symbol_profile,
+        "no hole class needs a new symbol"
+    );
+    assert_eq!(item, BoardItem::DrillChart(expected));
+    let BoardItem::DrillChart(after) = &item else {
+        panic!("a drill chart")
+    };
+    assert_ne!(
+        after.table.cells, before.table.cells,
+        "the cells were laid out again"
+    );
+}
+
+/// A setting that would give a hole class a new drill symbol changes the board's symbol
+/// profile, which a property can't, so it is refused until board-wide tools come.
+#[test]
+fn drill_chart_setting_needing_a_new_symbol_is_refused() {
+    let mut board = board(EVERY_ITEM_BOARDS[2]);
+    board
+        .design_settings
+        .drill_symbol_profile
+        .assignments
+        .clear();
+    let frame = Frame::default().resolve(&board);
+    let id = first(&board, |i| matches!(i, BoardItem::DrillChart(_)));
+    let BoardItem::DrillChart(before) = board.item(&id).expect("the chart") else {
+        panic!("a drill chart")
+    };
+    let result = set(
+        &board,
+        &id,
+        "Units",
+        json!(
+            if before.units == lf_board::pcb_drill_chart::GeneratedUnits::Mils {
+                "Millimeters"
+            } else {
+                "Mils"
+            }
+        ),
+        &frame,
+    );
+    assert!(
+        matches!(&result, Err(PropError::Unsupported(m)) if m.contains("milestone 2")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn unported_changes_are_refused_with_their_owner() {
+    let board = board(EVERY_ITEM_BOARDS[2]);
+    let frame = Frame::default().resolve(&board);
+    let fp = first(&board, |i| matches!(i, BoardItem::Footprint(_)));
+    let refused = |r: Result<BoardItem, PropError>, owner: &str| matches!(r, Err(PropError::Unsupported(m)) if m.contains(owner));
+    assert!(refused(
+        set(&board, &fp, "Scale X", json!(2.0), &frame),
+        "milestone 2"
+    ));
+    let map = first(&board, |i| matches!(i, BoardItem::DrillMap(_)));
+    assert!(refused(
+        set(&board, &map, "Hole Span", json!(7), &frame),
+        "milestone 2"
+    ));
+}
+
+/// A board with one footprint turned 30°, holding an aligned dimension whose text is at 10°
+/// on the board.
+const TURNED_DIMENSION: &str = "(kicad_pcb (version 20261031) (generator \"pcbnew\") (generator_version \"10.99\")\n\
+  (footprint \"D\" (layer \"F.Cu\") (at 50 50 30)\n\
+    (property \"Reference\" \"D1\" (at 0 0 30) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-0000000000a1\"))\n\
+    (dimension (type aligned) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-0000000000a2\")\n\
+      (pts (xy 45 50) (xy 55 50)) (height 3)\n\
+      (format (prefix \"\") (suffix \"\") (units 2) (units_format 1) (precision 2))\n\
+      (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 2) (arrow_direction outward)\n\
+        (extension_height 0.58642) (extension_offset 0.5))\n\
+      (gr_text \"10.00 mm\" (at 50 47 10) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-0000000000a3\")\n\
+        (effects (font (size 1 1) (thickness 0.1)))))\n\
+  )\n)\n";
+
+fn turned_dimension() -> (Board, ItemId) {
+    let board = lf_pcb_io::read_board(TURNED_DIMENSION).expect("the fixture reads");
+    let id = first(&board, |i| matches!(i, BoardItem::Dimension(_)));
+    (board, id)
+}
+
+#[test]
+fn dimension_orientation_in_a_turned_footprint_is_the_board_angle() {
+    let (board, id) = turned_dimension();
+    let frame = Frame::default().resolve(&board);
+    let read = |board: &Board| {
+        item_properties(board, &id, &frame)
+            .into_iter()
+            .find(|p| p.name == "Orientation")
+            .expect("Orientation")
+            .value
+    };
+    assert_eq!(read(&board), "10");
+    let item = set(&board, &id, "Orientation", json!(30), &frame).expect("it sets");
+    let mut staged = board.clone();
+    staged.replace_item(&id, item);
+    assert_eq!(read(&staged), "30");
+}
+
+/// A linked property that can't be written refuses a change as read-only, as any other does.
+#[test]
+fn a_read_only_linked_property_is_read_only() {
+    fn get(_: &Board, _: &ItemId, _: &BoardItem, _: &ResolvedFrame) -> PropValue {
+        PropValue::Text("old".into())
+    }
+    fn set(
+        _: &Board,
+        _: &ItemId,
+        _: &mut BoardItem,
+        _: PropValue,
+        _: &ResolvedFrame,
+        _: &mut Linked,
+    ) -> Result<(), PropError> {
+        Ok(())
+    }
+    fn never(_: &Board, _: &ItemId, _: &BoardItem) -> bool {
+        false
+    }
+    static DESC: PropertyDesc = PropertyDesc::new("Test", "Basic", "TEST", PropType::Text, get)
+        .with_set_linked(set)
+        .with_writable(never);
+    let board = board(BOARDS[0]);
+    let frame = Frame::default().resolve(&board);
+    let id = first(&board, |i| matches!(i, BoardItem::Footprint(_)));
+    let mut item = board.item(&id).expect("the footprint").clone();
+    let new = PropValue::Text("new".into());
+    assert!(matches!(
+        DESC.apply(&board, &id, &mut item, new.clone(), &frame),
+        Err(PropError::ReadOnly)
+    ));
+    assert!(matches!(
+        DESC.apply_linked(&board, &id, &mut item, new, &frame, &mut Linked::new()),
+        Err(PropError::ReadOnly)
+    ));
 }

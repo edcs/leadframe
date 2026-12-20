@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_track.cpp (TRACK_VIA_DESC: the PCB_TRACK part), pcbnew/pcb_track.h (PCB_TRACK::SetWidth, SetStartX, SetStartY, SetEndX, SetEndY, SetHasSolderMask, SetLocalSolderMaskMargin), include/layer_ids.h (IsExternalCopperLayer) @ 2608f6001b
-// Deliberate differences: the table lists `Start X` and `Start Y` where `BOARD_ITEM`'s `Position X` and `Position Y` stood, which they replace, and the base classes' properties first, as `get_item` has always listed them. A width can't be negative, as the panel's size field doesn't take one.
+// Deliberate differences: `Start X` and `Start Y` replace `BOARD_ITEM`'s `Position X` and `Position Y`. A width can't be negative, as the panel's size field doesn't take one.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `PCB_TRACK`'s properties, and the track table.
@@ -226,12 +226,12 @@ pub static PROPERTIES: &[&PropertyDesc] = &[
 
 /// A track's properties.
 pub static TABLE: &[&PropertyDesc] = &[
-    &START_X,
-    &START_Y,
-    &board_connected_item::LAYER,
     &board_item::LOCKED,
+    &board_connected_item::LAYER,
     &board_connected_item::NET,
     &WIDTH,
+    &START_X,
+    &START_Y,
     &END_X,
     &END_Y,
     &SOLDERMASK,

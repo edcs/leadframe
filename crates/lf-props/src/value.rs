@@ -78,6 +78,7 @@ pub fn parse_value(desc: &PropertyDesc, raw: &serde_json::Value) -> Result<PropV
         PropType::Length
         | PropType::Coord
         | PropType::Angle
+        | PropType::Area
         | PropType::Int
         | PropType::Float
         | PropType::Ratio => {
@@ -162,6 +163,43 @@ pub(crate) fn optional_length_iu(
         PropValue::Unset => Ok(None),
         v => length_iu(desc, v).map(Some),
     }
+}
+
+/// A choice's value: the item of `values` at the place of its name in `desc.choices`.
+pub(crate) fn choice<T: Copy>(
+    desc: &PropertyDesc,
+    values: &[T],
+    v: &PropValue,
+) -> Result<T, PropError> {
+    let name = as_text(desc, v)?;
+    desc.choices
+        .iter()
+        .position(|n| *n == name)
+        .map(|i| values[i])
+        .ok_or_else(|| bad(desc, &format!("one of {}", desc.choices.join(", "))))
+}
+
+/// The name a choice gives `x`: the name at its place in `values`.
+pub(crate) fn choice_name<T: PartialEq>(choices: &[&str], values: &[T], x: &T) -> PropValue {
+    values
+        .iter()
+        .position(|v| v == x)
+        .and_then(|i| choices.get(i))
+        .map_or(PropValue::Unset, |n| PropValue::Text((*n).to_string()))
+}
+
+/// An area in square internal units as a value, in square millimetres.
+pub(crate) fn area(iu2: i64) -> PropValue {
+    PropValue::Number(iu2 as f64 / (IU_PER_MM * IU_PER_MM))
+}
+
+/// Square millimetres as square internal units, rounded as `KiROUND` rounds.
+pub(crate) fn area_iu(desc: &PropertyDesc, v: &PropValue) -> Result<i64, PropError> {
+    let iu2 = (as_number(desc, v)? * IU_PER_MM * IU_PER_MM).round();
+    if !(0.0..=i64::MAX as f64).contains(&iu2) {
+        return Err(bad(desc, "an area of zero or more"));
+    }
+    Ok(iu2 as i64)
 }
 
 /// A length in internal units as a value.

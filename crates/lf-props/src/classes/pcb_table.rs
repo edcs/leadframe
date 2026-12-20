@@ -18,6 +18,7 @@ const GROUP: &str = "Table Properties";
 fn table(item: &BoardItem) -> Option<&Table> {
     match item {
         BoardItem::Table(t) => Some(t),
+        BoardItem::DrillChart(c) => Some(&c.table),
         _ => None,
     }
 }
@@ -25,6 +26,7 @@ fn table(item: &BoardItem) -> Option<&Table> {
 fn table_mut(item: &mut BoardItem) -> Result<&mut Table, PropError> {
     match item {
         BoardItem::Table(t) => Ok(t),
+        BoardItem::DrillChart(c) => Ok(&mut c.table),
         _ => Err(PropError::Unsupported("not a table".into())),
     }
 }
@@ -187,7 +189,7 @@ pub static PROPERTIES: &[&PropertyDesc] = &[
     &SEPARATORS_STYLE,
 ];
 
-/// A table's properties: `BOARD_ITEM`'s, then its own.
+/// A table's properties, in KiCad's panel order.
 pub static TABLE: &[&PropertyDesc] = &[
     &board_item::POSITION_X,
     &board_item::POSITION_Y,

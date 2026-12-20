@@ -5,6 +5,7 @@
 //! What a property is: its name, group, type and choices, when it shows and when it can be
 //! written, and how it is read and set.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use lf_board::{Board, BoardItem, ItemId};
@@ -22,6 +23,8 @@ pub enum PropType {
     Coord,
     /// An angle in degrees (`PT_DEGREE`, `PT_DECIDEGREE`, `EDA_ANGLE`).
     Angle,
+    /// An area in square millimetres (`PT_AREA`).
+    Area,
     Int,
     Float,
     /// `PT_RATIO`.
@@ -44,6 +47,7 @@ impl PropType {
         match self {
             PropType::Length | PropType::Coord => Some("mm"),
             PropType::Angle => Some("deg"),
+            PropType::Area => Some("mm2"),
             _ => None,
         }
     }
@@ -86,6 +90,22 @@ pub type Getter = fn(&Board, &ItemId, &BoardItem, &ResolvedFrame) -> PropValue;
 pub type Setter =
     fn(&Board, &ItemId, &mut BoardItem, PropValue, &ResolvedFrame) -> Result<(), PropError>;
 
+/// Items other than the one being set that a property's setter changes, by id: each is a
+/// clone of the board's item, to be committed with the item. A footprint's `Position`,
+/// `Orientation` and `Layer` move its children, and its field properties set its fields'
+/// text, as `FOOTPRINT::SetPosition`, `SetOrientation`, `Flip` and `SetReference` do.
+pub type Linked = BTreeMap<ItemId, BoardItem>;
+/// A setter that changes other items too, which it reads from `Linked` before the board, so
+/// that a second change sees the first.
+pub type LinkedSetter = fn(
+    &Board,
+    &ItemId,
+    &mut BoardItem,
+    PropValue,
+    &ResolvedFrame,
+    &mut Linked,
+) -> Result<(), PropError>;
+
 /// One property as a class's `_DESC` block registers it.
 #[derive(Clone, Copy)]
 pub struct PropertyDesc {
@@ -105,8 +125,10 @@ pub struct PropertyDesc {
     /// `PROPERTY_BASE::Writeable`: whether it can be written for this item now.
     pub writable: Rule,
     pub get: Getter,
-    /// `None` for a read-only property (`NO_SETTER`).
+    /// `None` for a read-only property (`NO_SETTER`), or one whose setter changes other items.
     pub set: Option<Setter>,
+    /// The setter of a property that changes other items too.
+    pub set_linked: Option<LinkedSetter>,
 }
 
 /// A rule that always holds.
@@ -134,11 +156,17 @@ impl PropertyDesc {
             writable: always,
             get,
             set: None,
+            set_linked: None,
         }
     }
 
     pub const fn with_set(mut self, set: Setter) -> PropertyDesc {
         self.set = Some(set);
+        self
+    }
+
+    pub const fn with_set_linked(mut self, set: LinkedSetter) -> PropertyDesc {
+        self.set_linked = Some(set);
         self
     }
 
@@ -163,7 +191,13 @@ impl PropertyDesc {
     /// Whether the property can be written for this item now: it has a setter and its rule
     /// allows it.
     pub fn is_writable(&self, board: &Board, id: &ItemId, item: &BoardItem) -> bool {
-        self.set.is_some() && (self.writable)(board, id, item)
+        (self.set.is_some() || self.set_linked.is_some()) && (self.writable)(board, id, item)
+    }
+
+    /// Whether the property's setter changes other items too, so it must be set with
+    /// [`PropertyDesc::apply_linked`].
+    pub fn is_linked(&self) -> bool {
+        self.set_linked.is_some()
     }
 
     /// Sets the property on `item` as KiCad's panel does: refused when it isn't shown. A value
@@ -171,6 +205,9 @@ impl PropertyDesc {
     /// setter isn't called, as the panel calls a setter only for a value the user edits, so it
     /// is accepted even for a read-only property. Any other value is refused when the property
     /// has no setter or isn't writable for the item now, and otherwise the setter runs.
+    ///
+    /// A property whose setter changes other items too is refused with `Unsupported` for a
+    /// changed value; [`PropertyDesc::apply_linked`] sets it.
     pub fn apply(
         &self,
         board: &Board,
@@ -179,16 +216,59 @@ impl PropertyDesc {
         value: PropValue,
         frame: &ResolvedFrame,
     ) -> Result<(), PropError> {
+        // A read-only property refuses a change as `ReadOnly` whether it is linked or not;
+        // `apply_linked` gives that answer.
+        if self.is_linked()
+            && self.differs(board, id, item, &value, frame)?
+            && (self.writable)(board, id, item)
+        {
+            return Err(PropError::Unsupported(format!(
+                "{} changes other items too; set it with apply_linked",
+                self.name
+            )));
+        }
+        self.apply_linked(board, id, item, value, frame, &mut Linked::new())
+    }
+
+    /// As [`PropertyDesc::apply`], with the other items the setter changes put in `linked`.
+    /// A command calls it for each property of an item in turn with the same `linked`, then
+    /// commits the item and every item in `linked`.
+    pub fn apply_linked(
+        &self,
+        board: &Board,
+        id: &ItemId,
+        item: &mut BoardItem,
+        value: PropValue,
+        frame: &ResolvedFrame,
+        linked: &mut Linked,
+    ) -> Result<(), PropError> {
+        if !self.differs(board, id, item, &value, frame)? {
+            return Ok(());
+        }
+        if !(self.writable)(board, id, item) {
+            return Err(PropError::ReadOnly);
+        }
+        match (self.set, self.set_linked) {
+            (Some(set), _) => set(board, id, item, value, frame),
+            (None, Some(set)) => set(board, id, item, value, frame, linked),
+            (None, None) => Err(PropError::ReadOnly),
+        }
+    }
+
+    /// Refused when the property isn't shown; otherwise whether `value` differs from the one
+    /// it reports now.
+    fn differs(
+        &self,
+        board: &Board,
+        id: &ItemId,
+        item: &BoardItem,
+        value: &PropValue,
+        frame: &ResolvedFrame,
+    ) -> Result<bool, PropError> {
         if !(self.available)(board, id, item) {
             return Err(PropError::NotShown);
         }
-        if value.display() == (self.get)(board, id, item, frame).display() {
-            return Ok(());
-        }
-        let Some(set) = self.set.filter(|_| (self.writable)(board, id, item)) else {
-            return Err(PropError::ReadOnly);
-        };
-        set(board, id, item, value, frame)
+        Ok(value.display() != (self.get)(board, id, item, frame).display())
     }
 }
 

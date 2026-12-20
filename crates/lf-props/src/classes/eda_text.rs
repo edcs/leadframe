@@ -26,12 +26,13 @@ pub const HORIZONTAL: &[&str] = &["Left", "Center", "Right"];
 /// `ENUM_MAP<GR_TEXT_V_ALIGN_T>`.
 pub const VERTICAL: &[&str] = &["Top", "Center", "Bottom"];
 
-/// The text of a board text, a field or a text box.
+/// The text of a board text, a field, a text box or a dimension.
 pub(crate) fn text(item: &BoardItem) -> Option<&EdaText> {
     match item {
         BoardItem::Text(t) => Some(&t.text),
         BoardItem::Field(f) => Some(&f.text.text),
         BoardItem::TextBox(tb) => Some(&tb.text),
+        BoardItem::Dimension(d) => Some(&d.text.text),
         _ => None,
     }
 }
@@ -41,6 +42,7 @@ pub(crate) fn text_mut(item: &mut BoardItem) -> Result<&mut EdaText, PropError> 
         BoardItem::Text(t) => Ok(&mut t.text),
         BoardItem::Field(f) => Ok(&mut f.text.text),
         BoardItem::TextBox(tb) => Ok(&mut tb.text),
+        BoardItem::Dimension(d) => Ok(&mut d.text.text),
         _ => Err(PropError::Unsupported("not a text".into())),
     }
 }
