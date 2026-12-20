@@ -27,7 +27,8 @@ use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::describe::{Target, describe_properties};
 use crate::document::{Document, file_error};
 use crate::edit::{
-    AddRequest, NewItemDefaults, Request, Staged, StagedAdd, stage_add_items, stage_set_properties,
+    AddRequest, DeleteRequest, NewItemDefaults, Request, Staged, StagedAdd, stage_add_items,
+    stage_delete_items, stage_set_properties,
 };
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
@@ -411,6 +412,14 @@ impl Document {
                 };
                 Ok((to_json(&result)?, set))
             }
+            command @ Command::DeleteItems { .. } => {
+                let request = DeleteRequest::of(&command)
+                    .ok_or_else(|| ApiError::internal("delete_items has no request"))?;
+                let changes = stage_delete_items(&self.board, request, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("delete_items", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
             Command::Batch { commands, .. } => {
                 if commands.len() > MAX_BATCH_STEPS {
                     return Err(ApiError::invalid(format!(
@@ -675,7 +684,10 @@ impl Document {
             };
             return Ok((mutation, None));
         }
-        let commit = Commit::new(message, origin.clone(), changes).with_nets_added(nets_added);
+        // The places of the top-level items it removes, so its undo puts them back there.
+        let commit = Commit::new(message, origin.clone(), changes)
+            .with_nets_added(nets_added)
+            .with_places(&self.board);
         let Document {
             history,
             board,
@@ -884,15 +896,23 @@ impl Document {
                     }
                     None => Err(ApiError::internal("add_items has no request")),
                 },
+                Command::DeleteItems { .. } => match DeleteRequest::of(command) {
+                    Some(request) => stage_delete_items(&self.board, request, &at.resolved)
+                        .map(|changes| (changes, Vec::new())),
+                    None => Err(ApiError::internal("delete_items has no request")),
+                },
                 other => Err(ApiError::unsupported(format!(
                     "{} can't go in a batch; only move_footprint, rotate_footprint, move_group, \
-                     set_properties and add_items can",
+                     set_properties, add_items and delete_items can",
                     other.name()
                 ))),
             };
             let result = step.and_then(|(changes, nets)| {
-                let commit =
-                    Commit::new(command.name(), Origin::Server, changes).with_nets_added(nets);
+                // Each step records where the items it removes sit, so taking it back off
+                // leaves the board's order as it was.
+                let commit = Commit::new(command.name(), Origin::Server, changes)
+                    .with_nets_added(nets)
+                    .with_places(&self.board);
                 apply(&mut self.board, &commit)
                     .map(|()| commit)
                     .map_err(|e| ApiError::internal(format!("the change was refused: {e}")))

@@ -27,7 +27,7 @@
       "description": "A region of the board, in the caller's frame."
     },
     "BatchStep": {
-      "description": "A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` or `add_items`.",
+      "description": "A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` or `delete_items`.",
       "oneOf": [
         {
           "description": "As the `move_footprint` command: the anchor to (`x`, `y`) in millimetres.",
@@ -179,6 +179,34 @@
           "required": [
             "command",
             "items"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `delete_items` command: items, by UUID, reference or `REF.PAD`.",
+          "properties": {
+            "command": {
+              "const": "delete_items",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs, footprint references or pads as `REF.PAD`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Delete locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids"
           ],
           "type": "object"
         }
@@ -770,14 +798,14 @@
       "type": "object"
     },
     {
-      "description": "Apply `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
+      "description": "Apply `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` commands as one change: one new revision and one undo step. Each command sees the effect of the ones before it. If any command fails, none is applied and the error is `batch_failed`, with `failed_index` naming the command and the message giving its own error. Other commands can't go in a batch. A batch holds at most 1000 commands; a longer one is `invalid_argument`. The envelope's `frame` applies to every command in it.",
       "properties": {
         "command": {
           "const": "batch",
           "type": "string"
         },
         "commands": {
-          "description": "The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties` and `add_items` only, at most 1000 of them.",
+          "description": "The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` only, at most 1000 of them.",
           "items": {
             "$ref": "#/$defs/BatchStep"
           },
@@ -1327,6 +1355,34 @@
       "required": [
         "command",
         "items"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Delete items by UUID, footprint reference or `REF.PAD`. A pad or field leaves its footprint, which changes; mandatory fields can't go. One undo step. Returns `revision`, `changed`. Errors: `not_found`, `invalid_argument` (mandatory field, locked item: unlock first, or use `include_locked`), `unsupported` (tuning pattern).",
+      "properties": {
+        "command": {
+          "const": "delete_items",
+          "type": "string"
+        },
+        "ids": {
+          "description": "UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_locked": {
+          "description": "Delete locked items, and the pads and fields of locked footprints. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "ids"
       ],
       "type": "object"
     }

@@ -2,7 +2,10 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use lf_board::{Board, BoardChild, BoardItem, Footprint, Group, Header, ItemId, Kiid, Track};
+use lf_board::{
+    Board, BoardChild, BoardItem, Constraint, ConstraintAnchor, ConstraintMember, Footprint, Group,
+    Header, ItemId, Kiid, Track,
+};
 use lf_commit::{Change, Commit, CommitError, History, Origin, apply, revert};
 
 fn id(n: u8) -> ItemId {
@@ -782,4 +785,92 @@ fn a_commits_new_nets_come_and_go_with_it() {
     .with_nets_added(vec!["OTHER".into()]);
     assert!(apply(&mut b, &refused).is_err());
     assert_eq!(names(&b), ["GND", "NEW"]);
+}
+
+/// KiCad's commit leaves a constraint naming an item that goes: a constraint isn't a parent
+/// group, so `BOARD_COMMIT::Push` doesn't touch it.
+#[test]
+fn a_removed_item_stays_named_by_its_constraint() {
+    let mut b = board();
+    let constraint = BoardItem::Constraint(Box::new(Constraint {
+        uuid: Some(id(3)),
+        members: vec![ConstraintMember {
+            item: id(1),
+            anchor: ConstraintAnchor::Whole,
+            index: 0,
+        }],
+        ..Constraint::default()
+    }));
+    b.add_item(id(1), track(1)).unwrap();
+    b.add_item(id(2), track(2)).unwrap();
+    b.add_item(id(3), constraint.clone()).unwrap();
+    let original = b.clone();
+    let c = Commit::remove(&b, &id(1)).unwrap();
+    assert!(c.changes.iter().all(|c| c.id != id(3)));
+    let mut h = History::default();
+    h.commit(&mut b, c).unwrap();
+    assert_eq!(b.item(&id(3)), Some(&constraint));
+    h.undo(&mut b).unwrap();
+    assert_eq!(b, original);
+    // A hand-built removal is accepted too, but a constraint can't take a new member that
+    // names nothing.
+    h.redo(&mut b);
+    let mut dangling = constraint.clone();
+    if let BoardItem::Constraint(c) = &mut dangling {
+        c.members.push(ConstraintMember {
+            item: id(9),
+            anchor: ConstraintAnchor::Whole,
+            index: 0,
+        });
+    }
+    let m = Commit::modify(&b, &id(3), dangling).unwrap();
+    assert!(matches!(
+        apply(&mut b, &m),
+        Err(CommitError::DanglingMember { uuid, .. }) if uuid == id(9)
+    ));
+}
+
+/// `with_places` records where the removed top-level items sat, so a commit built by hand
+/// reverts with them in their places, and not the pads its footprint change owns.
+#[test]
+fn with_places_puts_removed_items_back() {
+    let mut b = board();
+    b.add_item(id(1), track(1)).unwrap();
+    b.add_item(id(2), track(2)).unwrap();
+    b.add_item(id(10), fp(false, &[id(11), id(12)])).unwrap();
+    b.add_owned_item(id(11), pad()).unwrap();
+    b.add_owned_item(id(12), pad()).unwrap();
+    b.add_item(id(3), track(3)).unwrap();
+    let original = b.clone();
+    let c = commit(vec![
+        Change {
+            id: id(2),
+            before: b.item(&id(2)).cloned(),
+            after: None,
+        },
+        Change {
+            id: id(10),
+            before: b.item(&id(10)).cloned(),
+            after: Some(fp(false, &[id(12)])),
+        },
+        Change {
+            id: id(11),
+            before: b.item(&id(11)).cloned(),
+            after: None,
+        },
+        Change {
+            id: id(1),
+            before: b.item(&id(1)).cloned(),
+            after: None,
+        },
+    ])
+    .with_places(&b);
+    let mut h = History::default();
+    h.commit(&mut b, c).unwrap();
+    assert_eq!(b.children.len(), 2);
+    h.undo(&mut b).unwrap();
+    assert_eq!(b, original);
+    h.redo(&mut b);
+    h.undo(&mut b).unwrap();
+    assert_eq!(b, original);
 }

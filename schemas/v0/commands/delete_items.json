@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Delete items by UUID, footprint reference or `REF.PAD`. A pad or field leaves its footprint, which changes; mandatory fields can't go. One undo step. Returns `revision`, `changed`. Errors: `not_found`, `invalid_argument` (mandatory field, locked item: unlock first, or use `include_locked`), `unsupported` (tuning pattern).",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "delete_items",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ids": {
+      "description": "UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "include_locked": {
+      "description": "Delete locked items, and the pads and fields of locked footprints. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command",
+    "ids"
+  ],
+  "title": "delete_items",
+  "type": "object"
+}
