@@ -267,7 +267,7 @@ pub enum Command {
         /// A kind of item, such as `via`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<String>,
-        /// A UUID, or a footprint's reference designator such as `U3`.
+        /// A UUID, a footprint's reference designator such as `U3`, or a pad as `REF.PAD`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },

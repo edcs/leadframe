@@ -474,7 +474,7 @@ export type DescribePropertiesCommand = {
    */
   expected_revision?: number | null;
   /**
-   * A UUID, or a footprint's reference designator such as `U3`.
+   * A UUID, a footprint's reference designator such as `U3`, or a pad as `REF.PAD`.
    */
   id?: string | null;
   /**
@@ -753,7 +753,7 @@ export type Envelope = ({
 } | {
   command: "describe_properties";
   /**
-   * A UUID, or a footprint's reference designator such as `U3`.
+   * A UUID, a footprint's reference designator such as `U3`, or a pad as `REF.PAD`.
    */
   id?: string | null;
   /**
