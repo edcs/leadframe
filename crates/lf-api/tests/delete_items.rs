@@ -266,10 +266,8 @@ fn deleting_a_pad_changes_its_footprint() {
     assert_eq!(state(&ws), before);
 }
 
-#[test]
-fn deleting_a_field_hides_it() {
-    let mut ws = opened("deleting_a_field_hides_it");
-    // A footprint with a visible user field.
+/// ecc83's C2 with a visible user field, `MPN`.
+fn footprint_with_mpn() -> String {
     let source = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../vendor/kicad/demos/ecc83/ecc83-pp.kicad_pcb"),
@@ -277,14 +275,19 @@ fn deleting_a_field_hides_it() {
     .unwrap();
     let start = source.find("\t(footprint \"Footprints:C_Disc").unwrap();
     let end = start + source[start..].find("\n\t)\n").unwrap() + 3;
-    let text = source[start..end].replacen(
+    source[start..end].replacen(
         "(property \"Datasheet\"",
         "(property \"MPN\" \"X1\" (at 0 0 90) (layer \"F.Fab\") \
          (uuid \"cccccccc-0000-4000-8000-000000000001\") \
          (effects (font (size 1 1) (thickness 0.15))))\n\t\t(property \"Datasheet\"",
         1,
-    );
-    let pasted = add(&mut ws, json!([{ "sexpr": text }]));
+    )
+}
+
+#[test]
+fn deleting_a_field_hides_it() {
+    let mut ws = opened("deleting_a_field_hides_it");
+    let pasted = add(&mut ws, json!([{ "sexpr": footprint_with_mpn() }]));
     let fp = pasted[0].clone();
     // The pasted footprint's reference is taken on this board, so it goes by UUID.
     let mpn = field(&ws, &fp, "MPN");
@@ -307,7 +310,15 @@ fn deleting_a_field_hides_it() {
     assert_eq!(changed.len(), 1, "{result}");
     assert_eq!(changed[0]["id"], fp);
     assert_eq!(changed[0]["deleted"], false);
-    assert!(set.items.iter().any(|i| i.id == fp && !i.deleted));
+    let text = set
+        .items
+        .iter()
+        .find(|i| i.id == fp && !i.deleted)
+        .and_then(|i| i.sexpr.clone())
+        .unwrap();
+    let at = text.find("(property \"MPN\"").unwrap();
+    let property = &text[at..at + text[at..].find("(effects").unwrap()];
+    assert!(property.contains("(hide yes)"), "{property}");
     assert!(!visible(&ws));
     assert_eq!(fields(&ws), listed);
     // Hidden already, it is no change.
@@ -340,6 +351,15 @@ fn reference_field_cant_be_deleted() {
     }
     assert_eq!(state(&ws), before, "nothing was deleted");
     assert_eq!(revision(&ws), 0);
+
+    // Named with its own footprint, a mandatory field goes with it, as KiCad deletes the
+    // footprint.
+    let reference = field(&ws, "U1", "Reference");
+    let (fp, _) = footprint(&ws, "U1");
+    delete(&mut ws, &[&reference, "U1"]).unwrap();
+    assert!(!exists(&ws, &fp.to_string()) && !exists(&ws, &reference));
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
 }
 
 #[test]
@@ -457,6 +477,16 @@ fn pointed_at_items_restore_exactly() {
     undo(&mut ws);
     assert_eq!(state(&ws), before);
 
+    // A pad from the middle of its footprint's list goes back to its place.
+    let (_, pads) = footprint(&ws, "U1");
+    assert!(pads.len() > 4);
+    let before = state(&ws);
+    delete(&mut ws, &["U1.4"]).unwrap();
+    assert_eq!(footprint(&ws, "U1").1.len(), pads.len() - 1);
+    undo(&mut ws);
+    assert_eq!(footprint(&ws, "U1").1, pads);
+    assert_eq!(state(&ws), before);
+
     // A net's last pad: the net stays, as in KiCad until cleanup.
     let board = &ws.documents()[0].board;
     let mut on_net: HashMap<String, Vec<ItemId>> = HashMap::new();
@@ -495,6 +525,30 @@ fn generators_go_as_kicad_removes_them() {
     // `PCB_VIA_STACK::Remove` takes its vias with it.
     delete(&mut ws, &[&ids[1]]).unwrap();
     assert!(!exists(&ws, &ids[0]) && !exists(&ws, &ids[1]));
+    undo(&mut ws);
+    assert_eq!(state(&ws), before);
+
+    // One via of a stack of two: the stack keeps the other, and the undo restores it exactly.
+    let via = |n: u8, x: f64| {
+        format!(
+            "(via (at {x} 85) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") \
+             (uuid \"abababab-0000-4000-8000-0000000000{n:02}\"))"
+        )
+    };
+    let two = "(generated (uuid \"abababab-0000-4000-8000-000000000012\") \
+               (type via_stack) (name \"Via Stack\") (layer \"F.Cu\") \
+               (members \"abababab-0000-4000-8000-000000000010\" \
+               \"abababab-0000-4000-8000-000000000011\"))";
+    let ids = add(
+        &mut ws,
+        json!([{"sexpr": via(10, 100.0)}, {"sexpr": via(11, 102.0)}, {"sexpr": two}]),
+    );
+    let before = state(&ws);
+    delete(&mut ws, &[&ids[0]]).unwrap();
+    match ws.documents()[0].board.item(&key(&ids[2])) {
+        Some(BoardItem::Generator(g)) => assert_eq!(g.members, [key(&ids[1])]),
+        _ => panic!("no generator"),
+    }
     undo(&mut ws);
     assert_eq!(state(&ws), before);
 
@@ -564,6 +618,21 @@ fn locked_needs_include_locked() {
         delete(&mut ws, &["U1"]),
         ErrorCode::InvalidArgument,
         &["U1", "locked"],
+    );
+    // So is a user field of a locked footprint.
+    let locked = add(&mut ws, json!([{ "sexpr": footprint_with_mpn() }]))[0].clone();
+    let mpn = field(&ws, &locked, "MPN");
+    run(
+        &mut ws,
+        command(
+            json!({"command": "set_properties", "ids": [locked], "properties": {"Locked": true}}),
+        ),
+    )
+    .unwrap();
+    assert_error(
+        delete(&mut ws, &[&mpn]),
+        ErrorCode::InvalidArgument,
+        &[&mpn, "locked"],
     );
 }
 

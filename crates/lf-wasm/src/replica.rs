@@ -469,8 +469,8 @@ impl Replica {
         if change_set.revision <= self.revision {
             return Ok(false);
         }
-        let work = match self.check_change_set(&change_set) {
-            Ok(work) => work,
+        let (work, emptied) = match self.check_change_set(&change_set) {
+            Ok(checked) => checked,
             Err(e) => {
                 self.stale = true;
                 return Err(format!("{e}; the replica needs a new snapshot"));
@@ -489,6 +489,20 @@ impl Replica {
             self.board.find_or_add_net(name);
         }
         let mut touched: Vec<ItemId> = Vec::new();
+        // A group or generator the server emptied, which it writes as nothing: the replica's
+        // copy loses its members too.
+        for id in emptied {
+            let Some(mut item) = self.board.item(&id).cloned() else {
+                continue;
+            };
+            match &mut item {
+                BoardItem::Group(g) => g.members.clear(),
+                BoardItem::Generator(g) => g.members.clear(),
+                _ => continue,
+            }
+            self.board.replace_item(&id, item);
+            touched.push(id);
+        }
         let mut failure = None;
         for (old, tree) in work {
             touched.push(old);
@@ -672,8 +686,9 @@ impl Replica {
     }
 
     /// Reads every text of a change set and checks the keys, without changing the board.
-    fn check_change_set(&self, change_set: &ChangeSet) -> Result<Work, String> {
+    fn check_change_set(&self, change_set: &ChangeSet) -> Result<(Work, Vec<ItemId>), String> {
         let mut work: Work = Vec::with_capacity(change_set.items.len());
+        let mut emptied: Vec<ItemId> = Vec::new();
         for item in &change_set.items {
             let old =
                 Kiid::parse(&item.id).ok_or_else(|| format!("`{}` is not an item ID", item.id))?;
@@ -682,10 +697,19 @@ impl Replica {
                     item_from_sexpr_in(&self.board, text)
                         .map_err(|e| format!("item {}: {e}", item.id))?,
                 ),
-                // An item that stays but that KiCad writes nothing for (an empty group): the
-                // text has nothing to replace it with, and it draws nothing, so the replica
-                // keeps its copy.
-                (_, false) => continue,
+                // An item that stays but that KiCad writes nothing for: the text has nothing to
+                // replace it with. A group or generator written as nothing has no members, so
+                // the replica's copy is emptied too; any other such item draws nothing, and
+                // the replica keeps its copy.
+                (_, false) => {
+                    if matches!(
+                        self.board.item(&old),
+                        Some(BoardItem::Group(_) | BoardItem::Generator(_))
+                    ) {
+                        emptied.push(old);
+                    }
+                    continue;
+                }
                 (_, true) => None,
             };
             work.push((old, tree));
@@ -706,7 +730,7 @@ impl Replica {
                 }
             }
         }
-        Ok(work)
+        Ok((work, emptied))
     }
 
     /// The board's copper contacts and missing connections, as the server's engine has them.

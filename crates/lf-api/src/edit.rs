@@ -322,18 +322,33 @@ pub fn stage_delete_items(
     if request.ids.is_empty() {
         return Err(ApiError::invalid("give the items to delete in ids"));
     }
-    let mut targets: Vec<ItemId> = Vec::with_capacity(request.ids.len());
-    let mut seen: HashSet<ItemId> = HashSet::new();
+    let mut named: Vec<(&str, ItemId)> = Vec::with_capacity(request.ids.len());
     for given in request.ids {
         let id = match pad_by_ref(board, given).map_err(|e| connection_error(&e))? {
             Some(pad) => pad,
             None => resolve(board, given)?,
         };
+        if board.item(&id).is_none() {
+            return Err(ApiError::not_found(format!("no item {given}")));
+        }
+        named.push((given, id));
+    }
+    let index = board.index();
+    let asked: HashSet<ItemId> = named.iter().map(|(_, id)| *id).collect();
+    let mut targets: Vec<ItemId> = Vec::with_capacity(named.len());
+    let mut seen: HashSet<ItemId> = HashSet::new();
+    for (given, id) in named {
         let Some(item) = board.item(&id) else {
             return Err(ApiError::not_found(format!("no item {given}")));
         };
+        // A mandatory field named with its own footprint goes with the footprint, as KiCad
+        // deletes the footprint.
+        let owner_goes = index
+            .listed_by(&id)
+            .first()
+            .is_some_and(|owner| asked.contains(owner));
         match item {
-            BoardItem::Field(field) if field.is_mandatory() => {
+            BoardItem::Field(field) if field.is_mandatory() && !owner_goes => {
                 return Err(ApiError::invalid(format!(
                     "{given} is the footprint's {} field, which every footprint keeps, so it \
                      can't be deleted",
@@ -369,7 +384,6 @@ pub fn stage_delete_items(
     }
     // A footprint's child leaves its footprint, unless the footprint goes too, taking it. A
     // field is hidden instead: `CHT_REMOVE` of a `PCB_FIELD_T` only calls `SetVisible( false )`.
-    let index = board.index();
     let mut emptied: Vec<(ItemId, Vec<ItemId>)> = Vec::new();
     let mut hidden: Vec<Change> = Vec::new();
     for id in &targets {
@@ -409,9 +423,9 @@ pub fn stage_delete_items(
     let mut changes = if gone.is_empty() {
         Vec::new()
     } else {
-        Commit::remove_many(board, &gone)
+        // The commit records the places of the removed items once, on all of its changes.
+        Commit::removal_changes(board, &gone)
             .map_err(|e| ApiError::internal(format!("the items can't be removed: {e}")))?
-            .changes
     };
     changes.extend(hidden);
     for (owner, children) in emptied {

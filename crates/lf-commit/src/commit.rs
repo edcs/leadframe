@@ -199,6 +199,14 @@ impl Commit {
     /// and a group, generator or constraint that names several removed items are each handled
     /// once. The other rules are those of [`Commit::remove`].
     pub fn remove_many(board: &Board, ids: &[ItemId]) -> Result<Commit, CommitError> {
+        let changes = Commit::removal_changes(board, ids)?;
+        Ok(Commit::new(String::new(), Origin::default(), changes).with_places(board))
+    }
+
+    /// The changes of [`Commit::remove_many`], without the places of the removed items: for a
+    /// caller that joins them with other changes and records the places once, with
+    /// [`Commit::with_places`], on the whole commit.
+    pub fn removal_changes(board: &Board, ids: &[ItemId]) -> Result<Vec<Change>, CommitError> {
         if let Some(missing) = ids.iter().find(|id| board.item(id).is_none()) {
             return Err(CommitError::NoSuchItem { id: *missing });
         }
@@ -256,9 +264,7 @@ impl Commit {
                 });
             }
         }
-        let mut commit = Commit::new(String::new(), Origin::default(), changes);
-        commit.positions = top_level_positions(board, ids, &seen);
-        Ok(commit)
+        Ok(changes)
     }
 
     /// The same commit, recording where each top-level item it removes sits in `children` on
