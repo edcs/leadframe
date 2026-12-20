@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, and a pasted footprint loses its path), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline) @ 2608f6001b
-// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
+// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group or generator left with none is refused, and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `set_properties`, `add_items` and `delete_items`: the changes that setting properties on
@@ -240,17 +240,18 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
 /// A property that can't be set, as the error the call gives, naming the item and the
 /// property.
 fn refusal(given: &str, property: &str, item: &BoardItem, e: PropError) -> ApiError {
-    ApiError::invalid(match e {
-        PropError::NotShown => format!(
+    match e {
+        PropError::NotShown => ApiError::invalid(format!(
             "{given}: {property} isn't shown for this {} now, so it can't be set",
             kind_name(item)
-        ),
-        PropError::ReadOnly => format!("{given}: {property} is read-only"),
-        PropError::BadValue(m) | PropError::Unsupported(m) => format!("{given}: {m}"),
-        PropError::UnknownNet(name) => format!(
+        )),
+        PropError::ReadOnly => ApiError::invalid(format!("{given}: {property} is read-only")),
+        PropError::BadValue(m) => ApiError::invalid(format!("{given}: {m}")),
+        PropError::Unsupported(m) => ApiError::unsupported(format!("{given}: {m}")),
+        PropError::UnknownNet(name) => ApiError::invalid(format!(
             "{given}: the board has no net named {name:?}; give create_nets: true to add it"
-        ),
-    })
+        )),
+    }
 }
 
 /// The refusal of an edit to a locked item: `what` says what can't be done.
@@ -885,9 +886,18 @@ fn rename_members(node: &mut Node, names: &Names) -> Result<(), String> {
         rename_members(child, names)?;
     }
     // A generator is made of its members: with all of them outside the call, there is
-    // nothing to add.
-    if head.as_deref() == Some("generated") && had > 0 && members(children) == 0 {
-        return Err("a generator needs its members in the same call".to_string());
+    // nothing to add. A group with all of them outside would be added empty, which a save
+    // doesn't write.
+    if had > 0 && members(children) == 0 {
+        match head.as_deref() {
+            Some("generated") => {
+                return Err("a generator needs its members in the same call".to_string());
+            }
+            Some("group") => {
+                return Err("a group needs at least one member in the same call".to_string());
+            }
+            _ => {}
+        }
     }
     Ok(())
 }

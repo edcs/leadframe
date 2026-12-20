@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_drill_map.cpp (PCB_DRILL_MAP_DESC), pcbnew/pcb_drill_map.h (SetOffsetX, GetOffsetX, SetOffsetY, GetOffsetY, SetSymbolSize, GetSymbolSize, SetSpanChoice, GetSpanChoice, SetOutlineSlots, GetOutlineSlots, SetGuideCross, GetGuideCross) @ 2608f6001b
-// Deliberate differences: `Hole Span`'s choices are the board's drill spans, which the panel fills in from the stackup; here it reads as the index of the map's span among the board's (-1 for every span), and a change is refused until board-wide tools come (milestone 2). `Offset X` and `Offset Y` are relative coordinates (`REL_X_COORD`, `REL_Y_COORD`): a frame that turns the Y axis up turns the Y offset's sign, and no origin is subtracted.
+// Deliberate differences: `Hole Span`'s choices are the board's drill spans, which the panel fills in from the stackup; here it reads as the index of the map's span among the board's (-1 for every span), and a change is refused until board-wide tools come. `Offset X` and `Offset Y` are relative coordinates (`REL_X_COORD`, `REL_Y_COORD`): a frame that turns the Y axis up turns the Y offset's sign, and no origin is subtracted.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `PCB_DRILL_MAP`'s properties, and the drill map table.
@@ -15,7 +15,7 @@ use crate::value::{PropValue, as_bool, as_number, length, size_iu};
 const CLASS: &str = "PCB_DRILL_MAP";
 const GROUP: &str = "Drill Map Properties";
 /// Who brings a change of `Hole Span`.
-pub const HOLE_SPAN_OWNER: &str = "milestone 2: board-wide tools";
+pub const HOLE_SPAN_OWNER: &str = "board-wide tools";
 
 fn read(item: &BoardItem, f: impl FnOnce(&DrillMap) -> PropValue) -> PropValue {
     match item {

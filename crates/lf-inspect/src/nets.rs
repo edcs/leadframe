@@ -405,11 +405,8 @@ pub fn pad_by_ref(board: &Board, text: &str) -> Result<Option<ItemId>, Connectio
         return Ok(None);
     };
     let footprints: Vec<(&ItemId, &Footprint)> = board
-        .items()
-        .filter_map(|(id, item)| match item {
-            BoardItem::Footprint(fp) if reference(board, fp) == wanted => Some((id, &**fp)),
-            _ => None,
-        })
+        .footprints()
+        .filter(|(_, fp)| reference(board, fp) == wanted)
         .collect();
     let fp = match footprints.as_slice() {
         [(_, fp)] => *fp,

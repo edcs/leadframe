@@ -334,7 +334,11 @@ impl Document {
                 let list = match (kind.as_deref(), id.as_deref()) {
                     (Some(kind), None) => describe_properties(&self.board, Target::Kind(kind))?,
                     (None, Some(id)) => {
-                        let key = resolve(&self.board, id)?;
+                        let key =
+                            match pad_by_ref(&self.board, id).map_err(|e| connection_error(&e))? {
+                                Some(pad) => pad,
+                                None => resolve(&self.board, id)?,
+                            };
                         let item = self
                             .board
                             .item(&key)
@@ -753,11 +757,18 @@ impl Document {
         // A pair whose two ends both changed is listed once, from the end that comes first.
         let mut seen: HashSet<(ItemId, ItemId)> = HashSet::new();
         for change in &commit.changes {
-            let Some(net) = self.board.item(&change.id).and_then(BoardItem::net) else {
+            // An empty name is no net, as `None` is.
+            let net_of = |id: &ItemId| {
+                self.board
+                    .item(id)
+                    .and_then(BoardItem::net)
+                    .filter(|n| !n.is_empty())
+            };
+            let Some(net) = net_of(&change.id) else {
                 continue;
             };
             for other in self.connectivity.touching(&change.id) {
-                if let Some(other_net) = self.board.item(&other).and_then(BoardItem::net)
+                if let Some(other_net) = net_of(&other)
                     && other_net != net
                     && seen.insert((change.id.min(other), change.id.max(other)))
                 {
@@ -1255,13 +1266,9 @@ pub fn resolve(board: &Board, id: &str) -> Result<ItemId, ApiError> {
         return Err(ApiError::not_found("an empty id names nothing"));
     }
     let matches: Vec<ItemId> = board
-        .items()
-        .filter_map(|(key, item)| match item {
-            BoardItem::Footprint(fp) if view::field_text(board, fp, "Reference") == id => {
-                Some(*key)
-            }
-            _ => None,
-        })
+        .footprints()
+        .filter(|(_, fp)| view::field_text(board, fp, "Reference") == id)
+        .map(|(key, _)| *key)
         .collect();
     match matches.as_slice() {
         [one] => Ok(*one),

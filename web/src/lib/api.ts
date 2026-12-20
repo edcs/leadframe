@@ -474,7 +474,7 @@ export type DescribePropertiesCommand = {
    */
   expected_revision?: number | null;
   /**
-   * A UUID, or a footprint's reference designator such as `U3`.
+   * A UUID, a footprint's reference designator such as `U3`, or a pad as `REF.PAD`.
    */
   id?: string | null;
   /**
@@ -753,7 +753,7 @@ export type Envelope = ({
 } | {
   command: "describe_properties";
   /**
-   * A UUID, or a footprint's reference designator such as `U3`.
+   * A UUID, a footprint's reference designator such as `U3`, or a pad as `REF.PAD`.
    */
   id?: string | null;
   /**
@@ -2080,7 +2080,7 @@ export type Saved = {
 };
 
 /**
- * Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ * Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (not ported yet), `revision_mismatch`.
  */
 export type SetPropertiesCommand = {
   /**

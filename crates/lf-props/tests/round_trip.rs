@@ -1424,7 +1424,7 @@ fn driving_dimension(board: &Board, id: &ItemId, item: &BoardItem) -> bool {
     (mode.get)(board, id, item, &frame).display().as_deref() == Some("Driving")
 }
 
-const MILESTONE_2: &str = "waits for milestone 2";
+const LATER: &str = "waits for later work";
 
 const EXPECTED_REFUSALS: &[Refusal] = &[
     Refusal {
@@ -1467,42 +1467,42 @@ const EXPECTED_REFUSALS: &[Refusal] = &[
         name: "Scale X",
         when: always,
         error: unsupported,
-        why: MILESTONE_2,
+        why: LATER,
     },
     Refusal {
         kind: "footprint",
         name: "Scale Y",
         when: always,
         error: unsupported,
-        why: MILESTONE_2,
+        why: LATER,
     },
     Refusal {
         kind: "drill_map",
         name: "Hole Span",
         when: always,
         error: unsupported,
-        why: MILESTONE_2,
+        why: LATER,
     },
     Refusal {
         kind: "drill_chart",
         name: "Row Height",
         when: always,
         error: unsupported,
-        why: MILESTONE_2,
+        why: LATER,
     },
     Refusal {
         kind: "drill_chart",
         name: "Font Name",
         when: always,
         error: unsupported,
-        why: MILESTONE_2,
+        why: LATER,
     },
     Refusal {
         kind: "drill_chart",
         name: "Font Size",
         when: always,
         error: unsupported,
-        why: MILESTONE_2,
+        why: LATER,
     },
     Refusal {
         kind: "point",
@@ -2003,7 +2003,7 @@ fn drill_chart_setting_needing_a_new_symbol_is_refused() {
         &frame,
     );
     assert!(
-        matches!(&result, Err(PropError::Unsupported(m)) if m.contains("milestone 2")),
+        matches!(&result, Err(PropError::Unsupported(m)) if m.contains("board-wide tools")),
         "{result:?}"
     );
 }
@@ -2016,12 +2016,12 @@ fn unported_changes_are_refused_with_their_owner() {
     let refused = |r: Result<BoardItem, PropError>, owner: &str| matches!(r, Err(PropError::Unsupported(m)) if m.contains(owner));
     assert!(refused(
         set(&board, &fp, "Scale X", json!(2.0), &frame),
-        "milestone 2"
+        "edit actions"
     ));
     let map = first(&board, |i| matches!(i, BoardItem::DrillMap(_)));
     assert!(refused(
         set(&board, &map, "Hole Span", json!(7), &frame),
-        "milestone 2"
+        "board-wide tools"
     ));
 }
 

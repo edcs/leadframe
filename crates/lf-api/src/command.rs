@@ -267,14 +267,14 @@ pub enum Command {
         /// A kind of item, such as `via`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<String>,
-        /// A UUID, or a footprint's reference designator such as `U3`.
+        /// A UUID, a footprint's reference designator such as `U3`, or a pad as `REF.PAD`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
     /// Set properties of items by name, as `describe_properties` lists them, with values as
     /// `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or
     /// pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`,
-    /// `ambiguous_ref`, `revision_mismatch`.
+    /// `ambiguous_ref`, `unsupported` (not ported yet), `revision_mismatch`.
     SetProperties {
         /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
         ids: Vec<String>,

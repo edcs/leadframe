@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_dimension.cpp (DIMENSION_DESC, ALIGNED_DIMENSION_DESC, ORTHOGONAL_DIMENSION_DESC, RADIAL_DIMENSION_DESC, LEADER_DIMENSION_DESC, CENTER_DIMENSION_DESC, GetValueMode, ChangeValueMode, GetValueFieldText, ChangeValueFieldText, ChangeTextAngleDegrees, ChangeKeepTextAligned, SetStart), pcbnew/pcb_dimension.h (ChangeOverrideText, ChangePrefix, ChangeSuffix, ChangeArrowDirection, ChangeUnitsMode, ChangeUnitsFormat, ChangePrecision, ChangeSuppressZeroes, ChangeTextPositionMode, ChangeArrowLength, ChangeExtensionOffset, ChangeLineThickness, ChangeHeight, ChangeExtensionHeight, ChangeLeaderLength, ChangeTextBorder), pcbnew/constraints/constraint_utils.cpp (DimensionHasValueMode, DimensionValueMode) @ 2608f6001b
-// Deliberate differences: a dimension whose value a driving constraint sets reads `Value` as its measured value, where KiCad formats the constraint's length; making a dimension driving, or setting a driving dimension's value, changes a constraint, another item, so it is refused until edit actions come (milestone 2). A file can give a units format or a text position no choice names; it reads as the number and is kept until a choice is set. The `EDA_TEXT` and `PCB_TEXT` properties a dimension inherits are the text's, and change the text alone, without `Update`, as KiCad's do. An orthogonal dimension and a centre mark list their text properties before their dimension properties, as KiCad's panel does, since neither class registers a group of its own.
+// Deliberate differences: a dimension whose value a driving constraint sets reads `Value` as its measured value, where KiCad formats the constraint's length; making a dimension driving, or setting a driving dimension's value, changes a constraint, another item, so it is refused until edit actions come. A file can give a units format or a text position no choice names; it reads as the number and is kept until a choice is set. The `EDA_TEXT` and `PCB_TEXT` properties a dimension inherits are the text's, and change the text alone, without `Update`, as KiCad's do. An orthogonal dimension and a centre mark list their text properties before their dimension properties, as KiCad's panel does, since neither class registers a group of its own.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The dimensions' properties, and their tables.
@@ -23,7 +23,7 @@ const LEADER: &str = "PCB_DIM_LEADER";
 const GROUP: &str = "Dimension Properties";
 const TEXT_GROUP: &str = "Text Properties";
 /// Who brings a driving dimension's changes.
-pub const DRIVING_OWNER: &str = "milestone 2: edit actions";
+pub const DRIVING_OWNER: &str = "edit actions";
 
 /// `ENUM_MAP<DIM_VALUE_MODE>`.
 pub const VALUE_MODES: &[&str] = &["Driven", "Driving", "Arbitrary"];

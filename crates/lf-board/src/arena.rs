@@ -17,6 +17,9 @@ pub struct Arena {
     /// Callers must not change an item's kind through `get_mut` (or `Board::item_mut`): use
     /// `replace`, which keeps this set right.
     charts: BTreeSet<ItemId>,
+    /// The IDs of the footprints, so finding one by reference doesn't search every item. Kept
+    /// as `charts` is.
+    footprints: BTreeSet<ItemId>,
 }
 
 impl Arena {
@@ -50,18 +53,24 @@ impl Arena {
     /// the arena is left absent and gives `None`.
     pub fn replace(&mut self, id: &ItemId, item: BoardItem) -> Option<BoardItem> {
         let slot = self.items.get_mut(id)?;
-        let is_chart = matches!(item, BoardItem::DrillChart(_));
+        let (chart, footprint) = kind_of(&item);
         let old = std::mem::replace(slot, item);
-        if is_chart {
+        if chart {
             self.charts.insert(*id);
         } else {
             self.charts.remove(id);
+        }
+        if footprint {
+            self.footprints.insert(*id);
+        } else {
+            self.footprints.remove(id);
         }
         Some(old)
     }
 
     pub fn remove(&mut self, id: &ItemId) -> Option<BoardItem> {
         self.charts.remove(id);
+        self.footprints.remove(id);
         self.items.remove(id)
     }
 
@@ -70,9 +79,18 @@ impl Arena {
         self.charts.iter()
     }
 
+    /// The IDs of the footprints, in ID order.
+    pub fn footprint_ids(&self) -> impl Iterator<Item = &ItemId> {
+        self.footprints.iter()
+    }
+
     fn track(&mut self, id: &ItemId, item: &BoardItem) {
-        if matches!(item, BoardItem::DrillChart(_)) {
+        let (chart, footprint) = kind_of(item);
+        if chart {
             self.charts.insert(*id);
+        }
+        if footprint {
+            self.footprints.insert(*id);
         }
     }
 
@@ -96,4 +114,12 @@ impl Arena {
         }
         id
     }
+}
+
+/// Whether an item is a drill chart, and whether it is a footprint.
+fn kind_of(item: &BoardItem) -> (bool, bool) {
+    (
+        matches!(item, BoardItem::DrillChart(_)),
+        matches!(item, BoardItem::Footprint(_)),
+    )
 }

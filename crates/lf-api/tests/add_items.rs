@@ -587,6 +587,24 @@ fn a_generator_without_its_members_is_refused() {
 }
 
 #[test]
+fn a_group_without_its_members_is_refused() {
+    let mut ws = opened("a_group_without_its_members_is_refused");
+    let group = "(group \"pair\" (uuid \"acacacac-0000-4000-8000-000000000003\") \
+                 (members \"acacacac-0000-4000-8000-000000000001\"))";
+    let e = add(&mut ws, json!([{ "sexpr": group }])).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    assert!(
+        e.message
+            .contains("a group needs at least one member in the same call"),
+        "{e:?}"
+    );
+    assert_eq!(revision(&ws), 0);
+    // A group the text gives no members is added as it is.
+    let empty = "(group \"none\" (uuid \"acacacac-0000-4000-8000-000000000004\") (members))";
+    add(&mut ws, json!([{ "sexpr": empty }])).unwrap();
+}
+
+#[test]
 fn a_lone_field_text_or_table_cell_is_invalid() {
     let mut ws = opened("a_lone_field_text_or_table_cell_is_invalid");
     for sexpr in [

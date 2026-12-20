@@ -578,7 +578,7 @@ const TYPE_EXCEPTIONS: &[(&str, &str, PropType, &str)] = &[(
     "Hole Span",
     PropType::Int,
     "its choices are the board's drill spans, which the panel fills in from the stackup, so it \
-     reads as the span's index until board-wide tools come (milestone 2)",
+     reads as the span's index until board-wide tools come",
 )];
 
 /// The type a ported property must have, from KiCad's C++ type and display.
@@ -990,14 +990,19 @@ fn tables_list_properties_in_kicads_panel_order() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// Every pending entry names the later milestone, project or task that brings it.
+/// Every pending entry names the work that brings it by subject ("custom rules"), not by a
+/// number in a plan.
 #[test]
 fn desc_pending_names_an_owner_for_every_entry() {
-    let owners = ["milestone ", "project ", "task ", "4b:", "4c:"];
     for e in pending() {
+        let owner = e.owner.to_lowercase();
         assert!(
-            owners.iter().any(|o| e.owner.starts_with(o)),
-            "{}: the owner {:?} names no milestone, project or task",
+            !owner.trim().is_empty()
+                && !owner.chars().any(|c| c.is_ascii_digit())
+                && !["milestone", "project", "task"]
+                    .iter()
+                    .any(|w| owner.contains(w)),
+            "{}: the owner {:?} should name the work by subject",
             e.class,
             e.owner
         );

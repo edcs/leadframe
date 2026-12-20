@@ -387,6 +387,20 @@ fn assert_invalid(result: Result<Value, lf_api::ApiError>, needles: &[&str]) {
     }
 }
 
+/// `describe_properties` takes a pad as `REF.PAD`, as `set_properties` does, and lists what it
+/// lists for the pad's UUID.
+#[test]
+fn describes_a_pad_by_ref() {
+    let mut ws = opened("describes_a_pad_by_ref");
+    let (_, pad_ref, pad, _) = track_and_pad(&mut ws);
+    let by_ref = describe(&mut ws, None, Some(&pad_ref)).unwrap();
+    assert_eq!(by_ref["kind"], "pad");
+    assert_eq!(by_ref, describe(&mut ws, None, Some(&pad)).unwrap());
+    let (footprint, _) = pad_ref.rsplit_once('.').unwrap();
+    let e = describe(&mut ws, None, Some(&format!("{footprint}.NOPE"))).unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
+}
+
 /// A track on a net, and a pad it touches, as `REF.PAD` and by UUID, and the net.
 fn track_and_pad(ws: &mut Workspace) -> (String, String, String, String) {
     let found = run(
@@ -819,13 +833,17 @@ fn outline_font_text_is_unsupported() {
         "qa/data/pcbnew",
         "issue14549",
     );
-    assert_invalid(
-        set(
-            &mut ws,
-            &["8966225b-8a98-45ac-9e7e-e1a7fe2449ee"],
-            serde_json::json!({"Height": 2.5}),
-        ),
-        &["outline-font text can't be changed until text layout is ported"],
+    let e = set(
+        &mut ws,
+        &["8966225b-8a98-45ac-9e7e-e1a7fe2449ee"],
+        serde_json::json!({"Height": 2.5}),
+    )
+    .expect_err("the call is refused");
+    assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
+    assert!(
+        e.message
+            .contains("outline-font text can't be changed until text layout is ported"),
+        "{e:?}"
     );
 }
 
@@ -839,6 +857,7 @@ fn the_set_properties_tool_is_listed() {
         "invalid_argument",
         "not_found",
         "ambiguous_ref",
+        "unsupported",
         "revision_mismatch",
     ] {
         assert!(tool.description.contains(code), "{code}");

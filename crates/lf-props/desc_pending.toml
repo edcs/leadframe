@@ -8,17 +8,17 @@
 # Hidden from KiCad's panel; custom DRC rules read them.
 [[pending]]
 class = "EDA_ITEM"
-owner = "project 6: custom rules"
+owner = "custom rules"
 
 [[pending]]
 class = "BOARD_ITEM"
 properties = ["Parent"]
-owner = "project 6: custom rules"
+owner = "custom rules"
 
 [[pending]]
 class = "BOARD_CONNECTED_ITEM"
 properties = ["Net Class", "NetClass", "NetName"]
-owner = "project 6: custom rules"
+owner = "custom rules"
 
 # Teardrops are rebuilt by the zone filling work.
 [[pending]]
@@ -34,78 +34,78 @@ properties = [
     "Allow Teardrops To Span Two Tracks",
     "Max Width Ratio",
 ]
-owner = "project 5: zones and fills"
+owner = "zones and fills"
 
 # Masked on every board class, so no item shows them.
 [[pending]]
 class = "EDA_SHAPE"
 properties = ["Line Color", "Fill Color"]
-owner = "milestone 4: colours"
+owner = "colours"
 
 [[pending]]
 class = "EDA_TEXT"
 properties = ["Color"]
-owner = "milestone 4: colours"
+owner = "colours"
 
 # Masked on every board class, so no item shows it; listed for the browser's panel.
 [[pending]]
 class = "EDA_TEXT"
 properties = ["Hyperlink"]
-owner = "milestone 6: browser properties panel"
+owner = "the browser properties panel"
 
 # Hidden from KiCad's panel; custom DRC rules read it.
 [[pending]]
 class = "PCB_FIELD"
 properties = ["Name"]
-owner = "project 6: custom rules"
+owner = "custom rules"
 
 # Shown only while the footprint editor edits a pad, which no board here does.
 [[pending]]
 class = "PCB_SHAPE"
 properties = ["Number Box", "Thermal Spoke Template"]
-owner = "4c: footprint editor"
+owner = "the footprint editor"
 
 # Colours need a value format.
 [[pending]]
 class = "PCB_TABLE"
 properties = ["Border Color", "Separators Color"]
-owner = "milestone 4: colours"
+owner = "colours"
 
 # A table's cells are items of the table, not items of the board, until they are addressable.
 [[pending]]
 class = "PCB_TABLECELL"
-owner = "4b: drawing tools"
+owner = "drawing tools"
 
 # A pad whose padstack differs between layers (front/inner/back or custom) hides `Pad Shape`,
 # `Size X`, `Size Y` and the corner radius, as KiCad's panel does; editing each layer's shape is
-# the pad dialog's, which registers no property, so it has no entry here. Owner: milestone 6,
-# the pad dialog.
+# the pad dialog's, which registers no property, so it has no entry here. Owner: the browser
+# properties panel's pad dialog.
 
 # A time (`PT_TIME`) needs a value format and a unit.
 [[pending]]
 class = "PAD"
 properties = ["Pad To Die Delay"]
-owner = "project 7: tuning"
+owner = "tuning"
 
 # Hidden from KiCad's panel; custom DRC rules read them.
 [[pending]]
 class = "ZONE"
 properties = ["Position X", "Position Y"]
-owner = "project 6: custom rules"
+owner = "custom rules"
 
 # The board model keeps no transform offset (nor does the file) and doesn't decode the image to
 # know its size.
 [[pending]]
 class = "PCB_REFERENCE_IMAGE"
 properties = ["Transform Offset X", "Transform Offset Y", "Width", "Height"]
-owner = "milestone 2: edit actions"
+owner = "edit actions"
 
 # Grid items are drawn with the drawing tools.
 [[pending]]
 class = "PCB_GRID_ITEM"
-owner = "4b: drawing tools"
+owner = "drawing tools"
 
 # Tuning patterns are length tuning, which comes with interactive routing.
 [[pending]]
 class = "PCB_TUNING_PATTERN"
-owner = "project 7: tuning"
+owner = "tuning"

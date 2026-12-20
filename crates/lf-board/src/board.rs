@@ -292,6 +292,16 @@ impl Board {
         }
     }
 
+    /// The footprints, in ID order, without looking at every item.
+    pub fn footprints(&self) -> impl Iterator<Item = (&ItemId, &crate::Footprint)> {
+        self.items
+            .footprint_ids()
+            .filter_map(|id| match self.items.get(id) {
+                Some(BoardItem::Footprint(fp)) => Some((id, &**fp)),
+                _ => None,
+            })
+    }
+
     /// The arena, to read in other modules of this crate.
     pub(crate) fn arena(&self) -> &Arena {
         &self.items
