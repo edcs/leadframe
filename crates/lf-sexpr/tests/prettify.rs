@@ -250,3 +250,51 @@ fn library_tables_format_back_to_themselves() {
         );
     }
 }
+
+/// A top-level list's text is its head's text followed by each list element's
+/// [`lf_sexpr::element_text`], so a writer can keep the elements' text and put the list
+/// together again.
+#[test]
+fn a_list_is_its_elements_texts_put_together() {
+    for name in [
+        "teardrop_close_via.kicad_pcb",
+        "teardrop_spike.kicad_pcb",
+        "issue25521_zone_names.kicad_pcb",
+        "group_and_image.kicad_pcb",
+        "Reverb_BTDR-1V.kicad_mod",
+    ] {
+        let node = parse(&fixture(name)).unwrap();
+        let mut checked = 0;
+        let mut lists = vec![node.clone()];
+        // The board, and each of its elements that are lists themselves (footprints among them).
+        if let Node::List(items) = &node {
+            lists.extend(items.iter().filter(|n| matches!(n, Node::List(_))).cloned());
+        }
+        for list in lists {
+            let Node::List(items) = &list else {
+                unreachable!()
+            };
+            let head = items.iter().take_while(|n| !matches!(n, Node::List(_)));
+            let head_len = head.count();
+            if head_len == items.len() {
+                continue;
+            }
+            let opening = to_kicad_text(&Node::List(items[..head_len].to_vec()));
+            let mut text = opening.strip_suffix(")\n").unwrap().to_string();
+            let mut whole = true;
+            for item in &items[head_len..] {
+                match lf_sexpr::element_text(item) {
+                    Some(t) => text.push_str(&t),
+                    None => whole = false,
+                }
+            }
+            if !whole {
+                continue;
+            }
+            text.push_str("\n)\n");
+            assert_eq!(text, to_kicad_text(&list), "{name}");
+            checked += 1;
+        }
+        assert!(checked > 1, "{name}: only {checked} lists put together");
+    }
+}

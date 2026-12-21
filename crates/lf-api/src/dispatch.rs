@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-use lf_board::{Board, BoardChild, BoardError, BoardItem, ItemId, Kiid};
+use lf_board::{Board, BoardChild, BoardError, BoardItem, Footprint, ItemId, Kiid};
 use lf_commit::{Change, Commit, Origin, apply, revert};
 use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
 use lf_inspect::{
@@ -20,6 +20,7 @@ use lf_inspect::{
     OutlineOptions, PointMm, Query, QueryError, ResolvedFrame, board_outline, connected_list,
     item_net, item_properties, net_list_with, pad_by_ref, unconnected_list,
 };
+use lf_pcb_io::FootprintTexts;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -488,9 +489,12 @@ impl Document {
                     .collect();
                 self.follow_recorded(&ids);
                 let nets = self.new_nets();
-                let applied = self.history.latest().map_or(&[][..], |c| &c.changes);
+                let applied = self
+                    .history
+                    .latest()
+                    .map_or_else(Vec::new, |c| c.changes.clone());
                 let (mutation, set) = self.changed(
-                    applied,
+                    &applied,
                     nets,
                     Vec::new(),
                     origin,
@@ -816,22 +820,24 @@ impl Document {
     /// The result and change set of changes now on the board. The result is in the frame; the
     /// change set is in page coordinates, as every client keeps the board.
     fn changed(
-        &self,
+        &mut self,
         changes: &[Change],
         nets: Vec<String>,
         nets_removed: Vec<String>,
         origin: Origin,
         at: &InFrame,
     ) -> Result<(Mutation, ChangeSet), ApiError> {
+        forget_changed_text(&mut self.footprint_texts, changes);
         let roots = top_level_roots(&self.board, changes);
         let mut items = Vec::with_capacity(roots.len());
         let mut summaries = Vec::with_capacity(roots.len());
         for (id, kind) in roots {
             match self.board.item(&id) {
                 Some(item) => {
-                    let sexpr = transported(&self.board, &id).map_err(|e| {
-                        ApiError::internal(format!("item {id} can't be written: {e}"))
-                    })?;
+                    let sexpr =
+                        transported(&mut self.footprint_texts, &self.board, &id).map_err(|e| {
+                            ApiError::internal(format!("item {id} can't be written: {e}"))
+                        })?;
                     items.push(ChangedItem {
                         id: id.to_string(),
                         deleted: false,
@@ -1256,8 +1262,43 @@ fn written(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::Writ
 
 /// [`written`] for a change set: the item's keys are written as its UUIDs, so a replica reads
 /// the keys the board has, also for items the file gave no UUID.
-fn transported(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::WriteError> {
-    lf_pcb_io::item_to_sexpr_transport(board, id).map(|text| (!text.is_empty()).then_some(text))
+fn transported(
+    texts: &mut FootprintTexts,
+    board: &Board,
+    id: &ItemId,
+) -> Result<Option<String>, lf_pcb_io::WriteError> {
+    texts
+        .transport(board, id)
+        .map(|text| (!text.is_empty()).then_some(text))
+}
+
+/// Forgets the kept text of every item `changes` changed, and of each child that joined or
+/// left a footprint they changed. A footprint whose own values changed keeps its children's
+/// text: what of the footprint that text reads, its transform, is checked when it is written.
+fn forget_changed_text(texts: &mut FootprintTexts, changes: &[Change]) {
+    for change in changes {
+        match (&change.before, &change.after) {
+            (Some(BoardItem::Footprint(before)), Some(BoardItem::Footprint(after))) => {
+                let listed = |fp: &Footprint| -> HashSet<ItemId> {
+                    fp.fields
+                        .iter()
+                        .chain(&fp.drawings)
+                        .chain(&fp.pads)
+                        .chain(&fp.zones)
+                        .chain(&fp.points)
+                        .chain(&fp.groups)
+                        .chain(&fp.constraints)
+                        .copied()
+                        .collect()
+                };
+                let (before, after) = (listed(before), listed(after));
+                for child in before.symmetric_difference(&after) {
+                    texts.forget(child);
+                }
+            }
+            _ => texts.forget(&change.id),
+        }
+    }
 }
 
 /// Finds an item by UUID, or a footprint by a reference designator only one footprint has.

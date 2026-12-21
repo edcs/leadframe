@@ -9,7 +9,8 @@ use std::path::Path;
 
 use lf_board::{Board, BoardChild, BoardItem, ItemId};
 use lf_pcb_io::{
-    item_from_sexpr_in, item_to_sexpr_transport, read_board, write_board, write_board_transport,
+    FootprintTexts, item_from_sexpr_in, item_to_sexpr_transport, read_board, write_board,
+    write_board_transport,
 };
 
 /// A demo board with every `(uuid ...)` taken out, as an older file has it.
@@ -398,4 +399,27 @@ fn transport_text_keeps_net_classes_without_a_default_section() {
         sent.design_settings.net_settings,
         board.design_settings.net_settings
     );
+}
+
+/// Footprints written from their children's kept text, the first time and again, are
+/// written as [`item_to_sexpr_transport`] writes them, on boards with and without UUIDs.
+#[test]
+fn kept_footprint_text_is_a_fresh_write() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb");
+    let current = read_board(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for board in [current, legacy_board()] {
+        let mut texts = FootprintTexts::default();
+        let ids = footprints(&board);
+        assert!(ids.len() > 10);
+        for _ in 0..2 {
+            for id in &ids {
+                assert_eq!(
+                    texts.transport(&board, id).unwrap(),
+                    item_to_sexpr_transport(&board, id).unwrap(),
+                    "{id}"
+                );
+            }
+        }
+    }
 }

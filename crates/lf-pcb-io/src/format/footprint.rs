@@ -1,10 +1,11 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), pcbnew/pcb_shape.cpp (rebakeFromTransform for a uniformly scaled ellipse), common/string_utils.cpp (StrNumCmp), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 2608f6001b
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (a dimension in the format before 6.0) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. Under a non-uniform scale, ellipses sort by their library-frame values: KiCad's board-frame ellipse there comes from `decomposeBoardEllipse` or a tessellated polygon, which aren't ported. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none. Text for a replica (`write_board_transport`) isn't sorted: the children and pads keep the footprint's order.
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (a dimension in the format before 6.0) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. Under a non-uniform scale, ellipses sort by their library-frame values: KiCad's board-frame ellipse there comes from `decomposeBoardEllipse` or a tessellated polygon, which aren't ported. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none. Text for a replica (`write_board_transport`) isn't sorted: the children and pads keep the footprint's order. A change set's footprint text can be put together from its drawings', points' and pads' text kept from an earlier write (`FootprintTexts`), which gives the same bytes as writing it whole.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `footprint`: a footprint and everything it owns.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use lf_board::footprint::{
     FP_BOARD_ONLY, FP_DNP, FP_EXCLUDE_FROM_BOM, FP_EXCLUDE_FROM_POS_FILES, FP_EXCLUDE_FROM_SIM,
@@ -454,6 +455,21 @@ fn lookup<'a>(board: &'a Board, id: &ItemId) -> Result<&'a BoardItem, WriteError
 
 /// `format( const FOOTPRINT* )` as a board writes it.
 pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<Node, WriteError> {
+    let (mut items, field_values) = footprint_head(fp, board)?;
+    items.extend(footprint_children(fp, board)?);
+    footprint_tail(fp, &field_values, &mut items);
+    Ok(Node::List(items))
+}
+
+/// The names and texts of a footprint's fields, which its variants are written against.
+type FieldValues = Vec<(String, String)>;
+
+/// What `format( const FOOTPRINT* )` writes ahead of the footprint's drawings and other
+/// children: its own values and its fields, with the fields' names and texts.
+fn footprint_head(
+    fp: &Footprint,
+    board: Option<&Board>,
+) -> Result<(Vec<Node>, FieldValues), WriteError> {
     let t = &fp.transform;
     let mut items = vec![sym("footprint"), text(&fp.fpid.format())];
 
@@ -626,12 +642,18 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
         items.push(Node::List(groups));
     }
 
-    // Drawings, points, pads, zones, groups and constraints, each set in its order.
+    Ok((items, field_values))
+}
+
+/// The footprint's drawings, points, pads, zones, groups and constraints, each set in its
+/// order, raw children among them.
+fn footprint_children(fp: &Footprint, board: Option<&Board>) -> Result<Vec<Node>, WriteError> {
+    let t = &fp.transform;
     let mut children: Vec<Child> = Vec::new();
     if let Some(board) = board {
         for key in &fp.drawings {
             let item = lookup(board, key)?;
-            if let Some(node) = format_drawing(&as_written(item, key), t, Some(board)) {
+            if let Some(node) = drawing_node(board, key, t)? {
                 children.push(Child {
                     set: ChildSet::Drawings,
                     kind: Some(item.type_()),
@@ -648,57 +670,28 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
                 other => return Err(WriteError::Untyped(other.type_())),
             }
         }
-        for key in &fp.zones {
-            let item = lookup(board, key)?;
-            let shown = as_written(item, key);
-            if let BoardItem::Zone(zone) = &*shown {
-                children.push(Child {
-                    set: ChildSet::Zones,
-                    kind: None,
-                    typed: Some((item, *key)),
-                    layers: Vec::new(),
-                    node: format_zone(zone, Some(board)),
-                });
-            }
-        }
-        for key in &fp.points {
-            let item = lookup(board, key)?;
-            if let BoardItem::Point(point) = &*as_written(item, key) {
-                children.push(Child {
-                    set: ChildSet::Points,
-                    kind: None,
-                    typed: Some((item, *key)),
-                    layers: Vec::new(),
-                    node: format_point(point),
-                });
-            }
-        }
-        for key in &fp.groups {
-            let item = lookup(board, key)?;
-            if let BoardItem::Group(group) = &*as_written(item, key)
-                && let Some(node) = format_group(group, Some(board))
-            {
-                children.push(Child {
-                    set: ChildSet::Groups,
-                    kind: None,
-                    typed: Some((item, *key)),
-                    layers: Board::layer_seq(board.item_layer_set(key)),
-                    node,
-                });
-            }
-        }
-        for key in &fp.constraints {
-            let item = lookup(board, key)?;
-            if let BoardItem::Constraint(constraint) = &*as_written(item, key)
-                && let Some(node) = format_constraint(constraint)
-            {
-                children.push(Child {
-                    set: ChildSet::Constraints,
-                    kind: None,
-                    typed: Some((item, *key)),
-                    layers: Vec::new(),
-                    node,
-                });
+        for (set, keys) in [
+            (ChildSet::Zones, &fp.zones),
+            (ChildSet::Points, &fp.points),
+            (ChildSet::Groups, &fp.groups),
+            (ChildSet::Constraints, &fp.constraints),
+        ] {
+            for key in keys {
+                let item = lookup(board, key)?;
+                if let Some(node) = other_child_node(board, key, set)? {
+                    let layers = if set == ChildSet::Groups {
+                        Board::layer_seq(board.item_layer_set(key))
+                    } else {
+                        Vec::new()
+                    };
+                    children.push(Child {
+                        set,
+                        kind: None,
+                        typed: Some((item, *key)),
+                        layers,
+                        node,
+                    });
+                }
             }
         }
         // `std::set<PAD*, FOOTPRINT::cmp_pads>`. Text for transport keeps the footprint's order.
@@ -710,20 +703,12 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
             })
         };
         for (pad, key) in pads {
-            // For transport, a pad carries its arena key as its UUID.
-            let node = if crate::writer::transport_ids() && pad.uuid != Some(key) {
-                let mut copy = pad.clone();
-                copy.uuid = Some(key);
-                format_pad(&copy, Some(t), Some(board))
-            } else {
-                format_pad(pad, Some(t), Some(board))
-            };
             children.push(Child {
                 set: ChildSet::Pads,
                 kind: None,
                 typed: None,
                 layers: Vec::new(),
-                node,
+                node: pad_node(board, pad, key, t),
             });
         }
     }
@@ -749,8 +734,12 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
     } else {
         stable_sort(raw, &|a: &Child, b: &Child| cmp_children(a, b, t))
     };
-    items.extend(sorted.into_iter().map(|c| c.node));
+    Ok(sorted.into_iter().map(|c| c.node).collect())
+}
 
+/// What `format( const FOOTPRINT* )` writes after the footprint's children: its variants,
+/// embedded files, 3D bodies and models, and custom properties.
+fn footprint_tail(fp: &Footprint, field_values: &[(String, String)], items: &mut Vec<Node>) {
     // Variants: only what differs from the footprint itself.
     for variant in &fp.variants {
         let mut v = vec![sym("variant"), list("name", vec![text(&variant.name)])];
@@ -847,8 +836,153 @@ pub(crate) fn format_footprint(fp: &Footprint, board: Option<&Board>) -> Result<
         items.push(Node::List(m));
     }
 
-    format_custom_properties(&fp.custom_properties, &mut items);
-    Ok(Node::List(items))
+    format_custom_properties(&fp.custom_properties, items);
+}
+
+/// `format( const FOOTPRINT* )` as text for a replica (the writer must be in that mode), with
+/// the text of each drawing, point and pad taken from `kept` when it holds it, and put there
+/// when it doesn't, with its key in `added`. Fields, zones, groups, constraints and raw children are written each time:
+/// footprints have few of them, and some read other items. The caller makes sure `kept` only
+/// holds text written under this footprint's transform, from children as they are now.
+pub(crate) fn footprint_replica_text(
+    fp: &Footprint,
+    board: &Board,
+    kept: &mut HashMap<ItemId, String>,
+    added: &mut Vec<ItemId>,
+) -> Result<String, WriteError> {
+    let t = &fp.transform;
+    let (head, field_values) = footprint_head(fp, Some(board))?;
+    let mut tail = Vec::new();
+    footprint_tail(fp, &field_values, &mut tail);
+    // The head's atoms, then lists only; text put together from lists needs that.
+    let atoms = head
+        .iter()
+        .take_while(|n| !matches!(n, Node::List(_)))
+        .count();
+    let fresh = |node: &Node| lf_sexpr::element_text(node);
+    let opening = lf_sexpr::to_kicad_text(&Node::List(head[..atoms].to_vec()));
+    let Some(mut text) = opening.strip_suffix(")\n").map(str::to_string) else {
+        return whole_text(fp, board);
+    };
+    let put = |node: &Node, text: &mut String| -> bool {
+        fresh(node).map(|t| text.push_str(&t)).is_some()
+    };
+    for node in head[atoms..]
+        .iter()
+        .chain(fp.raw.iter().map(|(_, node)| node))
+    {
+        if !put(node, &mut text) {
+            return whole_text(fp, board);
+        }
+    }
+    // As `footprint_children` writes them for a replica: in the footprint's order, drawings,
+    // then zones, points, groups and constraints, then pads.
+    for key in &fp.drawings {
+        match kept.get(key) {
+            Some(t) => text.push_str(t),
+            None => {
+                let child = match drawing_node(board, key, t)? {
+                    Some(node) => match fresh(&node) {
+                        Some(child) => child,
+                        None => return whole_text(fp, board),
+                    },
+                    None => String::new(),
+                };
+                text.push_str(&child);
+                kept.insert(*key, child);
+                added.push(*key);
+            }
+        }
+    }
+    for (set, keys) in [
+        (ChildSet::Zones, &fp.zones),
+        (ChildSet::Points, &fp.points),
+        (ChildSet::Groups, &fp.groups),
+        (ChildSet::Constraints, &fp.constraints),
+    ] {
+        for key in keys {
+            let cached = set == ChildSet::Points;
+            if cached && let Some(t) = kept.get(key) {
+                text.push_str(t);
+                continue;
+            }
+            let child = match other_child_node(board, key, set)? {
+                Some(node) => match fresh(&node) {
+                    Some(child) => child,
+                    None => return whole_text(fp, board),
+                },
+                None => String::new(),
+            };
+            text.push_str(&child);
+            if cached {
+                kept.insert(*key, child);
+                added.push(*key);
+            }
+        }
+    }
+    for key in &fp.pads {
+        match kept.get(key) {
+            Some(t) => text.push_str(t),
+            None => {
+                let BoardItem::Pad(pad) = lookup(board, key)? else {
+                    return Err(WriteError::Untyped(lookup(board, key)?.type_()));
+                };
+                let Some(child) = fresh(&pad_node(board, pad, *key, t)) else {
+                    return whole_text(fp, board);
+                };
+                text.push_str(&child);
+                kept.insert(*key, child);
+                added.push(*key);
+            }
+        }
+    }
+    for node in &tail {
+        if !put(node, &mut text) {
+            return whole_text(fp, board);
+        }
+    }
+    text.push_str("\n)\n");
+    Ok(text)
+}
+
+/// The footprint's text written whole, as [`footprint_replica_text`] falls back to.
+fn whole_text(fp: &Footprint, board: &Board) -> Result<String, WriteError> {
+    format_footprint(fp, Some(board)).map(|node| lf_sexpr::to_kicad_text(&node))
+}
+
+/// The node of the drawing `key` of a footprint placed by `t`, if KiCad writes one.
+fn drawing_node(board: &Board, key: &ItemId, t: &TransformTrs) -> Result<Option<Node>, WriteError> {
+    let item = lookup(board, key)?;
+    Ok(format_drawing(&as_written(item, key), t, Some(board)))
+}
+
+/// The node of the footprint's zone, point, group or constraint `key`, as `set` says it is,
+/// if KiCad writes one.
+fn other_child_node(
+    board: &Board,
+    key: &ItemId,
+    set: ChildSet,
+) -> Result<Option<Node>, WriteError> {
+    let shown = as_written(lookup(board, key)?, key);
+    Ok(match (set, &*shown) {
+        (ChildSet::Zones, BoardItem::Zone(zone)) => Some(format_zone(zone, Some(board))),
+        (ChildSet::Points, BoardItem::Point(point)) => Some(format_point(point)),
+        (ChildSet::Groups, BoardItem::Group(group)) => format_group(group, Some(board)),
+        (ChildSet::Constraints, BoardItem::Constraint(constraint)) => format_constraint(constraint),
+        _ => None,
+    })
+}
+
+/// The node of the pad `key` of a footprint placed by `t`.
+fn pad_node(board: &Board, pad: &Pad, key: ItemId, t: &TransformTrs) -> Node {
+    // For transport, a pad carries its arena key as its UUID.
+    if crate::writer::transport_ids() && pad.uuid != Some(key) {
+        let mut copy = pad.clone();
+        copy.uuid = Some(key);
+        format_pad(&copy, Some(t), Some(board))
+    } else {
+        format_pad(pad, Some(t), Some(board))
+    }
 }
 
 /// `LSET::Seq()`: the layers in ID order.

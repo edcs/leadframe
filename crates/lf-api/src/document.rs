@@ -16,7 +16,7 @@ use lf_commit::{Change, History};
 use lf_connectivity::Connectivity;
 use lf_geom::EdaAngle;
 use lf_inspect::Inspector;
-use lf_pcb_io::{WriteError, read_board, read_board_reporting, save_board};
+use lf_pcb_io::{FootprintTexts, WriteError, read_board, read_board_reporting, save_board};
 use sha2::{Digest, Sha256};
 
 use crate::error::{ApiError, ErrorCode};
@@ -69,6 +69,9 @@ pub struct Document {
     /// The board's top-level zones, which edits can leave stale, so a commit needn't look
     /// through every item for them.
     zones: BTreeSet<ItemId>,
+    /// The text of footprints' children as change sets last carried them, so a change to a
+    /// few children of a large footprint writes only those again.
+    pub(crate) footprint_texts: FootprintTexts,
 }
 
 /// The work the index thread does before it builds, for tests that need it held back or failed.
@@ -236,6 +239,7 @@ impl Document {
             nets_sent,
             stale_zones: HashSet::new(),
             zones,
+            footprint_texts: FootprintTexts::default(),
         })
     }
 
