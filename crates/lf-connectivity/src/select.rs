@@ -159,8 +159,15 @@ fn start_items(board: &Board, selected: &[ItemId]) -> Vec<ItemId> {
 
 /// The group or generator each item is a member of (`GetParentGroup`).
 fn parent_groups(board: &Board) -> HashMap<ItemId, ItemId> {
+    // The groups and generators, found without looking up every item in ID order and then put
+    // in ID order: an item two of them list goes to the later, as a walk in ID order gives.
+    let mut owners: Vec<(&ItemId, &BoardItem)> = board
+        .items_unordered()
+        .filter(|(_, item)| matches!(item, BoardItem::Group(_) | BoardItem::Generator(_)))
+        .collect();
+    owners.sort_unstable_by_key(|(id, _)| **id);
     let mut parents = HashMap::new();
-    for (id, item) in board.items() {
+    for (id, item) in owners {
         let members = match item {
             BoardItem::Group(g) => &g.members,
             BoardItem::Generator(g) => &g.members,
@@ -824,5 +831,56 @@ fn select_all_connected_tracks(
     }
     for id in to_select {
         selection.select(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf_board::Group;
+
+    /// [`parent_groups`] walking every item in ID order.
+    fn parent_groups_in_order(board: &Board) -> HashMap<ItemId, ItemId> {
+        let mut parents = HashMap::new();
+        for (id, item) in board.items() {
+            let members = match item {
+                BoardItem::Group(g) => &g.members,
+                BoardItem::Generator(g) => &g.members,
+                _ => continue,
+            };
+            for m in members {
+                parents.insert(*m, *id);
+            }
+        }
+        parents
+    }
+
+    /// Groups added out of ID order, one of them listing an item another lists too, give the
+    /// parents a walk in ID order gives.
+    #[test]
+    fn the_parent_groups_are_those_a_walk_in_id_order_gives() {
+        let k = |n: u8| ItemId::from_bytes([n; 16]);
+        let mut board = Board::new(lf_board::Header {
+            version: 20_260_206,
+            generator: "test".to_string(),
+            generator_version: None,
+        });
+        for (group, members) in [
+            (90, vec![1, 2, 3]),
+            (10, vec![3, 4]),
+            (50, vec![4, 5, 90]),
+            (70, vec![]),
+            (30, vec![2, 6, 6]),
+        ] {
+            let g = Group {
+                members: members.into_iter().map(k).collect(),
+                ..Group::default()
+            };
+            board
+                .add_item(k(group), BoardItem::Group(Box::new(g)))
+                .unwrap();
+        }
+        assert_eq!(parent_groups(&board), parent_groups_in_order(&board));
+        assert_eq!(parent_groups(&board)[&k(3)], k(90));
     }
 }
