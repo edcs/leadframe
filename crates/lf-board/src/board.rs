@@ -177,18 +177,30 @@ impl Board {
         self.items.get(id)
     }
 
-    /// The item under an ID, for editing in place.
+    /// The item under an ID, for editing in place, for an edit that leaves its links and its
+    /// file UUID unchanged.
     ///
     /// Taking a footprint, group, generator or constraint here drops the indices
-    /// ([`Board::index`]), to be built again when next asked for, as its links may change.
-    /// Other items have only their file UUID as a link: change that with
-    /// [`Board::replace_item`], which the indices see.
+    /// ([`Board::index`]), to be built again when next asked for. Change links, a file UUID or
+    /// a Reference field's text with [`Board::edit_item`] or [`Board::replace_item`], which the
+    /// indices see.
     pub fn item_mut(&mut self, id: &ItemId) -> Option<&mut BoardItem> {
         let item = self.items.get_mut(id)?;
         if holds_links(item) {
             self.index.forget();
         }
         Some(item)
+    }
+
+    /// Edits the item under an ID in place with `f`, keeping the indices true whatever `f`
+    /// changes, and gives what `f` returns. Gives `None`, and calls nothing, when no item has
+    /// that ID.
+    pub fn edit_item<R>(&mut self, id: &ItemId, f: impl FnOnce(&mut BoardItem) -> R) -> Option<R> {
+        let item = self.items.get_mut(id)?;
+        self.index.removed(id, item);
+        let result = f(item);
+        self.index.added(id, item);
+        Some(result)
     }
 
     /// Swaps the item under an existing ID and returns the old one. Gives `None`, and changes

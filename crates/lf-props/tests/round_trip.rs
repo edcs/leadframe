@@ -778,7 +778,8 @@ fn footprint_holding(pick: impl Fn(&BoardItem) -> bool) -> (Board, ItemId) {
         .find(|(id, i)| matches!(i, BoardItem::Shape(_)) && b.owner_of(id).is_some())
         .map(|(id, _)| *id)
         .expect("a footprint drawing");
-    *b.item_mut(&id).expect("the drawing") = item;
+    b.edit_item(&id, |drawing| *drawing = item)
+        .expect("the drawing");
     (b, id)
 }
 

@@ -7,7 +7,8 @@
 //! must take a median of under 5 ms. A scan of every item in either step costs most of that
 //! on this board. Setting one property of one item must take a median of under 50 ms, and adding
 //! one track through `add_items`, deleting one through `delete_items`, and deleting one pad and
-//! undoing that, under 5 ms. Run them with
+//! undoing that, under 5 ms. Building a freshly read board's indices must take under 100 ms. Run
+//! them with
 //! `cargo test --release -p lf-api --test perf -- --ignored`.
 
 #![cfg(not(target_arch = "wasm32"))]
@@ -412,5 +413,25 @@ fn delete_items_one_pad_vcu118() {
     assert!(
         undo < CEILING_MS,
         "undoing a pad's delete took a median of {undo:.3} ms, over {CEILING_MS} ms"
+    );
+}
+
+/// Building the owner, member and reference indices of a freshly read VCU118 takes under
+/// 100 ms.
+#[test]
+#[ignore = "a timing test: run it in a release build"]
+fn board_index_build_vcu118() {
+    const INDEX_CEILING_MS: f64 = 100.0;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/{NAME}.kicad_pcb"
+    ));
+    let board = lf_pcb_io::read_board(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let start = Instant::now();
+    board.index();
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    println!("VCU118 board index build: {ms:.3} ms");
+    assert!(
+        ms < INDEX_CEILING_MS,
+        "building VCU118's indices took {ms:.3} ms, over {INDEX_CEILING_MS} ms"
     );
 }

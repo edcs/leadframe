@@ -405,9 +405,11 @@ fn rekey_teardrops(board: &mut Board) {
 /// Moves the zone under `old` to the key `new`, with its UUID, wherever it is listed.
 fn rekey(board: &mut Board, old: ItemId, new: Kiid) {
     if old == new {
-        if let Some(BoardItem::Zone(zone)) = board.item_mut(&old) {
-            zone.uuid = Some(new);
-        }
+        board.edit_item(&old, |item| {
+            if let BoardItem::Zone(zone) = item {
+                zone.uuid = Some(new);
+            }
+        });
         return;
     }
     if board.item(&new).is_some() {
@@ -431,24 +433,33 @@ fn rekey(board: &mut Board, old: ItemId, new: Kiid) {
     if let Some(at) = position {
         board.children.insert(at, BoardChild::Item(new));
     }
-    let ids: Vec<ItemId> = board.items().map(|(id, _)| *id).collect();
-    for id in ids {
-        match board.item_mut(&id) {
-            Some(BoardItem::Footprint(fp)) => {
+    let holders: Vec<ItemId> = board
+        .items()
+        .filter(|(_, item)| {
+            matches!(
+                item,
+                BoardItem::Footprint(_) | BoardItem::Group(_) | BoardItem::Generator(_)
+            )
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for id in holders {
+        board.edit_item(&id, |item| match item {
+            BoardItem::Footprint(fp) => {
                 for z in &mut fp.zones {
                     if *z == old {
                         *z = new;
                     }
                 }
             }
-            Some(BoardItem::Group(group)) => {
+            BoardItem::Group(group) => {
                 for m in &mut group.members {
                     if *m == old {
                         *m = new;
                     }
                 }
             }
-            Some(BoardItem::Generator(generator)) => {
+            BoardItem::Generator(generator) => {
                 for m in &mut generator.members {
                     if *m == old {
                         *m = new;
@@ -456,6 +467,6 @@ fn rekey(board: &mut Board, old: ItemId, new: Kiid) {
                 }
             }
             _ => {}
-        }
+        });
     }
 }

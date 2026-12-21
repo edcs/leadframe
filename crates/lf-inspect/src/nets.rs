@@ -404,16 +404,18 @@ pub fn pad_by_ref(board: &Board, text: &str) -> Result<Option<ItemId>, Connectio
     let Some((wanted, number)) = text.rsplit_once('.') else {
         return Ok(None);
     };
-    let footprints: Vec<(&ItemId, &Footprint)> = board
-        .footprints()
-        .filter(|(_, fp)| reference(board, fp) == wanted)
-        .collect();
+    let footprints = board.index().footprints_with_reference(board, wanted);
     let fp = match footprints.as_slice() {
-        [(_, fp)] => *fp,
+        [id] => match board.item(id) {
+            Some(BoardItem::Footprint(fp)) => fp,
+            _ => return Err(ConnectionError::UnknownItem(text.to_string())),
+        },
         [] => return Err(ConnectionError::UnknownItem(text.to_string())),
-        many => {
-            let many = many.iter().map(|(id, _)| **id).collect();
-            return Err(ConnectionError::AmbiguousRef(wanted.to_string(), many));
+        _ => {
+            return Err(ConnectionError::AmbiguousRef(
+                wanted.to_string(),
+                footprints,
+            ));
         }
     };
     let pads: Vec<ItemId> = fp
