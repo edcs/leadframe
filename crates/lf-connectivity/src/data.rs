@@ -73,6 +73,9 @@ fn set_nets(board: &mut Board, changes: &[NetChange]) {
 
 /// The threads the engine uses unless told otherwise: one for each core, up to a limit.
 pub fn default_threads() -> usize {
+    if let Some(n) = lf_board::threads::forced() {
+        return n;
+    }
     /// More than this gains nothing on the largest boards.
     const MAX_THREADS: usize = 16;
     let cores = std::thread::available_parallelism().map_or(1, usize::from);

@@ -6,11 +6,32 @@
 //! are those one thread would give, in the same order.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The thread count tests force, or 0 for the machine's.
+static FORCED: AtomicUsize = AtomicUsize::new(0);
+
+/// Forces every threaded path, here and in the engines that ask [`forced`], to use `threads`
+/// threads (0 gives the machine's back). It is for tests that compare one thread with several,
+/// and applies to the whole process.
+#[doc(hidden)]
+pub fn force_threads(threads: usize) {
+    FORCED.store(threads, Ordering::SeqCst);
+}
+
+/// The thread count [`force_threads`] set, if any.
+#[doc(hidden)]
+pub fn forced() -> Option<usize> {
+    Some(FORCED.load(Ordering::SeqCst)).filter(|&n| n > 0)
+}
 
 /// The threads [`map_in_blocks`] uses at most: as many as the machine runs at once, up to four.
 pub fn threads() -> usize {
     if cfg!(target_arch = "wasm32") {
         return 1;
+    }
+    if let Some(n) = forced() {
+        return n;
     }
     std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
 }

@@ -362,7 +362,10 @@ impl Document {
             }
         };
         let write = || write(footprint_texts, board);
-        if cfg!(target_arch = "wasm32") || work_of(changes) < SIDE_BY_SIDE_FROM {
+        if cfg!(target_arch = "wasm32")
+            || lf_board::threads::forced() == Some(1)
+            || work_of(changes) < SIDE_BY_SIDE_FROM
+        {
             stale();
             index();
             return write();
