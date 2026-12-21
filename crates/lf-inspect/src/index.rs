@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use lf_board::net_settings::{CompiledNetSettings, NetSettings};
-use lf_board::threads::{map_in_blocks, threads};
+use lf_board::threads::{map_in_blocks, sort_in_runs, threads};
 use lf_board::{
     Board, BoardChild, BoardItem, Flashing, Footprint, ItemId, LayerSet, PadAttrib, PcbLayerId,
 };
@@ -486,8 +486,8 @@ impl Inspector {
         // A drill map's shape is the board outline, so it is measured again when Edge.Cuts
         // change: when what changed was or is on Edge.Cuts. Its marks sit on the holes, so it
         // is placed again when a hole may have changed: a footprint's pads, or a via.
-        let mut edges = self.touches_edge_cuts(&footprints, &top_level)
-            || !footprints.is_empty()
+        let mut edges = !footprints.is_empty()
+            || self.touches_edge_cuts(&footprints, &top_level)
             || top_level.iter().any(|id| {
                 matches!(board.item(id), Some(BoardItem::Via(_)))
                     || self.entries.get(id).is_some_and(|e| e.kind == "via")
@@ -1436,15 +1436,17 @@ impl Inspector {
                     computed.insert(*id, shape);
                 }
                 // The drawings', pads' and zones' points; sorted, their order doesn't count.
-                points = sorted_points(
-                    fp.drawings
-                        .iter()
-                        .chain(&fp.pads)
-                        .chain(&fp.zones)
-                        .filter_map(|id| computed.get(id))
-                        .flat_map(|shape| shape.hull.iter().copied())
-                        .collect(),
-                );
+                // Points that sort equal are the same bit for bit, so sorting them in runs on
+                // several threads gives what one thread gives.
+                points = fp
+                    .drawings
+                    .iter()
+                    .chain(&fp.pads)
+                    .chain(&fp.zones)
+                    .filter_map(|id| computed.get(id))
+                    .flat_map(|shape| shape.hull.iter().copied())
+                    .collect();
+                sort_in_runs(threads(), SORTED_RUN, &mut points, point_order);
             }
         }
         let mut pad_counts = kept
@@ -1803,6 +1805,9 @@ fn entry_prims(
 
 /// The fewest children a thread takes when a footprint's children are shared out.
 const SHARED_BLOCK: usize = 64;
+
+/// The fewest hull points a thread sorts when a footprint's points are shared out.
+const SORTED_RUN: usize = 4096;
 
 /// its groups, zones and points, with its constraints last.
 fn visit_block(id: &ItemId, fp: &Footprint) -> Vec<ItemId> {

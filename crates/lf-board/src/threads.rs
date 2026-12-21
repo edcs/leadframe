@@ -59,9 +59,66 @@ pub fn map_in_blocks<T: Send>(
     })
 }
 
+/// Sorts `items` by `order` as `sort_unstable_by` does: in runs on up to `threads` threads,
+/// each of at least `block` items, which a merge on the calling thread then puts together.
+/// Items that `order` finds equal may end up in any order, so this gives what one thread gives
+/// only when equal items are alike.
+pub fn sort_in_runs<T: Send>(
+    threads: usize,
+    block: usize,
+    items: &mut [T],
+    order: impl Fn(&T, &T) -> std::cmp::Ordering + Sync,
+) {
+    let runs = if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        threads.min(items.len() / block.max(1)).max(1)
+    };
+    if runs == 1 {
+        items.sort_unstable_by(order);
+        return;
+    }
+    let size = items.len().div_ceil(runs);
+    std::thread::scope(|scope| {
+        let mut chunks = items.chunks_mut(size);
+        let first = chunks.next();
+        for chunk in chunks {
+            scope.spawn(|| chunk.sort_unstable_by(&order));
+        }
+        if let Some(first) = first {
+            first.sort_unstable_by(&order);
+        }
+    });
+    // The stable sort finds the sorted runs and merges them.
+    items.sort_by(order);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_sort_as_one_thread_does() {
+        let mut state = 7_u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 40) % 1000
+        };
+        for len in [0, 1, 5, 100, 1000, 4097] {
+            let items: Vec<u64> = (0..len).map(|_| next()).collect();
+            for threads in 1..=5 {
+                for block in [1, 16, 256] {
+                    let mut got = items.clone();
+                    sort_in_runs(threads, block, &mut got, u64::cmp);
+                    let mut want = items.clone();
+                    want.sort_unstable();
+                    assert_eq!(got, want, "len {len}, threads {threads}, block {block}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn blocks_give_what_one_thread_gives_in_order() {
