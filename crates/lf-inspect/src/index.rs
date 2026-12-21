@@ -102,6 +102,9 @@ pub(crate) struct KeptShapes {
     shapes: FxHashMap<ItemId, ChildShape>,
     /// The hull's points of every child, sorted as [`convex_hull`] sorts them, repeats kept.
     points: Vec<P>,
+    /// For each coverage sample, how many pads cover it, so pads that come and go are
+    /// counted in and out while the hull stays. Empty when they weren't counted.
+    pad_counts: Vec<u32>,
 }
 
 /// What a footprint's child adds to the footprint's hull and coverage.
@@ -111,6 +114,8 @@ pub(crate) struct ChildShape {
     hull: Vec<P>,
     /// Its prims, when coverage reads them: a pad's, a text's and a visible field's.
     prims: Vec<Prim>,
+    /// Whether it is a pad, whose prims count in the coverage samples.
+    pad: bool,
 }
 
 /// From this many children on, a footprint keeps their shapes.
@@ -1380,6 +1385,9 @@ impl Inspector {
         };
         let mut computed: FxHashMap<ItemId, ChildShape> = FxHashMap::default();
         let mut points: Vec<P> = Vec::new();
+        // The prims of the pads that went or are redone, and the pads that came or are.
+        let mut gone_pads: Vec<Prim> = Vec::new();
+        let mut came_pads: Vec<ItemId> = Vec::new();
         match (&mut kept, redo) {
             (Some(kept), Some(redo)) => {
                 let mut gone: Vec<P> = Vec::new();
@@ -1389,6 +1397,9 @@ impl Inspector {
                     let stays = listed.contains(id) && !redo.contains(id);
                     if !stays {
                         gone.extend(&shape.hull);
+                        if shape.pad {
+                            gone_pads.append(&mut shape.prims);
+                        }
                     }
                     stays
                 });
@@ -1396,6 +1407,9 @@ impl Inspector {
                     if !kept.shapes.contains_key(id) {
                         let shape = self.child_shape(board, page, fp_id, fp, id, max_error);
                         came.extend(&shape.hull);
+                        if shape.pad {
+                            came_pads.push(*id);
+                        }
                         kept.shapes.insert(*id, shape);
                     }
                 }
@@ -1433,6 +1447,10 @@ impl Inspector {
                 );
             }
         }
+        let mut pad_counts = kept
+            .as_mut()
+            .map(|k| std::mem::take(&mut k.pad_counts))
+            .unwrap_or_default();
         let shapes = kept.as_ref().map_or(&computed, |k| &k.shapes);
         let empty = ChildShape::default();
         let shape = |id: &ItemId| shapes.get(id).unwrap_or(&empty);
@@ -1475,13 +1493,20 @@ impl Inspector {
             }
         }
         let mut pad_prims: Vec<&Prim> = Vec::new();
+        // Pads are counted in the coverage samples by their shapes, so each of the footprint's
+        // pads must have its own: no key listed twice, and no other child a pad.
+        let mut listed_pads = 0;
         for id in &fp.pads {
             layers.0 |= layer_set(id).0;
             let item_box = self.entries.get(id).and_then(|e| e.bbox);
             bbox = bbox_union(bbox, item_box);
             no_text = bbox_union(no_text, item_box);
-            pad_prims.extend(&shape(id).prims);
+            let shape = shape(id);
+            pad_prims.extend(&shape.prims);
+            listed_pads += usize::from(shape.pad);
         }
+        let countable = listed_pads == fp.pads.len()
+            && shapes.values().filter(|s| s.pad).count() == fp.pads.len();
         for id in &fp.zones {
             layers.0 |= layer_set(id).0;
             let item_box = self.entries.get(id).and_then(|e| e.bbox);
@@ -1525,16 +1550,49 @@ impl Inspector {
         }
         let bbox = bbox.map(round_out);
         let no_text = no_text.map(round_out).unwrap_or(bbox_around(anchor, 0.0));
-        let cover = CoverGrid::new(&hull, pad_prims, text_prims, max_error);
+        // With the hull as it was, the pads that came and went are counted in and out of the
+        // samples; otherwise, for a footprint that keeps its children's shapes, every pad is
+        // counted again.
+        let keeps = kept.is_some() || children.len() >= KEEP_SHAPES_FROM;
+        let old_cover = self
+            .footprints
+            .get(fp_id)
+            .filter(|c| same_points(&c.hull, &hull))
+            .map(|c| &c.cover);
+        let cover = match old_cover {
+            Some(old) if kept.is_some() && countable && !pad_counts.is_empty() => {
+                for prim in &gone_pads {
+                    old.count(&mut pad_counts, prim, false, max_error);
+                }
+                for prim in came_pads.iter().flat_map(|id| &shape(id).prims) {
+                    old.count(&mut pad_counts, prim, true, max_error);
+                }
+                old.with_counts(&pad_counts, text_prims)
+            }
+            _ if keeps && countable => {
+                let (cover, counts) =
+                    CoverGrid::new_counted(&hull, pad_prims, text_prims, max_error);
+                pad_counts = counts;
+                cover
+            }
+            _ => {
+                pad_counts = Vec::new();
+                CoverGrid::new(&hull, pad_prims, text_prims, max_error)
+            }
+        };
         // A large footprint keeps its children's shapes, so a change to a few of them needn't
         // compute the others again.
         let kept = match kept {
-            Some(kept) => Some(kept),
+            Some(mut kept) => {
+                kept.pad_counts = pad_counts;
+                Some(kept)
+            }
             None if children.len() >= KEEP_SHAPES_FROM => Some(Box::new(KeptShapes {
                 own: without_children(fp),
                 max_error,
                 shapes: computed,
                 points,
+                pad_counts,
             })),
             None => None,
         };
@@ -1600,6 +1658,7 @@ impl Inspector {
         ChildShape {
             hull,
             prims: if covers { prims } else { Vec::new() },
+            pad: matches!(board.item(id), Some(BoardItem::Pad(_))),
         }
     }
 
@@ -1715,6 +1774,14 @@ fn child_hull(
         }
     }
     hull
+}
+
+/// Whether two runs of points are the same, bit for bit.
+fn same_points(a: &[P], b: &[P]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(p, q)| p.0.to_bits() == q.0.to_bits() && p.1.to_bits() == q.1.to_bits())
 }
 
 /// An item's prims, as its entry computes them: none for a group, a generator or a

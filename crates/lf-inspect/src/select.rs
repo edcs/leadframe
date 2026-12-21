@@ -666,18 +666,85 @@ impl CoverGrid {
         bits
     }
 
-    /// Marks in `bits` the samples inside the hull that `prim` covers, grown by `grow`,
-    /// testing only those within its box.
-    pub(crate) fn mark(&self, bits: &mut [u64], prim: &Prim, grow: f64, max_error: i32) {
-        if self.inside_count == 0 {
-            return;
+    /// [`CoverGrid::new`] with, for each sample, how many of `pads` cover it, so a footprint
+    /// that keeps its pads' shapes can count pads in and out with
+    /// [`CoverGrid::count`] and [`CoverGrid::with_counts`].
+    pub(crate) fn new_counted<'a>(
+        hull: &[P],
+        pads: impl IntoIterator<Item = &'a Prim>,
+        texts: Vec<Prim>,
+        max_error: i32,
+    ) -> (CoverGrid, Vec<u32>) {
+        let mut grid = CoverGrid::new(hull, [], texts, max_error);
+        let mut counts = vec![0; COVER_SAMPLES * COVER_SAMPLES];
+        for prim in pads {
+            grid.count(&mut counts, prim, true, max_error);
         }
-        let Some(b) = prim.bbox(max_error) else {
+        if !grid.inside.is_empty() {
+            grid.pads = covered(&counts);
+        }
+        (grid, counts)
+    }
+
+    /// The grid of the same hull with `texts`, its pads covering the samples whose count in
+    /// `counts` is above zero.
+    pub(crate) fn with_counts(&self, counts: &[u32], texts: Vec<Prim>) -> CoverGrid {
+        CoverGrid {
+            origin: self.origin,
+            step: self.step,
+            inside: self.inside.clone(),
+            inside_count: self.inside_count,
+            pads: if self.inside.is_empty() {
+                Vec::new()
+            } else {
+                covered(counts)
+            },
+            texts,
+        }
+    }
+
+    /// Adds one to the count of each sample inside the hull that the pad's `prim` covers, or
+    /// with `add` false takes one away.
+    pub(crate) fn count(&self, counts: &mut [u32], prim: &Prim, add: bool, max_error: i32) {
+        let Some(((i0, i1), (j0, j1))) = self.samples_within(prim, 0.0, max_error) else {
             return;
         };
+        for j in j0..j1 {
+            for i in i0..i1 {
+                let bit = j * COVER_SAMPLES + i;
+                let (w, m) = (bit / 64, 1u64 << (bit % 64));
+                if self.inside[w] & m == 0 {
+                    continue;
+                }
+                let q = (
+                    self.origin.0 + self.step.0 * (i as f64 + 0.5),
+                    self.origin.1 + self.step.1 * (j as f64 + 0.5),
+                );
+                if prim.hit(q, 0.0) {
+                    counts[bit] = if add {
+                        counts[bit] + 1
+                    } else {
+                        counts[bit].saturating_sub(1)
+                    };
+                }
+            }
+        }
+    }
+
+    /// The samples whose centres lie within `prim`'s box grown by `grow`, as half-open column
+    /// and row ranges; `None` when there are none to test.
+    fn samples_within(
+        &self,
+        prim: &Prim,
+        grow: f64,
+        max_error: i32,
+    ) -> Option<((usize, usize), (usize, usize))> {
+        if self.inside_count == 0 {
+            return None;
+        }
+        let b = prim.bbox(max_error)?;
         // A text's box grows along its own axes, so its corners reach further than `grow`.
         let reach = grow * std::f64::consts::SQRT_2;
-        // The samples whose centres lie within the box, as a half-open index range.
         let last = COVER_SAMPLES as f64;
         let range = |lo: f64, hi: f64, o: f64, d: f64| -> (usize, usize) {
             if d <= 0.0 {
@@ -687,8 +754,18 @@ impl CoverGrid {
             let z = ((hi + reach - o) / d - 0.5).floor().clamp(-1.0, last - 1.0) + 1.0;
             (a as usize, z as usize)
         };
-        let (i0, i1) = range(b[0], b[2], self.origin.0, self.step.0);
-        let (j0, j1) = range(b[1], b[3], self.origin.1, self.step.1);
+        Some((
+            range(b[0], b[2], self.origin.0, self.step.0),
+            range(b[1], b[3], self.origin.1, self.step.1),
+        ))
+    }
+
+    /// Marks in `bits` the samples inside the hull that `prim` covers, grown by `grow`,
+    /// testing only those within its box.
+    pub(crate) fn mark(&self, bits: &mut [u64], prim: &Prim, grow: f64, max_error: i32) {
+        let Some(((i0, i1), (j0, j1))) = self.samples_within(prim, grow, max_error) else {
+            return;
+        };
         for j in j0..j1 {
             for i in i0..i1 {
                 let bit = j * COVER_SAMPLES + i;
@@ -706,6 +783,15 @@ impl CoverGrid {
             }
         }
     }
+}
+
+/// One bit a sample, row by row: set where `counts` is above zero.
+fn covered(counts: &[u32]) -> Vec<u64> {
+    let mut bits = vec![0u64; counts.len().div_ceil(64)];
+    for (bit, _) in counts.iter().enumerate().filter(|(_, c)| **c > 0) {
+        bits[bit / 64] |= 1 << (bit % 64);
+    }
+    bits
 }
 
 /// The silk layer of an item `GuessSelectionCandidates` prefers on silkscreen: text, a text
