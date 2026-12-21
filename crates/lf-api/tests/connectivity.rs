@@ -941,6 +941,18 @@ fn assert_fresh(ws: &Workspace, what: &str) {
         "{what}: the nodes are not in a fresh build's order"
     );
     assert_same(&engine, &fresh, board(ws), what);
+    let inspector = doc(ws).inspector();
+    let fresh = lf_inspect::Inspector::with_text_variables(
+        board(ws),
+        doc(ws).connectivity().flashing(),
+        inspector.net_settings().clone(),
+        inspector.text_variables().clone(),
+    );
+    let differences = inspector.differences(&fresh);
+    assert!(
+        differences.is_empty(),
+        "{what}: the query index is not a fresh build's: {differences:?}"
+    );
 }
 
 /// The pads of a footprint by number, in the footprint's order.
@@ -967,11 +979,11 @@ fn delete_pad(ws: &mut Workspace, pad: &str) {
 }
 
 /// Deleting a pad of U1, VCU118's largest footprint, follows only that pad, and so do its undo
-/// and redo; the engine stays a fresh build's. A pad put back between pads whose ranks an
-/// earlier delete left apart from their places is followed with its whole footprint, so no two
-/// pads tie. A pad of a small footprint is followed the same way.
+/// and redo; the engine and the query index stay a fresh build's. A pad put back between pads
+/// whose ranks an earlier delete left apart from their places is followed with its whole
+/// footprint, so no two pads tie. A pad of a small footprint is followed the same way.
 #[test]
-fn a_pad_deleted_alone_leaves_the_engine_a_fresh_builds() {
+fn a_pad_deleted_alone_leaves_the_engine_and_index_a_fresh_builds() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(VCU118);
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-api-connectivity/pad");

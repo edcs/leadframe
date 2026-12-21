@@ -560,7 +560,12 @@ impl CoverGrid {
     }
 
     /// The samples of `hull`, with `pads` marked.
-    pub(crate) fn new(hull: &[P], pads: &[Prim], texts: Vec<Prim>, max_error: i32) -> CoverGrid {
+    pub(crate) fn new<'a>(
+        hull: &[P],
+        pads: impl IntoIterator<Item = &'a Prim>,
+        texts: Vec<Prim>,
+        max_error: i32,
+    ) -> CoverGrid {
         let words = (COVER_SAMPLES * COVER_SAMPLES).div_ceil(64);
         if hull.len() < 3 {
             return CoverGrid::default();
