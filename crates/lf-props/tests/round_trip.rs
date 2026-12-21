@@ -2542,11 +2542,7 @@ fn a_shape_point_in_a_rotated_footprint_reads_back_within_a_nanometre() {
         &board,
         |i| matches!(i, BoardItem::Shape(s) if s.kind == ShapeKind::Segment),
     );
-    let owner = board
-        .owner_of(&id)
-        .map(|o| (o,))
-        .expect("the segment is in a footprint")
-        .0;
+    let owner = board.owner_of(&id).expect("the segment is in a footprint");
     board
         .set_footprint_orientation(&owner, lf_geom::EdaAngle::from_degrees(33.0))
         .expect("the footprint turns");
