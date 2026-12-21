@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 use lf_board::{Board, BoardChild, BoardItem, ItemId, Kiid};
+use rustc_hash::FxHashSet;
 
 /// Who made a commit. In JSON it is tagged by `kind`: `{"kind": "agent", "client": "..."}`.
 #[derive(
@@ -527,7 +528,7 @@ fn check(
     for change in &commit.changes {
         if let Some(after) = &change.after {
             let listed = Board::referenced_ids(after);
-            let before: HashSet<ItemId> = change
+            let before: FxHashSet<ItemId> = change
                 .before
                 .as_ref()
                 .map(Board::referenced_ids)
@@ -572,8 +573,19 @@ fn check(
     for change in &commit.changes {
         if let Some(before) = &change.before {
             // An item that was owned isn't in `children`, and a commit puts only added items
-            // there, so one that nothing lists now is orphaned.
+            // there, so one that nothing lists now is orphaned. One the item still lists is
+            // listed.
+            let kept: FxHashSet<ItemId> = change
+                .after
+                .as_ref()
+                .map(Board::referenced_ids)
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
             for id in Board::referenced_ids(before) {
+                if kept.contains(&id) {
+                    continue;
+                }
                 if board.item(&id).is_some() && index.listed_by(&id).is_empty() {
                     return Err(CommitError::Orphaned {
                         id,
