@@ -725,25 +725,49 @@ fn pad_geometry(
     let set = pad.layer_set();
     let copper = LayerSet(set.0 & LayerSet::all_cu_mask().0).seq();
     // A pad with no copper (an aperture pad) has its front copper shape on its own layers.
-    let layers: Vec<(PcbLayerId, Vec<PcbLayerId>)> = if copper.is_empty() {
-        vec![(PcbLayerId::F_CU, set.seq())]
+    let layers: Vec<(PcbLayerId, Option<PcbLayerId>)> = if copper.is_empty() {
+        vec![(PcbLayerId::F_CU, None)]
     } else {
         copper
             .iter()
             .filter(|l| pad.attribute() != PadAttrib::Pth || has_copper(**l))
-            .map(|l| (*l, vec![*l]))
+            .map(|l| (*l, Some(*l)))
             .collect()
     };
+    let add_names = |to: &mut Vec<String>, named: Option<PcbLayerId>| match named {
+        Some(layer) => to.push(layer.name()),
+        None => to.extend(set.seq().iter().map(|l| l.name())),
+    };
     let mut shapes: Vec<PadLayerShape> = Vec::new();
-    for (layer, names) in layers {
-        let polygons = pad_polygons(ctx, pad, layer, t);
-        let names: Vec<String> = names.iter().map(|l| l.name()).collect();
+    // `PAD::GetEffectivePolygon` keeps one shape per `EffectiveLayerFor`, so layers that read
+    // the same padstack entry share one: a normal padstack has a single shape for every layer.
+    let mut by_entry: Vec<(PcbLayerId, Vec<Vec<PointMm>>)> = Vec::new();
+    let mut last_entry = None;
+    for (layer, named) in layers {
+        let entry = pad.padstack.effective_layer_for(layer);
+        // The layer before read the same entry, so its shape, the last, is this one's.
+        if last_entry == Some(entry)
+            && let Some(last) = shapes.last_mut()
+        {
+            add_names(&mut last.layers, named);
+            continue;
+        }
+        last_entry = Some(entry);
+        let polygons = match by_entry.iter().find(|(e, _)| *e == entry) {
+            Some((_, polygons)) => polygons.clone(),
+            None => {
+                let polygons = pad_polygons(ctx, pad, layer, t);
+                by_entry.push((entry, polygons.clone()));
+                polygons
+            }
+        };
         match shapes.last_mut() {
-            Some(last) if last.polygons == polygons => last.layers.extend(names),
-            _ => shapes.push(PadLayerShape {
-                layers: names,
-                polygons,
-            }),
+            Some(last) if last.polygons == polygons => add_names(&mut last.layers, named),
+            _ => {
+                let mut layers = Vec::new();
+                add_names(&mut layers, named);
+                shapes.push(PadLayerShape { layers, polygons });
+            }
         }
     }
 
