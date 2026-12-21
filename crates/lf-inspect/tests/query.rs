@@ -728,7 +728,8 @@ fn a_large_footprints_pads_changed_alone_keep_the_index_a_fresh_builds() {
 
 /// U1's pads are counted in and out of its coverage samples while its hull stays, so the
 /// samples a pad covers follow it: pads in the middle of U1 made large, removed and put back,
-/// moved and made small again leave the index as a fresh build is.
+/// moved and made small again leave the index as a fresh build is, as do pads swapped in its
+/// list.
 #[test]
 fn a_large_footprints_coverage_follows_its_middle_pads() {
     let path = concat!(
@@ -825,6 +826,14 @@ fn a_large_footprints_coverage_follows_its_middle_pads() {
     }
     inspector.update(&board, &flashing, &large);
     check(&inspector, &board, "middle pads made small again");
+
+    // Two pads swapped in U1's list, near each other and far apart: the visit order follows.
+    let half = pads.len() / 2;
+    for (a, b) in [(half, half + 1), (1, pads.len() - 2)] {
+        footprint(&mut board, &fp_id).pads.swap(a, b);
+        inspector.update(&board, &flashing, &[fp_id]);
+        check(&inspector, &board, "two pads swapped in the list");
+    }
 }
 
 /// A field of U1 that reads a pad (`${NET_NAME(n)}`, `${SHORT_NET_NAME(n)}`, `${PIN_NAME(n)}`)
