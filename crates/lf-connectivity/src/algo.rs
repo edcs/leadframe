@@ -1308,16 +1308,17 @@ impl Algo {
         let added = &followed.added;
         let is_added: FxHashMap<u32, usize> = (0..).zip(added).map(|(i, n)| (*n, i)).collect();
         let rank = |n: u32| self.nodes[n as usize].rank;
-        let mut pairs: Vec<(u32, u32)> = Vec::new();
         let tree = self.tree.for_queries(added.len());
-        for a in added {
-            tree.query(&self.nodes[*a as usize], &mut |c| {
-                if c != *a && (!is_added.contains_key(&c) || rank(c) < rank(*a)) {
-                    let (x, y) = if rank(c) < rank(*a) { (c, *a) } else { (*a, c) };
-                    pairs.push((x, y));
-                }
-            });
-        }
+        let mut pairs: Vec<(u32, u32)> = in_blocks(threads, added.len(), |range, pairs| {
+            for a in &added[range] {
+                tree.query(&self.nodes[*a as usize], &mut |c| {
+                    if c != *a && (!is_added.contains_key(&c) || rank(c) < rank(*a)) {
+                        let (x, y) = if rank(c) < rank(*a) { (c, *a) } else { (*a, c) };
+                        pairs.push((x, y));
+                    }
+                });
+            }
+        });
         pairs.sort_unstable_by_key(|(x, y)| (rank(*y), rank(*x)));
         pairs.dedup();
 
