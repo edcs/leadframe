@@ -203,3 +203,60 @@ fn a_footprints_text_is_a_fresh_writes_after_every_edit() {
     assert_eq!(delete["changed"][0]["kind"], "footprint", "{delete}");
     undo(&mut ws);
 }
+
+/// U1 of VCU118 is large enough that a change to it is written while the query index follows,
+/// on threads of their own. Turning it, deleting one of its pads, and their undo and redo each
+/// give a fresh write's text and leave the index a fresh build's.
+#[test]
+fn a_large_footprint_written_beside_the_index_matches_fresh_builds() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0");
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-api-footprint-text/large");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = "8851_HW-U1-VCU118_REV2-0_071417";
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        std::fs::copy(
+            source.join(format!("{name}.{ext}")),
+            dir.join(format!("{name}.{ext}")),
+        )
+        .unwrap();
+    }
+    let mut ws = Workspace::new(dir);
+    edit(
+        &mut ws,
+        json!({"command": "open_board", "path": format!("{name}.kicad_pcb")}),
+    );
+    let fresh_index = |ws: &Workspace, what: &str| {
+        let doc = &ws.documents()[0];
+        let inspector = doc.inspector();
+        let fresh = lf_inspect::Inspector::with_text_variables(
+            &doc.board,
+            doc.connectivity().flashing(),
+            inspector.net_settings().clone(),
+            inspector.text_variables().clone(),
+        );
+        let differences = inspector.differences(&fresh);
+        assert!(
+            differences.is_empty(),
+            "{what}: the query index is not a fresh build's: {differences:?}"
+        );
+    };
+
+    set(&mut ws, "U1", json!({"Orientation": 33}));
+    fresh_index(&ws, "U1 turned");
+    edit(
+        &mut ws,
+        json!({"command": "delete_items", "ids": ["U1.A3"]}),
+    );
+    fresh_index(&ws, "U1.A3 deleted");
+    undo(&mut ws);
+    fresh_index(&ws, "U1.A3 put back");
+    undo(&mut ws);
+    fresh_index(&ws, "U1 turned back");
+    redo(&mut ws);
+    fresh_index(&ws, "U1 turned again");
+    redo(&mut ws);
+    fresh_index(&ws, "U1.A3 deleted again");
+}

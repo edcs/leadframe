@@ -304,6 +304,16 @@ impl Document {
     /// Brings the query index up to date after the items `ids` changed on the board. While it
     /// is still building, the IDs wait for it.
     pub(crate) fn index_changed(&mut self, ids: &[ItemId]) {
+        if self.index_to_update(ids)
+            && let Some(inspector) = self.index.ready.get_mut()
+        {
+            inspector.update(&self.board, self.connectivity.flashing(), ids);
+        }
+    }
+
+    /// True when the query index is ready for the items `ids` that changed on the board. While
+    /// it is still building, the IDs wait for it, and this is false.
+    fn index_to_update(&mut self, ids: &[ItemId]) -> bool {
         if self.index.ready.get().is_none() {
             let building = self
                 .index
@@ -314,25 +324,60 @@ impl Document {
                 && !building.thread.is_finished()
             {
                 building.changed.extend_from_slice(ids);
-                return;
+                return false;
             }
             // Built, or never to be: collect it now, so changes don't pile up.
             self.inspector();
         }
-        if let Some(inspector) = self.index.ready.get_mut() {
-            inspector.update(&self.board, self.connectivity.flashing(), ids);
+        true
+    }
+
+    /// After `changes` went onto the board and the engine followed them: marks the zones they
+    /// leave stale and brings the query index up to date for the items `ids`, while `write`
+    /// puts the change set's text together. For large changes the three run side by side, as
+    /// none changes the board or reads what another changes.
+    pub(crate) fn settle<T: Send>(
+        &mut self,
+        changes: &[Change],
+        ids: &[ItemId],
+        write: impl FnOnce(&mut FootprintTexts, &Board) -> T + Send,
+    ) -> T {
+        let index_ready = self.index_to_update(ids);
+        let Document {
+            board,
+            connectivity,
+            index,
+            stale_zones,
+            zones,
+            footprint_texts,
+            ..
+        } = self;
+        let board = &*board;
+        let flashing = connectivity.flashing();
+        let inspector = index_ready.then(|| index.ready.get_mut()).flatten();
+        let mut stale = move || mark_stale(stale_zones, zones, board, changes);
+        let index = move || {
+            if let Some(inspector) = inspector {
+                inspector.update(board, flashing, ids);
+            }
+        };
+        let write = || write(footprint_texts, board);
+        if cfg!(target_arch = "wasm32") || work_of(changes) < SIDE_BY_SIDE_FROM {
+            stale();
+            index();
+            return write();
         }
-    }
-
-    /// Marks the zones whose fills `changes`, just applied to the board, leave stale.
-    pub(crate) fn mark_stale_zones(&mut self, changes: &[Change]) {
-        mark_stale(&mut self.stale_zones, &mut self.zones, &self.board, changes);
-    }
-
-    /// Marks the zones whose fills the latest commit in the history leaves stale, for a redo.
-    pub(crate) fn mark_stale_zones_of_latest(&mut self) {
-        let changes = self.history.latest().map_or(&[][..], |c| &c.changes);
-        mark_stale(&mut self.stale_zones, &mut self.zones, &self.board, changes);
+        std::thread::scope(|scope| {
+            let written = scope.spawn(write);
+            let marked = scope.spawn(stale);
+            index();
+            marked
+                .join()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e));
+            written
+                .join()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e))
+        })
     }
 
     /// The board's revision.
@@ -427,6 +472,31 @@ fn mark_stale(
 ) {
     stale_zones::follow_zones(zones, board, changes);
     stale.extend(stale_zones::damaged_zones(board, zones, changes));
+}
+
+/// From this much work on, a commit's change-set text is written and its stale zones are found
+/// on threads of their own while the query index follows. Below it, the threads would cost more
+/// than they save.
+const SIDE_BY_SIDE_FROM: usize = 128;
+
+/// The work `changes` make for the index and the change set's text: one for each item, and
+/// one more for each child of a footprint, which is written and indexed with it.
+fn work_of(changes: &[Change]) -> usize {
+    changes
+        .iter()
+        .map(|c| match c.after.as_ref().or(c.before.as_ref()) {
+            Some(BoardItem::Footprint(fp)) => {
+                1 + fp.fields.len()
+                    + fp.drawings.len()
+                    + fp.pads.len()
+                    + fp.zones.len()
+                    + fp.points.len()
+                    + fp.groups.len()
+                    + fp.constraints.len()
+            }
+            _ => 1,
+        })
+        .sum()
 }
 
 /// The threads the connectivity engine is built on when a board opens. More make opening VCU118
