@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/board_commit.cpp (BOARD_COMMIT::propagateDamage, and its calls in BOARD_COMMIT::Push) @ 2608f6001b
-// Deliberate differences: KiCad works out the zones an edit damages only to refill them, and only with automatic refill on (off by default); Leadframe never refills, so it always works them out and marks their fills stale. The named-zone rule areas KiCad collects for DRC are left out, as there is no DRC. An item has a box here only when `lf_board::bounding_box` gives one, or it is a zone: a text, text box, dimension, footprint or group damages nothing itself, only through its children. KiCad's undo and redo (`PutDataInPreviousState`) find no damaged zones; here they do, as for any commit, so a redo marks what its edit marked and an undo marks the zones near what it puts back.
+// Deliberate differences: KiCad works out the zones an edit damages only to refill them, and only with automatic refill on (off by default); Leadframe never refills, so it always works them out and marks their fills stale. The named-zone rule areas KiCad collects for DRC are left out, as there is no DRC. An item has a box here only when `lf_board::bounding_box` gives one, or it is a zone: a text, text box, dimension, footprint or group damages nothing itself, only through its children. The items whose net an edit spreads to, which `BOARD_COMMIT::Push` adds to the commit after it has worked out the damage, damage zones here as the edit's own items do: a zone's fill near copper whose net changed is out of date too. KiCad's undo and redo (`PutDataInPreviousState`) find no damaged zones; here they do, as for any commit, so a redo marks what its edit marked and an undo marks the zones near what it puts back.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The zones whose fills an edit leaves stale: those it changed, and those on a layer of copper
@@ -168,6 +168,11 @@ impl<'a> Walk<'a> {
         }
         let bbox = match item {
             BoardItem::Zone(zone) => zone_box(zone, fp),
+            // A footprint's shape is stored in the library frame, which `bounding_box` keeps.
+            BoardItem::Shape(_) => bounding_box(self.board, item, None).and_then(|b| match fp {
+                Some(fp) => placed_box(&b, fp),
+                None => Some(b),
+            }),
             _ => bounding_box(self.board, item, fp),
         };
         let Some(bbox) = bbox else {
@@ -222,9 +227,22 @@ fn footprint_of<'a>(board: &'a Board, id: &ItemId) -> Option<&'a Footprint> {
 /// stored in the library frame, so `fp` places it.
 fn zone_box(zone: &Zone, fp: Option<&Footprint>) -> Option<Box2I> {
     let place = |p: Vector2I| fp.map_or(p, |fp| fp.transform.apply(p));
+    points_box(zone.vertices().map(place))
+}
+
+/// The board-frame box round a library-frame box of one of `fp`'s children: the box of its
+/// placed corners, which holds the child however the footprint is turned or scaled.
+fn placed_box(b: &Box2I, fp: &Footprint) -> Option<Box2I> {
+    let (s, e) = (b.origin, b.end());
+    let corners = [s, Vector2I::new(e.x, s.y), e, Vector2I::new(s.x, e.y)];
+    points_box(corners.into_iter().map(|p| fp.transform.apply(p)))
+}
+
+/// The box round `points`; `None` when there are none.
+fn points_box(points: impl Iterator<Item = Vector2I>) -> Option<Box2I> {
     let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
     let mut any = false;
-    for p in zone.vertices().map(place) {
+    for p in points {
         any = true;
         x0 = x0.min(p.x);
         y0 = y0.min(p.y);

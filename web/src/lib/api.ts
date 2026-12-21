@@ -1214,7 +1214,7 @@ export type ItemDetail = {
    */
   copper_layers?: string[] | null;
   /**
-   * For a zone, true when a property the fill depends on, or copper on one of its layers near it, changed after the fill was made: the fill shown is the old one until the zone is filled again. Never saved to the file.
+   * For a zone, true when a property the fill depends on, or a pad, track, via, shape or zone on one of its layers near it, changed after the fill was made: the fill shown is the old one until the zone is filled again. Never saved to the file.
    */
   fill_stale?: boolean | null;
   footprint?: FootprintDetail | null;
