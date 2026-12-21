@@ -41,7 +41,8 @@ pub struct BoardIndex {
 impl BoardIndex {
     fn build(board: &Board) -> BoardIndex {
         let mut index = BoardIndex::default();
-        for (id, item) in board.arena().iter() {
+        // Each list is kept sorted, so the order the items are met in doesn't show.
+        for (id, item) in board.arena().iter_unordered() {
             index.link(id, item);
         }
         for child in &board.children {

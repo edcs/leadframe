@@ -117,6 +117,12 @@ impl Arena {
             .filter_map(|id| self.items.get(id).map(|item| (id, item)))
     }
 
+    /// Every item, in no set order: for a walk whose result doesn't depend on the order, as
+    /// building an index of sorted lists doesn't. It reads the items where they lie.
+    pub(crate) fn iter_unordered(&self) -> impl Iterator<Item = (&ItemId, &BoardItem)> {
+        self.items.iter()
+    }
+
     /// The first free ID at or after `id`, stepping with `KIID::Increment` as KiCad does when
     /// it needs a deterministic replacement for a duplicate.
     pub fn free_id(&self, mut id: ItemId) -> ItemId {
