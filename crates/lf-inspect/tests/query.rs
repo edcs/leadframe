@@ -725,3 +725,77 @@ fn a_large_footprints_pads_changed_alone_keep_the_index_a_fresh_builds() {
     inspector.update(&board, &flashing, &[pad]);
     check(&inspector, &board, "a pad moved after the footprint");
 }
+
+/// A field of U1 that reads a pad (`${NET_NAME(n)}`, `${SHORT_NET_NAME(n)}`, `${PIN_NAME(n)}`)
+/// is laid out again when only that pad changes: deleted, restored, or given another net or
+/// pin function. The index stays a fresh build's after each.
+#[test]
+fn a_large_footprints_field_that_reads_a_pad_follows_the_pad() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb"
+    );
+    let text = std::fs::read_to_string(path).expect("VCU118 is in vendor/kicad");
+    let mut board = lf_pcb_io::read_board(&text).expect("VCU118 reads");
+    let flashing = lf_board::Flashing::default();
+    let (fp_id, pads, fields) = board
+        .footprints()
+        .max_by_key(|(_, fp)| fp.pads.len())
+        .map(|(id, fp)| (*id, fp.pads.clone(), fp.fields.clone()))
+        .unwrap();
+    let pad = pads[pads.len() / 2];
+    let number = match board.item(&pad) {
+        Some(BoardItem::Pad(p)) => p.number.clone(),
+        _ => panic!("a pad"),
+    };
+    // The Value field, visible, reads the pad three ways.
+    let field = fields[1];
+    match board.item_mut(&field) {
+        Some(BoardItem::Field(f)) => {
+            f.text.text.text = format!(
+                "${{NET_NAME({number})}} ${{SHORT_NET_NAME({number})}} ${{PIN_NAME({number})}}"
+            );
+            f.text.text.visible = true;
+        }
+        _ => panic!("a field"),
+    }
+    let mut inspector = Inspector::new(&board, NetSettings::default());
+    let check = |inspector: &Inspector, board: &Board, what: &str| {
+        let fresh = Inspector::new(board, NetSettings::default());
+        let differences = inspector.differences(&fresh);
+        assert!(differences.is_empty(), "{what}: {differences:?}");
+    };
+    fn footprint<'a>(board: &'a mut Board, id: &ItemId) -> &'a mut lf_board::Footprint {
+        match board.item_mut(id) {
+            Some(BoardItem::Footprint(fp)) => fp,
+            _ => panic!("the footprint"),
+        }
+    }
+    fn set_pad(board: &mut Board, pad: &ItemId, f: impl FnOnce(&mut lf_board::Pad)) {
+        match board.item_mut(pad) {
+            Some(BoardItem::Pad(p)) => f(p),
+            _ => panic!("a pad"),
+        }
+    }
+
+    let at = pads.len() / 2;
+    footprint(&mut board, &fp_id).pads.remove(at);
+    let item = board.remove_owned_item(&pad).unwrap();
+    inspector.update(&board, &flashing, &[pad, fp_id]);
+    check(&inspector, &board, "the pad deleted");
+    board.add_owned_item(pad, item).unwrap();
+    footprint(&mut board, &fp_id).pads.insert(at, pad);
+    inspector.update(&board, &flashing, &[pad, fp_id]);
+    check(&inspector, &board, "the pad restored");
+
+    set_pad(&mut board, &pad, |p| {
+        p.net = Some("/A/MUCH/LONGER/NET/NAME/THAN/BEFORE".into())
+    });
+    inspector.update(&board, &flashing, &[pad]);
+    check(&inspector, &board, "the pad's net changed");
+    set_pad(&mut board, &pad, |p| {
+        p.pin_function = "A_PIN_FUNCTION_OF_SOME_LENGTH".into()
+    });
+    inspector.update(&board, &flashing, &[pad]);
+    check(&inspector, &board, "the pad's pin function changed");
+}

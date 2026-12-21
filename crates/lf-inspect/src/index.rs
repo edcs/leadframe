@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/board.cpp (BOARD::Visit), pcbnew/footprint.cpp (FOOTPRINT::Visit, FOOTPRINT::GetBoundingBox, FOOTPRINT::GetBoundingHull, FOOTPRINT::IsOnLayer), pcbnew/collectors.cpp (GENERAL_COLLECTOR::AllBoardItems), pcbnew/pcb_drill_map.cpp (PCB_DRILL_MAP::GetBoundingBox, for the grid), pcbnew/pcb_track.cpp and pcbnew/pad.cpp (ViewBBox's drill symbols) @ 2608f6001b
-// Deliberate differences: KiCad walks the whole board for every hit test; here an `Inspector` keeps each item's bounding box in a uniform grid, and the order `BOARD::Visit` reaches items in with `AllBoardItems`, and both are updated by the IDs a change touched. Constraints, which `AllBoardItems` doesn't scan, come last in their footprint's and the board's lists, for `find`. A footprint's bounding box includes every visible field, since the viewer's layer visibility isn't known here. Its hull is built from each child's shape points, a stroke's width added as eight points around each point and a circle as sixteen, rather than from `TransformShapeToPolygon` at `ARC_LOW_DEF`; text contributes its box. A child edit rebuilds its whole footprint, except that a footprint of 128 children or more keeps each child's shape, so an edit that only adds, removes or changes pads computes those pads again and gathers the hull and coverage from the kept shapes, giving what a rebuild gives. Text that reads another footprint (`${REF:TOKEN}`) or the board's title block keeps its old box until it, or its footprint, changes. Groups and generators have no box of their own here: `find` takes the box around their members when it reports them. A drill map is held in the grid over its outline and its marks, and placed again when a via or a footprint changes rather than when the board's drill generation does. A view box is a via's or pad's box grown over its drill marks, without the clearance KiCad adds.
+// Deliberate differences: KiCad walks the whole board for every hit test; here an `Inspector` keeps each item's bounding box in a uniform grid, and the order `BOARD::Visit` reaches items in with `AllBoardItems`, and both are updated by the IDs a change touched. Constraints, which `AllBoardItems` doesn't scan, come last in their footprint's and the board's lists, for `find`. A footprint's bounding box includes every visible field, since the viewer's layer visibility isn't known here. Its hull is built from each child's shape points, a stroke's width added as eight points around each point and a circle as sixteen, rather than from `TransformShapeToPolygon` at `ARC_LOW_DEF`; text contributes its box. A child edit rebuilds its whole footprint, except that a footprint of 128 children or more keeps each child's shape, so an edit that only adds, removes or changes pads computes those pads and the footprint's texts (which can read a pad's net or pin) again and gathers the hull and coverage from the kept shapes, giving what a rebuild gives. Text that reads another footprint (`${REF:TOKEN}`) or the board's title block keeps its old box until it, or its footprint, changes. Groups and generators have no box of their own here: `find` takes the box around their members when it reports them. A drill map is held in the grid over its outline and its marks, and placed again when a via or a footprint changes rather than when the board's drill generation does. A view box is a via's or pad's box grown over its drill marks, without the clearance KiCad adds.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The `Inspector`: the query core's index of a board. It keeps each item's bounding box in a
@@ -607,7 +607,25 @@ impl Inspector {
             Some(item) => matches!(item, BoardItem::Pad(_)),
             None => self.entries.get(id).is_some_and(|e| e.kind == "pad"),
         };
-        (redo.iter().all(is_pad) && went.iter().all(is_pad)).then_some((redo, went))
+        if !(redo.iter().all(is_pad) && went.iter().all(is_pad)) {
+            return None;
+        }
+        // A text can read a pad (`${NET_NAME(n)}`, `${SHORT_NET_NAME(n)}`, `${PIN_NAME(n)}`),
+        // so every child that shows text is laid out again with the pads: a footprint has few.
+        redo.extend(now.iter().filter(|id| {
+            matches!(
+                board.item(id),
+                Some(
+                    BoardItem::Text(_)
+                        | BoardItem::Field(_)
+                        | BoardItem::TextBox(_)
+                        | BoardItem::Table(_)
+                        | BoardItem::Dimension(_)
+                        | BoardItem::Barcode(_)
+                )
+            )
+        }));
+        Some((redo, went))
     }
 
     /// Takes the children `went` out of the visit order and puts those the footprint gained in
