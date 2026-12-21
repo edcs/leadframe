@@ -1381,6 +1381,7 @@ impl Inspector {
             }
             _ => {
                 kept = None;
+                computed.reserve(children.len());
                 for id in &children {
                     let shape = self.child_shape(board, page, fp_id, fp, id, max_error);
                     computed.insert(*id, shape);
@@ -1541,7 +1542,7 @@ impl Inspector {
         max_error: i32,
     ) -> ChildShape {
         let prims = self.compute_entry(board, page, id, Some(fp_id));
-        let mut hull = Vec::new();
+        let mut hull = Vec::with_capacity(32);
         let hull_from_prims = match board.item(id) {
             Some(BoardItem::Pad(_)) => true,
             Some(BoardItem::ReferenceImage(_)) => false,
@@ -1734,9 +1735,10 @@ fn point_order(a: &P, b: &P) -> std::cmp::Ordering {
 }
 
 /// The points sorted as [`convex_hull`] sorts them. Points that sort the same are the same to
-/// the bit, so the order they came in doesn't show.
+/// the bit, so the order they came in doesn't show, and an unstable sort gives what a stable
+/// one does.
 fn sorted_points(mut points: Vec<P>) -> Vec<P> {
-    points.sort_by(point_order);
+    points.sort_unstable_by(point_order);
     points
 }
 
@@ -2023,7 +2025,10 @@ mod tests {
     #[test]
     fn the_hull_is_the_one_first_written() {
         for set in awkward_point_sets() {
+            let mut stable = set.clone();
+            stable.sort_by(point_order);
             let sorted = sorted_points(set);
+            assert_eq!(bits(&sorted), bits(&stable));
             assert_eq!(
                 bits(&hull_of_sorted(&sorted)),
                 bits(&reference_hull(&sorted)),
