@@ -189,6 +189,8 @@ struct Ctx<'a> {
     frame: &'a ResolvedFrame,
     max_error: i32,
     variables: &'a BTreeMap<String, String>,
+    /// Whether a pad's shapes name their layers. Hit testing reads only the shapes.
+    names: bool,
 }
 
 impl Ctx<'_> {
@@ -263,6 +265,7 @@ pub fn item_geometry(
         opts,
         &BTreeMap::new(),
         &Flashing::default(),
+        true,
     )
 }
 
@@ -341,6 +344,28 @@ pub(crate) fn geometry_with_flashing(
         opts,
         variables,
         flashing,
+        true,
+    )
+}
+
+/// [`item_geometry_with_variables`] for hit testing: a pad's shapes don't name their layers,
+/// which hit testing doesn't read; all else is the same.
+pub(crate) fn geometry_for_prims(
+    board: &Board,
+    id: &ItemId,
+    owner: Option<&ItemId>,
+    frame: &ResolvedFrame,
+    variables: &BTreeMap<String, String>,
+) -> Option<Geometry> {
+    geometry_of(
+        board,
+        id,
+        footprint(board, owner),
+        frame,
+        &GeometryOptions::default(),
+        variables,
+        &Flashing::default(),
+        false,
     )
 }
 
@@ -352,6 +377,7 @@ fn footprint<'a>(board: &'a Board, owner: Option<&ItemId>) -> Option<&'a Footpri
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn geometry_of(
     board: &Board,
     id: &ItemId,
@@ -360,6 +386,7 @@ fn geometry_of(
     opts: &GeometryOptions,
     variables: &BTreeMap<String, String>,
     flashing: &Flashing,
+    names: bool,
 ) -> Option<Geometry> {
     let item = board.item(id)?;
     let ctx = Ctx {
@@ -367,6 +394,7 @@ fn geometry_of(
         frame,
         max_error: board.design_settings.legacy.max_error.max(1),
         variables,
+        names,
     };
     let t = fp.map(|f| &f.transform);
     Some(match item {
@@ -735,6 +763,7 @@ fn pad_geometry(
             .collect()
     };
     let add_names = |to: &mut Vec<String>, named: Option<PcbLayerId>| match named {
+        _ if !ctx.names => {}
         Some(layer) => to.push(layer.name()),
         None => to.extend(set.seq().iter().map(|l| l.name())),
     };
