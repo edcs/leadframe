@@ -1,4 +1,4 @@
-demos/pic_programmer/pic_programmer.kicad_pcb 43bef1d9eb668221
+demos/pic_programmer/pic_programmer.kicad_pcb cb45a40c09ba5c3f
 demos/constraints/constraints.kicad_pcb 81916ebc5f18f4b9
 qa/data/pcbnew/api_kitchen_sink.kicad_pcb 0e5e29be4619cba1
 qa/data/pcbnew/padstacks.kicad_pcb e92dea39a0cef8aa

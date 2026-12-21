@@ -14,31 +14,32 @@ use crate::value::{PropValue, as_bool, optional_length, optional_length_iu};
 const CLASS: &str = "PCB_SHAPE";
 const TECH_LAYERS: &str = "Technical Layers";
 
-fn kind(item: &BoardItem) -> Option<ShapeKind> {
-    eda_shape::shape(item).map(|s| s.kind)
+/// The shape as the board has it (`eda_shape::board_kind`).
+fn kind(board: &Board, id: &ItemId, item: &BoardItem) -> Option<ShapeKind> {
+    eda_shape::board_kind(board, id, item)
 }
 
 /// `isPolygonOrEllipse`, `PCB_SHAPE`'s override of `Position X` and `Position Y`.
-fn is_polygon_or_ellipse(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+fn is_polygon_or_ellipse(board: &Board, id: &ItemId, item: &BoardItem) -> bool {
     matches!(
-        kind(item),
+        kind(board, id, item),
         Some(ShapeKind::Poly | ShapeKind::Ellipse | ShapeKind::EllipseArc)
     )
 }
 
 /// `EDA_SHAPE`'s `isNotPolygonOrCircle` and `PCB_SHAPE`'s `isNotCircleOrEllipse`, both of which
 /// `Start X`, `Start Y`, `End X` and `End Y` need.
-fn has_ends(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+fn has_ends(board: &Board, id: &ItemId, item: &BoardItem) -> bool {
     matches!(
-        kind(item),
+        kind(board, id, item),
         Some(ShapeKind::Segment | ShapeKind::Rectangle | ShapeKind::Arc | ShapeKind::Bezier)
     )
 }
 
 /// `fillAvailable` and `isNotBezierOrEllipseArc`.
-fn has_fill(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
+fn has_fill(board: &Board, id: &ItemId, item: &BoardItem) -> bool {
     matches!(
-        kind(item),
+        kind(board, id, item),
         Some(ShapeKind::Poly | ShapeKind::Rectangle | ShapeKind::Circle | ShapeKind::Ellipse)
     )
 }
