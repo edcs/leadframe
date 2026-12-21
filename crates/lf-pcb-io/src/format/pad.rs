@@ -372,8 +372,8 @@ pub(crate) fn format_pad(pad: &Pad, fp: Option<&TransformTrs>, board: Option<&Bo
     }
     if crate::writer::replica_text() {
         let saved_lists_them = pth && pad.remove_unconnected() && board.is_some();
-        items.extend(super::pcb_track::transport_zone_layers(
-            |l| pad.zone_layer_override(l),
+        items.extend(super::pcb_track::transport_zone_layers_held(
+            pad.zone_layer_overrides(),
             saved_lists_them,
         ));
     }

@@ -248,6 +248,14 @@ impl Pad {
         self.padstack.unconnected_layer_mode == UnconnectedLayerMode::RemoveExceptStartAndEnd
     }
 
+    /// The zone-layer overrides the pad holds, by layer: every layer whose
+    /// [`Pad::zone_layer_override`] isn't `None`.
+    pub fn zone_layer_overrides(
+        &self,
+    ) -> impl Iterator<Item = (PcbLayerId, ZoneLayerOverride)> + '_ {
+        self.zone_layer_overrides.iter().map(|(l, v)| (*l, *v))
+    }
+
     /// `PAD::GetZoneLayerOverride`.
     pub fn zone_layer_override(&self, layer: PcbLayerId) -> ZoneLayerOverride {
         self.zone_layer_overrides

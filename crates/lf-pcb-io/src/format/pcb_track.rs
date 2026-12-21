@@ -201,15 +201,31 @@ pub(crate) fn transport_zone_layers(
     get: impl Fn(PcbLayerId) -> ZoneLayerOverride,
     saved_lists_them: bool,
 ) -> Option<Node> {
-    let layers = |want: ZoneLayerOverride| -> Vec<Node> {
-        (0..PcbLayerId::COUNT)
-            .map(PcbLayerId)
-            .filter(|l| get(*l) == want)
-            .map(|l| Node::Number(l.0.to_string()))
-            .collect()
-    };
-    let flashed = layers(ZoneLayerOverride::ForceFlashed);
-    let none = layers(ZoneLayerOverride::ForceNoZoneConnection);
+    let held: Vec<(PcbLayerId, ZoneLayerOverride)> = (0..PcbLayerId::COUNT)
+        .map(PcbLayerId)
+        .map(|l| (l, get(l)))
+        .collect();
+    transport_zone_layers_held(held, saved_lists_them)
+}
+
+/// [`transport_zone_layers`] from the overrides an item holds, by layer, so the layers it
+/// holds none on needn't be asked about one by one.
+pub(crate) fn transport_zone_layers_held(
+    held: impl IntoIterator<Item = (PcbLayerId, ZoneLayerOverride)>,
+    saved_lists_them: bool,
+) -> Option<Node> {
+    let mut flashed = Vec::new();
+    let mut none = Vec::new();
+    for (l, value) in held {
+        if !(0..PcbLayerId::COUNT).contains(&l.0) {
+            continue;
+        }
+        match value {
+            ZoneLayerOverride::ForceFlashed => flashed.push(Node::Number(l.0.to_string())),
+            ZoneLayerOverride::ForceNoZoneConnection => none.push(Node::Number(l.0.to_string())),
+            ZoneLayerOverride::None => {}
+        }
+    }
     if flashed.is_empty() && none.is_empty() && !saved_lists_them {
         return None;
     }
@@ -383,4 +399,38 @@ pub(crate) fn format_via(via: &Via, board: Option<&Board>) -> Node {
         &mut items,
     );
     Node::List(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf_board::Pad;
+
+    /// A pad's overrides written from those it holds are those asked about layer by layer.
+    #[test]
+    fn held_zone_layers_are_written_as_those_asked_about() {
+        let mut pads = vec![Pad::default()];
+        let mut pad = Pad::default();
+        for (layer, value) in [
+            (0, ZoneLayerOverride::ForceFlashed),
+            (2, ZoneLayerOverride::ForceNoZoneConnection),
+            (31, ZoneLayerOverride::ForceFlashed),
+            (40, ZoneLayerOverride::ForceNoZoneConnection),
+            (127, ZoneLayerOverride::ForceFlashed),
+            (128, ZoneLayerOverride::ForceFlashed),
+            (-1, ZoneLayerOverride::ForceNoZoneConnection),
+            (5, ZoneLayerOverride::None),
+        ] {
+            pad.set_zone_layer_override(PcbLayerId(layer), value);
+            pads.push(pad.clone());
+        }
+        for pad in &pads {
+            for saved in [false, true] {
+                assert_eq!(
+                    transport_zone_layers_held(pad.zone_layer_overrides(), saved),
+                    transport_zone_layers(|l| pad.zone_layer_override(l), saved),
+                );
+            }
+        }
+    }
 }
