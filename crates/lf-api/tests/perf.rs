@@ -8,7 +8,7 @@
 //! on this board. Setting one property of one item must take a median of under 50 ms, and adding
 //! one track through `add_items`, deleting one through `delete_items`, and deleting one pad and
 //! undoing that, under 5 ms. Turning U1, the board's largest footprint with 2104 pads, must take
-//! a median of under 50 ms, and building a freshly read board's indices under 100 ms. Run them
+//! a median of under 50 ms, and building a freshly read board's indices under 120 ms. Run them
 //! with
 //! `cargo test --release -p lf-api --test perf -- --ignored`.
 
@@ -418,11 +418,12 @@ fn delete_items_one_pad_vcu118() {
 }
 
 /// Building the owner, member and reference indices of a freshly read VCU118 takes under
-/// 100 ms.
+/// 120 ms. The limit is the build's time on leto, about 80 ms, plus half: GitHub's runners
+/// are slower, and one took 90.8 ms when the limit was 100 ms.
 #[test]
 #[ignore = "a timing test: run it in a release build"]
 fn board_index_build_vcu118() {
-    const INDEX_CEILING_MS: f64 = 100.0;
+    const INDEX_CEILING_MS: f64 = 120.0;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/{NAME}.kicad_pcb"
     ));
