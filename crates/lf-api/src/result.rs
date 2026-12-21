@@ -266,8 +266,9 @@ pub struct ItemDetail {
     /// and no bigger than the hole, though its geometry keeps its shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copper_layers: Option<Vec<String>>,
-    /// For a zone, true when a property the fill depends on changed after the fill was made:
-    /// the fill shown is the old one until the zone is filled again. Never saved to the file.
+    /// For a zone, true when a property the fill depends on, or copper on one of its layers
+    /// near it, changed after the fill was made: the fill shown is the old one until the zone
+    /// is filled again. Never saved to the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_stale: Option<bool>,
     /// The frame the coordinates are in, when the command was given one.

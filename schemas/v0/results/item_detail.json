@@ -828,7 +828,7 @@
       ]
     },
     "fill_stale": {
-      "description": "For a zone, true when a property the fill depends on changed after the fill was made: the fill shown is the old one until the zone is filled again. Never saved to the file.",
+      "description": "For a zone, true when a property the fill depends on, or copper on one of its layers near it, changed after the fill was made: the fill shown is the old one until the zone is filled again. Never saved to the file.",
       "type": [
         "boolean",
         "null"

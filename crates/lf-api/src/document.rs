@@ -4,7 +4,7 @@
 
 //! One open board: the model, its shared history and what is known of its file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 
 use lf_board::net_settings::NetSettings;
 use lf_board::{Board, BoardChild, BoardItem, EmbeddedFileType, Flashing, ItemId, ProjectSettings};
-use lf_commit::History;
+use lf_commit::{Change, History};
 use lf_connectivity::Connectivity;
 use lf_geom::EdaAngle;
 use lf_inspect::Inspector;
@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{ApiError, ErrorCode};
 use crate::result::ReadWarning;
+use crate::stale_zones;
 
 /// An open board.
 #[derive(Debug, Clone)]
@@ -61,6 +62,13 @@ pub struct Document {
     /// How many of the board's nets clients have been told of: those it had when it was read,
     /// and those change sets have listed since. Nets are only ever added, at the end.
     pub(crate) nets_sent: usize,
+    /// The zones whose stored fills edits since the board was read have left stale: zones they
+    /// changed, and zones on copper they changed nearby. Undo leaves a zone stale, and a save
+    /// doesn't clear it, since neither refills it. It isn't in the history or change sets.
+    pub stale_zones: HashSet<ItemId>,
+    /// The board's top-level zones, which edits can leave stale, so a commit needn't look
+    /// through every item for them.
+    zones: BTreeSet<ItemId>,
 }
 
 /// The work the index thread does before it builds, for tests that need it held back or failed.
@@ -212,6 +220,7 @@ impl Document {
         let index = QueryIndex::start(&board, connectivity.flashing(), nets, variables, hook);
         let lossy = lossy_reason(&board);
         let nets_sent = board.nets.len();
+        let zones = stale_zones::top_level_zones(&board);
         Ok(Document {
             path: path.to_path_buf(),
             key,
@@ -225,6 +234,8 @@ impl Document {
             connectivity,
             index,
             nets_sent,
+            stale_zones: HashSet::new(),
+            zones,
         })
     }
 
@@ -309,6 +320,17 @@ impl Document {
         }
     }
 
+    /// Marks the zones whose fills `changes`, just applied to the board, leave stale.
+    pub(crate) fn mark_stale_zones(&mut self, changes: &[Change]) {
+        mark_stale(&mut self.stale_zones, &mut self.zones, &self.board, changes);
+    }
+
+    /// Marks the zones whose fills the latest commit in the history leaves stale, for a redo.
+    pub(crate) fn mark_stale_zones_of_latest(&mut self) {
+        let changes = self.history.latest().map_or(&[][..], |c| &c.changes);
+        mark_stale(&mut self.stale_zones, &mut self.zones, &self.board, changes);
+    }
+
     /// The board's revision.
     pub fn revision(&self) -> u64 {
         self.history.revision()
@@ -391,6 +413,16 @@ impl Document {
             count: fonts as u64,
         }]
     }
+}
+
+fn mark_stale(
+    stale: &mut HashSet<ItemId>,
+    zones: &mut BTreeSet<ItemId>,
+    board: &Board,
+    changes: &[Change],
+) {
+    stale_zones::follow_zones(zones, board, changes);
+    stale.extend(stale_zones::damaged_zones(board, zones, changes));
 }
 
 /// The threads the connectivity engine is built on when a board opens. More make opening VCU118

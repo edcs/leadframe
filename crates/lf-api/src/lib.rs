@@ -17,6 +17,7 @@ pub mod edit;
 pub mod error;
 pub mod result;
 pub mod schema;
+mod stale_zones;
 pub mod view;
 
 pub use command::{

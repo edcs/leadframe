@@ -1,0 +1,240 @@
+// Ported from KiCad: pcbnew/board_commit.cpp (BOARD_COMMIT::propagateDamage, and its calls in BOARD_COMMIT::Push) @ 2608f6001b
+// Deliberate differences: KiCad works out the zones an edit damages only to refill them, and only with automatic refill on (off by default); Leadframe never refills, so it always works them out and marks their fills stale. The named-zone rule areas KiCad collects for DRC are left out, as there is no DRC. An item has a box here only when `lf_board::bounding_box` gives one, or it is a zone: a text, text box, dimension, footprint or group damages nothing itself, only through its children. KiCad's undo and redo (`PutDataInPreviousState`) find no damaged zones; here they do, as for any commit, so a redo marks what its edit marked and an undo marks the zones near what it puts back.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The zones whose fills an edit leaves stale: those it changed, and those on a layer of copper
+//! it changed whose box meets that copper's.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use lf_board::bounding_box::bounding_box;
+use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, LayerSet, PcbLayerId, Zone};
+use lf_commit::Change;
+use lf_geom::{Box2I, Vector2I};
+
+/// The top-level zones of `board`, which edits can damage: `BOARD::Zones()`.
+pub(crate) fn top_level_zones(board: &Board) -> BTreeSet<ItemId> {
+    board
+        .children
+        .iter()
+        .filter_map(|child| match child {
+            BoardChild::Item(id) if matches!(board.item(id), Some(BoardItem::Zone(_))) => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Brings `zones`, the board's top-level zones, up to date after `changes` were applied.
+pub(crate) fn follow_zones(zones: &mut BTreeSet<ItemId>, board: &Board, changes: &[Change]) {
+    for change in changes {
+        let was_zone = matches!(change.before, Some(BoardItem::Zone(_)));
+        let is_zone = matches!(board.item(&change.id), Some(BoardItem::Zone(_)));
+        if is_zone && footprint_of(board, &change.id).is_none() {
+            zones.insert(change.id);
+        } else if was_zone || is_zone {
+            zones.remove(&change.id);
+        }
+    }
+}
+
+/// `propagateDamage` for every item `changes` added, removed or changed, before (from the
+/// changes) and after (from `board`, which they were applied to): the zones whose fills the
+/// edit leaves stale. `zones` are the board's top-level zones.
+pub(crate) fn damaged_zones(
+    board: &Board,
+    zones: &BTreeSet<ItemId>,
+    changes: &[Change],
+) -> HashSet<ItemId> {
+    let mut before_owner = HashMap::new();
+    for change in changes {
+        if let Some(item @ BoardItem::Footprint(fp)) = &change.before {
+            for child in children(item) {
+                before_owner.insert(child, &**fp);
+            }
+        }
+    }
+    let mut walk = Walk {
+        board,
+        before: changes
+            .iter()
+            .filter_map(|c| c.before.as_ref().map(|item| (c.id, item)))
+            .collect(),
+        before_owner,
+        seen_before: HashSet::new(),
+        seen_after: HashSet::new(),
+        stale: HashSet::new(),
+        damage: Vec::new(),
+    };
+    for change in changes {
+        if let Some(item) = &change.before {
+            let fp = walk
+                .before_owner
+                .get(&change.id)
+                .copied()
+                .or_else(|| footprint_of(board, &change.id));
+            walk.visit(change.id, item, fp, Side::Before);
+        }
+        if change.after.is_some()
+            && let Some(item) = board.item(&change.id)
+        {
+            let fp = footprint_of(board, &change.id);
+            walk.visit(change.id, item, fp, Side::After);
+        }
+    }
+    let Walk {
+        mut stale, damage, ..
+    } = walk;
+    if !damage.is_empty() {
+        for id in zones {
+            let Some(BoardItem::Zone(zone)) = board.item(id) else {
+                continue;
+            };
+            if zone.is_rule_area {
+                continue;
+            }
+            let layers = zone.layer_set();
+            let met: Vec<&Damage> = damage
+                .iter()
+                .filter(|d| d.layers.0 & layers.0 != 0)
+                .collect();
+            if met.is_empty() {
+                continue;
+            }
+            if let Some(bbox) = zone_box(zone, None)
+                && met.iter().any(|d| bbox.intersects(&d.bbox))
+            {
+                stale.insert(*id);
+            }
+        }
+    }
+    // A zone the edit removed has no fill left to be stale.
+    stale.retain(|id| matches!(board.item(id), Some(BoardItem::Zone(_))));
+    stale
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Before,
+    After,
+}
+
+/// What an item damages: its box, on these layers.
+struct Damage {
+    bbox: Box2I,
+    layers: LayerSet,
+}
+
+struct Walk<'a> {
+    board: &'a Board,
+    /// The states the changes replaced, by ID.
+    before: HashMap<ItemId, &'a BoardItem>,
+    /// The footprint each child of a replaced footprint belonged to, as it was.
+    before_owner: HashMap<ItemId, &'a Footprint>,
+    seen_before: HashSet<ItemId>,
+    seen_after: HashSet<ItemId>,
+    stale: HashSet<ItemId>,
+    damage: Vec<Damage>,
+}
+
+impl<'a> Walk<'a> {
+    /// `propagateDamage` of `item`, the state of `id` on `side`, whose footprint is `fp`.
+    fn visit(&mut self, id: ItemId, item: &'a BoardItem, fp: Option<&'a Footprint>, side: Side) {
+        let seen = match side {
+            Side::Before => &mut self.seen_before,
+            Side::After => &mut self.seen_after,
+        };
+        if !seen.insert(id) {
+            return;
+        }
+        if matches!(item, BoardItem::Zone(_)) {
+            self.stale.insert(id);
+        }
+        let child_fp = match item {
+            BoardItem::Footprint(own) => Some(&**own),
+            _ => fp,
+        };
+        for child in children(item) {
+            let state = match side {
+                Side::Before => self
+                    .before
+                    .get(&child)
+                    .copied()
+                    .or_else(|| self.board.item(&child)),
+                Side::After => self.board.item(&child),
+            };
+            if let Some(state) = state {
+                self.visit(child, state, child_fp, side);
+            }
+        }
+        let bbox = match item {
+            BoardItem::Zone(zone) => zone_box(zone, fp),
+            _ => bounding_box(self.board, item, fp),
+        };
+        let Some(bbox) = bbox else {
+            return;
+        };
+        let mut layers = self.board.layer_set_of(item);
+        if layers.contains(PcbLayerId::EDGE_CUTS) || layers.contains(PcbLayerId::MARGIN) {
+            layers = LayerSet::physical_layers_mask();
+        } else {
+            layers.0 &= LayerSet::all_cu_mask().0;
+        }
+        if layers.0 != 0 {
+            self.damage.push(Damage { bbox, layers });
+        }
+    }
+}
+
+/// `RunOnChildren`: a footprint's items, or a group's or generator's members.
+fn children(item: &BoardItem) -> Vec<ItemId> {
+    match item {
+        BoardItem::Footprint(fp) => [
+            &fp.fields,
+            &fp.drawings,
+            &fp.pads,
+            &fp.zones,
+            &fp.points,
+            &fp.groups,
+        ]
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect(),
+        BoardItem::Group(group) => group.members.clone(),
+        BoardItem::Generator(generator) => generator.members.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The footprint that holds `id` on the board, if one does.
+fn footprint_of<'a>(board: &'a Board, id: &ItemId) -> Option<&'a Footprint> {
+    board
+        .index()
+        .listed_by(id)
+        .iter()
+        .find_map(|owner| match board.item(owner) {
+            Some(BoardItem::Footprint(fp)) => Some(&**fp),
+            _ => None,
+        })
+}
+
+/// `ZONE::GetBoundingBox`: the box of the outline, in the board frame. A footprint's zone is
+/// stored in the library frame, so `fp` places it.
+fn zone_box(zone: &Zone, fp: Option<&Footprint>) -> Option<Box2I> {
+    let place = |p: Vector2I| fp.map_or(p, |fp| fp.transform.apply(p));
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    let mut any = false;
+    for p in zone.vertices().map(place) {
+        any = true;
+        x0 = x0.min(p.x);
+        y0 = y0.min(p.y);
+        x1 = x1.max(p.x);
+        y1 = y1.max(p.y);
+    }
+    any.then(|| {
+        Box2I::new(
+            Vector2I::new(x0, y0),
+            Vector2I::new(x1.saturating_sub(x0), y1.saturating_sub(y0)),
+        )
+    })
+}

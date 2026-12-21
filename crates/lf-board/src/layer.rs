@@ -1,4 +1,4 @@
-// Ported from KiCad: include/layer_ids.h (PCB_LAYER_ID), common/lset.cpp (LSET::Name, NameToLayer, CuStack, TechAndUserUIOrder, AllCuMask, SeqStackupForPlotting), include/base_set.h (BASE_SET::FmtHex, ParseHex), common/layer_id.cpp (LayerName), pcbnew/board.h (LAYER, LAYER_T), pcbnew/board.cpp (BOARD::BOARD layer defaults, GetLayerName, GetLayerType, LAYER::ShowType, LAYER::ParseType), pcbnew/board_design_settings.cpp (SetEnabledLayers) @ 2608f6001b
+// Ported from KiCad: include/layer_ids.h (PCB_LAYER_ID), common/lset.cpp (LSET::Name, NameToLayer, CuStack, TechAndUserUIOrder, AllCuMask, PhysicalLayersMask, SeqStackupForPlotting), include/base_set.h (BASE_SET::FmtHex, ParseHex), common/layer_id.cpp (LayerName), pcbnew/board.h (LAYER, LAYER_T), pcbnew/board.cpp (BOARD::BOARD layer defaults, GetLayerName, GetLayerType, LAYER::ShowType, LAYER::ParseType), pcbnew/board_design_settings.cpp (SetEnabledLayers) @ 2608f6001b
 // Deliberate differences: KiCad keeps a descriptor for every layer id in BOARD::m_layers and an enabled-layers bit set in the design settings; here the table holds a descriptor only for enabled layers, and a layer is enabled when it has one. The `m_opposite` link (recalcOpposites) is derived data and isn't kept. LSET::Name, NameToLayer and LayerName are ported as methods on PcbLayerId rather than on LSET.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -652,6 +652,22 @@ impl LayerSet {
             PcbLayerId::F_PASTE,
             PcbLayerId::F_CRTYD,
             PcbLayerId::F_FAB,
+        ]);
+        tech | LayerSet::all_cu_mask()
+    }
+
+    /// `LSET::PhysicalLayersMask`: every copper layer, and the silkscreen, mask, adhesive and
+    /// paste layers of both sides.
+    pub fn physical_layers_mask() -> LayerSet {
+        let tech = LayerSet::from_layers(&[
+            PcbLayerId::B_SILKS,
+            PcbLayerId::B_MASK,
+            PcbLayerId::B_ADHES,
+            PcbLayerId::B_PASTE,
+            PcbLayerId::F_SILKS,
+            PcbLayerId::F_MASK,
+            PcbLayerId::F_ADHES,
+            PcbLayerId::F_PASTE,
         ]);
         tech | LayerSet::all_cu_mask()
     }
