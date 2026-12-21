@@ -876,7 +876,6 @@ impl Inspector {
                 .any(|children| children.iter().any(on_edge))
     }
 
-    /// Replaces the project's net settings.
     /// What differs between this index and `other`, one line each: its entries, footprint and
     /// zone shapes, grid, visit order, owners and groups. Ranks, which only order the visit,
     /// the shapes a footprint keeps for its next change and, when the grids' cells differ in
@@ -1010,6 +1009,7 @@ impl Inspector {
         out
     }
 
+    /// Replaces the project's net settings.
     pub fn set_net_settings(&mut self, nets: NetSettings) {
         self.nets = CompiledNetSettings::new(nets);
     }
@@ -1400,6 +1400,12 @@ impl Inspector {
         let shapes = kept.as_ref().map_or(&computed, |k| &k.shapes);
         let empty = ChildShape::default();
         let shape = |id: &ItemId| shapes.get(id).unwrap_or(&empty);
+        // Each child's entry, just computed or kept, holds its layer set.
+        let layer_set = |id: &ItemId| {
+            self.entries
+                .get(id)
+                .map_or_else(|| board.item_layer_set(id), |e| e.layers)
+        };
 
         // Its texts, for `CoverageRatio`.
         let mut text_prims: Vec<Prim> = Vec::new();
@@ -1407,7 +1413,7 @@ impl Inspector {
             let Some(item) = board.item(id) else {
                 continue;
             };
-            layers.0 |= board.item_layer_set(id).0;
+            layers.0 |= layer_set(id).0;
             let item_box = self.entries.get(id).and_then(|e| e.bbox);
             if matches!(item, BoardItem::Text(_) | BoardItem::TextBox(_)) {
                 text_prims.extend(shape(id).prims.iter().cloned());
@@ -1420,7 +1426,7 @@ impl Inspector {
                 _ => {
                     bbox = bbox_union(bbox, item_box);
                     let annotation = matches!(
-                        board.item_layer_set(id).seq().first(),
+                        layer_set(id).seq().first(),
                         Some(&PcbLayerId::CMTS_USER)
                             | Some(&PcbLayerId::DWGS_USER)
                             | Some(&PcbLayerId::ECO1_USER)
@@ -1434,14 +1440,14 @@ impl Inspector {
         }
         let mut pad_prims: Vec<&Prim> = Vec::new();
         for id in &fp.pads {
-            layers.0 |= board.item_layer_set(id).0;
+            layers.0 |= layer_set(id).0;
             let item_box = self.entries.get(id).and_then(|e| e.bbox);
             bbox = bbox_union(bbox, item_box);
             no_text = bbox_union(no_text, item_box);
             pad_prims.extend(&shape(id).prims);
         }
         for id in &fp.zones {
-            layers.0 |= board.item_layer_set(id).0;
+            layers.0 |= layer_set(id).0;
             let item_box = self.entries.get(id).and_then(|e| e.bbox);
             bbox = bbox_union(bbox, item_box);
             no_text = bbox_union(no_text, item_box);
@@ -1452,7 +1458,7 @@ impl Inspector {
             no_text = bbox_union(no_text, item_box);
         }
         for id in &fp.fields {
-            layers.0 |= board.item_layer_set(id).0;
+            layers.0 |= layer_set(id).0;
             if let Some(BoardItem::Field(field)) = board.item(id)
                 && field.text.text.visible
             {
@@ -1734,35 +1740,37 @@ fn sorted_points(mut points: Vec<P>) -> Vec<P> {
     points
 }
 
-/// Sorted `a` and `b` as one sorted list.
-fn merge_sorted(a: Vec<P>, b: Vec<P>) -> Vec<P> {
+/// Sorted `a` and `b` as one sorted list, `b`'s points after `a`'s equal ones.
+fn merge_sorted(mut a: Vec<P>, b: Vec<P>) -> Vec<P> {
     if b.is_empty() {
         return a;
     }
-    let mut out = Vec::with_capacity(a.len() + b.len());
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        if point_order(&b[j], &a[i]).is_lt() {
-            out.push(b[j]);
-            j += 1;
+    // Merged from the back into the room `b` makes at the end of `a`.
+    let (mut i, mut j) = (a.len(), b.len());
+    a.resize(a.len() + b.len(), (0.0, 0.0));
+    let mut k = a.len();
+    while j > 0 {
+        k -= 1;
+        if i > 0 && point_order(&b[j - 1], &a[i - 1]).is_lt() {
+            a[k] = a[i - 1];
+            i -= 1;
         } else {
-            out.push(a[i]);
-            i += 1;
+            a[k] = b[j - 1];
+            j -= 1;
         }
     }
-    out.extend_from_slice(&a[i..]);
-    out.extend_from_slice(&b[j..]);
-    out
+    a
 }
 
 /// Sorted `a` with one of its points taken out for each point of sorted `b`.
-fn without_sorted(a: Vec<P>, b: Vec<P>) -> Vec<P> {
+fn without_sorted(mut a: Vec<P>, b: Vec<P>) -> Vec<P> {
     if b.is_empty() {
         return a;
     }
-    let mut out = Vec::with_capacity(a.len());
+    let mut kept = 0;
     let mut j = 0;
-    for p in a {
+    for i in 0..a.len() {
+        let p = a[i];
         while j < b.len() && point_order(&b[j], &p).is_lt() {
             j += 1;
         }
@@ -1770,41 +1778,46 @@ fn without_sorted(a: Vec<P>, b: Vec<P>) -> Vec<P> {
             j += 1;
             continue;
         }
-        out.push(p);
+        a[kept] = p;
+        kept += 1;
     }
-    out
+    a.truncate(kept);
+    a
 }
 
-/// [`convex_hull`] of points already sorted as it sorts them.
+/// [`convex_hull`] of points already sorted as it sorts them: Andrew's monotone chain over
+/// the finite points, each once.
 fn hull_of_sorted(sorted: &[P]) -> Vec<P> {
-    let mut points: Vec<P> = sorted
-        .iter()
-        .filter(|p| p.0.is_finite() && p.1.is_finite())
-        .copied()
-        .collect();
-    points.dedup();
-    if points.len() < 3 {
-        return points;
+    // A point counts when it is finite and not the same as the one before it (points the
+    // same sort next to each other), so the first of each run of equal points stands for it.
+    let counts = |i: usize| {
+        sorted[i].0.is_finite() && sorted[i].1.is_finite() && (i == 0 || sorted[i - 1] != sorted[i])
+    };
+    let usable = (0..sorted.len()).filter(|i| counts(*i)).take(3).count();
+    if usable < 3 {
+        return (0..sorted.len())
+            .filter(|i| counts(*i))
+            .map(|i| sorted[i])
+            .collect();
     }
     let cross = |o: P, a: P, b: P| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
-    let mut hull: Vec<P> = Vec::with_capacity(points.len() * 2);
-    for pass in 0..2 {
-        let start = hull.len();
-        let iter: Box<dyn Iterator<Item = &P>> = if pass == 0 {
-            Box::new(points.iter())
-        } else {
-            Box::new(points.iter().rev())
-        };
-        for &p in iter {
-            while hull.len() >= start + 2
-                && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0
-            {
-                hull.pop();
-            }
-            hull.push(p);
+    let mut hull: Vec<P> = Vec::new();
+    let add = |hull: &mut Vec<P>, start: usize, p: P| {
+        while hull.len() >= start + 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0
+        {
+            hull.pop();
         }
-        hull.pop();
+        hull.push(p);
+    };
+    for i in (0..sorted.len()).filter(|i| counts(*i)) {
+        add(&mut hull, 0, sorted[i]);
     }
+    hull.pop();
+    let start = hull.len();
+    for i in (0..sorted.len()).rev().filter(|i| counts(*i)) {
+        add(&mut hull, start, sorted[i]);
+    }
+    hull.pop();
     hull
 }
 
@@ -1906,5 +1919,140 @@ mod tests {
             round_out([-100000.00000000001, 0.4, 10100000.000000002, 5.5]),
             [-100000.0, 0.0, 10100000.0, 6.0]
         );
+    }
+
+    /// The monotone chain as first written: a copy of the finite points, deduplicated, then
+    /// both passes over it.
+    fn reference_hull(sorted: &[P]) -> Vec<P> {
+        let mut points: Vec<P> = sorted
+            .iter()
+            .filter(|p| p.0.is_finite() && p.1.is_finite())
+            .copied()
+            .collect();
+        points.dedup();
+        if points.len() < 3 {
+            return points;
+        }
+        let cross = |o: P, a: P, b: P| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+        let mut hull: Vec<P> = Vec::new();
+        for pass in 0..2 {
+            let start = hull.len();
+            let order: Vec<P> = if pass == 0 {
+                points.clone()
+            } else {
+                points.iter().rev().copied().collect()
+            };
+            for p in order {
+                while hull.len() >= start + 2
+                    && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0
+                {
+                    hull.pop();
+                }
+                hull.push(p);
+            }
+            hull.pop();
+        }
+        hull
+    }
+
+    /// Bits, so that -0.0 and 0.0, or two NaNs, compare as they are.
+    fn bits(points: &[P]) -> Vec<(u64, u64)> {
+        points
+            .iter()
+            .map(|p| (p.0.to_bits(), p.1.to_bits()))
+            .collect()
+    }
+
+    /// Point sets of every awkward kind, from a fixed seed: repeats, signed zeros, points not
+    /// finite, runs along a line, and grids like a ball grid array's pads.
+    fn awkward_point_sets() -> Vec<Vec<P>> {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let odd = [
+            0.0,
+            -0.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            1e300,
+            -1e-300,
+        ];
+        let mut sets = Vec::new();
+        for n in [0usize, 1, 2, 3, 4, 7, 50, 400] {
+            for _ in 0..40 {
+                let mut set = Vec::new();
+                for _ in 0..n {
+                    let pick = |r: u64| match r % 10 {
+                        0 => odd[(r / 10) as usize % odd.len()],
+                        1..=4 => ((r / 10) % 5) as f64,
+                        _ => {
+                            ((r / 10) % 2_000_001) as f64 - 1_000_000.0
+                                + 0.5 * ((r >> 40) % 2) as f64
+                        }
+                    };
+                    set.push((pick(next()), pick(next())));
+                }
+                if n > 2 && next() % 2 == 0 {
+                    let p = set[0];
+                    set.push(p);
+                    set.push((p.0 + 1.0, p.1 + 1.0));
+                    set.push((p.0 + 2.0, p.1 + 2.0));
+                }
+                sets.push(set);
+            }
+        }
+        let mut grid = Vec::new();
+        for x in 0..30 {
+            for y in 0..30 {
+                for k in 0..8 {
+                    let a = f64::from(k) * std::f64::consts::FRAC_PI_4;
+                    let c = (f64::from(x) * 1e6, f64::from(y) * 1e6);
+                    grid.push((c.0 + 2e5 * a.cos(), c.1 + 2e5 * a.sin()));
+                }
+            }
+        }
+        sets.push(grid);
+        sets
+    }
+
+    #[test]
+    fn the_hull_is_the_one_first_written() {
+        for set in awkward_point_sets() {
+            let sorted = sorted_points(set);
+            assert_eq!(
+                bits(&hull_of_sorted(&sorted)),
+                bits(&reference_hull(&sorted)),
+                "{sorted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sorted_points_merged_and_taken_out_are_those_sorted_afresh() {
+        let sets = awkward_point_sets();
+        for pair in sets.windows(2) {
+            let (a, b) = (
+                sorted_points(pair[0].clone()),
+                sorted_points(pair[1].clone()),
+            );
+            let mut both = pair[0].clone();
+            both.extend(&pair[1]);
+            let merged = merge_sorted(a.clone(), b.clone());
+            assert_eq!(bits(&merged), bits(&sorted_points(both)));
+            assert_eq!(bits(&without_sorted(merged, b)), bits(&a));
+            let some: Vec<P> = a.iter().step_by(3).copied().collect();
+            let rest: Vec<P> = a
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i % 3 != 0)
+                .map(|(_, p)| *p)
+                .collect();
+            assert_eq!(bits(&without_sorted(a.clone(), some)), bits(&rest));
+        }
     }
 }
