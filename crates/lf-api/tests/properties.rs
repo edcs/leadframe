@@ -978,3 +978,52 @@ fn create_nets_in_a_batch() {
     assert!(!listed(&mut ws, "NEVER_MADE"));
     assert!(ws.documents()[0].board.find_net("NEVER_MADE").is_none());
 }
+
+#[test]
+fn a_ratio_read_back_is_no_change() {
+    let mut ws = opened_copy(
+        "a_ratio_read_back_is_no_change",
+        "demos/stickhub",
+        "StickHub",
+    );
+    let pad = first_of(&mut ws, "pad");
+    set(
+        &mut ws,
+        &[&pad],
+        serde_json::json!({"Corner Radius Ratio": 0.1428571429}),
+    )
+    .unwrap();
+    let read = value_of(&mut ws, &pad, "Corner Radius Ratio").unwrap();
+    assert_eq!(read, "0.1428571429");
+    let before = revision(&mut ws);
+    let result = set(
+        &mut ws,
+        &[&pad],
+        serde_json::json!({"Corner Radius Ratio": read}),
+    )
+    .unwrap();
+    assert_eq!(revision(&mut ws), before);
+    assert!(result["changed"].as_array().unwrap().is_empty(), "{result}");
+}
+
+#[test]
+fn a_tiny_change_to_a_locked_item_is_refused() {
+    let mut ws = opened("a_tiny_change_to_a_locked_item_is_refused");
+    let (_, pad, _, _) = track_and_pad(&mut ws);
+    let reference = pad.rsplit_once('.').unwrap().0.to_string();
+    set(&mut ws, &[&reference], serde_json::json!({"Locked": true})).unwrap();
+    let current: f64 = value_of(&mut ws, &reference, "Orientation")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let before = revision(&mut ws);
+    assert_invalid(
+        set(
+            &mut ws,
+            &[&reference],
+            serde_json::json!({"Orientation": current + 1e-7}),
+        ),
+        &[&reference, "locked"],
+    );
+    assert_eq!(revision(&mut ws), before);
+}

@@ -1571,7 +1571,7 @@ fn setters_invert_getters() {
                         continue;
                     }
                     let got = (desc.get)(board, id, item, &frame);
-                    let Some(shown) = got.display() else {
+                    let Some(shown) = got.display_as(desc.ty) else {
                         continue;
                     };
                     let value = parse_value(desc, &json!(shown))
@@ -2531,4 +2531,31 @@ fn a_via_hole_can_not_be_wider_than_its_backdrill() {
         ))
     );
     assert!(set(&drilled, &id, "Hole", json!(0.32), &frame).is_ok());
+}
+
+/// A shape inside a footprint stores library coordinates, so a board value set at an odd angle
+/// reads back to within a nanometre, not exactly.
+#[test]
+fn a_shape_point_in_a_rotated_footprint_reads_back_within_a_nanometre() {
+    let mut board = board("demos/pic_programmer/pic_programmer.kicad_pcb");
+    let id = first(
+        &board,
+        |i| matches!(i, BoardItem::Shape(s) if s.kind == ShapeKind::Segment),
+    );
+    let owner = board
+        .owner_of(&id)
+        .map(|o| (o,))
+        .expect("the segment is in a footprint")
+        .0;
+    board
+        .set_footprint_orientation(&owner, lf_geom::EdaAngle::from_degrees(33.0))
+        .expect("the footprint turns");
+    let frame = Frame::default().resolve(&board);
+    let x: f64 = shown_value(&board, &id, "Start X").parse().unwrap();
+    let wanted = x + 0.123456789;
+    let item = set(&board, &id, "Start X", json!(wanted), &frame).expect("the point sets");
+    let mut moved = board.clone();
+    *moved.item_mut(&id).expect("the shape") = item;
+    let read: f64 = shown_value(&moved, &id, "Start X").parse().unwrap();
+    assert!((read - wanted).abs() <= 1e-6, "{read} against {wanted}");
 }

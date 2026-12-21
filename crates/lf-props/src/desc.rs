@@ -327,7 +327,7 @@ impl PropertyDesc {
         if !(self.available)(board, id, item) {
             return Err(PropError::NotShown);
         }
-        Ok(value.display() != (self.get)(board, id, item, frame).display())
+        Ok(value.display_as(self.ty) != (self.get)(board, id, item, frame).display_as(self.ty))
     }
 }
 

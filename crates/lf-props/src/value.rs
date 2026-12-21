@@ -61,6 +61,20 @@ impl PropValue {
             PropValue::Unset => None,
         }
     }
+
+    /// The value as `get_item` writes it for a property of type `ty`: lengths, coordinates,
+    /// areas and whole numbers to six decimals, which is exact for nanometres; floats, ratios
+    /// and angles in the shortest form that reads back as the same number, so a value read can
+    /// be sent back unchanged.
+    pub fn display_as(&self, ty: PropType) -> Option<String> {
+        match (self, ty) {
+            (PropValue::Number(v), PropType::Float | PropType::Ratio | PropType::Angle) => {
+                let s = format!("{v}");
+                Some(if s == "-0" { "0".to_string() } else { s })
+            }
+            _ => self.display(),
+        }
+    }
 }
 
 fn bad(desc: &PropertyDesc, what: &str) -> PropError {
