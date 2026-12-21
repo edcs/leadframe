@@ -233,9 +233,26 @@ impl IndexCell {
     /// links, as a footprint moved or turned does, its thousands of children aren't unlisted
     /// and listed again.
     pub(crate) fn replaced(&mut self, id: &ItemId, old: &BoardItem, new: &BoardItem) {
-        if let Some(index) = self.0.get_mut()
-            && !same_links(old, new)
-        {
+        let Some(index) = self.0.get_mut() else {
+            return;
+        };
+        if same_links(old, new) {
+            return;
+        }
+        if same_links_but_owned(old, new) {
+            // A footprint that gained or lost children: only those are listed or unlisted.
+            let mut gone = Board::referenced_ids(old);
+            let mut came = Board::referenced_ids(new);
+            gone.sort_unstable();
+            came.sort_unstable();
+            let (gone, came) = (without(&gone, &came), without(&came, &gone));
+            for owned in gone {
+                edit(&mut index.listed_by, owned, *id, false);
+            }
+            for owned in came {
+                edit(&mut index.listed_by, owned, *id, true);
+            }
+        } else {
             index.unlink(id, old);
             index.link(id, new);
         }
@@ -247,8 +264,26 @@ impl IndexCell {
     }
 }
 
-/// Whether two states of an item have the links [`BoardIndex::each_link`] records alike.
-fn same_links(a: &BoardItem, b: &BoardItem) -> bool {
+/// Sorted `a` with one of its IDs taken out for each in sorted `b`: what `a` has more of.
+fn without(a: &[ItemId], b: &[ItemId]) -> Vec<ItemId> {
+    let mut out = Vec::new();
+    let mut j = 0;
+    for id in a {
+        while j < b.len() && b[j] < *id {
+            j += 1;
+        }
+        if j < b.len() && b[j] == *id {
+            j += 1;
+        } else {
+            out.push(*id);
+        }
+    }
+    out
+}
+
+/// Whether two states of an item have the links [`BoardIndex::each_link`] records alike but
+/// for what they own (`Board::referenced_ids`).
+fn same_links_but_owned(a: &BoardItem, b: &BoardItem) -> bool {
     fn reference(item: &BoardItem) -> Option<&str> {
         match item {
             BoardItem::Field(f) if f.id == FieldId::Reference => Some(&f.text.text.text),
@@ -258,9 +293,13 @@ fn same_links(a: &BoardItem, b: &BoardItem) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
         && a.file_uuid() == b.file_uuid()
         && reference(a) == reference(b)
-        && Board::referenced_ids(a) == Board::referenced_ids(b)
         && Board::member_uuids(a) == Board::member_uuids(b)
         && Board::raw_uuids(a) == Board::raw_uuids(b)
+}
+
+/// Whether two states of an item have the links [`BoardIndex::each_link`] records alike.
+fn same_links(a: &BoardItem, b: &BoardItem) -> bool {
+    same_links_but_owned(a, b) && Board::referenced_ids(a) == Board::referenced_ids(b)
 }
 
 /// Whether an item holds links that an edit in place could change unseen: what it owns, the
@@ -409,6 +448,30 @@ mod tests {
         board.replace_item(&id(1), moved);
         assert!(board.check_indices());
         assert_eq!(board.index().listed_by(&id(2)), [id(1)]);
+    }
+
+    #[test]
+    fn replacing_a_footprint_that_lost_and_gained_children_keeps_the_index_true() {
+        let mut board = board();
+        board.index();
+        let mut changed = board.item(&id(1)).cloned().unwrap();
+        if let BoardItem::Footprint(fp) = &mut changed {
+            let field = fp.fields.remove(0);
+            fp.drawings.push(field);
+            fp.pads.push(id(5));
+        }
+        board.replace_item(&id(1), changed);
+        assert!(board.check_indices());
+        assert_eq!(board.index().listed_by(&id(5)), [id(1)]);
+        let before = board.item(&id(1)).cloned().unwrap();
+        if let BoardItem::Footprint(mut fp) = before {
+            fp.pads.clear();
+            fp.drawings.clear();
+            board.replace_item(&id(1), BoardItem::Footprint(fp));
+        }
+        assert!(board.check_indices());
+        assert!(board.index().listed_by(&id(5)).is_empty());
+        assert!(board.index().listed_by(&id(2)).is_empty());
     }
 
     #[test]
