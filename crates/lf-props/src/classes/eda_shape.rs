@@ -1,5 +1,5 @@
 // Ported from KiCad: common/eda_shape.cpp (EDA_SHAPE_DESC, EDA_SHAPE::getPosition, GetRadius, GetArcAngle, CalcArcAngles, GetLineStyle, SetFillModeProp, GetFillModeProp, SetCornerRadius, SetRectangleWidth, SetRectangleHeight, SetArcAngleAndEnd), include/eda_shape.h (the point, ellipse and line ending accessors), pcbnew/pcb_shape.cpp (PCB_SHAPE::rebakeFromTransform and syncLibCoords for a rectangle) @ 2608f6001b
-// Deliberate differences: a shape holds its geometry as the file gave it, so the values are read and written through the owning footprint's transform for points (the board frame) and its linear scale for the radii and the line width; the ellipse angles are read as stored. A rectangle in a footprint reads as the box round its turned corners, as `rebakeFromTransform` bakes it; an edit to the box puts the library corners back in the order the file gave them, where `syncLibCoords` stores the box's corners turned back, so the rectangle is the same and an unchanged box writes back the same file, and a corner set past the opposite one reads back with the two swapped, where KiCad keeps them as set until the footprint next moves. KiCad keeps an arc's centre and moves it only through `Center`; here the centre is the one the three points give, so an arc's end moves with the centre held and the middle point is worked out again, which is what `GetArcMid` does for a changed arc. `Line Color` and `Fill Color` wait: every board class masks them (see desc_pending.toml). An ellipse arc's end points aren't kept, so `recalcEllipseArcEndpoints` has nothing to do. A point of a shape in a footprint is stored in the footprint's library coordinates, so a board value set at an odd angle reads back within a nanometre, where KiCad stores board coordinates.
+// Deliberate differences: a shape holds its geometry as the file gave it, so the values are read and written through the owning footprint's transform for points (the board frame) and its linear scale for the radii and the line width; the ellipse angles are read as stored. A rectangle in a footprint reads as the box round its turned corners, as `rebakeFromTransform` bakes it; a corner set past the opposite one is stored as KiCad stores it but reads back with the two swapped at once, where KiCad keeps them as set until the footprint next moves. KiCad keeps an arc's centre and moves it only through `Center`; here the centre is the one the three points give, so an arc's end moves with the centre held and the middle point is worked out again, which is what `GetArcMid` does for a changed arc. `Line Color` and `Fill Color` wait: every board class masks them (see desc_pending.toml). An ellipse arc's end points aren't kept, so `recalcEllipseArcEndpoints` has nothing to do. A point of a shape in a footprint is stored in the footprint's library coordinates, so a board value set at an odd angle reads back within a nanometre, where KiCad stores board coordinates.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `EDA_SHAPE`'s properties, which `PCB_SHAPE`, `PCB_TEXTBOX` and table cells share.
@@ -126,25 +126,11 @@ fn rect(s: &Shape, t: &Option<TransformTrs>) -> (Vector2I, Vector2I) {
 }
 
 /// `syncLibCoords` for a rectangle: board corners `start` and `end` go back to the library
-/// frame. A boxed rectangle keeps its library corners in the order the file gave them, so an
-/// unchanged box writes back the same file.
+/// frame. An unchanged box leaves the shape as it is.
 fn set_rect(s: &mut Shape, t: &Option<TransformTrs>, (start, end): (Vector2I, Vector2I)) {
-    let (a, b) = (lib(t, start), lib(t, end));
-    if !t.is_some_and(|t| board_rect(s, &t).is_some()) {
-        (s.start, s.end) = (a, b);
-        return;
+    if (start, end) != rect(s, t) {
+        (s.start, s.end) = (lib(t, start), lib(t, end));
     }
-    let keep = |from: i32, to: i32, a: i32, b: i32| {
-        if from <= to {
-            (a.min(b), a.max(b))
-        } else {
-            (a.max(b), a.min(b))
-        }
-    };
-    let (start_x, end_x) = keep(s.start.x, s.end.x, a.x, b.x);
-    let (start_y, end_y) = keep(s.start.y, s.end.y, a.y, b.y);
-    s.start = Vector2I::new(start_x, start_y);
-    s.end = Vector2I::new(end_x, end_y);
 }
 
 // What the availability functions read.
@@ -474,9 +460,10 @@ setter!(set_height, |_b, _i, s, t, v, _f| {
     Ok(())
 });
 
-getter!(get_corner_radius, |_b, _i, s, _t, _f| length(
+getter!(get_corner_radius, |_b, _i, s, t, _f| length(scaled(
+    &t,
     s.corner_radius
-));
+)));
 
 // `SetCornerRadius`, after the validator: no more than half the shorter side, no less than 0.
 setter!(set_corner_radius, |_b, _i, s, t, v, _f| {
@@ -497,7 +484,7 @@ setter!(set_corner_radius, |_b, _i, s, t, v, _f| {
     }
     let size_max = width.wrapping_abs().min(height.wrapping_abs()) / 2;
     let radius = radius.clamp(0, size_max);
-    s.corner_radius = radius;
+    s.corner_radius = unscaled(&t, radius);
     Ok(())
 });
 

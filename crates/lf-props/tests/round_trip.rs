@@ -2620,11 +2620,11 @@ fn a_rotated_footprints_rectangle_reads_in_the_board_frame() {
     }
     let frame = Frame::default().resolve(&board);
     let item = set(&board, &id, "Width", json!(20), &frame).expect("the width sets");
-    // `syncLibCoords`: the library corners are the board box turned back.
+    // `syncLibCoords`: the library corners are the board box's start and end turned back.
     let BoardItem::Shape(s) = &item else {
         panic!("a shape")
     };
-    assert_eq!((s.start, s.end), (vec2(-1.45, -1.53), vec2(9.07, 18.47)));
+    assert_eq!((s.start, s.end), (vec2(9.07, -1.53), vec2(-1.45, 18.47)));
     let widened = with_item(&board, &id, item);
     let end_x = shown_mm(&widened, &id, "End X");
     assert!((end_x - 134.04).abs() < 1e-9, "End X reads {end_x}");
@@ -2635,6 +2635,11 @@ fn a_rotated_footprints_rectangle_reads_in_the_board_frame() {
     let names = shown(&turned, &id);
     for hidden in ["Start X", "End X", "Width", "Height"] {
         assert!(!names.iter().any(|n| n == hidden), "{hidden}: {names:?}");
+    }
+    // The board shape is a polygon, placed by its position.
+    assert_eq!(shown_value(&turned, &id, "Shape"), "Polygon");
+    for shown in ["Position X", "Position Y"] {
+        assert!(names.iter().any(|n| n == shown), "{shown}: {names:?}");
     }
 }
 
