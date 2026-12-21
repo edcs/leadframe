@@ -1598,10 +1598,16 @@ impl Algo {
         seeds.dedup();
         // A search that meets pads of two nets stops there, and its nodes stay seen: a later
         // search that reaches one is in the same cluster.
-        let mut seen: FxHashMap<u32, usize> = FxHashMap::default();
+        // The search that last reached each node, `NONE` for none: a table over every node,
+        // since a search can reach a great many of them.
+        const NONE: u32 = u32::MAX;
+        let mut seen: Vec<u32> = vec![NONE; self.nodes.len()];
+        let visit = |seen: &mut Vec<u32>, n: u32, search: u32| {
+            std::mem::replace(&mut seen[n as usize], search)
+        };
         let mut changes = Vec::new();
-        for (search, seed) in seeds.into_iter().enumerate() {
-            if seen.insert(seed, search).is_some() {
+        for (search, seed) in (0..).zip(seeds) {
+            if visit(&mut seen, seed, search) != NONE {
                 continue;
             }
             let mut summary = Summary::default();
@@ -1615,10 +1621,10 @@ impl Algo {
                     if !joins(*c) {
                         continue;
                     }
-                    match seen.insert(*c, search) {
-                        None => members.push(*c),
-                        Some(by) if by == search => {}
-                        Some(_) => {
+                    match visit(&mut seen, *c, search) {
+                        NONE => members.push(*c),
+                        by if by == search => {}
+                        _ => {
                             summary.conflicting = true;
                             break;
                         }
