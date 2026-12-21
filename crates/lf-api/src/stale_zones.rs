@@ -5,12 +5,13 @@
 //! The zones whose fills an edit leaves stale: those it changed, and those on a layer of copper
 //! it changed whose box meets that copper's.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use lf_board::bounding_box::bounding_box;
 use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, LayerSet, PcbLayerId, Zone};
 use lf_commit::Change;
 use lf_geom::{Box2I, Vector2I};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The top-level zones of `board`, which edits can damage: `BOARD::Zones()`.
 pub(crate) fn top_level_zones(board: &Board) -> BTreeSet<ItemId> {
@@ -56,7 +57,7 @@ fn damaged(
     changes: &[Change],
     kept_once: bool,
 ) -> HashSet<ItemId> {
-    let mut before_owner = HashMap::new();
+    let mut before_owner = FxHashMap::default();
     for change in changes {
         if let Some(item @ BoardItem::Footprint(fp)) = &change.before {
             for child in children(item) {
@@ -71,20 +72,20 @@ fn damaged(
             .filter_map(|c| c.before.as_ref().map(|item| (c.id, item)))
             .collect(),
         before_owner,
-        seen_before: HashSet::new(),
-        seen_after: HashSet::new(),
+        seen_before: FxHashSet::default(),
+        seen_after: FxHashSet::default(),
         stale: HashSet::new(),
         damage: Vec::new(),
     };
     // A child a footprint kept through a change that left the footprint's own values alone,
     // and that didn't change itself, damages the same before as after: it is visited once.
-    let changed: HashSet<ItemId> = changes.iter().map(|c| c.id).collect();
+    let changed: FxHashSet<ItemId> = changes.iter().map(|c| c.id).collect();
     for change in changes.iter().filter(|_| kept_once) {
         if let (Some(BoardItem::Footprint(before)), Some(BoardItem::Footprint(after))) =
             (&change.before, &change.after)
             && before.same_apart_from_children(after)
         {
-            let kept: HashSet<&ItemId> = after.children().collect();
+            let kept: FxHashSet<&ItemId> = after.children().collect();
             walk.seen_before.extend(
                 before
                     .children()
@@ -154,11 +155,11 @@ struct Damage {
 struct Walk<'a> {
     board: &'a Board,
     /// The states the changes replaced, by ID.
-    before: HashMap<ItemId, &'a BoardItem>,
+    before: FxHashMap<ItemId, &'a BoardItem>,
     /// The footprint each child of a replaced footprint belonged to, as it was.
-    before_owner: HashMap<ItemId, &'a Footprint>,
-    seen_before: HashSet<ItemId>,
-    seen_after: HashSet<ItemId>,
+    before_owner: FxHashMap<ItemId, &'a Footprint>,
+    seen_before: FxHashSet<ItemId>,
+    seen_after: FxHashSet<ItemId>,
     stale: HashSet<ItemId>,
     damage: Vec<Damage>,
 }
@@ -181,6 +182,13 @@ impl<'a> Walk<'a> {
             _ => fp,
         };
         for child in children(item) {
+            let seen = match side {
+                Side::Before => &self.seen_before,
+                Side::After => &self.seen_after,
+            };
+            if seen.contains(&child) {
+                continue;
+            }
             let state = match side {
                 Side::Before => self
                     .before

@@ -10,6 +10,8 @@
 //! through `lf_commit::apply` and can be undone.
 
 use std::collections::{HashMap, HashSet};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Component, Path, PathBuf};
 
 use lf_board::{Board, BoardChild, BoardError, BoardItem, Footprint, ItemId, Kiid};
@@ -1300,10 +1302,31 @@ fn came_or_went(before: &Footprint, after: &Footprint) -> Vec<ItemId> {
         if b == a {
             continue;
         }
-        let (in_b, in_a): (HashSet<&ItemId>, HashSet<&ItemId>) =
-            (b.iter().collect(), a.iter().collect());
-        children.extend(b.iter().filter(|id| !in_a.contains(id)));
-        children.extend(a.iter().filter(|id| !in_b.contains(id)));
+        // What both lists start and end with is in both; only the rest is looked through.
+        let head = b.iter().zip(a).take_while(|(x, y)| x == y).count();
+        let tail = b[head..]
+            .iter()
+            .rev()
+            .zip(a[head..].iter().rev())
+            .take_while(|(x, y)| x == y)
+            .count();
+        let (mid_b, mid_a) = (&b[head..b.len() - tail], &a[head..a.len() - tail]);
+        let (in_b, in_a): (FxHashSet<&ItemId>, FxHashSet<&ItemId>) =
+            (mid_b.iter().collect(), mid_a.iter().collect());
+        // One missing from the other's middle could still be at its ends, were it listed twice.
+        let at_ends = |list: &[ItemId], id: &ItemId| {
+            list[..head].contains(id) || list[list.len() - tail..].contains(id)
+        };
+        children.extend(
+            mid_b
+                .iter()
+                .filter(|id| !in_a.contains(id) && !at_ends(a, id)),
+        );
+        children.extend(
+            mid_a
+                .iter()
+                .filter(|id| !in_b.contains(id) && !at_ends(b, id)),
+        );
     }
     children
 }
@@ -1476,8 +1499,8 @@ fn merge(changes: impl Iterator<Item = Change>) -> Vec<Change> {
 
 /// The owner of each item that the changes' states list: for an item that is gone, its owner is
 /// known only from them.
-fn owners_in(changes: &[Change]) -> HashMap<ItemId, ItemId> {
-    let mut owners = HashMap::new();
+fn owners_in(changes: &[Change]) -> FxHashMap<ItemId, ItemId> {
+    let mut owners = FxHashMap::default();
     for change in changes {
         for state in [&change.before, &change.after].into_iter().flatten() {
             for child in Board::referenced_ids(state) {
@@ -1490,7 +1513,7 @@ fn owners_in(changes: &[Change]) -> HashMap<ItemId, ItemId> {
 
 /// The item that owns `id`: from the changes' states, else from the board's index, so no item
 /// is looked at but those the changes name.
-fn owner_of(board: &Board, owners: &HashMap<ItemId, ItemId>, id: &ItemId) -> Option<ItemId> {
+fn owner_of(board: &Board, owners: &FxHashMap<ItemId, ItemId>, id: &ItemId) -> Option<ItemId> {
     owners
         .get(id)
         .copied()
@@ -1532,6 +1555,52 @@ fn top_level_roots(board: &Board, changes: &[Change]) -> Vec<(ItemId, &'static s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The children one list has and the other lacks, each list hashed whole.
+    fn came_or_went_whole(b: &[ItemId], a: &[ItemId]) -> Vec<ItemId> {
+        let (in_b, in_a): (HashSet<&ItemId>, HashSet<&ItemId>) =
+            (b.iter().collect(), a.iter().collect());
+        let mut out: Vec<ItemId> = b.iter().filter(|id| !in_a.contains(id)).copied().collect();
+        out.extend(a.iter().filter(|id| !in_b.contains(id)));
+        out
+    }
+
+    /// Lists that share a start and an end, differ in the middle, or list a child twice give
+    /// the children that came or went as hashing each list whole does.
+    #[test]
+    fn the_children_that_came_or_went_are_those_whole_lists_give() {
+        let k = |n: u8| Kiid::from_bytes([n; 16]);
+        let lists: Vec<Vec<ItemId>> = vec![
+            vec![],
+            vec![k(1)],
+            vec![k(1), k(2), k(3), k(4), k(5)],
+            vec![k(1), k(2), k(4), k(5)],
+            vec![k(1), k(2), k(6), k(4), k(5)],
+            vec![k(5), k(4), k(3), k(2), k(1)],
+            vec![k(1), k(3), k(2), k(3), k(5)],
+            vec![k(1), k(1), k(2)],
+            vec![k(2), k(1), k(1)],
+            vec![k(1), k(2), k(3), k(1)],
+            vec![k(7), k(8)],
+        ];
+        for b in &lists {
+            for a in &lists {
+                let before = Footprint {
+                    pads: b.clone(),
+                    ..Footprint::default()
+                };
+                let after = Footprint {
+                    pads: a.clone(),
+                    ..Footprint::default()
+                };
+                assert_eq!(
+                    came_or_went(&before, &after),
+                    came_or_went_whole(b, a),
+                    "{b:?} to {a:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn coordinates_beyond_the_range_are_refused() {
