@@ -924,3 +924,96 @@ fn counts_follow_a_move() {
     run(&mut ws, Command::Undo).unwrap();
     assert_eq!(count(&mut ws), (before, 0, 0));
 }
+
+/// Fails unless the engine, its missing connections worked out, is in the order of a fresh
+/// build's and equals what a fresh load of the board gives, and that load spreads no net: the
+/// board's nets are the ones a load would give it.
+#[track_caller]
+fn assert_fresh(ws: &Workspace, what: &str) {
+    let engine = engine(ws);
+    let mut copy = board(ws).clone();
+    let (mut fresh, spread) = Connectivity::load(&mut copy);
+    fresh.refresh_unconnected(&copy);
+    assert!(spread.is_empty(), "{what}: a fresh load spreads {spread:?}");
+    assert_eq!(
+        engine.node_order(),
+        fresh.node_order(),
+        "{what}: the nodes are not in a fresh build's order"
+    );
+    assert_same(&engine, &fresh, board(ws), what);
+}
+
+/// The pads of a footprint by number, in the footprint's order.
+fn pad_numbers(ws: &Workspace, reference: &str) -> Vec<String> {
+    let board = board(ws);
+    let id = lf_api::resolve(board, reference).unwrap();
+    let Some(lf_board::BoardItem::Footprint(fp)) = board.item(&id) else {
+        panic!("{reference} is not a footprint");
+    };
+    fp.pads
+        .iter()
+        .map(|pad| match board.item(pad) {
+            Some(lf_board::BoardItem::Pad(p)) => p.number.clone(),
+            _ => panic!("{pad} is not a pad"),
+        })
+        .collect()
+}
+
+fn delete_pad(ws: &mut Workspace, pad: &str) {
+    let delete: Command =
+        serde_json::from_value(serde_json::json!({"command": "delete_items", "ids": [pad]}))
+            .unwrap();
+    run(ws, delete).unwrap();
+}
+
+/// Deleting a pad of U1, VCU118's largest footprint, follows only that pad, and so do its undo
+/// and redo; the engine stays a fresh build's. A pad put back between pads whose ranks an
+/// earlier delete left apart from their places is followed with its whole footprint, so no two
+/// pads tie. A pad of a small footprint is followed the same way.
+#[test]
+fn a_pad_deleted_alone_leaves_the_engine_a_fresh_builds() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(VCU118);
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-api-connectivity/pad");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        let name = format!("8851_HW-U1-VCU118_REV2-0_071417.{ext}");
+        std::fs::copy(root.join(&name), dir.join(&name)).unwrap();
+    }
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    let undo = |ws: &mut Workspace| run(ws, Command::Undo).unwrap();
+    let redo = |ws: &mut Workspace| run(ws, Command::Redo).unwrap();
+
+    delete_pad(&mut ws, "U1.A3");
+    assert_fresh(&ws, "U1.A3 deleted");
+    undo(&mut ws);
+    assert_fresh(&ws, "U1.A3 put back");
+    redo(&mut ws);
+    assert_fresh(&ws, "U1.A3 deleted again");
+
+    // With A3 gone, the pads after it keep the ranks of their old places. Deleting the pad two
+    // places on and putting it back gives it the place, and so the rank, its neighbour kept.
+    let numbers = pad_numbers(&ws, "U1");
+    let later = format!("U1.{}", numbers[numbers.len() / 2]);
+    delete_pad(&mut ws, &later);
+    assert_fresh(&ws, "a later pad deleted");
+    undo(&mut ws);
+    assert_fresh(&ws, "the later pad put back");
+    undo(&mut ws);
+    assert_fresh(&ws, "U1.A3 put back again");
+
+    delete_pad(&mut ws, "R1200.2");
+    assert_fresh(&ws, "R1200.2 deleted");
+    undo(&mut ws);
+    assert_fresh(&ws, "R1200.2 put back");
+    redo(&mut ws);
+    assert_fresh(&ws, "R1200.2 deleted again");
+}

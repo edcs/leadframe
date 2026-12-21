@@ -454,8 +454,7 @@ impl Document {
                 })?;
                 self.dirty = true;
                 self.mark_stale_zones(&applied.changes);
-                let ids: Vec<ItemId> = applied.changes.iter().map(|c| c.id).collect();
-                self.follow_recorded(&ids);
+                self.follow_recorded(&applied.changes);
                 let nets = self.new_nets();
                 let (mutation, set) = self.changed(
                     &applied.changes,
@@ -480,19 +479,12 @@ impl Document {
                 }
                 self.dirty = true;
                 self.mark_stale_zones_of_latest();
-                let ids: Vec<ItemId> = self
-                    .history
-                    .latest()
-                    .map_or(&[][..], |c| &c.changes)
-                    .iter()
-                    .map(|c| c.id)
-                    .collect();
-                self.follow_recorded(&ids);
-                let nets = self.new_nets();
                 let applied = self
                     .history
                     .latest()
                     .map_or_else(Vec::new, |c| c.changes.clone());
+                self.follow_recorded(&applied);
+                let nets = self.new_nets();
                 let (mutation, set) = self.changed(
                     &applied,
                     nets,
@@ -701,6 +693,7 @@ impl Document {
             return Ok((mutation, None));
         }
         // The places of the top-level items it removes, so its undo puts them back there.
+        let followed = followed_ids(&changes);
         let commit = Commit::new(message, origin.clone(), changes)
             .with_nets_added(nets_added)
             .with_places(&self.board);
@@ -714,8 +707,8 @@ impl Document {
         // whose net changed join the commit.
         let mut missing = Vec::new();
         history
-            .commit_with(board, commit, |board, ids| {
-                let (spread, old) = connectivity.commit_with_old_nets(board, ids);
+            .commit_with(board, commit, |board, _| {
+                let (spread, old) = connectivity.commit_with_old_nets(board, &followed);
                 let mut changes = Vec::with_capacity(spread.len());
                 for (change, old) in spread.into_iter().zip(old) {
                     let Some(item) = board.item(&change.id) else {
@@ -809,12 +802,15 @@ impl Document {
             .collect()
     }
 
-    /// Brings the engine and the query index up to date after an undo or a redo changed the
-    /// items `ids`. The step restored the nets it recorded, so none spread.
-    fn follow_recorded(&mut self, ids: &[ItemId]) {
-        self.connectivity.update(&self.board, ids);
-        let flashed = self.connectivity.take_flash_changes();
-        self.index_changed(&[ids, &flashed].concat());
+    /// Brings the engine and the query index up to date after an undo or a redo made
+    /// `changes`. The step restored the nets it recorded, so none spread.
+    fn follow_recorded(&mut self, changes: &[Change]) {
+        forget_changed_text(&mut self.footprint_texts, changes);
+        self.connectivity
+            .update(&self.board, &followed_ids(changes));
+        let mut ids: Vec<ItemId> = changes.iter().map(|c| c.id).collect();
+        ids.extend(self.connectivity.take_flash_changes());
+        self.index_changed(&ids);
     }
 
     /// The result and change set of changes now on the board. The result is in the frame; the
@@ -958,7 +954,7 @@ impl Document {
         for (index, commit) in applied.iter().enumerate().rev() {
             if let Err(e) = revert(&mut self.board, commit) {
                 stuck.push(format!("step {index}: {e}"));
-                left_on.extend(commit.changes.iter().map(|c| c.id));
+                left_on.extend(commit.changes.iter().cloned());
             }
         }
         if !stuck.is_empty() {
@@ -1279,26 +1275,56 @@ fn forget_changed_text(texts: &mut FootprintTexts, changes: &[Change]) {
     for change in changes {
         match (&change.before, &change.after) {
             (Some(BoardItem::Footprint(before)), Some(BoardItem::Footprint(after))) => {
-                let listed = |fp: &Footprint| -> HashSet<ItemId> {
-                    fp.fields
-                        .iter()
-                        .chain(&fp.drawings)
-                        .chain(&fp.pads)
-                        .chain(&fp.zones)
-                        .chain(&fp.points)
-                        .chain(&fp.groups)
-                        .chain(&fp.constraints)
-                        .copied()
-                        .collect()
-                };
-                let (before, after) = (listed(before), listed(after));
-                for child in before.symmetric_difference(&after) {
-                    texts.forget(child);
+                for child in came_or_went(before, after) {
+                    texts.forget(&child);
                 }
             }
             _ => texts.forget(&change.id),
         }
     }
+}
+
+/// The children `before` lists and `after` doesn't, then those `after` lists and `before`
+/// doesn't, each in its footprint's order.
+fn came_or_went(before: &Footprint, after: &Footprint) -> Vec<ItemId> {
+    let mut children = Vec::new();
+    for (b, a) in [
+        (&before.fields, &after.fields),
+        (&before.drawings, &after.drawings),
+        (&before.pads, &after.pads),
+        (&before.zones, &after.zones),
+        (&before.points, &after.points),
+        (&before.groups, &after.groups),
+        (&before.constraints, &after.constraints),
+    ] {
+        if b == a {
+            continue;
+        }
+        let (in_b, in_a): (HashSet<&ItemId>, HashSet<&ItemId>) =
+            (b.iter().collect(), a.iter().collect());
+        children.extend(b.iter().filter(|id| !in_a.contains(id)));
+        children.extend(a.iter().filter(|id| !in_b.contains(id)));
+    }
+    children
+}
+
+/// The items the connectivity engine follows for `changes`: each item they changed, except
+/// that a footprint whose change only added or removed children, every value of its own the
+/// same, stands for those children instead of for every pad it has. The engine follows such
+/// a footprint whole after all when its pads' order needs it.
+fn followed_ids(changes: &[Change]) -> Vec<ItemId> {
+    let mut ids = Vec::with_capacity(changes.len());
+    for change in changes {
+        match (&change.before, &change.after) {
+            (Some(BoardItem::Footprint(before)), Some(BoardItem::Footprint(after)))
+                if before.same_apart_from_children(after) =>
+            {
+                ids.extend(came_or_went(before, after));
+            }
+            _ => ids.push(change.id),
+        }
+    }
+    ids
 }
 
 /// Finds an item by UUID, or a footprint by a reference designator only one footprint has.

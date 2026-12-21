@@ -361,6 +361,107 @@ impl Default for Footprint {
 }
 
 impl Footprint {
+    /// Whether `other` is this footprint with only the children it lists changed: every value
+    /// of its own, its placement among them, is the same. An edit that adds or removes children
+    /// and nothing else gives such a pair, and what reads only the footprint's own values and
+    /// each child can then follow just the children that came or went.
+    pub fn same_apart_from_children(&self, other: &Footprint) -> bool {
+        // Every field is named, so a new one has to be placed here, on one side or the other.
+        let Footprint {
+            uuid,
+            fpid,
+            locked,
+            placed,
+            layer,
+            transform,
+            lib_description,
+            keywords,
+            height,
+            fields: _,
+            drawings: _,
+            pads: _,
+            zones: _,
+            points: _,
+            groups: _,
+            constraints: _,
+            filters,
+            component_classes,
+            path,
+            sheetname,
+            sheetfile,
+            unit_info,
+            local_solder_mask_margin,
+            local_solder_paste_margin,
+            local_solder_paste_margin_ratio,
+            local_clearance,
+            zone_connection,
+            attributes,
+            allow_missing_courtyard,
+            allow_soldermask_bridges,
+            stackup_mode,
+            stackup_layers,
+            private_layers,
+            net_tie_pad_groups,
+            duplicate_pad_numbers_are_jumpers,
+            jumper_pad_groups,
+            variants,
+            embedded_fonts,
+            embedded_files,
+            body,
+            models,
+            custom_properties,
+            raw,
+        } = self;
+        *uuid == other.uuid
+            && *fpid == other.fpid
+            && *locked == other.locked
+            && *placed == other.placed
+            && *layer == other.layer
+            && *transform == other.transform
+            && *lib_description == other.lib_description
+            && *keywords == other.keywords
+            && *height == other.height
+            && *filters == other.filters
+            && *component_classes == other.component_classes
+            && *path == other.path
+            && *sheetname == other.sheetname
+            && *sheetfile == other.sheetfile
+            && *unit_info == other.unit_info
+            && *local_solder_mask_margin == other.local_solder_mask_margin
+            && *local_solder_paste_margin == other.local_solder_paste_margin
+            && *local_solder_paste_margin_ratio == other.local_solder_paste_margin_ratio
+            && *local_clearance == other.local_clearance
+            && *zone_connection == other.zone_connection
+            && *attributes == other.attributes
+            && *allow_missing_courtyard == other.allow_missing_courtyard
+            && *allow_soldermask_bridges == other.allow_soldermask_bridges
+            && *stackup_mode == other.stackup_mode
+            && *stackup_layers == other.stackup_layers
+            && *private_layers == other.private_layers
+            && *net_tie_pad_groups == other.net_tie_pad_groups
+            && *duplicate_pad_numbers_are_jumpers == other.duplicate_pad_numbers_are_jumpers
+            && *jumper_pad_groups == other.jumper_pad_groups
+            && *variants == other.variants
+            && *embedded_fonts == other.embedded_fonts
+            && *embedded_files == other.embedded_files
+            && *body == other.body
+            && *models == other.models
+            && *custom_properties == other.custom_properties
+            && *raw == other.raw
+    }
+
+    /// The children the footprint lists, every kind, in the order of its lists.
+    pub fn children(&self) -> impl Iterator<Item = &ItemId> {
+        self.fields
+            .iter()
+            .chain(&self.drawings)
+            .chain(&self.pads)
+            .chain(&self.zones)
+            .chain(&self.points)
+            .chain(&self.groups)
+            .chain(&self.constraints)
+    }
+
     /// `GetPosition`.
     pub fn position(&self) -> Vector2I {
         self.transform.translate
@@ -461,6 +562,25 @@ pub(crate) fn raw_head(node: &Node) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_footprint_with_other_children_is_the_same_apart_from_them() {
+        let key = |n: u32| Kiid::from_name(&n.to_string());
+        let a = Footprint {
+            pads: vec![key(1), key(2)],
+            ..Footprint::default()
+        };
+        let mut b = a.clone();
+        b.pads.remove(0);
+        b.drawings.push(key(3));
+        assert!(a.same_apart_from_children(&b));
+        assert_eq!(b.children().copied().collect::<Vec<_>>(), [key(3), key(2)]);
+        b.transform.translate.x += 1;
+        assert!(!a.same_apart_from_children(&b));
+        let mut c = a.clone();
+        c.jumper_pad_groups.push(["1".to_string()].into());
+        assert!(!a.same_apart_from_children(&c));
+    }
 
     #[test]
     fn lib_ids_split_at_the_first_colon_and_fix_the_item_name() {

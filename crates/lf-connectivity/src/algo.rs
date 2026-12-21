@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/connectivity/connectivity_algo.cpp (CN_CONNECTIVITY_ALGO::Build, Add, Remove, markItemNetAsDirty, MarkNetAsDirty, searchConnections, SearchClusters, PropagateNets, propagateConnections, updateJumperPads, CN_VISITOR, ItemsTouchOnLayer, flashingFor), pcbnew/connectivity/connectivity_items.cpp (CN_CLUSTER::Add) @ 2608f6001b
-// Deliberate differences: (1) The vias that may take a zone's net aren't collected during the search: they are found from their contacts after it, which gives the same ones when a whole board is searched. (2) KiCad lets each of two items look for the other and skips one of the searches by address and by a flag the search itself clears, so either of the pair can be `aItemA`, or both in turn. Here the later item in rank looks for the earlier one, whose shape is `shapeA`, which is the search KiCad always makes on one thread. (3) An item's contacts are kept in order of rank, where KiCad keeps them by address. (4) KiCad goes through the layers two items share in order of number and stops at the first they touch on. Here the copper ones come first, as the shapes on the others are built only when they are needed; the answer is the same in any order. As in KiCad every shared layer counts, not only copper: two items whose copper is apart are joined where their solder mask openings meet, as long as their boxes, which leave the openings out, overlap too. (5) The threads are scoped ones that take blocks of items in turn, and their results are put in order at the end; a wasm32 build uses none. (6) No progress reports, and no `FP_JUST_ADDED`, which only an edit sets. (7) The jumper pads are joined after the search instead of before it, as the contacts are put in order in one go. (8) `SearchClusters` has no `CSM_CONNECTIVITY_CHECK` mode and goes over every net, and clusters on one net stay in order of their first items, where KiCad's sort isn't a stable one. (9) Spreading changes the nodes' nets only. `data.rs` puts them on the board. (10) After an edit, `Remove` and `Add` take the items it names, a footprint standing for its pads. The nodes are kept in a list with free places, and a node keeps the rank its item had while the item keeps its place on the board; KiCad puts an edited item at the end of its list. A rank need only be in the order of the board's list, so an item an edit adds or moves in the list takes a rank between those of its neighbours there, and every node is ranked again from the board only when no rank is left between them; the engine always equals one built from the board. As in KiCad only the new nodes are searched, and the later of each pair in rank looks for the earlier, as in a build. (11) `PropagateNets` after an edit forms again only the clusters, without zones, of the new nodes, of what the old ones touched and of the nodes whose net changed. KiCad forms every cluster again, but on a board whose nets have spread the others change nothing; an engine whose nets haven't all spread forms every one, as KiCad does. It reads a cluster's net without putting its items in order, which gives the answer `CN_CLUSTER::Add` gives in order of rank, and stops at the second net of pads. (12) The nets are numbered again, as a build numbers them, when the board's list changes, when an item names a net it doesn't have, and, when items name such nets, when the first item of one may have changed. (13) As in KiCad, spreading doesn't search again a node whose net it changes. `data.rs` searches again a via with no drill of its own, whose hole its net class gives.
+// Deliberate differences: (1) The vias that may take a zone's net aren't collected during the search: they are found from their contacts after it, which gives the same ones when a whole board is searched. (2) KiCad lets each of two items look for the other and skips one of the searches by address and by a flag the search itself clears, so either of the pair can be `aItemA`, or both in turn. Here the later item in rank looks for the earlier one, whose shape is `shapeA`, which is the search KiCad always makes on one thread. (3) An item's contacts are kept in order of rank, where KiCad keeps them by address. (4) KiCad goes through the layers two items share in order of number and stops at the first they touch on. Here the copper ones come first, as the shapes on the others are built only when they are needed; the answer is the same in any order. As in KiCad every shared layer counts, not only copper: two items whose copper is apart are joined where their solder mask openings meet, as long as their boxes, which leave the openings out, overlap too. (5) The threads are scoped ones that take blocks of items in turn, and their results are put in order at the end; a wasm32 build uses none. (6) No progress reports, and no `FP_JUST_ADDED`, which only an edit sets. (7) The jumper pads are joined after the search instead of before it, as the contacts are put in order in one go. (8) `SearchClusters` has no `CSM_CONNECTIVITY_CHECK` mode and goes over every net, and clusters on one net stay in order of their first items, where KiCad's sort isn't a stable one. (9) Spreading changes the nodes' nets only. `data.rs` puts them on the board. (10) After an edit, `Remove` and `Add` take the items it names, a footprint standing for its pads. An edit may name a footprint's pads without the footprint, as the server does when a footprint only gained or lost pads, where KiCad follows the whole footprint: a pad it names takes its place in the footprint as the last part of its rank, and the pads it doesn't name keep theirs, so when those would no longer rise along the footprint's pads the whole footprint is followed after all. The nodes are kept in a list with free places, and a node keeps the rank its item had while the item keeps its place on the board; KiCad puts an edited item at the end of its list. A rank need only be in the order of the board's list, so an item an edit adds or moves in the list takes a rank between those of its neighbours there, and every node is ranked again from the board only when no rank is left between them; the engine always equals one built from the board. As in KiCad only the new nodes are searched, and the later of each pair in rank looks for the earlier, as in a build. (11) `PropagateNets` after an edit forms again only the clusters, without zones, of the new nodes, of what the old ones touched and of the nodes whose net changed. KiCad forms every cluster again, but on a board whose nets have spread the others change nothing; an engine whose nets haven't all spread forms every one, as KiCad does. It reads a cluster's net without putting its items in order, which gives the answer `CN_CLUSTER::Add` gives in order of rank, and stops at the second net of pads. (12) The nets are numbered again, as a build numbers them, when the board's list changes, when an item names a net it doesn't have, and, when items name such nets, when the first item of one may have changed. (13) As in KiCad, spreading doesn't search again a node whose net it changes. `data.rs` searches again a via with no drill of its own, whose hole its net class gives.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Building the node list from a board, finding what touches what, and spreading nets, and
@@ -1004,6 +1004,60 @@ impl Algo {
         items
     }
 
+    /// The footprints whose pads `items` names, without naming the footprint, that must be
+    /// followed whole to keep their pads in order of rank. A pad an edit adds or changes takes
+    /// its place in its footprint as its part; the pads it didn't name keep the parts they had,
+    /// which an earlier edit of only some pads may have left apart from their places. When the
+    /// parts would then not rise along the footprint's pads, two pads could tie or swap, so
+    /// the whole footprint is followed, which gives every pad its place again. So is a
+    /// footprint a pad has left or joined, or one that is gone.
+    fn out_of_order(&self, board: &Board, ids: &[ItemId], items: &[ItemId]) -> Vec<ItemId> {
+        let named: FxHashSet<ItemId> = items.iter().copied().collect();
+        let whole: FxHashSet<ItemId> = ids.iter().copied().collect();
+        let mut owners: Vec<ItemId> = Vec::new();
+        for id in items {
+            if let Some(n) = self.index.get(id).and_then(|nodes| nodes.first())
+                && let Some(fp) = self.nodes[*n as usize].footprint
+            {
+                owners.push(fp);
+            }
+            if let Some(BoardItem::Pad(_)) = board.item(id)
+                && let Some(fp) = board.index().listed_by(id).first()
+            {
+                owners.push(*fp);
+            }
+        }
+        owners.sort_unstable();
+        owners.dedup();
+        owners.retain(|fp| !whole.contains(fp));
+        owners.retain(|fp| {
+            let Some(BoardItem::Footprint(footprint)) = board.item(fp) else {
+                return true;
+            };
+            let mut last: Option<u32> = None;
+            for (place, pad) in (0..).zip(&footprint.pads) {
+                let part = if named.contains(pad) {
+                    place
+                } else {
+                    let Some(n) = self.index.get(pad).and_then(|nodes| nodes.first()) else {
+                        continue;
+                    };
+                    let node = &self.nodes[*n as usize];
+                    if node.footprint != Some(*fp) {
+                        return true;
+                    }
+                    node.rank.part
+                };
+                if last.is_some_and(|last| part <= last) {
+                    return true;
+                }
+                last = Some(part);
+            }
+            false
+        });
+        owners
+    }
+
     /// `Remove` for one node: it leaves its neighbours' contacts, the index and its net.
     fn remove_node(&mut self, n: u32, followed: &mut Followed) {
         let contacts = std::mem::take(&mut self.nodes[n as usize].contacts);
@@ -1210,7 +1264,16 @@ impl Algo {
     /// their new nodes. Only the new nodes are searched.
     pub fn follow(&mut self, board: &Board, ids: &[ItemId], threads: usize) -> Followed {
         let mut followed = Followed::default();
-        let items = self.named(board, ids);
+        let mut items = self.named(board, ids);
+        let widened = self.out_of_order(board, ids, &items);
+        let wide;
+        let ids = if widened.is_empty() {
+            ids
+        } else {
+            wide = [ids, &widened].concat();
+            items = self.named(board, &wide);
+            &wide[..]
+        };
         self.take_appended_nets(board);
         let stale_nets = !self.same_nets(board);
 
@@ -1692,6 +1755,11 @@ impl<'a> Finder<'a> {
     ) -> Option<(ItemId, &'a Footprint, u32)> {
         if let Some(hint) = hint {
             self.learn(&hint);
+        }
+        if !self.owners.contains_key(pad)
+            && let Some(fp) = self.board.index().listed_by(pad).first()
+        {
+            self.learn(fp);
         }
         if !self.owners.contains_key(pad) && !self.learnt_all {
             self.learnt_all = true;
