@@ -229,10 +229,38 @@ impl IndexCell {
         }
     }
 
+    /// Records that `old` under `id` was just replaced by `new`. When the two have the same
+    /// links, as a footprint moved or turned does, its thousands of children aren't unlisted
+    /// and listed again.
+    pub(crate) fn replaced(&mut self, id: &ItemId, old: &BoardItem, new: &BoardItem) {
+        if let Some(index) = self.0.get_mut()
+            && !same_links(old, new)
+        {
+            index.unlink(id, old);
+            index.link(id, new);
+        }
+    }
+
     /// Drops the indices, to be built again when next asked for.
     pub(crate) fn forget(&mut self) {
         self.0.take();
     }
+}
+
+/// Whether two states of an item have the links [`BoardIndex::each_link`] records alike.
+fn same_links(a: &BoardItem, b: &BoardItem) -> bool {
+    fn reference(item: &BoardItem) -> Option<&str> {
+        match item {
+            BoardItem::Field(f) if f.id == FieldId::Reference => Some(&f.text.text.text),
+            _ => None,
+        }
+    }
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+        && a.file_uuid() == b.file_uuid()
+        && reference(a) == reference(b)
+        && Board::referenced_ids(a) == Board::referenced_ids(b)
+        && Board::member_uuids(a) == Board::member_uuids(b)
+        && Board::raw_uuids(a) == Board::raw_uuids(b)
 }
 
 /// Whether an item holds links that an edit in place could change unseen: what it owns, the
@@ -368,6 +396,19 @@ mod tests {
             board.index().footprints_with_reference(&board, "U1"),
             [id(1), id(3)]
         );
+    }
+
+    #[test]
+    fn replacing_an_item_with_its_links_unchanged_keeps_the_index_true() {
+        let mut board = board();
+        board.index();
+        let mut moved = board.item(&id(1)).cloned().unwrap();
+        if let BoardItem::Footprint(fp) = &mut moved {
+            fp.locked = !fp.locked;
+        }
+        board.replace_item(&id(1), moved);
+        assert!(board.check_indices());
+        assert_eq!(board.index().listed_by(&id(2)), [id(1)]);
     }
 
     #[test]

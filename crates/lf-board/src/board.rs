@@ -207,9 +207,8 @@ impl Board {
     /// nothing, when no item has that ID.
     pub fn replace_item(&mut self, id: &ItemId, item: BoardItem) -> Option<BoardItem> {
         let old = self.items.replace(id, item)?;
-        self.index.removed(id, &old);
         if let Some(new) = self.items.get(id) {
-            self.index.added(id, new);
+            self.index.replaced(id, &old, new);
         }
         Some(old)
     }
