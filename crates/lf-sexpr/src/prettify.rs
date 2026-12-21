@@ -26,7 +26,8 @@ pub fn prettify(compact: &str, mode: FormatMode) -> String {
     let text_special_case = mode == FormatMode::CompactTextProperty;
     let lib_special_case = mode == FormatMode::LibraryTable;
 
-    let mut formatted: Vec<u8> = Vec::with_capacity(n);
+    // Room for the indents and line breaks it adds, so it seldom grows.
+    let mut formatted: Vec<u8> = Vec::with_capacity(n + n / 2);
 
     let mut cursor = 0usize;
 
@@ -234,11 +235,15 @@ pub fn element_text(node: &Node) -> Option<String> {
     if !matches!(node, Node::List(_)) {
         return None;
     }
-    let mut compact = String::from("(x ");
-    compact.push_str(&write_compact(node));
+    let mut compact = String::with_capacity(1024);
+    compact.push_str("(x ");
+    crate::writer::write_compact_to(node, &mut compact);
     compact.push(')');
-    let text = prettify(&compact, FormatMode::Normal);
-    text.strip_prefix("(x")
-        .and_then(|t| t.strip_suffix("\n)\n"))
-        .map(str::to_string)
+    let mut text = prettify(&compact, FormatMode::Normal);
+    if !(text.starts_with("(x") && text.ends_with("\n)\n")) || text.len() < 5 {
+        return None;
+    }
+    text.truncate(text.len() - 3);
+    text.replace_range(..2, "");
+    Some(text)
 }
