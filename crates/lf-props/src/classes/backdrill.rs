@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pad.h and pcbnew/pcb_track.h (PAD's and PCB_VIA's GetBackdrillMode, SetBackdrillMode, GetBottomBackdrillSize, SetBottomBackdrillSize, GetBottomBackdrillLayer, SetBottomBackdrillLayer and the top ones, which both hand to the padstack), pcbnew/padstack.cpp (the padstack's backdrill accessors, ported in lf-board), pcbnew/pad.cpp and pcbnew/pcb_track.cpp (ENUM_MAP<BACKDRILL_MODE>, and the registration of the backdrill properties) @ 2608f6001b
-// Deliberate differences: a via's and a pad's backdrill properties have the same getters and setters, as both pass them to the padstack, so they are written once here, and each class's file builds its own descriptions with its group, class and availability. `Bottom Backdrill Must-Cut` and `Top Backdrill Must-Cut` don't take `null`, which would clear the side: the panel's choices are the board's copper layers, with no empty one.
+// Deliberate differences: a via's and a pad's backdrill properties have the same getters and setters, as both pass them to the padstack, so they are written once here, and the base descriptions are here too; each class's file takes them with its own group and class, and adds its availability. `Bottom Backdrill Must-Cut` and `Top Backdrill Must-Cut` don't take `null`, which would clear the side: the panel's choices are the board's copper layers, with no empty one.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The backdrill properties of vias and pads, which both read and write their padstack's.
@@ -70,7 +70,7 @@ pub(crate) fn set_mode(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    let mode = choice(&MODE_NAME, &MODES, &v)?;
+    let mode = choice(&MODE, &MODES, &v)?;
     padstack_mut(item)?.set_backdrill_mode(mode);
     Ok(())
 }
@@ -109,7 +109,7 @@ pub(crate) fn set_bottom_size(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    set_size(&BOTTOM_SIZE_NAME, item, &v, false)
+    set_size(&BOTTOM_SIZE, item, &v, false)
 }
 
 pub(crate) fn get_top_size(
@@ -128,7 +128,7 @@ pub(crate) fn set_top_size(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    set_size(&TOP_SIZE_NAME, item, &v, true)
+    set_size(&TOP_SIZE, item, &v, true)
 }
 
 fn get_layer(item: &BoardItem, top: bool) -> PropValue {
@@ -168,7 +168,7 @@ pub(crate) fn set_bottom_layer(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    set_layer(&BOTTOM_LAYER_NAME, board, item, &v, false)
+    set_layer(&BOTTOM_LAYER, board, item, &v, false)
 }
 
 pub(crate) fn get_top_layer(
@@ -187,34 +187,41 @@ pub(crate) fn set_top_layer(
     v: PropValue,
     _: &ResolvedFrame,
 ) -> Result<(), PropError> {
-    set_layer(&TOP_LAYER_NAME, board, item, &v, true)
+    set_layer(&TOP_LAYER, board, item, &v, true)
 }
 
-// The names the setters' refusals use; the classes' own descriptions carry the same.
+// The descriptions a via and a pad each take with their own group, class and availability.
 
-static MODE_NAME: PropertyDesc =
+pub static MODE: PropertyDesc =
     PropertyDesc::new("Backdrill Mode", "", "", PropType::Choice, get_mode)
+        .with_set(set_mode)
         .with_choices(BACKDRILL_MODES);
-static BOTTOM_SIZE_NAME: PropertyDesc = PropertyDesc::new(
+pub static BOTTOM_SIZE: PropertyDesc = PropertyDesc::new(
     "Bottom Backdrill Size",
     "",
     "",
     PropType::Length,
     get_bottom_size,
-);
-static TOP_SIZE_NAME: PropertyDesc =
-    PropertyDesc::new("Top Backdrill Size", "", "", PropType::Length, get_top_size);
-static BOTTOM_LAYER_NAME: PropertyDesc = PropertyDesc::new(
+)
+.with_set(set_bottom_size);
+pub static BOTTOM_LAYER: PropertyDesc = PropertyDesc::new(
     "Bottom Backdrill Must-Cut",
     "",
     "",
     PropType::Layer,
     get_bottom_layer,
-);
-static TOP_LAYER_NAME: PropertyDesc = PropertyDesc::new(
+)
+.with_set(set_bottom_layer)
+.with_copper_layers();
+pub static TOP_SIZE: PropertyDesc =
+    PropertyDesc::new("Top Backdrill Size", "", "", PropType::Length, get_top_size)
+        .with_set(set_top_size);
+pub static TOP_LAYER: PropertyDesc = PropertyDesc::new(
     "Top Backdrill Must-Cut",
     "",
     "",
     PropType::Layer,
     get_top_layer,
-);
+)
+.with_set(set_top_layer)
+.with_copper_layers();

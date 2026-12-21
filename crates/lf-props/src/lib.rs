@@ -13,11 +13,12 @@
 pub mod classes;
 pub mod desc;
 pub mod frame;
+pub mod pad_utils;
 pub mod registry;
 pub mod value;
 
 pub use classes::footprint::footprint_children;
-pub use classes::pad::check_pad;
 pub use desc::{Linked, PropError, PropType, PropertyDesc};
+pub use pad_utils::check_pad;
 pub use registry::{item_properties, kind_name, ported, properties_of, table_of};
 pub use value::{PropValue, Property, number, parse_value};

@@ -684,53 +684,35 @@ const BACKDRILL_MODE_RULE: &str = "the via is a through via, or has a backdrill"
 const BOTTOM_BACKDRILL_RULE: &str = "the backdrill mode includes the bottom";
 const TOP_BACKDRILL_RULE: &str = "the backdrill mode includes the top";
 
-pub static BACKDRILL_MODE: PropertyDesc = PropertyDesc::new(
-    "Backdrill Mode",
-    BACKDRILL_GROUP,
-    CLASS,
-    PropType::Choice,
-    backdrill::get_mode,
-)
-.with_set(backdrill::set_mode)
-.with_choices(backdrill::BACKDRILL_MODES)
+pub static BACKDRILL_MODE: PropertyDesc = PropertyDesc {
+    group: BACKDRILL_GROUP,
+    class: CLASS,
+    ..backdrill::MODE
+}
 .with_available(has_backdrill_mode, BACKDRILL_MODE_RULE);
-pub static BOTTOM_BACKDRILL_SIZE: PropertyDesc = PropertyDesc::new(
-    "Bottom Backdrill Size",
-    BACKDRILL_GROUP,
-    CLASS,
-    PropType::Length,
-    backdrill::get_bottom_size,
-)
-.with_set(backdrill::set_bottom_size)
+pub static BOTTOM_BACKDRILL_SIZE: PropertyDesc = PropertyDesc {
+    group: BACKDRILL_GROUP,
+    class: CLASS,
+    ..backdrill::BOTTOM_SIZE
+}
 .with_available(has_bottom_backdrill, BOTTOM_BACKDRILL_RULE);
-pub static BOTTOM_BACKDRILL_LAYER: PropertyDesc = PropertyDesc::new(
-    "Bottom Backdrill Must-Cut",
-    BACKDRILL_GROUP,
-    CLASS,
-    PropType::Layer,
-    backdrill::get_bottom_layer,
-)
-.with_set(backdrill::set_bottom_layer)
-.with_copper_layers()
+pub static BOTTOM_BACKDRILL_LAYER: PropertyDesc = PropertyDesc {
+    group: BACKDRILL_GROUP,
+    class: CLASS,
+    ..backdrill::BOTTOM_LAYER
+}
 .with_available(has_bottom_backdrill, BOTTOM_BACKDRILL_RULE);
-pub static TOP_BACKDRILL_SIZE: PropertyDesc = PropertyDesc::new(
-    "Top Backdrill Size",
-    BACKDRILL_GROUP,
-    CLASS,
-    PropType::Length,
-    backdrill::get_top_size,
-)
-.with_set(backdrill::set_top_size)
+pub static TOP_BACKDRILL_SIZE: PropertyDesc = PropertyDesc {
+    group: BACKDRILL_GROUP,
+    class: CLASS,
+    ..backdrill::TOP_SIZE
+}
 .with_available(has_top_backdrill, TOP_BACKDRILL_RULE);
-pub static TOP_BACKDRILL_LAYER: PropertyDesc = PropertyDesc::new(
-    "Top Backdrill Must-Cut",
-    BACKDRILL_GROUP,
-    CLASS,
-    PropType::Layer,
-    backdrill::get_top_layer,
-)
-.with_set(backdrill::set_top_layer)
-.with_copper_layers()
+pub static TOP_BACKDRILL_LAYER: PropertyDesc = PropertyDesc {
+    group: BACKDRILL_GROUP,
+    class: CLASS,
+    ..backdrill::TOP_LAYER
+}
 .with_available(has_top_backdrill, TOP_BACKDRILL_RULE);
 
 const FRONT_SIZE_RULE: &str = "the front is counterbored or countersunk";

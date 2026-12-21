@@ -127,13 +127,18 @@ fn scratch(
 ///
 /// A command calls it once per footprint, after setting all that footprint's
 /// properties with the same `linked`, as it calls `check_pad` for a pad. It then commits one
-/// set: the footprint and every item in `linked`.
+/// set: the footprint and every item in `linked`. The footprint itself goes into `linked` only
+/// after this call, so `linked` must not hold `id` when it runs (a debug build asserts it).
 pub fn footprint_children(
     board: &Board,
     id: &ItemId,
     new: &BoardItem,
     linked: &mut Linked,
 ) -> Result<(), PropError> {
+    debug_assert!(
+        !linked.contains_key(id),
+        "footprint_children runs once per footprint, before the footprint goes into linked"
+    );
     let Some(BoardItem::Footprint(old)) = board.item(id) else {
         return Err(PropError::Unsupported(format!(
             "item {id} isn't a footprint"
