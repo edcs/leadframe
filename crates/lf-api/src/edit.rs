@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, and a pasted footprint loses its path), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline) @ 2608f6001b
-// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group or generator left with none is refused, and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
+// Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `set_properties`, `add_items` and `delete_items`: the changes that setting properties on
@@ -17,7 +17,7 @@ use lf_board::{
 use lf_commit::{Change, Commit};
 use lf_geom::{Vector2I, mm_to_iu};
 use lf_inspect::{ResolvedFrame, pad_by_ref};
-use lf_pcb_io::{fill_footprint_embedded_data, item_from_node_in};
+use lf_pcb_io::{ReadError, fill_footprint_embedded_data, item_from_node_in};
 use lf_props::{
     Linked, PropError, PropValue, PropertyDesc, check_pad, footprint_children, kind_name,
     parse_value, ported, table_of,
@@ -713,8 +713,16 @@ fn stage_add(
         let given = format!("items[{n}]");
         let tree = match (item, node) {
             (NewItem::Sexpr { .. }, Some(node)) => {
-                let tree = item_from_node_in(cx.board, node, Some(fresh_kiid()?))
-                    .map_err(|e| ApiError::invalid(format!("{given}: {e}")))?;
+                let tree = item_from_node_in(cx.board, node, Some(fresh_kiid()?)).map_err(|e| {
+                    match e {
+                        // The reader drops a tuning pattern or via stack whose text lists no
+                        // members, as KiCad's parser does.
+                        ReadError::Untyped(head) if head == "generated" => {
+                            ApiError::invalid(format!("{given}: {GHOST}"))
+                        }
+                        e => ApiError::invalid(format!("{given}: {e}")),
+                    }
+                })?;
                 for name in tree.net_refs() {
                     if name.is_empty() || cx.board.find_net(name).is_some() {
                         continue;
@@ -830,6 +838,21 @@ fn new_uuids(node: &mut Node, renamed: &mut Renamed) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Why a tuning pattern or via stack with no members in the call is refused, whether its
+/// members were dropped or its text listed none.
+const GHOST: &str = "a tuning pattern or via stack with none of its members in the call is a ghost \
+                     that KiCad doesn't keep";
+
+/// Whether a `generated` item's children say `(type via_stitch)`.
+fn is_via_stitch(children: &[Node]) -> bool {
+    children
+        .iter()
+        .find(|c| c.head() == Some("type"))
+        .and_then(|c| c.children().first())
+        .and_then(atom)
+        == Some("via_stitch")
+}
+
 /// The new UUIDs a member of one pasted item can name: its own item's first, then those of
 /// the call's other items.
 struct Names<'a> {
@@ -911,14 +934,13 @@ fn rename_members(node: &mut Node, names: &Names) -> Result<(), String> {
     for child in children.iter_mut() {
         rename_members(child, names)?;
     }
-    // A generator is made of its members: with all of them outside the call, there is
-    // nothing to add. A group with all of them outside would be added empty, which a save
-    // doesn't write.
+    // A tuning pattern or via stack is made of its members: with all of them outside the
+    // call, KiCad pastes a ghost that its save drops, so there is nothing to add. A group with
+    // all of them outside would be added empty, which a save doesn't write.
     if had > 0 && members(children) == 0 {
         match head.as_deref() {
-            Some("generated") => {
-                return Err("a generator needs its members in the same call".to_string());
-            }
+            // A via stitch is added empty, as KiCad pastes it and saves it.
+            Some("generated") if !is_via_stitch(children) => return Err(GHOST.to_string()),
             Some("group") => {
                 return Err("a group needs at least one member in the same call".to_string());
             }

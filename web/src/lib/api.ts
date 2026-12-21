@@ -52,6 +52,10 @@ export type AddItemsResult = {
    * The board's revision afterwards.
    */
   revision: number;
+  /**
+   * Each changed item that now touches copper of another net: `{id, net, touches, other_net}`, as `set_properties` lists them.
+   */
+  shorted: Short[];
 };
 
 /**

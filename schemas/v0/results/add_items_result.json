@@ -103,6 +103,34 @@
         "y"
       ],
       "type": "object"
+    },
+    "Short": {
+      "description": "A changed item whose copper now touches copper of another net.",
+      "properties": {
+        "id": {
+          "description": "The changed item's UUID.",
+          "type": "string"
+        },
+        "net": {
+          "description": "Its net.",
+          "type": "string"
+        },
+        "other_net": {
+          "description": "That item's net.",
+          "type": "string"
+        },
+        "touches": {
+          "description": "The UUID of the item it touches.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "net",
+        "touches",
+        "other_net"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -145,12 +173,20 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "shorted": {
+      "description": "Each changed item that now touches copper of another net: `{id, net, touches, other_net}`, as `set_properties` lists them.",
+      "items": {
+        "$ref": "#/$defs/Short"
+      },
+      "type": "array"
     }
   },
   "required": [
     "revision",
     "changed",
     "added",
+    "shorted",
     "nets_added"
   ],
   "title": "AddItemsResult",
