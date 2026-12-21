@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use lf_board::net_settings::{CompiledNetSettings, NetSettings};
+use lf_board::threads::{map_in_blocks, threads};
 use lf_board::{
     Board, BoardChild, BoardItem, Flashing, Footprint, ItemId, LayerSet, PadAttrib, PcbLayerId,
 };
@@ -1253,6 +1254,18 @@ impl Inspector {
         id: &ItemId,
         owner: Option<&ItemId>,
     ) -> Vec<Prim> {
+        let prims = entry_prims(board, page, &self.variables, id, owner);
+        self.compute_entry_from(board, id, owner, prims)
+    }
+
+    /// [`Inspector::compute_entry`] with the item's prims, as [`entry_prims`] gives them.
+    fn compute_entry_from(
+        &mut self,
+        board: &Board,
+        id: &ItemId,
+        owner: Option<&ItemId>,
+        prims: Vec<Prim>,
+    ) -> Vec<Prim> {
         let max_error = max_error(board);
         let members = match board.item(id) {
             Some(BoardItem::Group(g)) => Some(&g.members),
@@ -1265,11 +1278,6 @@ impl Inspector {
             }
             self.group_members.insert(*id, members.clone());
         }
-        let prims = match board.item(id) {
-            Some(BoardItem::Group(_) | BoardItem::Generator(_) | BoardItem::Constraint(_))
-            | None => Vec::new(),
-            Some(_) => item_prims(board, id, owner, page, &self.variables),
-        };
         let mut bbox = None;
         for prim in &prims {
             bbox = bbox_union(bbox, prim.bbox(max_error));
@@ -1400,8 +1408,17 @@ impl Inspector {
             _ => {
                 kept = None;
                 computed.reserve(children.len());
-                for id in &children {
-                    let shape = self.child_shape(board, page, fp_id, fp, id, max_error);
+                // The children's prims and hull points, the bulk of the work, on as many
+                // threads as a footprint this large is worth; their entries in order after.
+                let variables = &self.variables;
+                let made = map_in_blocks(threads(), children.len(), SHARED_BLOCK, |k| {
+                    let id = &children[k];
+                    let prims = entry_prims(board, page, variables, id, Some(fp_id));
+                    let hull = child_hull(board, fp, id, &prims, max_error);
+                    (prims, hull)
+                });
+                for (id, (prims, hull)) in children.iter().zip(made) {
+                    let shape = self.child_shape_from(board, fp_id, id, prims, hull);
                     computed.insert(*id, shape);
                 }
                 // The drawings', pads' and zones' points; sorted, their order doesn't count.
@@ -1560,34 +1577,21 @@ impl Inspector {
         max_error: i32,
     ) -> ChildShape {
         let prims = self.compute_entry(board, page, id, Some(fp_id));
-        let mut hull = Vec::with_capacity(32);
-        let hull_from_prims = match board.item(id) {
-            Some(BoardItem::Pad(_)) => true,
-            Some(BoardItem::ReferenceImage(_)) => false,
-            Some(BoardItem::Zone(zone)) => {
-                // The hull takes a zone's fill, not its outline.
-                for set in zone.filled.values() {
-                    for poly in &set.polys {
-                        if let Some(outline) = poly.first() {
-                            hull.extend(
-                                outline
-                                    .points
-                                    .iter()
-                                    .map(|p| (f64::from(p.x), f64::from(p.y))),
-                            );
-                        }
-                    }
-                }
-                false
-            }
-            Some(_) => fp.drawings.contains(id),
-            None => false,
-        };
-        if hull_from_prims {
-            for prim in &prims {
-                prim.hull_points(&mut hull, max_error);
-            }
-        }
+        let hull = child_hull(board, fp, id, &prims, max_error);
+        self.child_shape_from(board, fp_id, id, prims, hull)
+    }
+
+    /// [`Inspector::child_shape`] with the child's prims, as [`entry_prims`] gives them, and
+    /// its hull points, as [`child_hull`] gives them.
+    fn child_shape_from(
+        &mut self,
+        board: &Board,
+        fp_id: &ItemId,
+        id: &ItemId,
+        prims: Vec<Prim>,
+        hull: Vec<P>,
+    ) -> ChildShape {
+        let prims = self.compute_entry_from(board, id, Some(fp_id), prims);
         let covers = match board.item(id) {
             Some(BoardItem::Pad(_) | BoardItem::Text(_) | BoardItem::TextBox(_)) => true,
             Some(BoardItem::Field(field)) => field.text.text.visible,
@@ -1673,6 +1677,66 @@ const RANK_GAP: u64 = 1 << 24;
 const FEW: usize = 8;
 
 /// `FOOTPRINT::Visit`'s order: the footprint's drawings, pads and fields, the footprint, then
+/// The points a footprint's child adds to the footprint's hull, from its prims as
+/// [`entry_prims`] gives them: a pad's and a drawing's outline, and a zone's fill.
+fn child_hull(
+    board: &Board,
+    fp: &Footprint,
+    id: &ItemId,
+    prims: &[Prim],
+    max_error: i32,
+) -> Vec<P> {
+    let mut hull = Vec::with_capacity(32);
+    let hull_from_prims = match board.item(id) {
+        Some(BoardItem::Pad(_)) => true,
+        Some(BoardItem::ReferenceImage(_)) => false,
+        Some(BoardItem::Zone(zone)) => {
+            // The hull takes a zone's fill, not its outline.
+            for set in zone.filled.values() {
+                for poly in &set.polys {
+                    if let Some(outline) = poly.first() {
+                        hull.extend(
+                            outline
+                                .points
+                                .iter()
+                                .map(|p| (f64::from(p.x), f64::from(p.y))),
+                        );
+                    }
+                }
+            }
+            false
+        }
+        Some(_) => fp.drawings.contains(id),
+        None => false,
+    };
+    if hull_from_prims {
+        for prim in prims {
+            prim.hull_points(&mut hull, max_error);
+        }
+    }
+    hull
+}
+
+/// An item's prims, as its entry computes them: none for a group, a generator or a
+/// constraint.
+fn entry_prims(
+    board: &Board,
+    page: &ResolvedFrame,
+    variables: &BTreeMap<String, String>,
+    id: &ItemId,
+    owner: Option<&ItemId>,
+) -> Vec<Prim> {
+    match board.item(id) {
+        Some(BoardItem::Group(_) | BoardItem::Generator(_) | BoardItem::Constraint(_)) | None => {
+            Vec::new()
+        }
+        Some(_) => item_prims(board, id, owner, page, variables),
+    }
+}
+
+/// The fewest children a thread takes when a footprint's children are shared out.
+const SHARED_BLOCK: usize = 64;
+
 /// its groups, zones and points, with its constraints last.
 fn visit_block(id: &ItemId, fp: &Footprint) -> Vec<ItemId> {
     let mut block = Vec::new();
