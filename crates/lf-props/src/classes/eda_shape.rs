@@ -1,5 +1,5 @@
-// Ported from KiCad: common/eda_shape.cpp (EDA_SHAPE_DESC, EDA_SHAPE::getPosition, GetRadius, GetArcAngle, CalcArcAngles, GetLineStyle, SetFillModeProp, GetFillModeProp, SetCornerRadius, SetRectangleWidth, SetRectangleHeight, SetArcAngleAndEnd), include/eda_shape.h (the point, ellipse and line ending accessors) @ 2608f6001b
-// Deliberate differences: a shape holds its geometry as the file gave it, so the values are read and written through the owning footprint's transform for points (the board frame) and its linear scale for the radii and the line width; a rectangle's width and height and the ellipse angles are read as stored. KiCad keeps an arc's centre and moves it only through `Center`; here the centre is the one the three points give, so an arc's end moves with the centre held and the middle point is worked out again, which is what `GetArcMid` does for a changed arc. `Line Color` and `Fill Color` wait: every board class masks them (see desc_pending.toml). An ellipse arc's end points aren't kept, so `recalcEllipseArcEndpoints` has nothing to do. A point of a shape in a footprint is stored in the footprint's library coordinates, so a board value set at an odd angle reads back within a nanometre, where KiCad stores board coordinates.
+// Ported from KiCad: common/eda_shape.cpp (EDA_SHAPE_DESC, EDA_SHAPE::getPosition, GetRadius, GetArcAngle, CalcArcAngles, GetLineStyle, SetFillModeProp, GetFillModeProp, SetCornerRadius, SetRectangleWidth, SetRectangleHeight, SetArcAngleAndEnd), include/eda_shape.h (the point, ellipse and line ending accessors), pcbnew/pcb_shape.cpp (PCB_SHAPE::rebakeFromTransform and syncLibCoords for a rectangle) @ 2608f6001b
+// Deliberate differences: a shape holds its geometry as the file gave it, so the values are read and written through the owning footprint's transform for points (the board frame) and its linear scale for the radii and the line width; the ellipse angles are read as stored. A rectangle in a footprint reads as the box round its turned corners, as `rebakeFromTransform` bakes it; a corner set past the opposite one is stored as KiCad stores it but reads back with the two swapped at once, where KiCad keeps them as set until the footprint next moves. KiCad keeps an arc's centre and moves it only through `Center`; here the centre is the one the three points give, so an arc's end moves with the centre held and the middle point is worked out again, which is what `GetArcMid` does for a changed arc. `Line Color` and `Fill Color` wait: every board class masks them (see desc_pending.toml). An ellipse arc's end points aren't kept, so `recalcEllipseArcEndpoints` has nothing to do. A point of a shape in a footprint is stored in the footprint's library coordinates, so a board value set at an odd angle reads back within a nanometre, where KiCad stores board coordinates.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `EDA_SHAPE`'s properties, which `PCB_SHAPE`, `PCB_TEXTBOX` and table cells share.
@@ -95,15 +95,67 @@ fn lib(t: &Option<TransformTrs>, p: Vector2I) -> Vector2I {
     t.map_or(p, |t| t.inverse_apply(p))
 }
 
+/// `PCB_SHAPE::rebakeFromTransform` for a rectangle in footprint `t`: the box round its four
+/// corners in the board frame, as `Start` and `End`. `None` when the board shape is a polygon:
+/// a turn that isn't a quarter, or a corner radius with a scale that isn't uniform.
+fn board_rect(s: &Shape, t: &TransformTrs) -> Option<(Vector2I, Vector2I)> {
+    if !t.rotate.is_cardinal() || (s.corner_radius != 0 && !t.is_uniform_scale()) {
+        return None;
+    }
+    let corners = [
+        s.start,
+        Vector2I::new(s.end.x, s.start.y),
+        s.end,
+        Vector2I::new(s.start.x, s.end.y),
+    ]
+    .map(|p| t.apply(p));
+    let start = corners
+        .iter()
+        .fold(corners[0], |m, p| Vector2I::new(m.x.min(p.x), m.y.min(p.y)));
+    let end = corners
+        .iter()
+        .fold(corners[0], |m, p| Vector2I::new(m.x.max(p.x), m.y.max(p.y)));
+    Some((start, end))
+}
+
+/// A rectangle's `Start` and `End` in the board frame: off a footprint, as stored; in one, the
+/// box `board_rect` gives, or the turned library corners when the board shape is a polygon.
+fn rect(s: &Shape, t: &Option<TransformTrs>) -> (Vector2I, Vector2I) {
+    t.and_then(|t| board_rect(s, &t))
+        .unwrap_or((at(t, s.start), at(t, s.end)))
+}
+
+/// `syncLibCoords` for a rectangle: board corners `start` and `end` go back to the library
+/// frame. An unchanged box leaves the shape as it is.
+fn set_rect(s: &mut Shape, t: &Option<TransformTrs>, (start, end): (Vector2I, Vector2I)) {
+    if (start, end) != rect(s, t) {
+        (s.start, s.end) = (lib(t, start), lib(t, end));
+    }
+}
+
 // What the availability functions read.
 
 fn kind(item: &BoardItem) -> Option<ShapeKind> {
     shape(item).map(|s| s.kind)
 }
 
+/// `GetShape` on the board: `rebakeFromTransform` makes a footprint's rectangle a polygon
+/// when `board_rect` can't box it. A text box stays a rectangle (`OnFootprintTransformed`).
+pub(crate) fn board_kind(board: &Board, id: &ItemId, item: &BoardItem) -> Option<ShapeKind> {
+    match item {
+        BoardItem::Shape(s)
+            if s.kind == ShapeKind::Rectangle
+                && owner_transform(board, id).is_some_and(|t| board_rect(s, &t).is_none()) =>
+        {
+            Some(ShapeKind::Poly)
+        }
+        _ => kind(item),
+    }
+}
+
 /// `isNotPolygonOrCircle`.
-pub(crate) fn is_not_polygon_or_circle(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
-    kind(item).is_some_and(|k| k != ShapeKind::Poly && k != ShapeKind::Circle)
+pub(crate) fn is_not_polygon_or_circle(board: &Board, id: &ItemId, item: &BoardItem) -> bool {
+    board_kind(board, id, item).is_some_and(|k| k != ShapeKind::Poly && k != ShapeKind::Circle)
 }
 
 /// `isCircle`.
@@ -112,8 +164,8 @@ pub(crate) fn is_circle(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
 }
 
 /// `isRectangle`.
-pub(crate) fn is_rectangle(_: &Board, _: &ItemId, item: &BoardItem) -> bool {
-    kind(item) == Some(ShapeKind::Rectangle)
+pub(crate) fn is_rectangle(board: &Board, id: &ItemId, item: &BoardItem) -> bool {
+    board_kind(board, id, item) == Some(ShapeKind::Rectangle)
 }
 
 /// `isEllipseOrEllipseArc`.
@@ -191,9 +243,11 @@ macro_rules! setter {
 
 // The shape.
 
-getter!(get_shape, |_b, _i, s, _t, _f| PropValue::Text(
-    SHAPES[s.kind as usize].to_string()
-));
+fn get_shape(board: &Board, id: &ItemId, item: &BoardItem, _: &ResolvedFrame) -> PropValue {
+    board_kind(board, id, item).map_or(PropValue::Unset, |k| {
+        PropValue::Text(SHAPES[k as usize].to_string())
+    })
+}
 
 // The points. The start, end and, for a circle, the centre are all `start` and `end`.
 
@@ -234,7 +288,12 @@ fn get_pt(
 ) -> PropValue {
     let t = owner_transform(board, id);
     shape(item).map_or(PropValue::Unset, |s| {
-        let p = at(&t, end_of(s, end));
+        let p = if s.kind == ShapeKind::Rectangle {
+            let (start, stop) = rect(s, &t);
+            if end == End::Start { start } else { stop }
+        } else {
+            at(&t, end_of(s, end))
+        };
         if x {
             coord_x(frame, p)
         } else {
@@ -254,13 +313,24 @@ fn set_pt(
 ) -> Result<(), PropError> {
     let t = owner_transform(board, id);
     let s = shape_mut(item)?;
-    let board_p = at(&t, end_of(s, end));
-    let board_p = if x {
-        with_x(desc, frame, board_p, v)?
-    } else {
-        with_y(desc, frame, board_p, v)?
+    let with = |p| {
+        if x {
+            with_x(desc, frame, p, v)
+        } else {
+            with_y(desc, frame, p, v)
+        }
     };
-    set_end_of(s, end, lib(&t, board_p));
+    if s.kind == ShapeKind::Rectangle {
+        let (start, stop) = rect(s, &t);
+        let corners = match end {
+            End::Start => (with(start)?, stop),
+            End::End => (start, with(stop)?),
+        };
+        set_rect(s, &t, corners);
+    } else {
+        let board_p = with(at(&t, end_of(s, end)))?;
+        set_end_of(s, end, lib(&t, board_p));
+    }
     Ok(())
 }
 
@@ -356,39 +426,51 @@ setter!(set_radius, |_b, _i, s, t, v, _f| {
     Ok(())
 });
 
-// A rectangle's size and corners.
+// A rectangle's size and corners, read on its board-frame corners.
 
-getter!(get_width, |_b, _i, s, _t, _f| length(
-    s.end.x.wrapping_sub(s.start.x)
-));
-getter!(get_height, |_b, _i, s, _t, _f| length(
-    s.end.y.wrapping_sub(s.start.y)
-));
+/// `GetRectangleWidth` and `GetRectangleHeight`: signed, `End` less `Start`.
+fn sides(s: &Shape, t: &Option<TransformTrs>) -> (i32, i32) {
+    let (start, end) = rect(s, t);
+    (end.x.wrapping_sub(start.x), end.y.wrapping_sub(start.y))
+}
 
-setter!(set_width, |_b, _i, s, _t, v, _f| {
-    s.end.x = s.start.x.wrapping_add(size_iu(&WIDTH, &v)?);
+getter!(get_width, |_b, _i, s, t, _f| length(sides(s, &t).0));
+getter!(get_height, |_b, _i, s, t, _f| length(sides(s, &t).1));
+
+// `SetRectangleWidth`: `SetEndX( GetStartX() + width )`, then `syncLibCoords`.
+setter!(set_width, |_b, _i, s, t, v, _f| {
+    let width = size_iu(&WIDTH, &v)?;
+    let (start, end) = rect(s, &t);
+    set_rect(
+        s,
+        &t,
+        (start, Vector2I::new(start.x.wrapping_add(width), end.y)),
+    );
     Ok(())
 });
 
-setter!(set_height, |_b, _i, s, _t, v, _f| {
-    s.end.y = s.start.y.wrapping_add(size_iu(&HEIGHT, &v)?);
+setter!(set_height, |_b, _i, s, t, v, _f| {
+    let height = size_iu(&HEIGHT, &v)?;
+    let (start, end) = rect(s, &t);
+    set_rect(
+        s,
+        &t,
+        (start, Vector2I::new(end.x, start.y.wrapping_add(height))),
+    );
     Ok(())
 });
 
-getter!(get_corner_radius, |_b, _i, s, _t, _f| length(
+getter!(get_corner_radius, |_b, _i, s, t, _f| length(scaled(
+    &t,
     s.corner_radius
-));
+)));
 
 // `SetCornerRadius`, after the validator: no more than half the shorter side, no less than 0.
-setter!(set_corner_radius, |_b, _i, s, _t, v, _f| {
+setter!(set_corner_radius, |_b, _i, s, t, v, _f| {
     let radius = length_iu(&CORNER_RADIUS, &v)?;
     // The validator takes the rectangle's signed sides, `SetCornerRadius` clamps by their size.
-    let max = s
-        .end
-        .x
-        .wrapping_sub(s.start.x)
-        .min(s.end.y.wrapping_sub(s.start.y))
-        / 2;
+    let (width, height) = sides(s, &t);
+    let max = width.min(height) / 2;
     if radius < 0 {
         return Err(PropError::BadValue(
             "Corner Radius takes a length of zero or more".into(),
@@ -400,15 +482,9 @@ setter!(set_corner_radius, |_b, _i, s, _t, v, _f| {
             number(f64::from(max) / lf_geom::IU_PER_MM)
         )));
     }
-    let size_max = s
-        .end
-        .x
-        .wrapping_sub(s.start.x)
-        .abs()
-        .min(s.end.y.wrapping_sub(s.start.y).abs())
-        / 2;
+    let size_max = width.wrapping_abs().min(height.wrapping_abs()) / 2;
     let radius = radius.clamp(0, size_max);
-    s.corner_radius = radius;
+    s.corner_radius = unscaled(&t, radius);
     Ok(())
 });
 

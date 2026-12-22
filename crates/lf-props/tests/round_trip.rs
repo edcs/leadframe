@@ -645,17 +645,33 @@ fn arc_end_moves_with_its_centre_held() {
     assert_eq!(arc.arc_mid, mid);
 }
 
+/// The texts of an item that can hold cached glyphs: a table's are its cells'.
+fn texts(item: &BoardItem) -> Vec<&lf_board::EdaText> {
+    match item {
+        BoardItem::Text(t) => vec![&t.text],
+        BoardItem::Field(f) => vec![&f.text.text],
+        BoardItem::TextBox(t) => vec![&t.text],
+        BoardItem::Table(t) => t.cells.iter().map(|c| &c.text_box.text).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn texts_mut(item: &mut BoardItem) -> Vec<&mut lf_board::EdaText> {
+    match item {
+        BoardItem::Text(t) => vec![&mut t.text],
+        BoardItem::Field(f) => vec![&mut f.text.text],
+        BoardItem::TextBox(t) => vec![&mut t.text],
+        BoardItem::Table(t) => t.cells.iter_mut().map(|c| &mut c.text_box.text).collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn cache_points(item: &BoardItem) -> Option<Vec<lf_geom::Vector2I>> {
-    let text = match item {
-        BoardItem::Text(t) => &t.text,
-        BoardItem::Field(f) => &f.text.text,
-        BoardItem::TextBox(t) => &t.text,
-        _ => return None,
-    };
-    let cache = text.render_cache.as_ref()?;
     let mut points = Vec::new();
-    for glyph in &cache.glyphs {
-        glyph.clone().for_each_point_mut(&mut |p| points.push(*p));
+    for text in texts(item) {
+        for glyph in &text.render_cache.as_ref()?.glyphs {
+            glyph.clone().for_each_point_mut(&mut |p| points.push(*p));
+        }
     }
     (!points.is_empty()).then_some(points)
 }
@@ -693,11 +709,10 @@ fn glyphs_follow_board(mut board: Board, pick: impl Fn(&BoardItem) -> bool) {
         })
         .expect("a footprint child");
     let cache = sample_cache();
-    match board.item_mut(&id).expect("the item") {
-        BoardItem::Text(t) => t.text.render_cache = Some(cache),
-        BoardItem::Field(f) => f.text.text.render_cache = Some(cache),
-        BoardItem::TextBox(t) => t.text.render_cache = Some(cache),
-        _ => panic!("a text"),
+    let held = texts_mut(board.item_mut(&id).expect("the item"));
+    assert!(!held.is_empty(), "a text");
+    for text in held {
+        text.render_cache = Some(cache.clone());
     }
     let Some(BoardItem::Footprint(fp)) = board.item_mut(&owner) else {
         panic!("a footprint")
@@ -706,38 +721,30 @@ fn glyphs_follow_board(mut board: Board, pick: impl Fn(&BoardItem) -> bool) {
     let frame = Frame::default().resolve(&board);
     let before = board.item(&id).expect("the item");
     let old = cache_points(before).expect("glyphs");
+    // A table's position is its `Start X`.
+    let name = match before {
+        BoardItem::Table(_) => "Start X",
+        _ => "Position X",
+    };
     let x = item_properties(&board, &id, &frame)
         .into_iter()
-        .find(|p| p.name == "Position X")
+        .find(|p| p.name == name)
         .expect("a position")
         .value
         .parse::<f64>()
         .expect("a number");
-    let item = set(&board, &id, "Position X", json!(x + 1.0), &frame).expect("the position sets");
+    let item = set(&board, &id, name, json!(x + 1.0), &frame).expect("the position sets");
     let new = cache_points(&item).expect("the glyphs are kept");
     assert_eq!(new.len(), old.len());
     for (a, b) in old.iter().zip(&new) {
         assert_eq!(*b - *a, lf_geom::Vector2I::new(1_000_000, 0));
     }
     // The text and angle the cache was made for are untouched, so it is still drawn.
-    let header = |i: &BoardItem| match i {
-        BoardItem::Text(t) => t
-            .text
-            .render_cache
-            .as_ref()
-            .map(|c| (c.text.clone(), c.angle)),
-        BoardItem::Field(f) => f
-            .text
-            .text
-            .render_cache
-            .as_ref()
-            .map(|c| (c.text.clone(), c.angle)),
-        BoardItem::TextBox(t) => t
-            .text
-            .render_cache
-            .as_ref()
-            .map(|c| (c.text.clone(), c.angle)),
-        _ => None,
+    let header = |i: &BoardItem| {
+        texts(i)
+            .into_iter()
+            .map(|t| t.render_cache.as_ref().map(|c| (c.text.clone(), c.angle)))
+            .collect::<Vec<_>>()
     };
     assert_eq!(header(&item), header(before));
 }
@@ -754,20 +761,31 @@ fn footprint_field_glyphs_move_with_position() {
 
 #[test]
 fn footprint_text_box_glyphs_move_with_position() {
-    // No board file holds a text box in a footprint, so one of the footprint's drawings is
-    // swapped for a board text box.
+    let (b, _) = footprint_holding(|i| matches!(i, BoardItem::TextBox(_)));
+    glyphs_follow_board(b, |i| matches!(i, BoardItem::TextBox(_)));
+}
+
+/// One of `CACHE_BOARD`'s footprint drawings swapped for `api_kitchen_sink`'s first item that
+/// `pick` takes: no board file holds a text box or a table in a footprint.
+fn footprint_holding(pick: impl Fn(&BoardItem) -> bool) -> (Board, ItemId) {
     let mut b = board(CACHE_BOARD);
-    let text_box = board("qa/data/pcbnew/api_kitchen_sink.kicad_pcb")
+    let item = board("qa/data/pcbnew/api_kitchen_sink.kicad_pcb")
         .items()
-        .find_map(|(_, i)| matches!(i, BoardItem::TextBox(_)).then(|| i.clone()))
-        .expect("a text box");
+        .find_map(|(_, i)| pick(i).then(|| i.clone()))
+        .expect("the kitchen sink has one");
     let id = b
         .items()
         .find(|(id, i)| matches!(i, BoardItem::Shape(_)) && b.owner_of(id).is_some())
         .map(|(id, _)| *id)
         .expect("a footprint drawing");
-    *b.item_mut(&id).expect("the drawing") = text_box;
-    glyphs_follow_board(b, |i| matches!(i, BoardItem::TextBox(_)));
+    *b.item_mut(&id).expect("the drawing") = item;
+    (b, id)
+}
+
+#[test]
+fn footprint_table_glyphs_move_with_position() {
+    let (b, _) = footprint_holding(|i| matches!(i, BoardItem::Table(_)));
+    glyphs_follow_board(b, |i| matches!(i, BoardItem::Table(_)));
 }
 
 #[test]
@@ -2554,4 +2572,204 @@ fn a_shape_point_in_a_rotated_footprint_reads_back_within_a_nanometre() {
     *moved.item_mut(&id).expect("the shape") = item;
     let read: f64 = shown_value(&moved, &id, "Start X").parse().unwrap();
     assert!((read - wanted).abs() <= 1e-6, "{read} against {wanted}");
+}
+
+// Shapes in a turned footprint, read in the board frame as KiCad bakes them.
+
+const PIC_PROGRAMMER: &str = "demos/pic_programmer/pic_programmer.kicad_pcb";
+
+fn item_with_uuid(board: &Board, uuid: &str) -> ItemId {
+    board
+        .items()
+        .find(|(_, item)| match item {
+            BoardItem::Shape(s) => s.uuid.is_some_and(|u| u.to_string() == uuid),
+            _ => false,
+        })
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("an item {uuid}"))
+}
+
+fn vec2(x: f64, y: f64) -> lf_geom::Vector2I {
+    lf_geom::Vector2I::new(ki(x), ki(y))
+}
+
+fn shown_mm(board: &Board, id: &ItemId, name: &str) -> f64 {
+    shown_value(board, id, name)
+        .parse()
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// `PCB_SHAPE::rebakeFromTransform`: a rectangle in a footprint turned a quarter is the box
+/// round its four turned corners; at an angle that isn't a quarter it is a polygon.
+#[test]
+fn a_rotated_footprints_rectangle_reads_in_the_board_frame() {
+    let board = board(PIC_PROGRAMMER);
+    // U2's courtyard, `(start -1.45 -1.53) (end 9.07 16.77)` in a footprint at 90 degrees.
+    let id = item_with_uuid(&board, "dfc07b77-db8a-47ba-a131-764f0962b989");
+    let owner = board.owner_of(&id).expect("the rectangle is in U2");
+    for (name, mm) in [
+        ("Start X", 114.04),
+        ("Start Y", 110.31),
+        ("End X", 132.34),
+        ("End Y", 120.83),
+        ("Width", 18.3),
+        ("Height", 10.52),
+    ] {
+        let read = shown_mm(&board, &id, name);
+        assert!((read - mm).abs() < 1e-9, "{name} reads {read}, not {mm}");
+    }
+    let frame = Frame::default().resolve(&board);
+    let item = set(&board, &id, "Width", json!(20), &frame).expect("the width sets");
+    // `syncLibCoords`: the library corners are the board box's start and end turned back.
+    let BoardItem::Shape(s) = &item else {
+        panic!("a shape")
+    };
+    assert_eq!((s.start, s.end), (vec2(9.07, -1.53), vec2(-1.45, 18.47)));
+    let widened = with_item(&board, &id, item);
+    let end_x = shown_mm(&widened, &id, "End X");
+    assert!((end_x - 134.04).abs() < 1e-9, "End X reads {end_x}");
+    let mut turned = widened;
+    turned
+        .set_footprint_orientation(&owner, lf_geom::EdaAngle::from_degrees(30.0))
+        .expect("the footprint turns");
+    let names = shown(&turned, &id);
+    for hidden in ["Start X", "End X", "Width", "Height"] {
+        assert!(!names.iter().any(|n| n == hidden), "{hidden}: {names:?}");
+    }
+    // The board shape is a polygon, placed by its position.
+    assert_eq!(shown_value(&turned, &id, "Shape"), "Polygon");
+    for shown in ["Position X", "Position Y"] {
+        assert!(names.iter().any(|n| n == shown), "{shown}: {names:?}");
+    }
+}
+
+/// The footprint whose Reference is `reference`.
+fn footprint_named(board: &Board, reference: &str) -> ItemId {
+    board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Field(f) if f.name() == "Reference" && f.text.text.text == reference => {
+                board.owner_of(id)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a footprint {reference}"))
+}
+
+fn footprint_transform(board: &Board, id: &ItemId) -> lf_geom::TransformTrs {
+    match board.item(id) {
+        Some(BoardItem::Footprint(fp)) => fp.transform,
+        _ => panic!("a footprint"),
+    }
+}
+
+fn swap_corners(board: &mut Board, id: &ItemId) {
+    let Some(BoardItem::TextBox(tb)) = board.item_mut(id) else {
+        panic!("a text box")
+    };
+    std::mem::swap(&mut tb.shape.start, &mut tb.shape.end);
+}
+
+fn position_of(board: &Board, id: &ItemId) -> lf_geom::Vector2I {
+    lf_geom::Vector2I::new(
+        ki(shown_mm(board, id, "Position X")),
+        ki(shown_mm(board, id, "Position Y")),
+    )
+}
+
+/// `PCB_TEXTBOX::OnFootprintTransformed` puts a footprint text box's start at its turned
+/// centre less its half size, which `getPosition` reads; off a footprint it is the file's.
+#[test]
+fn a_footprint_text_box_position_is_its_min_corner() {
+    let (mut b, id) = footprint_holding(|i| matches!(i, BoardItem::TextBox(_)));
+    swap_corners(&mut b, &id);
+    let owner = b.owner_of(&id).expect("the box is in a footprint");
+    let BoardItem::TextBox(tb) = b.item(&id).expect("the box") else {
+        panic!("a text box")
+    };
+    let (start, end) = (tb.shape.start, tb.shape.end);
+    assert_eq!(tb.shape.kind, ShapeKind::Rectangle);
+    assert!(start.x > end.x && start.y > end.y, "reversed corners");
+    for degrees in [90.0, 30.0] {
+        b.set_footprint_orientation(&owner, lf_geom::EdaAngle::from_degrees(degrees))
+            .expect("the footprint turns");
+        let t = footprint_transform(&b, &owner);
+        let centre = t.apply(lf_geom::Vector2I::new(
+            (start.x + end.x) / 2,
+            (start.y + end.y) / 2,
+        ));
+        let half_w = lf_geom::ki_round(f64::from((end.x - start.x).abs() / 2) * t.scale_x).abs();
+        let half_h = lf_geom::ki_round(f64::from((end.y - start.y).abs() / 2) * t.scale_y).abs();
+        assert_eq!(
+            position_of(&b, &id),
+            lf_geom::Vector2I::new(centre.x - half_w, centre.y - half_h),
+            "at {degrees} degrees"
+        );
+    }
+
+    let mut board = board("qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let id = first(&board, |i| matches!(i, BoardItem::TextBox(_)));
+    assert!(board.owner_of(&id).is_none());
+    swap_corners(&mut board, &id);
+    let BoardItem::TextBox(tb) = board.item(&id).expect("the box") else {
+        panic!("a text box")
+    };
+    assert_eq!(position_of(&board, &id), tb.shape.start);
+}
+
+/// `PCB_SHAPE::Flip` mirrors an arc and swaps its ends, and a turn keeps its sweep, so its
+/// `Angle` is the same after both.
+#[test]
+fn an_arcs_angle_survives_a_footprint_flip() {
+    let mut board = board(PIC_PROGRAMMER);
+    let owner = footprint_named(&board, "P3");
+    let arcs: Vec<ItemId> = board
+        .items()
+        .filter(|(id, i)| {
+            matches!(i, BoardItem::Shape(s) if s.kind == ShapeKind::Arc)
+                && board.owner_of(id) == Some(owner)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(arcs.len(), 4);
+    let angles = |board: &Board| -> Vec<f64> {
+        arcs.iter()
+            .map(|id| shown_value(board, id, "Angle").parse().expect("a number"))
+            .collect()
+    };
+    let before = angles(&board);
+    let centre = footprint_transform(&board, &owner).translate;
+    board
+        .flip_footprint(&owner, centre, lf_geom::FlipDirection::LeftRight)
+        .expect("the footprint flips");
+    let flipped = angles(&board);
+    board
+        .set_footprint_orientation(&owner, lf_geom::EdaAngle::from_degrees(30.0))
+        .expect("the footprint turns");
+    let turned = angles(&board);
+    for ((a, f), t) in before.iter().zip(&flipped).zip(&turned) {
+        assert!((a - f).abs() <= 1e-6, "{a} flipped to {f}");
+        assert!((a - t).abs() <= 1e-6, "{a} turned to {t}");
+    }
+}
+
+/// `PCB_SHAPE::GetWidth` scales the line width but doesn't turn it, and a text box's
+/// `Border Width` is its stroke's, so a quarter turn leaves both.
+#[test]
+fn line_and_border_width_dont_turn_with_the_footprint() {
+    let turned = |mut board: Board, id: ItemId, name: &str| {
+        let owner = board.owner_of(&id).expect("a footprint's");
+        let before = shown_value(&board, &id, name);
+        let angle =
+            footprint_transform(&board, &owner).rotate + lf_geom::EdaAngle::from_degrees(90.0);
+        board
+            .set_footprint_orientation(&owner, angle)
+            .expect("the footprint turns");
+        assert_eq!(shown_value(&board, &id, name), before, "{name}");
+    };
+    let pic = board(PIC_PROGRAMMER);
+    let rect = item_with_uuid(&pic, "dfc07b77-db8a-47ba-a131-764f0962b989");
+    turned(pic, rect, "Line Width");
+    let (b, text_box) = footprint_holding(|i| matches!(i, BoardItem::TextBox(_)));
+    turned(b, text_box, "Border Width");
 }
