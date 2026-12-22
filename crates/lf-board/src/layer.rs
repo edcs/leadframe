@@ -90,6 +90,26 @@ impl PcbLayerId {
 
     /// `LSET::Name`: the fixed name a board file uses for the layer.
     pub fn name(self) -> String {
+        self.name_str()
+            .map_or_else(|| self.make_name(), str::to_string)
+    }
+
+    /// [`PcbLayerId::name`] of a layer below [`PcbLayerId::COUNT`], from a table made once:
+    /// geometry names each layer of every pad it gives.
+    fn name_str(self) -> Option<&'static str> {
+        static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let names = NAMES.get_or_init(|| {
+            (0..Self::COUNT)
+                .map(|n| PcbLayerId(n).make_name())
+                .collect()
+        });
+        usize::try_from(self.0)
+            .ok()
+            .and_then(|n| names.get(n))
+            .map(String::as_str)
+    }
+
+    fn make_name(self) -> String {
         let fixed = match self {
             Self::F_CU => "F.Cu",
             Self::B_CU => "B.Cu",

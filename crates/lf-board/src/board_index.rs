@@ -4,16 +4,20 @@
 
 //! Owner and member indices. KiCad's items hold pointers to their parent footprint or group,
 //! so finding who owns or names an item costs nothing there. Here links are IDs, held by the
-//! owner, so these maps answer the reverse questions without looking at every item.
+//! owner, so these maps answer the reverse questions without looking at every item. One more
+//! map finds footprints by reference designator, for the API's `REF` and `REF.PAD` names.
 //!
 //! The indices are built the first time they are asked for, from the board as it is then, and
-//! from then on every [`Board`] method that adds, removes or replaces an item keeps them. A
-//! board being read changes links in place, through [`Board::item_mut`], before anything asks.
+//! from then on every [`Board`] method that adds, removes, replaces or edits
+//! ([`Board::edit_item`]) an item keeps them. A board being read changes links in place, through
+//! [`Board::item_mut`], before anything asks.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::OnceLock;
 
 use crate::item_layers::raw_uuid;
+use crate::pcb_field::FieldId;
 use crate::{Board, BoardChild, BoardItem, ItemId, Kiid};
 
 /// What links to what, by ID. Each list is in ID order and holds an entry once per link, so an
@@ -30,6 +34,8 @@ pub struct BoardIndex {
     file_uuids: Lists<ItemId>,
     /// The UUID of a raw node: the footprint that keeps it, or `None` for a top-level one.
     raw: Lists<Option<ItemId>>,
+    /// The text of a Reference field: the fields that have it.
+    references: HashMap<String, Vec<ItemId>>,
 }
 
 impl BoardIndex {
@@ -75,6 +81,23 @@ impl BoardIndex {
         slice(&self.raw, uuid)
     }
 
+    /// The footprints whose reference designator, the text of their first Reference field, is
+    /// `text`, in ID order.
+    pub fn footprints_with_reference(&self, board: &Board, text: &str) -> Vec<ItemId> {
+        let fields = self.references.get(text).map_or(&[][..], Vec::as_slice);
+        let mut footprints: Vec<ItemId> = fields
+            .iter()
+            .filter_map(|field| self.listed_by(field).first().copied())
+            .filter(|fp| match board.item(fp) {
+                Some(BoardItem::Footprint(fp)) => reference(board, fp) == text,
+                _ => false,
+            })
+            .collect();
+        footprints.sort();
+        footprints.dedup();
+        footprints
+    }
+
     fn link(&mut self, id: &ItemId, item: &BoardItem) {
         self.each_link(id, item, true);
     }
@@ -104,6 +127,9 @@ impl BoardIndex {
                     edit(&mut self.named_by_file, m.item, *id, add);
                 }
             }
+            BoardItem::Field(f) if f.id == FieldId::Reference => {
+                edit_by(&mut self.references, &f.text.text.text, *id, add);
+            }
             _ => {}
         }
         if let Some(uuid) = item.file_uuid() {
@@ -115,6 +141,19 @@ impl BoardIndex {
     }
 }
 
+/// The text of a footprint's first Reference field, or `""` when it has none.
+fn reference<'b>(board: &'b Board, fp: &crate::Footprint) -> &'b str {
+    fp.fields
+        .iter()
+        .find_map(|f| match board.item(f) {
+            Some(BoardItem::Field(field)) if field.id == FieldId::Reference => {
+                Some(field.text.text.text.as_str())
+            }
+            _ => None,
+        })
+        .unwrap_or("")
+}
+
 /// Lists keyed by a UUID, each in order.
 type Lists<V> = HashMap<Kiid, Vec<V>>;
 
@@ -124,20 +163,35 @@ fn slice<'a, V>(map: &'a Lists<V>, key: &Kiid) -> &'a [V] {
 
 /// Adds `value` to the list under `key`, in order, or with `add` false takes one out.
 fn edit<V: Ord + Copy>(map: &mut Lists<V>, key: Kiid, value: V, add: bool) {
+    edit_by(map, &key, value, add);
+}
+
+/// [`edit`] for any key, borrowed so that a lookup that finds the key copies nothing.
+fn edit_by<K, Q, V>(map: &mut HashMap<K, Vec<V>>, key: &Q, value: V, add: bool)
+where
+    K: Hash + Eq + std::borrow::Borrow<Q>,
+    Q: Hash + Eq + ToOwned<Owned = K> + ?Sized,
+    V: Ord + Copy,
+{
     if add {
-        let list = map.entry(key).or_default();
+        if !map.contains_key(key) {
+            map.insert(key.to_owned(), Vec::new());
+        }
+        let Some(list) = map.get_mut(key) else {
+            return;
+        };
         let at = list.partition_point(|v| *v <= value);
         list.insert(at, value);
         return;
     }
-    let Some(list) = map.get_mut(&key) else {
+    let Some(list) = map.get_mut(key) else {
         return;
     };
     if let Ok(at) = list.binary_search(&value) {
         list.remove(at);
     }
     if list.is_empty() {
-        map.remove(&key);
+        map.remove(key);
     }
 }
 
@@ -175,10 +229,38 @@ impl IndexCell {
         }
     }
 
+    /// Records that `old` under `id` was just replaced by `new`. When the two have the same
+    /// links, as a footprint moved or turned does, its thousands of children aren't unlisted
+    /// and listed again.
+    pub(crate) fn replaced(&mut self, id: &ItemId, old: &BoardItem, new: &BoardItem) {
+        if let Some(index) = self.0.get_mut()
+            && !same_links(old, new)
+        {
+            index.unlink(id, old);
+            index.link(id, new);
+        }
+    }
+
     /// Drops the indices, to be built again when next asked for.
     pub(crate) fn forget(&mut self) {
         self.0.take();
     }
+}
+
+/// Whether two states of an item have the links [`BoardIndex::each_link`] records alike.
+fn same_links(a: &BoardItem, b: &BoardItem) -> bool {
+    fn reference(item: &BoardItem) -> Option<&str> {
+        match item {
+            BoardItem::Field(f) if f.id == FieldId::Reference => Some(&f.text.text.text),
+            _ => None,
+        }
+    }
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+        && a.file_uuid() == b.file_uuid()
+        && reference(a) == reference(b)
+        && Board::referenced_ids(a) == Board::referenced_ids(b)
+        && Board::member_uuids(a) == Board::member_uuids(b)
+        && Board::raw_uuids(a) == Board::raw_uuids(b)
 }
 
 /// Whether an item holds links that an edit in place could change unseen: what it owns, the
@@ -241,5 +323,117 @@ impl Board {
     /// first if they aren't yet.
     pub fn check_indices(&self) -> bool {
         *self.index() == BoardIndex::build(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::pcb_field::{Field, FieldId};
+    use crate::pcb_text::Text;
+    use crate::{Board, BoardItem, Footprint, Header, ItemId, Kiid, Track};
+
+    fn id(n: u8) -> ItemId {
+        let mut b = [0; 16];
+        b[15] = n;
+        Kiid::from_bytes(b)
+    }
+
+    fn reference(text: &str) -> BoardItem {
+        let mut field = Text::default();
+        field.text.text = text.to_string();
+        BoardItem::Field(Box::new(Field {
+            text: field,
+            id: FieldId::Reference,
+            name: String::new(),
+            ordinal: 0,
+        }))
+    }
+
+    /// Footprints 1 ("U1", field 2) and 3 ("U2", field 4), and track 5.
+    fn board() -> Board {
+        let mut board = Board::new(Header {
+            version: 20261031,
+            generator: "pcbnew".into(),
+            generator_version: None,
+        });
+        for (fp, field, text) in [(1, 2, "U1"), (3, 4, "U2")] {
+            let footprint = Footprint {
+                fields: vec![id(field)],
+                ..Footprint::default()
+            };
+            board
+                .add_item(id(fp), BoardItem::Footprint(Box::new(footprint)))
+                .unwrap();
+            board.add_owned_item(id(field), reference(text)).unwrap();
+        }
+        let track = Track {
+            uuid: Some(id(5)),
+            ..Track::default()
+        };
+        board.add_item(id(5), BoardItem::Track(track)).unwrap();
+        board
+    }
+
+    #[test]
+    fn a_renamed_reference_is_found_by_its_new_name() {
+        let mut board = board();
+        assert_eq!(
+            board.index().footprints_with_reference(&board, "U1"),
+            [id(1)]
+        );
+        board.replace_item(&id(2), reference("U7"));
+        let index = board.index();
+        assert_eq!(index.footprints_with_reference(&board, "U7"), [id(1)]);
+        assert!(index.footprints_with_reference(&board, "U1").is_empty());
+        assert!(board.check_indices());
+    }
+
+    #[test]
+    fn footprints_sharing_a_reference_come_in_id_order() {
+        let mut board = board();
+        board.replace_item(&id(4), reference("U1"));
+        assert_eq!(
+            board.index().footprints_with_reference(&board, "U1"),
+            [id(1), id(3)]
+        );
+    }
+
+    #[test]
+    fn replacing_an_item_with_its_links_unchanged_keeps_the_index_true() {
+        let mut board = board();
+        board.index();
+        let mut moved = board.item(&id(1)).cloned().unwrap();
+        if let BoardItem::Footprint(fp) = &mut moved {
+            fp.locked = !fp.locked;
+        }
+        board.replace_item(&id(1), moved);
+        assert!(board.check_indices());
+        assert_eq!(board.index().listed_by(&id(2)), [id(1)]);
+    }
+
+    #[test]
+    fn edit_item_keeps_the_index_true() {
+        let mut board = board();
+        board.index();
+        let changed = board.edit_item(&id(5), |item| item.set_file_uuid(Some(id(9))));
+        assert_eq!(changed, Some(()));
+        assert!(board.check_indices());
+        assert_eq!(board.index().with_file_uuid(&id(9)), [id(5)]);
+        assert!(board.index().with_file_uuid(&id(5)).is_empty());
+        assert_eq!(board.edit_item(&id(99), |_| ()), None);
+    }
+
+    #[test]
+    fn edit_item_on_a_footprint_keeps_the_index_built() {
+        let mut board = board();
+        board.index();
+        board.edit_item(&id(1), |item| {
+            if let BoardItem::Footprint(fp) = item {
+                fp.fields.clear();
+            }
+        });
+        assert!(board.index.0.get().is_some());
+        assert!(board.index().listed_by(&id(2)).is_empty());
+        assert!(board.check_indices());
     }
 }

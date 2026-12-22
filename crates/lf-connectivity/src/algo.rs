@@ -668,6 +668,17 @@ impl Tree {
         self.query_bounds(&node.bounds, node.start_layer, node.end_layer, visit);
     }
 
+    /// The tree for `count` queries in a row. When the nodes added since it was packed are
+    /// many, they are packed for these queries too, rather than looked through for each: a
+    /// footprint of thousands of pads, turned, adds every pad and then asks about each.
+    fn for_queries(&self, count: usize) -> Queries<'_> {
+        /// Below this many queries times added nodes, looking through costs less than packing.
+        const PACK_FROM: usize = 1 << 16;
+        let added = (count.saturating_mul(self.added.len()) >= PACK_FROM)
+            .then(|| CnRtree::bulk_load(self.added.clone()));
+        Queries { tree: self, added }
+    }
+
     /// `Query`: the nodes on the copper layers `start` to `end`, as ordinals, whose box meets
     /// `bounds`.
     pub(crate) fn query_bounds(
@@ -704,6 +715,30 @@ impl Tree {
         self.in_packed = live.to_vec();
         self.added.clear();
         self.added_at.clear();
+    }
+}
+
+/// A [`Tree`] for many queries: [`Tree::for_queries`].
+struct Queries<'a> {
+    tree: &'a Tree,
+    /// The tree's added nodes, packed, when they are many.
+    added: Option<CnRtree>,
+}
+
+impl Queries<'_> {
+    /// [`Tree::query`]: the same nodes, perhaps in another order.
+    fn query(&self, node: &Node, visit: &mut impl FnMut(u32)) {
+        let Some(added) = &self.added else {
+            self.tree.query(node, visit);
+            return;
+        };
+        let (start, end) = (node.start_layer, node.end_layer);
+        self.tree.packed.query(&node.bounds, start, end, &mut |n| {
+            if self.tree.in_packed[n as usize] {
+                visit(n);
+            }
+        });
+        added.query(&node.bounds, start, end, visit);
     }
 }
 
@@ -1273,15 +1308,17 @@ impl Algo {
         let added = &followed.added;
         let is_added: FxHashMap<u32, usize> = (0..).zip(added).map(|(i, n)| (*n, i)).collect();
         let rank = |n: u32| self.nodes[n as usize].rank;
-        let mut pairs: Vec<(u32, u32)> = Vec::new();
-        for a in added {
-            self.tree.query(&self.nodes[*a as usize], &mut |c| {
-                if c != *a && (!is_added.contains_key(&c) || rank(c) < rank(*a)) {
-                    let (x, y) = if rank(c) < rank(*a) { (c, *a) } else { (*a, c) };
-                    pairs.push((x, y));
-                }
-            });
-        }
+        let tree = self.tree.for_queries(added.len());
+        let mut pairs: Vec<(u32, u32)> = in_blocks(threads, added.len(), |range, pairs| {
+            for a in &added[range] {
+                tree.query(&self.nodes[*a as usize], &mut |c| {
+                    if c != *a && (!is_added.contains_key(&c) || rank(c) < rank(*a)) {
+                        let (x, y) = if rank(c) < rank(*a) { (c, *a) } else { (*a, c) };
+                        pairs.push((x, y));
+                    }
+                });
+            }
+        });
         pairs.sort_unstable_by_key(|(x, y)| (rank(*y), rank(*x)));
         pairs.dedup();
 
@@ -1732,5 +1769,48 @@ mod tests {
             }
             assert_eq!(summary.origin(), expected, "{nodes:?}");
         }
+    }
+
+    /// Nodes on a grid with layer spans that vary, so queries meet some and miss others.
+    fn placed(count: u32) -> Vec<Node> {
+        (0..count)
+            .map(|n| {
+                let mut node = node(n, true, false, 1);
+                let (x, y) = ((n % 40) as i32 * 1000, (n / 40) as i32 * 1000);
+                node.bounds = Bounds::of_point(Vector2I::new(x, y))
+                    .merge(Bounds::of_point(Vector2I::new(x + 1500, y + 1500)));
+                node.start_layer = (n % 3) as u8;
+                node.end_layer = node.start_layer + (n % 5) as u8;
+                node
+            })
+            .collect()
+    }
+
+    #[test]
+    fn packed_added_nodes_answer_queries_as_the_list_does() {
+        let nodes = placed(1200);
+        // Half packed, a few of those replaced, and the rest added since.
+        let mut tree = Tree {
+            packed: CnRtree::bulk_load((0..600).map(|n| entry(n, &nodes[n as usize])).collect()),
+            in_packed: vec![true; 600],
+            ..Tree::default()
+        };
+        for n in (0..600).step_by(7).chain(600..1200) {
+            tree.insert(n, &nodes[n as usize]);
+        }
+        let queries = tree.for_queries(nodes.len());
+        assert!(queries.added.is_some(), "many queries pack the added nodes");
+        for node in &nodes {
+            let (mut listed, mut packed) = (Vec::new(), Vec::new());
+            tree.query(node, &mut |n| listed.push(n));
+            queries.query(node, &mut |n| packed.push(n));
+            listed.sort_unstable();
+            packed.sort_unstable();
+            assert_eq!(listed, packed);
+        }
+        assert!(
+            tree.for_queries(1).added.is_none(),
+            "one query looks through the list"
+        );
     }
 }

@@ -7,7 +7,9 @@
 //! must take a median of under 5 ms. A scan of every item in either step costs most of that
 //! on this board. Setting one property of one item must take a median of under 50 ms, and adding
 //! one track through `add_items`, deleting one through `delete_items`, and deleting one pad and
-//! undoing that, under 5 ms. Run them with
+//! undoing that, under 5 ms. Turning U1, the board's largest footprint with 2104 pads, must take
+//! a median of under 50 ms, and building a freshly read board's indices under 100 ms. Run them
+//! with
 //! `cargo test --release -p lf-api --test perf -- --ignored`.
 
 #![cfg(not(target_arch = "wasm32"))]
@@ -412,5 +414,60 @@ fn delete_items_one_pad_vcu118() {
     assert!(
         undo < CEILING_MS,
         "undoing a pad's delete took a median of {undo:.3} ms, over {CEILING_MS} ms"
+    );
+}
+
+/// Building the owner, member and reference indices of a freshly read VCU118 takes under
+/// 100 ms.
+#[test]
+#[ignore = "a timing test: run it in a release build"]
+fn board_index_build_vcu118() {
+    const INDEX_CEILING_MS: f64 = 100.0;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/{NAME}.kicad_pcb"
+    ));
+    let board = lf_pcb_io::read_board(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let start = Instant::now();
+    board.index();
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    println!("VCU118 board index build: {ms:.3} ms");
+    assert!(
+        ms < INDEX_CEILING_MS,
+        "building VCU118's indices took {ms:.3} ms, over {INDEX_CEILING_MS} ms"
+    );
+}
+
+/// Turning U1 of VCU118, a footprint of 2104 pads, through `set_properties` takes a median of
+/// under 50 ms, as the call turns the footprint and its children.
+#[test]
+#[ignore = "a timing test: run it in a release build"]
+fn set_orientation_large_footprint_vcu118() {
+    let (_scratch, mut ws) = opened_vcu118("perf-set-orientation");
+    let mut times = Vec::new();
+    // One warm-up, then 50, alternating between two angles so each call is a real change (U1
+    // already sits at 0 or 90 degrees).
+    for n in 0..51 {
+        let angle = if n % 2 == 0 { 33.0 } else { 66.0 };
+        let set: Command = serde_json::from_value(json!({
+            "command": "set_properties",
+            "ids": ["U1"],
+            "properties": {"Orientation": angle},
+        }))
+        .unwrap();
+        let start = Instant::now();
+        let (result, _) = ws.execute(Envelope::new(set), origin()).unwrap();
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert!(
+            !result["changed"].as_array().unwrap().is_empty(),
+            "{result}"
+        );
+    }
+    let mut times = times.split_off(1);
+    times.sort_by(f64::total_cmp);
+    let median = times[times.len() / 2];
+    println!("VCU118 set_properties Orientation on U1: {median:.3} ms median");
+    assert!(
+        median < PROPERTY_CEILING_MS,
+        "turning U1 took a median of {median:.3} ms, over {PROPERTY_CEILING_MS} ms"
     );
 }

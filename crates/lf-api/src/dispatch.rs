@@ -1274,11 +1274,7 @@ pub fn resolve(board: &Board, id: &str) -> Result<ItemId, ApiError> {
     if id.is_empty() {
         return Err(ApiError::not_found("an empty id names nothing"));
     }
-    let matches: Vec<ItemId> = board
-        .footprints()
-        .filter(|(_, fp)| view::field_text(board, fp, "Reference") == id)
-        .map(|(key, _)| *key)
-        .collect();
+    let matches = board.index().footprints_with_reference(board, id);
     match matches.as_slice() {
         [one] => Ok(*one),
         [] => Err(ApiError::not_found(format!(
