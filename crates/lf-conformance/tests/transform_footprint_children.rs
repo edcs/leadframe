@@ -164,17 +164,6 @@ const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAA7EA
 
 /// Puts a table, a dimension, a barcode and a reference image into the footprint, as items read from a
 /// small board of their own.
-/// Takes the footprint's reference images off it.
-fn drop_images(board: &mut Board, id: &ItemId) {
-    let mut fp = match board.item(id) {
-        Some(BoardItem::Footprint(fp)) => (**fp).clone(),
-        _ => panic!("not a footprint"),
-    };
-    fp.drawings
-        .retain(|d| !matches!(board.item(d), Some(BoardItem::ReferenceImage(_))));
-    board.replace_item(id, BoardItem::Footprint(Box::new(fp)));
-}
-
 fn fill_drawings(board: &mut Board, id: &ItemId) {
     let cell = |text: &str, x0: i32, y0: i32, x1: i32, y1: i32, seed: u8| {
         format!(
@@ -280,12 +269,7 @@ fn transform_footprint_children() {
         (
             "flip top to bottom",
             Box::new(|b| {
-                // A flip mirrors an image's pixels, which a footprint with one refuses.
-                assert!(
-                    b.flip_footprint(&id, centre, FlipDirection::TopBottom)
-                        .is_err()
-                );
-                drop_images(b, &id);
+                // The image's pixels mirror and are written as a new PNG.
                 b.flip_footprint(&id, centre, FlipDirection::TopBottom)
                     .unwrap()
             }),
@@ -293,12 +277,7 @@ fn transform_footprint_children() {
         (
             "flip left to right",
             Box::new(|b| {
-                // A flip mirrors an image's pixels, which a footprint with one refuses.
-                assert!(
-                    b.flip_footprint(&id, centre, FlipDirection::LeftRight)
-                        .is_err()
-                );
-                drop_images(b, &id);
+                // The image's pixels mirror and are written as a new PNG.
                 b.flip_footprint(&id, centre, FlipDirection::LeftRight)
                     .unwrap()
             }),

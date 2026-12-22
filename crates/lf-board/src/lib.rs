@@ -5,6 +5,7 @@
 //! kept as read until its item family is typed.
 
 pub mod arena;
+pub mod bitmap_mirror;
 pub mod board;
 pub mod board_index;
 pub mod board_item;

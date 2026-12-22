@@ -1,0 +1,14 @@
+# The board's three images, one locked and one at twice its scale, flipped left to right, each
+# about its own position.
+source = "vendor/kicad/qa/data/pcbnew/reference_images_load_save.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.board.commands.FlipItems"
+items = [
+    { value = "7dde345e-020a-4fdd-af77-588b452be5e0" },
+    { value = "e4fd52dd-1d89-4c43-b621-aebfc9788d5c" },
+    { value = "d402397e-bce0-4cae-a398-b5aeef397e87" },
+]
+direction = "BFD_LEFT_RIGHT"

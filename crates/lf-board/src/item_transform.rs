@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip and Mirror: each selected item's Rotate, Flip or Mirror then Normalize, MirrorableItems, groupMirrorable, mirrorSelection), pcbnew/pcb_group.cpp (PCB_GROUP::Rotate, Flip, Mirror, groupHasFootprint), pcbnew/pcb_generator.cpp (PCB_GENERATOR::Rotate, Flip, Mirror), pcbnew/generators/pcb_tuning_pattern.h (PCB_TUNING_PATTERN::SetLayer, GetLayer), pcbnew/footprint.cpp (FOOTPRINT::Rotate, Flip), pcbnew/board_item.h (BOARD_ITEM::Rotate, Flip, Mirror) @ 717864d
-// Deliberate differences: the items are given by key, and a group's or generator's members are found through the board, where KiCad's group holds pointers; each item turns, flips or mirrors once however many times it is named, directly or through nested groups. Every transform is worked out on copies and checked against the coordinate range before anything changes, where KiCad doesn't check. A footprint's child is refused (it turns and flips with its footprint), except that a mirror skips a pad, as the mirror tool's selection filter drops it. A reference image refuses to flip or mirror, since KiCad then mirrors its pixels and writes it again with its own encoder, which can't be matched byte for byte. A mirror is `BOARD_ITEM::Mirror( centre, direction )` for every item, where the mirror tool calls `Mirror( const SEG& )` on all but a table: a dimension or a table inside a mirrored group mirrors here, where the tool leaves them, as they have no `Mirror( const SEG& )` of their own. The tool's arc anchor follow-up (`followReversedArcs`), its constraint re-solve and a generator's regeneration after the commit aren't ported.
+// Deliberate differences: the items are given by key, and a group's or generator's members are found through the board, where KiCad's group holds pointers; each item turns, flips or mirrors once however many times it is named, directly or through nested groups. Every transform is worked out on copies and checked against the coordinate range before anything changes, where KiCad doesn't check. A footprint's child is refused (it turns and flips with its footprint), except that a mirror skips a pad, as the mirror tool's selection filter drops it. A reference image whose data isn't a PNG refuses to flip or mirror, as its pixels can't be mirrored and written again as KiCad writes them. A mirror is `BOARD_ITEM::Mirror( centre, direction )` for every item but a reference image, which mirrors as `Mirror( const SEG& )` does, as the tool calls it; the tool calls `Mirror( const SEG& )` on all but a table: a dimension or a table inside a mirrored group mirrors here, where the tool leaves them, as they have no `Mirror( const SEG& )` of their own. The tool's arc anchor follow-up (`followReversedArcs`), its constraint re-solve and a generator's regeneration after the commit aren't ported.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Turning, flipping and mirroring any set of board items, as the edit tool does with a
@@ -167,8 +167,8 @@ fn flip_item(item: &mut BoardItem, centre: Vector2I, direction: FlipDirection, s
         BoardItem::Barcode(b) => b.flip(None, centre, direction, &flip_layer),
         BoardItem::Table(t) => t.flip(centre, direction, &flip_layer, &layer_type),
         BoardItem::Dimension(d) => d.flip(centre, direction, &flip_layer, &layer_type),
-        // A reference image is refused before anything flips; a generator flips through
-        // `Board::flip_generator`.
+        // A reference image flips in `transform_items`, which can refuse it; a generator flips
+        // through `Board::flip_generator`.
         BoardItem::ReferenceImage(_)
         | BoardItem::Generator(_)
         | BoardItem::Group(_)
@@ -198,6 +198,7 @@ fn mirror_item(item: &mut BoardItem, centre: Vector2I, direction: FlipDirection,
         BoardItem::DrillChart(c) => c.mirror(centre, direction, &flip_layer, &layer_type),
         BoardItem::Table(t) => t.mirror(centre, direction, &flip_layer, &layer_type),
         BoardItem::Dimension(d) => d.mirror(centre, direction, &layer_type),
+        // A reference image mirrors in `transform_items`, which can refuse it.
         BoardItem::ReferenceImage(_)
         | BoardItem::Target(_)
         | BoardItem::DrillMap(_)
@@ -397,13 +398,6 @@ impl Board {
     fn transform_items(&self, ids: &[ItemId], t: ItemTransform) -> Result<Transformed, BoardError> {
         let Plan { items, skipped } = self.transform_plan(ids, t.is_mirror())?;
         self.refuse_footprint_children(&items)?;
-        for id in &items {
-            if !matches!(t, ItemTransform::Rotate { .. })
-                && matches!(self.item(id), Some(BoardItem::ReferenceImage(_)))
-            {
-                return Err(BoardError::ImageMirrored(*id));
-            }
-        }
 
         // Every point the transform moves stays in range, before anything is worked out.
         for id in &items {
@@ -447,18 +441,23 @@ impl Board {
                         rotate_item(item, centre, angle);
                     }
                 }
-                ItemTransform::Flip { centre, direction } => {
-                    if matches!(work.get(id), Some(BoardItem::Generator(_))) {
+                ItemTransform::Flip { centre, direction } => match work.get_mut(id) {
+                    Some(BoardItem::Generator(_)) => {
                         self.flip_generator(id, &mut work, centre, direction, &sides);
-                    } else if let Some(item) = work.get_mut(id) {
-                        flip_item(item, centre, direction, &sides);
                     }
-                }
-                ItemTransform::Mirror { centre, direction } => {
-                    if let Some(item) = work.get_mut(id) {
-                        mirror_item(item, centre, direction, &sides);
-                    }
-                }
+                    Some(BoardItem::ReferenceImage(image)) => image
+                        .flip(centre, direction, &|l| sides.flip(l))
+                        .map_err(|_| BoardError::ImageUnreadable(*id))?,
+                    Some(item) => flip_item(item, centre, direction, &sides),
+                    None => {}
+                },
+                ItemTransform::Mirror { centre, direction } => match work.get_mut(id) {
+                    Some(BoardItem::ReferenceImage(image)) => image
+                        .mirror(centre, direction)
+                        .map_err(|_| BoardError::ImageUnreadable(*id))?,
+                    Some(item) => mirror_item(item, centre, direction, &sides),
+                    None => {}
+                },
             }
         }
         if !t.is_mirror() {
@@ -539,8 +538,11 @@ impl Board {
     /// edit tool does. Members go with their group or generator; a footprint flips as
     /// [`Board::flip_footprint`] flips it.
     ///
+    /// A reference image's pixels mirror too, and its data becomes the PNG KiCad's save writes
+    /// for them (see [`crate::bitmap_mirror`]).
+    ///
     /// Nothing changes if any item can't flip: as [`Board::rotate_items`], and a reference
-    /// image or a footprint that holds one.
+    /// image, or a footprint holding one, whose data isn't a PNG.
     pub fn flip_items(
         &mut self,
         ids: &[ItemId],
@@ -559,8 +561,8 @@ impl Board {
     /// of a mirrored group or generator mirror with it.
     ///
     /// Nothing changes if any item can't mirror: an ID that names no item or a footprint's
-    /// child other than a pad, a reference image, or a point that would leave the coordinate
-    /// range.
+    /// child other than a pad, a reference image whose data isn't a PNG, or a point that would
+    /// leave the coordinate range.
     pub fn mirror_items(
         &mut self,
         ids: &[ItemId],

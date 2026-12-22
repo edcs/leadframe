@@ -1,12 +1,15 @@
 // Ported from KiCad: pcbnew/footprint.cpp (FOOTPRINT::Move, Rotate, SetPosition, SetOrientation, Flip), pcbnew/pad.cpp (PAD::OnFootprintTransformed), pcbnew/zone.cpp (ZONE::OnFootprintTransformed, Flip, Mirror), pcbnew/pcb_point.cpp (PCB_POINT::Flip, OnFootprintTransformed), pcbnew/pcb_text.cpp (OnFootprintTransformed, KeepUpright), pcbnew/pcb_textbox.cpp (OnFootprintTransformed), pcbnew/pcb_dimension.cpp (OnFootprintTransformed, Mirror, Flip), pcbnew/pcb_table.cpp (OnFootprintTransformed, Flip), pcbnew/pcb_barcode.cpp, pcbnew/pcb_reference_image.cpp (Move, Rotate, Flip), pcbnew/pcb_3d_body.cpp (PCB_3D_BODY::Flip), pcbnew/board_item.cpp (GetFlippedLayer) @ 717864d
-// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A footprint holding a reference image refuses to flip: KiCad mirrors the pixels and writes the image again with its own encoder, which can't be matched byte for byte (`BITMAP_BASE::Mirror`). A raw dimension (one in the file format before 6.0, which isn't read) holds board coordinates that only its family can recompute, so a footprint holding one refuses to move, turn or flip. A footprint's zones lose their fills when it moves, turns or flips, as `ZONE::OnFootprintTransformed` does. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept.
+// Deliberate differences: the operations live on the board, because a footprint's children are arena items the footprint lists by key. Children keep their library-frame values, so moving or turning a footprint changes the footprint's transform and the board-frame values follow; only what KiCad stores again (a text's library angle, worked out from its board angle) is rewritten. A footprint holding a reference image whose data isn't a PNG refuses to flip, as the image's pixels can't be mirrored and written again as KiCad writes them (`BITMAP_BASE::Mirror`). A raw dimension (one in the file format before 6.0, which isn't read) holds board coordinates that only its family can recompute, so a footprint holding one refuses to move, turn or flip. A footprint's zones lose their fills when it moves, turns or flips, as `ZONE::OnFootprintTransformed` does. The caches KiCad refreshes (bounding boxes, courtyards, hulls, padstack orientation) aren't kept.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Moving, turning and flipping a footprint, as `FOOTPRINT::SetPosition`, `SetOrientation`,
 //! `Move`, `Rotate` and `Flip` do.
 
+use std::sync::Arc;
+
 use lf_geom::{EdaAngle, FlipDirection, TransformTrs, Vector2I, mirror_val};
 
+use crate::bitmap_mirror::Bitmap;
 use crate::footprint::BodyLayer;
 use crate::{Board, BoardError, BoardItem, ItemId, PcbLayerId};
 
@@ -300,16 +303,19 @@ impl Board {
         direction: FlipDirection,
     ) -> Result<(), BoardError> {
         let (transform, fields, drawings) = self.footprint_parts_refusing(id, FLIP_REFUSES)?;
-        // `BITMAP_BASE::Mirror` mirrors the pixels and drops the encoded bytes, so KiCad saves
-        // an image that a flip touched as a new PNG, which can't be matched byte for byte.
-        // Moving and turning change the position and the orientation only.
-        if drawings
-            .iter()
-            .any(|d| matches!(self.item(d), Some(BoardItem::ReferenceImage(_))))
-        {
-            return Err(BoardError::FlipRewritesImage { footprint: *id });
-        }
         self.check_flip_in_range(id, &transform, centre, direction)?;
+        // `BITMAP_BASE::Mirror` mirrors an image's pixels, which are read from its data first,
+        // so data that isn't a PNG is refused before anything changes.
+        let mut read_images = std::collections::HashMap::new();
+        for d in &drawings {
+            if let Some(BoardItem::ReferenceImage(image)) = self.item(d)
+                && image.pixels.is_none()
+            {
+                let pixels =
+                    Bitmap::read(&image.data).map_err(|_| BoardError::ImageUnreadable(*d))?;
+                read_images.insert(*d, Arc::new(pixels));
+            }
+        }
         let (pads, zones, points) = match self.item(id) {
             Some(BoardItem::Footprint(fp)) => {
                 (fp.pads.clone(), fp.zones.clone(), fp.points.clone())
@@ -376,7 +382,15 @@ impl Board {
                 Some(BoardItem::Dimension(dim)) => {
                     dim.fp_flip(&t, pos, TB, &flip_layer, &layer_type);
                 }
-                Some(BoardItem::ReferenceImage(image)) => image.flip(pos, TB, &flip_layer),
+                Some(BoardItem::ReferenceImage(image)) => {
+                    if let Some(pixels) = read_images.remove(child) {
+                        image.pixels = Some(pixels);
+                    }
+                    // The pixels were read above, so this can't be refused.
+                    image
+                        .flip(pos, TB, &flip_layer)
+                        .map_err(|_| BoardError::ImageUnreadable(*child))?;
+                }
                 _ => {}
             }
         }

@@ -585,17 +585,43 @@ fn a_footprint_reference_image_follows_the_footprint() {
         turned.pos,
         (start + Vector2I::new(10 * MM, 5 * MM)).rotate_about(footprint_at, EdaAngle(90.0))
     );
-    // A flip would mirror the pixels, and KiCad then writes the image again with its own
-    // encoder, so the footprint refuses to flip and the board stays as it was.
+    // A flip mirrors the image about the anchor, top to bottom, and writes its pixels again as
+    // a new PNG.
+    board
+        .flip_footprint(&id, footprint_at, FlipDirection::TopBottom)
+        .unwrap();
+    let flipped = image_of(&board);
+    assert_eq!(flipped.pos.y, 2 * footprint_at.y - turned.pos.y);
+    assert_eq!(flipped.orientation, EdaAngle(270.0));
+    assert_eq!(flipped.layer, PcbLayerId::B_FAB);
+    assert!(flipped.mirrored_y);
+    assert_ne!(flipped.data, turned.data);
+    // What the file holds after the flip reads back as the same image, less what only memory
+    // keeps: the pixels and the mirror flag.
+    let again = read_board(&write_board(&board).unwrap()).unwrap();
+    assert_eq!(
+        image_of(&again),
+        lf_board::ReferenceImage {
+            pixels: None,
+            mirrored_y: false,
+            ..flipped
+        }
+    );
+}
+
+/// A footprint holding an image whose data isn't a PNG refuses to flip, and nothing changes.
+#[test]
+fn a_footprint_with_an_image_that_is_not_a_png_refuses_to_flip() {
+    // A JPEG header: start of image, a one pixel frame, end of image.
+    let child = "\t\t(image\n\t\t\t(at 20 0)\n\t\t\t(data \"/9j/wAALCAABAAEBAREA/9k=\")\n\t\t\t(uuid \"00000000-0000-0000-0000-000000000003\")\n\t\t)\n";
+    let mut board = read_board(&board_with_footprint(child)).unwrap();
+    let id = only_footprint(&board);
     let before = board.clone();
     assert!(matches!(
-        board.flip_footprint(&id, footprint_at, FlipDirection::TopBottom),
-        Err(lf_board::BoardError::FlipRewritesImage { .. })
+        board.flip_footprint(&id, Vector2I::default(), FlipDirection::TopBottom),
+        Err(lf_board::BoardError::ImageUnreadable(_))
     ));
     assert_eq!(board, before);
-    // What the file holds after the move and the turn reads back as the same image.
-    let again = read_board(&write_board(&board).unwrap()).unwrap();
-    assert_eq!(image_of(&again), turned);
 }
 
 /// A footprint shape's stroke width goes out scaled by the footprint and back, rounding each

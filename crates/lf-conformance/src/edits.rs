@@ -30,6 +30,8 @@ pub struct EditPair {
     /// The edit as KiCad API requests, in protobuf JSON.
     pub kicad: Vec<Value>,
     /// The edit as Leadframe commands, each an envelope as the public interface takes it.
+    /// Empty when the edit has no command yet and a test of its own replays it on the board
+    /// model; [`check_pair`] refuses such a pair.
     pub leadframe: Vec<Value>,
     pub new_ids: NewIds,
 }
@@ -98,6 +100,11 @@ fn parse_pair(name: String, file: &Path) -> anyhow::Result<EditPair> {
             _ => bail!("no `{key}` list"),
         }
     };
+    // A pair may leave out its Leadframe commands while the edit has none yet.
+    let leadframe = match edit.get("leadframe") {
+        None => Vec::new(),
+        Some(_) => list("leadframe")?,
+    };
     let new_ids = match string("new_ids")?.as_str() {
         "none" => NewIds::None,
         "in_order" => NewIds::InOrder,
@@ -107,7 +114,7 @@ fn parse_pair(name: String, file: &Path) -> anyhow::Result<EditPair> {
         source: string("source")?,
         kicad_build: string("kicad_build")?,
         kicad: list("kicad")?,
-        leadframe: list("leadframe")?,
+        leadframe,
         new_ids,
         name,
     })
@@ -124,6 +131,11 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     let read = |file: &str| {
         fs::read_to_string(dir.join(file)).map_err(|e| mismatch(format!("reading {file}: {e}")))
     };
+    if pair.leadframe.is_empty() {
+        return Err(mismatch(
+            "the pair has no `leadframe` commands to replay".to_string(),
+        ));
+    }
     let before = read("before.kicad_pcb")?;
     let after = read("after.kicad_pcb")?;
 

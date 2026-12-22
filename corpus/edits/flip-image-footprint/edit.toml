@@ -1,0 +1,11 @@
+# LOGO1 flipped to the back about its own position. The footprint holds three images, an RGB
+# one, a palette one with transparency and a 4-bit grey one, and each is written again as a
+# new PNG. The board is footprint_image.kicad_pcb beside this file: no KiCad test board has an
+# image in a footprint.
+source = "corpus/edits/flip-image-footprint/footprint_image.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.board.commands.FlipItems"
+items = [{ value = "6a1f3c52-8d1e-4f0b-9a3e-1c2d3e4f5a60" }]

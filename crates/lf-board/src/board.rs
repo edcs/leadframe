@@ -55,9 +55,6 @@ pub enum BoardError {
     /// that would also have to mirror and change sides (`point`, `table` or `barcode`
     /// besides those) when it flips.
     UntypedFootprintChild { footprint: ItemId, kind: String },
-    /// A flip mirrors a reference image's pixels, and KiCad then writes the image again with
-    /// its own encoder, which this port can't match byte for byte.
-    FlipRewritesImage { footprint: ItemId },
     /// Moving or turning the footprint would put it, or one of its children, outside the
     /// coordinate range: a board coordinate is an `i32` of nanometres.
     OutOfRange { footprint: ItemId },
@@ -68,9 +65,9 @@ pub enum BoardError {
     /// Turning, flipping or mirroring the item would put one of its points outside the
     /// coordinate range.
     TransformOutOfRange(ItemId),
-    /// Flipping or mirroring this reference image would mirror its pixels, and KiCad then
-    /// writes the image again with its own encoder, which this port can't match byte for byte.
-    ImageMirrored(ItemId),
+    /// Flipping or mirroring this reference image mirrors its pixels and writes them again as a
+    /// PNG, and its data isn't a PNG that can be read (KiCad also reads JPEG, BMP and others).
+    ImageUnreadable(ItemId),
 }
 
 impl fmt::Display for BoardError {
@@ -81,10 +78,6 @@ impl fmt::Display for BoardError {
             }
             BoardError::NoSuchItem(id) => write!(f, "no item with id {id}"),
             BoardError::NotAFootprint(id) => write!(f, "item {id} is not a footprint"),
-            BoardError::FlipRewritesImage { footprint } => write!(
-                f,
-                "footprint {footprint} holds a reference image, which a flip would have to mirror and encode again"
-            ),
             BoardError::OutOfRange { footprint } => write!(
                 f,
                 "moving footprint {footprint} there would put it or one of its children outside the board's coordinate range"
@@ -101,9 +94,9 @@ impl fmt::Display for BoardError {
                 f,
                 "turning or flipping item {id} there would put it outside the board's coordinate range"
             ),
-            BoardError::ImageMirrored(id) => write!(
+            BoardError::ImageUnreadable(id) => write!(
                 f,
-                "reference image {id} can't be flipped or mirrored: its pixels would have to be mirrored and encoded again"
+                "reference image {id} can't be flipped or mirrored: its data isn't a PNG that can be read"
             ),
             BoardError::UntypedFootprintChild { footprint, kind } => write!(
                 f,

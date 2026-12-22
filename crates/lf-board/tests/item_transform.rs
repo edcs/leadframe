@@ -1,5 +1,5 @@
 // Ported from KiCad: qa/tests/pcbnew/test_board_item.cpp (Move, Rotate, FlipLeftRight, FlipUpDown, TableFlipSwapsTheChosenAxis, TableFlipTiltsTheWayEverythingElseDoes, TextBoxBoundingBoxFollowsItsRotation, Issue23234_CustomPadstackFlip), qa/tests/pcbnew/test_group_mirror.cpp (GroupWithFootprintIsLeftIntact, GroupWithoutFootprintStillMirrors, GroupWithDimensionStillMirrors) @ 717864d
-// Deliberate differences: the items go through `Board::move_items`, `rotate_items` and `flip_items`, which take keys, rather than each item's own method. KiCad's identity checks compare positions and bounding boxes; these compare the whole item, less a text box's own text position, which nothing draws or writes. A reference image refuses to flip here (its pixels would be encoded again), so the flip identities leave it out. The corpus checks compare the saved text of whole boards after one settling round of the transform.
+// Deliberate differences: the items go through `Board::move_items`, `rotate_items` and `flip_items`, which take keys, rather than each item's own method. KiCad's identity checks compare positions and bounding boxes; these compare the whole item, less a text box's own text position, which nothing draws or writes. A reference image's pixels are compared, not its bytes: a flip writes them again as KiCad's save does. The corpus checks compare the saved text of whole boards after one settling round of the transform.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Turning, flipping and mirroring board items, as each type's KiCad `Rotate`, `Flip` and
@@ -9,6 +9,7 @@
 
 use std::path::Path;
 
+use lf_board::bitmap_mirror::Bitmap;
 use lf_board::{
     Barcode, Board, BoardChild, BoardError, BoardItem, Dimension, DimensionKind, DrillChart,
     Footprint, Generator, GeneratorKind, GeneratorValue, Group, HorizAlign, ItemId, ItemTransform,
@@ -140,7 +141,13 @@ fn every_kind() -> Vec<(&'static str, BoardItem)> {
             "table",
             BoardItem::Table(Box::new(table([20 * MM, 30 * MM], [5 * MM, 7 * MM]))),
         ),
-        ("reference image", BoardItem::ReferenceImage(Box::default())),
+        (
+            "reference image",
+            BoardItem::ReferenceImage(Box::new(ReferenceImage {
+                data: small_png(),
+                ..ReferenceImage::default()
+            })),
+        ),
         ("track", BoardItem::Track(Track::default())),
         ("via", BoardItem::Via(Box::default())),
         ("arc", BoardItem::Arc(lf_board::Arc::default())),
@@ -157,6 +164,23 @@ fn every_kind() -> Vec<(&'static str, BoardItem)> {
         ),
     ];
     out.extend(dims);
+    out
+}
+
+/// A 3 by 2 RGBA PNG, every pixel different, as an encoder other than KiCad's writes it.
+fn small_png() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, 3, 2);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let pixels: Vec<u8> = (0..6u8)
+        .flat_map(|i| [i * 40, 255 - i * 40, i, 200 + i])
+        .collect();
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
     out
 }
 
@@ -201,10 +225,17 @@ fn for_every_kind_position_and_reference(
 
 /// The item as the identity checks compare it: a text box's own text position, which nothing
 /// draws or writes (`GetDrawPos` works the text's place out from the box), is left out, as
-/// KiCad's flip leaves it where it was while `Move` shifts it.
+/// KiCad's flip leaves it where it was while `Move` shifts it; a reference image's pixels,
+/// written as KiCad writes them, stand for its bytes.
 fn comparable(item: Option<&BoardItem>) -> Option<BoardItem> {
     let mut item = item?.clone();
     let cells = match &mut item {
+        BoardItem::ReferenceImage(image) => {
+            let pixels = Bitmap::read(&image.data).unwrap();
+            image.data = pixels.write_png();
+            image.pixels = None;
+            return Some(item);
+        }
         BoardItem::TextBox(t) => {
             t.text.pos = Vector2I::default();
             return Some(item);
@@ -243,13 +274,6 @@ fn four_quarter_turns_are_an_identity_for_every_kind() {
 
 fn two_flips(direction: FlipDirection) {
     for_every_kind_position_and_reference(|name, b, id, r| {
-        if name == "reference image" {
-            assert!(matches!(
-                b.flip_items(&[id], r, direction),
-                Err(BoardError::ImageMirrored(_))
-            ));
-            return None;
-        }
         for _ in 0..2 {
             b.flip_items(&[id], r, direction)
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -718,17 +742,7 @@ fn members_turn_once_and_a_refusal_changes_nothing() {
 #[test]
 fn transformed_copies_are_what_the_transform_leaves() {
     let mut b = read("qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
-    let ids: Vec<ItemId> = top_level(&b)
-        .into_iter()
-        .filter(|id| !matches!(b.item(id), Some(BoardItem::ReferenceImage(_))))
-        .filter(|id| match b.item(id) {
-            Some(BoardItem::Footprint(fp)) => !fp
-                .drawings
-                .iter()
-                .any(|d| matches!(b.item(d), Some(BoardItem::ReferenceImage(_)))),
-            _ => true,
-        })
-        .collect();
+    let ids = top_level(&b);
     let centre = v(120 * MM, 90 * MM);
     for t in [
         ItemTransform::Rotate {
@@ -788,21 +802,6 @@ fn without_glyph_caches(b: &mut Board) {
     }
 }
 
-/// The top-level items a flip can take: all but reference images and footprints holding one.
-fn flippable(b: &Board) -> Vec<ItemId> {
-    top_level(b)
-        .into_iter()
-        .filter(|id| match b.item(id) {
-            Some(BoardItem::ReferenceImage(_)) => false,
-            Some(BoardItem::Footprint(fp)) => !fp
-                .drawings
-                .iter()
-                .any(|d| matches!(b.item(d), Some(BoardItem::ReferenceImage(_)))),
-            _ => true,
-        })
-        .collect()
-}
-
 /// `FOOTPRINT::Rotate` turns a keep-upright text that a turn leaves upside down back half a
 /// turn, so a board read with one upside down isn't back where it started after the first
 /// round. One round of the transform settles it before the round that is checked.
@@ -835,7 +834,7 @@ fn two_flips_are_identity() {
     for rel in CORPUS {
         for direction in [FlipDirection::LeftRight, FlipDirection::TopBottom] {
             let mut b = read(rel);
-            let ids = flippable(&b);
+            let ids = top_level(&b);
             let centre = v(101 * MM, 77 * MM);
             // The first round changes what a second doesn't change back: a left-right flip
             // of a footprint is a top to bottom one and half a turn, which turns a
@@ -1171,4 +1170,65 @@ fn a_via_stitch_outline_turns_flips_and_mirrors() {
         Err(BoardError::TransformOutOfRange(key(2)))
     );
     assert_eq!(far.item(&key(2)), before.item(&key(2)));
+}
+
+/// A reference image whose data isn't a PNG refuses to flip or mirror, with what it's named
+/// beside, and nothing changes.
+#[test]
+fn an_image_that_is_not_a_png_refuses_to_flip_or_mirror() {
+    let mut b = board();
+    b.add_item(key(1), BoardItem::Text(Box::default())).unwrap();
+    b.add_item(
+        key(2),
+        BoardItem::ReferenceImage(Box::new(ReferenceImage {
+            // A JPEG's first bytes.
+            data: vec![0xff, 0xd8, 0xff, 0xe0],
+            ..ReferenceImage::default()
+        })),
+    )
+    .unwrap();
+    let before = b.clone();
+    let ids = [key(1), key(2)];
+    assert_eq!(
+        b.flip_items(&ids, v(0, 0), FlipDirection::TopBottom),
+        Err(BoardError::ImageUnreadable(key(2)))
+    );
+    assert_eq!(
+        b.mirror_items(&ids, v(0, 0), FlipDirection::LeftRight),
+        Err(BoardError::ImageUnreadable(key(2)))
+    );
+    assert_eq!(b, before);
+    // Turning doesn't touch the pixels.
+    b.rotate_items(&ids, v(0, 0), EdaAngle(90.0)).unwrap();
+}
+
+/// The mirror tool mirrors a reference image's pixels top to bottom whichever way it mirrors,
+/// and reflects its orientation about the axis.
+#[test]
+fn a_mirrored_image_mirrors_its_pixels_top_to_bottom() {
+    let mut b = board();
+    b.add_item(
+        key(1),
+        BoardItem::ReferenceImage(Box::new(ReferenceImage {
+            data: small_png(),
+            pos: v(MM, 2 * MM),
+            ..ReferenceImage::default()
+        })),
+    )
+    .unwrap();
+    let skipped = b
+        .mirror_items(&[key(1)], v(0, 0), FlipDirection::LeftRight)
+        .unwrap();
+    assert!(skipped.is_empty());
+    let Some(BoardItem::ReferenceImage(image)) = b.item(&key(1)) else {
+        panic!()
+    };
+    let mut expected = Bitmap::read(&small_png()).unwrap();
+    expected.mirror(FlipDirection::TopBottom);
+    assert_eq!(Bitmap::read(&image.data).unwrap(), expected);
+    assert_eq!(
+        (image.pos, image.orientation),
+        (v(-MM, 2 * MM), EdaAngle(180.0))
+    );
+    assert_eq!((image.mirrored_x, image.mirrored_y), (false, true));
 }
