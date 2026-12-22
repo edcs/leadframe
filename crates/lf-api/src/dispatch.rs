@@ -403,14 +403,20 @@ impl Document {
                     added,
                 } = stage_add_items(&mut self.board, request, &defaults, &at.resolved)?;
                 let (mutation, set) = self.commit("add_items", changes, nets_added, origin, &at)?;
-                let nets_added = self
-                    .history
-                    .latest()
-                    .map_or_else(Vec::new, |c| c.nets_added.clone());
+                let (shorted, nets_added) = match &set {
+                    Some(_) => (
+                        self.shorted(),
+                        self.history
+                            .latest()
+                            .map_or_else(Vec::new, |c| c.nets_added.clone()),
+                    ),
+                    None => (Vec::new(), Vec::new()),
+                };
                 let result = AddItemsResult {
                     revision: mutation.revision,
                     changed: mutation.changed,
                     added: added.iter().map(ToString::to_string).collect(),
+                    shorted,
                     nets_added,
                     frame: mutation.frame,
                 };

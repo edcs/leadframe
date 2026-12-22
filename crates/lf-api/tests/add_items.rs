@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use lf_api::{Command, Envelope, ErrorCode, Workspace};
-use lf_board::{Board, BoardItem, Kiid};
+use lf_board::{Board, BoardItem, GeneratorKind, Kiid};
 use lf_commit::Origin;
 use serde_json::{Value, json};
 
@@ -42,6 +42,51 @@ fn opened(name: &str) -> Workspace {
     )
     .unwrap();
     ws
+}
+
+/// A workspace over a scratch copy of one of KiCad's test boards, named by its directory under
+/// `vendor/kicad/qa/data` and its file stem.
+fn opened_qa(name: &str, dir: &str, stem: &str) -> (Workspace, String) {
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-add-items")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data")
+        .join(dir)
+        .join(format!("{stem}.kicad_pcb"));
+    let text = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(scratch.join(format!("{stem}.kicad_pcb")), &text).unwrap();
+    let mut ws = Workspace::new(scratch);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: format!("{stem}.kicad_pcb"),
+        },
+    )
+    .unwrap();
+    (ws, text)
+}
+
+/// The text of the top-level `(generated ...)` with this UUID in a board file.
+fn generated_text(board: &str, uuid: &str) -> String {
+    let at = board.find(&format!("(uuid \"{uuid}\"")).unwrap();
+    let begin = board[..at].rfind("(generated").unwrap();
+    let mut depth = 0i32;
+    for (i, c) in board[begin..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return board[begin..begin + i + 1].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced");
 }
 
 fn command(value: Value) -> Command {
@@ -571,18 +616,57 @@ fn a_constraint_member_outside_the_call_is_refused() {
     assert_eq!(revision(&ws), 0);
 }
 
+const GHOST: &str = "a tuning pattern or via stack with none of its members in the call is a ghost \
+                     that KiCad doesn't keep";
+
 #[test]
-fn a_generator_without_its_members_is_refused() {
-    let mut ws = opened("a_generator_without_its_members_is_refused");
+fn a_tuning_pattern_without_its_members_is_refused() {
+    let mut ws = opened("a_tuning_pattern_without_its_members_is_refused");
     let generator = "(generated (uuid \"abababab-0000-4000-8000-000000000003\") \
                      (type tuning_pattern) (name \"Tuning Pattern\") (layer \"F.Cu\") \
                      (members \"abababab-0000-4000-8000-000000000001\"))";
     let e = add(&mut ws, json!([{ "sexpr": generator }])).unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    assert!(e.message.contains(GHOST), "{e:?}");
+    assert_eq!(revision(&ws), 0);
+}
+
+#[test]
+fn a_via_stack_whose_members_list_is_empty_is_refused_the_same_way() {
+    let mut ws = opened("a_via_stack_whose_members_list_is_empty_is_refused_the_same_way");
+    let generator = "(generated (uuid \"abababab-0000-4000-8000-000000000004\") \
+                     (type via_stack) (name \"Via Stack\") (layer \"F.Cu\") (members))";
+    let e = add(&mut ws, json!([{ "sexpr": generator }])).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    assert!(e.message.contains(GHOST), "{e:?}");
+    assert_eq!(revision(&ws), 0);
+}
+
+#[test]
+fn a_via_stitch_without_its_members_is_added_empty() {
+    let (mut ws, source) = opened_qa(
+        "a_via_stitch_without_its_members_is_added_empty",
+        "downgrade/regressions/via_generators",
+        "via_generators",
+    );
+    let text = generated_text(&source, "7db29924-0d40-495c-a264-6342acc2d214");
+    assert!(text.contains("(type via_stitch)"), "{text}");
+    let before = item_count(&ws);
+    let result = add(&mut ws, json!([{ "sexpr": text }])).unwrap();
+    let ids = added(&result);
+    assert_eq!(ids.len(), 1, "{result}");
+    assert_eq!(item_count(&ws), before + 1);
+    let board = &ws.documents()[0].board;
+    let Some(BoardItem::Generator(g)) = board.item(&Kiid::parse(&ids[0]).unwrap()) else {
+        panic!("a generator");
+    };
+    assert_eq!(g.kind, GeneratorKind::ViaStitch);
+    assert!(g.members.is_empty(), "{:?}", g.members);
+    // KiCad saves an empty via stitch, so a save writes it, with a UUID of its own.
+    let saved = lf_pcb_io::save_board(board).unwrap();
     assert!(
-        e.message
-            .contains("a generator needs its members in the same call"),
-        "{e:?}"
+        saved.contains(&format!("(uuid \"{}\")", ids[0])),
+        "not written"
     );
 }
 
@@ -661,4 +745,72 @@ fn a_pasted_zone_takes_a_name_no_zone_has() {
         "pour_2",
         "the root counts on, as foo_1 -> foo_2"
     );
+}
+
+/// A pad's UUID, net and position in mm, from its footprint's reference and its number.
+fn pad_at(ws: &mut Workspace, reference: &str, number: &str) -> (String, String, f64, f64) {
+    let detail = run(ws, command(json!({"command": "get_item", "id": reference}))).unwrap();
+    let pad = detail["footprint"]["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["number"] == number)
+        .unwrap_or_else(|| panic!("no pad {reference}.{number}: {detail}"));
+    (
+        pad["id"].as_str().unwrap().to_string(),
+        pad["net"].as_str().unwrap().to_string(),
+        pad["position_mm"]["x"].as_f64().unwrap(),
+        pad["position_mm"]["y"].as_f64().unwrap(),
+    )
+}
+
+#[test]
+fn copper_added_onto_another_nets_pad_reports_shorted() {
+    let mut ws = opened("copper_added_onto_another_nets_pad_reports_shorted");
+    // R1's two pads are on different nets. Copper that joins pads of different nets keeps its
+    // own net, so a segment on the first pad's net that reaches the second pad is a short.
+    let (_, first_net, x1, y1) = pad_at(&mut ws, "R1", "1");
+    let (second, second_net, x2, y2) = pad_at(&mut ws, "R1", "2");
+    assert_ne!(first_net, second_net);
+    assert!(!first_net.is_empty() && !second_net.is_empty());
+    let segment = |net: Option<&str>| {
+        let net = net.map_or_else(String::new, |n| format!("(net \"{n}\") "));
+        format!("(segment (start {x1} {y1}) (end {x2} {y2}) (width 0.25) (layer \"F.Cu\") {net})")
+    };
+    // A netless segment between them stays netless: nothing is shorted.
+    let result = add(&mut ws, json!([{ "sexpr": segment(None) }])).unwrap();
+    assert_eq!(result["shorted"], json!([]), "{result}");
+    run(&mut ws, Command::Undo).unwrap();
+    // One on the first pad's net is a short against the second pad.
+    let result = add(&mut ws, json!([{ "sexpr": segment(Some(&first_net)) }])).unwrap();
+    let new = &added(&result)[0];
+    assert_eq!(
+        result["shorted"],
+        json!([{"id": new, "net": first_net, "touches": second, "other_net": second_net}]),
+        "{result}"
+    );
+}
+
+#[test]
+fn a_pasted_footprint_takes_the_boards_embedded_data() {
+    let (mut ws, source) = opened_qa(
+        "a_pasted_footprint_takes_the_boards_embedded_data",
+        "pcbnew/extract_embedded_models",
+        "extract_embedded_models",
+    );
+    let text = footprint_text(&source, "U1");
+    let name = "Part Studio 1 (7).step";
+    assert!(
+        !text.contains("(data "),
+        "the footprint's own file carries no data"
+    );
+    let result = add(&mut ws, json!([{ "sexpr": text }])).unwrap();
+    let board = &ws.documents()[0].board;
+    let Some(BoardItem::Footprint(fp)) = board.item(&Kiid::parse(&added(&result)[0]).unwrap())
+    else {
+        panic!("a footprint");
+    };
+    let data = &fp.embedded_files[name].data;
+    assert!(!data.is_empty());
+    assert_eq!(data, &board.embedded_files[name].data);
 }

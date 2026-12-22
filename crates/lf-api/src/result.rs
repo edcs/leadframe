@@ -355,6 +355,9 @@ pub struct AddItemsResult {
     pub changed: Vec<ItemSummary>,
     /// The UUID of each new item, in the order the call gave them.
     pub added: Vec<String>,
+    /// Each changed item that now touches copper of another net: `{id, net, touches,
+    /// other_net}`, as `set_properties` lists them.
+    pub shorted: Vec<Short>,
     /// The nets the call added to the board, with `create_nets`.
     pub nets_added: Vec<String>,
     /// The frame the coordinates are in, when the command was given one.

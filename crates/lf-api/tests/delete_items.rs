@@ -676,3 +676,55 @@ fn delete_items_goes_in_a_batch() {
     assert_eq!(e.code, ErrorCode::BatchFailed, "{e:?}");
     assert_eq!(state(&ws), before);
 }
+
+#[test]
+fn a_mandatory_field_with_only_its_group_named_is_refused() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-delete-items/a_mandatory_field_with_only_its_group_named");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/downgrade/regressions/group_placement");
+    std::fs::copy(
+        source.join("group_placement.kicad_pcb"),
+        dir.join("group_placement.kicad_pcb"),
+    )
+    .unwrap();
+    let mut ws = Workspace::new(dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "group_placement.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    // A group that holds a footprint, and that footprint's Reference field.
+    let (group, reference) = {
+        let board = &ws.documents()[0].board;
+        board
+            .items()
+            .find_map(|(id, item)| {
+                let BoardItem::Group(g) = item else {
+                    return None;
+                };
+                g.members.iter().find_map(|m| match board.item(m) {
+                    Some(BoardItem::Footprint(fp)) => {
+                        let field = fp.fields.iter().find(|f| {
+                            matches!(board.item(f), Some(BoardItem::Field(f)) if f.name() == "Reference")
+                        })?;
+                        Some((id.to_string(), field.to_string()))
+                    }
+                    _ => None,
+                })
+            })
+            .expect("a group holding a footprint")
+    };
+    // A group goes without its members, so the field's footprint isn't deleted with it, and a
+    // mandatory field is refused on its own, as the API refuses it.
+    assert_error(
+        delete(&mut ws, &[&group, &reference]),
+        ErrorCode::InvalidArgument,
+        &["field, which every footprint keeps"],
+    );
+    assert_eq!(revision(&ws), 0);
+}
