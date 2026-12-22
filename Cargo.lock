@@ -1027,6 +1027,7 @@ dependencies = [
  "lf-pcb-io",
  "lf-props",
  "lf-sexpr",
+ "rustc-hash 2.1.4",
  "schemars",
  "serde",
  "serde_json",
@@ -1043,6 +1044,7 @@ dependencies = [
  "lf-pcb-io",
  "lf-sexpr",
  "regex",
+ "rustc-hash 2.1.4",
  "serde",
  "serde_json",
  "sha1",
@@ -1055,6 +1057,7 @@ dependencies = [
  "lf-board",
  "lf-pcb-io",
  "lf-sexpr",
+ "rustc-hash 2.1.4",
  "schemars",
  "serde",
 ]

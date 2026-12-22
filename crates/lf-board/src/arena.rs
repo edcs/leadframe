@@ -5,14 +5,21 @@
 //! The item arena. KiCad's BOARD owns its items through pointer containers and items point at
 //! each other. Here every typed item lives in one map keyed by its KIID, and links are IDs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::fmt;
+
+use rustc_hash::FxHashMap;
 
 use crate::{BoardItem, ItemId};
 
 /// Typed items keyed by ID. Iteration is in ID order, so it is deterministic.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Arena {
-    items: BTreeMap<ItemId, BoardItem>,
+    /// The items, found by ID in one step: edits look items up far more often than they walk
+    /// them all.
+    items: FxHashMap<ItemId, BoardItem>,
+    /// Every ID, in order, which walks follow.
+    ids: BTreeSet<ItemId>,
     /// The IDs of the drill charts, so finding the generated tables doesn't search every item.
     /// Callers must not change an item's kind through `get_mut` (or `Board::item_mut`): use
     /// `replace`, which keeps this set right.
@@ -45,6 +52,7 @@ impl Arena {
             return Err(item);
         }
         self.track(&id, &item);
+        self.ids.insert(id);
         self.items.insert(id, item);
         Ok(())
     }
@@ -71,6 +79,7 @@ impl Arena {
     pub fn remove(&mut self, id: &ItemId) -> Option<BoardItem> {
         self.charts.remove(id);
         self.footprints.remove(id);
+        self.ids.remove(id);
         self.items.remove(id)
     }
 
@@ -103,6 +112,14 @@ impl Arena {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&ItemId, &BoardItem)> {
+        self.ids
+            .iter()
+            .filter_map(|id| self.items.get(id).map(|item| (id, item)))
+    }
+
+    /// Every item, in no set order: for a walk whose result doesn't depend on the order, as
+    /// building an index of sorted lists doesn't. It reads the items where they lie.
+    pub(crate) fn iter_unordered(&self) -> impl Iterator<Item = (&ItemId, &BoardItem)> {
         self.items.iter()
     }
 
@@ -122,4 +139,91 @@ fn kind_of(item: &BoardItem) -> (bool, bool) {
         matches!(item, BoardItem::DrillChart(_)),
         matches!(item, BoardItem::Footprint(_)),
     )
+}
+
+impl fmt::Debug for Arena {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Arena")
+            .field("items", &DebugItems(self))
+            .field("charts", &self.charts)
+            .field("footprints", &self.footprints)
+            .finish()
+    }
+}
+
+/// The items in ID order, as a map, for [`Arena`]'s `Debug`.
+struct DebugItems<'a>(&'a Arena);
+
+impl fmt::Debug for DebugItems<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.0.iter()).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Kiid, Track};
+
+    fn track(width: i32) -> BoardItem {
+        BoardItem::Track(Track {
+            width,
+            ..Track::default()
+        })
+    }
+
+    /// Items come back in ID order however they went in, and the arena's `Debug` lists them
+    /// so, after inserts, a replacement and removals.
+    #[test]
+    fn items_are_walked_in_id_order() {
+        let mut arena = Arena::new();
+        let mut keys: Vec<ItemId> = (0..200u8)
+            .map(|n| {
+                Kiid::from_bytes([
+                    n.wrapping_mul(37),
+                    n,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    n,
+                ])
+            })
+            .collect();
+        for (i, key) in keys.iter().enumerate() {
+            arena.insert(*key, track(i as i32)).unwrap();
+        }
+        assert!(arena.insert(keys[3], track(0)).is_err());
+        arena.replace(&keys[5], track(-1));
+        for key in keys.iter().step_by(7) {
+            arena.remove(key);
+        }
+        keys = keys
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| i % 7 != 0)
+            .map(|(_, k)| k)
+            .collect();
+        let mut sorted = keys.clone();
+        sorted.sort();
+        let walked: Vec<ItemId> = arena.iter().map(|(k, _)| *k).collect();
+        assert_eq!(walked, sorted);
+        assert_eq!(arena.len(), sorted.len());
+        let debug = format!("{arena:?}");
+        let at: Vec<usize> = sorted
+            .iter()
+            .map(|k| debug.find(&format!("{k:?}")).unwrap())
+            .collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(arena.get(&keys[4]), Some(&track(-1)));
+    }
 }

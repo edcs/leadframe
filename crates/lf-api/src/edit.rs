@@ -186,9 +186,13 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
             let refused = |e: PropError| refusal(given, desc.name, &item, e);
             let value = parse_value(desc, raw).map_err(refused)?;
             let board = &*cx.board;
-            let changing = (desc.available)(board, &id, &item)
-                && changes(desc, board, &id, &item, &value, frame, &cx.work);
-            if changing && locked && !request.include_locked && desc.name != "Locked" {
+            // The trial run of the setter only matters for a locked item, so skip it otherwise.
+            if locked
+                && !request.include_locked
+                && desc.name != "Locked"
+                && (desc.available)(board, &id, &item)
+                && changes(desc, board, &id, &item, &value, frame, &cx.work)
+            {
                 return Err(locked_refusal(
                     given,
                     &format!("{} can't change", desc.name),

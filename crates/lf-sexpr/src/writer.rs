@@ -11,6 +11,11 @@ pub fn write_compact(node: &Node) -> String {
     out
 }
 
+/// [`write_compact`] onto the end of `out`.
+pub(crate) fn write_compact_to(node: &Node, out: &mut String) {
+    write_node(node, out);
+}
+
 fn write_node(node: &Node, out: &mut String) {
     match node {
         Node::List(items) => {

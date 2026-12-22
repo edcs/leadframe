@@ -47,6 +47,14 @@ pub fn format_g(v: f64, precision: usize) -> String {
     if a == 0.0 {
         return format!("{sign}0");
     }
+    // A whole number of no more than `p` digits is written as those digits, as the fixed
+    // rendering below gives it once its zeros are trimmed.
+    if a.fract() == 0.0 && a < 1e15 {
+        let digits = (a as u64).to_string();
+        if digits.len() <= p {
+            return format!("{sign}{digits}");
+        }
+    }
     // Scientific rendering at p significant digits gives the exponent after rounding.
     let sci = format!("{:.*e}", p - 1, a);
     let (mantissa, exp) = sci.split_once('e').expect("exponent present");
@@ -73,7 +81,52 @@ fn trim_zeros(s: &str) -> &str {
 
 /// Port of `EDA_UNIT_UTILS::FormatInternalUnits( pcbIUScale, aValue )`, which is what the
 /// board writer's `formatInternalUnits` calls for every length.
+///
+/// A length in whole nanometres has at most ten significant digits in millimetres, which
+/// `{:.10g}` (or, at 100 nm or less, `{:.10f}`) writes exactly, so the digits are worked out
+/// from the integer: the same text without formatting a float.
 pub fn format_iu(iu: i32) -> String {
+    let a = iu.unsigned_abs();
+    let (whole, part) = (a / 1_000_000, a % 1_000_000);
+    let mut text = String::with_capacity(16);
+    if iu < 0 {
+        text.push('-');
+    }
+    text.push_str(&whole.to_string());
+    if part != 0 {
+        let digits = format!("{part:06}");
+        text.push('.');
+        text.push_str(digits.trim_end_matches('0'));
+    }
+    text
+}
+
+/// [`format_g`] without its shortcut for whole numbers.
+#[cfg(test)]
+fn format_g_from_float(v: f64, precision: usize) -> String {
+    if v.is_nan() || v.is_infinite() || v == 0.0 {
+        return format_g(v, precision);
+    }
+    let p = precision.max(1);
+    let sign = if v.is_sign_negative() { "-" } else { "" };
+    let a = v.abs();
+    let sci = format!("{:.*e}", p - 1, a);
+    let (mantissa, exp) = sci.split_once('e').expect("exponent present");
+    let exp: i32 = exp.parse().expect("integer exponent");
+    if exp < -4 || exp >= p as i32 {
+        let m = trim_zeros(mantissa);
+        let esign = if exp < 0 { '-' } else { '+' };
+        format!("{sign}{m}e{esign}{:02}", exp.abs())
+    } else {
+        let decimals = (p as i32 - 1 - exp).max(0) as usize;
+        let fixed = format!("{a:.decimals$}");
+        format!("{sign}{}", trim_zeros(&fixed))
+    }
+}
+
+/// [`format_iu`] as KiCad works it, from the float.
+#[cfg(test)]
+fn format_iu_from_float(iu: i32) -> String {
     let eng_units = f64::from(iu) / IU_PER_MM;
 
     if eng_units != 0.0 && eng_units.abs() <= 0.0001 {
@@ -176,5 +229,69 @@ mod isqrt_tests {
         assert_eq!(isqrt(15), 3);
         assert_eq!(isqrt(16), 4);
         assert_eq!(isqrt(-1), 3_037_000_499);
+    }
+}
+
+#[cfg(test)]
+mod format_iu_tests {
+    use super::{format_g, format_g_from_float, format_iu, format_iu_from_float};
+
+    /// Whole numbers, and others, of every size write as they do through the float, at
+    /// every precision.
+    #[test]
+    fn whole_numbers_write_as_from_the_float() {
+        let mut values = vec![
+            1.0, 9.0, 10.0, 90.0, 180.0, 359.0, 1e9, 1e10, 1e14, 1e15, 1e16,
+        ];
+        for e in 0..17 {
+            let p = 10_f64.powi(e);
+            for d in [-1.0, 0.0, 1.0, 0.5, 2.0] {
+                values.push(p + d);
+            }
+        }
+        values.extend((0..2000).map(f64::from));
+        values.extend([
+            0.1,
+            45.5,
+            1e-5,
+            123456789.25,
+            4294967296.0,
+            9007199254740993.0,
+        ]);
+        for v in values {
+            for p in 1..=17 {
+                for v in [v, -v] {
+                    assert_eq!(format_g(v, p), format_g_from_float(v, p), "{v} at {p}");
+                }
+            }
+        }
+    }
+
+    /// Every length near zero, near each power of ten and at the ends of the range, and a
+    /// spread of others, writes as KiCad writes it from the float.
+    #[test]
+    fn lengths_write_as_from_the_float() {
+        let mut values: Vec<i32> = (-200_000..=200_000).collect();
+        for e in 0..10 {
+            let p = 10_i64.pow(e);
+            for d in -3..=3 {
+                for v in [p + d, -p + d, 3 * p + d, 7 * p - d] {
+                    if let Ok(v) = i32::try_from(v) {
+                        values.push(v);
+                    }
+                }
+            }
+        }
+        values.extend([i32::MIN, i32::MIN + 1, i32::MAX, i32::MAX - 1]);
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        for _ in 0..2_000_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            values.push(seed as i32);
+        }
+        for v in values {
+            assert_eq!(format_iu(v), format_iu_from_float(v), "{v}");
+        }
     }
 }

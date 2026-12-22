@@ -646,10 +646,15 @@ impl LayerSet {
 
     /// `LSET::Seq`: the set layers in layer-number order.
     pub fn seq(&self) -> Vec<PcbLayerId> {
-        (0..PcbLayerId::COUNT)
-            .map(PcbLayerId)
-            .filter(|l| self.contains(*l))
-            .collect()
+        // Each set bit, lowest first: the layers in order of their number. All 128 bits
+        // are layers (`PcbLayerId::COUNT`).
+        let mut bits = self.0;
+        let mut out = Vec::with_capacity(bits.count_ones() as usize);
+        while bits != 0 {
+            out.push(PcbLayerId(bits.trailing_zeros() as i32));
+            bits &= bits - 1;
+        }
+        out
     }
 
     /// `LSET::count`.
@@ -755,6 +760,31 @@ impl FromIterator<PcbLayerId> for LayerSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The layers of a set are those of its bits, lowest first, for sets of every kind.
+    #[test]
+    fn a_sets_layers_are_its_bits_in_order() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut sets = vec![0u128, u128::MAX, 1, 1 << 127, LayerSet::all_cu_mask().0];
+        for _ in 0..1000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let hi = u128::from(seed);
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            sets.push((hi << 64 | u128::from(seed)) & u128::from(seed).rotate_left(7));
+        }
+        for bits in sets {
+            let set = LayerSet(bits);
+            let each: Vec<PcbLayerId> = (0..PcbLayerId::COUNT)
+                .map(PcbLayerId)
+                .filter(|l| set.contains(*l))
+                .collect();
+            assert_eq!(set.seq(), each, "{bits:x}");
+        }
+    }
 
     #[test]
     fn names_follow_lset_name() {

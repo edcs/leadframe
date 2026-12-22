@@ -7,8 +7,9 @@
 //! must take a median of under 5 ms. A scan of every item in either step costs most of that
 //! on this board. Setting one property of one item must take a median of under 50 ms, and adding
 //! one track through `add_items`, deleting one through `delete_items`, and deleting one pad and
-//! undoing that, under 5 ms. Turning U1, the board's largest footprint with 2104 pads, must take
-//! a median of under 50 ms, and building a freshly read board's indices under 100 ms. Run them
+//! undoing that, under 5 ms, also for a pad of U1, the board's largest footprint with 2104
+//! pads. Turning U1 must take
+//! a median of under 50 ms, and building a freshly read board's indices under 120 ms. Run them
 //! with
 //! `cargo test --release -p lf-api --test perf -- --ignored`.
 
@@ -418,11 +419,12 @@ fn delete_items_one_pad_vcu118() {
 }
 
 /// Building the owner, member and reference indices of a freshly read VCU118 takes under
-/// 100 ms.
+/// 120 ms. The limit is the build's time on leto, about 80 ms, plus half: GitHub's runners
+/// are slower, and one took 90.8 ms when the limit was 100 ms.
 #[test]
 #[ignore = "a timing test: run it in a release build"]
 fn board_index_build_vcu118() {
-    const INDEX_CEILING_MS: f64 = 100.0;
+    const INDEX_CEILING_MS: f64 = 120.0;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/{NAME}.kicad_pcb"
     ));
@@ -469,5 +471,43 @@ fn set_orientation_large_footprint_vcu118() {
     assert!(
         median < PROPERTY_CEILING_MS,
         "turning U1 took a median of {median:.3} ms, over {PROPERTY_CEILING_MS} ms"
+    );
+}
+
+/// Deleting one pad of U1, VCU118's largest footprint with 2104 pads, through `delete_items`, and
+/// undoing it, each take a median of under the move limit: the change costs the pad, not every
+/// pad of its footprint.
+#[test]
+#[ignore = "a timing test: run it in a release build"]
+fn delete_items_one_pad_of_a_large_footprint_vcu118() {
+    let (_scratch, mut ws) = opened_vcu118("perf-delete-large-pad");
+    let delete: Command =
+        serde_json::from_value(json!({"command": "delete_items", "ids": ["U1.A3"]})).unwrap();
+    let mut deletes = Vec::new();
+    let mut undos = Vec::new();
+    // One warm-up, then 50.
+    for _ in 0..51 {
+        let start = Instant::now();
+        let (result, _) = ws.execute(Envelope::new(delete.clone()), origin()).unwrap();
+        deletes.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(result["changed"][0]["kind"], "footprint", "{result}");
+        let start = Instant::now();
+        ws.execute(Envelope::new(Command::Undo), origin()).unwrap();
+        undos.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    let median = |times: &mut Vec<f64>| {
+        let mut times = times.split_off(1);
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    };
+    let (delete, undo) = (median(&mut deletes), median(&mut undos));
+    println!("VCU118 delete_items of U1.A3: {delete:.3} ms median, undo {undo:.3} ms");
+    assert!(
+        delete < CEILING_MS,
+        "deleting a pad of U1 took a median of {delete:.3} ms, over {CEILING_MS} ms"
+    );
+    assert!(
+        undo < CEILING_MS,
+        "undoing a pad's delete on U1 took a median of {undo:.3} ms, over {CEILING_MS} ms"
     );
 }

@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 lf-board = { path = "../lf-board" }
+rustc-hash = "2.1.4"
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 

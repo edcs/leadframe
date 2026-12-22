@@ -5,12 +5,13 @@
 //! The zones whose fills an edit leaves stale: those it changed, and those on a layer of copper
 //! it changed whose box meets that copper's.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use lf_board::bounding_box::bounding_box;
 use lf_board::{Board, BoardChild, BoardItem, Footprint, ItemId, LayerSet, PcbLayerId, Zone};
 use lf_commit::Change;
 use lf_geom::{Box2I, Vector2I};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The top-level zones of `board`, which edits can damage: `BOARD::Zones()`.
 pub(crate) fn top_level_zones(board: &Board) -> BTreeSet<ItemId> {
@@ -45,7 +46,18 @@ pub(crate) fn damaged_zones(
     zones: &BTreeSet<ItemId>,
     changes: &[Change],
 ) -> HashSet<ItemId> {
-    let mut before_owner = HashMap::new();
+    damaged(board, zones, changes, true)
+}
+
+/// [`damaged_zones`]; with `kept_once` false, a footprint's kept children are visited before
+/// and after too, as the tests compare.
+fn damaged(
+    board: &Board,
+    zones: &BTreeSet<ItemId>,
+    changes: &[Change],
+    kept_once: bool,
+) -> HashSet<ItemId> {
+    let mut before_owner = FxHashMap::default();
     for change in changes {
         if let Some(item @ BoardItem::Footprint(fp)) = &change.before {
             for child in children(item) {
@@ -60,11 +72,27 @@ pub(crate) fn damaged_zones(
             .filter_map(|c| c.before.as_ref().map(|item| (c.id, item)))
             .collect(),
         before_owner,
-        seen_before: HashSet::new(),
-        seen_after: HashSet::new(),
+        seen_before: FxHashSet::default(),
+        seen_after: FxHashSet::default(),
         stale: HashSet::new(),
         damage: Vec::new(),
     };
+    // A child a footprint kept through a change that left the footprint's own values alone,
+    // and that didn't change itself, damages the same before as after: it is visited once.
+    let changed: FxHashSet<ItemId> = changes.iter().map(|c| c.id).collect();
+    for change in changes.iter().filter(|_| kept_once) {
+        if let (Some(BoardItem::Footprint(before)), Some(BoardItem::Footprint(after))) =
+            (&change.before, &change.after)
+            && before.same_apart_from_children(after)
+        {
+            let kept: FxHashSet<&ItemId> = after.children().collect();
+            walk.seen_before.extend(
+                before
+                    .children()
+                    .filter(|id| kept.contains(id) && !changed.contains(*id)),
+            );
+        }
+    }
     for change in changes {
         if let Some(item) = &change.before {
             let fp = walk
@@ -127,11 +155,11 @@ struct Damage {
 struct Walk<'a> {
     board: &'a Board,
     /// The states the changes replaced, by ID.
-    before: HashMap<ItemId, &'a BoardItem>,
+    before: FxHashMap<ItemId, &'a BoardItem>,
     /// The footprint each child of a replaced footprint belonged to, as it was.
-    before_owner: HashMap<ItemId, &'a Footprint>,
-    seen_before: HashSet<ItemId>,
-    seen_after: HashSet<ItemId>,
+    before_owner: FxHashMap<ItemId, &'a Footprint>,
+    seen_before: FxHashSet<ItemId>,
+    seen_after: FxHashSet<ItemId>,
     stale: HashSet<ItemId>,
     damage: Vec<Damage>,
 }
@@ -154,6 +182,13 @@ impl<'a> Walk<'a> {
             _ => fp,
         };
         for child in children(item) {
+            let seen = match side {
+                Side::Before => &self.seen_before,
+                Side::After => &self.seen_after,
+            };
+            if seen.contains(&child) {
+                continue;
+            }
             let state = match side {
                 Side::Before => self
                     .before
@@ -255,4 +290,152 @@ fn points_box(points: impl Iterator<Item = Vector2I>) -> Option<Box2I> {
             Vector2I::new(x1.saturating_sub(x0), y1.saturating_sub(y0)),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(path: &str) -> Board {
+        let path = format!("{}/../../vendor/kicad/{path}", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).expect("the board is in vendor/kicad");
+        lf_pcb_io::read_board(&text).expect("the board reads")
+    }
+
+    /// Each footprint's ID and pad count, the most pads first.
+    fn footprints(board: &Board) -> Vec<(ItemId, usize)> {
+        let mut footprints: Vec<(ItemId, usize)> = board
+            .footprints()
+            .filter(|(_, fp)| !fp.pads.is_empty())
+            .map(|(id, fp)| (*id, fp.pads.len()))
+            .collect();
+        footprints.sort_by_key(|(id, pads)| (std::cmp::Reverse(*pads), *id));
+        footprints
+    }
+
+    /// The changes that delete the pad at `at` of footprint `fp_id`, applied to `board`.
+    fn delete_pad(board: &mut Board, fp_id: ItemId, at: usize) -> Vec<Change> {
+        let before = board.item(&fp_id).cloned().unwrap();
+        let BoardItem::Footprint(fp) = &before else {
+            panic!("a footprint");
+        };
+        let mut after = (**fp).clone();
+        let pad = after.pads.remove(at);
+        let after = BoardItem::Footprint(Box::new(after));
+        board.replace_item(&fp_id, after.clone());
+        let gone = board.remove_owned_item(&pad).unwrap();
+        vec![
+            Change {
+                id: fp_id,
+                before: Some(before),
+                after: Some(after),
+            },
+            Change {
+                id: pad,
+                before: Some(gone),
+                after: None,
+            },
+        ]
+    }
+
+    /// Puts back what `changes` did to `board`, and gives the changes that do so.
+    fn undo(board: &mut Board, changes: &[Change]) -> Vec<Change> {
+        let back: Vec<Change> = changes
+            .iter()
+            .map(|c| Change {
+                id: c.id,
+                before: c.after.clone(),
+                after: c.before.clone(),
+            })
+            .collect();
+        for c in &back {
+            match &c.after {
+                Some(item) if c.before.is_some() => {
+                    board.replace_item(&c.id, item.clone());
+                }
+                Some(item) => board.add_owned_item(c.id, item.clone()).unwrap(),
+                None => {
+                    board.remove_owned_item(&c.id);
+                }
+            }
+        }
+        back
+    }
+
+    /// Deleting a pad, and putting it back, damages the same zones whether the children its
+    /// footprint kept are visited once or before and after: each pad of pic_programmer, whose
+    /// footprints sit among zones, and a pad of each of VCU118's three largest footprints.
+    #[test]
+    fn a_footprints_kept_children_visited_once_damage_the_same_zones() {
+        let mut pic = read("demos/pic_programmer/pic_programmer.kicad_pcb");
+        let mut vcu118 = read(
+            "qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
+        );
+        let mut damaging = 0;
+        for (board, all) in [(&mut pic, true), (&mut vcu118, false)] {
+            let zones = top_level_zones(board);
+            let edits: Vec<(ItemId, usize)> = if all {
+                footprints(board)
+                    .into_iter()
+                    .flat_map(|(id, pads)| (0..pads).map(move |at| (id, at)))
+                    .collect()
+            } else {
+                footprints(board)
+                    .into_iter()
+                    .take(3)
+                    .map(|(id, pads)| (id, pads / 2))
+                    .collect()
+            };
+            for (fp_id, at) in edits {
+                let changes = delete_pad(board, fp_id, at);
+                let once = damaged(board, &zones, &changes, true);
+                assert_eq!(once, damaged(board, &zones, &changes, false));
+                let back = undo(board, &changes);
+                assert_eq!(
+                    damaged(board, &zones, &back, true),
+                    damaged(board, &zones, &back, false)
+                );
+                damaging += usize::from(!once.is_empty());
+            }
+        }
+        assert!(damaging > 0, "some pad deleted damages a zone");
+    }
+
+    /// A zone over one pad of a footprint goes stale when another pad of it, far from the
+    /// zone, is deleted: the footprint changed, and each of its children damages what it
+    /// meets, as `propagateDamage` has it.
+    #[test]
+    fn a_zone_over_a_kept_pad_goes_stale_when_another_pad_is_deleted() {
+        let mut board = read("demos/pic_programmer/pic_programmer.kicad_pcb");
+        let (fp_id, pads) = footprints(&board)[0];
+        let BoardItem::Footprint(fp) = board.item(&fp_id).unwrap() else {
+            panic!("a footprint");
+        };
+        let first = board.item(&fp.pads[0]).unwrap();
+        let b = bounding_box(&board, first, Some(fp)).unwrap();
+        let zone_id = *top_level_zones(&board).first().unwrap();
+        let Some(BoardItem::Zone(zone)) = board.item(&zone_id).cloned() else {
+            panic!("a zone");
+        };
+        let mut small = zone;
+        let (s, e) = (b.origin, b.end());
+        small.outline.polys = vec![vec![lf_geom::poly::ShapeLineChain::from_points(
+            vec![s, Vector2I::new(e.x, s.y), e, Vector2I::new(s.x, e.y)],
+            true,
+        )]];
+        small.uuid = None;
+        let small_id = lf_board::Kiid::from_bytes([0x5A; 16]);
+        board
+            .add_owned_item(small_id, BoardItem::Zone(small))
+            .unwrap();
+        let zones = BTreeSet::from([small_id]);
+        let last = delete_pad(&mut board, fp_id, pads - 1);
+        let stale = damaged_zones(&board, &zones, &last);
+        assert_eq!(stale, HashSet::from([small_id]));
+        let back = undo(&mut board, &last);
+        assert_eq!(
+            damaged_zones(&board, &zones, &back),
+            HashSet::from([small_id])
+        );
+    }
 }

@@ -28,9 +28,8 @@ pub(super) fn num(iu: i32) -> Node {
 }
 
 pub(super) fn list(head: &str, mut rest: Vec<Node>) -> Node {
-    let mut items = vec![sym(head)];
-    items.append(&mut rest);
-    Node::List(items)
+    rest.insert(0, sym(head));
+    Node::List(rest)
 }
 
 /// `KICAD_FORMAT::FormatBool`.

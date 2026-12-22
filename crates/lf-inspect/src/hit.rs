@@ -15,7 +15,7 @@ use lf_geom::{IU_PER_MM, Vector2I, ki_round};
 
 use crate::distance::point_to_arc;
 use crate::frame::{PointMm, ResolvedFrame};
-use crate::geometry::{Geometry, GeometryOptions, item_geometry_with_variables, text_box};
+use crate::geometry::{Geometry, geometry_for_prims, text_box};
 use crate::index::{Bbox, Inspector, bbox_around, bbox_contains, bbox_inflate, bbox_union};
 
 /// A point in board units.
@@ -540,9 +540,7 @@ pub(crate) fn item_prims(
         }
         _ => {}
     }
-    let opts = GeometryOptions::default();
-    let Some(geometry) = item_geometry_with_variables(board, id, owner, page, &opts, variables)
-    else {
+    let Some(geometry) = geometry_for_prims(board, id, owner, page, variables) else {
         return Vec::new();
     };
     let mut prims = geometry_prims(&geometry);
@@ -840,6 +838,43 @@ fn stroke_box_distance(points: &[P], closed: bool, r: &Bbox) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The geometry hit testing reads, whose pads don't name their layers, gives every item
+    /// of VCU118 and pic_programmer the prims its full geometry does.
+    #[test]
+    fn prims_from_geometry_without_layer_names_are_the_same() {
+        use crate::frame::Frame;
+        use crate::geometry::{GeometryOptions, footprint_owners, item_geometry_with_variables};
+        for path in [
+            "demos/pic_programmer/pic_programmer.kicad_pcb",
+            "qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb",
+        ] {
+            let path = format!("{}/../../vendor/kicad/{path}", env!("CARGO_MANIFEST_DIR"));
+            let text = std::fs::read_to_string(&path).expect("the board is in vendor/kicad");
+            let board = lf_pcb_io::read_board(&text).expect("the board reads");
+            let page = Frame::default().resolve(&board);
+            let owners = footprint_owners(&board);
+            let variables = BTreeMap::new();
+            let mut pads = 0;
+            for (id, item) in board.items() {
+                let owner = owners.get(id);
+                let full = item_geometry_with_variables(
+                    &board,
+                    id,
+                    owner,
+                    &page,
+                    &GeometryOptions::default(),
+                    &variables,
+                )
+                .map(|g| geometry_prims(&g));
+                let lean = geometry_for_prims(&board, id, owner, &page, &variables)
+                    .map(|g| geometry_prims(&g));
+                assert_eq!(full, lean, "{id}");
+                pads += usize::from(matches!(item, BoardItem::Pad(_)));
+            }
+            assert!(pads > 0);
+        }
+    }
 
     #[test]
     fn arc_distance_inside_and_outside_its_sweep() {

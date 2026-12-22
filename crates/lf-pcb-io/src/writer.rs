@@ -1,15 +1,17 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FormatBoardToFormatter, format( const BOARD* ), formatHeader), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h (SEXPR_BOARD_FILE_VERSION), common/build_version.cpp (GetMajorMinorVersion), pcbnew/board_loader.cpp (BOARD_LOADER::SaveBoard, its RefreshGeneratedTables) @ 2608f6001b
-// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed. Tracks, arcs and vias are ordered by `PCB_TRACK::cmp_tracks` (net name, layer, type, UUID), and zones by `ZONE::cmp_zones` (ending on the UUID); KiCad's last tiebreak, the pointer, is the stable sort. The later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded. `save_board` rebuilds stale generated tables in a copy of the board it writes, where `SaveBoard` rebuilds them in the board itself: the board a save is given is the one its clients and its undo history hold, and an edit rebuilds them there anyway. Text for a replica (`write_board_transport`) isn't sorted: the children follow the header in the board's order.
+// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed. Tracks, arcs and vias are ordered by `PCB_TRACK::cmp_tracks` (net name, layer, type, UUID), and zones by `ZONE::cmp_zones` (ending on the UUID); KiCad's last tiebreak, the pointer, is the stable sort. The later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded. `save_board` rebuilds stale generated tables in a copy of the board it writes, where `SaveBoard` rebuilds them in the board itself: the board a save is given is the one its clients and its undo history hold, and an edit rebuilds them there anyway. Text for a replica (`write_board_transport`) isn't sorted: the children follow the header in the board's order. `FootprintTexts` keeps the text of footprints' children between writes of a change set, which KiCad has no need of; its text is the same as a whole write.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writing a [`Board`] as a `.kicad_pcb` file.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 
 use std::cmp::Ordering;
 
-use lf_board::{Board, BoardChild, BoardItem, ItemId, KicadT, PcbLayerId, cmp_points};
+use lf_board::{Board, BoardChild, BoardItem, ItemId, KicadT, LayerTable, PcbLayerId, cmp_points};
+use lf_geom::TransformTrs;
 use lf_sexpr::Node;
 
 use crate::format::embedded_files::format_board_embedded;
@@ -343,6 +345,88 @@ pub fn item_to_sexpr_transport(board: &Board, id: &ItemId) -> Result<String, Wri
         return Err(WriteError::NotTopLevel(item.type_()));
     }
     item_to_sexpr_in_transport(board, id)
+}
+
+/// The text of footprints as [`item_to_sexpr_transport`] writes them, kept child by child, so
+/// a footprint written again after a change to a few of its children formats only those.
+/// The text of a child is kept for the footprint's transform and the board's layers it was
+/// written under; when either has changed, every child of that footprint is written again.
+/// Anything else that changes a child's text is the keeper's to report: [`FootprintTexts::forget`]
+/// each item that changed, joined a footprint or left one, before the footprint is written.
+/// The text is the same, byte for byte, as [`item_to_sexpr_transport`] gives.
+#[derive(Debug, Clone, Default)]
+pub struct FootprintTexts {
+    footprints: HashMap<ItemId, KeptFootprint>,
+    /// The footprint each kept child's text was written for.
+    owners: HashMap<ItemId, ItemId>,
+}
+
+#[derive(Debug, Clone)]
+struct KeptFootprint {
+    transform: TransformTrs,
+    layers: LayerTable,
+    children: HashMap<ItemId, String>,
+}
+
+impl FootprintTexts {
+    /// Forgets what is kept for the item `id`: for a footprint, every child's text; for a
+    /// child, its own.
+    pub fn forget(&mut self, id: &ItemId) {
+        if let Some(kept) = self.footprints.remove(id) {
+            for child in kept.children.keys() {
+                self.owners.remove(child);
+            }
+        }
+        if let Some(owner) = self.owners.remove(id)
+            && let Some(kept) = self.footprints.get_mut(&owner)
+        {
+            kept.children.remove(id);
+        }
+    }
+
+    /// Forgets everything kept.
+    pub fn clear(&mut self) {
+        self.footprints.clear();
+        self.owners.clear();
+    }
+
+    /// [`item_to_sexpr_transport`] of the item `id`, with a footprint's children's text taken
+    /// from what is kept, and kept for next time.
+    pub fn transport(&mut self, board: &Board, id: &ItemId) -> Result<String, WriteError> {
+        let item = lookup(board, id)?;
+        let BoardItem::Footprint(_) = item else {
+            return item_to_sexpr_transport(board, id);
+        };
+        let _guard = TransportGuard::on(Mode::Replica);
+        let shown = as_written(item, id);
+        let BoardItem::Footprint(fp) = &*shown else {
+            return item_to_sexpr_transport(board, id);
+        };
+        let kept = self.footprints.entry(*id).or_insert_with(|| KeptFootprint {
+            transform: fp.transform,
+            layers: board.layers.clone(),
+            children: HashMap::new(),
+        });
+        if kept.transform != fp.transform || kept.layers != board.layers {
+            for child in kept.children.keys() {
+                self.owners.remove(child);
+            }
+            kept.children.clear();
+            kept.transform = fp.transform;
+            kept.layers = board.layers.clone();
+        }
+        let mut added = Vec::new();
+        let text = crate::format::footprint::footprint_replica_text(
+            fp,
+            board,
+            &mut kept.children,
+            &mut added,
+        )?;
+        for child in added {
+            self.owners.insert(child, *id);
+        }
+        Ok(text)
+    }
 }
 
 /// [`item_to_sexpr_in`] with the keys written as UUIDs, for any item, top-level or owned: a

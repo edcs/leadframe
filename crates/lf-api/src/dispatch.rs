@@ -10,9 +10,11 @@
 //! through `lf_commit::apply` and can be undone.
 
 use std::collections::{HashMap, HashSet};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Component, Path, PathBuf};
 
-use lf_board::{Board, BoardChild, BoardError, BoardItem, ItemId, Kiid};
+use lf_board::{Board, BoardChild, BoardError, BoardItem, Footprint, ItemId, Kiid};
 use lf_commit::{Change, Commit, Origin, apply, revert};
 use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
 use lf_inspect::{
@@ -20,6 +22,7 @@ use lf_inspect::{
     OutlineOptions, PointMm, Query, QueryError, ResolvedFrame, board_outline, connected_list,
     item_net, item_properties, net_list_with, pad_by_ref, unconnected_list,
 };
+use lf_pcb_io::FootprintTexts;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -453,8 +456,7 @@ impl Document {
                 })?;
                 self.dirty = true;
                 self.mark_stale_zones(&applied.changes);
-                let ids: Vec<ItemId> = applied.changes.iter().map(|c| c.id).collect();
-                self.follow_recorded(&ids);
+                self.follow_recorded(&applied.changes);
                 let nets = self.new_nets();
                 let (mutation, set) = self.changed(
                     &applied.changes,
@@ -479,18 +481,14 @@ impl Document {
                 }
                 self.dirty = true;
                 self.mark_stale_zones_of_latest();
-                let ids: Vec<ItemId> = self
+                let applied = self
                     .history
                     .latest()
-                    .map_or(&[][..], |c| &c.changes)
-                    .iter()
-                    .map(|c| c.id)
-                    .collect();
-                self.follow_recorded(&ids);
+                    .map_or_else(Vec::new, |c| c.changes.clone());
+                self.follow_recorded(&applied);
                 let nets = self.new_nets();
-                let applied = self.history.latest().map_or(&[][..], |c| &c.changes);
                 let (mutation, set) = self.changed(
-                    applied,
+                    &applied,
                     nets,
                     Vec::new(),
                     origin,
@@ -697,6 +695,7 @@ impl Document {
             return Ok((mutation, None));
         }
         // The places of the top-level items it removes, so its undo puts them back there.
+        let followed = followed_ids(&changes);
         let commit = Commit::new(message, origin.clone(), changes)
             .with_nets_added(nets_added)
             .with_places(&self.board);
@@ -710,8 +709,8 @@ impl Document {
         // whose net changed join the commit.
         let mut missing = Vec::new();
         history
-            .commit_with(board, commit, |board, ids| {
-                let (spread, old) = connectivity.commit_with_old_nets(board, ids);
+            .commit_with(board, commit, |board, _| {
+                let (spread, old) = connectivity.commit_with_old_nets(board, &followed);
                 let mut changes = Vec::with_capacity(spread.len());
                 for (change, old) in spread.into_iter().zip(old) {
                     let Some(item) = board.item(&change.id) else {
@@ -805,33 +804,38 @@ impl Document {
             .collect()
     }
 
-    /// Brings the engine and the query index up to date after an undo or a redo changed the
-    /// items `ids`. The step restored the nets it recorded, so none spread.
-    fn follow_recorded(&mut self, ids: &[ItemId]) {
-        self.connectivity.update(&self.board, ids);
-        let flashed = self.connectivity.take_flash_changes();
-        self.index_changed(&[ids, &flashed].concat());
+    /// Brings the engine and the query index up to date after an undo or a redo made
+    /// `changes`. The step restored the nets it recorded, so none spread.
+    fn follow_recorded(&mut self, changes: &[Change]) {
+        forget_changed_text(&mut self.footprint_texts, changes);
+        self.connectivity
+            .update(&self.board, &followed_ids(changes));
+        let mut ids: Vec<ItemId> = changes.iter().map(|c| c.id).collect();
+        ids.extend(self.connectivity.take_flash_changes());
+        self.index_changed(&ids);
     }
 
     /// The result and change set of changes now on the board. The result is in the frame; the
     /// change set is in page coordinates, as every client keeps the board.
     fn changed(
-        &self,
+        &mut self,
         changes: &[Change],
         nets: Vec<String>,
         nets_removed: Vec<String>,
         origin: Origin,
         at: &InFrame,
     ) -> Result<(Mutation, ChangeSet), ApiError> {
+        forget_changed_text(&mut self.footprint_texts, changes);
         let roots = top_level_roots(&self.board, changes);
         let mut items = Vec::with_capacity(roots.len());
         let mut summaries = Vec::with_capacity(roots.len());
         for (id, kind) in roots {
             match self.board.item(&id) {
                 Some(item) => {
-                    let sexpr = transported(&self.board, &id).map_err(|e| {
-                        ApiError::internal(format!("item {id} can't be written: {e}"))
-                    })?;
+                    let sexpr =
+                        transported(&mut self.footprint_texts, &self.board, &id).map_err(|e| {
+                            ApiError::internal(format!("item {id} can't be written: {e}"))
+                        })?;
                     items.push(ChangedItem {
                         id: id.to_string(),
                         deleted: false,
@@ -952,7 +956,7 @@ impl Document {
         for (index, commit) in applied.iter().enumerate().rev() {
             if let Err(e) = revert(&mut self.board, commit) {
                 stuck.push(format!("step {index}: {e}"));
-                left_on.extend(commit.changes.iter().map(|c| c.id));
+                left_on.extend(commit.changes.iter().cloned());
             }
         }
         if !stuck.is_empty() {
@@ -1256,8 +1260,94 @@ fn written(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::Writ
 
 /// [`written`] for a change set: the item's keys are written as its UUIDs, so a replica reads
 /// the keys the board has, also for items the file gave no UUID.
-fn transported(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::WriteError> {
-    lf_pcb_io::item_to_sexpr_transport(board, id).map(|text| (!text.is_empty()).then_some(text))
+fn transported(
+    texts: &mut FootprintTexts,
+    board: &Board,
+    id: &ItemId,
+) -> Result<Option<String>, lf_pcb_io::WriteError> {
+    texts
+        .transport(board, id)
+        .map(|text| (!text.is_empty()).then_some(text))
+}
+
+/// Forgets the kept text of every item `changes` changed, and of each child that joined or
+/// left a footprint they changed. A footprint whose own values changed keeps its children's
+/// text: what of the footprint that text reads, its transform, is checked when it is written.
+fn forget_changed_text(texts: &mut FootprintTexts, changes: &[Change]) {
+    for change in changes {
+        match (&change.before, &change.after) {
+            (Some(BoardItem::Footprint(before)), Some(BoardItem::Footprint(after))) => {
+                for child in came_or_went(before, after) {
+                    texts.forget(&child);
+                }
+            }
+            _ => texts.forget(&change.id),
+        }
+    }
+}
+
+/// The children `before` lists and `after` doesn't, then those `after` lists and `before`
+/// doesn't, each in its footprint's order.
+fn came_or_went(before: &Footprint, after: &Footprint) -> Vec<ItemId> {
+    let mut children = Vec::new();
+    for (b, a) in [
+        (&before.fields, &after.fields),
+        (&before.drawings, &after.drawings),
+        (&before.pads, &after.pads),
+        (&before.zones, &after.zones),
+        (&before.points, &after.points),
+        (&before.groups, &after.groups),
+        (&before.constraints, &after.constraints),
+    ] {
+        if b == a {
+            continue;
+        }
+        // What both lists start and end with is in both; only the rest is looked through.
+        let head = b.iter().zip(a).take_while(|(x, y)| x == y).count();
+        let tail = b[head..]
+            .iter()
+            .rev()
+            .zip(a[head..].iter().rev())
+            .take_while(|(x, y)| x == y)
+            .count();
+        let (mid_b, mid_a) = (&b[head..b.len() - tail], &a[head..a.len() - tail]);
+        let (in_b, in_a): (FxHashSet<&ItemId>, FxHashSet<&ItemId>) =
+            (mid_b.iter().collect(), mid_a.iter().collect());
+        // One missing from the other's middle could still be at its ends, were it listed twice.
+        let at_ends = |list: &[ItemId], id: &ItemId| {
+            list[..head].contains(id) || list[list.len() - tail..].contains(id)
+        };
+        children.extend(
+            mid_b
+                .iter()
+                .filter(|id| !in_a.contains(id) && !at_ends(a, id)),
+        );
+        children.extend(
+            mid_a
+                .iter()
+                .filter(|id| !in_b.contains(id) && !at_ends(b, id)),
+        );
+    }
+    children
+}
+
+/// The items the connectivity engine follows for `changes`: each item they changed, except
+/// that a footprint whose change only added or removed children, every value of its own the
+/// same, stands for those children instead of for every pad it has. The engine follows such
+/// a footprint whole after all when its pads' order needs it.
+fn followed_ids(changes: &[Change]) -> Vec<ItemId> {
+    let mut ids = Vec::with_capacity(changes.len());
+    for change in changes {
+        match (&change.before, &change.after) {
+            (Some(BoardItem::Footprint(before)), Some(BoardItem::Footprint(after)))
+                if before.same_apart_from_children(after) =>
+            {
+                ids.extend(came_or_went(before, after));
+            }
+            _ => ids.push(change.id),
+        }
+    }
+    ids
 }
 
 /// Finds an item by UUID, or a footprint by a reference designator only one footprint has.
@@ -1409,8 +1499,8 @@ fn merge(changes: impl Iterator<Item = Change>) -> Vec<Change> {
 
 /// The owner of each item that the changes' states list: for an item that is gone, its owner is
 /// known only from them.
-fn owners_in(changes: &[Change]) -> HashMap<ItemId, ItemId> {
-    let mut owners = HashMap::new();
+fn owners_in(changes: &[Change]) -> FxHashMap<ItemId, ItemId> {
+    let mut owners = FxHashMap::default();
     for change in changes {
         for state in [&change.before, &change.after].into_iter().flatten() {
             for child in Board::referenced_ids(state) {
@@ -1423,7 +1513,7 @@ fn owners_in(changes: &[Change]) -> HashMap<ItemId, ItemId> {
 
 /// The item that owns `id`: from the changes' states, else from the board's index, so no item
 /// is looked at but those the changes name.
-fn owner_of(board: &Board, owners: &HashMap<ItemId, ItemId>, id: &ItemId) -> Option<ItemId> {
+fn owner_of(board: &Board, owners: &FxHashMap<ItemId, ItemId>, id: &ItemId) -> Option<ItemId> {
     owners
         .get(id)
         .copied()
@@ -1465,6 +1555,52 @@ fn top_level_roots(board: &Board, changes: &[Change]) -> Vec<(ItemId, &'static s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The children one list has and the other lacks, each list hashed whole.
+    fn came_or_went_whole(b: &[ItemId], a: &[ItemId]) -> Vec<ItemId> {
+        let (in_b, in_a): (HashSet<&ItemId>, HashSet<&ItemId>) =
+            (b.iter().collect(), a.iter().collect());
+        let mut out: Vec<ItemId> = b.iter().filter(|id| !in_a.contains(id)).copied().collect();
+        out.extend(a.iter().filter(|id| !in_b.contains(id)));
+        out
+    }
+
+    /// Lists that share a start and an end, differ in the middle, or list a child twice give
+    /// the children that came or went as hashing each list whole does.
+    #[test]
+    fn the_children_that_came_or_went_are_those_whole_lists_give() {
+        let k = |n: u8| Kiid::from_bytes([n; 16]);
+        let lists: Vec<Vec<ItemId>> = vec![
+            vec![],
+            vec![k(1)],
+            vec![k(1), k(2), k(3), k(4), k(5)],
+            vec![k(1), k(2), k(4), k(5)],
+            vec![k(1), k(2), k(6), k(4), k(5)],
+            vec![k(5), k(4), k(3), k(2), k(1)],
+            vec![k(1), k(3), k(2), k(3), k(5)],
+            vec![k(1), k(1), k(2)],
+            vec![k(2), k(1), k(1)],
+            vec![k(1), k(2), k(3), k(1)],
+            vec![k(7), k(8)],
+        ];
+        for b in &lists {
+            for a in &lists {
+                let before = Footprint {
+                    pads: b.clone(),
+                    ..Footprint::default()
+                };
+                let after = Footprint {
+                    pads: a.clone(),
+                    ..Footprint::default()
+                };
+                assert_eq!(
+                    came_or_went(&before, &after),
+                    came_or_went_whole(b, a),
+                    "{b:?} to {a:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn coordinates_beyond_the_range_are_refused() {

@@ -1,5 +1,5 @@
 // Ported from KiCad: common/io/kicad/kicad_io_utils.cpp @ 2608f6001b
-// Deliberate differences: the next non-blank byte is cached per whitespace run instead of rescanned per byte; works on `&str` and returns a new `String` instead of editing in place; scans bytes, which is safe because every character it acts on is ASCII and `column` counts bytes as the C++ counts `char`s.
+// Deliberate differences: the next non-blank byte is cached per whitespace run instead of rescanned per byte; works on `&str` and returns a new `String` instead of editing in place; scans bytes, which is safe because every character it acts on is ASCII and `column` counts bytes as the C++ counts `char`s. `element_text`, which isn't KiCad's, gives the text of one element of a list as `Prettify` writes it inside the list, so a writer can keep that text and put the list together again.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{Node, write_compact};
@@ -26,7 +26,8 @@ pub fn prettify(compact: &str, mode: FormatMode) -> String {
     let text_special_case = mode == FormatMode::CompactTextProperty;
     let lib_special_case = mode == FormatMode::LibraryTable;
 
-    let mut formatted: Vec<u8> = Vec::with_capacity(n);
+    // Room for the indents and line breaks it adds, so it seldom grows.
+    let mut formatted: Vec<u8> = Vec::with_capacity(n + n / 2);
 
     let mut cursor = 0usize;
 
@@ -222,4 +223,27 @@ pub fn prettify(compact: &str, mode: FormatMode) -> String {
 /// The text KiCad writes for a node: compact output, prettified, with the trailing newline.
 pub fn to_kicad_text(node: &Node) -> String {
     prettify(&write_compact(node), FormatMode::Normal)
+}
+
+/// The text a list `node` takes inside [`to_kicad_text`] of a list holding it, when it follows
+/// a list element or the list's head and the list is the top level: a new line, one indent,
+/// then the node. Nothing written before such an element changes how it is written (the
+/// opening parenthesis of a list that isn't `(xy` always starts a new line and resets the
+/// column), so the text of a top-level list can be put together from its elements' texts.
+/// `None` for an atom, whose text depends on the column it starts at.
+pub fn element_text(node: &Node) -> Option<String> {
+    if !matches!(node, Node::List(_)) {
+        return None;
+    }
+    let mut compact = String::with_capacity(1024);
+    compact.push_str("(x ");
+    crate::writer::write_compact_to(node, &mut compact);
+    compact.push(')');
+    let mut text = prettify(&compact, FormatMode::Normal);
+    if !(text.starts_with("(x") && text.ends_with("\n)\n")) || text.len() < 5 {
+        return None;
+    }
+    text.truncate(text.len() - 3);
+    text.replace_range(..2, "");
+    Some(text)
 }
