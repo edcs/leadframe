@@ -1,0 +1,17 @@
+# A filled rectangle turned on its own by the board editor's Rotate Clockwise (90°): a lone
+# rectangle turns about its centre, so it stays in place.
+source = "vendor/kicad/qa/data/pcbnew/graphics_load_save_v20240108.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = ["d0669ae2-442f-427f-af0f-bc3008af779a"]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.rotateCw"
+
+[[leadframe]]
+command = "rotate_items"
+ids = ["d0669ae2-442f-427f-af0f-bc3008af779a"]
+angle = -90.0

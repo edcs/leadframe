@@ -50,7 +50,7 @@
       "schema": "commands/move_group.json"
     },
     {
-      "description": "Apply up to 1000 `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` commands as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.",
+      "description": "Apply up to 1000 edit commands (any that changes the board, but `undo` and `redo`) as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.",
       "name": "batch",
       "result": "results/mutation.json",
       "schema": "commands/batch.json"
@@ -138,6 +138,36 @@
       "name": "delete_items",
       "result": "results/mutation.json",
       "schema": "commands/delete_items.json"
+    },
+    {
+      "description": "Move items by (`dx`, `dy`) in mm, a delta in the `frame`. A group's members go with it, each item once. Errors: `invalid_argument` (a locked item, a footprint's child), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "move_items",
+      "result": "results/mutation.json",
+      "schema": "commands/move_items.json"
+    },
+    {
+      "description": "Move items so the selection's centre (a lone item's position) lands on (`x`, `y`) in mm in the `frame`. Errors: as `move_items`.",
+      "name": "move_items_to",
+      "result": "results/mutation.json",
+      "schema": "commands/move_items_to.json"
+    },
+    {
+      "description": "Turn items by `angle` degrees counter-clockwise `about` the selection's centre (default), the first item's `anchor`, or a point. Errors: as `move_items`.",
+      "name": "rotate_items",
+      "result": "results/mutation.json",
+      "schema": "commands/rotate_items.json"
+    },
+    {
+      "description": "Flip items to the other side of the board `about` the selection's centre (default), the first item's `anchor`, or a point. Errors: as `move_items`, and `unsupported` (an image that isn't a PNG).",
+      "name": "flip_items",
+      "result": "results/mutation.json",
+      "schema": "commands/flip_items.json"
+    },
+    {
+      "description": "Mirror items `horizontally` or `vertically` about the selection's centre, keeping their layers. Footprints and what can't mirror are left alone and listed in `skipped`. Errors: as `flip_items`.",
+      "name": "mirror_items",
+      "result": "results/mirror_items_result.json",
+      "schema": "commands/mirror_items.json"
     }
   ],
   "envelope": "envelope.json",

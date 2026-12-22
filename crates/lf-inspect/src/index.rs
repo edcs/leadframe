@@ -1078,6 +1078,63 @@ impl Inspector {
         self.candidates(&bbox_around(p, f64::from(radius_iu.max(0))))
     }
 
+    /// `GetBoundingBox()` of a top-level item as `board` has it now, worked out afresh rather
+    /// than read from the index, so it holds in the middle of a batch whose steps the index
+    /// hasn't followed: `[x_min, y_min, x_max, y_max]` in board units. A footprint's box holds
+    /// its visible text, as [`Inspector`]'s does. A group's box is its members', grown by
+    /// 0.25 mm (`PCB_GROUP::GetBoundingBox`); a generator and a constraint have none.
+    pub fn fresh_bounding_box(&self, board: &Board, id: &ItemId) -> Option<[f64; 4]> {
+        let mut scratch = Inspector {
+            nets: CompiledNetSettings::default(),
+            variables: self.variables.clone(),
+            flashing: self.flashing.clone(),
+            owners: FxHashMap::default(),
+            children: FxHashMap::default(),
+            entries: FxHashMap::default(),
+            drill_maps: FxHashSet::default(),
+            footprints: FxHashMap::default(),
+            zones: FxHashMap::default(),
+            grid: Grid::new(IU_PER_MM),
+            visit: Vec::new(),
+            rank: FxHashMap::default(),
+            group_members: FxHashMap::default(),
+            group_parent: FxHashMap::default(),
+        };
+        let page = page_frame(board);
+        let mut seen = FxHashSet::default();
+        scratch.fresh_box(board, &page, id, &mut seen)
+    }
+
+    fn fresh_box(
+        &mut self,
+        board: &Board,
+        page: &ResolvedFrame,
+        id: &ItemId,
+        seen: &mut FxHashSet<ItemId>,
+    ) -> Option<Bbox> {
+        if !seen.insert(*id) {
+            return None;
+        }
+        match board.item(id)? {
+            BoardItem::Group(g) => {
+                let mut bbox = None;
+                for member in &g.members {
+                    bbox = bbox_union(bbox, self.fresh_box(board, page, member, seen));
+                }
+                bbox.map(|b| bbox_inflate(&b, 0.25 * IU_PER_MM))
+            }
+            BoardItem::Generator(_) | BoardItem::Constraint(_) => None,
+            BoardItem::Footprint(fp) => {
+                self.compute_footprint(board, page, id, fp, None);
+                self.entries.get(id)?.bbox
+            }
+            _ => {
+                self.compute_entry(board, page, id, None);
+                self.entries.get(id)?.bbox
+            }
+        }
+    }
+
     /// The footprint that owns an item, if one does.
     pub fn owner(&self, id: &ItemId) -> Option<&ItemId> {
         self.owners.get(id)

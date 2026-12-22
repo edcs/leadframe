@@ -57,6 +57,7 @@ pub mod pcb_text;
 pub mod pcb_textbox;
 pub mod pcb_track;
 pub mod project;
+pub mod selection;
 pub mod shape_line_endings;
 pub mod solder_mask;
 pub mod stroke_params;

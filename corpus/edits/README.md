@@ -124,6 +124,13 @@ What the editor does through the API, found with this build:
   (`EDIT_TOOL::updateModificationPoint`). A footprint turned by the editor also has its text
   kept upright (`FOOTPRINT::Rotate`), so `rotate-footprint` picks a footprint whose text ends
   upright, and setting its orientation gives the same file.
+- The centre of several items is snapped to the grid, and also to points on the edges of
+  shapes and reference images on the active layer (F.Cu), even with magnetic snapping off
+  (`PCB_GRID_HELPER::computeAnchors`'s points on elements). How near counts depends on the
+  zoom, so a pair's selection keeps such edges away from its centre: `mirror-v-text` mirrors an
+  image on Edge.Cuts for this reason.
+- `flip`, `mirrorHoriontally` (KiCad's spelling) and `mirrorVertically` read no parameter, so
+  they run as in the editor. `rotateCcw` is on the hand-check list.
 - `common.Interactive.duplicate` returns `RAS_OK` with the copy following the cursor. Until
   the move ends, KiCad answers `AS_BUSY` to every request that edits or saves, `RunAction` with
   `common.Control.cursorClick` too, so the API can't end it. An Enter key sent to Xvfb through

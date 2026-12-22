@@ -7,3 +7,8 @@ new_ids = "none"
 [[kicad]]
 "@type" = "type.googleapis.com/kiapi.board.commands.FlipItems"
 items = [{ value = "16050bfd-9070-4864-99f0-68d5a9d37c69" }]
+
+[[leadframe]]
+command = "flip_items"
+ids = ["16050bfd-9070-4864-99f0-68d5a9d37c69"]
+direction = "top_bottom"

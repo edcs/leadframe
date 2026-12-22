@@ -1,0 +1,22 @@
+# R20, R21 and a track between them selected and turned by the board editor's Rotate Clockwise
+# (90°) about the centre of their box, snapped to the editor's 0.1 mm grid.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "00000000-0000-0000-0000-00005a22acd3",
+    "00000000-0000-0000-0000-00005a22acbd",
+    "00000000-0000-0000-0000-000054033055",
+]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.rotateCw"
+
+[[leadframe]]
+command = "rotate_items"
+ids = ["R20", "R21", "00000000-0000-0000-0000-000054033055"]
+angle = -90.0
+grid = 0.1

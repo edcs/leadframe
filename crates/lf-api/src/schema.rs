@@ -14,8 +14,8 @@ use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ConnectedList, FootprintList, FoundItems,
-    ItemDetail, Measured, Mutation, NetList, OpenBoards, OutlineResult, PropertyList, RenderedPng,
-    Saved, SetPropertiesResult, UnconnectedList,
+    ItemDetail, Measured, MirrorItemsResult, Mutation, NetList, OpenBoards, OutlineResult,
+    PropertyList, RenderedPng, Saved, SetPropertiesResult, UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -44,7 +44,10 @@ fn result_of(command: &str) -> Option<&'static str> {
         "list_footprints" => "footprint_list",
         "get_item" => "item_detail",
         "move_footprint" | "rotate_footprint" | "move_group" | "batch" | "undo" | "redo"
-        | "delete_items" => "mutation",
+        | "delete_items" | "move_items" | "move_items_to" | "rotate_items" | "flip_items" => {
+            "mutation"
+        }
+        "mirror_items" => "mirror_items_result",
         "save" => "saved",
         "render_png" => "rendered_png",
         "find_items" => "found_items",
@@ -201,6 +204,7 @@ pub fn results() -> Vec<(&'static str, Value)> {
             schema_value::<SetPropertiesResult>(),
         ),
         ("add_items_result", schema_value::<AddItemsResult>()),
+        ("mirror_items_result", schema_value::<MirrorItemsResult>()),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -284,7 +288,12 @@ mod tests {
                 "describe_properties",
                 "set_properties",
                 "add_items",
-                "delete_items"
+                "delete_items",
+                "move_items",
+                "move_items_to",
+                "rotate_items",
+                "flip_items",
+                "mirror_items"
             ]
         );
         for c in &commands {

@@ -507,6 +507,18 @@ impl Board {
         Ok(self.transform_items(ids, t)?.0)
     }
 
+    /// [`Board::transformed_copies`] for a mirror, with the named items it skips, in the
+    /// order named, as [`Board::mirror_items`] gives them.
+    #[allow(clippy::type_complexity)]
+    pub fn mirrored_copies(
+        &self,
+        ids: &[ItemId],
+        centre: Vector2I,
+        direction: FlipDirection,
+    ) -> Result<(Vec<(ItemId, BoardItem)>, Vec<ItemId>), BoardError> {
+        self.transform_items(ids, ItemTransform::Mirror { centre, direction })
+    }
+
     /// Puts back the copies a transform worked out.
     fn apply_copies(&mut self, copies: Vec<(ItemId, BoardItem)>) {
         for (id, item) in copies {

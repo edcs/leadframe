@@ -2,6 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
+ * The point a turn, flip or mirror goes about.
+ */
+export type About = AboutName | {
+  /**
+   * X in millimetres, in the envelope's frame.
+   */
+  x: number;
+  /**
+   * Y in millimetres, in the envelope's frame.
+   */
+  y: number;
+};
+
+export type AboutName = "centre" | "anchor";
+
+/**
  * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline-font text), `revision_mismatch`.
  */
 export type AddItemsCommand = {
@@ -83,7 +99,7 @@ export type Area = BoxMm | {
 };
 
 /**
- * Apply up to 1000 `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` commands as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.
+ * Apply up to 1000 edit commands (any that changes the board, but `undo` and `redo`) as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.
  */
 export type BatchCommand = {
   /**
@@ -92,7 +108,7 @@ export type BatchCommand = {
   board?: string | null;
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` only, at most 1000 of them.
+   * The commands, applied in order: edits only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -106,7 +122,7 @@ export type BatchCommand = {
 };
 
 /**
- * A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` or `delete_items`.
+ * A command that can go in a batch: an edit, but not `undo` or `redo`.
  */
 export type BatchStep = {
   command: "move_footprint";
@@ -182,6 +198,108 @@ export type BatchStep = {
   ids: string[];
   /**
    * Delete locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "move_items";
+  /**
+   * The shift along X in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The shift along Y in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "move_items_to";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Y in millimetres, in the request's frame.
+   */
+  y: number;
+} | {
+  /**
+   * `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+   */
+  about?: About | null;
+  /**
+   * The turn in degrees, counter-clockwise.
+   */
+  angle: number;
+  command: "rotate_items";
+  /**
+   * A grid in millimetres to snap the centre to.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Turn locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  /**
+   * `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+   */
+  about?: About | null;
+  command: "flip_items";
+  /**
+   * `"left_right"` (default) or `"top_bottom"`.
+   */
+  direction?: string | null;
+  /**
+   * A grid in millimetres to snap the centre to.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Flip locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  /**
+   * `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+   */
+  about?: About | null;
+  command: "mirror_items";
+  /**
+   * `"horizontal"` or `"vertical"`.
+   */
+  direction: string;
+  /**
+   * A grid in millimetres to snap the centre to.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Mirror locked items. Default false.
    */
   include_locked?: boolean | null;
 };
@@ -369,7 +487,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | FindItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
+export type Command = AddItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -583,7 +701,7 @@ export type Envelope = ({
 } | {
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` only, at most 1000 of them.
+   * The commands, applied in order: edits only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -802,6 +920,108 @@ export type Envelope = ({
    * Delete locked items, and the pads and fields of locked footprints. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "move_items";
+  /**
+   * The shift along X in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The shift along Y in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * UUIDs, footprint references such as `U3`, or group or other item UUIDs.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "move_items_to";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * Where the centre goes: X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Where the centre goes: Y in millimetres, in the request's frame.
+   */
+  y: number;
+} | {
+  /**
+   * `"centre"` (KiCad's: a lone item's position, else the middle of the items' box), `"anchor"` (the first item's position) or `{"x", "y"}` in the frame. Default `"centre"`.
+   */
+  about?: About | null;
+  /**
+   * The turn in degrees, counter-clockwise.
+   */
+  angle: number;
+  command: "rotate_items";
+  /**
+   * A grid in millimetres to snap the centre of several items to, as the editor snaps it to its grid. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Turn locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  /**
+   * `"centre"` (KiCad's: a lone item's position, else the middle of the items' box), `"anchor"` or `{"x", "y"}` in the frame. Default `"centre"`.
+   */
+  about?: About | null;
+  command: "flip_items";
+  /**
+   * `"left_right"` (default, KiCad's setting) or `"top_bottom"`.
+   */
+  direction?: string | null;
+  /**
+   * A grid in millimetres to snap the centre to. KiCad's flip doesn't snap. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Flip locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  /**
+   * `"centre"` (default), `"anchor"` or `{"x", "y"}` in the frame.
+   */
+  about?: About | null;
+  command: "mirror_items";
+  /**
+   * `"horizontal"` (left to right) or `"vertical"` (top to bottom).
+   */
+  direction: string;
+  /**
+   * A grid in millimetres to snap the centre of several items to. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Mirror locked items too. Default false.
+   */
+  include_locked?: boolean | null;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -875,6 +1095,45 @@ export type FindItemsCommand = {
    * Text that a reference, value, other field or free text contains, ignoring case.
    */
   text?: string | null;
+};
+
+/**
+ * Flip items to the other side of the board `about` the selection's centre (default), the first item's `anchor`, or a point. Errors: as `move_items`, and `unsupported` (an image that isn't a PNG).
+ */
+export type FlipItemsCommand = {
+  /**
+   * `"centre"` (KiCad's: a lone item's position, else the middle of the items' box), `"anchor"` or `{"x", "y"}` in the frame. Default `"centre"`.
+   */
+  about?: About | null;
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "flip_items";
+  /**
+   * `"left_right"` (default, KiCad's setting) or `"top_bottom"`.
+   */
+  direction?: string | null;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * A grid in millimetres to snap the centre to. KiCad's flip doesn't snap. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Flip locked items too. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**
@@ -1469,6 +1728,67 @@ export type Measured = {
 };
 
 /**
+ * Mirror items `horizontally` or `vertically` about the selection's centre, keeping their layers. Footprints and what can't mirror are left alone and listed in `skipped`. Errors: as `flip_items`.
+ */
+export type MirrorItemsCommand = {
+  /**
+   * `"centre"` (default), `"anchor"` or `{"x", "y"}` in the frame.
+   */
+  about?: About | null;
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "mirror_items";
+  /**
+   * `"horizontal"` (left to right) or `"vertical"` (top to bottom).
+   */
+  direction: string;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * A grid in millimetres to snap the centre of several items to. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Mirror locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * The result of `mirror_items`.
+ */
+export type MirrorItemsResult = {
+  /**
+   * The top-level items that changed, with those whose net the change spread through copper.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The named items left as they were, in the order named: footprints, and what KiCad's mirror can't mirror (targets, dimensions, barcodes, groups holding a footprint).
+   */
+  skipped: string[];
+};
+
+/**
  * Move a footprint's anchor to (`x`, `y`) in mm in the `frame`: absolute, not a delta. Its pads and children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`, `unsupported`, `revision_mismatch`.
  */
 export type MoveFootprintCommand = {
@@ -1531,7 +1851,77 @@ export type MoveGroupCommand = {
 };
 
 /**
- * The result of every command that changes the board: `move_footprint`, `rotate_footprint`, `batch`, `undo` and `redo`.
+ * Move items by (`dx`, `dy`) in mm, a delta in the `frame`. A group's members go with it, each item once. Errors: `invalid_argument` (a locked item, a footprint's child), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type MoveItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "move_items";
+  /**
+   * The shift along X in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The shift along Y in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or group or other item UUIDs.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * Move items so the selection's centre (a lone item's position) lands on (`x`, `y`) in mm in the `frame`. Errors: as `move_items`.
+ */
+export type MoveItemsToCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "move_items_to";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * Where the centre goes: X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Where the centre goes: Y in millimetres, in the request's frame.
+   */
+  y: number;
+};
+
+/**
+ * The result of every command that changes the board and has no result of its own: `move_footprint`, `rotate_footprint`, the moves, turns and flips of items, `batch`, `undo` and `redo`.
  */
 export type Mutation = {
   /**
@@ -2044,6 +2434,45 @@ export type RotateFootprintCommand = {
    * A UUID, or a reference designator such as `U3`.
    */
   id: string;
+};
+
+/**
+ * Turn items by `angle` degrees counter-clockwise `about` the selection's centre (default), the first item's `anchor`, or a point. Errors: as `move_items`.
+ */
+export type RotateItemsCommand = {
+  /**
+   * `"centre"` (KiCad's: a lone item's position, else the middle of the items' box), `"anchor"` (the first item's position) or `{"x", "y"}` in the frame. Default `"centre"`.
+   */
+  about?: About | null;
+  /**
+   * The turn in degrees, counter-clockwise.
+   */
+  angle: number;
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "rotate_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * A grid in millimetres to snap the centre of several items to, as the editor snaps it to its grid. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Turn locked items too. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**

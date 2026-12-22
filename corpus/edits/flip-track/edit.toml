@@ -1,0 +1,14 @@
+# One track flipped top to bottom about its own start, to B.Cu.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.board.commands.FlipItems"
+items = [{ value = "00000000-0000-0000-0000-000054033053" }]
+direction = "BFD_TOP_BOTTOM"
+
+[[leadframe]]
+command = "flip_items"
+ids = ["00000000-0000-0000-0000-000054033053"]
+direction = "top_bottom"

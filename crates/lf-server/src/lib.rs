@@ -15,6 +15,7 @@ pub mod boards;
 pub mod bridge;
 pub mod guard;
 pub mod mcp;
+pub mod mcp_groups;
 pub mod project;
 pub mod render;
 pub mod save;

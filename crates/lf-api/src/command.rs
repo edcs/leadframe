@@ -82,12 +82,11 @@ pub enum Command {
         /// The shift along Y in millimetres, in the request's frame.
         dy: f64,
     },
-    /// Apply up to 1000 `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`,
-    /// `add_items` and `delete_items` commands as one revision and one undo step. If one fails,
-    /// none applies: `batch_failed` with `failed_index`.
+    /// Apply up to 1000 edit commands (any that changes the board, but `undo` and `redo`) as one
+    /// revision and one undo step. If one fails, none applies: `batch_failed` with
+    /// `failed_index`.
     Batch {
-        /// The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`,
-        /// `set_properties`, `add_items` and `delete_items` only, at most 1000 of them.
+        /// The commands, applied in order: edits only, at most 1000 of them.
         #[schemars(with = "Vec<BatchStep>")]
         commands: Vec<Command>,
         /// The revision the batch expects the board to be at; on the wire it is the
@@ -308,6 +307,145 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// Move items by (`dx`, `dy`) in mm, a delta in the `frame`. A group's members go with it,
+    /// each item once. Errors: `invalid_argument` (a locked item, a footprint's child),
+    /// `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    MoveItems {
+        /// UUIDs, footprint references such as `U3`, or group or other item UUIDs.
+        ids: Vec<String>,
+        /// The shift along X in millimetres, in the request's frame.
+        dx: f64,
+        /// The shift along Y in millimetres, in the request's frame.
+        dy: f64,
+        /// Move locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Move items so the selection's centre (a lone item's position) lands on (`x`, `y`) in mm
+    /// in the `frame`. Errors: as `move_items`.
+    MoveItemsTo {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// Where the centre goes: X in millimetres, in the request's frame.
+        x: f64,
+        /// Where the centre goes: Y in millimetres, in the request's frame.
+        y: f64,
+        /// Move locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Turn items by `angle` degrees counter-clockwise `about` the selection's centre (default),
+    /// the first item's `anchor`, or a point. Errors: as `move_items`.
+    RotateItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The turn in degrees, counter-clockwise.
+        angle: f64,
+        /// `"centre"` (KiCad's: a lone item's position, else the middle of the items' box),
+        /// `"anchor"` (the first item's position) or `{"x", "y"}` in the frame. Default
+        /// `"centre"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// A grid in millimetres to snap the centre of several items to, as the editor snaps
+        /// it to its grid. Left out, no snapping.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Turn locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Flip items to the other side of the board `about` the selection's centre (default), the
+    /// first item's `anchor`, or a point. Errors: as `move_items`, and `unsupported` (an image
+    /// that isn't a PNG).
+    FlipItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"centre"` (KiCad's: a lone item's position, else the middle of the items' box),
+        /// `"anchor"` or `{"x", "y"}` in the frame. Default `"centre"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// `"left_right"` (default, KiCad's setting) or `"top_bottom"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<String>,
+        /// A grid in millimetres to snap the centre to. KiCad's flip doesn't snap. Left out,
+        /// no snapping.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Flip locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Mirror items `horizontally` or `vertically` about the selection's centre, keeping their
+    /// layers. Footprints and what can't mirror are left alone and listed in `skipped`.
+    /// Errors: as `flip_items`.
+    MirrorItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"horizontal"` (left to right) or `"vertical"` (top to bottom).
+        direction: String,
+        /// `"centre"` (default), `"anchor"` or `{"x", "y"}` in the frame.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// A grid in millimetres to snap the centre of several items to. Left out, no
+        /// snapping.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Mirror locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+}
+
+/// The point a turn, flip or mirror goes about.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(from = "AboutInput", into = "AboutInput")]
+pub enum About {
+    /// KiCad's centre: a lone item's position, else the middle of the items' box.
+    Centre,
+    /// The first item's position.
+    Anchor,
+    /// A point in millimetres, in the envelope's frame.
+    Point { x: f64, y: f64 },
+}
+
+/// What `about` takes: `"centre"`, `"anchor"` or `{"x", "y"}`.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum AboutInput {
+    Named(AboutName),
+    Point {
+        /// X in millimetres, in the envelope's frame.
+        x: f64,
+        /// Y in millimetres, in the envelope's frame.
+        y: f64,
+    },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum AboutName {
+    Centre,
+    Anchor,
+}
+
+impl From<AboutInput> for About {
+    fn from(input: AboutInput) -> Self {
+        match input {
+            AboutInput::Named(AboutName::Centre) => About::Centre,
+            AboutInput::Named(AboutName::Anchor) => About::Anchor,
+            AboutInput::Point { x, y } => About::Point { x, y },
+        }
+    }
+}
+
+impl From<About> for AboutInput {
+    fn from(about: About) -> Self {
+        match about {
+            About::Centre => AboutInput::Named(AboutName::Centre),
+            About::Anchor => AboutInput::Named(AboutName::Anchor),
+            About::Point { x, y } => AboutInput::Point { x, y },
+        }
+    }
 }
 
 /// One item `add_items` makes: its S-expression, or its kind and properties.
@@ -547,6 +685,11 @@ impl Command {
             Command::SetProperties { .. } => "set_properties",
             Command::AddItems { .. } => "add_items",
             Command::DeleteItems { .. } => "delete_items",
+            Command::MoveItems { .. } => "move_items",
+            Command::MoveItemsTo { .. } => "move_items_to",
+            Command::RotateItems { .. } => "rotate_items",
+            Command::FlipItems { .. } => "flip_items",
+            Command::MirrorItems { .. } => "mirror_items",
         }
     }
 
@@ -560,6 +703,11 @@ impl Command {
                 | Command::SetProperties { .. }
                 | Command::AddItems { .. }
                 | Command::DeleteItems { .. }
+                | Command::MoveItems { .. }
+                | Command::MoveItemsTo { .. }
+                | Command::RotateItems { .. }
+                | Command::FlipItems { .. }
+                | Command::MirrorItems { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -574,7 +722,7 @@ impl Command {
 }
 
 /// The commands the envelope's `frame` applies to; the rest ignore it.
-pub const FRAME_COMMANDS: [&str; 14] = [
+pub const FRAME_COMMANDS: [&str; 19] = [
     "board_summary",
     "list_footprints",
     "get_item",
@@ -589,12 +737,16 @@ pub const FRAME_COMMANDS: [&str; 14] = [
     "list_unconnected",
     "set_properties",
     "add_items",
+    "move_items",
+    "move_items_to",
+    "rotate_items",
+    "flip_items",
+    "mirror_items",
 ];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
 // refuses any kind but these with `batch_failed`.
-/// A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`,
-/// `set_properties`, `add_items` or `delete_items`.
+/// A command that can go in a batch: an edit, but not `undo` or `redo`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum BatchStep {
@@ -649,6 +801,79 @@ pub enum BatchStep {
         /// UUIDs, footprint references or pads as `REF.PAD`.
         ids: Vec<String>,
         /// Delete locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `move_items` command: items by (`dx`, `dy`) millimetres.
+    MoveItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The shift along X in millimetres, in the request's frame.
+        dx: f64,
+        /// The shift along Y in millimetres, in the request's frame.
+        dy: f64,
+        /// Move locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `move_items_to` command: the selection's centre to (`x`, `y`).
+    MoveItemsTo {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// X in millimetres, in the request's frame.
+        x: f64,
+        /// Y in millimetres, in the request's frame.
+        y: f64,
+        /// Move locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `rotate_items` command: items turned by `angle` degrees.
+    RotateItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The turn in degrees, counter-clockwise.
+        angle: f64,
+        /// `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// A grid in millimetres to snap the centre to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Turn locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `flip_items` command: items to the other side.
+    FlipItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// `"left_right"` (default) or `"top_bottom"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<String>,
+        /// A grid in millimetres to snap the centre to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Flip locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `mirror_items` command: items mirrored in place.
+    MirrorItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"horizontal"` or `"vertical"`.
+        direction: String,
+        /// `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// A grid in millimetres to snap the centre to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Mirror locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },

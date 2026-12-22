@@ -9,6 +9,7 @@
 //! Units are millimetres and degrees, in absolute board coordinates: the origin is the page's
 //! top-left corner, Y points down, and angles turn counter-clockwise as KiCad shows them.
 
+pub mod actions;
 pub mod command;
 pub mod describe;
 pub mod dispatch;
@@ -21,7 +22,7 @@ mod stale_zones;
 pub mod view;
 
 pub use command::{
-    BatchStep, Command, Envelope, FRAME_COMMANDS, HighContrast, Highlight, MAX_BATCH_STEPS,
+    About, BatchStep, Command, Envelope, FRAME_COMMANDS, HighContrast, Highlight, MAX_BATCH_STEPS,
     MAX_OVERLAY_SHAPES, MeasureEnd, NewItem, OverlayColor, OverlayShape, ZoneDisplay,
 };
 pub use dispatch::{Outcome, Workspace, board_info, locate_board, resolve, resolve_footprint};
@@ -30,8 +31,8 @@ pub use error::{ApiError, ErrorCode};
 pub use result::{
     AddItemsResult, BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangedItem, ConnectedItem,
     ConnectedList, FieldInfo, FootprintDetail, FootprintList, FootprintSummary, FoundItems, Frame,
-    ItemDetail, ItemSummary, LayerInfo, Measured, Mutation, NetInfo, NetList, OpenBoards,
-    OutlineResult, PadInfo, PointMm, PropertyInfo, PropertyList, ReadWarning, RenderedPng,
-    ResolvedFrame, Saved, SetPropertiesResult, Short, Skipped, UnconnectedEnd, UnconnectedItem,
-    UnconnectedList,
+    ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult, Mutation, NetInfo, NetList,
+    OpenBoards, OutlineResult, PadInfo, PointMm, PropertyInfo, PropertyList, ReadWarning,
+    RenderedPng, ResolvedFrame, Saved, SetPropertiesResult, Short, Skipped, UnconnectedEnd,
+    UnconnectedItem, UnconnectedList,
 };

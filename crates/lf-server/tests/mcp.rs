@@ -15,6 +15,7 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
+use lf_server::mcp_groups::GROUPS;
 use lf_server::{Config, Server};
 use serde_json::{Value, json};
 use tokio::io::AsyncBufReadExt;
@@ -232,9 +233,21 @@ async fn the_tool_list_matches_the_schema_files() {
         serde_json::from_str(&std::fs::read_to_string(schemas.join(file)).unwrap()).unwrap()
     };
     let index = read("index.json");
-    let commands = index["commands"].as_array().unwrap();
-    assert_eq!(tools.len(), commands.len());
-    assert_eq!(tools.len(), 23);
+    // The commands a grouped tool lists aren't tools of their own; the groups come last.
+    let grouped = |name: &Value| GROUPS.iter().any(|g| g.actions.iter().any(|a| name == a));
+    let commands: Vec<&Value> = index["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| !grouped(&c["name"]))
+        .collect();
+    let groups: Vec<_> = GROUPS.iter().filter(|g| !g.actions.is_empty()).collect();
+    assert_eq!(tools.len(), commands.len() + groups.len());
+    assert_eq!(commands.len(), 23);
+    for (tool, group) in tools[commands.len()..].iter().zip(&groups) {
+        assert_eq!(tool["name"], group.name);
+        assert_eq!(tool["description"], group.description);
+    }
     for (tool, command) in tools.iter().zip(commands) {
         assert_eq!(tool["name"], command["name"]);
         assert_eq!(tool["description"], command["description"]);
@@ -283,6 +296,102 @@ async fn tool_descriptions_stay_short() {
         total += description.len();
     }
     assert!(total <= 6144, "the descriptions total {total} bytes");
+    server.shutdown().await;
+}
+
+/// The commands a grouped tool lists aren't tools of their own, and a call by their name is
+/// refused as an unknown tool.
+#[tokio::test]
+async fn grouped_commands_are_not_their_own_tools() {
+    let dir = scratch("grouped_commands_are_not_their_own_tools");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::connect(server.local_addr(), "t").await;
+    let reply = mcp.rpc("tools/list", json!({})).await;
+    let names: Vec<String> = reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.iter().any(|n| n == "transform_items"), "{names:?}");
+    for action in [
+        "move_items",
+        "move_items_to",
+        "rotate_items",
+        "flip_items",
+        "mirror_items",
+    ] {
+        assert!(!names.iter().any(|n| n == action), "{action} is listed");
+    }
+    // A group with no actions yet isn't listed.
+    assert!(!names.iter().any(|n| n == "board_tools"), "{names:?}");
+    let reply = mcp
+        .rpc(
+            "tools/call",
+            json!({"name": "rotate_items", "arguments": {"ids": ["R21"], "angle": 90}}),
+        )
+        .await;
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    server.shutdown().await;
+}
+
+/// `transform_items` runs each of its actions as the v0 command of that name, and refuses an
+/// action it doesn't have.
+#[tokio::test]
+async fn transform_items_runs_each_action() {
+    let dir = scratch("transform_items_runs_each_action");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::connect(server.local_addr(), "t").await;
+    let opened = mcp.call("open_board", json!({"path": BOARD})).await;
+    assert_eq!(opened["isError"], false, "{opened}");
+    let list = text_json(&mcp.call("list_footprints", json!({})).await);
+    let r21 = list["footprints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["reference"] == "R21")
+        .unwrap()
+        .clone();
+    let calls = [
+        json!({"action": "move_items", "ids": ["R21"], "dx": 1, "dy": 0}),
+        json!({"action": "move_items_to", "ids": ["R21"], "x": 100, "y": 80}),
+        json!({"action": "rotate_items", "ids": ["R21"], "angle": 90}),
+        json!({"action": "flip_items", "ids": ["R21"], "direction": "top_bottom"}),
+        json!({"action": "mirror_items", "ids": ["R21"], "direction": "vertical"}),
+    ];
+    for (n, arguments) in calls.into_iter().enumerate() {
+        let result = mcp.call("transform_items", arguments.clone()).await;
+        assert_eq!(result["isError"], false, "{arguments}: {result}");
+        let content = &result["structuredContent"];
+        // The mirror skips the footprint, so it changes nothing.
+        let revision = if n < 4 { n + 1 } else { 4 };
+        assert_eq!(content["revision"], revision, "{arguments}: {content}");
+        if arguments["action"] == "mirror_items" {
+            assert_eq!(content["skipped"], json!([r21["id"]]), "{content}");
+        }
+    }
+    let list = text_json(&mcp.call("list_footprints", json!({})).await);
+    let moved = list["footprints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["reference"] == "R21")
+        .unwrap()
+        .clone();
+    assert_eq!(moved["position_mm"], json!({"x": 100.0, "y": 80.0}));
+    assert_eq!(moved["side"], "back");
+
+    let refused = mcp
+        .call("transform_items", json!({"action": "save", "force": true}))
+        .await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        refused["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no action"),
+        "{refused}"
+    );
     server.shutdown().await;
 }
 
@@ -518,7 +627,7 @@ async fn the_bridge_relays_initialize_and_tools_list() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "leadframe");
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 23);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 24);
     assert_eq!(lines[2]["result"]["isError"], false);
 
     // A server that isn't there gives the client an error for its request, not silence.

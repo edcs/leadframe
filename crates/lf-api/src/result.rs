@@ -291,8 +291,9 @@ pub struct ItemSummary {
     pub rotation_deg: Option<f64>,
 }
 
-/// The result of every command that changes the board: `move_footprint`, `rotate_footprint`,
-/// `batch`, `undo` and `redo`.
+/// The result of every command that changes the board and has no result of its own:
+/// `move_footprint`, `rotate_footprint`, the moves, turns and flips of items, `batch`, `undo` and
+/// `redo`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Mutation {
     /// The board's revision afterwards. A command that changes nothing leaves it as it was.
@@ -300,6 +301,21 @@ pub struct Mutation {
     /// The top-level items that changed, with those whose net the change spread through copper.
     /// A change to a pad or field shows as its footprint.
     pub changed: Vec<ItemSummary>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
+/// The result of `mirror_items`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MirrorItemsResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The top-level items that changed, with those whose net the change spread through copper.
+    pub changed: Vec<ItemSummary>,
+    /// The named items left as they were, in the order named: footprints, and what KiCad's
+    /// mirror can't mirror (targets, dimensions, barcodes, groups holding a footprint).
+    pub skipped: Vec<String>,
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,

@@ -285,14 +285,19 @@ fn refusal(given: &str, property: &str, item: &BoardItem, e: PropError) -> ApiEr
 }
 
 /// The refusal of an edit to a locked item: `what` says what can't be done.
-fn locked_refusal(given: &str, what: &str) -> ApiError {
+pub(crate) fn locked_refusal(given: &str, what: &str) -> ApiError {
     ApiError::invalid(format!(
         "{given} is locked, so {what}; unlock it first, or give include_locked: true"
     ))
 }
 
 /// Whether an item is locked, or belongs to a locked footprint.
-fn is_locked(board: &Board, id: &ItemId, item: &BoardItem, frame: &ResolvedFrame) -> bool {
+pub(crate) fn is_locked(
+    board: &Board,
+    id: &ItemId,
+    item: &BoardItem,
+    frame: &ResolvedFrame,
+) -> bool {
     let own = table_of(item)
         .iter()
         .find(|d| d.name == "Locked")

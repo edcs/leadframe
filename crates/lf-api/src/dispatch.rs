@@ -26,6 +26,7 @@ use lf_pcb_io::FootprintTexts;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::actions::{StagedTransform, is_transform, stage_transform};
 use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::describe::{Target, describe_properties};
 use crate::document::{Document, file_error};
@@ -36,8 +37,8 @@ use crate::edit::{
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, FootprintList, FoundItems,
-    ItemDetail, ItemSummary, LayerInfo, Measured, Mutation, OpenBoards, OutlineResult, Saved,
-    SetPropertiesResult, Short,
+    ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult, Mutation, OpenBoards,
+    OutlineResult, Saved, SetPropertiesResult, Short,
 };
 use crate::view;
 
@@ -431,6 +432,26 @@ impl Document {
                 let changes = stage_delete_items(&self.board, request, &at.resolved)?;
                 let (mutation, set) =
                     self.commit("delete_items", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ (Command::MoveItems { .. }
+            | Command::MoveItemsTo { .. }
+            | Command::RotateItems { .. }
+            | Command::FlipItems { .. }
+            | Command::MirrorItems { .. }) => {
+                let StagedTransform { changes, skipped } =
+                    stage_transform(&self.board, self.inspector(), &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit(command.name(), changes, Vec::new(), origin, &at)?;
+                if matches!(command, Command::MirrorItems { .. }) {
+                    let result = MirrorItemsResult {
+                        revision: mutation.revision,
+                        changed: mutation.changed,
+                        skipped: skipped.iter().map(ToString::to_string).collect(),
+                        frame: mutation.frame,
+                    };
+                    return Ok((to_json(&result)?, set));
+                }
                 Ok((to_json(&mutation)?, set))
             }
             Command::Batch { commands, .. } => {
@@ -924,9 +945,13 @@ impl Document {
                         .map(|changes| (changes, Vec::new())),
                     None => Err(ApiError::internal("delete_items has no request")),
                 },
+                command if is_transform(command) => {
+                    stage_transform(&self.board, self.inspector(), command, &at.resolved)
+                        .map(|s| (s.changes, Vec::new()))
+                }
                 other => Err(ApiError::unsupported(format!(
-                    "{} can't go in a batch; only move_footprint, rotate_footprint, move_group, \
-                     set_properties, add_items and delete_items can",
+                    "{} can't go in a batch; only commands that edit the board can, but not \
+                     undo and redo",
                     other.name()
                 ))),
             };
@@ -1418,7 +1443,7 @@ pub fn resolve_footprint(board: &Board, id: &str) -> Result<ItemId, ApiError> {
 }
 
 /// A coordinate in millimetres as internal units, if it is on the board's range.
-fn coordinate(name: &str, mm: f64) -> Result<i32, ApiError> {
+pub(crate) fn coordinate(name: &str, mm: f64) -> Result<i32, ApiError> {
     if !mm.is_finite() || mm.abs() > MAX_MM {
         return Err(ApiError::invalid(format!(
             "{name} = {mm} mm is not a finite number within ±{MAX_MM} mm"
@@ -1428,7 +1453,7 @@ fn coordinate(name: &str, mm: f64) -> Result<i32, ApiError> {
 }
 
 /// A point given in a frame, as a board point, if it lies on the board's range.
-fn framed_point(frame: &ResolvedFrame, x: f64, y: f64) -> Result<Vector2I, ApiError> {
+pub(crate) fn framed_point(frame: &ResolvedFrame, x: f64, y: f64) -> Result<Vector2I, ApiError> {
     frame.from_frame(PointMm { x, y }).map_err(|e| {
         ApiError::invalid(format!(
             "({x}, {y}) mm in the frame: {e}; a board point lies within ±{MAX_MM} mm of the page's corner"
@@ -1469,7 +1494,7 @@ pub(crate) fn connection_error(e: &ConnectionError) -> ApiError {
     ApiError::new(code, e.to_string())
 }
 
-fn board_error(e: &BoardError) -> ApiError {
+pub(crate) fn board_error(e: &BoardError) -> ApiError {
     match e {
         BoardError::NoSuchItem(_) => ApiError::not_found(e.to_string()),
         BoardError::NotAFootprint(_)

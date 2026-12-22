@@ -1,7 +1,41 @@
 {
   "$defs": {
+    "About": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AboutName"
+        },
+        {
+          "properties": {
+            "x": {
+              "description": "X in millimetres, in the envelope's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "y": {
+              "description": "Y in millimetres, in the envelope's frame.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "The point a turn, flip or mirror goes about."
+    },
+    "AboutName": {
+      "enum": [
+        "centre",
+        "anchor"
+      ],
+      "type": "string"
+    },
     "BatchStep": {
-      "description": "A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` or `delete_items`.",
+      "description": "A command that can go in a batch: an edit, but not `undo` or `redo`.",
       "oneOf": [
         {
           "description": "As the `move_footprint` command: the anchor to (`x`, `y`) in millimetres.",
@@ -183,6 +217,245 @@
             "ids"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `move_items` command: items by (`dx`, `dy`) millimetres.",
+          "properties": {
+            "command": {
+              "const": "move_items",
+              "type": "string"
+            },
+            "dx": {
+              "description": "The shift along X in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "dy": {
+              "description": "The shift along Y in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "ids": {
+              "description": "UUIDs or footprint references.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Move locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "dx",
+            "dy"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `move_items_to` command: the selection's centre to (`x`, `y`).",
+          "properties": {
+            "command": {
+              "const": "move_items_to",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs or footprint references.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Move locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "x": {
+              "description": "X in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "y": {
+              "description": "Y in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `rotate_items` command: items turned by `angle` degrees.",
+          "properties": {
+            "about": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/About"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`\"centre\"`, `\"anchor\"` or `{\"x\", \"y\"}`. Default `\"centre\"`."
+            },
+            "angle": {
+              "description": "The turn in degrees, counter-clockwise.",
+              "format": "double",
+              "type": "number"
+            },
+            "command": {
+              "const": "rotate_items",
+              "type": "string"
+            },
+            "grid": {
+              "description": "A grid in millimetres to snap the centre to.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "ids": {
+              "description": "UUIDs or footprint references.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Turn locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "angle"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `flip_items` command: items to the other side.",
+          "properties": {
+            "about": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/About"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`\"centre\"`, `\"anchor\"` or `{\"x\", \"y\"}`. Default `\"centre\"`."
+            },
+            "command": {
+              "const": "flip_items",
+              "type": "string"
+            },
+            "direction": {
+              "description": "`\"left_right\"` (default) or `\"top_bottom\"`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "grid": {
+              "description": "A grid in millimetres to snap the centre to.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "ids": {
+              "description": "UUIDs or footprint references.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Flip locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `mirror_items` command: items mirrored in place.",
+          "properties": {
+            "about": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/About"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`\"centre\"`, `\"anchor\"` or `{\"x\", \"y\"}`. Default `\"centre\"`."
+            },
+            "command": {
+              "const": "mirror_items",
+              "type": "string"
+            },
+            "direction": {
+              "description": "`\"horizontal\"` or `\"vertical\"`.",
+              "type": "string"
+            },
+            "grid": {
+              "description": "A grid in millimetres to snap the centre to.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "ids": {
+              "description": "UUIDs or footprint references.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Mirror locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "direction"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -269,7 +542,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Apply up to 1000 `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` commands as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.",
+  "description": "Apply up to 1000 edit commands (any that changes the board, but `undo` and `redo`) as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
@@ -283,7 +556,7 @@
       "type": "string"
     },
     "commands": {
-      "description": "The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` only, at most 1000 of them.",
+      "description": "The commands, applied in order: edits only, at most 1000 of them.",
       "items": {
         "$ref": "#/$defs/BatchStep"
       },
