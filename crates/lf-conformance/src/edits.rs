@@ -45,7 +45,8 @@ pub struct EditPair {
 pub enum Driver {
     /// `kicad-cli api-server`: protobuf requests only.
     Headless,
-    /// The board editor under Xvfb, with the API on: requests, `select` and `action` steps.
+    /// The board editor under Xvfb, with the API on: requests, `select`, `action` and `key`
+    /// steps.
     Gui,
 }
 
@@ -101,6 +102,10 @@ pub enum Step<'a> {
     Select(Vec<&'a str>),
     /// `{ action = "pcbnew.InteractiveEdit.rotateCcw" }`: the editor runs this action.
     Action(&'a str),
+    /// `{ key = "Return" }`: a key pressed on the editor's display, by its X keysym name. An
+    /// action just before it may leave a tool running, such as duplicate's move, for the key to
+    /// end.
+    Key(&'a str),
     /// A protobuf request, with its `"@type"`.
     Request(&'a Value),
 }
@@ -126,10 +131,21 @@ impl<'a> Step<'a> {
                 bail!("an `action` step has no other keys: {step}");
             }
             Ok(Step::Action(action))
+        } else if let Some(key) = step.get("key") {
+            let key = key
+                .as_str()
+                .context("`key` is an X keysym name, such as \"Return\"")?;
+            if keys != 1 {
+                bail!("a `key` step has no other keys: {step}");
+            }
+            Ok(Step::Key(key))
         } else if step.get("@type").and_then(Value::as_str).is_some() {
             Ok(Step::Request(step))
         } else {
-            bail!("a kicad step is a `select`, an `action` or a request with an \"@type\": {step}")
+            bail!(
+                "a kicad step is a `select`, an `action`, a `key` or a request with an \"@type\": \
+                 {step}"
+            )
         }
     }
 }
@@ -373,6 +389,8 @@ mod tests {
         let select = serde_json::json!({"select": ["a", "b"]});
         let action = serde_json::json!({"action": "pcbnew.InteractiveEdit.rotateCcw"});
         let request = serde_json::json!({"@type": "x"});
+        let key = serde_json::json!({"key": "Return"});
+        assert_eq!(Step::of(&key).unwrap(), Step::Key("Return"));
         assert_eq!(Step::of(&select).unwrap(), Step::Select(vec!["a", "b"]));
         assert_eq!(
             Step::of(&action).unwrap(),
@@ -382,6 +400,8 @@ mod tests {
         for bad in [
             serde_json::json!({"select": []}),
             serde_json::json!({"select": ["a"], "action": "b"}),
+            serde_json::json!({"key": "Return", "action": "b"}),
+            serde_json::json!({"key": 13}),
             serde_json::json!({"items": []}),
         ] {
             assert!(Step::of(&bad).is_err(), "{bad}");

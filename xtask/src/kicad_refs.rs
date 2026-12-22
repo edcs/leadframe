@@ -12,8 +12,9 @@
 //! as `after.kicad_pcb`. The installed KiCad package goes in `kicad_build`.
 //!
 //! A pair with `driver = "gui"` is made by the board editor under Xvfb (`kicad_gui`), whose
-//! steps can also select items and run the editor's actions. With `compare = "copy"`, the text
-//! KiCad copies for the selection is written to `copy.txt` in place of `after.kicad_pcb`.
+//! steps can also select items, run the editor's actions and press keys. With
+//! `compare = "copy"`, the text KiCad copies for the selection is written to `copy.txt` in place
+//! of `after.kicad_pcb`.
 //!
 //! An `UpdateItems` item names its item by `id` and gives only the fields that change: it is
 //! laid over the item as `GetItemsById` returns it. A request's document is filled in when it
@@ -228,7 +229,11 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         }
     }
 
-    for step in &edit.steps {
+    for (at, step) in edit.steps.iter().enumerate() {
+        let key_follows = edit
+            .steps
+            .get(at + 1)
+            .is_some_and(|next| matches!(Step::of(next), Ok(Step::Key(_))));
         match (Step::of(step)?, &mut session) {
             (Step::Request(request), session) => {
                 let api = session.api();
@@ -239,7 +244,8 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
                 let ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
                 gui.select(&ids)?;
             }
-            (Step::Action(name), Session::Gui(gui)) => gui.run_action(name)?,
+            (Step::Action(name), Session::Gui(gui)) => gui.run_action(name, key_follows)?,
+            (Step::Key(keysym), Session::Gui(gui)) => gui.press_key(keysym)?,
             (_, Session::Headless(_)) => bail!("the headless server can't run {step}"),
         }
     }

@@ -17,6 +17,7 @@ mod render_check;
 mod schema;
 mod sets;
 mod ts_types;
+mod xtest;
 mod yaml;
 
 use std::path::Path;

@@ -9,7 +9,8 @@
 //! Each session gets a directory in `target/tmp/kicad-gui/`: a copy of `xtask/kicad-gui-config/`
 //! as `KICAD_CONFIG_HOME` (the API server on, a 0.1 mm grid, magnetic snapping off, a 90°
 //! rotation step, empty library tables so the first-run wizard stays shut), and `TMPDIR`,
-//! where the editor puts its socket (`kicad/api.sock`).
+//! where the editor puts its socket (`kicad/api.sock`). Key presses go to the display through
+//! XTEST (see `xtest`), for a tool the API can't end, such as duplicate's move.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -23,6 +24,7 @@ use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
 use crate::kicad_ipc::{self, KicadApi};
+use crate::xtest;
 
 /// The board editor the oracle pins (`corpus/oracle.toml`).
 pub const PCBNEW: &str = "pcbnew-nightly";
@@ -32,6 +34,8 @@ const OPEN_FOR: Duration = Duration::from_secs(60);
 /// How long an action may run. One that opens a dialog, or runs a move inside the request (as
 /// paste does), doesn't return, and is caught by this.
 const ACTION_FOR: Duration = Duration::from_secs(10);
+/// A point on the display inside the editor's canvas.
+const CANVAS: (i32, i32) = (800, 500);
 
 /// A board editor on a virtual display, and a connection to its API. Dropping it kills the
 /// editor, then the display.
@@ -40,6 +44,8 @@ pub struct KicadGui {
     pcbnew: Option<Child>,
     api: Option<KicadApi>,
     document: Value,
+    /// The X display the editor is on, such as `:3`.
+    display: String,
 }
 
 impl KicadGui {
@@ -82,6 +88,7 @@ impl KicadGui {
             pcbnew: None,
             api: None,
             document: Value::Null,
+            display: String::new(),
         };
         // `-displayfd 1`: Xvfb picks a free display and writes its number on stdout.
         let xvfb_log = fs::File::create(session.join("xvfb.log"))?;
@@ -112,11 +119,12 @@ impl KicadGui {
                 session.join("xvfb.log").display()
             );
         }
+        gui.display = format!(":{display}");
 
         let out = fs::File::create(&log)?;
         let mut pcbnew = Command::new(PCBNEW)
             .arg(board)
-            .env("DISPLAY", format!(":{display}"))
+            .env("DISPLAY", &gui.display)
             .env("GDK_BACKEND", "x11")
             .env_remove("WAYLAND_DISPLAY")
             .env("KICAD_CONFIG_HOME", &config)
@@ -188,8 +196,13 @@ impl KicadGui {
     /// unless KiCad answers `RAS_OK`. Two kinds of action can't make a pair, and each ends the
     /// session with an error naming it: one that doesn't return within 10 s (a dialog, or a move
     /// run inside the request), and one that returns but leaves an interactive tool running,
-    /// which KiCad shows by answering the next request `AS_BUSY`.
-    pub fn run_action(&mut self, name: &str) -> anyhow::Result<()> {
+    /// which KiCad shows by answering the next request `AS_BUSY`. With `key_follows`, a key step
+    /// comes next to end such a tool, so a running tool is let be; the pointer is put over the
+    /// canvas first, where the tool reads it and where the key goes.
+    pub fn run_action(&mut self, name: &str, key_follows: bool) -> anyhow::Result<()> {
+        if key_follows {
+            xtest::send(&self.display, Some(CANVAS), None)?;
+        }
         let request = json!({
             "@type": "type.googleapis.com/kiapi.common.commands.RunAction",
             "action": name,
@@ -210,19 +223,12 @@ impl KicadGui {
         };
         match reply.get("status").and_then(Value::as_str) {
             Some("RAS_OK") => {
-                // `GetBoardBoundingBox` is read-only and checks whether the editor is busy
-                // (`GetSelection` doesn't). It is asked once, with no retry: a tool waiting for
-                // the mouse stays busy for as long as it waits.
-                let probe = json!({
-                    "@type": "type.googleapis.com/kiapi.board.commands.GetBoardBoundingBox",
-                    "board": self.document,
-                    "mode": "BBBM_ALL_ITEMS",
-                });
-                if self.api().answers_busy(&probe)? {
+                if !key_follows && self.busy()? {
                     self.stop();
                     bail!(
                         "the action {name} started an interactive tool, which waits for the \
-                         mouse and leaves KiCad busy, so the pair can't be made with it"
+                         mouse and leaves KiCad busy, so the pair can't be made with it; a `key` \
+                         step after it may end the tool"
                     );
                 }
                 Ok(())
@@ -236,6 +242,34 @@ impl KicadGui {
                 }
             ),
         }
+    }
+
+    /// Presses the key `keysym` (an X keysym name, such as `Return`) on the editor's display,
+    /// with the pointer where the last action left it, then waits up to 10 s for any tool it ends
+    /// to finish. Fails, ending the session, if KiCad is still busy then.
+    pub fn press_key(&mut self, keysym: &str) -> anyhow::Result<()> {
+        xtest::send(&self.display, None, Some(keysym))?;
+        let started = Instant::now();
+        while self.busy()? {
+            if started.elapsed() > ACTION_FOR {
+                self.stop();
+                bail!("KiCad was still busy {ACTION_FOR:?} after the key {keysym}");
+            }
+            sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    /// Whether the editor answers busy: `GetBoardBoundingBox` is read-only and checks whether
+    /// a tool is running (`GetSelection` doesn't). It is asked once, with no retry: a tool
+    /// waiting for the mouse stays busy for as long as it waits.
+    fn busy(&mut self) -> anyhow::Result<bool> {
+        let probe = json!({
+            "@type": "type.googleapis.com/kiapi.board.commands.GetBoardBoundingBox",
+            "board": self.document,
+            "mode": "BBBM_ALL_ITEMS",
+        });
+        self.api().answers_busy(&probe)
     }
 
     /// The connection to the editor's API.
