@@ -49,23 +49,29 @@ fn drill_value(board: &Board, via: &Via) -> i32 {
     via.drill_value((class.via_drill, class.microvia_drill))
 }
 
+/// A layer as the validators pass it: none when it is undefined.
+fn defined(layer: PcbLayerId) -> Option<PcbLayerId> {
+    (layer != PcbLayerId::UNDEFINED).then_some(layer)
+}
+
 /// A backdrill as `ValidateViaParameters` takes it: its size, and the layers it starts and ends
-/// on.
-type Backdrill = (i32, PcbLayerId, PcbLayerId);
+/// on, each none when undefined.
+type Backdrill = (i32, Option<PcbLayerId>, Option<PcbLayerId>);
 
 /// The secondary or tertiary drill as the validators pass it: none when it has no size.
 fn backdrill_of(drill: &DrillProps) -> Option<Backdrill> {
-    (drill.size.x > 0).then_some((drill.size.x, drill.start, drill.end))
+    (drill.size.x > 0).then_some((drill.size.x, defined(drill.start), defined(drill.end)))
 }
 
 /// `PCB_VIA::ValidateViaParameters`: KiCad's message when the diameter, drill, layers or
-/// backdrills don't make a via. `secondary` and `tertiary` are the backdrills a validator
-/// passes; the diameter's validator passes neither.
+/// backdrills don't make a via. A layer that is none isn't checked, so the "must be defined"
+/// messages only come from a layer passed as `UNDEFINED`. `secondary` and `tertiary` are the
+/// backdrills a validator passes; the diameter's validator passes neither.
 fn validate(
     board: &Board,
     diameter: i32,
     drill: i32,
-    (start, end): (PcbLayerId, PcbLayerId),
+    (start, end): (Option<PcbLayerId>, Option<PcbLayerId>),
     secondary: Option<Backdrill>,
     tertiary: Option<Backdrill>,
 ) -> Result<(), PropError> {
@@ -80,7 +86,10 @@ fn validate(
         return refuse("Via hole size must be smaller than via diameter");
     }
     let count = board.layers.copper_layer_count();
-    let check_layer = |layer: PcbLayerId, required: Option<&str>| {
+    let check_layer = |layer: Option<PcbLayerId>, required: Option<&str>| {
+        let Some(layer) = layer else {
+            return Ok(());
+        };
         if layer == PcbLayerId::UNDEFINED {
             return match required {
                 Some(message) => refuse(message),
@@ -97,7 +106,7 @@ fn validate(
     };
     check_layer(start, Some("Via start layer must be defined."))?;
     check_layer(end, Some("Via end layer must be defined."))?;
-    if start == end && start != PcbLayerId::UNDEFINED {
+    if start.is_some() && start == end {
         return refuse("Via start layer and end layer cannot be the same");
     }
     const FRONT: &str = "Front backdrill must-cut layer must be defined.";
@@ -107,7 +116,7 @@ fn validate(
             return refuse("Backdrill diameter is too small.");
         }
         check_layer(backdrill_start, None)?;
-        let must_cut = if backdrill_start == PcbLayerId::B_CU {
+        let must_cut = if backdrill_start == Some(PcbLayerId::B_CU) {
             BACK
         } else {
             FRONT
@@ -119,7 +128,7 @@ fn validate(
             return refuse("Tertiary backdrill diameter is too small.");
         }
         check_layer(backdrill_start, None)?;
-        let must_cut = if backdrill_start == PcbLayerId::F_CU {
+        let must_cut = if backdrill_start == Some(PcbLayerId::F_CU) {
             FRONT
         } else {
             BACK
@@ -166,7 +175,10 @@ fn set_diameter(
         board,
         diameter,
         drill,
-        (via.padstack.drill.start, via.padstack.drill.end),
+        (
+            defined(via.padstack.drill.start),
+            defined(via.padstack.drill.end),
+        ),
         None,
         None,
     )?;
@@ -193,7 +205,10 @@ fn set_hole(
         board,
         via.width(PcbLayerId::F_CU),
         drill,
-        (via.padstack.drill.start, via.padstack.drill.end),
+        (
+            defined(via.padstack.drill.start),
+            defined(via.padstack.drill.end),
+        ),
         backdrill_of(&via.padstack.secondary_drill),
         backdrill_of(&via.padstack.tertiary_drill),
     )?;
@@ -227,7 +242,7 @@ fn set_top(
         board,
         via.width(PcbLayerId::F_CU),
         drill_value(board, via),
-        (layer, end),
+        (Some(layer), defined(end)),
         backdrill_of(&via.padstack.secondary_drill),
         None,
     )?;
@@ -260,7 +275,7 @@ fn set_bottom(
         board,
         via.width(PcbLayerId::F_CU),
         drill_value(board, via),
-        (start, layer),
+        (defined(start), Some(layer)),
         backdrill_of(&via.padstack.secondary_drill),
         None,
     )?;

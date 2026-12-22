@@ -2552,6 +2552,23 @@ fn a_via_hole_can_not_be_wider_than_its_backdrill() {
     assert!(set(&drilled, &id, "Hole", json!(0.32), &frame).is_ok());
 }
 
+/// KiCad's via validators pass an undefined layer as no layer, so a backdrill whose must-cut
+/// layer isn't set yet doesn't stop later edits to the hole or the layers.
+#[test]
+fn a_backdrill_with_no_must_cut_layer_leaves_the_via_editable() {
+    // A bottom backdrill with its size set and its must-cut layer left undefined, as a file or
+    // an edit through the padstack can leave it.
+    let (mut drilled, id) = drilled_via();
+    if let Some(BoardItem::Via(v)) = drilled.item_mut(&id) {
+        v.padstack.set_backdrill_size(false, Some(400_000));
+        assert_eq!(v.padstack.secondary_drill.end, PcbLayerId::UNDEFINED);
+    }
+    let frame = Frame::default().resolve(&drilled);
+    assert!(set(&drilled, &id, "Hole", json!(0.32), &frame).is_ok());
+    assert!(set(&drilled, &id, "Layer Top", json!("F.Cu"), &frame).is_ok());
+    assert!(set(&drilled, &id, "Layer Bottom", json!("B.Cu"), &frame).is_ok());
+}
+
 /// A shape inside a footprint stores library coordinates, so a board value set at an odd angle
 /// reads back to within a nanometre, not exactly.
 #[test]
