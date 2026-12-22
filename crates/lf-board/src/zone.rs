@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/zone.h, pcbnew/zone.cpp (ZONE: the constructor, cmp_zones, compareZoneOutlines, UnFill, GetFirstLayer, GetLayer, IsOnCopperLayer, SetNetCode, SetNet, SetLayer, SetFillMode, SetLayerSet, SetBorderDisplayStyle, AddPolygon, IsIsland, Move, OnFootprintTransformed, Flip, Mirror, GetLocalClearance), pcbnew/zone_settings.h, pcbnew/zone_settings.cpp (ZONE_SETTINGS defaults, ExportSetting), pcbnew/zones.h (ZONE_CONNECTION and the zone constants), pcbnew/teardrop/teardrop_types.h (TEARDROP_TYPE), common/lset.cpp (LSET::UIOrder) @ 717864d
+// Ported from KiCad: pcbnew/zone.h, pcbnew/zone.cpp (ZONE: the constructor, cmp_zones, compareZoneOutlines, UnFill, GetFirstLayer, GetLayer, IsOnCopperLayer, SetNetCode, SetNet, SetLayer, SetFillMode, SetLayerSet, SetBorderDisplayStyle, AddPolygon, IsIsland, Move, Rotate, OnFootprintTransformed, Flip, Mirror, GetLocalClearance), pcbnew/zone_settings.h, pcbnew/zone_settings.cpp (ZONE_SETTINGS defaults, ExportSetting), pcbnew/zones.h (ZONE_CONNECTION and the zone constants), pcbnew/teardrop/teardrop_types.h (TEARDROP_TYPE), common/lset.cpp (LSET::UIOrder) @ 717864d
 // Deliberate differences: (1) The zone keeps no caches: no bounding box, hatch lines, triangulation, filled-area hash, island polygons or fill flags, and no "needs refill" state. (2) A zone's net is its name, with `None` for the unconnected net (net code 0); `GetNetCode() < 1` reads as `net.is_none()`. (3) The fills are plain polygon sets, so the polylines KiCad's `SHAPE_LINE_CHAIN::Append( SHAPE_ARC )` makes from an arc aren't built: an arc keeps its three points, and `TotalVertices` and the vertex order of `compareZoneOutlines` count those. (4) A zone's constructor takes the defaults of a default `ZONE_SETTINGS` (what a board with no zone defaults of its own gives) rather than the board's own defaults. (5) The footprint Flip mirrors the outline about the footprint-relative axis start but does not mirror the fills: `OnFootprintTransformed` empties them straight after.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -494,26 +494,38 @@ impl Zone {
         self.un_fill();
     }
 
-    /// `Flip` of a zone in a footprint, as `FOOTPRINT::Flip` calls it (top to bottom about
-    /// the footprint's anchor): the outline mirrors about `axis_start`, the footprint-relative
-    /// start of the mirror axis; the hatch and thieving angles reflect; the zone moves to the
-    /// flipped layers, with their properties and fills.
-    pub fn flip_in_footprint(
-        &mut self,
-        axis_start: Vector2I,
-        direction: FlipDirection,
-        flip_layer: &dyn Fn(PcbLayerId) -> PcbLayerId,
-    ) {
-        // `Mirror( const SEG& )`: the axis angle is minus that of the axis vector.
-        let axis_angle = match direction {
-            FlipDirection::LeftRight => EdaAngle(-90.0),
-            FlipDirection::TopBottom => EdaAngle(-0.0),
-        };
+    /// `ZONE::Rotate` for a zone that isn't in a footprint: the outline and the fills turn
+    /// about `centre`, so the zone stays filled.
+    pub fn rotate(&mut self, centre: Vector2I, angle: EdaAngle) {
+        self.outline.rotate(angle, centre);
+        for fill in self.filled.values_mut() {
+            fill.rotate(angle, centre);
+        }
+    }
+
+    /// The hatch and thieving angles reflected over the axis `Mirror( const SEG& )` is given,
+    /// whose angle is minus that of the axis vector.
+    fn reflect_orientations(&mut self, direction: FlipDirection) {
+        let axis_angle = -lf_geom::mirror_axis(direction);
         let reflect = |a: EdaAngle| EdaAngle(2.0 * axis_angle.0 - a.0).normalized();
         self.hatch_orientation = reflect(self.hatch_orientation);
         self.thieving.orientation = reflect(self.thieving.orientation);
-        self.outline.mirror(axis_start, direction);
+    }
 
+    /// `ZONE::Mirror( centre, direction )` for a zone that isn't in a footprint: the hatch and
+    /// thieving angles reflect, and the outline and the fills mirror about `centre`. The
+    /// layers stay.
+    pub fn mirror(&mut self, centre: Vector2I, direction: FlipDirection) {
+        self.reflect_orientations(direction);
+        self.outline.mirror(centre, direction);
+        for fill in self.filled.values_mut() {
+            fill.mirror(centre, direction);
+        }
+    }
+
+    /// The second half of `ZONE::Flip`: the zone moves to the flipped layers, with their
+    /// properties and fills. `SetLayerSet` marks the zone unfilled when its layers change.
+    fn flip_layers(&mut self, flip_layer: &dyn Fn(PcbLayerId) -> PcbLayerId) {
         let fills = std::mem::take(&mut self.filled);
         let properties = self.layer_properties.clone();
         let mut flipped = LayerSet::new();
@@ -527,6 +539,33 @@ impl Zone {
         for (layer, fill) in fills {
             self.set_filled_polys_list(flip_layer(layer), fill);
         }
+    }
+
+    /// `ZONE::Flip` for a zone that isn't in a footprint: [`Zone::mirror`], then the flipped
+    /// layers.
+    pub fn flip(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &dyn Fn(PcbLayerId) -> PcbLayerId,
+    ) {
+        self.mirror(centre, direction);
+        self.flip_layers(flip_layer);
+    }
+
+    /// `Flip` of a zone in a footprint, as `FOOTPRINT::Flip` calls it (top to bottom about
+    /// the footprint's anchor): the outline mirrors about `axis_start`, the footprint-relative
+    /// start of the mirror axis; the hatch and thieving angles reflect; the zone moves to the
+    /// flipped layers, with their properties and fills.
+    pub fn flip_in_footprint(
+        &mut self,
+        axis_start: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &dyn Fn(PcbLayerId) -> PcbLayerId,
+    ) {
+        self.reflect_orientations(direction);
+        self.outline.mirror(axis_start, direction);
+        self.flip_layers(flip_layer);
     }
 }
 

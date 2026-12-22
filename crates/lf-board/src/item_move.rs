@@ -61,7 +61,7 @@ impl Board {
     }
 
     /// Refuses an item that a footprint holds: it moves with its footprint.
-    fn refuse_footprint_children(&self, items: &[ItemId]) -> Result<(), BoardError> {
+    pub(crate) fn refuse_footprint_children(&self, items: &[ItemId]) -> Result<(), BoardError> {
         if !items
             .iter()
             .any(|id| self.item(id).is_some_and(may_be_owned))

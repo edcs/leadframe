@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_text.h, pcbnew/pcb_text.cpp (PCB_TEXT, GetTextSize, GetTextThickness, GetDrawRotation, Compare, GetTextAngle, SetTextAngle, GetTextPos, SetLibTextPos, Offset, Move, Rotate, KeepUpright, OnFootprintTransformed, Flip), pcbnew/board_item.cpp (IsSideSpecific), common/eda_text.cpp @ 717864d
+// Ported from KiCad: pcbnew/pcb_text.h, pcbnew/pcb_text.cpp (PCB_TEXT, GetTextSize, GetTextThickness, GetDrawRotation, Compare, GetTextAngle, SetTextAngle, GetTextPos, SetLibTextPos, Offset, Move, Rotate, Mirror, KeepUpright, OnFootprintTransformed, Flip), pcbnew/board_item.cpp (IsSideSpecific), common/eda_text.cpp @ 717864d
 // Deliberate differences: the text's position and angle live in the `EdaText`. Inside a footprint they are the library-frame values (`EDA_TEXT::GetTextPos` and `m_libTextAngle`), and the board-frame ones are worked out from the footprint's transform, which the caller passes because a text doesn't point at its footprint. A hidden board text isn't kept, as in KiCad, which makes it visible on load. Moving or turning a footprint's text keeps its cached glyphs, where KiCad clears them and lays the text out again; a board text's move shifts them, as `EDA_TEXT::Offset` does.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -181,6 +181,57 @@ impl Text {
         }
     }
 
+    /// `PCB_TEXT::Rotate` for a text that isn't in a footprint: the position turns about
+    /// `centre` and the angle turns with it, kept as an orientation. Setting the angle drops
+    /// the cached glyphs.
+    pub fn rotate(&mut self, centre: Vector2I, angle: EdaAngle) {
+        self.text.pos = self.text.pos.rotate_about(centre, angle);
+        self.text.attributes.angle = (self.text.attributes.angle + angle).normalized();
+        self.text.render_cache = None;
+    }
+
+    /// `PCB_TEXT::Mirror( centre, direction )` for a text that isn't in a footprint: the
+    /// position and the justification are mirrored, but not the text itself, which turns
+    /// back half a turn rather than read upside down.
+    pub fn mirror(&mut self, centre: Vector2I, direction: FlipDirection) {
+        self.text.pos = mirror_point(self.text.pos, centre, direction);
+        // `-EDA_ANGLE( aAxis.B - aAxis.A )`.
+        let axis_angle = -mirror_axis(direction);
+        let mut new_angle =
+            EdaAngle(2.0 * axis_angle.0 - self.text.attributes.angle.0).normalized();
+        // If we're mirroring "left-right-ish", swap the justification and fix the text
+        // orientation.
+        if new_angle.0 > 90.0 && new_angle.0 <= 270.0 {
+            new_angle = new_angle - EdaAngle::ANGLE_180;
+            let a = &mut self.text.attributes;
+            a.h_align = match a.h_align {
+                HorizAlign::Left => HorizAlign::Right,
+                HorizAlign::Center => HorizAlign::Center,
+                HorizAlign::Right => HorizAlign::Left,
+            };
+        }
+        self.text.attributes.angle = without_negative_zero(new_angle);
+        self.text.render_cache = None;
+    }
+
+    /// `PCB_TEXT::Flip` for a text that isn't in a footprint: [`Text::fp_flip`] with the
+    /// board for its frame. The glyphs are laid out again.
+    pub fn flip(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+        layer_type: &impl Fn(PcbLayerId) -> LayerType,
+    ) {
+        self.text.pos = mirror_point(self.text.pos, centre, direction);
+        self.text.attributes.angle = reflect_and_turn(self.text.attributes.angle, direction);
+        self.layer = flip_layer(self.layer);
+        if is_side_specific(self.layer, layer_type) {
+            self.text.attributes.mirrored = !self.text.attributes.mirrored;
+        }
+        self.text.render_cache = None;
+    }
+
     /// `PCB_TEXT::GetDrawRotation` in a footprint.
     pub fn fp_draw_rotation(&self, fp: &TransformTrs) -> EdaAngle {
         let mut rotation = self.fp_text_angle(fp);
@@ -213,6 +264,15 @@ impl Text {
 pub fn reflect_and_turn(angle: EdaAngle, direction: FlipDirection) -> EdaAngle {
     let axis = mirror_axis(direction);
     orientation(EdaAngle(2.0 * axis.0 - angle.0) + EdaAngle::ANGLE_180)
+}
+
+/// The angle with `-0` read as `0`, which is how a file gives it back.
+pub(crate) fn without_negative_zero(angle: EdaAngle) -> EdaAngle {
+    if angle.0 == 0.0 {
+        EdaAngle::ANGLE_0
+    } else {
+        angle
+    }
 }
 
 /// `BOARD_ITEM::IsSideSpecific` for an item on one layer: a front or back technical layer or

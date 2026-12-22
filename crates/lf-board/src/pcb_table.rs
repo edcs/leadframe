@@ -1,5 +1,5 @@
-// Ported from KiCad: qa/tests/pcbnew/test_pcb_table.cpp (CellAddrCarriesPastZ), pcbnew/pcb_table.h, pcbnew/pcb_table.cpp (PCB_TABLE, GetRowCount, ResizeCells, SetLayer, GetPosition, Normalize, Autosize, Move, Flip in a footprint, mirrorCellColumns, Compare), pcbnew/pcb_tablecell.cpp (PCB_TABLECELL, GetUnwrappedShownText, GetShownText), pcbnew/pcb_textbox.cpp (TransformTextToPolySet for text in the stroke font) @ 717864d
-// Deliberate differences: a table keeps what its file holds: the grid, its strokes and its cells, each of them a text box with a span. A table on the board isn't flipped or turned here, only moved. `Normalize` and `Autosize` lay out a table on the board, not one in a footprint, and measure text in the stroke font whatever its font, as Leadframe has no outline fonts; a cell's text is resolved without the project's text variables. The borders KiCad draws and the table's bounding box aren't worked out here.
+// Ported from KiCad: qa/tests/pcbnew/test_pcb_table.cpp (CellAddrCarriesPastZ), pcbnew/pcb_table.h, pcbnew/pcb_table.cpp (PCB_TABLE, GetRowCount, ResizeCells, SetLayer, GetPosition, GetBoundingBox, Normalize, Autosize, Move, Rotate, Flip, Mirror, mirrorCellColumns, Compare), pcbnew/pcb_tablecell.cpp (PCB_TABLECELL, GetUnwrappedShownText, GetShownText), pcbnew/pcb_textbox.cpp (TransformTextToPolySet for text in the stroke font) @ 717864d
+// Deliberate differences: a table keeps what its file holds: the grid, its strokes and its cells, each of them a text box with a span. `Normalize` and `Autosize` lay out a table on the board, not one in a footprint, and measure text in the stroke font whatever its font, as Leadframe has no outline fonts; a cell's text is resolved without the project's text variables. The borders KiCad draws aren't worked out here. `Normalize` keeps the cells' glyphs when it turns them square and back, where `PCB_TEXTBOX::Rotate` drops them; `Rotate` drops them all. The table's box is the cells' boxes and the border, without the drawn outline's caches.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
@@ -410,13 +410,160 @@ impl Table {
         // Flipping a cell also turns its text half a turn, so in the frame the table reads in
         // it always comes out mirrored left to right.
         self.mirror_cell_columns();
+        self.reverse_col_widths();
+        let flipped = flip_layer(self.layer);
+        self.set_layer(flipped);
+    }
+
+    /// `PCB_TABLE::GetBoundingBox` for a table on the board: the box round every cell's,
+    /// grown by half the border's width when the border is drawn, as `[left, top, right,
+    /// bottom]`; `None` with no cells.
+    pub fn bounding_box(&self) -> Option<[i32; 4]> {
+        let mut b: Option<[i32; 4]> = None;
+        for cell in &self.cells {
+            let Some(c) = cell.text_box.bounding_box(None) else {
+                continue;
+            };
+            b = Some(match b {
+                None => c,
+                Some(b) => [
+                    b[0].min(c[0]),
+                    b[1].min(c[1]),
+                    b[2].max(c[2]),
+                    b[3].max(c[3]),
+                ],
+            });
+        }
+        let mut b = b?;
+        if self.stroke_external {
+            let grow = self.border_stroke.width / 2;
+            b = [
+                b[0].wrapping_sub(grow),
+                b[1].wrapping_sub(grow),
+                b[2].wrapping_add(grow),
+                b[3].wrapping_add(grow),
+            ];
+        }
+        Some(b)
+    }
+
+    /// `PCB_TABLE::Rotate` for a table on the board: every cell turns about `centre` as a
+    /// text box does (its box slides, the turn goes into its text angle, its glyphs are
+    /// dropped), then the grid is laid out again.
+    pub fn rotate(&mut self, centre: Vector2I, angle: EdaAngle) {
+        if self.cells.is_empty() {
+            return;
+        }
+        for cell in &mut self.cells {
+            cell.text_box.rotate(centre, angle);
+            cell.text_box.text.render_cache = None;
+        }
+        self.normalize();
+    }
+
+    /// `PCB_TABLE::Flip` for a table on the board. The table is turned square to the board,
+    /// each cell flips about the table's position, the columns run the other way round, the
+    /// table moves to the other side's layer and is laid out again, then turned back; last it
+    /// moves so its box sits where the flip puts the box it started with.
+    pub fn flip(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+        layer_type: &impl Fn(PcbLayerId) -> LayerType,
+    ) {
+        let Some(original) = self.bounding_box() else {
+            // KiCad reads the first cell; a table with none only changes sides.
+            let flipped = flip_layer(self.layer);
+            self.set_layer(flipped);
+            return;
+        };
+        let target = match direction {
+            FlipDirection::LeftRight => Vector2I::new(
+                (2 * i64::from(centre.x) - i64::from(original[2])) as i32,
+                original[1],
+            ),
+            FlipDirection::TopBottom => Vector2I::new(
+                original[0],
+                (2 * i64::from(centre.y) - i64::from(original[3])) as i32,
+            ),
+        };
+        let original_angle = self.cells[0].text_box.text_angle(None);
+        if original_angle != EdaAngle::ANGLE_0 {
+            self.rotate(self.position(), -original_angle);
+        }
+        let origin = self.position();
+        for cell in &mut self.cells {
+            cell.text_box
+                .flip(origin, direction, flip_layer, layer_type);
+        }
+        // Flipping a cell turns its text 180 degrees and the grid is laid out in the frame the
+        // cells read in, so that turn reverses the rows already. Only the columns are left.
+        self.mirror_cell_columns();
+        self.reverse_col_widths();
+        let flipped = flip_layer(self.layer);
+        self.set_layer(flipped);
+        self.normalize();
+        if original_angle != EdaAngle::ANGLE_0 {
+            self.rotate(self.position(), -original_angle);
+        }
+        if let Some(now) = self.bounding_box() {
+            self.move_by(target - Vector2I::new(now[0], now[1]));
+        }
+    }
+
+    /// `PCB_TABLE::Mirror` for a table on the board: a flip with the layers and the
+    /// mirroring put back. A top to bottom mirror turns the table half a turn first, since
+    /// a half turn and a left to right flip make a top to bottom one. `flip` is the table's
+    /// own `Flip`, which a generated table adds to.
+    pub(crate) fn mirror_with(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip: &mut dyn FnMut(&mut Table, Vector2I, FlipDirection),
+    ) {
+        let layer = self.layer;
+        let cells: Vec<(PcbLayerId, bool)> = self
+            .cells
+            .iter()
+            .map(|c| (c.text_box.shape.layer, c.text_box.text.attributes.mirrored))
+            .collect();
+        // KiCad puts each cell's state back by identity; the flip reorders the cells in each
+        // row as `mirrorCellColumns` does, so the state follows that order here.
+        let order = self.mirrored_column_order();
+        if direction == FlipDirection::TopBottom {
+            self.rotate(centre, EdaAngle::ANGLE_180);
+        }
+        flip(self, centre, FlipDirection::LeftRight);
+        self.set_layer(layer);
+        for (cell, old) in self.cells.iter_mut().zip(order) {
+            if let Some(&(layer, mirrored)) = cells.get(old) {
+                cell.text_box.shape.layer = layer;
+                cell.text_box.text.attributes.mirrored = mirrored;
+            }
+        }
+    }
+
+    /// `PCB_TABLE::Mirror` for a plain table on the board.
+    pub fn mirror(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+        layer_type: &impl Fn(PcbLayerId) -> LayerType,
+    ) {
+        self.mirror_with(centre, direction, &mut |t, c, d| {
+            t.flip(c, d, flip_layer, layer_type)
+        });
+    }
+
+    /// The column widths in the opposite order, as a flip leaves them.
+    fn reverse_col_widths(&mut self) {
         let old = self.col_widths.clone();
         let count = self.col_count;
         self.col_widths = (0..count)
             .map(|col| (col, old.get(&(count - 1 - col)).copied().unwrap_or(0)))
             .collect();
-        let flipped = flip_layer(self.layer);
-        self.set_layer(flipped);
     }
 
     /// `PCB_TABLE::OnFootprintTransformed`: the cells' glyphs are drawn again.
@@ -426,26 +573,38 @@ impl Table {
         }
     }
 
-    /// `mirrorCellColumns`: each row's cells in the opposite order, a spanning cell keeping
+    /// The order `mirrorCellColumns` leaves the cells in: for each place, the index of the
+    /// cell that moves there. Each row's cells run the opposite way, a spanning cell keeping
     /// its own cells together.
-    fn mirror_cell_columns(&mut self) {
+    fn mirrored_column_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.cells.len()).collect();
         let cols = self.col_count;
         if cols <= 0 {
-            return;
+            return order;
         }
         let (cols, rows) = (cols as usize, self.row_count() as usize);
-        let old = self.cells.clone();
         for row in 0..rows {
             let offset = row * cols;
             let mut col = 0;
             while col < cols {
-                let span = (old[offset + col].col_span.clamp(1, (cols - col) as i32)) as usize;
+                let span = (self.cells[offset + col]
+                    .col_span
+                    .clamp(1, (cols - col) as i32)) as usize;
                 for ii in 0..span {
-                    self.cells[offset + cols - col - span + ii] = old[offset + col + ii].clone();
+                    order[offset + cols - col - span + ii] = offset + col + ii;
                 }
                 col += span;
             }
         }
+        order
+    }
+
+    /// `mirrorCellColumns`: each row's cells in the opposite order, a spanning cell keeping
+    /// its own cells together.
+    fn mirror_cell_columns(&mut self) {
+        let order = self.mirrored_column_order();
+        let old = std::mem::take(&mut self.cells);
+        self.cells = order.iter().map(|&ii| old[ii].clone()).collect();
     }
 
     /// `PCB_TABLE::Compare`.

@@ -25,6 +25,7 @@ pub mod footprint_transform;
 pub mod hit_test;
 pub mod item_layers;
 pub mod item_move;
+pub mod item_transform;
 pub mod kiid;
 pub mod layer;
 pub mod line_ending;
@@ -37,6 +38,7 @@ pub mod page_info;
 pub mod pcb_barcode;
 pub mod pcb_constraint;
 pub mod pcb_dimension;
+pub mod pcb_dimension_transform;
 pub mod pcb_dimension_update;
 pub mod pcb_drill_chart;
 pub mod pcb_drill_map;
@@ -85,6 +87,7 @@ pub use footprint::{
     BodyLayer, EmbeddedFile, EmbeddedFileType, ExtrudedBody, ExtrusionMaterial, Footprint,
     FootprintStackup, FootprintVariant, FpUnitInfo, LibId, Model3D,
 };
+pub use item_transform::ItemTransform;
 pub use kiid::{ItemId, Kiid};
 pub use layer::{LayerDef, LayerSet, LayerTable, LayerType, PcbLayerId};
 pub use netinfo::NetInfo;

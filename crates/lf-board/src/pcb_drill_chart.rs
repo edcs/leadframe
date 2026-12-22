@@ -1,11 +1,11 @@
-// Ported from KiCad: pcbnew/pcb_drill_chart.h, pcbnew/pcb_drill_chart.cpp (PCB_DRILL_CHART, buildGroups, IsStale, IsDataRow, operator==, generate, spanText, operationText, protectionText, toleranceText, symbolText, onRebuilt), pcbnew/pcb_generated_table.h (PCB_GENERATED_TABLE), pcbnew/board_tables/generated_table_schema.cpp (GENERATED_TABLE_SCHEMA, Validate, tokens, FormatGeneratedTableLength), pcbnew/drill/drill_chart_template.cpp (DrillChartSchema, DRILL_CHART_FILTER), pcbnew/tools/pcb_selection_tool.cpp (selectGeneratedTableRow, the row it picks) @ 717864d
+// Ported from KiCad: pcbnew/pcb_drill_chart.h, pcbnew/pcb_drill_chart.cpp (PCB_DRILL_CHART, buildGroups, IsStale, IsDataRow, operator==, generate, spanText, operationText, protectionText, toleranceText, symbolText, onRebuilt, onColumnsReversed), pcbnew/pcb_generated_table.h (PCB_GENERATED_TABLE), pcbnew/pcb_generated_table.cpp (PCB_GENERATED_TABLE::Flip), pcbnew/board_tables/generated_table_schema.cpp (GENERATED_TABLE_SCHEMA, Validate, tokens, FormatGeneratedTableLength), pcbnew/drill/drill_chart_template.cpp (DrillChartSchema, DRILL_CHART_FILTER), pcbnew/tools/pcb_selection_tool.cpp (selectGeneratedTableRow, the row it picks) @ 717864d
 // Deliberate differences: the board keeps no drill generation, so a chart is stale when it hasn't been built since it was read, or when what it would show differs from its cells and row shapes (`PCB_GENERATED_TABLE::IsStale`, with the shapes, which have no text, compared too), where KiCad compares the generation it was built at with the board's; `built` stands for `m_builtGeneration` and isn't compared. Nothing changes the totals setting between rebuilds, so the setting a keyless chart was laid out with (`m_laidOutShowTotals`) is the one it has. Hidden columns stay in the one column list with their flag, where KiCad keeps them apart with the position they came from.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::Board;
-use lf_geom::Vector2I;
+use crate::{Board, LayerType, PcbLayerId};
+use lf_geom::{FlipDirection, Vector2I};
 
 use crate::design_settings::{DrillMarkMode, DrillSymbolProfile};
 use crate::drill_chart_model::{DrillChartGroup, build_drill_chart};
@@ -342,7 +342,84 @@ impl Default for DrillChart {
     }
 }
 
+/// What `PCB_GENERATED_TABLE::Flip` adds to the table's flip: the columns run the other way
+/// round, hidden ones keeping their places in the reversed order; the symbol column follows
+/// (`PCB_DRILL_CHART::onColumnsReversed`); and in each row that isn't a data row the cells'
+/// text swaps ends, as a rebuild lays those rows out by position.
+fn after_table_flip(
+    table: &mut Table,
+    columns: &mut [GeneratedColumn],
+    symbol_column: &mut i32,
+    row_keys: &BTreeMap<i32, String>,
+    show_totals: bool,
+) {
+    columns.reverse();
+    if *symbol_column >= 0 {
+        let shown = columns.iter().filter(|c| c.visible).count() as i32;
+        *symbol_column = shown - 1 - *symbol_column;
+    }
+    let cols = table.col_count;
+    for row in 1..table.row_count() {
+        if is_data_row(table, row_keys, i32::from(show_totals), row) {
+            continue;
+        }
+        for col in 0..cols / 2 {
+            let left = table.cell(row, col).map(|c| c.text_box.text.text.clone());
+            let right = table
+                .cell(row, cols - 1 - col)
+                .map(|c| c.text_box.text.text.clone());
+            if let (Some(left), Some(right)) = (left, right) {
+                if let Some(c) = table.cell_mut(row, col) {
+                    c.text_box.text.text = right;
+                    c.text_box.text.render_cache = None;
+                }
+                if let Some(c) = table.cell_mut(row, cols - 1 - col) {
+                    c.text_box.text.text = left;
+                    c.text_box.text.render_cache = None;
+                }
+            }
+        }
+    }
+}
+
 impl DrillChart {
+    /// `PCB_GENERATED_TABLE::Flip` for a chart on the board: the table flips
+    /// ([`Table::flip`]), then the columns and the symbol column follow, and the rows that
+    /// aren't data rows swap their text end for end.
+    pub fn flip(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+        layer_type: &impl Fn(PcbLayerId) -> LayerType,
+    ) {
+        self.table.flip(centre, direction, flip_layer, layer_type);
+        after_table_flip(
+            &mut self.table,
+            &mut self.columns,
+            &mut self.symbol_column,
+            &self.row_keys,
+            self.show_totals,
+        );
+    }
+
+    /// `PCB_TABLE::Mirror` for a chart on the board: as a plain table's, with the chart's own
+    /// flip.
+    pub fn mirror(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+        layer_type: &impl Fn(PcbLayerId) -> LayerType,
+    ) {
+        let (columns, symbol_column) = (&mut self.columns, &mut self.symbol_column);
+        let (row_keys, show_totals) = (&self.row_keys, self.show_totals);
+        self.table.mirror_with(centre, direction, &mut |t, c, d| {
+            t.flip(c, d, flip_layer, layer_type);
+            after_table_flip(t, columns, symbol_column, row_keys, show_totals);
+        });
+    }
+
     /// Raw sub-nodes held: none, every token is read.
     pub fn raw_node_count(&self) -> usize {
         0

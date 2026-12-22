@@ -1,10 +1,10 @@
-// Ported from KiCad: pcbnew/pcb_track.h (PCB_TRACK::Move, PCB_ARC::Move), pcbnew/pcb_track.cpp (the constructors, PCB_VIA::SetLayerPair, LayerPair, SanitizeLayers, GetLayerSet, GetZoneLayerOverride, SetZoneLayerOverride, GetDrillValue, cmp_tracks), pcbnew/pcb_track_types.h, include/layer_ids.h (IsCopperLayer, IsCopperLayerLowerThan) @ 717864d
+// Ported from KiCad: pcbnew/pcb_track.h (PCB_TRACK::Move, PCB_ARC::Move), pcbnew/pcb_track.cpp (the constructors, PCB_TRACK::Rotate, Mirror, Flip, PCB_ARC::Rotate, Mirror, Flip, PCB_VIA::Flip, PCB_VIA::SetLayerPair, LayerPair, SanitizeLayers, GetLayerSet, GetZoneLayerOverride, SetZoneLayerOverride, GetDrillValue, cmp_tracks), pcbnew/pcb_track_types.h, include/layer_ids.h (IsCopperLayer, IsCopperLayerLowerThan) @ 717864d
 // Deliberate differences: a via keeps its padstack, its zone-layer overrides and its teardrop parameters as plain fields, and there is no connectivity or clearance cache to invalidate. `SanitizeLayers` takes the board's copper layer count, where KiCad asks the via's board (none is zero), and `set_layer_pair` passes 32, which `BoardCopperLayerCount` reports for an item off the board. The net is held as its name, so no net code is kept. An arc holds a track and the middle point, since `PCB_ARC` adds only that to `PCB_TRACK`. A via's drill from the net class (`GetDrillValue`) reads the board's default class, because the project file's class assignments aren't part of the board model.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
 
-use lf_geom::Vector2I;
+use lf_geom::{EdaAngle, FlipDirection, Vector2I, mirror_point};
 
 use crate::padstack::{DrillProps, Padstack, UnconnectedLayerMode};
 use crate::teardrop::TeardropParameters;
@@ -86,6 +86,27 @@ impl Track {
         self.moved_points(&mut |p| *p = *p + offset);
     }
 
+    /// `PCB_TRACK::Rotate`: the ends turn about `centre`.
+    pub fn rotate(&mut self, centre: Vector2I, angle: EdaAngle) {
+        self.moved_points(&mut |p| *p = p.rotate_about(centre, angle));
+    }
+
+    /// `PCB_TRACK::Mirror`: the ends mirror about `centre`; the layer stays.
+    pub fn mirror(&mut self, centre: Vector2I, direction: FlipDirection) {
+        self.moved_points(&mut |p| *p = mirror_point(*p, centre, direction));
+    }
+
+    /// `PCB_TRACK::Flip`: the ends mirror and the track goes to the other side's layer.
+    pub fn flip(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+    ) {
+        self.mirror(centre, direction);
+        self.layer = flip_layer(self.layer);
+    }
+
     /// Raw sub-nodes this item still holds: those of its file text that aren't typed yet.
     pub fn raw_node_count(&self) -> usize {
         0
@@ -112,6 +133,28 @@ impl Arc {
     /// `PCB_ARC::Move`.
     pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.moved_points(&mut |p| *p = *p + offset);
+    }
+
+    /// `PCB_ARC::Rotate`: the ends and the middle turn about `centre`.
+    pub fn rotate(&mut self, centre: Vector2I, angle: EdaAngle) {
+        self.moved_points(&mut |p| *p = p.rotate_about(centre, angle));
+    }
+
+    /// `PCB_ARC::Mirror`: the ends and the middle mirror about `centre`. The ends don't swap,
+    /// so the arc runs the other way round; the layer stays.
+    pub fn mirror(&mut self, centre: Vector2I, direction: FlipDirection) {
+        self.moved_points(&mut |p| *p = mirror_point(*p, centre, direction));
+    }
+
+    /// `PCB_ARC::Flip`: [`Arc::mirror`], and the other side's layer.
+    pub fn flip(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+    ) {
+        self.mirror(centre, direction);
+        self.track.layer = flip_layer(self.track.layer);
     }
 
     /// Raw sub-nodes this item still holds: those of its file text that aren't typed yet.
@@ -365,6 +408,33 @@ impl Via {
     /// `PCB_VIA::Move`, which is `PCB_TRACK::Move` on a via whose start is its end.
     pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.position = self.position + offset;
+    }
+
+    /// `PCB_TRACK::Rotate` on a via: the position turns about `centre`.
+    pub fn rotate(&mut self, centre: Vector2I, angle: EdaAngle) {
+        self.position = self.position.rotate_about(centre, angle);
+    }
+
+    /// `PCB_TRACK::Mirror` on a via: the position mirrors about `centre`.
+    pub fn mirror(&mut self, centre: Vector2I, direction: FlipDirection) {
+        self.position = mirror_point(self.position, centre, direction);
+    }
+
+    /// `PCB_VIA::Flip` on a board of `copper_count` copper layers: the position mirrors, and
+    /// a via that isn't through takes the opposites of its layer pair. The padstack's own
+    /// layers stay.
+    pub fn flip(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+        copper_count: usize,
+    ) {
+        self.mirror(centre, direction);
+        if self.via_type != ViaType::Through {
+            let (top, bottom) = self.layer_pair();
+            self.set_layer_pair_in(flip_layer(top), flip_layer(bottom), copper_count);
+        }
     }
 
     /// Raw sub-nodes this item still holds: those of its file text that aren't typed yet.

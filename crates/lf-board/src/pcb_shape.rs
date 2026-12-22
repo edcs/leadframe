@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_shape.h, pcbnew/pcb_shape.cpp (PCB_SHAPE, Move, Normalize, Flip, GetWidth, fpScaleLinear), common/eda_shape.cpp (EDA_SHAPE: move, flip, SetArcGeometry, SetArcOrSegment, GetArcMid, CalcArcAngles, IsClosed, IsPolyShapeValid, Compare), include/eda_fill.h (FILL_T) @ 717864d
-// Deliberate differences: a shape holds the geometry its file gave, which is also what the formatter writes: at board level KiCad's library-frame and board-frame values are the same, and inside a footprint they are the library-frame values, so the footprint family adds the baking into board frame and keeps these as the library copy. Derived data is not kept: the arc centre, the flattened bezier points, the hatch lines and the line chain's polyline for an arc. An ellipse arc's computed end points are not kept either, so `compare` skips them. Where KiCad's `Compare` sees a polygon's vertices it sees the flattened arcs too; here an arc counts as the points it was written with.
+// Ported from KiCad: pcbnew/pcb_shape.h, pcbnew/pcb_shape.cpp (PCB_SHAPE, Move, Rotate, Mirror, Normalize, Flip, GetWidth, fpScaleLinear), common/eda_shape.cpp (EDA_SHAPE: move, rotate, flip, mirror, SetArcGeometry, SetArcOrSegment, GetArcMid, CalcArcAngles, IsClosed, IsPolyShapeValid, Compare), include/eda_fill.h (FILL_T) @ 717864d
+// Deliberate differences: a shape holds the geometry its file gave, which is also what the formatter writes: at board level KiCad's library-frame and board-frame values are the same, and inside a footprint they are the library-frame values, so the footprint family adds the baking into board frame and keeps these as the library copy. Derived data is not kept: the arc centre, the flattened bezier points, the hatch lines and the line chain's polyline for an arc. An ellipse arc's computed end points are not kept either, so `compare` skips them. Where KiCad's `Compare` sees a polygon's vertices it sees the flattened arcs too; here an arc counts as the points it was written with. A rectangle turned off the quarter turns becomes a polygon whose rounded corners stay arcs, where KiCad flattens them for its own use and writes them back as arcs. Turning an ellipse leaves the start and end it keeps where they were, as KiCad works them out again from the ellipse.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
@@ -278,6 +278,129 @@ impl Shape {
     /// nothing to sync since the library copy is the board copy.
     pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.moved_points(&mut |p| *p = *p + offset);
+    }
+
+    /// `PCB_SHAPE::Rotate` for a shape that isn't in a footprint (`EDA_SHAPE::rotate`): the
+    /// points turn about `centre`. An arc's cached middle point turns with its ends. A
+    /// rectangle turned off the quarter turns becomes the polygon of its outline, rounded
+    /// corners kept as arcs. An ellipse's major axis turns the other way, as its rotation is
+    /// measured with Y up.
+    pub fn rotate(&mut self, centre: Vector2I, angle: EdaAngle) {
+        let r = |p: Vector2I| p.rotate_about(centre, angle);
+        match self.kind {
+            ShapeKind::Segment | ShapeKind::Circle => {
+                self.start = r(self.start);
+                self.end = r(self.end);
+            }
+            ShapeKind::Arc => {
+                self.start = r(self.start);
+                self.end = r(self.end);
+                self.arc_mid = r(self.arc_mid);
+            }
+            ShapeKind::Rectangle => {
+                if angle.is_cardinal() {
+                    self.start = r(self.start);
+                    self.end = r(self.end);
+                } else {
+                    // Convert a non-cardinally-rotated rect to a polygon.
+                    self.kind = ShapeKind::Poly;
+                    if let Some(poly) = crate::effective_shape::round_rect_outline(self) {
+                        self.poly = poly;
+                    }
+                    self.poly.rotate(angle, centre);
+                }
+            }
+            ShapeKind::Poly => self.poly.rotate(angle, centre),
+            ShapeKind::Bezier => {
+                self.start = r(self.start);
+                self.end = r(self.end);
+                self.bezier_c1 = r(self.bezier_c1);
+                self.bezier_c2 = r(self.bezier_c2);
+            }
+            ShapeKind::Ellipse | ShapeKind::EllipseArc => {
+                self.ellipse.center = r(self.ellipse.center);
+                self.ellipse.rotation = self.ellipse.rotation - angle;
+            }
+        }
+    }
+
+    /// `PCB_SHAPE::Mirror( centre, direction )` for a shape that isn't in a footprint:
+    /// `EDA_SHAPE::mirror` about the axis `MIRROR_AXIS` gives, which is square to the board,
+    /// so a rectangle stays a rectangle. The layer stays. An arc is set again from its
+    /// mirrored points, which keeps its winding by swapping its ends, and its line endings
+    /// stay with their points.
+    pub fn mirror(&mut self, centre: Vector2I, direction: FlipDirection) {
+        let m = |p: Vector2I| mirror_point(p, centre, direction);
+        match self.kind {
+            ShapeKind::Segment | ShapeKind::Circle | ShapeKind::Rectangle => {
+                self.start = m(self.start);
+                self.end = m(self.end);
+            }
+            ShapeKind::Arc => {
+                let start = m(self.start);
+                self.set_arc_geometry(start, m(self.arc_mid), m(self.end));
+                if self.start != start {
+                    std::mem::swap(&mut self.start_ending, &mut self.end_ending);
+                }
+            }
+            ShapeKind::Poly => self.poly.mirror(centre, direction),
+            ShapeKind::Bezier => {
+                self.start = m(self.start);
+                self.end = m(self.end);
+                self.bezier_c1 = m(self.bezier_c1);
+                self.bezier_c2 = m(self.bezier_c2);
+            }
+            ShapeKind::Ellipse | ShapeKind::EllipseArc => {
+                let e = &mut self.ellipse;
+                let axis_angle = lf_geom::mirror_axis(direction);
+                let old_start = e.start_angle;
+                e.center = m(e.center);
+                e.rotation = EdaAngle(2.0 * axis_angle.0 - e.rotation.0).normalized();
+                // The mirrored parameterisation runs the other way round.
+                e.start_angle = -e.end_angle;
+                e.end_angle = -old_start;
+            }
+        }
+    }
+
+    /// `PCB_SHAPE::Normalize`: a rectangle's start is its top left corner, and a polygon of
+    /// one outline with four sides square to the board becomes that rectangle.
+    pub fn normalize(&mut self) {
+        match self.kind {
+            ShapeKind::Rectangle => self.normalize_rectangle(),
+            ShapeKind::Poly => {
+                if self.poly.outline_count() != 1 {
+                    return;
+                }
+                let outline = self.poly.outline(0);
+                if outline.segment_count() != 4 || !outline.arcs.is_empty() {
+                    return;
+                }
+                let seg = |i: usize| outline.segment(i);
+                let horizontal = |i: usize| seg(i).a.y == seg(i).b.y;
+                let vertical = |i: usize| seg(i).a.x == seg(i).b.x;
+                let corners = |across: usize, down: usize| {
+                    let (a, b) = (seg(across), seg(down));
+                    (
+                        Vector2I::new(a.a.x.min(a.b.x), b.a.y.min(b.b.y)),
+                        Vector2I::new(a.a.x.max(a.b.x), b.a.y.max(b.b.y)),
+                    )
+                };
+                let rect = if horizontal(0) && vertical(1) && horizontal(2) && vertical(3) {
+                    Some(corners(0, 1))
+                } else if vertical(0) && horizontal(1) && vertical(2) && horizontal(3) {
+                    Some(corners(1, 0))
+                } else {
+                    None
+                };
+                if let Some((start, end)) = rect {
+                    self.kind = ShapeKind::Rectangle;
+                    self.start = start;
+                    self.end = end;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// `EDA_SHAPE::SetArcOrSegment`: an arc whose points are on a line is a segment.

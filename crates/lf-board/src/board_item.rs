@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::Move), pcbnew/constraints/pcb_constraint.h (PCB_CONSTRAINT::Move), pcbnew/board_connected_item.h (BOARD_CONNECTED_ITEM::GetNetname, SetNet) @ 717864d
-// Deliberate differences: KiCad's BOARD_ITEM is a class hierarchy dispatched through virtual calls; here it is a closed enum over the item types a board file holds, and items refer to each other by ItemId rather than by pointer. A net is the name of the net an item is on, for the item types that are on one (`BOARD_CONNECTED_ITEM`). `BoardItem::move_by` is each type's `Move` for an item on the board; what an item reaches through other arena items (a footprint's children, a group's or generator's members) moves through `Board::move_items`.
+// Deliberate differences: KiCad's BOARD_ITEM is a class hierarchy dispatched through virtual calls; here it is a closed enum over the item types a board file holds, and items refer to each other by ItemId rather than by pointer. A net is the name of the net an item is on, for the item types that are on one (`BOARD_CONNECTED_ITEM`). `BoardItem::move_by` is each type's `Move` for an item on the board; what an item reaches through other arena items (a footprint's children, a group's or generator's members) moves through `Board::move_items`, and turns, flips and mirrors through `Board::rotate_items`, `flip_items` and `mirror_items`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lf_geom::Vector2I;
@@ -181,6 +181,34 @@ impl BoardItem {
             | BoardItem::Group(_)
             | BoardItem::Constraint(_) => {}
         }
+    }
+
+    /// The points a turn, flip or mirror of an item that isn't in a footprint could put out
+    /// of range: every point its `Move` shifts, and the other two corners of each rectangle
+    /// (a rectangle turned off the quarter turns becomes the polygon of its corners).
+    pub(crate) fn transformed_points(&self) -> Vec<Vector2I> {
+        let mut copy = self.clone();
+        let mut out = Vec::new();
+        copy.moved_points(&mut |p| out.push(*p));
+        let mut corners = |s: &Shape| {
+            if s.kind == crate::ShapeKind::Rectangle {
+                out.push(Vector2I::new(s.start.x, s.end.y));
+                out.push(Vector2I::new(s.end.x, s.start.y));
+            }
+        };
+        match self {
+            BoardItem::Shape(s) => corners(s),
+            BoardItem::TextBox(t) => corners(&t.shape),
+            BoardItem::Table(t) => t.cells.iter().for_each(|c| corners(&c.text_box.shape)),
+            BoardItem::DrillChart(c) => {
+                c.table
+                    .cells
+                    .iter()
+                    .for_each(|c| corners(&c.text_box.shape));
+            }
+            _ => {}
+        }
+        out
     }
 
     /// `BOARD_ITEM::Move`: the type's own `Move`, for an item that isn't in a footprint.

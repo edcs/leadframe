@@ -1,5 +1,5 @@
-// Ported from KiCad: libs/kimath/include/geometry/shape_line_chain.h (SHAPE_LINE_CHAIN::Move), libs/kimath/src/geometry/shape_line_chain.cpp (SHAPE_LINE_CHAIN_BASE::PointInside, Rotate), libs/kimath/include/geometry/shape_poly_set.h, libs/kimath/src/geometry/shape_poly_set.cpp (SHAPE_POLY_SET::Move), libs/kimath/include/geometry/shape_arc.h, libs/kimath/src/geometry/shape_arc.cpp (SHAPE_ARC::Move) @ 717864d
-// Deliberate differences: Data, with only the queries a dimension's knockout needs: `PointInside` with an accuracy of a nanometre or less, and the segments of a chain; no boolean operations, triangulation or hashing. `Rotate` turns the points only, for a chain with no arcs. Arcs are stored as start, mid and end.
+// Ported from KiCad: libs/kimath/include/geometry/shape_line_chain.h (SHAPE_LINE_CHAIN::Move), libs/kimath/src/geometry/shape_line_chain.cpp (SHAPE_LINE_CHAIN_BASE::PointInside, Rotate), libs/kimath/include/geometry/shape_poly_set.h, libs/kimath/src/geometry/shape_poly_set.cpp (SHAPE_POLY_SET::Move, Rotate), libs/kimath/include/geometry/shape_arc.h, libs/kimath/src/geometry/shape_arc.cpp (SHAPE_ARC::Move, Rotate) @ 717864d
+// Deliberate differences: Data, with only the queries a dimension's knockout needs: `PointInside` with an accuracy of a nanometre or less, and the segments of a chain; no boolean operations, triangulation or hashing. Arcs are stored as start, mid and end, so turning one has no centre or angles to work out again.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Line chains and polygon sets as plain data.
@@ -165,10 +165,16 @@ impl ShapeLineChain {
         inside
     }
 
-    /// `Rotate( aAngle, aCenter )` for a chain of plain points.
+    /// `SHAPE_LINE_CHAIN::Rotate( aAngle, aCenter )`: every point, then every arc
+    /// (`SHAPE_ARC::Rotate`).
     pub fn rotate(&mut self, angle: EdaAngle, center: Vector2I) {
         for p in &mut self.points {
             *p = p.rotate_about(center, angle);
+        }
+        for arc in &mut self.arcs {
+            arc.start = arc.start.rotate_about(center, angle);
+            arc.end = arc.end.rotate_about(center, angle);
+            arc.mid = arc.mid.rotate_about(center, angle);
         }
     }
 
@@ -353,6 +359,13 @@ impl ShapePolySet {
     pub fn move_by(&mut self, offset: Vector2I) {
         self.for_each_point_mut(&mut |p| *p = *p + offset);
     }
+
+    /// `SHAPE_POLY_SET::Rotate( aAngle, aCenter )`: every outline and hole.
+    pub fn rotate(&mut self, angle: EdaAngle, center: Vector2I) {
+        for chain in self.polys.iter_mut().flatten() {
+            chain.rotate(angle, center);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -361,6 +374,28 @@ mod tests {
 
     fn v(x: i32, y: i32) -> Vector2I {
         Vector2I::new(x, y)
+    }
+
+    #[test]
+    fn rotating_a_set_turns_its_arcs_with_their_points() {
+        let mut chain = ShapeLineChain::new();
+        chain.append(v(0, 0));
+        chain.append_arc(ShapeArc {
+            start: v(0, 0),
+            mid: v(10, 10),
+            end: v(20, 0),
+            width: 0,
+        });
+        let mut set = ShapePolySet::new();
+        set.add_outline(chain);
+        set.rotate(EdaAngle::ANGLE_90, v(0, 0));
+        let turned = set.outline(0);
+        assert_eq!(turned.points, vec![v(0, 0), v(10, -10), v(0, -20)]);
+        let arc = turned.arcs[0];
+        assert_eq!(
+            (arc.start, arc.mid, arc.end),
+            (v(0, 0), v(10, -10), v(0, -20))
+        );
     }
 
     #[test]

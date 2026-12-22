@@ -65,6 +65,12 @@ pub enum BoardError {
     MoveOutOfRange(ItemId),
     /// The item is a footprint's child, which moves with its footprint, not on its own.
     InFootprint { item: ItemId, footprint: ItemId },
+    /// Turning, flipping or mirroring the item would put one of its points outside the
+    /// coordinate range.
+    TransformOutOfRange(ItemId),
+    /// Flipping or mirroring this reference image would mirror its pixels, and KiCad then
+    /// writes the image again with its own encoder, which this port can't match byte for byte.
+    ImageMirrored(ItemId),
 }
 
 impl fmt::Display for BoardError {
@@ -90,6 +96,14 @@ impl fmt::Display for BoardError {
             BoardError::InFootprint { item, footprint } => write!(
                 f,
                 "item {item} belongs to footprint {footprint} and moves with it"
+            ),
+            BoardError::TransformOutOfRange(id) => write!(
+                f,
+                "turning or flipping item {id} there would put it outside the board's coordinate range"
+            ),
+            BoardError::ImageMirrored(id) => write!(
+                f,
+                "reference image {id} can't be flipped or mirrored: its pixels would have to be mirrored and encoded again"
             ),
             BoardError::UntypedFootprintChild { footprint, kind } => write!(
                 f,

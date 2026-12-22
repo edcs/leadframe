@@ -1475,10 +1475,11 @@ fn board_error(e: &BoardError) -> ApiError {
         BoardError::NotAFootprint(_)
         | BoardError::OutOfRange { .. }
         | BoardError::MoveOutOfRange(_)
+        | BoardError::TransformOutOfRange(_)
         | BoardError::InFootprint { .. } => ApiError::invalid(e.to_string()),
-        BoardError::UntypedFootprintChild { .. } | BoardError::FlipRewritesImage { .. } => {
-            ApiError::unsupported(e.to_string())
-        }
+        BoardError::UntypedFootprintChild { .. }
+        | BoardError::FlipRewritesImage { .. }
+        | BoardError::ImageMirrored(_) => ApiError::unsupported(e.to_string()),
         BoardError::DuplicateId(_) => ApiError::internal(e.to_string()),
     }
 }

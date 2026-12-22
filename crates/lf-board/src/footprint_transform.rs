@@ -108,6 +108,60 @@ impl Board {
         }
     }
 
+    /// Refuses a flip about `centre` that would put the footprint's anchor or a board point
+    /// of one of its children outside the `i32` range, before anything changes. A flip
+    /// mirrors the board, so each board point mirrors about `centre`: top to bottom, and for
+    /// a left-right flip (a top to bottom one, then half a turn) side to side as well. The
+    /// children's library points mirror about the library origin on the way.
+    fn check_flip_in_range(
+        &self,
+        id: &ItemId,
+        transform: &TransformTrs,
+        centre: Vector2I,
+        direction: FlipDirection,
+    ) -> Result<(), BoardError> {
+        let Some(BoardItem::Footprint(fp)) = self.item(id) else {
+            return Err(BoardError::NotAFootprint(*id));
+        };
+        let in_range = |v: f64| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&v.round());
+        let (cx, cy) = (f64::from(centre.x), f64::from(centre.y));
+        let mirrored = |(x, y): (f64, f64)| {
+            // `MIRROR` works out the distance from the centre first.
+            in_range(x - cx)
+                && in_range(y - cy)
+                && in_range(2.0 * cy - y)
+                && (direction == FlipDirection::TopBottom || in_range(2.0 * cx - x))
+        };
+        let anchor = transform.translate;
+        let mut ok = mirrored((f64::from(anchor.x), f64::from(anchor.y)));
+        let mut points = Vec::new();
+        let children = fp
+            .fields
+            .iter()
+            .chain(&fp.drawings)
+            .chain(&fp.pads)
+            .chain(&fp.zones)
+            .chain(&fp.points);
+        for child in children {
+            match self.item(child) {
+                Some(BoardItem::Dimension(dim)) => {
+                    points.extend([dim.start, dim.end, dim.text.text.pos]);
+                }
+                Some(item) => library_points(item, &mut points),
+                None => {}
+            }
+        }
+        for p in &points {
+            ok &= p.y != i32::MIN && p.x != i32::MIN;
+            ok &= mirrored(transform.apply_f64(f64::from(p.x), f64::from(p.y)));
+        }
+        if ok {
+            Ok(())
+        } else {
+            Err(BoardError::OutOfRange { footprint: *id })
+        }
+    }
+
     /// Sets the footprint's transform, then lets each child refresh what it stores from it:
     /// the `OnFootprintTransformed` loop of `SetPosition` and `SetOrientation`.
     ///
@@ -255,6 +309,7 @@ impl Board {
         {
             return Err(BoardError::FlipRewritesImage { footprint: *id });
         }
+        self.check_flip_in_range(id, &transform, centre, direction)?;
         let (pads, zones, points) = match self.item(id) {
             Some(BoardItem::Footprint(fp)) => {
                 (fp.pads.clone(), fp.zones.clone(), fp.points.clone())

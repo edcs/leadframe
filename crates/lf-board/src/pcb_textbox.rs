@@ -1,15 +1,18 @@
-// Ported from KiCad: pcbnew/pcb_textbox.h, pcbnew/pcb_textbox.cpp (PCB_TEXTBOX, Move, GetLegacyTextMargin, Flip, GetTextAngle, GetCornersInSequence, GetDrawPos, Rotate, GetBoundingBox, OnFootprintTransformed for a rectangle), common/eda_shape.cpp (Compare, GetCornersInSequence) @ 717864d
+// Ported from KiCad: pcbnew/pcb_textbox.h, pcbnew/pcb_textbox.cpp (PCB_TEXTBOX, Move, GetLegacyTextMargin, Flip, Mirror, GetTextAngle, GetCornersInSequence, GetDrawPos, Rotate, GetBoundingBox, OnFootprintTransformed for a rectangle), common/eda_shape.cpp (Compare, GetCornersInSequence) @ 717864d
 // Deliberate differences: as for `Shape`, a text box holds the geometry its file gave. Its text angle is the one the file gave; KiCad keeps a separate library-frame copy that equals it at board level. A table cell is a text box in KiCad; the table family adds its own type. A footprint's text box keeps only its library-frame box, so the board-frame box `OnFootprintTransformed` caches is worked out when asked for.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use lf_geom::{EdaAngle, FlipDirection, ShapePolySet, TransformTrs, Vector2I, ki_round};
+use lf_geom::{
+    EdaAngle, FlipDirection, ShapePolySet, TransformTrs, Vector2I, ki_round, mirror_axis,
+    mirror_point,
+};
 
 use crate::eda_text::{EdaText, HorizAlign, VertAlign};
 use crate::pcb_shape::{Shape, ShapeKind};
-use crate::pcb_text::{is_side_specific, reflect_and_turn};
+use crate::pcb_text::{is_side_specific, reflect_and_turn, without_negative_zero};
 use crate::{Kiid, LayerType, PcbLayerId};
 
 /// `PCB_TEXTBOX`: the text box of `gr_text_box`, and of `fp_text_box` inside a footprint.
@@ -251,6 +254,48 @@ impl TextBox {
         self.shape.start = start + delta;
         self.shape.end = end + delta;
         self.text.attributes.angle = (self.text.attributes.angle + angle).normalized();
+    }
+
+    /// `PCB_TEXTBOX::Mirror( centre, direction )` for a box that isn't in a footprint: the
+    /// position and justification are mirrored, but not the text itself. A rectangle slides
+    /// so its centre mirrors (the turn lives in the text angle); a polygon is the drawn box
+    /// already, so its vertices mirror. The text angle reflects.
+    pub fn mirror(&mut self, centre: Vector2I, direction: FlipDirection) {
+        if self.shape.kind == ShapeKind::Rectangle {
+            let (start, end) = (self.shape.start, self.shape.end);
+            let middle = Vector2I::new(
+                start.x.wrapping_add(end.x) / 2,
+                start.y.wrapping_add(end.y) / 2,
+            );
+            let delta = mirror_point(middle, centre, direction) - middle;
+            self.shape.start = start + delta;
+            self.shape.end = end + delta;
+        } else {
+            self.shape.mirror(centre, direction);
+        }
+        // `-EDA_ANGLE( aAxis.B - aAxis.A )`.
+        let axis_angle = -mirror_axis(direction);
+        self.text.attributes.angle =
+            without_negative_zero(EdaAngle(2.0 * axis_angle.0 - self.text.attributes.angle.0));
+        self.text.render_cache = None;
+    }
+
+    /// `PCB_TEXTBOX::Flip` for a box that isn't in a footprint: the box flips as a shape does
+    /// (`PCB_SHAPE::Flip`, which takes it to the other side's layer), then the text angle
+    /// reflects and turns half a turn, and the mirroring changes on a side-specific layer.
+    pub fn flip(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+        layer_type: &impl Fn(PcbLayerId) -> LayerType,
+    ) {
+        self.shape.flip_raw(centre, direction, flip_layer);
+        self.text.attributes.angle = reflect_and_turn(self.text.attributes.angle, direction);
+        if is_side_specific(self.shape.layer, layer_type) {
+            self.text.attributes.mirrored = !self.text.attributes.mirrored;
+        }
+        self.text.render_cache = None;
     }
 
     /// `PCB_TEXTBOX::GetBoundingBox`: the box round the corners, grown by half the border's
