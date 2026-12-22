@@ -700,7 +700,11 @@ fn stage_add(
             }
             NewItem::Kind { kind, properties } => Source::Kind { kind, properties },
         };
-        entries.push(Entry { given, source });
+        entries.push(Entry {
+            given,
+            source,
+            board_zone_names_only: false,
+        });
     }
     let how = Placing {
         create_nets: request.create_nets,
@@ -713,6 +717,9 @@ fn stage_add(
 pub(crate) struct Entry<'a> {
     pub given: String,
     pub source: Source<'a>,
+    /// A named zone's new name avoids only the names of the board's zones, not those given
+    /// earlier in the call, as `ZONE::Duplicate` names a zone that has no commit to look in.
+    pub board_zone_names_only: bool,
 }
 
 /// An item to add: its text, parsed, or a kind to make with properties.
@@ -776,6 +783,8 @@ pub(crate) fn stage_entries(
     }
     // Zone names already taken, read only when a named zone is added.
     let mut zone_names: Option<HashSet<String>> = None;
+    // The board's own zone names, for a zone that looks only at those.
+    let mut board_names: Option<HashSet<String>> = None;
 
     let mut staged = StagedAdd::default();
     let mut cx = Context {
@@ -836,9 +845,18 @@ pub(crate) fn stage_entries(
                     // `placeBoardItems`: a pasted zone doesn't reuse a name already on the board
                     // or handed out earlier in this call (`BOARD::MakeUniqueZoneName`).
                     BoardItem::Zone(zone) if !zone.name.is_empty() => {
-                        let taken = zone_names.get_or_insert_with(|| board_zone_names(cx.board));
-                        zone.name = unique_zone_name(&zone.name, taken);
-                        taken.insert(zone.name.clone());
+                        let on_board =
+                            board_names.get_or_insert_with(|| board_zone_names(cx.board));
+                        let name = if entry.board_zone_names_only {
+                            unique_zone_name(&zone.name, on_board)
+                        } else {
+                            let taken = zone_names.get_or_insert_with(|| on_board.clone());
+                            unique_zone_name(&zone.name, taken)
+                        };
+                        zone_names
+                            .get_or_insert_with(|| on_board.clone())
+                            .insert(name.clone());
+                        zone.name = name;
                     }
                     // As `ItemTree::insert_into`: the board file holds an embedded file's data
                     // once, so a footprint's file of the same name as the board's takes its data.

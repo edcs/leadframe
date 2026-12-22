@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and the locked items `FilterCollectorForLockedItems` takes out of the selection), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints) @ 717864d
-// Deliberate differences: the edit tool drops locked items from the selection and goes on with the rest; here a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the whole call unless it says `include_locked`, so an agent never turns half of what it named. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move; it refuses a locked item without `include_locked`, where KiCad copies it and leaves the copy out of the move; it refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and a lone tuning pattern or via stitch, where KiCad does nothing for them; and a zone inside a duplicated group gets a name no other zone of the board or the call has, where KiCad checks only the board's.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and `FilterCollectorForLockedItems`, after which `RequestSelection` gives an empty selection if it took any item out), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints) @ 717864d
+// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `move_items`, `move_items_to`, `rotate_items`, `flip_items`, `mirror_items` and
@@ -374,6 +374,9 @@ fn duplicated_selection(
         }
         promoted.push((given, owner));
     }
+    for (_, id) in &mut promoted {
+        *id = lf_board::selection::selected_item(board, id);
+    }
     if !include_locked {
         refuse_locked(board, &promoted, frame, "it can't be duplicated")?;
     }
@@ -412,6 +415,7 @@ fn push_texts(
     board: &Board,
     given: &str,
     id: &ItemId,
+    in_group: bool,
     entries: &mut Vec<Entry<'static>>,
     scope: &mut HashSet<lf_board::Kiid>,
 ) -> Result<(), ApiError> {
@@ -421,9 +425,12 @@ fn push_texts(
     let text = lf_pcb_io::item_to_sexpr_in_transport(board, id)
         .map_err(|e| ApiError::internal(format!("{given}: {e}")))?;
     let node = lf_sexpr::parse(&text).map_err(|e| ApiError::internal(format!("{given}: {e}")))?;
+    // `DeepDuplicate` duplicates a member with no commit, so a zone in a group takes a name
+    // only the board's zones don't have.
     entries.push(Entry {
         given: given.to_string(),
         source: Source::Text(node),
+        board_zone_names_only: in_group,
     });
     let uuid_of = |key: &ItemId| {
         board
@@ -446,10 +453,10 @@ fn push_texts(
                 continue;
             }
             Some(BoardItem::Group(_) | BoardItem::Generator(_)) => {
-                push_texts(board, given, member, entries, scope)?;
+                push_texts(board, given, member, true, entries, scope)?;
             }
             Some(inner) => {
-                push_texts(board, given, member, entries, scope)?;
+                push_texts(board, given, member, true, entries, scope)?;
                 // The map pairs a member's children too, so a constraint on a grouped
                 // footprint's pad comes along.
                 for child in Board::referenced_ids(inner) {
@@ -488,7 +495,8 @@ pub fn stage_duplicate(
         matches!(board.item(id), Some(BoardItem::Generator(g)) if g.kind != GeneratorKind::ViaStack)
     }) {
         return Err(ApiError::invalid(
-            "a tuning pattern or via stitch can't be duplicated on its own",
+            "only tuning patterns or via stitches are named (a tuning pattern's track stands for \
+             its pattern), and the editor duplicates none of them without other items",
         ));
     }
 
@@ -515,7 +523,7 @@ pub fn stage_duplicate(
             _ => {}
         }
         tops.push(entries.len());
-        push_texts(board, given, id, &mut entries, &mut scope)?;
+        push_texts(board, given, id, false, &mut entries, &mut scope)?;
     }
     // `CloneFullySelectedConstraints`: a board constraint whose members are all copied is
     // copied too, naming the copies.
@@ -528,7 +536,7 @@ pub fn stage_duplicate(
         };
         if !c.members.is_empty() && c.members.iter().all(|m| scope.contains(&m.item)) {
             let given = format!("the constraint {key}");
-            push_texts(board, &given, key, &mut entries, &mut HashSet::new())?;
+            push_texts(board, &given, key, false, &mut entries, &mut HashSet::new())?;
         }
     }
 

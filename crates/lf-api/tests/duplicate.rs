@@ -493,3 +493,116 @@ fn a_copied_zone_keeps_its_fill_stale() {
     .unwrap();
     assert_eq!(item["fill_stale"], Value::Bool(true), "{item}");
 }
+
+/// A board with a tuning pattern and a text beside it.
+fn tuning(name: &str) -> Workspace {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/tuning_generators_load_save.kicad_pcb");
+    let dir = scratch(name);
+    std::fs::copy(src, dir.join("tuning.kicad_pcb")).unwrap();
+    let mut ws = Workspace::new(dir);
+    run(
+        &mut ws,
+        json!({"command": "open_board", "path": "tuning.kicad_pcb"}),
+    )
+    .unwrap();
+    ws
+}
+
+const PATTERN: &str = "4f22a815-3048-42b3-86fa-eb71720d35ae";
+const PATTERN_TRACK: &str = "23598711-1292-428d-920c-a74be818ad7e";
+const TEXT: &str = "53c1f939-ba9e-4da8-9dfc-8f32e3549f4d";
+
+/// A track of a tuning pattern stands for the pattern, as the editor selects it. A tuning
+/// pattern on its own isn't duplicated (`CanDuplicateSelection`); with another item, it is
+/// copied whole, with a copy of every track.
+#[test]
+fn a_tuning_pattern_track_stands_for_its_pattern() {
+    let mut ws = tuning("tuning_pattern");
+    let before = board(&ws).clone();
+    let generators = |ws: &Workspace| {
+        board(ws)
+            .items()
+            .filter(|(_, i)| matches!(i, BoardItem::Generator(_)))
+            .count()
+    };
+    let e = run(
+        &mut ws,
+        json!({"command": "duplicate_items", "ids": [PATTERN_TRACK]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(e.message.contains("tuning pattern"), "{e:?}");
+    assert!(same(board(&ws), &before), "nothing was copied");
+
+    let members = match board(&ws).item(&key(PATTERN)) {
+        Some(BoardItem::Generator(g)) => g.members.clone(),
+        other => panic!("{other:?}"),
+    };
+    let result = run(
+        &mut ws,
+        json!({"command": "duplicate_items", "ids": [PATTERN_TRACK, TEXT], "dx": 0, "dy": 20}),
+    )
+    .unwrap();
+    let copies = added(&result);
+    assert_eq!(copies.len(), 2, "{result}");
+    assert_eq!(generators(&ws), 2);
+    match board(&ws).item(&copies[0]) {
+        Some(BoardItem::Generator(g)) => {
+            assert_eq!(g.members.len(), members.len());
+            assert!(g.members.iter().all(|m| !members.contains(m)));
+        }
+        other => panic!("the first copy is the pattern: {other:?}"),
+    }
+    match board(&ws).item(&key(PATTERN)) {
+        Some(BoardItem::Generator(g)) => {
+            assert_eq!(g.members, members, "the original is as it was")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Zones copied in a duplicated group look only at the board's zone names, as KiCad's
+/// `DeepDuplicate` names them, so two of one name get the same new name; a zone duplicated on
+/// its own also avoids names given earlier in the call.
+#[test]
+fn zones_in_a_duplicated_group_are_named_as_kicad_names_them() {
+    let zone = |uuid: &str, x: i32| {
+        format!(
+            r#"
+	(zone (net "GND") (layer "F.Cu") (uuid "{uuid}") (name "Pour") (hatch edge 0.5)
+		(connect_pads (clearance 0.5)) (min_thickness 0.25)
+		(fill (thermal_gap 0.5) (thermal_bridge_width 0.5))
+		(polygon (pts (xy {x} 50) (xy {} 50) (xy {} 60) (xy {x} 60))))"#,
+            x + 5,
+            x + 5
+        )
+    };
+    let a = "a0000000-0000-4000-8000-0000000000a1";
+    let b = "a0000000-0000-4000-8000-0000000000a2";
+    let c = "a0000000-0000-4000-8000-0000000000a3";
+    let group = "a0000000-0000-4000-8000-0000000000a4";
+    let extra = format!(
+        "{}{}{}
+	(group \"Pours\" (uuid \"{group}\") (members \"{a}\" \"{b}\"))",
+        zone(a, 180),
+        zone(b, 190),
+        zone(c, 200)
+    );
+    let mut ws = demo_with("zones_in_group", &extra);
+    let result = run(
+        &mut ws,
+        json!({"command": "duplicate_items", "ids": [group, c], "dx": 0, "dy": 20}),
+    )
+    .unwrap();
+    let copies = added(&result);
+    let b2 = board(&ws);
+    let name = |id: &ItemId| match b2.item(id) {
+        Some(BoardItem::Zone(z)) => z.name.clone(),
+        other => panic!("{other:?}"),
+    };
+    let mut in_group: Vec<String> = group_members(b2, &copies[0]).iter().map(name).collect();
+    in_group.sort();
+    assert_eq!(in_group, ["Pour_1", "Pour_1"]);
+    assert_eq!(name(&copies[1]), "Pour_2");
+}
