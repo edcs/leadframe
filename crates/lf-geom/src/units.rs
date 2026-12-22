@@ -141,14 +141,38 @@ fn format_iu_from_float(iu: i32) -> String {
 
 /// Port of `FormatDouble2Str` (common/string_utils.cpp), which the board writer uses for plain
 /// doubles such as ratios and paper sizes: `{:.10g}`, except that a value of magnitude 0.0001
-/// or less is written in fixed notation with 16 decimals and its trailing zeros stripped.
+/// or less is written in fixed notation with 16 decimals and its trailing zeros stripped, and
+/// one at the very top of the range in its shortest form (`{}`), since ten significant digits
+/// would round it past `f64::MAX` and the reader rejects that.
 pub fn format_double(v: f64) -> String {
+    if v.abs() >= 1.7976931345e308 {
+        return format_shortest_exp(v);
+    }
     if v != 0.0 && v.abs() <= 0.0001 {
         let buf = format!("{v:.16}");
         let buf = buf.trim_end_matches('0');
         buf.strip_suffix('.').unwrap_or(buf).to_string()
     } else {
         format_g(v, 10)
+    }
+}
+
+/// fmt's `{}` for a double this large: the shortest digits that read back, in scientific
+/// notation with a signed exponent of at least two digits.
+fn format_shortest_exp(v: f64) -> String {
+    if v.is_infinite() {
+        return if v < 0.0 { "-inf" } else { "inf" }.to_string();
+    }
+    let s = format!("{v:e}");
+    match s.split_once('e') {
+        Some((mantissa, exp)) => {
+            let (sign, digits) = match exp.strip_prefix('-') {
+                Some(d) => ('-', d),
+                None => ('+', exp),
+            };
+            format!("{mantissa}e{sign}{digits:0>2}")
+        }
+        None => s,
     }
 }
 
@@ -293,5 +317,20 @@ mod format_iu_tests {
         for v in values {
             assert_eq!(format_iu(v), format_iu_from_float(v), "{v}");
         }
+    }
+}
+
+#[cfg(test)]
+mod format_double_tests {
+    use super::format_double;
+
+    /// Ten significant digits would round these past `f64::MAX`, so they keep every digit.
+    #[test]
+    fn the_top_of_the_range_writes_in_full() {
+        assert_eq!(format_double(f64::MAX), "1.7976931348623157e+308");
+        assert_eq!(format_double(-f64::MAX), "-1.7976931348623157e+308");
+        assert_eq!(format_double(1.7976931345e308), "1.7976931345e+308");
+        assert_eq!(format_double(1.7976931344e308), "1.797693134e+308");
+        assert_eq!(format_double(0.5), "0.5");
     }
 }
