@@ -246,6 +246,20 @@ impl KicadApi {
         }
     }
 
+    /// Sends one request, with no retry, and says whether KiCad answered busy (`AS_BUSY` or
+    /// `AS_NOT_READY`). Any other failure is an error.
+    pub fn answers_busy(&mut self, message: &Value) -> anyhow::Result<bool> {
+        self.stream.set_read_timeout(Some(REPLY_FOR))?;
+        match self.send(message)? {
+            Reply::Ok(_) => Ok(false),
+            Reply::Retry(_) => Ok(true),
+            Reply::Failed(why) => {
+                let kind = message.get("@type").and_then(Value::as_str).unwrap_or("?");
+                bail!("{kind}: {why} (KiCad {})", self.version)
+            }
+        }
+    }
+
     /// Whether a reply didn't come in time, leaving the connection unusable.
     pub fn is_broken(&self) -> bool {
         self.broken

@@ -105,9 +105,15 @@ holds only what the harness needs, and KiCad fills in the rest with its defaults
 - empty `sym-lib-table`, `fp-lib-table` and `design-block-lib-table`, without which the
   first-run wizard opens and blocks the editor.
 
-An action has 10 s to return. One that opens a dialog or starts an interactive tool doesn't,
-so kicad-refs kills the session and refuses the pair, naming the action. Kicad-refs needs
-`Xvfb` and `pcbnew-nightly` for these pairs, and stops if either is missing.
+Kicad-refs refuses two kinds of action, killing the session and naming the action:
+
+- one that doesn't return within 10 s: a dialog, or a move run inside the request, as paste
+  does;
+- one that returns `RAS_OK` but leaves an interactive tool waiting for the mouse, as
+  duplicate does. After each action kicad-refs asks `GetBoardBoundingBox` once, with no
+  retry, and an `AS_BUSY` answer means a tool is still running.
+
+Kicad-refs needs `Xvfb` and `pcbnew-nightly` for these pairs, and stops if either is missing.
 
 What the editor does through the API, found with this build:
 
@@ -119,7 +125,7 @@ What the editor does through the API, found with this build:
   kept upright (`FOOTPRINT::Rotate`), so `rotate-footprint` picks a footprint whose text ends
   upright, and setting its orientation gives the same file.
 - `common.Interactive.duplicate` returns `RAS_OK` with the copy following the cursor. Until
-  the move ends, KiCad answers every request `AS_BUSY`, `RunAction` with
+  the move ends, KiCad answers `AS_BUSY` to every request that edits or saves, `RunAction` with
   `common.Control.cursorClick` too, so the API can't end it. An Enter key sent to Xvfb through
   XTEST (`libXtst`), with the pointer over the canvas, does end it: the copy lands with its
   position snapped to the grid, R21 at (158.115, 102.235) going to (157.9, 102). Kicad-refs

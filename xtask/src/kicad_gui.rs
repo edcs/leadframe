@@ -29,8 +29,8 @@ pub const PCBNEW: &str = "pcbnew-nightly";
 const XVFB: &str = "Xvfb";
 /// How long the editor gets to open the board.
 const OPEN_FOR: Duration = Duration::from_secs(60);
-/// How long an action may run. One that opens a dialog or starts an interactive tool doesn't
-/// return, and is caught by this.
+/// How long an action may run. One that opens a dialog, or runs a move inside the request (as
+/// paste does), doesn't return, and is caught by this.
 const ACTION_FOR: Duration = Duration::from_secs(10);
 
 /// A board editor on a virtual display, and a connection to its API. Dropping it kills the
@@ -185,8 +185,10 @@ impl KicadGui {
     }
 
     /// Runs one of the editor's actions, such as `pcbnew.InteractiveEdit.rotateCcw`, and fails
-    /// unless KiCad answers `RAS_OK`. An action that doesn't return within 10 s (one that opens
-    /// a dialog or starts an interactive tool) ends the session and is named in the error.
+    /// unless KiCad answers `RAS_OK`. Two kinds of action can't make a pair, and each ends the
+    /// session with an error naming it: one that doesn't return within 10 s (a dialog, or a move
+    /// run inside the request), and one that returns but leaves an interactive tool running,
+    /// which KiCad shows by answering the next request `AS_BUSY`.
     pub fn run_action(&mut self, name: &str) -> anyhow::Result<()> {
         let request = json!({
             "@type": "type.googleapis.com/kiapi.common.commands.RunAction",
@@ -207,7 +209,24 @@ impl KicadGui {
             }
         };
         match reply.get("status").and_then(Value::as_str) {
-            Some("RAS_OK") => Ok(()),
+            Some("RAS_OK") => {
+                // `GetBoardBoundingBox` is read-only and checks whether the editor is busy
+                // (`GetSelection` doesn't). It is asked once, with no retry: a tool waiting for
+                // the mouse stays busy for as long as it waits.
+                let probe = json!({
+                    "@type": "type.googleapis.com/kiapi.board.commands.GetBoardBoundingBox",
+                    "board": self.document,
+                    "mode": "BBBM_ALL_ITEMS",
+                });
+                if self.api().answers_busy(&probe)? {
+                    self.stop();
+                    bail!(
+                        "the action {name} started an interactive tool, which waits for the \
+                         mouse and leaves KiCad busy, so the pair can't be made with it"
+                    );
+                }
+                Ok(())
+            }
             status => bail!(
                 "the action {name} gave {}: {}",
                 status.unwrap_or("no status"),
