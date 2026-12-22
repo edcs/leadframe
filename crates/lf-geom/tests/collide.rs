@@ -402,7 +402,8 @@ fn arc3(start: (i32, i32), mid: (i32, i32), end: (i32, i32), width: i32) -> Shap
 
 #[test]
 fn an_arc_of_enormous_radius_is_measured_along_its_chords() {
-    // The radius passes half the `int` range, where KiCad tests the arc's own chords.
+    // The radius passes half the `int` range, where KiCad tests the arc's own chords. The
+    // track ends about 5.4 mm from the arc's start, further than the two strokes reach.
     let arc = arc3(
         (2_694_025, 1_399_405),
         (49_860, 1_747_874),
@@ -410,7 +411,9 @@ fn an_arc_of_enormous_radius_is_measured_along_its_chords() {
         1_026_218,
     );
     let track = segment((9_890_278, 4_721_548), (7_471_184, 3_821_477), 1_608_616);
-    assert!(both_ways(&arc, &track));
+    assert!(!both_ways(&arc, &track));
+    let near = segment((9_890_278, 4_721_548), (3_500_000, 1_600_000), 1_608_616);
+    assert!(both_ways(&arc, &near));
 
     let flat = arc3(
         (0, -200_000_000),
