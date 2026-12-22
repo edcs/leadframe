@@ -5,7 +5,7 @@
 //
 // Ported from KiCad: pcbnew/tools/pcb_viewer_tools.cpp (MeasureTool: Shift turns anchor snap
 // off and sets the angle snap), include/preview_items/two_point_geom_manager.h (SetEnd),
-// libs/kimath/include/geometry/geometry_utils.h (GetVectorSnapped45) @ 2608f6001b
+// libs/kimath/include/geometry/geometry_utils.h (GetVectorSnapped45) @ 717864d
 // Deliberate differences: no grid snap; the second click takes the same constrained end the
 // pointer shows, where KiCad's keeps the last motion's end.
 import { get, writable, type Readable } from 'svelte/store';

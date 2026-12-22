@@ -1,4 +1,4 @@
-// Ported from KiCad: common/bitmap_base.cpp (BITMAP_BASE::ReadImageFile, SetImage) @ 2608f6001b
+// Ported from KiCad: common/bitmap_base.cpp (BITMAP_BASE::ReadImageFile, SetImage) @ 717864d
 // Deliberate differences: images are decoded with the `image` crate, which reads PNG and JPEG only, where KiCad reads every format wxWidgets does, and KiCad refuses to load a board whose image won't read. Here an image that won't decode, in another format, or past `limits()` (16384 pixels a side, 128 MiB of decoded pixels, checked against the header's size before decoding and by the decoder) gives the label of a stand-in instead. Pixels are shrunk once, at decode, to at most 2048 on the longer side (WebGL2's smallest maximum texture size), with nearest-neighbour sampling, where KiCad keeps them whole and its GAL caches a texture at full size. Whether an image decodes is cached by a hash of its bytes, so the query core asks once per image.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

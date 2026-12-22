@@ -1,4 +1,4 @@
-// Ported from KiCad: common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles, ClearEmbeddedFonts), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (the embedded files and fonts at the end of format( const BOARD* ), FormatBoardToFormatter) @ 2608f6001b
+// Ported from KiCad: common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles, ClearEmbeddedFonts), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (the embedded files and fonts at the end of format( const BOARD* ), FormatBoardToFormatter) @ 717864d
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A board whose fonts are to be embedded keeps the font files it holds, where KiCad first adds the font files its text uses (`BOARD::EmbedFonts`), which needs the fonts the text names, and they aren't loaded here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

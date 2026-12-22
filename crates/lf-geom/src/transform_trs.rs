@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/src/geometry/transform_trs.cpp, libs/kimath/include/geometry/transform_trs.h, libs/kimath/src/trigo.cpp (RotatePoint( double*, double*, const EDA_ANGLE& )) @ 2608f6001b
+// Ported from KiCad: libs/kimath/src/geometry/transform_trs.cpp, libs/kimath/include/geometry/transform_trs.h, libs/kimath/src/trigo.cpp (RotatePoint( double*, double*, const EDA_ANGLE& )) @ 717864d
 // Deliberate differences: `RescaleAround` is left out; nothing in a board file needs it. A point in doubles is a plain `(f64, f64)` pair, as Leadframe has no VECTOR2D.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

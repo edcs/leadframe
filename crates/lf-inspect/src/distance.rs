@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/src/geometry/shape_collide.cpp, libs/kimath/src/geometry/shape_segment.cpp, libs/kimath/src/geometry/shape_arc.cpp, libs/kimath/src/geometry/shape_line_chain.cpp (Collide, read as an exact minimum distance) @ 2608f6001b
+// Ported from KiCad: libs/kimath/src/geometry/shape_collide.cpp, libs/kimath/src/geometry/shape_segment.cpp, libs/kimath/src/geometry/shape_arc.cpp, libs/kimath/src/geometry/shape_line_chain.cpp (Collide, read as an exact minimum distance) @ 717864d
 // Deliberate differences: KiCad's `Collide` answers whether two shapes come within an integer clearance and reports the distance it found in whole nanometres; this computes the least distance itself, in `f64` nanometres, from closed forms for every pair of points, segments and arcs, so it is exact to well under a nanometre. A filled shape's inside is read even-odd over its rings, with an arc in a ring bounding it exactly (the ring of chords, toggled by each arc's circular segment). An arc's sweep is widened by `SWEEP_EPS` radians at each end, so curves that meet exactly at an arc's end give exactly 0.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

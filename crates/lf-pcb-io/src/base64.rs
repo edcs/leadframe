@@ -1,4 +1,4 @@
-// Ported from KiCad: wxWidgets wxBase64Encode and wxBase64Decode (wx/base64.h), as common/io/kicad/kicad_io_utils.cpp (FormatStreamData) and the board parser use them @ 2608f6001b
+// Ported from KiCad: wxWidgets wxBase64Encode and wxBase64Decode (wx/base64.h), as common/io/kicad/kicad_io_utils.cpp (FormatStreamData) and the board parser use them @ 717864d
 // Deliberate differences: the decoder is wxBase64DecodeMode_Strict: it refuses any byte that is not in the alphabet, and padding anywhere but the end. It returns `None` where wxWidgets returns an empty buffer.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

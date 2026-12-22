@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_drill_map.h, pcbnew/pcb_drill_map.cpp (PCB_DRILL_MAP, Move, Rotate, Flip, GetSymbolExtent, HitTest's marks, GetSpanChoice, SetSpanChoice), pcbnew/board.cpp (RefreshDrillSymbolLayers's placements, ExpandBoundingBoxForDrillSymbols), board_tables/generated_table_schema.cpp (DocumentationLayers) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_drill_map.h, pcbnew/pcb_drill_map.cpp (PCB_DRILL_MAP, Move, Rotate, Flip, GetSymbolExtent, HitTest's marks, GetSpanChoice, SetSpanChoice), pcbnew/board.cpp (RefreshDrillSymbolLayers's placements, ExpandBoundingBoxForDrillSymbols), board_tables/generated_table_schema.cpp (DocumentationLayers) @ 717864d
 // Deliberate differences: a drill map keeps what its file holds; the board it measures its marks from is passed in, where KiCad's map holds a pointer to it, and no cache is kept. A map is hit on its marks here; the outline it draws, which it is hit on too, is the inspector's (`lf-inspect`), as is the board outline that needs. The symbol size a map starts from is the default drill symbol profile's, as KiCad has it for a map with no board yet.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

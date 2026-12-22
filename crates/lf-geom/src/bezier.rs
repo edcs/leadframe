@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/include/bezier_curves.h (BEZIER<double>: PointAt, Split, SubCurve), libs/kimath/src/bezier_curves.cpp (BEZIER_POLY: GetPoly, isFlat, isNaN, eval, getQuadPoly, getCubicPoly, cubicParabolicApprox, recursiveSegmentation, subdivide, numberOfInflectionPoints, findInflectionPoints, thirdControlPointDeviation, approx_int, approx_inv_int) @ 2608f6001b
+// Ported from KiCad: libs/kimath/include/bezier_curves.h (BEZIER<double>: PointAt, Split, SubCurve), libs/kimath/src/bezier_curves.cpp (BEZIER_POLY: GetPoly, isFlat, isNaN, eval, getQuadPoly, getCubicPoly, cubicParabolicApprox, recursiveSegmentation, subdivide, numberOfInflectionPoints, findInflectionPoints, thirdControlPointDeviation, approx_int, approx_inv_int) @ 717864d
 // Deliberate differences: only the points, not the class around them, and `BEZIER` is `double` only. A `double` cast to `int` (the segment count of a quadratic) saturates where the C++ leaves it undefined, and a NaN gives 0. The debug trace is dropped.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

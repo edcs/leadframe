@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_GENERATOR* )) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_GENERATOR* )) @ 717864d
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A generator without a UUID in the file writes none.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

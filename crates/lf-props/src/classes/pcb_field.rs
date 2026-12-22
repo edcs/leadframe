@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_field.cpp (PCB_FIELD_DESC) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_field.cpp (PCB_FIELD_DESC) @ 717864d
 // Deliberate differences: a field's only property of its own, `Name`, is hidden from KiCad's panel and so waits with the other hidden ones (see desc_pending.toml); `Hyperlink` and `Color` are masked.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

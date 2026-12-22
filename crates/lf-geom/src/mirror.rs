@@ -1,4 +1,4 @@
-// Ported from KiCad: include/core/mirror.h (FLIP_DIRECTION, MIRRORVAL, MIRROR, MIRROR_AXIS), libs/kimath/src/geometry/shape_line_chain.cpp (SHAPE_LINE_CHAIN::Mirror( const VECTOR2I&, FLIP_DIRECTION )), libs/kimath/src/geometry/shape_arc.cpp (SHAPE_ARC::Mirror( const VECTOR2I&, FLIP_DIRECTION )), libs/kimath/src/geometry/shape_poly_set.cpp (SHAPE_POLY_SET::Mirror( const VECTOR2I&, FLIP_DIRECTION )) @ 2608f6001b
+// Ported from KiCad: include/core/mirror.h (FLIP_DIRECTION, MIRRORVAL, MIRROR, MIRROR_AXIS), libs/kimath/src/geometry/shape_line_chain.cpp (SHAPE_LINE_CHAIN::Mirror( const VECTOR2I&, FLIP_DIRECTION )), libs/kimath/src/geometry/shape_arc.cpp (SHAPE_ARC::Mirror( const VECTOR2I&, FLIP_DIRECTION )), libs/kimath/src/geometry/shape_poly_set.cpp (SHAPE_POLY_SET::Mirror( const VECTOR2I&, FLIP_DIRECTION )) @ 717864d
 // Deliberate differences: an arc keeps its three points and no cached centre, so `update_values` has nothing to refresh, and a polygon set keeps no triangulation to cache again.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

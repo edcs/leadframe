@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/src/geometry/shape_ellipse.cpp (SHAPE_ELLIPSE constructors, normalize, updateCache, ConvertToPolyline, sweepRange, isAngleInSweep, BBox, subdivideEllipseArc) @ 2608f6001b
+// Ported from KiCad: libs/kimath/src/geometry/shape_ellipse.cpp (SHAPE_ELLIPSE constructors, normalize, updateCache, ConvertToPolyline, sweepRange, isAngleInSweep, BBox, subdivideEllipseArc) @ 717864d
 // Deliberate differences: only what builds the polyline and the box. The ellipse holds its centre, radii and angles, and the sine and cosine of its rotation as `updateCache` keeps them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

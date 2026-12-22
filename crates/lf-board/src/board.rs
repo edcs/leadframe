@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/board.h @ 2608f6001b
+// Ported from KiCad: pcbnew/board.h @ 717864d
 // Deliberate differences: KiCad's BOARD sorts its items into typed containers (footprints, drawings, tracks, zones and so on) and rebuilds the file order when it writes. This Board keeps its top-level children in one list in file order, each one a typed item in the arena or a raw node not typed yet; the writer applies KiCad's ordering. The board-level settings (general, paper, title block, layers, setup, properties, variants and nets) are fields of the board, not children, because KiCad writes them from the BOARD object rather than from items.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

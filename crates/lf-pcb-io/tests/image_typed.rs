@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_reference_image_load.cpp (ReferenceImageLoading, ReferenceImageFlipLayer, ReferenceImagePpiScaleMigration) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/test_reference_image_load.cpp (ReferenceImageLoading, ReferenceImageFlipLayer, ReferenceImagePpiScaleMigration) @ 717864d
 // Deliberate differences: the KiCad cases read the corpus board or build an image in memory and check the decoded raster; these check what the model keeps (position, lock, scale, layer) and the file text. Not ported: the pixel size of ReferenceImageLoading (the model keeps the file's bytes, not the raster), and ReferenceImageRotateTransformOrigin and ReferenceImageStoresRotation (the transform origin offset and the bounding box are for drawing and aren't kept).
 // SPDX-License-Identifier: GPL-3.0-or-later
 

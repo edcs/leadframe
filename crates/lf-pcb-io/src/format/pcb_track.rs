@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_TRACK* ), isDefaultTeardropParameters, formatTeardropParameters), common/io/kicad/kicad_io_utils.cpp (FormatBool, FormatOptBool) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_TRACK* ), isDefaultTeardropParameters, formatTeardropParameters), common/io/kicad/kicad_io_utils.cpp (FormatBool, FormatOptBool) @ 717864d
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Without a board (an item on its own, as on the clipboard) a via is written as if the board had the full 32 copper layers, where KiCad refuses a via with no parent. The via's drill from the net class reads the board's default class. Text for a replica (`write_board_transport`) writes a via with no drill of its own without one, and its zone-layer overrides as `(transport_zone_layers ...)` in place of `zone_layer_connections`; a save writes neither.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

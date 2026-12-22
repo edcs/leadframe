@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_DIMENSION_BASE* ): the shapes) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_DIMENSION_BASE* ): the shapes) @ 717864d
 // Deliberate differences: the shapes come from `lf_board::pcb_dimension_update::dimension_drawing`, worked out each time the dimension is drawn rather than stored on it. The text is the `text` module's, as stored in the file. A segment draws as a stroke with round ends and a circle as a ring, both of the dimension's line thickness; a thickness of zero draws a one-pixel hairline, as the GAL does, and the outline display mode isn't ported. The locked and constraint shadows aren't drawn.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

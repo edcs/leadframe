@@ -1,4 +1,4 @@
-// Ported from KiCad: none (Leadframe's triangle meshes; KiCad's OpenGL GAL draws segments, circles and arcs with shaders, and triangulates polygons with its own code); the least stroke width from common/gal/graphics_abstraction_layer.cpp (GAL::SetMinLineWidth) and common/gal/shaders/kicad_vert.glsl (u_minLinePixelWidth, a zero line width drawn a pixel wide) @ 2608f6001b
+// Ported from KiCad: none (Leadframe's triangle meshes; KiCad's OpenGL GAL draws segments, circles and arcs with shaders, and triangulates polygons with its own code); the least stroke width from common/gal/graphics_abstraction_layer.cpp (GAL::SetMinLineWidth) and common/gal/shaders/kicad_vert.glsl (u_minLinePixelWidth, a zero line width drawn a pixel wide) @ 717864d
 // Deliberate differences: a stroke vertex carries its offset from the centre line and the shader pushes it out to half a pixel, where the GAL's shaders rebuild each line from its centre, width and pixel size and round it to whole pixels. A zero-width stroke is tessellated one nanometre wide and widened from there.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

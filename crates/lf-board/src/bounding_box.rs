@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pad.cpp (PAD::GetBoundingBox, PAD::BuildEffectiveShapes), pcbnew/pcb_track.cpp (PCB_TRACK::GetBoundingBox, PCB_VIA::GetBoundingBox, PCB_VIA::IsGhostLayer), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetBoundingBox), common/eda_shape.cpp (EDA_SHAPE::getBoundingBox, computeArcBBox, GetLineEndingsBoundingBox) @ 2608f6001b
+// Ported from KiCad: pcbnew/pad.cpp (PAD::GetBoundingBox, PAD::BuildEffectiveShapes), pcbnew/pcb_track.cpp (PCB_TRACK::GetBoundingBox, PCB_VIA::GetBoundingBox, PCB_VIA::IsGhostLayer), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetBoundingBox), common/eda_shape.cpp (EDA_SHAPE::getBoundingBox, computeArcBBox, GetLineEndingsBoundingBox) @ 717864d
 // Deliberate differences: edges are worked in 64 bits, and one past the coordinate range stops at its end, where the C++ wraps or clamps its size. A polygon with no outline has no box, where KiCad gives an empty one at the origin.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

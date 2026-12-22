@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_footprint_transform_sync.cpp (a table in a rotated footprint survives a save and load) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/test_footprint_transform_sync.cpp (a table in a rotated footprint survives a save and load) @ 717864d
 // Deliberate differences: the KiCad case builds the table in memory and saves it through its test helpers; this builds the file text, and turns the footprint with the board operations. The cell address case lives with the table model.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

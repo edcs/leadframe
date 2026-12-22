@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_TEXT, parsePCB_TEXT_effects) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_TEXT, parsePCB_TEXT_effects) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Inside a footprint the `at` values are returned as written, because placing them needs the footprint's transform; the footprint parser does that, and turns a hidden `fp_text` into a field. The type word of an `fp_text` is returned beside the text.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

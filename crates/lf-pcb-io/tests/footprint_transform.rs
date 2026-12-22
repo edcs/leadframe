@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_footprint_transform_sync.cpp (DefaultIsIdentity, SetPositionUpdatesTransform, SetOrientationUpdatesTransform, MoveUpdatesTransform, RotateUpdatesTransform, PadPrimitiveFlipStaysPadLocal), qa/tests/pcbnew/test_board_item.cpp (Issue23234_CustomPadstackFlip) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/test_footprint_transform_sync.cpp (DefaultIsIdentity, SetPositionUpdatesTransform, SetOrientationUpdatesTransform, MoveUpdatesTransform, RotateUpdatesTransform, PadPrimitiveFlipStaysPadLocal), qa/tests/pcbnew/test_board_item.cpp (Issue23234_CustomPadstackFlip) @ 717864d
 // Deliberate differences: the footprint's transform is the only place its position and orientation are kept, so "the transform matches the legacy fields" becomes "the transform holds what was set". The other tests here check a demo board's footprint against values worked out from FOOTPRINT::SetPosition, SetOrientation, Rotate and Flip. The flip tests start from file text rather than items built in code.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/constraints/pcb_constraint.cpp (PCB_CONSTRAINT_DESC), pcbnew/constraints/pcb_constraint.h (SetDriving, IsDriving) @ 2608f6001b
+// Ported from KiCad: pcbnew/constraints/pcb_constraint.cpp (PCB_CONSTRAINT_DESC), pcbnew/constraints/pcb_constraint.h (SetDriving, IsDriving) @ 717864d
 // Deliberate differences: none. KiCad masks every `BOARD_ITEM` property, so `Driving` is all a constraint shows; its type and value are no longer listed, as KiCad doesn't list them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

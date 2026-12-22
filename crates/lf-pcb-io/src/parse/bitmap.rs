@@ -1,4 +1,4 @@
-// Ported from KiCad: common/bitmap_base.cpp (BITMAP_BASE::updatePPI, GetLegacyPPI, ReadImageFile, SetImage) @ 2608f6001b
+// Ported from KiCad: common/bitmap_base.cpp (BITMAP_BASE::updatePPI, GetLegacyPPI, ReadImageFile, SetImage) @ 717864d
 // Deliberate differences: KiCad hands the bytes to wxWidgets, which decodes the whole image. This reads only what the board needs of it: that the bytes are a PNG or a JPEG with a size, and the pixel density the file declares (the `pHYs` chunk of a PNG, the density of a JFIF header), which wxWidgets turns into the resolution options `updatePPI` reads. Another image format is refused, where wxWidgets would read it; a PNG whose chunks fail their checksum is not refused.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_group.cpp (PCB_GROUP::Move), pcbnew/pcb_generator.cpp (PCB_GENERATOR::Move), pcbnew/footprint.cpp (FOOTPRINT::Move) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_group.cpp (PCB_GROUP::Move), pcbnew/pcb_generator.cpp (PCB_GENERATOR::Move), pcbnew/footprint.cpp (FOOTPRINT::Move) @ 717864d
 // Deliberate differences: the items to move are given by key, and a group's or generator's members are found through the board, where KiCad's group holds pointers and moves them as it goes. Each item moves once however many times it is named, directly or through nested groups. A move that would put any point outside the coordinate range is refused before anything changes, where most of KiCad's `Move` functions don't check. A footprint's child is refused: it moves with its footprint.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseOutlinePoints, parseXY, parseMaybeAbsentBool, parseNet, parseCustomProperty, parseBoardItemLayer, parseBoardItemLayersAsMask, lookUpLayer, lookUpLayerSet, init (the layer masks), parseMargins) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseOutlinePoints, parseXY, parseMaybeAbsentBool, parseNet, parseCustomProperty, parseBoardItemLayer, parseBoardItemLayersAsMask, lookUpLayer, lookUpLayerSet, init (the layer masks), parseMargins) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A net named by an item is recorded in the read context and the reader adds it to the board, where KiCad adds it to the board it holds while parsing. A polygon's arc is stored as the three points it was written with, not as the polyline `SHAPE_LINE_CHAIN::Append( SHAPE_ARC )` makes of it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

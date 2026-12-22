@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_SHAPE) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_SHAPE) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A shape holds the values the file gave, which are the library-frame values inside a footprint: the work that bakes them into the board frame (`OverrideLibCoords`, `RebakeFromLib`, the stroke width scale) belongs to the footprint family. A bezier curve's flattened points and an ellipse's computed end points are derived data and aren't built. `gr_bbox` and `gr_vector` are read as `gr_rect` and `gr_line`, as KiCad does, though the board reader only sends it the heads `parseBOARD_unchecked` hands to this function.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

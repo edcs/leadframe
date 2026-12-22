@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_textbox.cpp (PCB_TEXTBOX_DESC, SetBorderEnabled, IsBorderEnabled, SetBorderWidth, GetBorderWidth, SetLineStyle), pcbnew/pcb_textbox.h (SetMarginLeft and the other margins), common/eda_shape.cpp (GetLineStyle) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_textbox.cpp (PCB_TEXTBOX_DESC, SetBorderEnabled, IsBorderEnabled, SetBorderWidth, GetBorderWidth, SetLineStyle), pcbnew/pcb_textbox.h (SetMarginLeft and the other margins), common/eda_shape.cpp (GetLineStyle) @ 717864d
 // Deliberate differences: the border is the box's stroke, as in KiCad, so `Border Style` and `Border Width` are the shape's `Line Style` and `Line Width` under their own names (in a footprint, as library-frame values). A text box takes a net property from `BOARD_CONNECTED_ITEM` that KiCad shows and no net can be set on. `Knockout` is `PCB_TEXT`'s property registered again for the box.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_track.cpp (PCB_TRACK::GetLayerSet, PCB_TRACK::GetSolderMaskExpansion, PCB_VIA::GetSolderMaskExpansion, PCB_VIA::IsTented, PCB_VIA::GetLayerSet), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetLayerSet, PCB_SHAPE::GetSolderMaskExpansion), include/layer_ids.h (IsSolderMaskLayer) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_track.cpp (PCB_TRACK::GetLayerSet, PCB_TRACK::GetSolderMaskExpansion, PCB_VIA::GetSolderMaskExpansion, PCB_VIA::IsTented, PCB_VIA::GetLayerSet), pcbnew/pcb_shape.cpp (PCB_SHAPE::GetLayerSet, PCB_SHAPE::GetSolderMaskExpansion), include/layer_ids.h (IsSolderMaskLayer) @ 717864d
 // Deliberate differences: no DRC rules are evaluated, which a board file alone doesn't carry, so a rule that sets the expansion isn't seen. An item is taken to be on a board. A pad's expansion is `pad_shape::solder_mask_expansion`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

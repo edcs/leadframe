@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseBOARD_unchecked, parseDIMENSION), pcbnew/board.cpp (BOARD::cmp_drawings) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseBOARD_unchecked, parseDIMENSION), pcbnew/board.cpp (BOARD::cmp_drawings) @ 717864d
 // Deliberate differences: KiCad has no raw nodes; it parses every top-level token into an item or fails. Here a top-level node of a family that isn't typed yet stays a raw node, and this module says where the writer files it: which container parseBOARD_unchecked would add it to, and its KICAD_T where that is the first sort key of the container's comparator.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

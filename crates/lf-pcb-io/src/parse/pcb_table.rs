@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_TABLE, parseTableBody, parseTableBodyToken, parsePCB_TABLECELL) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_TABLE, parseTableBody, parseTableBodyToken, parsePCB_TABLECELL) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A cell is a text box read as `parseTextBoxContent` reads one, and its text is as the file gave it, relative to the footprint inside one, as for a text box. `parseTableBodyToken` is shared with the drill chart, which takes the table body without its identity, so it is here as `parse_table_body_token`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

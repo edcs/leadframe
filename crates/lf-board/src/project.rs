@@ -1,4 +1,4 @@
-// Ported from KiCad: common/project/project_file.cpp, common/project/net_settings.cpp, pcbnew/netclass.h @ 2608f6001b
+// Ported from KiCad: common/project/project_file.cpp, common/project/net_settings.cpp, pcbnew/netclass.h @ 717864d
 // Deliberate differences: only the parts of a project file a board needs are modelled. Lengths are in internal units (the file gives millimetres). Nothing writes a project file.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

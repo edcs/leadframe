@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PAD* ), unbakeSize, unbakeSizeUniform) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PAD* ), unbakeSize, unbakeSizeUniform) @ 717864d
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. The pad's footprint is passed as its transform (`None` for a pad on its own), as the pad doesn't point at its footprint. Pad nets are always written, as the board writer does (`CTL_OMIT_PAD_NETS` is for footprint libraries). A polygon primitive with fewer than three points is left out: KiCad prints its width and fill with no opening `(gr_poly`, which unbalances the file. Text for a replica (`write_board_transport`) adds `(transport_lib_at x y angle)`, the library position and angle as held, and `(transport_zone_layers ...)`, every zone-layer override, in place of `zone_layer_connections`: neither is KiCad's, and a save writes neither.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

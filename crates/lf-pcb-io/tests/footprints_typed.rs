@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_footprint_load_save.cpp (FootprintFieldLockRoundTrip, FootprintUserFieldKeepsAutoThickness, LegacyFootprintPropertyTakesBoardDefaults) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/test_footprint_load_save.cpp (FootprintFieldLockRoundTrip, FootprintUserFieldKeepsAutoThickness, LegacyFootprintPropertyTakesBoardDefaults) @ 717864d
 // Deliberate differences: the KiCad tests build a FOOTPRINT, save it and load it back; these start from the file text, check the typed items of the board model, and save and load through the reader and writer.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

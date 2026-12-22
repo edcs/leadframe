@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/include/geometry/circle.h, libs/kimath/src/geometry/circle.cpp (Contains, Intersect( const SEG& ), IntersectLine, NearestPoint, FurthestPoint, Intersect( const CIRCLE& )), libs/kimath/include/geometry/shape_circle.h (Collide( SEG )), libs/kimath/include/geometry/shape.h (MIN_PRECISION_IU) @ 2608f6001b
+// Ported from KiCad: libs/kimath/include/geometry/circle.h, libs/kimath/src/geometry/circle.cpp (Contains, Intersect( const SEG& ), IntersectLine, NearestPoint, FurthestPoint, Intersect( const CIRCLE& )), libs/kimath/include/geometry/shape_circle.h (Collide( SEG )), libs/kimath/include/geometry/shape.h (MIN_PRECISION_IU) @ 717864d
 // Deliberate differences: only the queries a dimension's leader needs. `Contains` is the non-const overload, which compares the rounded distance from the centre with the radius. `Collide( SEG )` is the clearance-0 test, and `Intersect( CIRCLE )` works its sums in 128 bits.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_DIMENSION_BASE* ), and format( const PCB_TEXT* ) as it writes a dimension's text) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_DIMENSION_BASE* ), and format( const PCB_TEXT* ) as it writes a dimension's text) @ 717864d
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A dimension without a UUID writes none, where KiCad writes the one it made up. The dimension and its text share one UUID, as they do in KiCad, where the text is the dimension.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

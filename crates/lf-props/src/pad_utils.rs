@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pad_utils.cpp (checkPadLayer, CheckPad, GetPadAttributeString), pcbnew/drc/drc_item.cpp (ConvertPadCheckToDrcCode: which checks are errors) @ 2608f6001b
+// Ported from KiCad: pcbnew/pad_utils.cpp (checkPadLayer, CheckPad, GetPadAttributeString), pcbnew/drc/drc_item.cpp (ConvertPadCheckToDrcCode: which checks are errors) @ 717864d
 // Deliberate differences: `check_pad` runs the errors only, for the command to call once per pad, as the pad dialog does on OK, and leaves out the warnings, which never refuse. Of the errors, "custom pad shape must resolve to a single polygon" isn't checked, as Leadframe doesn't merge a custom pad's primitives into one polygon, and the trapezoid check compares the library-frame delta with the library-frame size. Messages are in millimetres always, the API's unit, where KiCad words them in the user's units, and each message several layers share is given once, where the dialog repeats it per layer.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

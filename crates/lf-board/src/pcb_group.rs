@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_group.h, pcbnew/pcb_group.cpp (PCB_GROUP), common/lib_id.cpp (LIB_ID::Parse without fixing, LIB_ID::Format, IsValid), common/eda_group.cpp (EDA_GROUP::AddItem) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_group.h, pcbnew/pcb_group.cpp (PCB_GROUP), common/lib_id.cpp (LIB_ID::Parse without fixing, LIB_ID::Format, IsValid), common/eda_group.cpp (EDA_GROUP::AddItem) @ 717864d
 // Deliberate differences: a group lists its members by the UUID the file gave them, and finds the items through the board when it needs to, where KiCad holds pointers. A member that no item answers to is dropped when the file is read, as `resolveGroups` does, and again when the group is written for a board, as `format( const PCB_GROUP* )` does.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

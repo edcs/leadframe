@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_plot_params.cpp (PCB_PLOT_PARAMS_PARSER::Parse, parseBool, parseInt, parseDouble, remapLegacyLayerLSET, LEGACY_PCB_LAYER_ID) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_plot_params.cpp (PCB_PLOT_PARAMS_PARSER::Parse, parseBool, parseInt, parseDouble, remapLegacyLayerLSET, LEGACY_PCB_LAYER_ID) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children" and an unknown parameter is skipped by ignoring its node. A value that isn't in a list of its own (a bare word where `(name value)` should be) is an error here; KiCad's lexer would take it as a parameter name. A legacy `layerselection` is remapped through the legacy layer table as in KiCad.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/core/include/core/union_find.h (KI_UNION_FIND) @ 2608f6001b
+// Ported from KiCad: libs/core/include/core/union_find.h (KI_UNION_FIND) @ 717864d
 // Deliberate differences: it isn't shared between threads, so its parents aren't atomic and no link is ever lost to another thread. `Reset`, `Size` and `Find`, which nothing calls, aren't here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

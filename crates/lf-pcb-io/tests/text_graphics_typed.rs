@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_issue25650_collinear_arc.cpp, qa/tests/pcbnew/test_issue25074_odb_knockout_textbox.cpp (the loading half) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/test_issue25650_collinear_arc.cpp, qa/tests/pcbnew/test_issue25074_odb_knockout_textbox.cpp (the loading half) @ 717864d
 // Deliberate differences: the KiCad tests check a loaded BOARD; these check the typed items of the board model and what the writer gives back.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: common/embedded_files.cpp (ParseEmbedded, DecompressAndDecode, WriteEmbeddedFiles) and pcbnew/board.cpp (FixupEmbeddedData) @ 2608f6001b
+// Ported from KiCad: common/embedded_files.cpp (ParseEmbedded, DecompressAndDecode, WriteEmbeddedFiles) and pcbnew/board.cpp (FixupEmbeddedData) @ 717864d
 // Deliberate differences: the files are the ones the corpus holds, so the checksums are KiCad's. Nothing here compresses data, so a file whose data doesn't decode stands in for a corrupt one.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

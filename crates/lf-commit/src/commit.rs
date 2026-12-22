@@ -1,4 +1,4 @@
-// Ported from KiCad: common/commit.cpp, pcbnew/board_commit.cpp @ 2608f6001b
+// Ported from KiCad: common/commit.cpp, pcbnew/board_commit.cpp @ 717864d
 // Deliberate differences: COMMIT stages items by pointer and BOARD_COMMIT pushes them through the editor frame, the view and the connectivity; here a commit is a list of before and after states of arena items, applied to the board model alone. KiCad's undo list (PICKED_ITEMS_LIST) becomes the inverse commit. A footprint's pads and children are changes of their own, as the arena holds them as separate items.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

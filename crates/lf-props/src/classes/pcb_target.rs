@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_target.cpp (PCB_TARGET_DESC), pcbnew/pcb_target.h (SetSize, GetSize, SetWidth, GetWidth, SetShape, GetShape) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_target.cpp (PCB_TARGET_DESC), pcbnew/pcb_target.h (SetSize, GetSize, SetWidth, GetWidth, SetShape, GetShape) @ 717864d
 // Deliberate differences: the board file keeps no lock for a target, so `Locked` reads false and a change is refused. `Shape` is the integer KiCad registers (0 plus, 1 cross), as KiCad has no choice list for it; any integer is kept, as `SetShape` keeps it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

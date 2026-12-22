@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/src/geometry/shape_line_chain.cpp (SHAPE_LINE_CHAIN::ClosestSegmentsFast, closestSegmentsBelow), libs/kimath/include/math/box2_minmax.h (BOX2I_MINMAX) @ 2608f6001b
+// Ported from KiCad: libs/kimath/src/geometry/shape_line_chain.cpp (SHAPE_LINE_CHAIN::ClosestSegmentsFast, closestSegmentsBelow), libs/kimath/include/math/box2_minmax.h (BOX2I_MINMAX) @ 717864d
 // Deliberate differences: pairs of runs that are as far apart as each other keep their order, where KiCad's `std::sort` may swap them, which can choose another of two equal answers. A squared distance past 64 bits stops at the end of the range, where the C++ wraps.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

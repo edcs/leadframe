@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_GROUP* ), format( const PCB_CONSTRAINT* )) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_GROUP* ), format( const PCB_CONSTRAINT* )) @ 717864d
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A group, a constraint or a member of a group without a UUID in the file writes none. A group written on its own, as on the clipboard, trusts its members, as KiCad does for a group that isn't on the board. Text for a replica (`write_board_transport`) keeps the members in the group's order, unsorted.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

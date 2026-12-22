@@ -1,4 +1,4 @@
-// Ported from KiCad: common/bitmap_base.cpp (BITMAP_BASE::updatePPI, and the m_ppi default) @ 2608f6001b
+// Ported from KiCad: common/bitmap_base.cpp (BITMAP_BASE::updatePPI, and the m_ppi default) @ 717864d
 // Deliberate differences: KiCad decodes the whole image with wxImage and reads its size and resolution options; this reads only the PNG (IHDR, pHYs) or JPEG (JFIF APP0, SOF) header, and any other format has no size. A PNG's pixels per metre are taken as wxWidgets reads them, as pixels per centimetre over 100.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

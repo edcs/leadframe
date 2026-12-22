@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_DRILL_MAP) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_DRILL_MAP) @ 717864d
 // Deliberate differences: KiCad has no test of its own for the drill map's file form; this reads every corpus board that holds one and checks the map is typed, then reads and writes text of its own for the tokens KiCad reads.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

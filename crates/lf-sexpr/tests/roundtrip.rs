@@ -1,4 +1,4 @@
-// Ported from KiCad: common/dsnlexer.cpp, common/richio.cpp @ 2608f6001b
+// Ported from KiCad: common/dsnlexer.cpp, common/richio.cpp @ 717864d
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

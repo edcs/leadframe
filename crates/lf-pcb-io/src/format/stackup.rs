@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/board_stackup_manager/board_stackup.cpp (BOARD_STACKUP::FormatBoardStackup) @ 2608f6001b
+// Ported from KiCad: pcbnew/board_stackup_manager/board_stackup.cpp (BOARD_STACKUP::FormatBoardStackup) @ 717864d
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

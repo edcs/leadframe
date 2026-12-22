@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_TEXT* ), format( const PCB_TEXTBOX* )) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_TEXT* ), format( const PCB_TEXTBOX* )) @ 717864d
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A text writes the values it holds, which are relative to the footprint inside one, so no inverse transform is applied here; the footprint family converts to and from the board frame. A text without a UUID writes none, where KiCad would write the one it made up. The `type` word of an `fp_text` and a field's headerless form are the footprint family's to write.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

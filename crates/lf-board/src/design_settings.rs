@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/board_design_settings.cpp (constructor defaults, GetLayerClass), include/board_design_settings.h, include/board_design_settings_defaults.h, pcbnew/drill/drill_symbol_profile.cpp, pcbnew/drill/drill_symbol_profile.h, common/project/net_settings.cpp @ 2608f6001b
+// Ported from KiCad: pcbnew/board_design_settings.cpp (constructor defaults, GetLayerClass), include/board_design_settings.h, include/board_design_settings_defaults.h, pcbnew/drill/drill_symbol_profile.cpp, pcbnew/drill/drill_symbol_profile.h, common/project/net_settings.cpp @ 717864d
 // Deliberate differences: BOARD_DESIGN_SETTINGS is a settings object tied to the project file; this is plain data with the same constructor defaults, for the fields a board file reads or writes. DRC severities, meander and BOM settings, and the other project-only fields aren't modelled. Values the legacy `setup` tokens fed into the default net class or the project file are kept in `LegacyDesignSettings` and `NetSettings`, as read.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

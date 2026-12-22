@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/tools/board_inspection_tool.cpp (LocalRatsnestTool: the click handler, pads first and then footprints, and the finalize handler), pcbnew/tools/pcb_picker_tool.cpp (PCB_PICKER_TOOL::Main: Esc and another tool end it, a drag does nothing) @ 2608f6001b
+// Ported from KiCad: pcbnew/tools/board_inspection_tool.cpp (LocalRatsnestTool: the click handler, pads first and then footprints, and the finalize handler), pcbnew/tools/pcb_picker_tool.cpp (PCB_PICKER_TOOL::Main: Esc and another tool end it, a drag does nothing) @ 717864d
 // Deliberate differences: the click finds the first pad under it, then the first footprint, from the viewer's hits, where KiCad's selection tool can ask which one; it leaves the selection alone, where KiCad's selects what it switched. No cursor shape of KiCad's bullseye: the board's crosshair stands in.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

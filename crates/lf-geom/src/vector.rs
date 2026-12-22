@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/include/math/vector2d.h (with operator/( double ), Resize, EuclideanNorm, SquaredEuclideanNorm, SquaredDistance), libs/kimath/src/trigo.cpp (RotatePoint) @ 2608f6001b
+// Ported from KiCad: libs/kimath/include/math/vector2d.h (with operator/( double ), Resize, EuclideanNorm, SquaredEuclideanNorm, SquaredDistance), libs/kimath/src/trigo.cpp (RotatePoint) @ 717864d
 // Deliberate differences: Only VECTOR2I, with the operators needed by board code; i32 arithmetic wraps explicitly where C++ ints would overflow.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

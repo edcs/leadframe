@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_footprint_transform_sync.cpp (dimensions follow their footprint through a save and a load), qa/tests/pcbnew/test_dimension_zero_suppression.cpp (with the model) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/test_footprint_transform_sync.cpp (dimensions follow their footprint through a save and a load), qa/tests/pcbnew/test_dimension_zero_suppression.cpp (with the model) @ 717864d
 // Deliberate differences: the KiCad cases build the dimensions in memory; these build the file text, and turn the footprint with the board operations. `test_odb_dimension_export.cpp` checks an export Leadframe doesn't have, so it isn't ported.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

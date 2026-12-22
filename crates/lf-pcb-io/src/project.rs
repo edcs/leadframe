@@ -1,4 +1,4 @@
-// Ported from KiCad: common/project/project_file.cpp (text_variables; MigrateFromLegacy's text_variables), common/project/net_settings.cpp (classes, getInPcbUnits), pcbnew/board_design_settings.cpp (the `rules` object under board.design_settings) @ 2608f6001b
+// Ported from KiCad: common/project/project_file.cpp (text_variables; MigrateFromLegacy's text_variables), common/project/net_settings.cpp (classes, getInPcbUnits), pcbnew/board_design_settings.cpp (the `rules` object under board.design_settings) @ 717864d
 // Deliberate differences: KiCad reads these through its JSON settings framework, which also migrates old schema versions and writes the file back; this reads the keys it needs from the JSON as stored and has no writer. A class is taken as long as it has a name, and a value of the wrong JSON type is left unset, as `readNetClass` does. Colours and line styles of a class aren't read. Of a legacy `.pro` file only the text variables are migrated; its net classes and design rules aren't. The class and assignment rules are read by `NetSettings::from_json` in lf-board.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

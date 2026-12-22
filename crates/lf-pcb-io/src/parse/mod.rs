@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseBOARD_unchecked's item dispatch, CurStrToKIID) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseBOARD_unchecked's item dispatch, CurStrToKIID) @ 717864d
 // Deliberate differences: a token whose family isn't typed yet is not an error; the dispatcher returns None and the reader keeps the node raw. Item IDs come from an allocator (see ids.rs) because the arena needs unique keys where KiCad keeps duplicates as read.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
