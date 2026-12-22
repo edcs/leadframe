@@ -1,5 +1,5 @@
 (kicad_pcb
-	(version 20261031)
+	(version 20261217)
 	(generator "pcbnew")
 	(generator_version "11.0")
 	(general
@@ -17450,7 +17450,7 @@
 		(width 0.25)
 		(layer "F.Cu")
 		(net "GND")
-		(uuid "9019cf22-5d95-43d3-b597-634ec90a8b10")
+		(uuid "f13ee70d-277d-4635-92e9-d5efdb266ee8")
 	)
 	(segment
 		(start 124.46 48.26)

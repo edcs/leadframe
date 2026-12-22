@@ -2,7 +2,7 @@
 # 0.6 mm), and the rest as a new via has it. The replay opens `before` without its project, so
 # Leadframe is given the size and hole.
 source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
-kicad_build = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
 new_ids = "in_order"
 
 [[kicad]]

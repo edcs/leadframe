@@ -1,3 +1,3 @@
 # The KiCad package the corpus baselines (corpus/allowlist.toml) were made with. CI
 # checks the installed one against it; `cargo xtask oracle-check --record` rewrites it.
-package = "kicad-nightly-11.0.0~rc1-1.20261217git9fcb462.fc45.x86_64"
+package = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
