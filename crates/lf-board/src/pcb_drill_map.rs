@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_drill_map.h, pcbnew/pcb_drill_map.cpp (PCB_DRILL_MAP, Move, Rotate, Flip, GetSymbolExtent, HitTest's marks, GetSpanChoice, SetSpanChoice), pcbnew/board.cpp (RefreshDrillSymbolLayers's placements, ExpandBoundingBoxForDrillSymbols), board_tables/generated_table_schema.cpp (DocumentationLayers) @ 717864d
+// Ported from KiCad: pcbnew/pcb_drill_map.h, pcbnew/pcb_drill_map.cpp (PCB_DRILL_MAP, Move, Rotate, Flip, GetSymbolExtent, HitTest's marks, GetEffectiveShape's marks, GetSpanChoice, SetSpanChoice), pcbnew/board.cpp (RefreshDrillSymbolLayers's placements, ExpandBoundingBoxForDrillSymbols), board_tables/generated_table_schema.cpp (DocumentationLayers) @ 717864d
 // Deliberate differences: a drill map keeps what its file holds; the board it measures its marks from is passed in, where KiCad's map holds a pointer to it, and no cache is kept. A map is hit on its marks here; the outline it draws, which it is hit on too, is the inspector's (`lf-inspect`), as is the board outline that needs. The symbol size a map starts from is the default drill symbol profile's, as KiCad has it for a map with no board yet.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -122,7 +122,7 @@ impl DrillMap {
         if self.all_spans {
             return -1;
         }
-        enumerate_drill_spans(board, false)
+        enumerate_drill_spans(board)
             .iter()
             .position(|s| *s == self.span)
             .map_or(-1, |i| i as i32)
@@ -135,7 +135,7 @@ impl DrillMap {
             self.all_spans = true;
             return;
         };
-        let spans = enumerate_drill_spans(board, false);
+        let spans = enumerate_drill_spans(board);
         match usize::try_from(index).ok().and_then(|i| spans.get(i)) {
             Some(span) => {
                 self.all_spans = false;
@@ -159,6 +159,18 @@ impl DrillMap {
                 (i64::from(entry.position.x) - i64::from(where_.x)).abs() <= reach
                     && (i64::from(entry.position.y) - i64::from(where_.y)).abs() <= reach
             })
+    }
+
+    /// Where the map's marks sit, displaced by its offset: the mark squares of
+    /// `PCB_DRILL_MAP::GetEffectiveShape`, each `symbol_extent / 2` either side of these.
+    pub fn mark_positions(&self, board: &Board) -> Vec<Vector2I> {
+        drill_symbol_cache(board)
+            .by_item
+            .values()
+            .flatten()
+            .filter(|entry| self.all_spans || entry.span == self.span)
+            .map(|entry| entry.position + self.offset)
+            .collect()
     }
 
     /// Raw sub-nodes held: none, every token is read or skipped as KiCad skips it.

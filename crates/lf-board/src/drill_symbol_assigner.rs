@@ -128,7 +128,7 @@ pub fn resolve_drill_symbols(board: &Board) -> BTreeMap<String, DrillSymbolAssig
     let (mut groups, _) = build_drill_chart(
         &profile,
         board,
-        &enumerate_drill_spans(board, false),
+        &enumerate_drill_spans(board),
         &DrillChartFilter::default(),
     );
     assign_drill_symbols(&mut groups, &mut profile);
@@ -163,7 +163,7 @@ pub fn resolve_drill_symbols_by_item(
 ) -> BTreeMap<ItemId, Vec<DrillSymbolEntry>> {
     let profile = &board.design_settings.drill_symbol_profile;
     let mut by_item: BTreeMap<ItemId, Vec<DrillSymbolEntry>> = BTreeMap::new();
-    for span in enumerate_drill_spans(board, false) {
+    for span in enumerate_drill_spans(board) {
         let query = DrillQuery {
             span,
             merge_pth_npth: true,
@@ -236,7 +236,7 @@ pub fn drill_symbol_cache(board: &Board) -> DrillSymbolCache {
     let (_, totals) = build_drill_chart(
         &board.design_settings.drill_symbol_profile,
         board,
-        &enumerate_drill_spans(board, false),
+        &enumerate_drill_spans(board),
         &DrillChartFilter::default(),
     );
     let mut hole_extent: Option<[i32; 4]> = None;
@@ -291,7 +291,11 @@ mod tests {
     use crate::drill_operation::DrillOperation;
 
     fn group(key: &str) -> DrillChartGroup {
-        DrillChartGroup::first(key.to_string(), &DrillOperation::new(ItemId::default()))
+        DrillChartGroup::first(
+            key.to_string(),
+            &DrillOperation::new(ItemId::default()),
+            None,
+        )
     }
 
     #[test]

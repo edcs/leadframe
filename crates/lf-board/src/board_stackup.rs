@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/board_stackup_manager/board_stackup.cpp (BOARD_STACKUP_ITEM, DIELECTRIC_PRMS, BOARD_STACKUP: constructors, BuildDefaultStackupList, BuildBoardThicknessFromStackup, IsPrmSpecified, GetLayerDistance), pcbnew/board.cpp (BOARD::GetStackupOrDefault), pcbnew/board_stackup_manager/board_stackup.h, pcbnew/board_stackup_manager/stackup_predefined_prms.h @ 717864d
-// Deliberate differences: the stackup item's `m_LayerName` (never read or written by a board file), the protobuf serialisation, the drill-depth query and `SynchronizeWithBoard` aren't ported. A dielectric sub-layer's parameters live in `DielectricPrms` as in KiCad; the setters ignore an out-of-range sub-layer index as KiCad's do. `BuildDefaultStackupList` takes the layer table, board thickness and copper layer count that `BOARD_DESIGN_SETTINGS` would supply. The `_HKI` type names are stored untranslated, as KiCad stores them.
+// Ported from KiCad: pcbnew/board_stackup_manager/board_stackup.cpp (BOARD_STACKUP_ITEM, DIELECTRIC_PRMS, BOARD_STACKUP: constructors, BuildDefaultStackupList, BuildBoardThicknessFromStackup, IsPrmSpecified, GetLayerDistance, GetDrillDepth), pcbnew/board.cpp (BOARD::GetStackupOrDefault), pcbnew/board_stackup_manager/board_stackup.h, pcbnew/board_stackup_manager/stackup_predefined_prms.h @ 717864d
+// Deliberate differences: the stackup item's `m_LayerName` (never read or written by a board file), the protobuf serialisation and `SynchronizeWithBoard` aren't ported. A dielectric sub-layer's parameters live in `DielectricPrms` as in KiCad; the setters ignore an out-of-range sub-layer index as KiCad's do. `BuildDefaultStackupList` takes the layer table, board thickness and copper layer count that `BOARD_DESIGN_SETTINGS` would supply. The `_HKI` type names are stored untranslated, as KiCad stores them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lf_geom::mm_to_iu;
@@ -365,6 +365,51 @@ impl BoardStackup {
             half = false;
             if layer != PcbLayerId::UNDEFINED && layer == second {
                 break;
+            }
+        }
+        total
+    }
+
+    /// `GetDrillDepth`: the depth a backdrill from the `first` side cuts to reach `second`,
+    /// counted from that surface and taking half of the item past `second`.
+    pub fn drill_depth(&self, first: PcbLayerId, second: PcbLayerId) -> i32 {
+        let mut total: i32 = 0;
+        let mut half = false;
+        // Whether the item past `second` has been counted.
+        let mut process = |item: &BoardStackupItem| -> bool {
+            // UNDEFINED for dielectrics.
+            let layer = item.layer_id;
+            if layer != PcbLayerId::UNDEFINED && !layer.is_copper() {
+                // Silk or mask layer.
+                return false;
+            }
+            if item.sublayers_count() > 0 {
+                for sub in 0..item.sublayers_count() {
+                    let t = item.thickness(sub);
+                    total = total.wrapping_add(if half { t / 2 } else { t });
+                }
+            } else if layer.is_copper() {
+                total = total.wrapping_add(BoardStackupItem::copper_default_thickness());
+            }
+            if half {
+                return true;
+            }
+            if layer == second {
+                half = true;
+            }
+            false
+        };
+        if crate::pcb_track::is_copper_layer_lower_than(second, first) {
+            for item in &self.items {
+                if process(item) {
+                    break;
+                }
+            }
+        } else {
+            for item in self.items.iter().rev() {
+                if process(item) {
+                    break;
+                }
             }
         }
         total

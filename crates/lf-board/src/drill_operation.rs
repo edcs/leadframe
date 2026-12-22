@@ -214,8 +214,6 @@ pub struct DrillQuery {
     pub non_plated_only: bool,
     /// Plated and non-plated together, as the merged drill file does.
     pub merge_pth_npth: bool,
-    /// Pad backdrills and post-machining.
-    pub pad_machining: bool,
 }
 
 #[cfg(test)]
