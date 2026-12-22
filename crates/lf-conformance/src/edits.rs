@@ -128,6 +128,7 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     let after = read("after.kicad_pcb")?;
 
     let mut workspace = Workspace::new(dir);
+    let mut ours_before = String::new();
     let open = serde_json::json!({"command": "open_board", "path": "before.kicad_pcb"});
     for (step, command) in std::iter::once(&open).chain(&pair.leadframe).enumerate() {
         let envelope: Envelope = serde_json::from_value(command.clone())
@@ -135,11 +136,15 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
         workspace
             .execute(envelope, Origin::Server)
             .map_err(|e| mismatch(format!("command {step} ({command}) failed: {e:?}")))?;
+        if step == 0 {
+            ours_before = lf_pcb_io::save_board(&workspace.documents()[0].board)
+                .map_err(|e| mismatch(format!("saving before the edit: {e}")))?;
+        }
     }
     let board = &workspace.documents()[0].board;
     let mut ours = lf_pcb_io::save_board(board).map_err(|e| mismatch(format!("saving: {e}")))?;
     if pair.new_ids == NewIds::InOrder {
-        ours = rename_new_ids(&before, &after, &ours).map_err(mismatch)?;
+        ours = rename_new_ids(&before, &after, &ours_before, &ours).map_err(mismatch)?;
     }
     match diff(&after, &ours) {
         Outcome::Fail {
@@ -170,17 +175,24 @@ fn uuids(text: &str) -> Vec<&str> {
     out
 }
 
-/// `ours` with each UUID that `before` lacks renamed to the one in the same place among those
-/// `after` adds.
-fn rename_new_ids(before: &str, after: &str, ours: &str) -> Result<String, String> {
+/// `ours` with each UUID that `ours_before` lacks renamed to the one in the same place among
+/// those `after` adds over `before`. Our own save is the base for our side, since opening and
+/// saving can introduce UUIDs the file lacked.
+fn rename_new_ids(
+    before: &str,
+    after: &str,
+    ours_before: &str,
+    ours: &str,
+) -> Result<String, String> {
     let old = uuids(before);
     let theirs: Vec<&str> = uuids(after)
         .into_iter()
         .filter(|id| !old.contains(id))
         .collect();
+    let old_ours = uuids(ours_before);
     let mine: Vec<&str> = uuids(ours)
         .into_iter()
-        .filter(|id| !old.contains(id))
+        .filter(|id| !old_ours.contains(id))
         .collect();
     if theirs.len() != mine.len() {
         return Err(format!(
@@ -206,9 +218,21 @@ mod tests {
         let after = "(a\n\t(uuid \"old\")\n\t(uuid \"k1\")\n\t(uuid \"k2\")\n)\n";
         let ours = "(a\n\t(uuid \"old\")\n\t(uuid \"l1\")\n\t(member \"l2\")\n\t(uuid \"l2\")\n)\n";
         assert_eq!(
-            rename_new_ids(before, after, ours).unwrap(),
+            rename_new_ids(before, after, before, ours).unwrap(),
             "(a\n\t(uuid \"old\")\n\t(uuid \"k1\")\n\t(member \"k2\")\n\t(uuid \"k2\")\n)\n"
         );
-        assert!(rename_new_ids(before, before, ours).is_err());
+        assert!(rename_new_ids(before, before, before, ours).is_err());
+    }
+
+    #[test]
+    fn new_ids_are_counted_against_our_own_save() {
+        let before = "(a\n\t(uuid \"old\")\n)\n";
+        let after = "(a\n\t(uuid \"old\")\n\t(uuid \"k1\")\n)\n";
+        let ours_before = "(a\n\t(uuid \"old\")\n\t(uuid \"moved\")\n)\n";
+        let ours = "(a\n\t(uuid \"old\")\n\t(uuid \"moved\")\n\t(uuid \"l1\")\n)\n";
+        assert_eq!(
+            rename_new_ids(before, after, ours_before, ours).unwrap(),
+            "(a\n\t(uuid \"old\")\n\t(uuid \"moved\")\n\t(uuid \"k1\")\n)\n"
+        );
     }
 }

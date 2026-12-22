@@ -262,47 +262,60 @@ impl Run {
     }
 }
 
-#[test]
-fn ranks_match_a_fresh_rerank_after_every_edit() {
+fn run_board(name: &'static str, path: &str, seed: u64) {
     const STEPS: usize = 300;
-    let boards = [
-        (
-            "pic_programmer",
-            "demos/pic_programmer/pic_programmer.kicad_pcb",
-        ),
-        (
-            "issue24312",
-            "qa/data/pcbnew/issue24312/issue24312.kicad_pcb",
-        ),
-        ("issue22267", "qa/data/pcbnew/issue22267.kicad_pcb"),
-    ];
-    for (seed, (name, path)) in (0x5EED_u64..).zip(boards) {
-        let mut board = vendor(path);
-        let (engine, _) = Connectivity::load_on(&mut board, 2);
-        let mut run = Run {
-            name,
-            step: 0,
-            board,
-            engine,
-            history: History::default(),
-            numbers: Numbers(seed),
-            next_id: 3_000_000_000,
-            tally: Default::default(),
-        };
-        assert_fresh(&run.board, &run.engine, &run.context("after the load"));
-        while run.tally.values().sum::<usize>() < STEPS {
-            run.step();
-        }
-        for what in ["add", "delete", "replace", "undo", "redo"] {
-            let done: usize = run
-                .tally
-                .iter()
-                .filter(|(kind, _)| kind.starts_with(what))
-                .map(|(_, n)| n)
-                .sum();
-            assert!(done >= 10, "{name}: only {done} steps that {what}");
-        }
+    let mut board = vendor(path);
+    let (engine, _) = Connectivity::load_on(&mut board, 2);
+    let mut run = Run {
+        name,
+        step: 0,
+        board,
+        engine,
+        history: History::default(),
+        numbers: Numbers(seed),
+        next_id: 3_000_000_000,
+        tally: Default::default(),
+    };
+    assert_fresh(&run.board, &run.engine, &run.context("after the load"));
+    while run.tally.values().sum::<usize>() < STEPS {
+        run.step();
     }
+    for what in ["add", "delete", "replace", "undo", "redo"] {
+        let done: usize = run
+            .tally
+            .iter()
+            .filter(|(kind, _)| kind.starts_with(what))
+            .map(|(_, n)| n)
+            .sum();
+        assert!(done >= 10, "{name}: only {done} steps that {what}");
+    }
+}
+
+#[test]
+fn ranks_match_a_fresh_rerank_after_every_edit_on_pic_programmer() {
+    run_board(
+        "pic_programmer",
+        "demos/pic_programmer/pic_programmer.kicad_pcb",
+        0x5EED,
+    );
+}
+
+#[test]
+fn ranks_match_a_fresh_rerank_after_every_edit_on_issue24312() {
+    run_board(
+        "issue24312",
+        "qa/data/pcbnew/issue24312/issue24312.kicad_pcb",
+        0x5EED + 1,
+    );
+}
+
+#[test]
+fn ranks_match_a_fresh_rerank_after_every_edit_on_issue22267() {
+    run_board(
+        "issue22267",
+        "qa/data/pcbnew/issue22267.kicad_pcb",
+        0x5EED + 2,
+    );
 }
 
 /// Item after item put between the same two, each just after the first, until no rank is left

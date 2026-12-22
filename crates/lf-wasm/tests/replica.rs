@@ -2218,3 +2218,71 @@ fn two_clients_agree_after_adds_changes_and_deletes() {
         same_group(&pair, &other, &format!("after a delete's {what} by {who}"));
     }
 }
+
+/// The members of the group or generator `id` on `board`.
+fn members_of(board: &lf_board::Board, id: &ItemId) -> Vec<lf_board::Kiid> {
+    match board.item(id) {
+        Some(BoardItem::Group(g)) => g.members.clone(),
+        Some(BoardItem::Generator(g)) => g.members.clone(),
+        other => panic!("{id} is not a group or generator: {other:?}"),
+    }
+}
+
+/// Deleting every member of a via stack leaves the generator, which the server writes as
+/// nothing; the replica's copy loses its members too and still agrees.
+#[test]
+fn an_emptied_generator_loses_its_members_in_the_replica() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/qa/data/downgrade/regressions/via_generators",
+        "via_generators.kicad_pcb",
+    );
+    let stack = key("2aa82e2b-3f7b-4a67-a896-dcf74cf8449f");
+    assert!(!members_of(&pair.doc().board, &stack).is_empty());
+    pair.edit(Command::DeleteItems {
+        ids: vec![
+            "160d98eb-f7f5-497f-83ec-6ef6efd2b21d".into(),
+            "db0a7ca5-93d7-47e5-aaee-bb6a2ed9bada".into(),
+        ],
+        include_locked: None,
+    })
+    .expect("the delete is taken");
+    assert!(members_of(&pair.doc().board, &stack).is_empty());
+    assert_eq!(
+        pair.replica.board().item(&stack),
+        pair.doc().board.item(&stack),
+        "the generator"
+    );
+    assert!(members_of(pair.replica.board(), &stack).is_empty());
+    pair.assert_agree("emptied stack");
+}
+
+/// As above, for a group.
+#[test]
+fn an_emptied_group_loses_its_members_in_the_replica() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/qa/data/downgrade/regressions/group_placement",
+        "group_placement.kicad_pcb",
+    );
+    let (group, members) = pair
+        .doc()
+        .board
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Group(g) if !g.members.is_empty() => Some((*id, g.members.clone())),
+            _ => None,
+        })
+        .expect("a group with members");
+    pair.edit(Command::DeleteItems {
+        ids: members.iter().map(|m| m.to_string()).collect(),
+        include_locked: Some(true),
+    })
+    .expect("the delete is taken");
+    assert!(members_of(&pair.doc().board, &group).is_empty());
+    assert_eq!(
+        pair.replica.board().item(&group),
+        pair.doc().board.item(&group),
+        "the group"
+    );
+    assert!(members_of(pair.replica.board(), &group).is_empty());
+    pair.assert_agree("emptied group");
+}
