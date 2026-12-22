@@ -407,23 +407,17 @@ mod tests {
 
     /// What a layer property lists is what its setter takes, with or without a current layer
     /// the board doesn't enable.
-    #[test]
-    fn layer_choices_are_what_parse_layer_accepts() {
-        let board = Board::new(Header {
-            version: 20260101,
-            generator: "test".into(),
-            generator_version: None,
-        });
+    fn layer_choices_match_parse_layer(board: &Board) {
         let currents = [None, Some(PcbLayerId::IN1_CU), Some(PcbLayerId::F_CU)];
         let mut seen = 0;
         for desc in ported().filter(|d| d.ty == PropType::Layer) {
             seen += 1;
             for current in currents {
-                let choices = desc.choices_on(&board, current);
+                let choices = desc.choices_on(board, current);
                 for n in 0..64 {
                     let layer = PcbLayerId(n);
                     let accepted =
-                        parse_layer(desc, &board, &PropValue::Text(layer.name()), current).is_ok();
+                        parse_layer(desc, board, &PropValue::Text(layer.name()), current).is_ok();
                     assert_eq!(
                         accepted,
                         choices.contains(&layer.name()),
@@ -435,5 +429,27 @@ mod tests {
             }
         }
         assert!(seen > 5, "{seen}");
+    }
+
+    #[test]
+    fn layer_choices_are_what_parse_layer_accepts() {
+        layer_choices_match_parse_layer(&Board::new(Header {
+            version: 20260101,
+            generator: "test".into(),
+            generator_version: None,
+        }));
+    }
+
+    /// The same on a ten-layer board, where inner layers beyond the first two are enabled.
+    #[test]
+    fn layer_choices_are_what_the_setter_takes_on_a_ten_layer_board() {
+        let path = format!(
+            "{}/../../vendor/kicad/qa/data/pcbnew/issue25021/backdrill.kicad_pcb",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(path).expect("the board is in vendor/kicad");
+        let board = lf_pcb_io::read_board(&text).expect("the board reads");
+        assert_eq!(board.layers.copper_layer_count(), 10);
+        layer_choices_match_parse_layer(&board);
     }
 }

@@ -54,11 +54,27 @@ fn rebuilt(
             if **c != *before {
                 let mut refresh = GeneratedTableRefresh::default();
                 c.rebuild_cells_with(board, &mut refresh);
-                if refresh.drill_profile(board) != &board.design_settings.drill_symbol_profile {
-                    return Err(PropError::Unsupported(format!(
-                        "this gives a hole class a new drill symbol, which changes the board's \
-                         drill symbol profile; that waits for {LAYOUT_OWNER}"
-                    )));
+                let now = &board.design_settings.drill_symbol_profile;
+                let after = refresh.drill_profile(board);
+                if after != now {
+                    // Every class the board charts keeping its mark means the rebuild only
+                    // added classes; otherwise it moved the marks of ones already charted.
+                    let kept = now
+                        .assignments
+                        .iter()
+                        .all(|(key, mark)| after.assignments.get(key) == Some(mark));
+                    return Err(PropError::Unsupported(if kept {
+                        format!(
+                            "this gives a hole class a new drill symbol, which changes the \
+                             board's drill symbol profile; that waits for {LAYOUT_OWNER}"
+                        )
+                    } else {
+                        format!(
+                            "this changes the drill symbols of hole classes already charted, \
+                             which changes the board's drill symbol profile; that waits for \
+                             {LAYOUT_OWNER}"
+                        )
+                    }));
                 }
             }
             Ok(())

@@ -1861,6 +1861,25 @@ fn children_match_lf_board(board: &Board, id: ItemId) {
     );
 }
 
+/// A second call for one footprint, once its first result and the footprint are in `linked`,
+/// would replay the moves on children already moved.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "footprint_children runs once per footprint")]
+fn footprint_children_twice_panics() {
+    let board = board("demos/pic_programmer/pic_programmer.kicad_pcb");
+    let id = *board
+        .items()
+        .find(|(_, item)| matches!(item, BoardItem::Footprint(_)))
+        .map(|(id, _)| id)
+        .expect("a footprint");
+    let fp = board.item(&id).expect("the footprint").clone();
+    let mut linked = Linked::new();
+    lf_props::footprint_children(&board, &id, &fp, &mut linked).expect("the first call");
+    linked.insert(id, fp.clone());
+    let _ = lf_props::footprint_children(&board, &id, &fp, &mut linked);
+}
+
 #[test]
 fn footprint_children_match_lf_boards_transforms() {
     // A footprint text that keeps its glyphs.
@@ -2004,6 +2023,35 @@ fn drill_chart_setting_needing_a_new_symbol_is_refused() {
     );
     assert!(
         matches!(&result, Err(PropError::Unsupported(m)) if m.contains("board-wide tools")),
+        "{result:?}"
+    );
+}
+
+/// With the assignments not frozen, a rebuild hands the marks out again in key order, so a
+/// chart setting can move the mark of a hole class already charted.
+#[test]
+fn a_drill_chart_setting_that_shifts_charted_symbols_says_so() {
+    let mut board = board(EVERY_ITEM_BOARDS[2]);
+    let profile = &mut board.design_settings.drill_symbol_profile;
+    profile.freeze_assignments = false;
+    let keys: Vec<String> = profile.assignments.keys().cloned().collect();
+    assert!(keys.len() >= 2, "the board charts several hole classes");
+    // Swap the marks of the first and last class, so a fresh hand-out disagrees.
+    let head = profile.assignments[&keys[0]].clone();
+    let last = profile.assignments[&keys[keys.len() - 1]].clone();
+    assert_ne!(head, last);
+    profile.assignments.insert(keys[0].clone(), last);
+    profile
+        .assignments
+        .insert(keys[keys.len() - 1].clone(), head);
+    let frame = Frame::default().resolve(&board);
+    let id = first(&board, |i| matches!(i, BoardItem::DrillChart(_)));
+    let BoardItem::DrillChart(before) = board.item(&id).expect("the chart") else {
+        panic!("a drill chart")
+    };
+    let result = set(&board, &id, "Vias", json!(!before.filter.vias), &frame);
+    assert!(
+        matches!(&result, Err(PropError::Unsupported(m)) if m.contains("already charted")),
         "{result:?}"
     );
 }

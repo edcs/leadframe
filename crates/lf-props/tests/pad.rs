@@ -290,6 +290,45 @@ fn a_through_hole_pad_without_a_hole_is_refused() {
 }
 
 #[test]
+fn a_pad_error_shared_by_its_layers_is_given_once() {
+    // The front, inner and back layers all have the too-small hole: KiCad's dialog repeats
+    // the message for each layer, the API says it once.
+    let board = board(BOARDS[2]);
+    let id = first(&board, |p| {
+        p.attribute() == PadAttrib::Pth && p.padstack.mode() == PadstackMode::FrontInnerBack
+    });
+    let mut item = board.item(&id).unwrap().clone();
+    if let BoardItem::Pad(p) = &mut item {
+        p.padstack.drill.size = Vector2I::new(3, 3);
+    }
+    assert_eq!(
+        check_pad(&board, &id, &item),
+        Err(PropError::BadValue(
+            "PTH pad hole size must be larger than 0.000004 mm".into()
+        ))
+    );
+}
+
+#[test]
+fn an_invalid_pad_is_refused_only_when_its_own_properties_change() {
+    // An invalid pad in the file, or one a change left invalid, is refused only when a
+    // command sets one of its own properties and then checks it.
+    let board = board(PIC);
+    let id = first(&board, |p| p.attribute() == PadAttrib::Pth);
+    let mut item = board.item(&id).unwrap().clone();
+    if let BoardItem::Pad(p) = &mut item {
+        p.padstack.drill.size = Vector2I::new(0, 0);
+    }
+    let board = with(&board, &id, item);
+    let mut item = board.item(&id).unwrap().clone();
+    set_on(&board, &id, &mut item, "Pin Name", json!("X")).expect("the name sets");
+    assert_eq!(
+        check_pad(&board, &id, &item),
+        Err(PropError::BadValue("Through hole pad has no hole.".into()))
+    );
+}
+
+#[test]
 fn a_hole_larger_than_the_pad_is_only_a_warning() {
     // "PTH pad hole leaves no copper" is a warning (`DRCE_PADSTACK`), which doesn't refuse.
     let board = board(PIC);
