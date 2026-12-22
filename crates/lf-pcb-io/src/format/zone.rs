@@ -17,13 +17,13 @@ use lf_sexpr::Node;
 use super::eda_text::{
     format_custom_properties, format_layer, format_layers_for, format_poly_pts, format_uuid,
 };
-use super::footprint::str_num_cmp;
+use super::footprint::str_num_cmp_strict;
 use super::header::{boolean, list, num, sym, text};
 
 /// `ZONE::cmp_zones`, ending on the UUID: KiCad ends on the pointer after that, which the
 /// stable sort stands in for. A zone without a UUID, a teardrop, compares by its arena key.
 pub(crate) fn compare_zones(a: (&Zone, ItemId), b: (&Zone, ItemId)) -> Ordering {
-    cmp_zones(a.0, b.0, &str_num_cmp)
+    cmp_zones(a.0, b.0, &str_num_cmp_strict)
         .then_with(|| a.0.uuid.unwrap_or(a.1).cmp(&b.0.uuid.unwrap_or(b.1)))
 }
 

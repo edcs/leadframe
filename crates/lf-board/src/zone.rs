@@ -532,7 +532,8 @@ impl Zone {
 
 /// `ZONE::cmp_zones` up to its last two keys: the layers, teardrop kind, priority, net name,
 /// zone name, then the rule area or fill settings, border style, hatch gap and the outline.
-/// KiCad ends on the UUID and the pointer; the caller supplies the UUID.
+/// KiCad ends on the UUID and the pointer; the caller supplies the UUID, and the string
+/// comparison names and sources sort by (`StrNumCmpStrict`).
 pub fn cmp_zones(a: &Zone, b: &Zone, str_num_cmp: &dyn Fn(&str, &str) -> Ordering) -> Ordering {
     let chain = |ord: Ordering| (ord != Ordering::Equal).then_some(ord);
 
@@ -564,8 +565,8 @@ pub fn cmp_zones(a: &Zone, b: &Zone, str_num_cmp: &dyn Fn(&str, &str) -> Orderin
     if let Some(o) = chain(net_a.cmp(net_b)) {
         return o;
     }
-    if a.name != b.name {
-        return str_num_cmp(&a.name, &b.name);
+    if let Some(o) = chain(str_num_cmp(&a.name, &b.name)) {
+        return o;
     }
     if let Some(o) = chain(a.is_rule_area.cmp(&b.is_rule_area)) {
         return o;
@@ -575,8 +576,11 @@ pub fn cmp_zones(a: &Zone, b: &Zone, str_num_cmp: &dyn Fn(&str, &str) -> Orderin
             return o;
         }
         if a.placement_area_enabled {
-            if a.placement_area_source != b.placement_area_source {
-                return str_num_cmp(&a.placement_area_source, &b.placement_area_source);
+            if let Some(o) = chain(str_num_cmp(
+                &a.placement_area_source,
+                &b.placement_area_source,
+            )) {
+                return o;
             }
         } else {
             let keys = |z: &Zone| {

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), pcbnew/pcb_shape.cpp (rebakeFromTransform for a uniformly scaled ellipse), common/string_utils.cpp (StrNumCmp), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 717864d
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), pcbnew/pcb_shape.cpp (rebakeFromTransform for a uniformly scaled ellipse), common/string_utils.cpp (StrNumCmp, StrNumCmpStrict), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 717864d
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (a dimension in the format before 6.0) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. Under a non-uniform scale, ellipses sort by their library-frame values: KiCad's board-frame ellipse there comes from `decomposeBoardEllipse` or a tessellated polygon, which aren't ported. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none. Text for a replica (`write_board_transport`) isn't sorted: the children and pads keep the footprint's order. A change set's footprint text can be put together from its drawings', points' and pads' text kept from an earlier write (`FootprintTexts`), which gives the same bytes as writing it whole.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -13,7 +13,7 @@ use lf_board::footprint::{
 };
 use lf_board::{
     Board, BoardItem, BodyLayer, Ellipse, Footprint, FootprintStackup, ItemId, KicadT, Pad,
-    PadstackMode, PcbLayerId, Shape, ShapeKind, Text,
+    PcbLayerId, Shape, ShapeKind, Text,
 };
 use lf_geom::{EdaAngle, TransformTrs, Vector2I, format_angle, format_double};
 use lf_sexpr::Node;
@@ -393,13 +393,33 @@ pub fn str_num_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// `FOOTPRINT::cmp_pads`: by number, position, then the size and shape on each layer of the
-/// more complex padstack, the layers and the UUID. Pads without a UUID compare by their
-/// arena key.
+/// `StrNumCmpStrict`: `StrNumCmp`, then the plain comparison where it ties two different
+/// strings, such as `1` and `01`.
+pub fn str_num_cmp_strict(a: &str, b: &str) -> Ordering {
+    if a == b {
+        return Ordering::Equal;
+    }
+    match str_num_cmp(a, b) {
+        Ordering::Equal => a.cmp(b),
+        other => other,
+    }
+}
+
+/// `LSET::AllCuMask().CuStack()`: F.Cu, In1.Cu to In30.Cu, then B.Cu.
+fn all_cu_stack() -> impl Iterator<Item = PcbLayerId> {
+    std::iter::once(PcbLayerId::F_CU)
+        .chain((0..30).map(|i| PcbLayerId(PcbLayerId::IN1_CU.0 + 2 * i)))
+        .chain(std::iter::once(PcbLayerId::B_CU))
+}
+
+/// `FOOTPRINT::cmp_pads`: by number, position, then the size and shape on each copper layer
+/// from F.Cu down (the last difference decides), the layers and the UUID. Pads without a UUID
+/// compare by their arena key.
 fn cmp_pads(a: &(&Pad, ItemId), b: &(&Pad, ItemId), fp: &TransformTrs) -> Ordering {
     let ((x, xk), (y, yk)) = (a, b);
-    if x.number != y.number {
-        return str_num_cmp(&x.number, &y.number);
+    let ord = str_num_cmp_strict(&x.number, &y.number);
+    if ord != Ordering::Equal {
+        return ord;
     }
     let ord = cmp_points(
         x.fp_relative_position(Some(fp)),
@@ -408,17 +428,9 @@ fn cmp_pads(a: &(&Pad, ItemId), b: &(&Pad, ItemId), fp: &TransformTrs) -> Orderi
     if ord != Ordering::Equal {
         return ord;
     }
-    // Iterate the "most complex" padstack.
-    let check = if y.padstack.mode() == PadstackMode::Custom
-        || (y.padstack.mode() == PadstackMode::FrontInnerBack
-            && x.padstack.mode() == PadstackMode::Normal)
-    {
-        y
-    } else {
-        x
-    };
+    // One fixed layer order for every padstack mode keeps the last difference transitive.
     let mut copper = Ordering::Equal;
-    for layer in check.padstack.unique_layers() {
+    for layer in all_cu_stack() {
         let (xs, ys) = (x.size(layer, Some(fp)), y.size(layer, Some(fp)));
         if xs.x != ys.x {
             copper = xs.x.cmp(&ys.x);
@@ -991,4 +1003,70 @@ fn seq(set: lf_board::LayerSet) -> Vec<PcbLayerId> {
         .map(PcbLayerId)
         .filter(|l| set.contains(*l))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf_board::{Kiid, Pad, PadstackMode};
+    use lf_geom::mm_to_iu;
+
+    /// `NumericallyEqualNamesSurviveSave`: names `StrNumCmp` ties still sort apart.
+    #[test]
+    fn numerically_equal_names_differ() {
+        assert_eq!(str_num_cmp("Z1", "Z01"), Ordering::Equal);
+        assert_ne!(str_num_cmp_strict("Z1", "Z01"), Ordering::Equal);
+        assert_ne!(str_num_cmp_strict("1", "01"), Ordering::Equal);
+        assert_eq!(
+            str_num_cmp_strict("1", "01"),
+            str_num_cmp_strict("01", "1").reverse()
+        );
+    }
+
+    /// `CustomPadOrderIsStrict`: coincident custom pads that differ on layers only some of
+    /// them set are ordered strictly.
+    #[test]
+    fn custom_pad_order_is_strict() {
+        let mm = |v: f64| Vector2I::new(mm_to_iu(v), mm_to_iu(v));
+        let mut pads: Vec<Pad> = (0..5)
+            .map(|_| {
+                let mut pad = Pad::default();
+                pad.number = "1".into();
+                pad.padstack.set_mode(PadstackMode::Custom);
+                pad
+            })
+            .collect();
+        let fp = TransformTrs::default();
+        let sizes: [&[(PcbLayerId, f64)]; 5] = [
+            &[(PcbLayerId::F_CU, 1.0), (PcbLayerId::IN1_CU, 3.0)],
+            &[(PcbLayerId::F_CU, 3.0), (PcbLayerId::IN1_CU, 1.0)],
+            &[
+                (PcbLayerId::F_CU, 4.0),
+                (PcbLayerId::IN1_CU, 4.0),
+                (PcbLayerId(6), 2.0),
+            ],
+            &[(PcbLayerId(6), 1.0)],
+            &[(PcbLayerId(8), 1.0)],
+        ];
+        for (pad, sizes) in pads.iter_mut().zip(sizes) {
+            for &(layer, size) in sizes {
+                pad.set_size(layer, mm(size), Some(&fp));
+            }
+        }
+        let uuid = Kiid::parse("00000000-0000-0000-0000-000000000001").unwrap();
+        let keyed: Vec<_> = pads.iter().map(|p| (p, uuid)).collect();
+        let less = |a: usize, b: usize| cmp_pads(&keyed[a], &keyed[b], &fp) == Ordering::Less;
+        for a in 0..5 {
+            for b in 0..5 {
+                if a == b {
+                    assert!(!less(a, b));
+                } else {
+                    assert_ne!(less(a, b), less(b, a), "{a} {b}");
+                }
+                for c in 0..5 {
+                    assert!(!less(a, b) || !less(b, c) || less(a, c), "{a} {b} {c}");
+                }
+            }
+        }
+    }
 }
