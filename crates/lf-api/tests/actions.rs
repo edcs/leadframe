@@ -570,3 +570,42 @@ fn transform_actions_go_in_a_batch() {
     run(&mut ws, json!({"command": "undo"})).unwrap();
     assert!(same(board(&ws), &before), "one undo step");
 }
+
+/// A track of a tuning pattern stands for the pattern, as KiCad's editor selects it: moving
+/// the track moves the pattern and all of its tracks.
+#[test]
+fn a_tuning_pattern_track_moves_its_pattern() {
+    const PATTERN: &str = "4f22a815-3048-42b3-86fa-eb71720d35ae";
+    const TRACK: &str = "23598711-1292-428d-920c-a74be818ad7e";
+    let mut ws = open(
+        "tuning_track",
+        "vendor/kicad/qa/data/pcbnew",
+        "tuning_generators_load_save",
+    );
+    let key = |s: &str| ItemId::parse(s).unwrap();
+    let members = match board(&ws).item(&key(PATTERN)) {
+        Some(BoardItem::Generator(g)) => g.members.clone(),
+        other => panic!("{other:?}"),
+    };
+    let start = |ws: &Workspace, id: &ItemId| match board(ws).item(id) {
+        Some(BoardItem::Track(t)) => t.start,
+        Some(BoardItem::Arc(a)) => a.track.start,
+        other => panic!("{other:?}"),
+    };
+    let other = *members.iter().find(|m| **m != key(TRACK)).unwrap();
+    let before = start(&ws, &other);
+    let result = run(
+        &mut ws,
+        json!({"command": "move_items", "ids": [TRACK], "dx": 1, "dy": 0}),
+    )
+    .unwrap();
+    assert_eq!(start(&ws, &other).x - before.x, 1_000_000, "{result}");
+    assert!(
+        result["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == PATTERN),
+        "{result}"
+    );
+}

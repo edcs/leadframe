@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::updateModificationPoint; the points EDIT_TOOL::Rotate, Flip and Mirror turn about), common/tool/selection.cpp (SELECTION::GetCenter), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForHierarchy: a member of a selected group is not selected itself), common/tool/grid_helper.cpp (GRID_HELPER::AlignGrid, computeNearest), common/eda_shape.cpp (EDA_SHAPE::getPosition, getCenter), the items' GetPosition: pcbnew/pcb_track.cpp, zone.cpp, pcb_text.h, pcb_table.cpp, pcb_dimension.h, pcb_generator.h, pcb_group.cpp, pcb_drill_map.h @ 717864d
-// Deliberate differences: the edit tool snaps the selection's centre to the cursor grid of the editor's settings; Leadframe has no grid, so the caller gives one, and without it nothing snaps. Magnetic snapping to items isn't ported: the reference harness runs KiCad with it off. The boxes come from the caller (`boxes`), as each item's `GetBoundingBox` needs text layout that lives with the query index. A generator has no box, as `PCB_GENERATOR::GetBoundingBox`; a tuning pattern's own box isn't ported.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::updateModificationPoint; the points EDIT_TOOL::Rotate, Flip and Mirror turn about), common/tool/selection.cpp (SELECTION::GetCenter), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForHierarchy: a member of a selected group is not selected itself, and a generator's member stands for its generator unless its `ChildrenAreIndividuallySelectable`), common/tool/grid_helper.cpp (GRID_HELPER::AlignGrid, computeNearest), common/eda_shape.cpp (EDA_SHAPE::getPosition, getCenter), the items' GetPosition: pcbnew/pcb_track.cpp, zone.cpp, pcb_text.h, pcb_table.cpp, pcb_dimension.h, pcb_generator.h, pcb_group.cpp, pcb_drill_map.h @ 717864d
+// Deliberate differences: the edit tool snaps the selection's centre to the cursor grid of the editor's settings; Leadframe has no grid, so the caller gives one, and without it nothing snaps. Magnetic snapping to items isn't ported: the reference harness runs KiCad with it off. The boxes come from the caller (`boxes`), as each item's `GetBoundingBox` needs text layout that lives with the query index. A generator has no box, as `PCB_GENERATOR::GetBoundingBox`; a tuning pattern's own box isn't ported. A group's member named alone stands for itself, as in a group the editor has entered; with no group entered, the editor selects the top-level group.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The points the edit tool works a selection about: its centre, snapped to the grid, and the
@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 use lf_geom::{Box2I, Vector2I};
 
+use crate::pcb_generator::GeneratorKind;
 use crate::pcb_shape::ShapeKind;
 use crate::{Board, BoardItem, ItemId, Shape};
 
@@ -36,10 +37,34 @@ fn box_of(points: impl IntoIterator<Item = Vector2I>) -> Option<Box2I> {
     })
 }
 
-/// The selection the edit tool sees for `ids`: each item once, in the order named, without a
-/// member of a group or generator that is named too, through nested groups
-/// (`FilterCollectorForHierarchy`).
+/// The item the edit tool selects for `id` (`FilterCollectorForHierarchy`): a member of a
+/// generator stands for the generator, through nested generators, unless the generator's
+/// children are selectable on their own (`ChildrenAreIndividuallySelectable`: a via stitch's).
+/// A member of a group stands for itself, as in a group the editor has entered.
+pub fn selected_item(board: &Board, id: &ItemId) -> ItemId {
+    let index = board.index();
+    let mut id = *id;
+    let mut seen = HashSet::from([id]);
+    while let Some(parent) = index.named_by_key(&id).first().copied() {
+        match board.item(&parent) {
+            Some(BoardItem::Generator(g)) if g.kind != GeneratorKind::ViaStitch => {
+                if !seen.insert(parent) {
+                    break;
+                }
+                id = parent;
+            }
+            _ => break,
+        }
+    }
+    id
+}
+
+/// The selection the edit tool sees for `ids`: each item once, in the order named, a
+/// generator's member standing for its generator ([`selected_item`]), without a member of a
+/// group or generator that is named too, through nested groups (`FilterCollectorForHierarchy`).
 pub fn selection(board: &Board, ids: &[ItemId]) -> Vec<ItemId> {
+    let ids: Vec<ItemId> = ids.iter().map(|id| selected_item(board, id)).collect();
+    let ids = &ids[..];
     let named: HashSet<ItemId> = ids.iter().copied().collect();
     let index = board.index();
     let has_named_parent = |id: &ItemId| {
