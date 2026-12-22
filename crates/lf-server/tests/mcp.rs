@@ -299,6 +299,28 @@ async fn tool_descriptions_stay_short() {
     server.shutdown().await;
 }
 
+/// Every tool's inputSchema is a plain object, with no `oneOf`, `anyOf` or `allOf` at its top,
+/// which some clients refuse.
+#[tokio::test]
+async fn input_schemas_are_plain_objects() {
+    let dir = scratch("input_schemas_are_plain_objects");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::connect(server.local_addr(), "t").await;
+    let reply = mcp.rpc("tools/list", json!({})).await;
+    for tool in reply["result"]["tools"].as_array().unwrap() {
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["type"], "object", "{}", tool["name"]);
+        for combinator in ["oneOf", "anyOf", "allOf"] {
+            assert!(
+                schema.get(combinator).is_none(),
+                "{} has {combinator} at the top of its inputSchema",
+                tool["name"]
+            );
+        }
+    }
+    server.shutdown().await;
+}
+
 /// The commands a grouped tool lists aren't tools of their own, and a call by their name is
 /// refused as an unknown tool.
 #[tokio::test]

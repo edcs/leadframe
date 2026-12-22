@@ -25,14 +25,14 @@ pub struct ToolGroup {
 pub const GROUPS: &[ToolGroup] = &[
     ToolGroup {
         name: "transform_items",
-        description: "Move, turn, flip or mirror items, by UUID or reference, as KiCad's editor \
-            does a selection; `action` picks one: `move_items` (`dx`, `dy`), `move_items_to` \
-            (the centre to `x`, `y`), `rotate_items` (`angle`, degrees counter-clockwise), \
-            `flip_items` (to the other side) or `mirror_items` (`direction`; footprints are \
-            skipped). `about`: \"centre\" (default), \"anchor\" or {x, y}; `grid` snaps the \
-            centre. A locked item refuses the call unless `include_locked`. Errors: \
-            `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, \
-            `revision_mismatch`.",
+        description: "Move, turn, flip or mirror items as KiCad's editor does. All actions take \
+            `ids` (UUIDs or references). `action` picks: `move_items` (`dx`, `dy`), \
+            `move_items_to` (`x`, `y`: where the centre goes), `rotate_items` (`angle`, degrees \
+            counter-clockwise), `flip_items` (`direction`, optional) or `mirror_items` \
+            (`direction`; skips footprints). The last three take `about` (\"centre\", \
+            \"anchor\" or {x, y}) and `grid` (snaps the centre). A locked item refuses the call \
+            unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, \
+            `unsupported`, `revision_mismatch`.",
         actions: &[
             "move_items",
             "move_items_to",
@@ -80,46 +80,69 @@ pub fn listed_group(name: &str) -> Option<&'static ToolGroup> {
         .find(|g| g.name == name && !g.actions.is_empty())
 }
 
-/// The group's listing: an inputSchema with `action` (an enum of the v0 names) and a `oneOf` of
-/// each command's arguments, `action` standing for its `command` tag.
+/// The group's listing. Its inputSchema is one flat object, as some clients take no `oneOf`,
+/// `anyOf` or `allOf` at its top: `action` (an enum of the v0 names) and the union of the
+/// commands' arguments. The tool's description says which arguments each action takes, and the
+/// call is checked against the action's own command.
 pub fn group_listing(group: &ToolGroup) -> Value {
     group_listing_from(group, &commands())
 }
 
 fn group_listing_from(group: &ToolGroup, all: &[CommandInfo]) -> Value {
     let mut defs = Map::new();
-    let mut branches = Vec::new();
+    // Each argument, with the actions that take it and each one's schema for it.
+    let mut arguments: Vec<(String, Vec<(&str, Value)>)> = Vec::new();
+    let mut required: Option<Vec<String>> = None;
     for action in group.actions {
         let Some(info) = all.iter().find(|c| c.name == *action) else {
             continue;
         };
-        let mut schema = info.input_schema.clone();
-        if let Some(object) = schema.as_object_mut() {
-            object.remove("$schema");
-            if let Some(Value::Object(own)) = object.remove("$defs") {
-                defs.extend(own);
+        if let Some(Value::Object(own)) = info.input_schema.get("$defs") {
+            defs.extend(own.clone());
+        }
+        if let Some(properties) = info.input_schema["properties"].as_object() {
+            for (name, schema) in properties {
+                if name == "command" {
+                    continue;
+                }
+                match arguments.iter_mut().find(|(n, _)| n == name) {
+                    Some((_, uses)) => uses.push((action, schema.clone())),
+                    None => arguments.push((name.clone(), vec![(action, schema.clone())])),
+                }
             }
         }
-        if let Some(properties) = schema["properties"].as_object_mut() {
-            properties.remove("command");
-            properties.insert("action".to_string(), json!({"const": action}));
-        }
-        if let Some(required) = schema["required"].as_array_mut() {
-            required.retain(|r| r != "command");
-            required.insert(0, json!("action"));
-        }
-        branches.push(schema);
+        let own: Vec<String> = info.input_schema["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.as_str())
+            .filter(|r| *r != "command")
+            .map(str::to_string)
+            .collect();
+        required = Some(match required {
+            None => own,
+            Some(all) => all.into_iter().filter(|r| own.contains(r)).collect(),
+        });
     }
+    let mut properties = Map::new();
+    properties.insert(
+        "action".to_string(),
+        json!({
+            "description": "The command to run. The other arguments are its own; the tool's \
+                description says which each action takes.",
+            "type": "string",
+            "enum": group.actions,
+        }),
+    );
+    for (name, uses) in arguments {
+        properties.insert(name, merged(&uses, group.actions.len()));
+    }
+    let mut required_all = vec!["action".to_string()];
+    required_all.extend(required.unwrap_or_default());
     let mut input_schema = json!({
         "type": "object",
-        "properties": {
-            "action": {
-                "description": "The command to run; the other arguments are its own.",
-                "enum": group.actions,
-            },
-        },
-        "required": ["action"],
-        "oneOf": branches,
+        "properties": properties,
+        "required": required_all,
     });
     if !defs.is_empty() {
         input_schema["$defs"] = Value::Object(defs);
@@ -129,6 +152,58 @@ fn group_listing_from(group: &ToolGroup, all: &[CommandInfo]) -> Value {
         "description": group.description,
         "inputSchema": input_schema,
     })
+}
+
+/// One argument's schema from the schemas of the actions that take it. Where they differ, the
+/// first one's shape is kept, made to take `null` if any does, and each action's description
+/// is given under its name. An argument only some actions take says which.
+fn merged(uses: &[(&str, Value)], actions: usize) -> Value {
+    let without_description = |v: &Value| {
+        let mut v = v.clone();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("description");
+        }
+        v
+    };
+    let mut schema = without_description(&uses[0].1);
+    if uses.iter().any(|(_, s)| without_description(s) != schema) {
+        let nullable = |s: &Value| match &s["type"] {
+            Value::Array(types) => types.iter().any(|t| t == "null"),
+            _ => s["anyOf"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|b| b["type"] == "null")),
+        };
+        if uses.iter().any(|(_, s)| nullable(s))
+            && let Some(Value::String(t)) = schema.get("type").cloned()
+        {
+            schema["type"] = json!([t, "null"]);
+        }
+    }
+    let descriptions: Vec<(&str, &str)> = uses
+        .iter()
+        .filter_map(|(a, s)| s["description"].as_str().map(|d| (*a, d)))
+        .collect();
+    let same = descriptions.windows(2).all(|w| w[0].1 == w[1].1);
+    let mut description = if same {
+        descriptions
+            .first()
+            .map(|(_, d)| d.to_string())
+            .unwrap_or_default()
+    } else {
+        descriptions
+            .iter()
+            .map(|(a, d)| format!("`{a}`: {d}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if uses.len() < actions && same {
+        let names: Vec<String> = uses.iter().map(|(a, _)| format!("`{a}`")).collect();
+        description = format!("{} only. {description}", names.join(", "));
+    }
+    if !description.is_empty() {
+        schema["description"] = Value::String(description);
+    }
+    schema
 }
 
 /// The arguments of a call to `group` as a v0 command's envelope fields: `action` becomes the
@@ -166,9 +241,16 @@ pub fn command_arguments(group: &str, arguments: &Value) -> Result<Value, ApiErr
 }
 
 /// The envelope a call to `group` stands for: the v0 command its `action` names, with the
-/// call's `board`, `expected_revision` and `frame`.
+/// call's `board`, `expected_revision` and `frame`. The arguments are checked against that
+/// command alone, so one another action takes, or one the action needs and lacks, is
+/// `invalid_argument` naming the action.
 pub fn envelope_for(group: &str, arguments: &Value) -> Result<Envelope, ApiError> {
-    envelope_from(&command_arguments(group, arguments)?)
+    let fields = command_arguments(group, arguments)?;
+    let action = fields["command"].as_str().unwrap_or_default().to_string();
+    envelope_from(&fields).map_err(|mut e| {
+        e.message = format!("{action}: {}", e.message);
+        e
+    })
 }
 
 /// The v0 command a call to `group` stands for.
@@ -215,20 +297,73 @@ mod tests {
     }
 
     #[test]
-    fn the_listing_has_an_action_and_a_branch_per_command() {
+    fn the_listing_is_one_flat_object() {
         let group = listed_group("transform_items").unwrap();
         let listing = group_listing(group);
         let schema = &listing["inputSchema"];
-        assert_eq!(schema["properties"]["action"]["enum"], json!(group.actions));
-        let branches = schema["oneOf"].as_array().unwrap();
-        assert_eq!(branches.len(), group.actions.len());
-        for (branch, action) in branches.iter().zip(group.actions) {
-            assert_eq!(branch["properties"]["action"]["const"], *action);
-            assert!(branch["properties"].get("command").is_none());
-            assert_eq!(branch["required"][0], "action");
-            assert!(branch["properties"]["board"].is_object());
+        assert_eq!(schema["type"], "object");
+        for combinator in ["oneOf", "anyOf", "allOf"] {
+            assert!(schema.get(combinator).is_none(), "{combinator}: {schema}");
         }
-        // The definitions the branches refer to come along.
+        assert_eq!(schema["properties"]["action"]["enum"], json!(group.actions));
+        assert!(schema["properties"].get("command").is_none());
+        assert_eq!(schema["required"], json!(["action", "ids"]));
+        let properties = schema["properties"].as_object().unwrap();
+        for name in [
+            "ids",
+            "dx",
+            "dy",
+            "x",
+            "y",
+            "angle",
+            "about",
+            "grid",
+            "direction",
+            "include_locked",
+            "board",
+            "expected_revision",
+            "frame",
+        ] {
+            let p = &properties[name];
+            assert!(
+                p["description"].as_str().is_some_and(|d| !d.is_empty()),
+                "{name}: {p}"
+            );
+        }
+        // Only some actions take `angle`, and the two `direction`s differ.
+        let angle = properties["angle"]["description"].as_str().unwrap();
+        assert!(angle.contains("`rotate_items` only"), "{angle}");
+        let direction = properties["direction"]["description"].as_str().unwrap();
+        assert!(
+            direction.contains("`flip_items`") && direction.contains("`mirror_items`"),
+            "{direction}"
+        );
+        assert_eq!(properties["direction"]["type"], json!(["string", "null"]));
+        // The definitions the arguments refer to come along.
         assert!(schema["$defs"]["About"].is_object(), "{schema}");
+    }
+
+    #[test]
+    fn a_call_is_checked_against_its_own_action() {
+        let e = command_for(
+            "transform_items",
+            &json!({"action": "rotate_items", "ids": ["U1"], "angle": 90, "dx": 1}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, lf_api::ErrorCode::InvalidArgument);
+        assert!(
+            e.message.starts_with("rotate_items:") && e.message.contains("dx"),
+            "{e:?}"
+        );
+        let e = command_for(
+            "transform_items",
+            &json!({"action": "rotate_items", "ids": ["U1"]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, lf_api::ErrorCode::InvalidArgument);
+        assert!(
+            e.message.starts_with("rotate_items:") && e.message.contains("angle"),
+            "{e:?}"
+        );
     }
 }
