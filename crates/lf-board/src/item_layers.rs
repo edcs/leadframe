@@ -16,10 +16,20 @@ impl Board {
         self.layer_set_at(id, 0)
     }
 
+    /// `GetLayerSet()` of `item`, which need not be on the board (a state an edit replaced,
+    /// say). A group's or generator's members are looked up on the board.
+    pub fn layer_set_of(&self, item: &BoardItem) -> LayerSet {
+        self.item_layer_set_at(item, 0)
+    }
+
     fn layer_set_at(&self, id: &ItemId, depth: usize) -> LayerSet {
-        let Some(item) = self.item(id) else {
-            return LayerSet::new();
-        };
+        match self.item(id) {
+            Some(item) => self.item_layer_set_at(item, depth),
+            None => LayerSet::new(),
+        }
+    }
+
+    fn item_layer_set_at(&self, item: &BoardItem, depth: usize) -> LayerSet {
         let single = |layer: PcbLayerId| LayerSet::from_layers(&[layer]);
         match item {
             BoardItem::Footprint(fp) => single(fp.layer),

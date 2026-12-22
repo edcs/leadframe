@@ -452,6 +452,7 @@ impl Document {
                     ApiError::internal("the board no longer matches its history; nothing undone")
                 })?;
                 self.dirty = true;
+                self.mark_stale_zones(&applied.changes);
                 let ids: Vec<ItemId> = applied.changes.iter().map(|c| c.id).collect();
                 self.follow_recorded(&ids);
                 let nets = self.new_nets();
@@ -477,6 +478,7 @@ impl Document {
                     ));
                 }
                 self.dirty = true;
+                self.mark_stale_zones_of_latest();
                 let ids: Vec<ItemId> = self
                     .history
                     .latest()
@@ -735,6 +737,7 @@ impl Document {
             .latest()
             .map_or_else(Vec::new, |c| c.changes.clone());
         self.dirty = true;
+        self.mark_stale_zones(&applied);
         let ids: Vec<ItemId> = applied.iter().map(|c| c.id).collect();
         let flashed = self.connectivity.take_flash_changes();
         self.index_changed(&[ids, flashed].concat());
@@ -1221,7 +1224,7 @@ impl Document {
                     .collect()
             }),
             fill_stale: match item {
-                BoardItem::Zone(zone) => Some(zone.fill_stale),
+                BoardItem::Zone(zone) => Some(zone.fill_stale || self.stale_zones.contains(&key)),
                 _ => None,
             },
             frame: at.echo,

@@ -2012,3 +2012,185 @@ fn get_item_reports_a_zones_fill_stale() {
         .expect("the demo has a track");
     assert!(get(&mut ws, track).get("fill_stale").is_none());
 }
+
+/// An edit to copper near a zone marks the zone's fill stale, as `BOARD_COMMIT::propagateDamage`
+/// finds the zones to refill: copper on one of the zone's layers whose box meets the zone's.
+/// Undo leaves it stale.
+#[test]
+fn copper_near_a_zone_marks_its_fill_stale() {
+    let fill_stale = |ws: &mut Workspace| {
+        run(
+            ws,
+            Command::GetItem {
+                id: STALE_ZONE.to_string(),
+                include_fill: None,
+            },
+        )
+        .unwrap()["fill_stale"]
+            .clone()
+    };
+    let add_segment = |ws: &mut Workspace, sexpr: &str| {
+        run(
+            ws,
+            Command::AddItems {
+                items: vec![lf_api::NewItem::Sexpr {
+                    sexpr: sexpr.to_string(),
+                }],
+                create_nets: None,
+            },
+        )
+        .unwrap();
+    };
+
+    let (mut ws, _dir) = opened("stale_zone_near");
+    assert_eq!(fill_stale(&mut ws), Value::Bool(false));
+    add_segment(
+        &mut ws,
+        r#"(segment (start 100 80) (end 110 80) (width 0.25) (layer "B.Cu"))"#,
+    );
+    assert_eq!(fill_stale(&mut ws), Value::Bool(true));
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(
+        fill_stale(&mut ws),
+        Value::Bool(true),
+        "undo leaves it stale"
+    );
+
+    let (mut ws, _dir) = opened("stale_zone_other_layer");
+    add_segment(
+        &mut ws,
+        r#"(segment (start 100 80) (end 110 80) (width 0.25) (layer "F.Cu"))"#,
+    );
+    assert_eq!(fill_stale(&mut ws), Value::Bool(false));
+
+    let (mut ws, _dir) = opened("stale_zone_far");
+    add_segment(
+        &mut ws,
+        r#"(segment (start 20 20) (end 30 20) (width 0.25) (layer "B.Cu"))"#,
+    );
+    assert_eq!(fill_stale(&mut ws), Value::Bool(false));
+
+    let (mut ws, _dir) = opened("stale_zone_delete");
+    let inside = |p: Vector2I| {
+        (74_295_000..=232_410_000).contains(&p.x) && (41_910_000..=138_430_000).contains(&p.y)
+    };
+    let track = board(&ws)
+        .items()
+        .find(|(_, item)| {
+            matches!(item, BoardItem::Track(t)
+                if t.layer == lf_board::PcbLayerId::B_CU && inside(t.start) && inside(t.end))
+        })
+        .map(|(id, _)| id.to_string())
+        .expect("the demo has a B.Cu track inside the zone's box");
+    run(
+        &mut ws,
+        Command::DeleteItems {
+            ids: vec![track],
+            include_locked: Some(true),
+        },
+    )
+    .unwrap();
+    assert_eq!(fill_stale(&mut ws), Value::Bool(true));
+
+    // A footprint's pads are its children: moving it damages the copper they cover.
+    let (mut ws, _dir) = opened("stale_zone_footprint");
+    let (footprint, at) = board(&ws)
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Footprint(fp) if inside(fp.position()) => Some((*id, fp.position())),
+            _ => None,
+        })
+        .expect("the demo has a footprint inside the zone's box");
+    let (x, y) = (f64::from(at.x) / 1e6 + 1.0, f64::from(at.y) / 1e6);
+    run(&mut ws, mv(&footprint.to_string(), x, y)).unwrap();
+    assert_eq!(fill_stale(&mut ws), Value::Bool(true));
+}
+
+/// The B.Cu zone of the demo, whose outline's box is (74.295, 41.91)-(232.41, 138.43).
+const STALE_ZONE: &str = "00000000-0000-0000-0000-00005b22134f";
+
+/// The demo board opened as a document of its own, whose set of stale zones a test can clear.
+fn opened_document(name: &str) -> lf_api::Document {
+    let path = scratch(name).join(board_file());
+    lf_api::Document::open(&path, board_file()).unwrap()
+}
+
+fn step(doc: &mut lf_api::Document, command: Command) -> Value {
+    doc.execute(Envelope::new(command), agent()).unwrap().0
+}
+
+fn zone_stale(doc: &mut lf_api::Document) -> bool {
+    let detail = step(
+        doc,
+        Command::GetItem {
+            id: STALE_ZONE.to_string(),
+            include_fill: None,
+        },
+    );
+    detail["fill_stale"] == Value::Bool(true)
+}
+
+/// A footprint's shapes are kept in the library frame: the damage they do is where the
+/// footprint puts them on the board.
+#[test]
+fn a_moved_footprints_shape_marks_the_zone_around_it() {
+    let mut doc = opened_document("stale_zone_footprint_shape");
+    let footprint = r#"(footprint "Test:Line" (layer "F.Cu") (at 20 20)
+        (property "Reference" "TST1" (at 0 -2 0) (layer "F.SilkS")
+            (effects (font (size 1 1) (thickness 0.15))))
+        (property "Value" "line" (at 0 2 0) (layer "F.Fab")
+            (effects (font (size 1 1) (thickness 0.15))))
+        (fp_line (start -2 0) (end 2 0) (stroke (width 0.25) (type solid)) (layer "B.Cu")))"#;
+    step(
+        &mut doc,
+        Command::AddItems {
+            items: vec![lf_api::NewItem::Sexpr {
+                sexpr: footprint.to_string(),
+            }],
+            create_nets: None,
+        },
+    );
+    assert!(!zone_stale(&mut doc), "the footprint is outside the zone");
+    // Inside the zone's box, far from the library origin where the line is stored.
+    step(&mut doc, mv("TST1", 150.0, 90.0));
+    assert!(zone_stale(&mut doc));
+}
+
+/// Undo and redo mark the zones near what they change, as a commit does; a reload reads the
+/// fills again, so no zone is stale after it.
+#[test]
+fn undo_and_redo_mark_zones_stale_and_a_reload_clears_them() {
+    let mut doc = opened_document("stale_zone_undo_reload");
+    let inside = |p: Vector2I| {
+        (74_295_000..=232_410_000).contains(&p.x) && (41_910_000..=138_430_000).contains(&p.y)
+    };
+    let track = doc
+        .board
+        .items()
+        .find(|(_, item)| {
+            matches!(item, BoardItem::Track(t)
+                if t.layer == lf_board::PcbLayerId::B_CU && inside(t.start) && inside(t.end))
+        })
+        .map(|(id, _)| id.to_string())
+        .expect("the demo has a B.Cu track inside the zone's box");
+    step(
+        &mut doc,
+        Command::DeleteItems {
+            ids: vec![track],
+            include_locked: Some(true),
+        },
+    );
+    assert!(zone_stale(&mut doc));
+
+    doc.stale_zones.clear();
+    assert!(!zone_stale(&mut doc));
+    step(&mut doc, Command::Undo);
+    assert!(zone_stale(&mut doc), "the undo puts the track back");
+
+    doc.stale_zones.clear();
+    step(&mut doc, Command::Redo);
+    assert!(zone_stale(&mut doc), "the redo deletes it again");
+
+    doc.reload().unwrap();
+    assert!(!zone_stale(&mut doc));
+}

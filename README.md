@@ -138,7 +138,7 @@ In what Leadframe does today:
 - **Barcodes are stand-ins.** A barcode draws as the outline of its box with a `<kind>: <text>` label, not as the symbol KiCad builds with zint. The API marks it `approximate`, and the render check masks it.
 - **Some of KiCad's view is missing.** `R` on a selected group turns the footprint under the click, where KiCad turns the whole group. A few layers draw differently from KiCad's plot, each listed with its reason under `[render_gaps]` in `corpus/allowlist.toml`.
 - **Reference images must be PNG or JPEG.** An image in another format, one that won't decode, or one over 16384 pixels a side or 128 MiB decoded draws as a labelled outline and is marked `approximate`.
-- **Zone fills go stale after a move.** Leadframe doesn't fill zones. Connections through a zone use the fill the file holds, so a pad moved out of a fill shows a missing connection until KiCad fills the zone again, as in KiCad with automatic refill off.
+- **Zone fills go stale after an edit.** Leadframe doesn't fill zones. A zone whose settings change, or whose area has a pad, track, via, shape or zone added, removed or moved on one of its layers, keeps the fill the file holds, and `get_item` reports it as `fill_stale`. Connections through a zone use that fill, so a pad moved out of a fill shows a missing connection until KiCad fills the zone again, as in KiCad with automatic refill off.
 - **Connections excluded in KiCad still show.** KiCad leaves a missing connection that someone has excluded in its design rule checks out of the ratsnest and the count. The exclusions are kept in the project file, which Leadframe doesn't read for them yet, so it shows and counts them.
 - **There is no release.** You build it from source.
 
