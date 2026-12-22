@@ -187,7 +187,7 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
             let value = parse_value(desc, raw).map_err(refused)?;
             let board = &*cx.board;
             let changing = (desc.available)(board, &id, &item)
-                && value.display() != (desc.get)(board, &id, &item, frame).display();
+                && changes(desc, board, &id, &item, &value, frame, &cx.work);
             if changing && locked && !request.include_locked && desc.name != "Locked" {
                 return Err(locked_refusal(
                     given,
@@ -235,6 +235,32 @@ fn stage(board: &mut Board, request: Request, frame: &ResolvedFrame) -> Result<S
         })
         .collect();
     Ok(staged)
+}
+
+/// Whether setting `value` would change anything: the setter runs on a copy of the item (the
+/// footprint alone, its children are other items) and the copy is compared with the item, so a
+/// change of any size counts. A setter that refuses the value counts as a change; setting it
+/// for real gives the refusal. A property that changes other items too is tried on a copy of
+/// the items changed so far, as it reads them first.
+fn changes(
+    desc: &PropertyDesc,
+    board: &Board,
+    id: &ItemId,
+    item: &BoardItem,
+    value: &PropValue,
+    frame: &ResolvedFrame,
+    work: &Linked,
+) -> bool {
+    let mut trial = item.clone();
+    let mut linked = if desc.is_linked() {
+        work.clone()
+    } else {
+        Linked::new()
+    };
+    match desc.apply_linked(board, id, &mut trial, value.clone(), frame, &mut linked) {
+        Ok(()) => trial != *item || (desc.is_linked() && linked != *work),
+        Err(_) => true,
+    }
 }
 
 /// A property that can't be set, as the error the call gives, naming the item and the

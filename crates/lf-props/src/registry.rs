@@ -127,7 +127,7 @@ pub fn item_properties(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Vec
         .iter()
         .filter(|d| (d.available)(board, id, item))
         .filter_map(|d| {
-            let value = (d.get)(board, id, item, frame).display()?;
+            let value = (d.get)(board, id, item, frame).display_as(d.ty)?;
             Some(Property {
                 name: d.name.to_string(),
                 value,
