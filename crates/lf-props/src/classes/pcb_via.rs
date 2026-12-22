@@ -80,9 +80,12 @@ fn validate(
         return refuse("Via hole size must be smaller than via diameter");
     }
     let count = board.layers.copper_layer_count();
-    let check_layer = |layer: PcbLayerId| {
+    let check_layer = |layer: PcbLayerId, required: Option<&str>| {
         if layer == PcbLayerId::UNDEFINED {
-            return Ok(());
+            return match required {
+                Some(message) => refuse(message),
+                None => Ok(()),
+            };
         }
         if !layer.is_copper() {
             return refuse("Via layer must be a copper layer.");
@@ -92,22 +95,36 @@ fn validate(
         }
         Ok(())
     };
-    check_layer(start)?;
-    check_layer(end)?;
+    check_layer(start, Some("Via start layer must be defined."))?;
+    check_layer(end, Some("Via end layer must be defined."))?;
     if start == end && start != PcbLayerId::UNDEFINED {
         return refuse("Via start layer and end layer cannot be the same");
     }
-    for (backdrill, too_small) in [
-        (secondary, "Backdrill diameter is too small."),
-        (tertiary, "Tertiary backdrill diameter is too small."),
-    ] {
-        if let Some((size, backdrill_start, backdrill_end)) = backdrill {
-            if size < drill {
-                return refuse(too_small);
-            }
-            check_layer(backdrill_start)?;
-            check_layer(backdrill_end)?;
+    const FRONT: &str = "Front backdrill must-cut layer must be defined.";
+    const BACK: &str = "Back backdrill must-cut layer must be defined.";
+    if let Some((size, backdrill_start, backdrill_end)) = secondary {
+        if size < drill {
+            return refuse("Backdrill diameter is too small.");
         }
+        check_layer(backdrill_start, None)?;
+        let must_cut = if backdrill_start == PcbLayerId::B_CU {
+            BACK
+        } else {
+            FRONT
+        };
+        check_layer(backdrill_end, Some(must_cut))?;
+    }
+    if let Some((size, backdrill_start, backdrill_end)) = tertiary {
+        if size < drill {
+            return refuse("Tertiary backdrill diameter is too small.");
+        }
+        check_layer(backdrill_start, None)?;
+        let must_cut = if backdrill_start == PcbLayerId::F_CU {
+            FRONT
+        } else {
+            BACK
+        };
+        check_layer(backdrill_end, Some(must_cut))?;
     }
     Ok(())
 }
