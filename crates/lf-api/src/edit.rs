@@ -683,30 +683,72 @@ fn stage_add(
     if request.items.is_empty() {
         return Err(ApiError::invalid("give the items to add in items"));
     }
-    // The pasted texts, each read once. Each then gets new UUIDs of its own, so two copies of
-    // one text are two items, and an item that names another of the call's items by UUID (a
-    // group's member) names its new UUID.
-    let mut nodes: Vec<Option<Node>> = Vec::with_capacity(request.items.len());
+    let mut entries = Vec::with_capacity(request.items.len());
     for (n, item) in request.items.iter().enumerate() {
-        nodes.push(match item {
+        let given = format!("items[{n}]");
+        let source = match item {
             NewItem::Sexpr { sexpr } => {
                 let node = lf_sexpr::parse(sexpr)
-                    .map_err(|e| ApiError::invalid(format!("items[{n}]: {e}")))?;
+                    .map_err(|e| ApiError::invalid(format!("{given}: {e}")))?;
                 if matches!(
                     node.head(),
                     Some("pad" | "property" | "fp_text" | "table_cell")
                 ) {
-                    return Err(ApiError::invalid(format!("items[{n}]: {IN_FOOTPRINT}")));
+                    return Err(ApiError::invalid(format!("{given}: {IN_FOOTPRINT}")));
                 }
-                Some(node)
+                Source::Text(node)
             }
-            NewItem::Kind { .. } => None,
-        });
+            NewItem::Kind { kind, properties } => Source::Kind { kind, properties },
+        };
+        entries.push(Entry { given, source });
     }
-    let mut own: Vec<Renamed> = Vec::with_capacity(nodes.len());
-    for node in &mut nodes {
+    let how = Placing {
+        create_nets: request.create_nets,
+        keep_paths: false,
+    };
+    stage_entries(board, entries, how, Some(defaults), frame)
+}
+
+/// One item to add, with how errors name it.
+pub(crate) struct Entry<'a> {
+    pub given: String,
+    pub source: Source<'a>,
+}
+
+/// An item to add: its text, parsed, or a kind to make with properties.
+pub(crate) enum Source<'a> {
+    Text(Node),
+    Kind {
+        kind: &'a str,
+        properties: &'a BTreeMap<String, Value>,
+    },
+}
+
+/// What differs between a paste and a duplicate.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Placing {
+    /// Add a net the board lacks, rather than refuse it.
+    pub create_nets: bool,
+    /// Keep a footprint's `path`, as `Duplicate` does; a paste clears it.
+    pub keep_paths: bool,
+}
+
+/// The items `entries` stand for, staged off the board: the board is left as it was, but for
+/// nets made for the call, which the caller takes off again.
+pub(crate) fn stage_entries(
+    board: &mut Board,
+    mut entries: Vec<Entry>,
+    how: Placing,
+    defaults: Option<&NewItemDefaults>,
+    frame: &ResolvedFrame,
+) -> Result<StagedAdd, ApiError> {
+    // The pasted texts, each read once. Each then gets new UUIDs of its own, so two copies of
+    // one text are two items, and an item that names another of the call's items by UUID (a
+    // group's member) names its new UUID.
+    let mut own: Vec<Renamed> = Vec::with_capacity(entries.len());
+    for entry in &mut entries {
         let mut renamed = Renamed::new();
-        if let Some(node) = node {
+        if let Source::Text(node) = &mut entry.source {
             new_uuids(node, &mut renamed)?;
         }
         own.push(renamed);
@@ -721,17 +763,18 @@ fn stage_add(
                 .or_insert(*new);
         }
     }
-    for (n, node) in nodes.iter_mut().enumerate() {
-        if let Some(node) = node {
+    for (n, entry) in entries.iter_mut().enumerate() {
+        if let Source::Text(node) = &mut entry.source {
             let names = Names {
                 own: &own[n],
                 call: &call,
+                keep_paths: how.keep_paths,
             };
             rename_members(node, &names)
-                .map_err(|e| ApiError::invalid(format!("items[{n}]: {e}")))?;
+                .map_err(|e| ApiError::invalid(format!("{}: {e}", entry.given)))?;
         }
     }
-    // Zone names already taken, read only when a named zone is pasted.
+    // Zone names already taken, read only when a named zone is added.
     let mut zone_names: Option<HashSet<String>> = None;
 
     let mut staged = StagedAdd::default();
@@ -739,13 +782,13 @@ fn stage_add(
         board,
         frame,
         work: Linked::new(),
-        create_nets: request.create_nets,
+        create_nets: how.create_nets,
     };
     let mut keys: HashSet<ItemId> = HashSet::new();
-    for (n, (item, node)) in request.items.iter().zip(&nodes).enumerate() {
-        let given = format!("items[{n}]");
-        let tree = match (item, node) {
-            (NewItem::Sexpr { .. }, Some(node)) => {
+    for (n, entry) in entries.iter().enumerate() {
+        let given = &entry.given;
+        let tree = match &entry.source {
+            Source::Text(node) => {
                 let tree = item_from_node_in(cx.board, node, Some(fresh_kiid()?)).map_err(|e| {
                     match e {
                         // The reader drops a tuning pattern or via stack whose text lists no
@@ -760,7 +803,7 @@ fn stage_add(
                     if name.is_empty() || cx.board.find_net(name).is_some() {
                         continue;
                     }
-                    if !request.create_nets {
+                    if !how.create_nets {
                         return Err(ApiError::invalid(format!(
                             "{given}: the board has no net named {name:?}; give create_nets: \
                              true to add it"
@@ -771,14 +814,14 @@ fn stage_add(
                 }
                 tree.into_items()
             }
-            (NewItem::Kind { kind, properties }, _) => {
+            Source::Kind { kind, properties } => {
+                let defaults = defaults.ok_or_else(|| {
+                    ApiError::internal(format!("{given}: no defaults to make it"))
+                })?;
                 let id = fresh_kiid()?;
-                let item = new_of_kind(&mut cx, &given, &id, kind, properties, defaults)?;
+                let item = new_of_kind(&mut cx, given, &id, kind, properties, defaults)?;
                 staged.nets_added.extend(item.1);
                 vec![(id, item.0)]
-            }
-            (NewItem::Sexpr { .. }, None) => {
-                return Err(ApiError::internal(format!("{given} wasn't read")));
             }
         };
         if matches!(
@@ -892,6 +935,8 @@ fn is_via_stitch(children: &[Node]) -> bool {
 struct Names<'a> {
     own: &'a Renamed,
     call: &'a Renamed,
+    /// Keep a footprint's `path`.
+    keep_paths: bool,
 }
 
 impl Names<'_> {
@@ -954,7 +999,7 @@ fn rename_members(node: &mut Node, names: &Names) -> Result<(), String> {
             *children = kept;
             return Ok(());
         }
-        Some("footprint") => children.retain(|c| c.head() != Some("path")),
+        Some("footprint") if !names.keep_paths => children.retain(|c| c.head() != Some("path")),
         _ => {}
     }
     let members = |children: &[Node]| {

@@ -321,6 +321,22 @@ pub struct MirrorItemsResult {
     pub frame: Option<Frame>,
 }
 
+/// The result of `duplicate_items`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DuplicateItemsResult {
+    /// The board's revision afterwards.
+    pub revision: u64,
+    /// The top-level items that changed: the copies, a group a copy joined, and those whose net
+    /// the change spread through copper.
+    pub changed: Vec<ItemSummary>,
+    /// The UUID of each copy, in the order the originals were named. A pad's footprint, a
+    /// member of a group also named, or an item named twice gives one copy.
+    pub added: Vec<String>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
 /// A property `set_properties` left alone on an item that doesn't have it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Skipped {

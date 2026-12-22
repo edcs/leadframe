@@ -1,21 +1,24 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and the locked items `FilterCollectorForLockedItems` takes out of the selection), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy) @ 717864d
-// Deliberate differences: the edit tool drops locked items from the selection and goes on with the rest; here a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the whole call unless it says `include_locked`, so an agent never turns half of what it named. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and the locked items `FilterCollectorForLockedItems` takes out of the selection), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints) @ 717864d
+// Deliberate differences: the edit tool drops locked items from the selection and goes on with the rest; here a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the whole call unless it says `include_locked`, so an agent never turns half of what it named. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move; it refuses a locked item without `include_locked`, where KiCad copies it and leaves the copy out of the move; it refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and a lone tuning pattern or via stitch, where KiCad does nothing for them; and a zone inside a duplicated group gets a name no other zone of the board or the call has, where KiCad checks only the board's.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `move_items`, `move_items_to`, `rotate_items`, `flip_items` and `mirror_items`: the edit
-//! tool's move, turn, flip and mirror of a selection, staged as changes for one commit.
+//! `move_items`, `move_items_to`, `rotate_items`, `flip_items`, `mirror_items` and
+//! `duplicate_items`: the edit tool's move, turn, flip, mirror and duplicate of a selection,
+//! staged as changes for one commit.
 
 use std::collections::HashSet;
 
 use lf_board::selection::{flip_point, item_position, modification_point, rotation_point};
-use lf_board::{Board, BoardItem, ItemId};
+use lf_board::{Board, BoardItem, GeneratorKind, ItemId};
 use lf_commit::Change;
 use lf_geom::{Box2I, EdaAngle, FlipDirection, Vector2I};
 use lf_inspect::{Inspector, ResolvedFrame, pad_by_ref};
 
 use crate::command::{About, Command};
 use crate::dispatch::{board_error, connection_error, coordinate, framed_point, resolve};
-use crate::edit::{is_locked, locked_group_of, locked_refusal};
+use crate::edit::{
+    Entry, Placing, Source, is_locked, locked_group_of, locked_refusal, stage_entries,
+};
 use crate::error::ApiError;
 
 /// What a transform command would change, and the named items a mirror leaves alone.
@@ -333,4 +336,279 @@ fn checked_delta(axis: &str, to: i32, from: i32) -> Result<i32, ApiError> {
             "the move along {axis} is beyond the board's coordinate range"
         ))
     })
+}
+
+/// What `duplicate_items` would change: the copies, what they own, and the groups they join.
+#[derive(Debug, Default)]
+pub struct StagedDuplicate {
+    pub changes: Vec<Change>,
+    /// The key of each copy, in the order the originals were named.
+    pub added: Vec<ItemId>,
+}
+
+/// The items the editor's Duplicate copies for `ids`: a pad stands for its footprint
+/// (`FilterCollectorForFreePads` with promotion), any other child of a footprint is refused,
+/// and a member of a named group goes with its group (`FilterCollectorForHierarchy`).
+fn duplicated_selection(
+    board: &Board,
+    ids: &[String],
+    include_locked: bool,
+    frame: &ResolvedFrame,
+) -> Result<Vec<(String, ItemId)>, ApiError> {
+    let index = board.index();
+    let mut promoted = Vec::new();
+    for (given, id) in named(board, ids)? {
+        let Some(owner) = index.listed_by(&id).first().copied() else {
+            promoted.push((given, id));
+            continue;
+        };
+        if !matches!(board.item(&id), Some(BoardItem::Pad(_))) {
+            let reference = match board.item(&owner) {
+                Some(BoardItem::Footprint(fp)) => crate::view::field_text(board, fp, "Reference"),
+                _ => owner.to_string(),
+            };
+            return Err(ApiError::invalid(format!(
+                "{given} belongs to the footprint {reference}, and the editor duplicates \
+                 nothing for it; name the footprint or one of its pads"
+            )));
+        }
+        promoted.push((given, owner));
+    }
+    if !include_locked {
+        refuse_locked(board, &promoted, frame, "it can't be duplicated")?;
+    }
+    let keys: Vec<ItemId> = promoted.iter().map(|(_, id)| *id).collect();
+    let kept = lf_board::selection::selection(board, &keys);
+    Ok(kept
+        .into_iter()
+        .filter_map(|id| {
+            promoted
+                .iter()
+                .find(|(_, k)| *k == id)
+                .map(|(given, _)| (given.clone(), id))
+        })
+        .collect())
+}
+
+/// `hasDuplicableMember`: whether a group holds anything `DeepDuplicate` copies.
+fn has_duplicable_member(board: &Board, id: &ItemId, seen: &mut HashSet<ItemId>) -> bool {
+    if !seen.insert(*id) {
+        return false;
+    }
+    let Some(BoardItem::Group(group)) = board.item(id) else {
+        return false;
+    };
+    group.members.iter().any(|m| match board.item(m) {
+        None | Some(BoardItem::DrillMap(_)) => false,
+        Some(BoardItem::Group(_)) => has_duplicable_member(board, m, seen),
+        Some(_) => true,
+    })
+}
+
+/// The texts of an item and, for a group or generator, of each member `DeepDuplicate` copies,
+/// through nested groups, as items to add. Notes in `scope` the UUIDs KiCad's map of copies
+/// holds, for the constraints that go with them.
+fn push_texts(
+    board: &Board,
+    given: &str,
+    id: &ItemId,
+    entries: &mut Vec<Entry<'static>>,
+    scope: &mut HashSet<lf_board::Kiid>,
+) -> Result<(), ApiError> {
+    let Some(item) = board.item(id) else {
+        return Ok(());
+    };
+    let text = lf_pcb_io::item_to_sexpr_in_transport(board, id)
+        .map_err(|e| ApiError::internal(format!("{given}: {e}")))?;
+    let node = lf_sexpr::parse(&text).map_err(|e| ApiError::internal(format!("{given}: {e}")))?;
+    entries.push(Entry {
+        given: given.to_string(),
+        source: Source::Text(node),
+    });
+    let uuid_of = |key: &ItemId| {
+        board
+            .item(key)
+            .and_then(BoardItem::file_uuid)
+            .unwrap_or(*key)
+    };
+    scope.insert(uuid_of(id));
+    let members = match item {
+        BoardItem::Group(g) => g.members.clone(),
+        BoardItem::Generator(g) => g.members.clone(),
+        _ => return Ok(()),
+    };
+    for member in &members {
+        match board.item(member) {
+            None | Some(BoardItem::DrillMap(_)) => continue,
+            Some(BoardItem::Group(_))
+                if !has_duplicable_member(board, member, &mut HashSet::new()) =>
+            {
+                continue;
+            }
+            Some(BoardItem::Group(_) | BoardItem::Generator(_)) => {
+                push_texts(board, given, member, entries, scope)?;
+            }
+            Some(inner) => {
+                push_texts(board, given, member, entries, scope)?;
+                // The map pairs a member's children too, so a constraint on a grouped
+                // footprint's pad comes along.
+                for child in Board::referenced_ids(inner) {
+                    scope.insert(uuid_of(&child));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The changes `duplicate_items` makes, staged off the board: the board is left as it was.
+pub fn stage_duplicate(
+    board: &mut Board,
+    command: &Command,
+    frame: &ResolvedFrame,
+) -> Result<StagedDuplicate, ApiError> {
+    let Command::DuplicateItems {
+        ids,
+        dx,
+        dy,
+        include_locked,
+    } = command
+    else {
+        return Err(ApiError::internal(format!(
+            "{} is not duplicate_items",
+            command.name()
+        )));
+    };
+    // A delta: only the Y sign of the frame applies, not its origin.
+    let sign = if frame.frame().y_up { -1 } else { 1 };
+    let offset = Vector2I::new(coordinate("dx", *dx)?, sign * coordinate("dy", *dy)?);
+    let selection = duplicated_selection(board, ids, include_locked.unwrap_or(false), frame)?;
+    // `CanDuplicateSelection`: a tuning pattern or via stitch doesn't go on its own.
+    if selection.iter().all(|(_, id)| {
+        matches!(board.item(id), Some(BoardItem::Generator(g)) if g.kind != GeneratorKind::ViaStack)
+    }) {
+        return Err(ApiError::invalid(
+            "a tuning pattern or via stitch can't be duplicated on its own",
+        ));
+    }
+
+    let mut entries: Vec<Entry<'static>> = Vec::new();
+    let mut tops: Vec<usize> = Vec::with_capacity(selection.len());
+    let mut scope = HashSet::new();
+    for (given, id) in &selection {
+        match board.item(id) {
+            Some(BoardItem::DrillChart(_) | BoardItem::DrillMap(_)) => {
+                return Err(ApiError::invalid(format!(
+                    "{given} is a drill chart or drill map, which the editor doesn't duplicate"
+                )));
+            }
+            Some(BoardItem::Constraint(_)) => {
+                return Err(ApiError::invalid(format!(
+                    "{given} is a constraint: it is duplicated with all of its members"
+                )));
+            }
+            Some(BoardItem::Group(_)) if !has_duplicable_member(board, id, &mut HashSet::new()) => {
+                return Err(ApiError::invalid(format!(
+                    "{given} is a group with nothing the editor duplicates"
+                )));
+            }
+            _ => {}
+        }
+        tops.push(entries.len());
+        push_texts(board, given, id, &mut entries, &mut scope)?;
+    }
+    // `CloneFullySelectedConstraints`: a board constraint whose members are all copied is
+    // copied too, naming the copies.
+    for child in &board.children {
+        let lf_board::BoardChild::Item(key) = child else {
+            continue;
+        };
+        let Some(BoardItem::Constraint(c)) = board.item(key) else {
+            continue;
+        };
+        if !c.members.is_empty() && c.members.iter().all(|m| scope.contains(&m.item)) {
+            let given = format!("the constraint {key}");
+            push_texts(board, &given, key, &mut entries, &mut HashSet::new())?;
+        }
+    }
+
+    let how = Placing {
+        create_nets: false,
+        keep_paths: true,
+    };
+    let staged = stage_entries(board, entries, how, None, frame)?;
+    let added: Vec<ItemId> = tops.iter().map(|&at| staged.added[at]).collect();
+    let mut changes = staged.changes;
+
+    if offset != Vector2I::default() {
+        // The copies on a board of their own, so the move tool's `Move` can take them.
+        let mut scratch = Board::new(board.header.clone());
+        let owned: HashSet<ItemId> = changes
+            .iter()
+            .filter_map(|c| c.after.as_ref())
+            .flat_map(Board::referenced_ids)
+            .collect();
+        for top_level in [true, false] {
+            for change in &changes {
+                let Some(item) = &change.after else { continue };
+                if owned.contains(&change.id) == top_level {
+                    continue;
+                }
+                let put = if top_level {
+                    scratch.add_item(change.id, item.clone())
+                } else {
+                    scratch.add_owned_item(change.id, item.clone())
+                };
+                put.map_err(|e| board_error(&e))?;
+            }
+        }
+        // Every top-level copy, as KiCad's move takes every item it selected: a generator whose
+        // own move leaves its members behind still has them moved. Each moves once.
+        let tops: Vec<ItemId> = changes
+            .iter()
+            .filter(|c| c.after.is_some() && !owned.contains(&c.id))
+            .map(|c| c.id)
+            .collect();
+        let moved: std::collections::HashMap<ItemId, BoardItem> = scratch
+            .moved_copies(&tops, offset)
+            .map_err(|e| board_error(&e))?
+            .into_iter()
+            .collect();
+        for change in &mut changes {
+            if let Some(item) = moved.get(&change.id) {
+                change.after = Some(item.clone());
+            }
+        }
+    }
+
+    // `SetDuplicateGroup`: each copy joins its original's group.
+    let mut joined: Vec<(ItemId, BoardItem)> = Vec::new();
+    for ((_, id), copy) in selection.iter().zip(&added) {
+        let Some(parent) = board.index().named_by_key(id).first().copied() else {
+            continue;
+        };
+        let at = match joined.iter().position(|(p, _)| *p == parent) {
+            Some(at) => at,
+            None => {
+                let Some(item) = board.item(&parent) else {
+                    continue;
+                };
+                joined.push((parent, item.clone()));
+                joined.len() - 1
+            }
+        };
+        match &mut joined[at].1 {
+            BoardItem::Group(g) => g.members.push(*copy),
+            BoardItem::Generator(g) => g.members.push(*copy),
+            _ => {}
+        }
+    }
+    for (id, after) in joined {
+        changes.push(Change {
+            id,
+            before: board.item(&id).cloned(),
+            after: Some(after),
+        });
+    }
+    Ok(StagedDuplicate { changes, added })
 }

@@ -302,6 +302,24 @@ export type BatchStep = {
    * Mirror locked items. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "duplicate_items";
+  /**
+   * The shift along X in millimetres, in the request's frame. Default 0.
+   */
+  dx?: number;
+  /**
+   * The shift along Y in millimetres, in the request's frame. Default 0.
+   */
+  dy?: number;
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Duplicate locked items. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**
@@ -487,7 +505,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
+export type Command = AddItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | DuplicateItemsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -621,6 +639,63 @@ export type Drill = {
    * The hole's width and height before the pad turns.
    */
   size_mm: PointMm;
+};
+
+/**
+ * Duplicate items as KiCad's Duplicate does, then move the copies by (`dx`, `dy`) mm in the `frame`. Every copy gets new UUIDs and joins its original's group; references stay as they are; a pad stands for its footprint; zone names are made unique. Errors: `invalid_argument` (a locked item, a footprint's field or drawing), `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
+ */
+export type DuplicateItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "duplicate_items";
+  /**
+   * The copies' shift along X in millimetres, in the request's frame. Default 0.
+   */
+  dx?: number;
+  /**
+   * The copies' shift along Y in millimetres, in the request's frame. Default 0.
+   */
+  dy?: number;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Duplicate locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * The result of `duplicate_items`.
+ */
+export type DuplicateItemsResult = {
+  /**
+   * The UUID of each copy, in the order the originals were named. A pad's footprint, a member of a group also named, or an item named twice gives one copy.
+   */
+  added: string[];
+  /**
+   * The top-level items that changed: the copies, a group a copy joined, and those whose net the change spread through copper.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The board's revision afterwards.
+   */
+  revision: number;
 };
 
 /**
@@ -1020,6 +1095,24 @@ export type Envelope = ({
   ids: string[];
   /**
    * Mirror locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "duplicate_items";
+  /**
+   * The copies' shift along X in millimetres, in the request's frame. Default 0.
+   */
+  dx?: number;
+  /**
+   * The copies' shift along Y in millimetres, in the request's frame. Default 0.
+   */
+  dy?: number;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Duplicate locked items too. Default false.
    */
   include_locked?: boolean | null;
 }) & {

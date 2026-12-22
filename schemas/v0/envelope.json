@@ -482,6 +482,46 @@
             "direction"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `duplicate_items` command: copies moved by (`dx`, `dy`) millimetres.",
+          "properties": {
+            "command": {
+              "const": "duplicate_items",
+              "type": "string"
+            },
+            "dx": {
+              "default": 0.0,
+              "description": "The shift along X in millimetres, in the request's frame. Default 0.",
+              "format": "double",
+              "type": "number"
+            },
+            "dy": {
+              "default": 0.0,
+              "description": "The shift along Y in millimetres, in the request's frame. Default 0.",
+              "format": "double",
+              "type": "number"
+            },
+            "ids": {
+              "description": "UUIDs, footprint references or pads as `REF.PAD`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Duplicate locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1895,6 +1935,46 @@
         "command",
         "ids",
         "direction"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Duplicate items as KiCad's Duplicate does, then move the copies by (`dx`, `dy`) mm in the `frame`. Every copy gets new UUIDs and joins its original's group; references stay as they are; a pad stands for its footprint; zone names are made unique. Errors: `invalid_argument` (a locked item, a footprint's field or drawing), `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "duplicate_items",
+          "type": "string"
+        },
+        "dx": {
+          "default": 0.0,
+          "description": "The copies' shift along X in millimetres, in the request's frame. Default 0.",
+          "format": "double",
+          "type": "number"
+        },
+        "dy": {
+          "default": 0.0,
+          "description": "The copies' shift along Y in millimetres, in the request's frame. Default 0.",
+          "format": "double",
+          "type": "number"
+        },
+        "ids": {
+          "description": "UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_locked": {
+          "description": "Duplicate locked items too. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "ids"
       ],
       "type": "object"
     }

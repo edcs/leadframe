@@ -48,8 +48,14 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "duplicate_items",
-        description: "Duplicate items.",
-        actions: &[],
+        description: "Duplicate items as KiCad's Duplicate does. `action`: `duplicate_items`, \
+            with `ids` (UUIDs, references or `REF.PAD`: a pad stands for its footprint) and \
+            `dx`, `dy` (mm, default 0) to move the copies. Copies get new UUIDs, keep their \
+            references and join the original's group; zone names are made unique. Gives the \
+            copies in `added`. A locked item refuses the call unless `include_locked`. Errors: \
+            `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, \
+            `revision_mismatch`.",
+        actions: &["duplicate_items"],
     },
     ToolGroup {
         name: "group_items",

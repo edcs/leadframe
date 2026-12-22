@@ -13,9 +13,10 @@ use serde_json::{Map, Value, json};
 use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
-    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ConnectedList, FootprintList, FoundItems,
-    ItemDetail, Measured, MirrorItemsResult, Mutation, NetList, OpenBoards, OutlineResult,
-    PropertyList, RenderedPng, Saved, SetPropertiesResult, UnconnectedList,
+    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ConnectedList, DuplicateItemsResult,
+    FootprintList, FoundItems, ItemDetail, Measured, MirrorItemsResult, Mutation, NetList,
+    OpenBoards, OutlineResult, PropertyList, RenderedPng, Saved, SetPropertiesResult,
+    UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -48,6 +49,7 @@ fn result_of(command: &str) -> Option<&'static str> {
             "mutation"
         }
         "mirror_items" => "mirror_items_result",
+        "duplicate_items" => "duplicate_items_result",
         "save" => "saved",
         "render_png" => "rendered_png",
         "find_items" => "found_items",
@@ -205,6 +207,10 @@ pub fn results() -> Vec<(&'static str, Value)> {
         ),
         ("add_items_result", schema_value::<AddItemsResult>()),
         ("mirror_items_result", schema_value::<MirrorItemsResult>()),
+        (
+            "duplicate_items_result",
+            schema_value::<DuplicateItemsResult>(),
+        ),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -293,7 +299,8 @@ mod tests {
                 "move_items_to",
                 "rotate_items",
                 "flip_items",
-                "mirror_items"
+                "mirror_items",
+                "duplicate_items"
             ]
         );
         for c in &commands {

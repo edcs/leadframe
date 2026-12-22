@@ -26,7 +26,9 @@ use lf_pcb_io::FootprintTexts;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::actions::{StagedTransform, is_transform, stage_transform};
+use crate::actions::{
+    StagedDuplicate, StagedTransform, is_transform, stage_duplicate, stage_transform,
+};
 use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::describe::{Target, describe_properties};
 use crate::document::{Document, file_error};
@@ -36,9 +38,9 @@ use crate::edit::{
 };
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
-    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, FootprintList, FoundItems,
-    ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult, Mutation, OpenBoards,
-    OutlineResult, Saved, SetPropertiesResult, Short,
+    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, DuplicateItemsResult,
+    FootprintList, FoundItems, ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult,
+    Mutation, OpenBoards, OutlineResult, Saved, SetPropertiesResult, Short,
 };
 use crate::view;
 
@@ -453,6 +455,19 @@ impl Document {
                     return Ok((to_json(&result)?, set));
                 }
                 Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::DuplicateItems { .. } => {
+                let StagedDuplicate { changes, added } =
+                    stage_duplicate(&mut self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("duplicate_items", changes, Vec::new(), origin, &at)?;
+                let result = DuplicateItemsResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    added: added.iter().map(ToString::to_string).collect(),
+                    frame: mutation.frame,
+                };
+                Ok((to_json(&result)?, set))
             }
             Command::Batch { commands, .. } => {
                 if commands.len() > MAX_BATCH_STEPS {
@@ -945,6 +960,10 @@ impl Document {
                         .map(|changes| (changes, Vec::new())),
                     None => Err(ApiError::internal("delete_items has no request")),
                 },
+                Command::DuplicateItems { .. } => {
+                    stage_duplicate(&mut self.board, command, &at.resolved)
+                        .map(|s| (s.changes, Vec::new()))
+                }
                 command if is_transform(command) => {
                     stage_transform(&self.board, self.inspector(), command, &at.resolved)
                         .map(|s| (s.changes, Vec::new()))

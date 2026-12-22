@@ -66,7 +66,15 @@ select = ["<uuid>", ...]        # the editor's selection becomes exactly these i
 
 [[kicad]]
 action = "pcbnew.InteractiveEdit.rotateCw"   # the editor runs one of its actions
+
+[[kicad]]
+key = "Return"   # a key pressed on the editor's display, by its X keysym name
 ```
+
+A `key` step goes to the display through XTEST, with `libX11` and `libXtst` opened when it
+runs. When one follows an `action`, the pointer is put over the canvas before the action, and
+the action may leave an interactive tool running for the key to end; kicad-refs then waits up to
+10 s for KiCad to stop answering busy.
 
 With `compare = "copy"`, nothing is saved after the steps: the text KiCad's
 `SaveSelectionToString` gives for the selection goes in `copy.txt`, and the replay compares it
@@ -110,8 +118,9 @@ Kicad-refs refuses two kinds of action, killing the session and naming the actio
 - one that doesn't return within 10 s: a dialog, or a move run inside the request, as paste
   does;
 - one that returns `RAS_OK` but leaves an interactive tool waiting for the mouse, as
-  duplicate does. After each action kicad-refs asks `GetBoardBoundingBox` once, with no
-  retry, and an `AS_BUSY` answer means a tool is still running.
+  duplicate does, unless a `key` step follows it. After each action kicad-refs asks
+  `GetBoardBoundingBox` once, with no retry, and an `AS_BUSY` answer means a tool is still
+  running.
 
 Kicad-refs needs `Xvfb` and `pcbnew-nightly` for these pairs, and stops if either is missing.
 
@@ -133,10 +142,15 @@ What the editor does through the API, found with this build:
   they run as in the editor. `rotateCcw` is on the hand-check list.
 - `common.Interactive.duplicate` returns `RAS_OK` with the copy following the cursor. Until
   the move ends, KiCad answers `AS_BUSY` to every request that edits or saves, `RunAction` with
-  `common.Control.cursorClick` too, so the API can't end it. An Enter key sent to Xvfb through
-  XTEST (`libXtst`), with the pointer over the canvas, does end it: the copy lands with its
-  position snapped to the grid, R21 at (158.115, 102.235) going to (157.9, 102). Kicad-refs
-  doesn't send key presses, so duplicate pairs aren't made.
+  `common.Control.cursorClick` too, so the API can't end it. An Enter key (a `key` step) does.
+  The move warps the pointer to a point of the copy, then snaps the pointer's position to the
+  grid, so the copy can move by about a pixel, rounded to the grid: at the zoom the editor opens
+  with, R21 at (158.115, 102.235) went to (157.9, 102). The duplicate pairs run
+  `common.Control.zoomFitSelection` first, which makes a pixel far smaller than the 0.1 mm
+  grid, and duplicate D1, whose pads sit on the grid, so the copy lands on the original.
+  `pcbnew.InteractiveEdit.duplicateIncrementPads` reads no parameter, and on a board gives the
+  same file as Duplicate. The demo's UUIDs all start with zeros, so a copy's random UUID sorts
+  after every footprint on its layer in both saves, and the new UUIDs match in file order.
 - `common.Interactive.paste` (after `common.Interactive.copy`) doesn't return: the pasted
   items follow the cursor inside the request, and neither an Enter key nor a left click sent
   through XTEST ends the move. The 10 s limit catches it.

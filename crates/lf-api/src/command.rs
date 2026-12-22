@@ -394,6 +394,24 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// Duplicate items as KiCad's Duplicate does, then move the copies by (`dx`, `dy`) mm in
+    /// the `frame`. Every copy gets new UUIDs and joins its original's group; references stay as
+    /// they are; a pad stands for its footprint; zone names are made unique. Errors:
+    /// `invalid_argument` (a locked item, a footprint's field or drawing), `not_found`,
+    /// `ambiguous_ref`, `unsupported`, `revision_mismatch`.
+    DuplicateItems {
+        /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// The copies' shift along X in millimetres, in the request's frame. Default 0.
+        #[serde(default)]
+        dx: f64,
+        /// The copies' shift along Y in millimetres, in the request's frame. Default 0.
+        #[serde(default)]
+        dy: f64,
+        /// Duplicate locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
 }
 
 /// The point a turn, flip or mirror goes about.
@@ -690,6 +708,7 @@ impl Command {
             Command::RotateItems { .. } => "rotate_items",
             Command::FlipItems { .. } => "flip_items",
             Command::MirrorItems { .. } => "mirror_items",
+            Command::DuplicateItems { .. } => "duplicate_items",
         }
     }
 
@@ -708,6 +727,7 @@ impl Command {
                 | Command::RotateItems { .. }
                 | Command::FlipItems { .. }
                 | Command::MirrorItems { .. }
+                | Command::DuplicateItems { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -722,7 +742,7 @@ impl Command {
 }
 
 /// The commands the envelope's `frame` applies to; the rest ignore it.
-pub const FRAME_COMMANDS: [&str; 19] = [
+pub const FRAME_COMMANDS: [&str; 20] = [
     "board_summary",
     "list_footprints",
     "get_item",
@@ -742,6 +762,7 @@ pub const FRAME_COMMANDS: [&str; 19] = [
     "rotate_items",
     "flip_items",
     "mirror_items",
+    "duplicate_items",
 ];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
@@ -874,6 +895,20 @@ pub enum BatchStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grid: Option<f64>,
         /// Mirror locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `duplicate_items` command: copies moved by (`dx`, `dy`) millimetres.
+    DuplicateItems {
+        /// UUIDs, footprint references or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// The shift along X in millimetres, in the request's frame. Default 0.
+        #[serde(default)]
+        dx: f64,
+        /// The shift along Y in millimetres, in the request's frame. Default 0.
+        #[serde(default)]
+        dy: f64,
+        /// Duplicate locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },

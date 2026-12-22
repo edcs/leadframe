@@ -168,6 +168,12 @@
       "name": "mirror_items",
       "result": "results/mirror_items_result.json",
       "schema": "commands/mirror_items.json"
+    },
+    {
+      "description": "Duplicate items as KiCad's Duplicate does, then move the copies by (`dx`, `dy`) mm in the `frame`. Every copy gets new UUIDs and joins its original's group; references stay as they are; a pad stands for its footprint; zone names are made unique. Errors: `invalid_argument` (a locked item, a footprint's field or drawing), `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.",
+      "name": "duplicate_items",
+      "result": "results/duplicate_items_result.json",
+      "schema": "commands/duplicate_items.json"
     }
   ],
   "envelope": "envelope.json",

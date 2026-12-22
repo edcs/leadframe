@@ -58,12 +58,14 @@ You can open a KiCad board, see every item on it as KiCad's editor draws it, ins
 
 ### Editing by agents
 
-An agent changes a board with four commands. Each change is one revision and one undo step.
+An agent changes a board with these commands. Each change is one revision and one undo step.
 
 - `describe_properties` lists the properties of a kind of item, or of one item, as KiCad's Properties panel names them, with their types, units and choices.
 - `set_properties` sets them on one or many items, such as `{"Width": 0.3, "Net": "GND"}`. Values are in millimetres and degrees, as `get_item` gives them.
 - `add_items` adds tracks, arcs, vias, lines and text by kind and properties, or any top-level item, a whole footprint included, as the S-expression KiCad copies to the clipboard. Every added item gets a new UUID.
 - `delete_items` deletes items by UUID, reference or `REF.PAD`. Deleting a field hides it, as in KiCad.
+- `transform_items` moves, turns, flips or mirrors any selection, as KiCad's editor does.
+- `duplicate_items` duplicates items as KiCad's Duplicate does, and can move the copies by an offset. Copies get new UUIDs and keep their references.
 
 `undo` and `redo` take back and replay any of these, whoever made the change. A `batch` puts them together with moves and rotations, so the whole set is one undo step.
 

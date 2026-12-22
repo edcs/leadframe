@@ -30,9 +30,9 @@ pub use document::Document;
 pub use error::{ApiError, ErrorCode};
 pub use result::{
     AddItemsResult, BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangedItem, ConnectedItem,
-    ConnectedList, FieldInfo, FootprintDetail, FootprintList, FootprintSummary, FoundItems, Frame,
-    ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult, Mutation, NetInfo, NetList,
-    OpenBoards, OutlineResult, PadInfo, PointMm, PropertyInfo, PropertyList, ReadWarning,
-    RenderedPng, ResolvedFrame, Saved, SetPropertiesResult, Short, Skipped, UnconnectedEnd,
-    UnconnectedItem, UnconnectedList,
+    ConnectedList, DuplicateItemsResult, FieldInfo, FootprintDetail, FootprintList,
+    FootprintSummary, FoundItems, Frame, ItemDetail, ItemSummary, LayerInfo, Measured,
+    MirrorItemsResult, Mutation, NetInfo, NetList, OpenBoards, OutlineResult, PadInfo, PointMm,
+    PropertyInfo, PropertyList, ReadWarning, RenderedPng, ResolvedFrame, Saved,
+    SetPropertiesResult, Short, Skipped, UnconnectedEnd, UnconnectedItem, UnconnectedList,
 };
