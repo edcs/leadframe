@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline) @ 717864d
+// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked: an item in a locked group is locked) @ 717864d
 // Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -291,7 +291,8 @@ pub(crate) fn locked_refusal(given: &str, what: &str) -> ApiError {
     ))
 }
 
-/// Whether an item is locked, or belongs to a locked footprint.
+/// Whether an item is locked, or belongs to a locked footprint, or sits in a locked group or
+/// generator at any depth (`BOARD_ITEM::IsLocked` asks its parent group, which asks its own).
 pub(crate) fn is_locked(
     board: &Board,
     id: &ItemId,
@@ -302,7 +303,7 @@ pub(crate) fn is_locked(
         .iter()
         .find(|d| d.name == "Locked")
         .is_some_and(|d| (d.get)(board, id, item, frame) == PropValue::Bool(true));
-    if own {
+    if own || locked_group_of(board, id).is_some() {
         return true;
     }
     if !matches!(item, BoardItem::Pad(_) | BoardItem::Field(_)) {
@@ -312,7 +313,30 @@ pub(crate) fn is_locked(
         board
             .item(owner)
             .is_some_and(|o| matches!(o, BoardItem::Footprint(fp) if fp.locked))
+            || locked_group_of(board, owner).is_some()
     })
+}
+
+/// The nearest locked group or generator holding the item, through nested groups.
+pub(crate) fn locked_group_of(board: &Board, id: &ItemId) -> Option<ItemId> {
+    let index = board.index();
+    let mut seen = HashSet::new();
+    let mut stack: Vec<ItemId> = index.named_by_key(id).to_vec();
+    while let Some(parent) = stack.pop() {
+        if !seen.insert(parent) {
+            continue;
+        }
+        let locked = match board.item(&parent) {
+            Some(BoardItem::Group(g)) => g.locked,
+            Some(BoardItem::Generator(g)) => g.locked,
+            _ => continue,
+        };
+        if locked {
+            return Some(parent);
+        }
+        stack.extend(index.named_by_key(&parent));
+    }
+    None
 }
 
 /// What a `delete_items` call asks for.

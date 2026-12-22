@@ -1,9 +1,11 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and the locked items `FilterCollectorForLockedItems` takes out of the selection), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point) @ 717864d
-// Deliberate differences: the edit tool drops locked items from the selection and goes on with the rest; here a locked item, or a pad or field of a locked footprint, refuses the whole call unless it says `include_locked`, so an agent never turns half of what it named. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and the locked items `FilterCollectorForLockedItems` takes out of the selection), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy) @ 717864d
+// Deliberate differences: the edit tool drops locked items from the selection and goes on with the rest; here a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the whole call unless it says `include_locked`, so an agent never turns half of what it named. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `move_items`, `move_items_to`, `rotate_items`, `flip_items` and `mirror_items`: the edit
 //! tool's move, turn, flip and mirror of a selection, staged as changes for one commit.
+
+use std::collections::HashSet;
 
 use lf_board::selection::{flip_point, item_position, modification_point, rotation_point};
 use lf_board::{Board, BoardItem, ItemId};
@@ -13,7 +15,7 @@ use lf_inspect::{Inspector, ResolvedFrame, pad_by_ref};
 
 use crate::command::{About, Command};
 use crate::dispatch::{board_error, connection_error, coordinate, framed_point, resolve};
-use crate::edit::{is_locked, locked_refusal};
+use crate::edit::{is_locked, locked_group_of, locked_refusal};
 use crate::error::ApiError;
 
 /// What a transform command would change, and the named items a mirror leaves alone.
@@ -55,7 +57,9 @@ fn named(board: &Board, ids: &[String]) -> Result<Vec<(String, ItemId)>, ApiErro
         .collect()
 }
 
-/// Refuses the call if any named item is locked, or is a pad or field of a locked footprint.
+/// Refuses the call if any named item is locked (in a locked group too, or a pad or field of a
+/// locked footprint), or is a group or generator holding a locked item, as
+/// `FilterCollectorForLockedItems` drops it for `IsLocked() || HasLockedDescendant()`.
 fn refuse_locked(
     board: &Board,
     named: &[(String, ItemId)],
@@ -63,13 +67,58 @@ fn refuse_locked(
     what: &str,
 ) -> Result<(), ApiError> {
     for (given, id) in named {
-        if let Some(item) = board.item(id)
-            && is_locked(board, id, item, frame)
-        {
+        let Some(item) = board.item(id) else { continue };
+        if let Some(group) = locked_group_of(board, id) {
+            return Err(ApiError::invalid(format!(
+                "{given} is in the locked group {}, so {what}; unlock the group first, or give \
+                 include_locked: true",
+                group_name(board, &group)
+            )));
+        }
+        if is_locked(board, id, item, frame) {
             return Err(locked_refusal(given, what));
+        }
+        if let Some(inner) = locked_descendant(board, id, frame) {
+            return Err(ApiError::invalid(format!(
+                "{given} holds the locked item {inner}, so {what}; unlock it first, or give \
+                 include_locked: true"
+            )));
         }
     }
     Ok(())
+}
+
+/// A group's name, or its UUID when it has none.
+fn group_name(board: &Board, id: &ItemId) -> String {
+    match board.item(id) {
+        Some(BoardItem::Group(g)) if !g.name.is_empty() => format!("{:?}", g.name),
+        _ => id.to_string(),
+    }
+}
+
+/// `PCB_SELECTION_TOOL::HasLockedDescendant`: a locked member of a group or generator, at any
+/// depth, not counting a footprint's children.
+fn locked_descendant(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Option<ItemId> {
+    let mut seen = HashSet::from([*id]);
+    let mut stack = match board.item(id) {
+        Some(item @ (BoardItem::Group(_) | BoardItem::Generator(_))) => Board::member_uuids(item),
+        _ => return None,
+    };
+    while let Some(member) = stack.pop() {
+        if !seen.insert(member) {
+            continue;
+        }
+        let Some(item) = board.item(&member) else {
+            continue;
+        };
+        if is_locked(board, &member, item, frame) {
+            return Some(member);
+        }
+        if matches!(item, BoardItem::Group(_) | BoardItem::Generator(_)) {
+            stack.extend(Board::member_uuids(item));
+        }
+    }
+    None
 }
 
 /// A grid in millimetres, as board units: finite and above zero.
@@ -152,7 +201,9 @@ pub fn stage_transform(
             refuse_locked(board, &named, frame, what)?;
         }
         let keys: Vec<ItemId> = named.iter().map(|(_, id)| *id).collect();
-        Ok::<_, ApiError>((named, keys))
+        // `FilterCollectorForHierarchy`: a member goes with its named group, not on its own,
+        // so it isn't normalised as a named item would be.
+        Ok::<_, ApiError>((named, lf_board::selection::selection(board, &keys)))
     };
     let mut staged = StagedTransform::default();
     match command {
@@ -179,8 +230,7 @@ pub fn stage_transform(
         } => {
             let (_, keys) = check(ids, include_locked, "it can't move")?;
             let to = framed_point(frame, *x, *y)?;
-            let selection = lf_board::selection::selection(board, &keys);
-            let from = modification_point(board, &selection, None, boxes);
+            let from = modification_point(board, &keys, None, boxes);
             let offset = Vector2I::new(
                 checked_delta("x", to.x, from.x)?,
                 checked_delta("y", to.y, from.y)?,
@@ -202,9 +252,8 @@ pub fn stage_transform(
                 return Err(ApiError::invalid(format!("angle {angle} is not finite")));
             }
             let grid = grid_iu(*grid)?;
-            let selection = lf_board::selection::selection(board, &keys);
             let centre = about_point(board, about.as_ref(), &named, frame, boxes, || {
-                rotation_point(board, &selection, grid, boxes)
+                rotation_point(board, &keys, grid, boxes)
             })?;
             let angle = EdaAngle::from_degrees(*angle);
             let copies = board
@@ -230,9 +279,8 @@ pub fn stage_transform(
                 }
             };
             let grid = grid_iu(*grid)?;
-            let selection = lf_board::selection::selection(board, &keys);
             let centre = about_point(board, about.as_ref(), &named, frame, boxes, || {
-                let p = flip_point(board, &selection, boxes);
+                let p = flip_point(board, &keys, boxes);
                 grid.map_or(p, |g| lf_board::selection::snap_to_grid(board, p, g))
             })?;
             let copies = board
@@ -259,9 +307,8 @@ pub fn stage_transform(
                 }
             };
             let grid = grid_iu(*grid)?;
-            let selection = lf_board::selection::selection(board, &keys);
             let centre = about_point(board, about.as_ref(), &named, frame, boxes, || {
-                modification_point(board, &selection, grid, boxes)
+                modification_point(board, &keys, grid, boxes)
             })?;
             let (copies, skipped) = board
                 .mirrored_copies(&keys, centre, direction)

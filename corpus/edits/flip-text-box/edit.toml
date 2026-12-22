@@ -1,0 +1,16 @@
+# A lone text box flipped by the board editor's Change Side / Flip. A text box is a rectangle
+# to KiCad's flip, so it flips about the middle of its box and stays in place on B.SilkS.
+source = "vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = ["e767597a-10fe-4c42-aa00-6a6954af3954"]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.flip"
+
+[[leadframe]]
+command = "flip_items"
+ids = ["e767597a-10fe-4c42-aa00-6a6954af3954"]

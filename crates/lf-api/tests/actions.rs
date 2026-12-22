@@ -47,6 +47,39 @@ fn demo(name: &str) -> Workspace {
     open(name, "vendor/kicad/demos/pic_programmer", DEMO)
 }
 
+/// The demo board with `extra` items added to the end of its file.
+fn demo_with(name: &str, extra: &str) -> Workspace {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer")
+        .join(format!("{DEMO}.kicad_pcb"));
+    let text = std::fs::read_to_string(src).unwrap();
+    let end = text.trim_end().rfind(')').unwrap();
+    let dir = scratch(name, Path::new("."), &[]);
+    let file = format!("{DEMO}.kicad_pcb");
+    std::fs::write(dir.join(&file), format!("{}{extra}\n)\n", &text[..end])).unwrap();
+    let mut ws = Workspace::new(dir);
+    run(&mut ws, json!({"command": "open_board", "path": file})).unwrap();
+    ws
+}
+
+/// A rectangle and an axis-aligned four-sided polygon in the group "Shapes", whose lock is
+/// `locked`, with the first demo track given `track_locked`.
+const RECT: &str = "a0000000-0000-4000-8000-000000000001";
+const POLY: &str = "a0000000-0000-4000-8000-000000000002";
+const SHAPES: &str = "a0000000-0000-4000-8000-000000000003";
+
+fn shapes_group(locked: bool) -> String {
+    format!(
+        r#"
+	(gr_rect (start 150 50) (end 160 55) (stroke (width 0.2) (type solid)) (fill no)
+		(layer "F.SilkS") (uuid "{RECT}"))
+	(gr_poly (pts (xy 165 50) (xy 175 50) (xy 175 55) (xy 165 55))
+		(stroke (width 0.2) (type solid)) (fill no) (layer "F.SilkS") (uuid "{POLY}"))
+	(group "Shapes" (uuid "{SHAPES}") {}(members "{RECT}" "{POLY}"))"#,
+        if locked { "(locked yes) " } else { "" }
+    )
+}
+
 /// A board whose groups hold footprints and filled zones.
 fn groups(name: &str) -> Workspace {
     open(
@@ -276,6 +309,116 @@ fn group_and_its_member_move_once() {
         );
         assert!(!same(board(&a), board(&ws)), "{name}: something changed");
     }
+
+    // A shape member is normalised when named on its own, so naming it with its group must
+    // leave it as the group carries it.
+    for (name, both, alone) in [
+        (
+            "rotate",
+            json!({"command": "rotate_items", "ids": [SHAPES, RECT, POLY], "angle": 90, "grid": 0.1}),
+            json!({"command": "rotate_items", "ids": [SHAPES], "angle": 90, "grid": 0.1}),
+        ),
+        (
+            "flip",
+            json!({"command": "flip_items", "ids": [RECT, SHAPES, POLY]}),
+            json!({"command": "flip_items", "ids": [SHAPES]}),
+        ),
+        (
+            "mirror",
+            json!({"command": "mirror_items", "ids": [SHAPES, POLY], "direction": "horizontal"}),
+            json!({"command": "mirror_items", "ids": [SHAPES], "direction": "horizontal"}),
+        ),
+    ] {
+        let mut a = demo_with(&format!("group_shape_{name}_both"), &shapes_group(false));
+        let mut b = demo_with(&format!("group_shape_{name}_alone"), &shapes_group(false));
+        let before = board(&a).clone();
+        run(&mut a, both).unwrap();
+        run(&mut b, alone).unwrap();
+        assert!(
+            same(board(&a), board(&b)),
+            "{name}: naming the shapes too changes nothing"
+        );
+        assert!(!same(board(&a), &before), "{name}: something changed");
+    }
+}
+
+/// A lone rectangular text box flips about the middle of its box, as KiCad's flip treats it as
+/// the rectangle it derives from, so it stays where it was on the other side.
+#[test]
+fn a_lone_text_box_flips_in_place() {
+    const BOX: &str = "a0000000-0000-4000-8000-000000000010";
+    let mut ws = demo_with(
+        "text_box_flip",
+        &format!(
+            r#"
+	(gr_text_box "Box" (start 100 50) (end 120 60) (margins 1 1 1 1) (layer "F.SilkS")
+		(uuid "{BOX}") (effects (font (size 1 1) (thickness 0.15)) (justify left top))
+		(border yes) (stroke (width 0.1) (type solid)))"#
+        ),
+    );
+    run(&mut ws, json!({"command": "flip_items", "ids": [BOX]})).unwrap();
+    let id = board(&ws)
+        .items()
+        .find(|(_, i)| matches!(i, BoardItem::TextBox(_)))
+        .map(|(id, _)| *id)
+        .unwrap();
+    let Some(BoardItem::TextBox(tb)) = board(&ws).item(&id) else {
+        unreachable!()
+    };
+    let xs = [tb.shape.start.x, tb.shape.end.x];
+    let (lo, hi) = (*xs.iter().min().unwrap(), *xs.iter().max().unwrap());
+    assert_eq!((lo, hi), (100_000_000, 120_000_000), "stays at x 100..120");
+    assert_eq!(tb.shape.layer, PcbLayerId::B_SILKS, "on the other side");
+}
+
+/// An unlocked group holding a locked item is refused as KiCad's `HasLockedDescendant` drops
+/// it, and a member of a locked group named on its own counts as locked.
+#[test]
+fn group_locks_count() {
+    // The rectangle locked, its group not.
+    let locked_rect = shapes_group(false).replacen(
+        "(layer \"F.SilkS\") (uuid",
+        "(locked yes) (layer \"F.SilkS\") (uuid",
+        1,
+    );
+    let mut ws = demo_with("locked_member", &locked_rect);
+    let before = board(&ws).clone();
+    let e = run(
+        &mut ws,
+        json!({"command": "rotate_items", "ids": [SHAPES], "angle": 90}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(
+        e.message.contains(RECT) && e.message.contains("locked"),
+        "{e:?}"
+    );
+    assert!(same(board(&ws), &before));
+    run(
+        &mut ws,
+        json!({"command": "rotate_items", "ids": [SHAPES], "angle": 90, "include_locked": true}),
+    )
+    .unwrap();
+
+    // The group locked: a member named alone is locked too.
+    let mut ws = demo_with("locked_group", &shapes_group(true));
+    let before = board(&ws).clone();
+    let e = run(
+        &mut ws,
+        json!({"command": "move_items", "ids": [POLY], "dx": 1, "dy": 0}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(
+        e.message.contains("Shapes") && e.message.contains("locked"),
+        "{e:?}"
+    );
+    assert!(same(board(&ws), &before));
+    run(
+        &mut ws,
+        json!({"command": "move_items", "ids": [POLY], "dx": 1, "dy": 0, "include_locked": true}),
+    )
+    .unwrap();
 }
 
 /// A flipped track goes to the other copper layer, mirrored about its own start.

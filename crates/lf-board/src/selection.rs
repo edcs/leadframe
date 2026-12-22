@@ -232,7 +232,7 @@ pub fn rotation_point(
 }
 
 /// The point `EDIT_TOOL::Flip` flips the selection about: a lone item's position, but a lone
-/// rectangle shape's or table's box centre (`SELECTION::GetCenter`); several items' box centre,
+/// rectangle shape's, rectangular text box's or table's box centre (`SELECTION::GetCenter`); several items' box centre,
 /// which flip doesn't snap to the grid.
 pub fn flip_point(
     board: &Board,
@@ -242,6 +242,8 @@ pub fn flip_point(
     if let [one] = ids {
         let centred = match board.item(one) {
             Some(BoardItem::Shape(shape)) => shape.kind == ShapeKind::Rectangle,
+            // `PCB_TEXTBOX` is a `PCB_SHAPE`, so Flip's `dynamic_cast` takes it too.
+            Some(BoardItem::TextBox(tb)) => tb.shape.kind == ShapeKind::Rectangle,
             Some(BoardItem::Table(_)) => true,
             _ => false,
         };
