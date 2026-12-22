@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_generator.h, pcbnew/pcb_generator.cpp (PCB_GENERATOR, Move, Rotate, Flip, Mirror, baseMirror), pcbnew/generators/pcb_tuning_pattern.h (PCB_TUNING_PATTERN::Move, Rotate, Flip, Mirror, baseMirror), pcbnew/generators/pcb_via_stack.cpp (PCB_VIA_STACK::Move, Rotate, Flip, Mirror), pcbnew/generators/pcb_via_stitch.h (PCB_VIA_STITCH::Move), pcbnew/generators_mgr.cpp (GENERATORS_MGR), pcbnew/generators/pcb_tuning_pattern.cpp (PCB_TUNING_PATTERN ctor, GetProperties, SetProperties, tuningFromString, tuningToString, sideFromString, sideToString, statusFromString, statusToString), pcbnew/generators/pcb_via_stack.cpp (PCB_VIA_STACK ctor, GetProperties, SetProperties, styleFromString, styleToString, layerFromName), pcbnew/generators/pcb_via_stitch.cpp (PCB_VIA_STITCH ctor, GetProperties, SetProperties, GetTemplateItems, SetTemplateItem), pcbnew/router/pns_meander.cpp (MEANDER_SETTINGS ctor, SetTargetLength, SetTargetLengthDelay, SetTargetSkew), include/string_any_map.h (STRING_ANY_MAP::get_to, get_to_iu, set, set_iu) @ 717864d
-// Deliberate differences: a generator keeps the properties its class would write, which is what `GetProperties()` returns after `SetProperties()` has read the file's map; the class fields behind them (meander settings, via stack layers, stitch grid) aren't modelled one by one. A property of the wrong type for its key counts as missing, where `wxAny::GetAs` converts between some types. The tuning pattern's `target_length` and `target_skew` start from 0 when the file has none, where KiCad passes an uninitialised local on. The via stitch's net names are kept as written: KiCad looks the net up on the board first, which gives the same name. A generator's name and type token are those of its class, not the file's, as KiCad's constructors set them. `Move` shifts the geometry held in the property map (origin, end, base lines, hops, outline); its members are arena items, which `Board::move_items` moves, and a tuning pattern is never in the middle of an edit, so it always takes its members along. `Rotate`, `Flip` and `Mirror` likewise change the property map here and leave the members to the board; a via stack's start and end layers are flipped through their names in the map.
+// Ported from KiCad: pcbnew/pcb_generator.h, pcbnew/pcb_generator.cpp (PCB_GENERATOR, Move, Rotate, Flip, Mirror, baseMirror), pcbnew/generators/pcb_tuning_pattern.h (PCB_TUNING_PATTERN::Move, Rotate, Flip, Mirror, baseMirror), pcbnew/generators/pcb_via_stack.cpp (PCB_VIA_STACK::Move, Rotate, Flip, Mirror), pcbnew/pcb_generator.h (PCB_GENERATOR_POLY::Rotate, Flip, Mirror), pcbnew/generators/pcb_via_stitch.h (PCB_VIA_STITCH::Move), pcbnew/generators_mgr.cpp (GENERATORS_MGR), pcbnew/generators/pcb_tuning_pattern.cpp (PCB_TUNING_PATTERN ctor, GetProperties, SetProperties, tuningFromString, tuningToString, sideFromString, sideToString, statusFromString, statusToString), pcbnew/generators/pcb_via_stack.cpp (PCB_VIA_STACK ctor, GetProperties, SetProperties, styleFromString, styleToString, layerFromName), pcbnew/generators/pcb_via_stitch.cpp (PCB_VIA_STITCH ctor, GetProperties, SetProperties, GetTemplateItems, SetTemplateItem), pcbnew/router/pns_meander.cpp (MEANDER_SETTINGS ctor, SetTargetLength, SetTargetLengthDelay, SetTargetSkew), include/string_any_map.h (STRING_ANY_MAP::get_to, get_to_iu, set, set_iu) @ 717864d
+// Deliberate differences: a generator keeps the properties its class would write, which is what `GetProperties()` returns after `SetProperties()` has read the file's map; the class fields behind them (meander settings, via stack layers, stitch grid) aren't modelled one by one. A property of the wrong type for its key counts as missing, where `wxAny::GetAs` converts between some types. The tuning pattern's `target_length` and `target_skew` start from 0 when the file has none, where KiCad passes an uninitialised local on. The via stitch's net names are kept as written: KiCad looks the net up on the board first, which gives the same name. A generator's name and type token are those of its class, not the file's, as KiCad's constructors set them. `Move` shifts the geometry held in the property map (origin, end, base lines, hops, outline); its members are arena items, which `Board::move_items` moves, and a tuning pattern is never in the middle of an edit, so it always takes its members along. `Rotate`, `Flip` and `Mirror` likewise change the property map here (a via stitching area's outline included, as `PCB_GENERATOR_POLY` transforms it) and leave the members to the board; a via stack's start and end layers are flipped through their names in the map.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
@@ -524,9 +524,9 @@ impl Generator {
 
     /// The generator's own part of `Rotate` (`PCB_GENERATOR::Rotate`, with
     /// `PCB_TUNING_PATTERN::Rotate` and `PCB_VIA_STACK::Rotate`): the origin turns about
-    /// `centre`, and so do a tuning pattern's end and base lines and a via stack's hops. A via
-    /// stitching area's outline stays, as KiCad leaves it to the next update. The members
-    /// are left to the board.
+    /// `centre`, and so do a tuning pattern's end and base lines, a via stack's hops and a via
+    /// stitching area's outline (`PCB_GENERATOR_POLY::Rotate`). The members are left to the
+    /// board.
     pub(crate) fn rotate_own(&mut self, centre: Vector2I, angle: EdaAngle) {
         let r = |p: &mut Vector2I| *p = p.rotate_about(centre, angle);
         self.point_mut("origin", r);
@@ -544,7 +544,11 @@ impl Generator {
                     c.rotate(angle, centre);
                 }
             }
-            GeneratorKind::ViaStitch => {}
+            GeneratorKind::ViaStitch => {
+                if let Some(GeneratorValue::Chain(c)) = self.properties.get_mut("outline") {
+                    c.rotate(angle, centre);
+                }
+            }
         }
     }
 
@@ -584,23 +588,28 @@ impl Generator {
             .insert("initial_side".into(), GeneratorValue::Text(side.into()));
     }
 
-    /// A via stack's hops mirrored about `centre`.
-    fn mirror_hops(&mut self, centre: Vector2I, direction: FlipDirection) {
-        if let Some(GeneratorValue::Chain(c)) = self.properties.get_mut("hops") {
+    /// The chain property `name`, if the generator has it, mirrored about `centre`.
+    fn mirror_chain(&mut self, name: &str, centre: Vector2I, direction: FlipDirection) {
+        if let Some(GeneratorValue::Chain(c)) = self.properties.get_mut(name) {
             c.mirror(centre, direction);
         }
     }
 
+    /// A via stack's hops mirrored about `centre`.
+    fn mirror_hops(&mut self, centre: Vector2I, direction: FlipDirection) {
+        self.mirror_chain("hops", centre, direction);
+    }
+
     /// The generator's own part of `Mirror( centre, direction )` (`PCB_GENERATOR::Mirror`,
     /// with `PCB_TUNING_PATTERN::Mirror` and `PCB_VIA_STACK::Mirror`): the origin mirrors, a
-    /// tuning pattern's base lines mirror as its `baseMirror` does, and a via stack's hops
-    /// mirror. The members are left to the board, which mirrors them in between.
+    /// tuning pattern's base lines mirror as its `baseMirror` does, a via stack's hops mirror,
+    /// and a via stitching area's outline mirrors (`PCB_GENERATOR_POLY::Mirror`). The members are left to the board, which mirrors them in between.
     pub(crate) fn mirror_own(&mut self, centre: Vector2I, direction: FlipDirection) {
         self.base_mirror(centre, direction);
         match self.kind {
             GeneratorKind::TuningPattern => self.tuning_base_mirror(centre, direction),
             GeneratorKind::ViaStack => self.mirror_hops(centre, direction),
-            GeneratorKind::ViaStitch => {}
+            GeneratorKind::ViaStitch => self.mirror_chain("outline", centre, direction),
         }
     }
 
@@ -609,7 +618,8 @@ impl Generator {
     /// generator takes the layer opposite `layer`, its `GetLayer()` (for a tuning pattern the
     /// layer of its first track). Then a tuning pattern mirrors its base lines as its
     /// `baseMirror` does, which mirrors the origin back first; a via stack mirrors its hops and
-    /// flips its start and end layers. The members are left to the board.
+    /// flips its start and end layers; a via stitching area mirrors its outline
+    /// (`PCB_GENERATOR_POLY::Flip`). The members are left to the board.
     pub(crate) fn flip_own(
         &mut self,
         centre: Vector2I,
@@ -633,7 +643,7 @@ impl Generator {
                     }
                 }
             }
-            GeneratorKind::ViaStitch => {}
+            GeneratorKind::ViaStitch => self.mirror_chain("outline", centre, direction),
         }
     }
 

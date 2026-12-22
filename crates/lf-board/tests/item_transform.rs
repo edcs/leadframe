@@ -1077,3 +1077,98 @@ fn a_rectangle_turned_off_the_quarter_turns_becomes_a_polygon() {
     assert_eq!(s.kind, ShapeKind::Rectangle);
     assert_eq!((s.start, s.end), (v(0, -4 * MM), v(2 * MM, 0)));
 }
+
+fn via_stitch(origin: Vector2I, outline: Vec<Vector2I>) -> Generator {
+    let mut props = std::collections::BTreeMap::new();
+    props.insert("origin".to_string(), GeneratorValue::Point(origin));
+    props.insert(
+        "outline".to_string(),
+        GeneratorValue::Chain(ShapeLineChain::from_points(outline, true)),
+    );
+    Generator::from_file(GeneratorKind::ViaStitch, PcbLayerId::F_CU, &props, None)
+}
+
+fn chain_prop(g: &Generator, name: &str) -> Option<Vec<Vector2I>> {
+    match g.properties.get(name) {
+        Some(GeneratorValue::Chain(c)) => Some(c.points.clone()),
+        _ => None,
+    }
+}
+
+/// `PCB_VIA_STITCH` is a `PCB_GENERATOR_POLY`, whose `Rotate`, `Flip` and `Mirror` turn or
+/// mirror the outline before `PCB_GENERATOR`'s own part turns or mirrors the origin. An
+/// outline point a turn would put out of range refuses the turn.
+#[test]
+fn a_via_stitch_outline_turns_flips_and_mirrors() {
+    let square = vec![v(1_000, 0), v(3_000, 0), v(3_000, 2_000), v(1_000, 2_000)];
+    let mut b = board();
+    b.add_item(
+        key(1),
+        BoardItem::Generator(Box::new(via_stitch(v(1_000, 0), square))),
+    )
+    .unwrap();
+    let stitch = |b: &Board| match b.item(&key(1)) {
+        Some(BoardItem::Generator(g)) => (
+            point_prop(g, "origin").unwrap(),
+            chain_prop(g, "outline").unwrap(),
+            g.layer,
+        ),
+        _ => panic!(),
+    };
+
+    b.rotate_items(&[key(1)], v(0, 0), EdaAngle(90.0)).unwrap();
+    let (origin, outline, _) = stitch(&b);
+    assert_eq!(origin, v(0, -1_000));
+    assert_eq!(
+        outline,
+        vec![
+            v(0, -1_000),
+            v(0, -3_000),
+            v(2_000, -3_000),
+            v(2_000, -1_000)
+        ]
+    );
+
+    b.flip_items(&[key(1)], v(0, 0), FlipDirection::LeftRight)
+        .unwrap();
+    let (origin, outline, layer) = stitch(&b);
+    assert_eq!(origin, v(0, -1_000));
+    assert_eq!(
+        outline,
+        vec![
+            v(0, -1_000),
+            v(0, -3_000),
+            v(-2_000, -3_000),
+            v(-2_000, -1_000)
+        ]
+    );
+    assert_eq!(layer, PcbLayerId::B_CU);
+
+    let skipped = b
+        .mirror_items(&[key(1)], v(0, -500), FlipDirection::TopBottom)
+        .unwrap();
+    assert!(skipped.is_empty());
+    let (origin, outline, layer) = stitch(&b);
+    assert_eq!(origin, v(0, 0));
+    assert_eq!(
+        outline,
+        vec![v(0, 0), v(0, 2_000), v(-2_000, 2_000), v(-2_000, 0)]
+    );
+    assert_eq!(layer, PcbLayerId::B_CU);
+
+    let mut far = board();
+    far.add_item(
+        key(2),
+        BoardItem::Generator(Box::new(via_stitch(
+            v(0, 0),
+            vec![v(0, 0), v(i32::MAX - 10, 0), v(i32::MAX - 10, 10)],
+        ))),
+    )
+    .unwrap();
+    let before = far.clone();
+    assert_eq!(
+        far.rotate_items(&[key(2)], v(-1_000, 0), EdaAngle(180.0)),
+        Err(BoardError::TransformOutOfRange(key(2)))
+    );
+    assert_eq!(far.item(&key(2)), before.item(&key(2)));
+}
