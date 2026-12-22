@@ -455,11 +455,11 @@ impl Document {
                     ApiError::internal("the board no longer matches its history; nothing undone")
                 })?;
                 self.dirty = true;
-                self.mark_stale_zones(&applied.changes);
-                self.follow_recorded(&applied.changes);
+                let ids = self.follow_recorded(&applied.changes);
                 let nets = self.new_nets();
                 let (mutation, set) = self.changed(
                     &applied.changes,
+                    &ids,
                     nets,
                     applied.nets_removed,
                     origin,
@@ -480,15 +480,15 @@ impl Document {
                     ));
                 }
                 self.dirty = true;
-                self.mark_stale_zones_of_latest();
                 let applied = self
                     .history
                     .latest()
                     .map_or_else(Vec::new, |c| c.changes.clone());
-                self.follow_recorded(&applied);
+                let ids = self.follow_recorded(&applied);
                 let nets = self.new_nets();
                 let (mutation, set) = self.changed(
                     &applied,
+                    &ids,
                     nets,
                     Vec::new(),
                     origin,
@@ -736,10 +736,8 @@ impl Document {
             .latest()
             .map_or_else(Vec::new, |c| c.changes.clone());
         self.dirty = true;
-        self.mark_stale_zones(&applied);
-        let ids: Vec<ItemId> = applied.iter().map(|c| c.id).collect();
-        let flashed = self.connectivity.take_flash_changes();
-        self.index_changed(&[ids, flashed].concat());
+        let mut ids: Vec<ItemId> = applied.iter().map(|c| c.id).collect();
+        ids.extend(self.connectivity.take_flash_changes());
         // The engine only names items it found on the board, so this is a fault in it. The
         // commit is recorded all the same, so its change set still goes out, or every client
         // would miss the revision.
@@ -751,7 +749,7 @@ impl Document {
             );
         }
         let nets = self.new_nets();
-        let (mutation, set) = self.changed(&applied, nets, Vec::new(), origin, at)?;
+        let (mutation, set) = self.changed(&applied, &ids, nets, Vec::new(), origin, at)?;
         Ok((mutation, Some(set)))
     }
 
@@ -804,38 +802,39 @@ impl Document {
             .collect()
     }
 
-    /// Brings the engine and the query index up to date after an undo or a redo made
-    /// `changes`. The step restored the nets it recorded, so none spread.
-    fn follow_recorded(&mut self, changes: &[Change]) {
+    /// Brings the engine up to date after an undo or a redo made `changes`, and gives the
+    /// items the query index must follow. The step restored the nets it recorded, so none
+    /// spread.
+    fn follow_recorded(&mut self, changes: &[Change]) -> Vec<ItemId> {
         forget_changed_text(&mut self.footprint_texts, changes);
         self.connectivity
             .update(&self.board, &followed_ids(changes));
         let mut ids: Vec<ItemId> = changes.iter().map(|c| c.id).collect();
         ids.extend(self.connectivity.take_flash_changes());
-        self.index_changed(&ids);
+        ids
     }
 
-    /// The result and change set of changes now on the board. The result is in the frame; the
-    /// change set is in page coordinates, as every client keeps the board.
+    /// Marks the zones `changes`, now on the board, leave stale and brings the query index up
+    /// to date for the items `ids`, then gives the result and change set of the changes. The
+    /// result is in the frame; the change set is in page coordinates, as every client keeps
+    /// the board.
     fn changed(
         &mut self,
         changes: &[Change],
+        ids: &[ItemId],
         nets: Vec<String>,
         nets_removed: Vec<String>,
         origin: Origin,
         at: &InFrame,
     ) -> Result<(Mutation, ChangeSet), ApiError> {
-        forget_changed_text(&mut self.footprint_texts, changes);
-        let roots = top_level_roots(&self.board, changes);
-        let mut items = Vec::with_capacity(roots.len());
-        let mut summaries = Vec::with_capacity(roots.len());
-        for (id, kind) in roots {
-            match self.board.item(&id) {
-                Some(item) => {
-                    let sexpr =
-                        transported(&mut self.footprint_texts, &self.board, &id).map_err(|e| {
-                            ApiError::internal(format!("item {id} can't be written: {e}"))
-                        })?;
+        let written = self.settle(changes, ids, |texts, board| {
+            change_set_texts(texts, board, changes)
+        })?;
+        let mut items = Vec::with_capacity(written.len());
+        let mut summaries = Vec::with_capacity(written.len());
+        for (id, kind, sexpr) in written {
+            match (self.board.item(&id), sexpr) {
+                (Some(item), Some(sexpr)) => {
                     items.push(ChangedItem {
                         id: id.to_string(),
                         deleted: false,
@@ -843,7 +842,7 @@ impl Document {
                     });
                     summaries.push(self.item_summary(&id, item, &at.resolved));
                 }
-                None => {
+                _ => {
                     items.push(ChangedItem {
                         id: id.to_string(),
                         deleted: true,
@@ -961,7 +960,8 @@ impl Document {
         }
         if !stuck.is_empty() {
             // The board keeps those steps, so the engine and the index follow them.
-            self.follow_recorded(&left_on);
+            let ids = self.follow_recorded(&left_on);
+            self.index_changed(&ids);
             return Err(ApiError::internal(format!(
                 "batch steps couldn't be taken back: {}",
                 stuck.join("; ")
@@ -1260,6 +1260,30 @@ fn written(board: &Board, id: &ItemId) -> Result<Option<String>, lf_pcb_io::Writ
 
 /// [`written`] for a change set: the item's keys are written as its UUIDs, so a replica reads
 /// the keys the board has, also for items the file gave no UUID.
+/// The top-level items `changes` touched, each with its kind and, unless it is gone from the
+/// board, its text for the change set.
+#[allow(clippy::type_complexity)]
+fn change_set_texts(
+    texts: &mut FootprintTexts,
+    board: &Board,
+    changes: &[Change],
+) -> Result<Vec<(ItemId, &'static str, Option<Option<String>>)>, ApiError> {
+    forget_changed_text(texts, changes);
+    let roots = top_level_roots(board, changes);
+    let mut written = Vec::with_capacity(roots.len());
+    for (id, kind) in roots {
+        let sexpr = match board.item(&id) {
+            Some(_) => Some(
+                transported(texts, board, &id)
+                    .map_err(|e| ApiError::internal(format!("item {id} can't be written: {e}")))?,
+            ),
+            None => None,
+        };
+        written.push((id, kind, sexpr));
+    }
+    Ok(written)
+}
+
 fn transported(
     texts: &mut FootprintTexts,
     board: &Board,

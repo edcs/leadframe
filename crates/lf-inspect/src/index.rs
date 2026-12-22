@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use lf_board::net_settings::{CompiledNetSettings, NetSettings};
+use lf_board::threads::{map_in_blocks, sort_in_runs, threads};
 use lf_board::{
     Board, BoardChild, BoardItem, Flashing, Footprint, ItemId, LayerSet, PadAttrib, PcbLayerId,
 };
@@ -101,6 +102,9 @@ pub(crate) struct KeptShapes {
     shapes: FxHashMap<ItemId, ChildShape>,
     /// The hull's points of every child, sorted as [`convex_hull`] sorts them, repeats kept.
     points: Vec<P>,
+    /// For each coverage sample, how many pads cover it, so pads that come and go are
+    /// counted in and out while the hull stays. Empty when they weren't counted.
+    pad_counts: Vec<u32>,
 }
 
 /// What a footprint's child adds to the footprint's hull and coverage.
@@ -110,6 +114,8 @@ pub(crate) struct ChildShape {
     hull: Vec<P>,
     /// Its prims, when coverage reads them: a pad's, a text's and a visible field's.
     prims: Vec<Prim>,
+    /// Whether it is a pad, whose prims count in the coverage samples.
+    pad: bool,
 }
 
 /// From this many children on, a footprint keeps their shapes.
@@ -480,8 +486,8 @@ impl Inspector {
         // A drill map's shape is the board outline, so it is measured again when Edge.Cuts
         // change: when what changed was or is on Edge.Cuts. Its marks sit on the holes, so it
         // is placed again when a hole may have changed: a footprint's pads, or a via.
-        let mut edges = self.touches_edge_cuts(&footprints, &top_level)
-            || !footprints.is_empty()
+        let mut edges = !footprints.is_empty()
+            || self.touches_edge_cuts(&footprints, &top_level)
             || top_level.iter().any(|id| {
                 matches!(board.item(id), Some(BoardItem::Via(_)))
                     || self.entries.get(id).is_some_and(|e| e.kind == "via")
@@ -489,7 +495,12 @@ impl Inspector {
 
         let page = page_frame(board);
         for fp_id in &footprints {
-            if let Some((redo, went)) = self.children_to_redo(board, fp_id, ids)
+            if let Some(Redo {
+                redo,
+                went,
+                came,
+                kept_in_order,
+            }) = self.children_to_redo(board, fp_id, ids)
                 && let Some(BoardItem::Footprint(fp)) = board.item(fp_id)
             {
                 let before = self.children.get(fp_id).cloned().unwrap_or_default();
@@ -502,14 +513,14 @@ impl Inspector {
                     self.remove_entry(child);
                 }
                 self.remove_entry(fp_id);
-                self.compute_footprint(board, &page, fp_id, fp, Some(&redo));
+                self.compute_footprint(board, &page, fp_id, fp, Some((&redo, &went)));
                 self.place(fp_id);
                 for child in &redo {
                     self.place(child);
                 }
                 if self.rank.contains_key(fp_id)
                     && self.children.get(fp_id) != Some(&before)
-                    && !self.splice_block(board, fp_id, fp, &before, &went)
+                    && !self.splice_block(board, fp_id, fp, kept_in_order, &came, &went)
                 {
                     regrown.push((*fp_id, before));
                 }
@@ -574,12 +585,7 @@ impl Inspector {
     /// children's shapes, its own values are those they were computed for, and every child
     /// that changed, came or went is a pad, whose shape reads only itself, its copper layers
     /// and the footprint's placement. `None` when the whole footprint is computed again.
-    fn children_to_redo(
-        &self,
-        board: &Board,
-        fp_id: &ItemId,
-        ids: &[ItemId],
-    ) -> Option<(FxHashSet<ItemId>, Vec<ItemId>)> {
+    fn children_to_redo(&self, board: &Board, fp_id: &ItemId, ids: &[ItemId]) -> Option<Redo> {
         let Some(BoardItem::Footprint(fp)) = board.item(fp_id) else {
             return None;
         };
@@ -589,18 +595,22 @@ impl Inspector {
         }
         let before = self.children.get(fp_id)?;
         let now = footprint_children(fp);
-        let mut redo: FxHashSet<ItemId> = FxHashSet::default();
-        let mut went = Vec::new();
-        if before != &now {
-            let had: FxHashSet<&ItemId> = before.iter().collect();
-            let has: FxHashSet<&ItemId> = now.iter().collect();
-            went.extend(before.iter().filter(|id| !has.contains(id)));
-            redo.extend(now.iter().filter(|id| !had.contains(id)));
-        }
-        let listed: FxHashSet<&ItemId> = before.iter().chain(&now).collect();
-        for id in ids {
-            if listed.contains(id) && board.item(id).is_some() {
-                redo.insert(*id);
+        let (went, came, kept_in_order) = came_and_went(before, &now);
+        let mut redo: FxHashSet<ItemId> = came.iter().copied().collect();
+        // The items named that the footprint lists, or listed: looked for in the lists
+        // themselves when they are few, which is cheaper than hashing every child.
+        if ids.len() <= FEW {
+            for id in ids {
+                if (before.contains(id) || now.contains(id)) && board.item(id).is_some() {
+                    redo.insert(*id);
+                }
+            }
+        } else {
+            let listed: FxHashSet<&ItemId> = before.iter().chain(&now).collect();
+            for id in ids {
+                if listed.contains(id) && board.item(id).is_some() {
+                    redo.insert(*id);
+                }
             }
         }
         let is_pad = |id: &ItemId| match board.item(id) {
@@ -625,7 +635,12 @@ impl Inspector {
                 )
             )
         }));
-        Some((redo, went))
+        Some(Redo {
+            redo,
+            went,
+            came,
+            kept_in_order,
+        })
     }
 
     /// Takes the children `went` out of the visit order and puts those the footprint gained in
@@ -638,20 +653,11 @@ impl Inspector {
         board: &Board,
         fp_id: &ItemId,
         fp: &Footprint,
-        before: &[ItemId],
+        kept_in_order: bool,
+        came: &[ItemId],
         went: &[ItemId],
     ) -> bool {
-        let now = footprint_children(fp);
-        let had: FxHashSet<&ItemId> = before.iter().collect();
-        let gone: FxHashSet<&ItemId> = went.iter().collect();
-        let came: Vec<ItemId> = now.iter().filter(|k| !had.contains(k)).copied().collect();
-        if came.len() > FEW
-            || went.len() > FEW
-            || !before
-                .iter()
-                .filter(|k| !gone.contains(k))
-                .eq(now.iter().filter(|k| had.contains(k)))
-        {
+        if came.len() > FEW || went.len() > FEW || !kept_in_order {
             return false;
         }
         for id in went {
@@ -662,7 +668,7 @@ impl Inspector {
             }
         }
         let block = visit_block(fp_id, fp);
-        for id in &came {
+        for id in came {
             if board.item(id).is_none() || self.rank.contains_key(id) {
                 continue;
             }
@@ -1253,6 +1259,18 @@ impl Inspector {
         id: &ItemId,
         owner: Option<&ItemId>,
     ) -> Vec<Prim> {
+        let prims = entry_prims(board, page, &self.variables, id, owner);
+        self.compute_entry_from(board, id, owner, prims)
+    }
+
+    /// [`Inspector::compute_entry`] with the item's prims, as [`entry_prims`] gives them.
+    fn compute_entry_from(
+        &mut self,
+        board: &Board,
+        id: &ItemId,
+        owner: Option<&ItemId>,
+        prims: Vec<Prim>,
+    ) -> Vec<Prim> {
         let max_error = max_error(board);
         let members = match board.item(id) {
             Some(BoardItem::Group(g)) => Some(&g.members),
@@ -1265,11 +1283,6 @@ impl Inspector {
             }
             self.group_members.insert(*id, members.clone());
         }
-        let prims = match board.item(id) {
-            Some(BoardItem::Group(_) | BoardItem::Generator(_) | BoardItem::Constraint(_))
-            | None => Vec::new(),
-            Some(_) => item_prims(board, id, owner, page, &self.variables),
-        };
         let mut bbox = None;
         for prim in &prims {
             bbox = bbox_union(bbox, prim.bbox(max_error));
@@ -1352,7 +1365,7 @@ impl Inspector {
         page: &ResolvedFrame,
         fp_id: &ItemId,
         fp: &Footprint,
-        redo: Option<&FxHashSet<ItemId>>,
+        redo: Option<(&FxHashSet<ItemId>, &[ItemId])>,
     ) {
         let max_error = max_error(board);
         let anchor = (f64::from(fp.position().x), f64::from(fp.position().y));
@@ -1372,24 +1385,47 @@ impl Inspector {
         };
         let mut computed: FxHashMap<ItemId, ChildShape> = FxHashMap::default();
         let mut points: Vec<P> = Vec::new();
+        // The prims of the pads that went or are redone, and the pads that came or are.
+        let mut gone_pads: Vec<Prim> = Vec::new();
+        let mut came_pads: Vec<ItemId> = Vec::new();
         match (&mut kept, redo) {
-            (Some(kept), Some(redo)) => {
+            (Some(kept), Some((redo, went))) => {
                 let mut gone: Vec<P> = Vec::new();
                 let mut came: Vec<P> = Vec::new();
-                let listed: FxHashSet<&ItemId> = children.iter().collect();
-                kept.shapes.retain(|id, shape| {
-                    let stays = listed.contains(id) && !redo.contains(id);
-                    if !stays {
-                        gone.extend(&shape.hull);
+                // The shapes of the children that went or are redone come out, and those of
+                // the children without one are computed. Should the shapes then not be one for
+                // each child, as when a child is listed twice, those of children no longer
+                // listed come out too.
+                let mut take_out = |shape: &mut ChildShape| {
+                    gone.extend(&shape.hull);
+                    if shape.pad {
+                        gone_pads.append(&mut shape.prims);
                     }
-                    stays
-                });
+                };
+                for id in went.iter().chain(redo) {
+                    if let Some(mut shape) = kept.shapes.remove(id) {
+                        take_out(&mut shape);
+                    }
+                }
                 for id in &children {
                     if !kept.shapes.contains_key(id) {
                         let shape = self.child_shape(board, page, fp_id, fp, id, max_error);
                         came.extend(&shape.hull);
+                        if shape.pad {
+                            came_pads.push(*id);
+                        }
                         kept.shapes.insert(*id, shape);
                     }
+                }
+                if kept.shapes.len() != children.len() {
+                    let listed: FxHashSet<&ItemId> = children.iter().collect();
+                    kept.shapes.retain(|id, shape| {
+                        let stays = listed.contains(id);
+                        if !stays {
+                            take_out(shape);
+                        }
+                        stays
+                    });
                 }
                 let old = std::mem::take(&mut kept.points);
                 kept.points = merge_sorted(
@@ -1400,22 +1436,37 @@ impl Inspector {
             _ => {
                 kept = None;
                 computed.reserve(children.len());
-                for id in &children {
-                    let shape = self.child_shape(board, page, fp_id, fp, id, max_error);
+                // The children's prims and hull points, the bulk of the work, on as many
+                // threads as a footprint this large is worth; their entries in order after.
+                let variables = &self.variables;
+                let made = map_in_blocks(threads(), children.len(), SHARED_BLOCK, |k| {
+                    let id = &children[k];
+                    let prims = entry_prims(board, page, variables, id, Some(fp_id));
+                    let hull = child_hull(board, fp, id, &prims, max_error);
+                    (prims, hull)
+                });
+                for (id, (prims, hull)) in children.iter().zip(made) {
+                    let shape = self.child_shape_from(board, fp_id, id, prims, hull);
                     computed.insert(*id, shape);
                 }
                 // The drawings', pads' and zones' points; sorted, their order doesn't count.
-                points = sorted_points(
-                    fp.drawings
-                        .iter()
-                        .chain(&fp.pads)
-                        .chain(&fp.zones)
-                        .filter_map(|id| computed.get(id))
-                        .flat_map(|shape| shape.hull.iter().copied())
-                        .collect(),
-                );
+                // Points that sort equal are the same bit for bit, so sorting them in runs on
+                // several threads gives what one thread gives.
+                points = fp
+                    .drawings
+                    .iter()
+                    .chain(&fp.pads)
+                    .chain(&fp.zones)
+                    .filter_map(|id| computed.get(id))
+                    .flat_map(|shape| shape.hull.iter().copied())
+                    .collect();
+                sort_in_runs(threads(), SORTED_RUN, &mut points, point_order);
             }
         }
+        let mut pad_counts = kept
+            .as_mut()
+            .map(|k| std::mem::take(&mut k.pad_counts))
+            .unwrap_or_default();
         let shapes = kept.as_ref().map_or(&computed, |k| &k.shapes);
         let empty = ChildShape::default();
         let shape = |id: &ItemId| shapes.get(id).unwrap_or(&empty);
@@ -1458,13 +1509,20 @@ impl Inspector {
             }
         }
         let mut pad_prims: Vec<&Prim> = Vec::new();
+        // Pads are counted in the coverage samples by their shapes, so each of the footprint's
+        // pads must have its own: no key listed twice, and no other child a pad.
+        let mut listed_pads = 0;
         for id in &fp.pads {
             layers.0 |= layer_set(id).0;
             let item_box = self.entries.get(id).and_then(|e| e.bbox);
             bbox = bbox_union(bbox, item_box);
             no_text = bbox_union(no_text, item_box);
-            pad_prims.extend(&shape(id).prims);
+            let shape = shape(id);
+            pad_prims.extend(&shape.prims);
+            listed_pads += usize::from(shape.pad);
         }
+        let countable = listed_pads == fp.pads.len()
+            && shapes.values().filter(|s| s.pad).count() == fp.pads.len();
         for id in &fp.zones {
             layers.0 |= layer_set(id).0;
             let item_box = self.entries.get(id).and_then(|e| e.bbox);
@@ -1508,16 +1566,49 @@ impl Inspector {
         }
         let bbox = bbox.map(round_out);
         let no_text = no_text.map(round_out).unwrap_or(bbox_around(anchor, 0.0));
-        let cover = CoverGrid::new(&hull, pad_prims, text_prims, max_error);
+        // With the hull as it was, the pads that came and went are counted in and out of the
+        // samples; otherwise, for a footprint that keeps its children's shapes, every pad is
+        // counted again.
+        let keeps = kept.is_some() || children.len() >= KEEP_SHAPES_FROM;
+        let old_cover = self
+            .footprints
+            .get(fp_id)
+            .filter(|c| same_points(&c.hull, &hull))
+            .map(|c| &c.cover);
+        let cover = match old_cover {
+            Some(old) if kept.is_some() && countable && !pad_counts.is_empty() => {
+                for prim in &gone_pads {
+                    old.count(&mut pad_counts, prim, false, max_error);
+                }
+                for prim in came_pads.iter().flat_map(|id| &shape(id).prims) {
+                    old.count(&mut pad_counts, prim, true, max_error);
+                }
+                old.with_counts(&pad_counts, text_prims)
+            }
+            _ if keeps && countable => {
+                let (cover, counts) =
+                    CoverGrid::new_counted(&hull, pad_prims, text_prims, max_error);
+                pad_counts = counts;
+                cover
+            }
+            _ => {
+                pad_counts = Vec::new();
+                CoverGrid::new(&hull, pad_prims, text_prims, max_error)
+            }
+        };
         // A large footprint keeps its children's shapes, so a change to a few of them needn't
         // compute the others again.
         let kept = match kept {
-            Some(kept) => Some(kept),
+            Some(mut kept) => {
+                kept.pad_counts = pad_counts;
+                Some(kept)
+            }
             None if children.len() >= KEEP_SHAPES_FROM => Some(Box::new(KeptShapes {
                 own: without_children(fp),
                 max_error,
                 shapes: computed,
                 points,
+                pad_counts,
             })),
             None => None,
         };
@@ -1560,34 +1651,21 @@ impl Inspector {
         max_error: i32,
     ) -> ChildShape {
         let prims = self.compute_entry(board, page, id, Some(fp_id));
-        let mut hull = Vec::with_capacity(32);
-        let hull_from_prims = match board.item(id) {
-            Some(BoardItem::Pad(_)) => true,
-            Some(BoardItem::ReferenceImage(_)) => false,
-            Some(BoardItem::Zone(zone)) => {
-                // The hull takes a zone's fill, not its outline.
-                for set in zone.filled.values() {
-                    for poly in &set.polys {
-                        if let Some(outline) = poly.first() {
-                            hull.extend(
-                                outline
-                                    .points
-                                    .iter()
-                                    .map(|p| (f64::from(p.x), f64::from(p.y))),
-                            );
-                        }
-                    }
-                }
-                false
-            }
-            Some(_) => fp.drawings.contains(id),
-            None => false,
-        };
-        if hull_from_prims {
-            for prim in &prims {
-                prim.hull_points(&mut hull, max_error);
-            }
-        }
+        let hull = child_hull(board, fp, id, &prims, max_error);
+        self.child_shape_from(board, fp_id, id, prims, hull)
+    }
+
+    /// [`Inspector::child_shape`] with the child's prims, as [`entry_prims`] gives them, and
+    /// its hull points, as [`child_hull`] gives them.
+    fn child_shape_from(
+        &mut self,
+        board: &Board,
+        fp_id: &ItemId,
+        id: &ItemId,
+        prims: Vec<Prim>,
+        hull: Vec<P>,
+    ) -> ChildShape {
+        let prims = self.compute_entry_from(board, id, Some(fp_id), prims);
         let covers = match board.item(id) {
             Some(BoardItem::Pad(_) | BoardItem::Text(_) | BoardItem::TextBox(_)) => true,
             Some(BoardItem::Field(field)) => field.text.text.visible,
@@ -1596,6 +1674,7 @@ impl Inspector {
         ChildShape {
             hull,
             prims: if covers { prims } else { Vec::new() },
+            pad: matches!(board.item(id), Some(BoardItem::Pad(_))),
         }
     }
 
@@ -1673,6 +1752,143 @@ const RANK_GAP: u64 = 1 << 24;
 const FEW: usize = 8;
 
 /// `FOOTPRINT::Visit`'s order: the footprint's drawings, pads and fields, the footprint, then
+/// The points a footprint's child adds to the footprint's hull, from its prims as
+/// [`entry_prims`] gives them: a pad's and a drawing's outline, and a zone's fill.
+fn child_hull(
+    board: &Board,
+    fp: &Footprint,
+    id: &ItemId,
+    prims: &[Prim],
+    max_error: i32,
+) -> Vec<P> {
+    let mut hull = Vec::with_capacity(32);
+    let hull_from_prims = match board.item(id) {
+        Some(BoardItem::Pad(_)) => true,
+        Some(BoardItem::ReferenceImage(_)) => false,
+        Some(BoardItem::Zone(zone)) => {
+            // The hull takes a zone's fill, not its outline.
+            for set in zone.filled.values() {
+                for poly in &set.polys {
+                    if let Some(outline) = poly.first() {
+                        hull.extend(
+                            outline
+                                .points
+                                .iter()
+                                .map(|p| (f64::from(p.x), f64::from(p.y))),
+                        );
+                    }
+                }
+            }
+            false
+        }
+        Some(_) => fp.drawings.contains(id),
+        None => false,
+    };
+    if hull_from_prims {
+        for prim in prims {
+            prim.hull_points(&mut hull, max_error);
+        }
+    }
+    hull
+}
+
+/// What a change to a few of a large footprint's children computes again: see
+/// [`Inspector::children_to_redo`].
+struct Redo {
+    /// The children to compute again: those that came, those named, and those showing text.
+    redo: FxHashSet<ItemId>,
+    /// The children it no longer lists, in the order it listed them.
+    went: Vec<ItemId>,
+    /// The children it lists that it didn't, in its order.
+    came: Vec<ItemId>,
+    /// Whether the children it kept are listed in the order they were.
+    kept_in_order: bool,
+}
+
+/// The children `before` lists and `now` doesn't, those `now` lists and `before` didn't, each
+/// in its list's order, and whether the children in both are in the same order in each. Only
+/// what lies between the start and end the lists share is looked through, unless a child
+/// there is also listed at the ends.
+fn came_and_went(before: &[ItemId], now: &[ItemId]) -> (Vec<ItemId>, Vec<ItemId>, bool) {
+    if before == now {
+        return (Vec::new(), Vec::new(), true);
+    }
+    let head = before.iter().zip(now).take_while(|(b, n)| b == n).count();
+    let tail = before[head..]
+        .iter()
+        .rev()
+        .zip(now[head..].iter().rev())
+        .take_while(|(b, n)| b == n)
+        .count();
+    let (mid_b, mid_n) = (
+        &before[head..before.len() - tail],
+        &now[head..now.len() - tail],
+    );
+    let at_ends =
+        |id: &ItemId| before[..head].contains(id) || before[before.len() - tail..].contains(id);
+    if mid_b.len() + mid_n.len() > 2 * FEW || mid_b.iter().chain(mid_n).any(at_ends) {
+        let had: FxHashSet<&ItemId> = before.iter().collect();
+        let has: FxHashSet<&ItemId> = now.iter().collect();
+        let went: Vec<ItemId> = before
+            .iter()
+            .filter(|id| !has.contains(id))
+            .copied()
+            .collect();
+        let came: Vec<ItemId> = now.iter().filter(|id| !had.contains(id)).copied().collect();
+        let in_order = before
+            .iter()
+            .filter(|id| has.contains(id))
+            .eq(now.iter().filter(|id| had.contains(id)));
+        return (went, came, in_order);
+    }
+    let went: Vec<ItemId> = mid_b
+        .iter()
+        .filter(|id| !mid_n.contains(id))
+        .copied()
+        .collect();
+    let came: Vec<ItemId> = mid_n
+        .iter()
+        .filter(|id| !mid_b.contains(id))
+        .copied()
+        .collect();
+    let in_order = mid_b
+        .iter()
+        .filter(|id| mid_n.contains(id))
+        .eq(mid_n.iter().filter(|id| mid_b.contains(id)));
+    (went, came, in_order)
+}
+
+/// Whether two runs of points are the same, bit for bit.
+fn same_points(a: &[P], b: &[P]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(p, q)| p.0.to_bits() == q.0.to_bits() && p.1.to_bits() == q.1.to_bits())
+}
+
+/// An item's prims, as its entry computes them: none for a group, a generator or a
+/// constraint.
+fn entry_prims(
+    board: &Board,
+    page: &ResolvedFrame,
+    variables: &BTreeMap<String, String>,
+    id: &ItemId,
+    owner: Option<&ItemId>,
+) -> Vec<Prim> {
+    match board.item(id) {
+        Some(BoardItem::Group(_) | BoardItem::Generator(_) | BoardItem::Constraint(_)) | None => {
+            Vec::new()
+        }
+        Some(_) => item_prims(board, id, owner, page, variables),
+    }
+}
+
+/// The fewest children a thread takes when a footprint's children are shared out.
+const SHARED_BLOCK: usize = 64;
+
+/// The fewest hull points a thread sorts when a footprint's points are shared out.
+const SORTED_RUN: usize = 4096;
+
 /// its groups, zones and points, with its constraints last.
 fn visit_block(id: &ItemId, fp: &Footprint) -> Vec<ItemId> {
     let mut block = Vec::new();
@@ -2038,6 +2254,80 @@ mod tests {
         }
         sets.push(grid);
         sets
+    }
+
+    /// [`came_and_went`] of whole lists, hashing every child.
+    fn came_and_went_whole(before: &[ItemId], now: &[ItemId]) -> (Vec<ItemId>, Vec<ItemId>, bool) {
+        let had: FxHashSet<&ItemId> = before.iter().collect();
+        let has: FxHashSet<&ItemId> = now.iter().collect();
+        (
+            before
+                .iter()
+                .filter(|id| !has.contains(id))
+                .copied()
+                .collect(),
+            now.iter().filter(|id| !had.contains(id)).copied().collect(),
+            before
+                .iter()
+                .filter(|id| has.contains(id))
+                .eq(now.iter().filter(|id| had.contains(id))),
+        )
+    }
+
+    /// Lists that share a start and an end, differ in the middle, are reordered or list a
+    /// child twice give what whole lists give.
+    #[test]
+    fn the_children_that_came_and_went_are_those_whole_lists_give() {
+        let k = |n: u16| {
+            let mut bytes = [0u8; 16];
+            bytes[..2].copy_from_slice(&n.to_le_bytes());
+            ItemId::from_bytes(bytes)
+        };
+        let run = |r: std::ops::Range<u16>| r.map(k).collect::<Vec<ItemId>>();
+        let base = run(0..100);
+        let mut cases: Vec<Vec<ItemId>> = vec![base.clone(), Vec::new(), run(0..1)];
+        // One out at the start, in the middle and at the end; one in at each.
+        for at in [0, 50, 99] {
+            let mut out = base.clone();
+            out.remove(at);
+            cases.push(out);
+            let mut came = base.clone();
+            came.insert(at, k(500));
+            cases.push(came);
+        }
+        // Several out and in at once, few and many.
+        cases.push(
+            base.iter()
+                .filter(|id| ![10, 11, 40].contains(&id.as_bytes()[0]))
+                .copied()
+                .collect(),
+        );
+        cases.push([run(0..30), run(600..640), run(30..100)].concat());
+        // Two swapped, near and far apart.
+        let mut swapped = base.clone();
+        swapped.swap(20, 21);
+        cases.push(swapped);
+        let mut far = base.clone();
+        far.swap(1, 98);
+        cases.push(far);
+        // A child listed twice: once at the ends and once in the middle.
+        let mut twice = base.clone();
+        twice[50] = k(0);
+        cases.push(twice);
+        let mut twice_end = base.clone();
+        twice_end.insert(60, k(99));
+        cases.push(twice_end);
+        for before in &cases {
+            for now in &cases {
+                assert_eq!(
+                    came_and_went(before, now),
+                    came_and_went_whole(before, now),
+                    "{} children before, {} now",
+                    before.len(),
+                    now.len()
+                );
+            }
+        }
     }
 
     #[test]

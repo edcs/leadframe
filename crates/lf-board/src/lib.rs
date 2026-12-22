@@ -59,6 +59,7 @@ pub mod solder_mask;
 pub mod stroke_params;
 pub mod teardrop;
 pub mod text_vars;
+pub mod threads;
 pub mod title_block;
 pub mod typeinfo;
 pub mod zone;

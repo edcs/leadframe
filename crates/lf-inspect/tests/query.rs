@@ -726,6 +726,116 @@ fn a_large_footprints_pads_changed_alone_keep_the_index_a_fresh_builds() {
     check(&inspector, &board, "a pad moved after the footprint");
 }
 
+/// U1's pads are counted in and out of its coverage samples while its hull stays, so the
+/// samples a pad covers follow it: pads in the middle of U1 made large, removed and put back,
+/// moved and made small again leave the index as a fresh build is, as do pads swapped in its
+/// list.
+#[test]
+fn a_large_footprints_coverage_follows_its_middle_pads() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb"
+    );
+    let text = std::fs::read_to_string(path).expect("VCU118 is in vendor/kicad");
+    let mut board = lf_pcb_io::read_board(&text).expect("VCU118 reads");
+    let flashing = lf_board::Flashing::default();
+    let mut inspector = Inspector::new(&board, NetSettings::default());
+    let check = |inspector: &Inspector, board: &Board, what: &str| {
+        let fresh = Inspector::new(board, NetSettings::default());
+        let differences = inspector.differences(&fresh);
+        assert!(differences.is_empty(), "{what}: {differences:?}");
+    };
+    let (fp_id, pads) = board
+        .footprints()
+        .max_by_key(|(_, fp)| fp.pads.len())
+        .map(|(id, fp)| (*id, fp.pads.clone()))
+        .unwrap();
+    // The pads in the middle half of U1 each way, which its hull doesn't reach.
+    let at = |pad: &ItemId| match board.item(pad) {
+        Some(BoardItem::Pad(p)) => p.lib_pos,
+        _ => panic!("a pad"),
+    };
+    let (xs, ys): (Vec<i32>, Vec<i32>) = pads.iter().map(|p| (at(p).x, at(p).y)).unzip();
+    let span = |v: &[i32]| {
+        let (lo, hi) = (*v.iter().min().unwrap(), *v.iter().max().unwrap());
+        (lo + (hi - lo) / 4, hi - (hi - lo) / 4)
+    };
+    let ((x0, x1), (y0, y1)) = (span(&xs), span(&ys));
+    let middle: Vec<(usize, ItemId)> = pads
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| (x0..=x1).contains(&at(p).x) && (y0..=y1).contains(&at(p).y))
+        .map(|(n, p)| (n, *p))
+        .collect();
+    assert!(middle.len() > 200, "U1 has many pads in its middle");
+    fn footprint<'a>(board: &'a mut Board, id: &ItemId) -> &'a mut lf_board::Footprint {
+        match board.item_mut(id) {
+            Some(BoardItem::Footprint(fp)) => fp,
+            _ => panic!("the footprint"),
+        }
+    }
+
+    // U1's pads are too small to cover a sample: a third of the middle pads made large
+    // enough to cover some, in one change.
+    let size = |board: &Board, pad: &ItemId| match board.item(pad) {
+        Some(BoardItem::Pad(p)) => p.padstack.size(PcbLayerId::F_CU),
+        _ => panic!("a pad"),
+    };
+    let resize = |board: &mut Board, pad: &ItemId, to: Vector2I| match board.item_mut(pad) {
+        Some(BoardItem::Pad(p)) => p.padstack.set_size(to, PcbLayerId::F_CU),
+        _ => panic!("a pad"),
+    };
+    let large: Vec<ItemId> = middle.iter().step_by(3).map(|(_, p)| *p).collect();
+    let small = size(&board, &large[0]);
+    for pad in &large {
+        resize(&mut board, pad, pt(1.5, 1.5));
+    }
+    inspector.update(&board, &flashing, &large);
+    check(&inspector, &board, "middle pads made large");
+
+    // Half of the large ones out in one change, then put back.
+    let leaving: Vec<ItemId> = large.iter().step_by(2).copied().collect();
+    let mut out = Vec::new();
+    for pad in &leaving {
+        footprint(&mut board, &fp_id).pads.retain(|p| p != pad);
+        out.push((*pad, board.remove_owned_item(pad).unwrap()));
+    }
+    inspector.update(&board, &flashing, &[leaving.clone(), vec![fp_id]].concat());
+    check(&inspector, &board, "large pads taken out");
+    for (pad, item) in out {
+        board.add_owned_item(pad, item).unwrap();
+    }
+    footprint(&mut board, &fp_id).pads = pads.clone();
+    inspector.update(&board, &flashing, &[leaving, vec![fp_id]].concat());
+    check(&inspector, &board, "large pads put back");
+
+    // A large one moved onto its neighbour and back.
+    let pad = large[large.len() / 2];
+    for by in [pt(0.5, 0.5), pt(-0.5, -0.5)] {
+        match board.item_mut(&pad) {
+            Some(BoardItem::Pad(p)) => p.lib_pos = p.lib_pos + by,
+            _ => panic!("a pad"),
+        }
+        inspector.update(&board, &flashing, &[pad]);
+        check(&inspector, &board, "a middle pad moved");
+    }
+
+    // And all made small again.
+    for pad in &large {
+        resize(&mut board, pad, small);
+    }
+    inspector.update(&board, &flashing, &large);
+    check(&inspector, &board, "middle pads made small again");
+
+    // Two pads swapped in U1's list, near each other and far apart: the visit order follows.
+    let half = pads.len() / 2;
+    for (a, b) in [(half, half + 1), (1, pads.len() - 2)] {
+        footprint(&mut board, &fp_id).pads.swap(a, b);
+        inspector.update(&board, &flashing, &[fp_id]);
+        check(&inspector, &board, "two pads swapped in the list");
+    }
+}
+
 /// A field of U1 that reads a pad (`${NET_NAME(n)}`, `${SHORT_NET_NAME(n)}`, `${PIN_NAME(n)}`)
 /// is laid out again when only that pad changes: deleted, restored, or given another net or
 /// pin function. The index stays a fresh build's after each.

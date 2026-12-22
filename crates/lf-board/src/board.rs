@@ -328,6 +328,13 @@ impl Board {
         self.items.iter()
     }
 
+    /// Every typed item, top-level or owned, in no set order: for a walk whose result doesn't
+    /// depend on the order. It reads the items where they lie, so on a large board it is much
+    /// quicker than [`Board::items`], which looks each one up in ID order.
+    pub fn items_unordered(&self) -> impl Iterator<Item = (&ItemId, &BoardItem)> {
+        self.items.iter_unordered()
+    }
+
     /// The first ID at or after `id`, stepping with `KIID::Increment`, that no item uses as
     /// its key or as its file UUID, and that no raw node names as its UUID: a key that
     /// matched a UUID in the file would be written for a second item.

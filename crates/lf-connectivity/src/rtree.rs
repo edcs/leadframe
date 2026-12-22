@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/connectivity/connectivity_rtree.h (CN_RTREE: BulkLoad, Query) @ 2608f6001b
-// Deliberate differences: KiCad keeps one three-dimensional R*-tree with the layer as its first axis; this keeps a packed tree of boxes for each span of layers in use and asks the ones that reach the layers asked about. Both give every entry whose layers and box overlap the query's, edges included, and no caller reads them in any order. A box is four `int` edges; one that would pass the range stops at its end, where KiCad's keeps its origin and clamps its size.
+// Deliberate differences: KiCad keeps one three-dimensional R*-tree with the layer as its first axis; this keeps a packed tree of boxes for each span of layers in use, its entries in the order of their centres along a Hilbert curve, and asks the ones that reach the layers asked about. Both give every entry whose layers and box overlap the query's, edges included, and no caller reads them in any order. A box is four `int` edges; one that would pass the range stops at its end, where KiCad's keeps its origin and clamps its size.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The spatial index of connectivity items, by layer and box.
@@ -106,17 +106,28 @@ impl CnRtree {
 }
 
 impl Span {
-    /// Packs the entries in columns by x, then by y within each, so that a run of neighbours
-    /// lies close together.
+    /// Packs the entries in the order of their centres along a Hilbert curve over the span,
+    /// so that each run of neighbours, at every level, lies close together.
     fn pack(start: u8, end: u8, mut entries: Vec<(Bounds, u32)>) -> Span {
-        let mid_x = |b: &Bounds| i64::from(b.x0) + i64::from(b.x1);
-        let mid_y = |b: &Bounds| i64::from(b.y0) + i64::from(b.y1);
-        let leaves = entries.len().div_ceil(FANOUT);
-        let column = leaves.isqrt().max(1) * FANOUT;
-        entries.sort_unstable_by_key(|(b, node)| (mid_x(b), *node));
-        for run in entries.chunks_mut(column) {
-            run.sort_unstable_by_key(|(b, node)| (mid_y(b), *node));
-        }
+        let reach = entries
+            .iter()
+            .map(|e| e.0)
+            .reduce(Bounds::merge)
+            .unwrap_or(Bounds::of_point(Vector2I::new(0, 0)));
+        // Each centre as a cell of a 2^16 by 2^16 grid over the span.
+        let cell = |lo: i32, hi: i32, at: i64| -> u32 {
+            let (lo, size) = (2 * i64::from(lo), 2 * (i64::from(hi) - i64::from(lo)));
+            if size == 0 {
+                return 0;
+            }
+            ((at - lo) * i64::from(HILBERT_SIDE - 1) / size) as u32
+        };
+        let key = |b: &Bounds| {
+            let x = cell(reach.x0, reach.x1, i64::from(b.x0) + i64::from(b.x1));
+            let y = cell(reach.y0, reach.y1, i64::from(b.y0) + i64::from(b.y1));
+            hilbert(x, y)
+        };
+        entries.sort_by_cached_key(|(b, node)| (key(b), *node));
 
         let cover = |boxes: &mut dyn Iterator<Item = Bounds>| {
             boxes.reduce(Bounds::merge).expect("a run is never empty")
@@ -162,6 +173,32 @@ impl Span {
             }
         }
     }
+}
+
+/// The cells along each side of the grid [`hilbert`] orders.
+const HILBERT_SIDE: u32 = 1 << 16;
+
+/// The place of the cell `(x, y)` along a Hilbert curve through a grid of `HILBERT_SIDE` cells
+/// a side.
+fn hilbert(mut x: u32, mut y: u32) -> u64 {
+    let n = HILBERT_SIDE;
+    let mut d = 0_u64;
+    let mut s = n / 2;
+    while s > 0 {
+        let rx = u32::from(x & s > 0);
+        let ry = u32::from(y & s > 0);
+        d += u64::from(s) * u64::from(s) * u64::from((3 * rx) ^ ry);
+        // Turn the quadrant so the curve runs on through it.
+        if ry == 0 {
+            if rx == 1 {
+                x = n - 1 - x;
+                y = n - 1 - y;
+            }
+            std::mem::swap(&mut x, &mut y);
+        }
+        s /= 2;
+    }
+    d
 }
 
 #[cfg(test)]
@@ -215,6 +252,24 @@ mod tests {
                 found_any += found.len();
             }
             assert!(count < 5000 || found_any > 0);
+        }
+    }
+
+    /// Along the curve, each cell is next to the one before it, and every cell is visited.
+    #[test]
+    fn the_hilbert_curve_steps_from_cell_to_neighbouring_cell() {
+        let side = 64_u32;
+        let shift = HILBERT_SIDE / side;
+        let mut cells: Vec<(u64, u32, u32)> = (0..side)
+            .flat_map(|x| (0..side).map(move |y| (x, y)))
+            .map(|(x, y)| (hilbert(x * shift, y * shift), x, y))
+            .collect();
+        cells.sort_unstable();
+        cells.dedup_by_key(|c| c.0);
+        assert_eq!(cells.len(), (side * side) as usize);
+        for pair in cells.windows(2) {
+            let (dx, dy) = (pair[0].1.abs_diff(pair[1].1), pair[0].2.abs_diff(pair[1].2));
+            assert_eq!(dx + dy, 1, "{pair:?}");
         }
     }
 
