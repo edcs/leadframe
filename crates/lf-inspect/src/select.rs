@@ -367,6 +367,24 @@ impl Inspector {
                     _ => d,
                 }
             }
+            // `GetEffectiveShape`: a square for each mark and the displaced outline.
+            BoardItem::DrillMap(map) => {
+                let reach = f64::from(map.symbol_extent(Some(board)) / 2);
+                let mut prims = self.prims(board, id);
+                prims.extend(map.mark_positions(board).into_iter().map(|m| {
+                    let (x, y) = (f64::from(m.x), f64::from(m.y));
+                    Prim::Fill {
+                        rings: vec![vec![
+                            (x - reach, y - reach),
+                            (x + reach, y - reach),
+                            (x + reach, y + reach),
+                            (x - reach, y + reach),
+                        ]],
+                        half: 0.0,
+                    }
+                }));
+                collide(&prims)
+            }
             BoardItem::Group(_) | BoardItem::Generator(_) => {
                 if depth > 32 {
                     return FAR;
