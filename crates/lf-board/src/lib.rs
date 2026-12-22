@@ -75,8 +75,8 @@ pub use board_stackup::{
 pub use bounding_box::bounding_box;
 pub use design_settings::{
     BoardDesignSettings, DrillGroupKey, DrillMarkMode, DrillMarkPolicy, DrillSymbolAssignment,
-    DrillSymbolProfile, LAYER_CLASS_COUNT, LayerClass, LegacyDesignSettings, NetSettings,
-    ZoneLayerProperties,
+    DrillSymbolProfile, DrillTolerance, LAYER_CLASS_COUNT, LayerClass, LegacyDesignSettings,
+    NetSettings, ZoneLayerProperties,
 };
 pub use eda_text::{EdaText, HorizAlign, RenderCache, TextAttributes, VertAlign};
 pub use effective_shape::{Flash, effective_shape};

@@ -293,6 +293,28 @@ fn format_drill_symbol_profile(profile: &DrillSymbolProfile) -> Option<Node> {
     items.push(list("size", vec![num(profile.symbol_size)]));
     items.push(list("width", vec![num(profile.symbol_width)]));
     items.push(boolean("freeze_assignments", profile.freeze_assignments));
+    if profile.plated_tolerance.is_some()
+        || profile.non_plated_tolerance.is_some()
+        || !profile.tolerance_overrides.is_empty()
+    {
+        let mut tolerance = vec![sym("tolerance")];
+        for (token, tol) in [
+            ("plated", profile.plated_tolerance),
+            ("non_plated", profile.non_plated_tolerance),
+        ] {
+            if let Some(tol) = tol {
+                tolerance.push(list(token, vec![num(tol.plus), num(tol.minus)]));
+            }
+        }
+        for (&(not_plated, diameter), tol) in &profile.tolerance_overrides {
+            let class = if not_plated { "non_plated" } else { "plated" };
+            tolerance.push(list(
+                "drill",
+                vec![sym(class), num(diameter), num(tol.plus), num(tol.minus)],
+            ));
+        }
+        items.push(Node::List(tolerance));
+    }
     for (key, assignment) in &profile.assignments {
         let mut mark = vec![sym(assignment.mark_mode.token())];
         match assignment.mark_mode {

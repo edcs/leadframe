@@ -6,8 +6,8 @@
 //! an item.
 
 use lf_board::{
-    Board, DrillGroupKey, DrillMarkMode, DrillMarkPolicy, DrillSymbolAssignment, LayerDef,
-    LayerTable, LayerType, NetClass, PageInfo, PageSizeType, PcbLayerId, Variant,
+    Board, DrillGroupKey, DrillMarkMode, DrillMarkPolicy, DrillSymbolAssignment, DrillTolerance,
+    LayerDef, LayerTable, LayerType, NetClass, PageInfo, PageSizeType, PcbLayerId, Variant,
     ZoneLayerProperties,
 };
 use lf_geom::ki_round;
@@ -861,6 +861,40 @@ fn parse_drill_symbol_profile(args: &[Node], board: &mut Board) -> Result<(), Re
             "freeze_assignments" => {
                 profile.freeze_assignments = boolean(vals.first(), S)?;
                 end(vals, 1, S)?;
+            }
+            "tolerance" => {
+                for entry in vals {
+                    let (ehead, evals) = child_list(entry, S)?;
+                    if ehead == "drill" {
+                        let not_plated = match evals.first().and_then(atom) {
+                            Some("plated") => false,
+                            Some("non_plated") => true,
+                            _ => return Err(bad(S, "expecting plated or non_plated")),
+                        };
+                        let diameter = units(evals.get(1), S, "drill tolerance diameter")?;
+                        let stated = DrillTolerance {
+                            plus: units(evals.get(2), S, "drill tolerance plus")?.abs(),
+                            minus: units(evals.get(3), S, "drill tolerance minus")?.abs(),
+                        };
+                        end(evals, 4, S)?;
+                        profile.set_tolerance_override(not_plated, diameter, Some(stated));
+                        continue;
+                    }
+                    if ehead != "plated" && ehead != "non_plated" {
+                        // `skipCurrent`.
+                        continue;
+                    }
+                    let tol = DrillTolerance {
+                        plus: units(evals.first(), S, "drill tolerance plus")?.abs(),
+                        minus: units(evals.get(1), S, "drill tolerance minus")?.abs(),
+                    };
+                    end(evals, 2, S)?;
+                    if ehead == "plated" {
+                        profile.plated_tolerance = Some(tol);
+                    } else {
+                        profile.non_plated_tolerance = Some(tol);
+                    }
+                }
             }
             "assignment" => {
                 let mut key = String::new();

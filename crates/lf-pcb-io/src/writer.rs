@@ -21,7 +21,7 @@ use crate::format::zone::compare_zones;
 use crate::raw::raw_sort_key;
 
 /// `SEXPR_BOARD_FILE_VERSION` at the pin: the version every written file carries.
-pub const SEXPR_BOARD_FILE_VERSION: u32 = 20261031;
+pub const SEXPR_BOARD_FILE_VERSION: u32 = 20261217;
 
 /// The first version of KiCad 10.0's final format. Raw nodes from a file at least this new can
 /// be written back as they are.

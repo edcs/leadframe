@@ -456,7 +456,7 @@ mod tests {
 
     fn board_text(items: &str) -> String {
         format!(
-            "(kicad_pcb\n\t(version 20261031)\n\t(generator \"pcbnew\")\n\t(generator_version \"{}\")\n{DEFAULT_SECTIONS}{items}\t(embedded_fonts no)\n)\n",
+            "(kicad_pcb\n\t(version {SEXPR_BOARD_FILE_VERSION})\n\t(generator \"pcbnew\")\n\t(generator_version \"{}\")\n{DEFAULT_SECTIONS}{items}\t(embedded_fonts no)\n)\n",
             crate::writer::GENERATOR_VERSION
         )
     }
