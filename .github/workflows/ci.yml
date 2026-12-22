@@ -41,10 +41,12 @@ jobs:
       - run: cargo test -j 8
         env:
           LEADFRAME_REQUIRE_RENDER: "1"
+      # Timing tests run one at a time, so they don't compete for the runner's few cores, and print
+      # their figures.
       - name: find answers in under 100 ms and a hit test in under 2 ms
-        run: cargo test --release -j 8 -p lf-inspect --test perf -- --ignored
-      - name: a footprint move commits in under 5 ms on VCU118
-        run: cargo test --release -j 8 -p lf-api --test perf -- --ignored
+        run: cargo test --release -j 8 -p lf-inspect --test perf -- --ignored --test-threads=1 --nocapture
+      - name: edits commit in under 5 ms on VCU118
+        run: cargo test --release -j 8 -p lf-api --test perf -- --ignored --test-threads=1 --nocapture
       - name: The committed stroke font matches KiCad's source
         run: cargo xtask gen-font && git diff --exit-code -- crates/lf-board/src/font/
 
