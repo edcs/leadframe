@@ -609,3 +609,43 @@ fn a_tuning_pattern_track_moves_its_pattern() {
         "{result}"
     );
 }
+
+/// A tuning pattern's track named alone is refused when another member of its pattern is locked,
+/// as the editor drops the pattern it selects for HasLockedDescendant, and nothing moves.
+#[test]
+fn a_tuning_pattern_track_is_refused_when_its_pattern_holds_a_locked_item() {
+    const PATTERN: &str = "4f22a815-3048-42b3-86fa-eb71720d35ae";
+    const TRACK: &str = "23598711-1292-428d-920c-a74be818ad7e";
+    let mut ws = open(
+        "tuning_track_locked",
+        "vendor/kicad/qa/data/pcbnew",
+        "tuning_generators_load_save",
+    );
+    let key = |s: &str| ItemId::parse(s).unwrap();
+    let members = match board(&ws).item(&key(PATTERN)) {
+        Some(BoardItem::Generator(g)) => g.members.clone(),
+        other => panic!("{other:?}"),
+    };
+    let other = members
+        .iter()
+        .find(|m| **m != key(TRACK))
+        .unwrap()
+        .to_string();
+    run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": [other], "properties": {"Locked": true}}),
+    )
+    .unwrap();
+    let before = board(&ws).clone();
+    let e = run(
+        &mut ws,
+        json!({"command": "move_items", "ids": [TRACK], "dx": 1, "dy": 0}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    assert!(
+        e.message.contains(TRACK) && e.message.contains(PATTERN) && e.message.contains("locked"),
+        "{e:?}"
+    );
+    assert!(same(board(&ws), &before), "nothing moves");
+}

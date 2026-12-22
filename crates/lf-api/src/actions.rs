@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and `FilterCollectorForLockedItems`, after which `RequestSelection` gives an empty selection if it took any item out), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints) @ 717864d
-// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them.
+// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them. A via stitch's via is moved or mirrored as itself, where KiCad's Mirror turns it into its stitch (`mirrorTargets`) and its Move regenerates the stitch after the via moves.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `move_items`, `move_items_to`, `rotate_items`, `flip_items`, `mirror_items` and
@@ -62,28 +62,37 @@ fn named(board: &Board, ids: &[String]) -> Result<Vec<(String, ItemId)>, ApiErro
 
 /// Refuses the call if any named item is locked (in a locked group too, or a pad or field of a
 /// locked footprint), or is a group or generator holding a locked item, as
-/// `FilterCollectorForLockedItems` drops it for `IsLocked() || HasLockedDescendant()`.
+/// `FilterCollectorForLockedItems` drops it for `IsLocked() || HasLockedDescendant()`. A
+/// generator's member is checked as its generator, which the editor selects for it
+/// (`FilterCollectorForHierarchy` runs first), and the message names both.
 fn refuse_locked(
     board: &Board,
     named: &[(String, ItemId)],
     frame: &ResolvedFrame,
     what: &str,
 ) -> Result<(), ApiError> {
-    for (given, id) in named {
+    for (given, named_id) in named {
+        let id = &lf_board::selection::selected_item(board, named_id);
         let Some(item) = board.item(id) else { continue };
+        // The subject of each message: the item named, or the pattern that stands for it.
+        let subject = if id == named_id {
+            given.clone()
+        } else {
+            format!("{given} is in the tuning pattern {id}, which")
+        };
         if let Some(group) = locked_group_of(board, id) {
             return Err(ApiError::invalid(format!(
-                "{given} is in the locked group {}, so {what}; unlock the group first, or give \
+                "{subject} is in the locked group {}, so {what}; unlock the group first, or give \
                  include_locked: true",
                 group_name(board, &group)
             )));
         }
         if is_locked(board, id, item, frame) {
-            return Err(locked_refusal(given, what));
+            return Err(locked_refusal(&subject, what));
         }
         if let Some(inner) = locked_descendant(board, id, frame) {
             return Err(ApiError::invalid(format!(
-                "{given} holds the locked item {inner}, so {what}; unlock it first, or give \
+                "{subject} holds the locked item {inner}, so {what}; unlock it first, or give \
                  include_locked: true"
             )));
         }
@@ -374,11 +383,11 @@ fn duplicated_selection(
         }
         promoted.push((given, owner));
     }
-    for (_, id) in &mut promoted {
-        *id = lf_board::selection::selected_item(board, id);
-    }
     if !include_locked {
         refuse_locked(board, &promoted, frame, "it can't be duplicated")?;
+    }
+    for (_, id) in &mut promoted {
+        *id = lf_board::selection::selected_item(board, id);
     }
     let keys: Vec<ItemId> = promoted.iter().map(|(_, id)| *id).collect();
     let kept = lf_board::selection::selection(board, &keys);
