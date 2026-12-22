@@ -2,10 +2,11 @@
 
 Each directory here is one edit, made by KiCad and replayed by Leadframe. It holds:
 
-- `edit.toml`: the source board, the KiCad build that made the files, the edit as KiCad API
-  requests (`kicad`) and as Leadframe commands (`leadframe`), and `new_ids`.
+- `edit.toml`: the source board, the KiCad build that made the files, the edit as KiCad steps
+  (`kicad`) and as Leadframe commands (`leadframe`), and `new_ids`.
 - `before.kicad_pcb`: KiCad's own save of the source board, with no edit.
-- `after.kicad_pcb`: KiCad's save after the `kicad` requests.
+- `after.kicad_pcb`: KiCad's save after the `kicad` steps; or, for a `compare = "copy"` pair,
+  `copy.txt`: the text KiCad copies for the selection.
 
 ## Making a pair
 
@@ -15,14 +16,15 @@ Each directory here is one edit, made by KiCad and replayed by Leadframe. It hol
 1. copies the source board and its project into `target/tmp/kicad-refs/<name>/`, so nothing
    KiCad writes beside them lands in `vendor/`;
 2. starts `kicad-cli-nightly api-server` on that copy, headless, with its socket and temporary
-   files in `target/tmp/kicad-refs/`, and saves the board as `before`;
+   files in `target/tmp/kicad-refs/`, or for a `driver = "gui"` pair the board editor (see
+   below), and saves the board as `before`;
 3. sends the items the edit touches back unchanged (`UpdateItems`) and saves again. If that
    save differs from `before`, the API itself changes those items, so the pair is refused and
    the property that moved is named;
-4. sends the `kicad` requests in order, saves `after`, and writes the installed package into
-   `kicad_build`.
+4. runs the `kicad` steps in order, saves `after` (or copies the selection into `copy.txt`),
+   and writes the installed package into `kicad_build`.
 
-The server is killed when the pair is done. `--check` makes every pair again into `target/tmp`
+KiCad is killed when the pair is done. `--check` makes every pair again into `target/tmp`
 and fails if a `before` or `after` differs from the committed one, for when the KiCad pin moves.
 
 ## Writing `edit.toml`
@@ -55,6 +57,21 @@ same offset, as the board editor's move does. A pad's custom shapes are relative
 stay put. Only child types the tool knows are moved; a footprint with any other kind of child
 is refused, naming the type.
 
+A pair the headless server can't make says `driver = "gui"`, and its `kicad` steps can also
+be:
+
+```toml
+[[kicad]]
+select = ["<uuid>", ...]        # the editor's selection becomes exactly these items
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.rotateCw"   # the editor runs one of its actions
+```
+
+With `compare = "copy"`, nothing is saved after the steps: the text KiCad's
+`SaveSelectionToString` gives for the selection goes in `copy.txt`, and the replay compares it
+with the `text` of the last Leadframe command's result (`copy_items`).
+
 Leadframe commands are envelopes as the public interface takes them, run in order on the
 `before` board. KiCad opens the source with its project, but the replay opens `before` without
 one, so a command whose result rests on the project's settings, such as the default net class's
@@ -74,6 +91,42 @@ and returns an empty `CreateItemsResponse` (`handleParseAndCreateItemsFromString
 `pcbnew/api/api_handler_board.cpp`), and the board saves unchanged. So `add_items` has no pair
 for pasted text, such as a footprint copied from another board. `add-track` gives a track as
 pasted text, and KiCad makes it through `CreateItems`.
+
+## The board editor
+
+A `driver = "gui"` pair is made by `pcbnew-nightly` on a virtual display: `Xvfb` picks a free
+display, and the editor opens the board copy there with the API server on. Each session lives
+in `target/tmp/kicad-gui/<pid>/`: `KICAD_CONFIG_HOME` is a copy of `xtask/kicad-gui-config/`,
+and `TMPDIR`, where the editor puts its socket (`kicad/api.sock`), is beside it. The config
+holds only what the harness needs, and KiCad fills in the rest with its defaults:
+
+- `kicad_common.json`: the API server on, and the first-run questions answered;
+- `pcbnew.json`: a 0.1 mm grid, magnetic snapping off, and a 90° rotation step;
+- empty `sym-lib-table`, `fp-lib-table` and `design-block-lib-table`, without which the
+  first-run wizard opens and blocks the editor.
+
+An action has 10 s to return. One that opens a dialog or starts an interactive tool doesn't,
+so kicad-refs kills the session and refuses the pair, naming the action. Kicad-refs needs
+`Xvfb` and `pcbnew-nightly` for these pairs, and stops if either is missing.
+
+What the editor does through the API, found with this build:
+
+- `RunAction` runs the action with `true` as its parameter, in place of the action's own
+  (`handleRunAction` in `pcbnew/api/api_handler_board.cpp`). An action that reads a number
+  from it gets 0: `rotateCcw` and `rotateCw` both turn clockwise, so pairs use `rotateCw`.
+- The rotation centre of a lone item is its position, not snapped to the grid
+  (`EDIT_TOOL::updateModificationPoint`). A footprint turned by the editor also has its text
+  kept upright (`FOOTPRINT::Rotate`), so `rotate-footprint` picks a footprint whose text ends
+  upright, and setting its orientation gives the same file.
+- `common.Interactive.duplicate` returns `RAS_OK` with the copy following the cursor. Until
+  the move ends, KiCad answers every request `AS_BUSY`, `RunAction` with
+  `common.Control.cursorClick` too, so the API can't end it. An Enter key sent to Xvfb through
+  XTEST (`libXtst`), with the pointer over the canvas, does end it: the copy lands with its
+  position snapped to the grid, R21 at (158.115, 102.235) going to (157.9, 102). Kicad-refs
+  doesn't send key presses, so duplicate pairs aren't made.
+- `common.Interactive.paste` (after `common.Interactive.copy`) doesn't return: the pasted
+  items follow the cursor inside the request, and neither an Enter key nor a left click sent
+  through XTEST ends the move. The 10 s limit catches it.
 
 ## Checking
 

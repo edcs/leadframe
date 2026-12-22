@@ -377,7 +377,7 @@ The oracle output is cached by input hash, with the `kicad-cli version` and the 
 
 The lossy-save check runs over the corpus too. The boards it refuses must be the ones under `[lossy_refused]`, no more and no fewer.
 
-Reference edits in `corpus/edits/` are boards KiCad saved before and after an edit it made through its API. The `edit_pairs` test runs each edit as Leadframe commands on the `before` board and compares the save with `after` byte for byte. It needs no KiCad. `cargo xtask kicad-refs` makes the pairs again with the installed nightly: `--only <name>` makes one, and `--check` compares without writing. `corpus/edits/README.md` says how to add a pair.
+Reference edits in `corpus/edits/` are boards KiCad saved before and after an edit it made through its API. The `edit_pairs` test runs each edit as Leadframe commands on the `before` board and compares the save with `after` byte for byte. It needs no KiCad. `cargo xtask kicad-refs` makes the pairs again with the installed nightly: `--only <name>` makes one, and `--check` compares without writing. Most pairs come from the headless API server. Edits made by the board editor's own actions, such as Rotate, come from `pcbnew-nightly` running under Xvfb, so those pairs need Xvfb too. `corpus/edits/README.md` says how to add a pair. Edits the harness can't make are listed in `corpus/edits/HAND.md`, with the steps to check them by hand in KiCad.
 
 The render check compares each layer as Leadframe draws it with KiCad's plot of it:
 

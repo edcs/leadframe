@@ -1,0 +1,12 @@
+{
+  "api": {
+    "enable_server": true
+  },
+  "meta": {
+    "version": 7
+  },
+  "do_not_show_again": {
+    "data_collection_prompt": true,
+    "update_check_prompt": true
+  }
+}

@@ -1,0 +1,18 @@
+# R21 selected and turned by the board editor's Rotate Clockwise (90°), from 180 to 90. A
+# lone footprint turns about its own position, so Leadframe sets its orientation. Its text
+# ends at 90, upright, so KiCad's keep-upright flip doesn't apply.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = ["00000000-0000-0000-0000-00005a22acbd"]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.rotateCw"
+
+[[leadframe]]
+command = "rotate_footprint"
+id = "R21"
+angle = 90.0

@@ -2,7 +2,8 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A client for KiCad's IPC API, served headless by `kicad-cli api-server`.
+//! A client for KiCad's IPC API, served headless by `kicad-cli api-server` or by a running
+//! board editor (`kicad_gui`).
 //!
 //! The transport is NNG request/reply over `ipc://`, spoken here directly on the Unix socket:
 //! an 8-byte SP handshake each way (`00 'S' 'P' 00`, the protocol, `00 00`), then messages
@@ -42,11 +43,14 @@ const MAX_REPLY: u64 = 256 << 20;
 const NNG_REQ0: u16 = 0x30;
 const NNG_REP0: u16 = 0x31;
 
-/// A running `kicad-cli api-server` and a connection to it. Dropping it kills the server.
+/// A connection to KiCad's API. When it started the server (`kicad-cli api-server`), dropping
+/// it kills the server; a connection to a server someone else started leaves it running.
 pub struct KicadApi {
-    child: Child,
-    socket: PathBuf,
+    /// The server this connection started, and its socket, which it removes.
+    server: Option<(Child, PathBuf)>,
     stream: UnixStream,
+    /// Set when a reply didn't come in time: the stream is then out of step with the server.
+    broken: bool,
     pool: DescriptorPool,
     next_id: u32,
     version: String,
@@ -58,7 +62,7 @@ pub fn scratch(root: &Path) -> PathBuf {
 }
 
 /// The workspace root, from xtask's manifest directory.
-fn workspace_root() -> PathBuf {
+pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask sits in the workspace")
@@ -145,18 +149,45 @@ impl KicadApi {
             .process_group(0)
             .spawn()
             .with_context(|| format!("starting {KICAD_CLI} api-server"))?;
-        let started = Instant::now();
-        let stream = match connect(&mut child, &socket, &log_path, started) {
-            Ok(stream) => stream,
+        let name = format!("{KICAD_CLI} api-server");
+        match KicadApi::attach(pool, &mut child, &name, &socket, &log_path) {
+            Ok(mut api) => {
+                api.server = Some((child, socket));
+                Ok(api)
+            }
             Err(e) => {
                 kill(&mut child);
-                return Err(e);
+                Err(e)
             }
-        };
+        }
+    }
+
+    /// Connects to the API server `server` started on `socket`, and waits for `GetVersion`.
+    /// The server isn't killed when the connection is dropped. `name` and `log` name the
+    /// server and its output in errors.
+    pub fn connect(
+        server: &mut Child,
+        name: &str,
+        socket: &Path,
+        log: &Path,
+    ) -> anyhow::Result<KicadApi> {
+        let pool = descriptor_pool(&workspace_root())?;
+        KicadApi::attach(pool, server, name, socket, log)
+    }
+
+    fn attach(
+        pool: DescriptorPool,
+        server: &mut Child,
+        name: &str,
+        socket: &Path,
+        log: &Path,
+    ) -> anyhow::Result<KicadApi> {
+        let started = Instant::now();
+        let stream = connect(server, name, socket, log, started)?;
         let mut api = KicadApi {
-            child,
-            socket,
+            server: None,
             stream,
+            broken: false,
             pool,
             next_id: 1,
             version: String::new(),
@@ -190,6 +221,16 @@ impl KicadApi {
     /// ...}`) and returns the response message as JSON, with proto field names. Fails on any
     /// status but `AS_OK`, after retrying `AS_BUSY` and `AS_NOT_READY` for up to 5 s.
     pub fn request(&mut self, message: &Value) -> anyhow::Result<Value> {
+        self.request_within(message, REPLY_FOR)
+    }
+
+    /// As [`KicadApi::request`], but each reply must come within `limit`. When one doesn't,
+    /// the connection is out of step with the server and every later request fails.
+    pub fn request_within(&mut self, message: &Value, limit: Duration) -> anyhow::Result<Value> {
+        if self.broken {
+            bail!("an earlier request got no reply in time; the connection can't be used");
+        }
+        self.stream.set_read_timeout(Some(limit))?;
         let started = Instant::now();
         loop {
             match self.send(message)? {
@@ -203,6 +244,11 @@ impl KicadApi {
                 }
             }
         }
+    }
+
+    /// Whether a reply didn't come in time, leaving the connection unusable.
+    pub fn is_broken(&self) -> bool {
+        self.broken
     }
 
     /// Whether the message `type_url` names has a field called `field`.
@@ -230,6 +276,24 @@ impl KicadApi {
     }
 
     fn send(&mut self, message: &Value) -> anyhow::Result<Reply> {
+        match self.exchange(message) {
+            Err(e)
+                if e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                    matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    )
+                }) =>
+            {
+                self.broken = true;
+                let kind = message.get("@type").and_then(Value::as_str).unwrap_or("?");
+                Err(e.context(format!("no reply to {kind} in time")))
+            }
+            reply => reply,
+        }
+    }
+
+    fn exchange(&mut self, message: &Value) -> anyhow::Result<Reply> {
         let kind = message
             .get("@type")
             .and_then(Value::as_str)
@@ -253,9 +317,7 @@ impl KicadApi {
         self.stream.write_all(&frame)?;
 
         let mut head = [0u8; 9];
-        self.stream
-            .read_exact(&mut head)
-            .with_context(|| format!("reading the reply to {name}"))?;
+        self.stream.read_exact(&mut head)?;
         if head[0] != 1 {
             bail!(
                 "the reply to {name} has message type {:#04x}, not 0x01",
@@ -323,6 +385,7 @@ impl KicadApi {
 /// Waits for the server to listen on `socket`, and connects.
 fn connect(
     child: &mut Child,
+    name: &str,
     socket: &Path,
     log: &Path,
     started: Instant,
@@ -330,7 +393,7 @@ fn connect(
     loop {
         if let Some(status) = child.try_wait()? {
             bail!(
-                "{KICAD_CLI} api-server exited ({status}) before it listened; see {}",
+                "{name} exited ({status}) before it listened; see {}",
                 log.display()
             );
         }
@@ -339,7 +402,7 @@ fn connect(
         }
         if started.elapsed() > START_FOR {
             bail!(
-                "{KICAD_CLI} api-server didn't listen on {} within {START_FOR:?}",
+                "{name} didn't listen on {} within {START_FOR:?}",
                 socket.display()
             );
         }
@@ -353,9 +416,10 @@ enum Reply {
     Failed(String),
 }
 
-/// Kills the server's process group, the script and the binary it started, by the group's
-/// ID: other sessions may run KiCad too.
-fn kill(child: &mut Child) {
+/// Kills a process started in a group of its own (`process_group(0)`) and everything in that
+/// group, such as the binary a launcher script runs, by the group's ID: other sessions may run
+/// KiCad too.
+pub fn kill(child: &mut Child) {
     let group = format!("-{}", child.id());
     Command::new("kill")
         .args(["-KILL", "--", &group])
@@ -369,7 +433,9 @@ fn kill(child: &mut Child) {
 impl Drop for KicadApi {
     fn drop(&mut self) {
         self.stream.shutdown(std::net::Shutdown::Both).ok();
-        kill(&mut self.child);
-        fs::remove_file(&self.socket).ok();
+        if let Some((child, socket)) = &mut self.server {
+            kill(child);
+            fs::remove_file(socket).ok();
+        }
     }
 }

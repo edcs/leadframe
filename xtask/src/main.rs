@@ -9,6 +9,7 @@ mod connectivity_check;
 mod corpus;
 mod font;
 mod keywords;
+mod kicad_gui;
 mod kicad_ipc;
 mod kicad_refs;
 mod pending;
