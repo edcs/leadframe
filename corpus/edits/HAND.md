@@ -66,3 +66,17 @@ Position Relative To opens a dialog, so it has no pair.
 - **Compare:** the whole file. The board sets no grid origin, so it is (0, 0) and R10 lands at
   (120, 60). "Use Local Origin" gives the same file in a fresh session, where the local origin is
   (0, 0): that is `"reference": "origin"` with no frame.
+
+## Swap pad nets reaching unselected pads
+
+When the copper of a swapped net reaches a pad that isn't selected, Swap Pad Nets asks what to
+do with it, so this case has no pair. Leadframe always takes the dialog's default answer.
+
+- **Board:** `vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb`
+- **In KiCad:** with Pads ticked in the selection filter, click R10's pad 1, then Shift+click
+  its pad 2. The status bar must show two pads, not R10. Right-click > Swap Pad Nets. The dialog
+  lists the unselected pads, U4's pad 1 among them. Press "Ignore Unselected Pads".
+- **Save as:** `after-unselected.kicad_pcb`
+- **Leadframe:** `{"command": "swap_pad_nets", "ids": ["R10.1", "R10.2"]}`
+- **Compare:** the whole file. R10's pads trade nets, the tracks from each pad take the other
+  net, and U4's pad 1 and the other unselected pads keep theirs.

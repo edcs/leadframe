@@ -1053,3 +1053,66 @@ fn the_anchor_of_a_footprint_child_is_its_board_position() {
         );
     }
 }
+
+/// A pad of another footprint that the copper of `pad`'s net reaches, as `REF.PAD`.
+fn reached_pad(ws: &mut Workspace, pad: &str) -> String {
+    let list = run(
+        ws,
+        json!({"command": "list_connected", "id": pad, "exclude_zones": true}),
+    )
+    .unwrap();
+    let net = net_of(ws, &pad_key(ws, pad));
+    let reference = pad.split('.').next().unwrap();
+    list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "pad" && i["net"].as_str() == net.as_deref())
+        .filter_map(|i| i["ref"].as_str())
+        .find(|r| !r.starts_with(&format!("{reference}.")))
+        .unwrap_or_else(|| panic!("no other pad on {pad}'s net: {list}"))
+        .to_string()
+}
+
+/// Copper that reaches a pad not named takes the new net, but that pad keeps its own, as the
+/// editor's "Ignore Unselected Pads" leaves it; the commit's net spreading leaves the track
+/// joined to both with the new net, as KiCad's skips a cluster whose pads disagree.
+#[test]
+fn swap_pad_nets_leaves_unselected_pads() {
+    let mut ws = demo("swap-pad-nets-unselected");
+    let other = reached_pad(&mut ws, "R10.1");
+    let (a, b, o) = (
+        pad_key(&ws, "R10.1"),
+        pad_key(&ws, "R10.2"),
+        pad_key(&ws, &other),
+    );
+    let (net_a, net_b) = (net_of(&ws, &a), net_of(&ws, &b));
+    assert_eq!(net_of(&ws, &o), net_a);
+    let track = connected_copper(&mut ws, "R10.1");
+    run(
+        &mut ws,
+        json!({"command": "swap_pad_nets", "ids": ["R10.1", "R10.2"]}),
+    )
+    .unwrap();
+    assert_eq!(net_of(&ws, &a), net_b);
+    assert_eq!(net_of(&ws, &o), net_a, "{other} keeps its net");
+    assert_eq!(net_of(&ws, &track), net_b);
+}
+
+/// Copper joined to two of the pads that would take two different nets refuses the call, and
+/// nothing changes.
+#[test]
+fn swap_pad_nets_refuses_copper_taking_two_nets() {
+    let mut ws = demo("swap-pad-nets-conflict");
+    let other = reached_pad(&mut ws, "R10.1");
+    // R10.1 keeps its net and the other pad takes R10.2's, so the copper joining them would
+    // take both.
+    let e = run(
+        &mut ws,
+        json!({"command": "swap_pad_nets", "ids": ["R10.1", other, "R10.2"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(e.message.contains("two different nets"), "{e:?}");
+    assert_eq!(ws.documents()[0].revision(), 0);
+}
