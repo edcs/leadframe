@@ -13,9 +13,10 @@
 //!   any other error fails the run.
 //! - `kicad_accepts_the_result`: `kicad-cli pcb upgrade` on a copy of each saved board warns of
 //!   nothing and writes back the same bytes. Where KiCad's load rewrites what its own edits
-//!   leave (a negative text angle after a mirror, a rectangle whose corners a flip swapped),
-//!   KiCad's resave must equal Leadframe's read and write of its save instead, and the test
-//!   says so. It needs `kicad-cli` (see
+//!   leave (a negative text angle after a mirror, a rectangle whose corners a flip swapped,
+//!   a dimension's text placed again after a text size change), KiCad's resave must equal
+//!   Leadframe's read and write of its save instead, and every line that differs must be one
+//!   of those classes or a reorder. It needs `kicad-cli` (see
 //!   `lf_conformance::oracle::find_cli`); without one it prints a message and passes, unless
 //!   `LEADFRAME_REQUIRE_ORACLE` is set.
 //!
@@ -920,17 +921,31 @@ fn kicad_accepts_the_result() {
         let reread = lf_pcb_io::read_board(&saved)
             .map_err(|e| e.to_string())
             .and_then(|board| lf_pcb_io::save_board(&board).map_err(|e| e.to_string()));
+        // Both must hold: Leadframe's reader rewrites the save as KiCad's does, and every
+        // line KiCad changed is one of the listed classes.
         match reread {
             Ok(rewritten) if rewritten == resaved => {
-                if let Outcome::Fail {
-                    first_diff_line, ..
+                let Outcome::Fail {
+                    first_diff_line,
+                    expected,
+                    actual,
                 } = diff(&resaved, &saved)
-                {
+                else {
+                    unreachable!()
+                };
+                if listed_differences_only(&saved, &resaved) {
                     println!(
                         "{}: KiCad's load rewrites the save, first at line {first_diff_line}, \
-                         as Leadframe's does",
+                         as Leadframe's does, in listed ways only",
                         outcome.file
                     );
+                } else {
+                    failures.push(format!(
+                        "{}: KiCad's resave differs from Leadframe's save in a way the backlog \
+                         doesn't list (first difference at line {first_diff_line})\n\
+                         KiCad:\n{expected}Leadframe:\n{actual}",
+                        outcome.file
+                    ));
                 }
             }
             Ok(rewritten) => {
@@ -955,4 +970,233 @@ fn kicad_accepts_the_result() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// One node of a saved board file, as the writer lays it out: a line that closes what it
+/// opens, or a block from an opening line to its closing `)`.
+enum Node<'a> {
+    Leaf(&'a str),
+    Block(&'a str, Vec<Node<'a>>),
+}
+
+/// How many more `(` than `)` a line has, outside quoted strings.
+fn depth_change(line: &str) -> i32 {
+    let (mut depth, mut quoted, mut escaped) = (0, false, false);
+    for c in line.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
+fn parse_nodes<'a>(lines: &mut std::iter::Peekable<std::str::Lines<'a>>) -> Vec<Node<'a>> {
+    let mut nodes = Vec::new();
+    while let Some(line) = lines.next() {
+        match depth_change(line) {
+            d if d > 0 => nodes.push(Node::Block(line.trim(), parse_nodes(lines))),
+            d if d < 0 => break,
+            _ => nodes.push(Node::Leaf(line.trim())),
+        }
+    }
+    nodes
+}
+
+/// The head of a node's opening line: `gr_text` for `(gr_text "x"`.
+fn head(line: &str) -> &str {
+    line.trim_start_matches('(')
+        .split([' ', ')'])
+        .next()
+        .unwrap_or("")
+}
+
+/// A node with the listed differences taken out: a text's angle brought into [0, 360), a
+/// rectangle's corners put in order, and the children of the board and of each footprint
+/// sorted, so a reorder of otherwise identical items compares equal.
+fn canonical(node: &Node) -> String {
+    match node {
+        Node::Leaf(line) => line.to_string(),
+        Node::Block(line, children) => {
+            let kind = head(line);
+            let mut parts: Vec<String> = children.iter().map(canonical).collect();
+            if matches!(kind, "gr_text" | "fp_text" | "property") {
+                for part in &mut parts {
+                    *part = with_angle_in_range(part);
+                }
+            }
+            if matches!(kind, "gr_rect" | "fp_rect") {
+                order_corners(&mut parts);
+            }
+            if kind == "dimension" && !manual_text(children) {
+                for part in parts.iter_mut().filter(|p| p.starts_with("(gr_text ")) {
+                    *part = part
+                        .lines()
+                        .map(|l| {
+                            if l.starts_with("(at ") {
+                                "(at placed)"
+                            } else {
+                                l
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
+            }
+            if matches!(kind, "kicad_pcb" | "footprint") {
+                parts.sort();
+            }
+            format!("{line}\n{}\n)", parts.join("\n"))
+        }
+    }
+}
+
+/// Whether a dimension's text sits where the file puts it (`text_position_mode` 2, manual).
+/// Otherwise `PCB_DIMENSION_BASE::Update` places it again on load, which KiCad's own edits
+/// don't always do first (Edit Text & Graphics Properties sets a text size without it).
+fn manual_text(children: &[Node]) -> bool {
+    children.iter().any(|child| match child {
+        Node::Block(line, style) if head(line) == "style" => style
+            .iter()
+            .any(|n| matches!(n, Node::Leaf("(text_position_mode 2)"))),
+        _ => false,
+    })
+}
+
+/// `(at x y angle)` with the angle in [0, 360), as KiCad's load normalises a text's.
+fn with_angle_in_range(line: &str) -> String {
+    let Some(inner) = line.strip_prefix("(at ").and_then(|l| l.strip_suffix(')')) else {
+        return line.to_string();
+    };
+    let tokens: Vec<&str> = inner.split(' ').collect();
+    let [x, y, angle] = tokens[..] else {
+        return line.to_string();
+    };
+    let Ok(mut a) = angle.parse::<f64>() else {
+        return line.to_string();
+    };
+    a = a.rem_euclid(360.0);
+    format!("(at {x} {y} {a})")
+}
+
+/// A rectangle's `(start)` and `(end)` with the smaller coordinate of each axis first, as
+/// `EDA_SHAPE::Normalize` leaves them on load.
+fn order_corners(parts: &mut [String]) {
+    let point = |line: &str, key: &str| -> Option<(String, String)> {
+        let inner = line.strip_prefix(key)?.strip_suffix(')')?;
+        let (x, y) = inner.split_once(' ')?;
+        Some((x.to_string(), y.to_string()))
+    };
+    let start = parts.iter().position(|p| p.starts_with("(start "));
+    let end = parts.iter().position(|p| p.starts_with("(end "));
+    let (Some(si), Some(ei)) = (start, end) else {
+        return;
+    };
+    let (Some((sx, sy)), Some((ex, ey))) =
+        (point(&parts[si], "(start "), point(&parts[ei], "(end "))
+    else {
+        return;
+    };
+    let order = |a: String, b: String| -> (String, String) {
+        match (a.parse::<f64>(), b.parse::<f64>()) {
+            (Ok(p), Ok(q)) if q < p => (b, a),
+            _ => (a, b),
+        }
+    };
+    let ((x0, x1), (y0, y1)) = (order(sx, ex), order(sy, ey));
+    parts[si] = format!("(start {x0} {y0})");
+    parts[ei] = format!("(end {x1} {y1})");
+}
+
+/// Whether two saves of a board differ only in the classes the backlog lists for edited
+/// boards: a text angle off by a whole turn, a rectangle's corners swapped, the text of a
+/// dimension that places its own text, and items in another order.
+fn listed_differences_only(saved: &str, resaved: &str) -> bool {
+    let tree = |text| parse_nodes(&mut str::lines(text).peekable());
+    let canon = |nodes: Vec<Node>| nodes.iter().map(canonical).collect::<Vec<_>>();
+    canon(tree(saved)) == canon(tree(resaved))
+}
+
+#[test]
+fn the_classifier_accepts_only_listed_differences() {
+    let board =
+        |body: &str| format!("(kicad_pcb\n\t(version 20260206)\n{body}\t(embedded_fonts no)\n)\n");
+    let text = |at: &str| {
+        format!(
+            "\t(gr_text \"T (1)\"\n\t\t(at {at})\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"a\")\n\t)\n"
+        )
+    };
+    let rect = |start: &str, end: &str| {
+        format!(
+            "\t(gr_rect\n\t\t(start {start})\n\t\t(end {end})\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"b\")\n\t)\n"
+        )
+    };
+    let footprint = |a: &str, b: &str| {
+        format!(
+            "\t(footprint \"x\"\n\t\t(layer \"F.Cu\")\n{a}{b}\t)\n",
+            a = a.replace("\n\t", "\n\t\t").replacen('\t', "\t\t", 1),
+            b = b.replace("\n\t", "\n\t\t").replacen('\t', "\t\t", 1),
+        )
+    };
+    let base = board(&(text("1 2 -30") + &rect("1 4", "3 2")));
+    // A negative angle against KiCad's whole-turn one.
+    assert!(listed_differences_only(
+        &base,
+        &board(&(text("1 2 330") + &rect("1 4", "3 2")))
+    ));
+    // Corners swapped by a flip, put in order by KiCad's load.
+    assert!(listed_differences_only(
+        &base,
+        &board(&(text("1 2 -30") + &rect("1 2", "3 4")))
+    ));
+    // The same items in another order, on the board and in a footprint.
+    assert!(listed_differences_only(
+        &base,
+        &board(&(rect("1 4", "3 2") + &text("1 2 -30")))
+    ));
+    assert!(listed_differences_only(
+        &board(&footprint(&text("1 2 0"), &rect("1 2", "3 4"))),
+        &board(&footprint(&rect("1 2", "3 4"), &text("1 2 0")))
+    ));
+    // Anything else fails: a moved point, an angle off by less than a turn, a corner moved.
+    assert!(!listed_differences_only(
+        &base,
+        &board(&(text("1 2.5 -30") + &rect("1 4", "3 2")))
+    ));
+    assert!(!listed_differences_only(
+        &base,
+        &board(&(text("1 2 30") + &rect("1 4", "3 2")))
+    ));
+    assert!(!listed_differences_only(
+        &base,
+        &board(&(text("1 2 -30") + &rect("1 2", "3 5")))
+    ));
+    // A dimension that places its text: KiCad's load can move it. Placed by hand, it can't.
+    let dimension = |mode: u8, at: &str| {
+        board(&format!(
+            "\t(dimension\n\t\t(type aligned)\n\t\t(height 3.75)\n\t\t(style\n\t\t\t(text_position_mode {mode})\n\t\t)\n\t\t(gr_text \"6 mm\"\n\t\t\t(at {at})\n\t\t\t(layer \"F.Cu\")\n\t\t)\n\t)\n"
+        ))
+    };
+    assert!(listed_differences_only(
+        &dimension(0, "106.5 80.7 0"),
+        &dimension(0, "106.5 80.87 0")
+    ));
+    assert!(!listed_differences_only(
+        &dimension(2, "106.5 80.7 0"),
+        &dimension(2, "106.5 80.87 0")
+    ));
+    assert!(!listed_differences_only(
+        &board(&footprint(&text("1 2 0"), "")),
+        &board(&footprint(&text("1 2.5 0"), ""))
+    ));
+    // A turn's worth only counts for text: a rectangle has none, and a footprint's angle
+    // isn't rewritten.
+    assert!(!listed_differences_only(
+        &board(&footprint("\t(at 1 2 -30)\n", "")),
+        &board(&footprint("\t(at 1 2 330)\n", ""))
+    ));
 }
