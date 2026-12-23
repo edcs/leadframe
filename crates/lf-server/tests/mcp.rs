@@ -537,10 +537,19 @@ async fn board_tools_edits_tracks_and_vias() {
         "{content}"
     );
     assert!(content["skipped"].is_array(), "{content}");
-    let listed = mcp
+    // The track edit left the GND fill stale, so the cleanup needs `ignore_zone_fills`.
+    let refused = mcp
         .call(
             "board_tools",
             json!({"action": "cleanup_tracks_and_vias", "dry_run": true}),
+        )
+        .await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    let listed = mcp
+        .call(
+            "board_tools",
+            json!({"action": "cleanup_tracks_and_vias", "dry_run": true,
+                   "ignore_zone_fills": true}),
         )
         .await;
     assert_eq!(listed["isError"], false, "{listed}");
