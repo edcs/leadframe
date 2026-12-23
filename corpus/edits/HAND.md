@@ -22,11 +22,14 @@ done
 - **KiCad:** open `target/tmp/hand/<entry>/kicad/<board>.kicad_pcb` in `pcbnew-nightly`, follow
   **In KiCad**, then File > Save As to the **Save as** name in that same directory.
 - **Leadframe:** serve the other copy on a port of its own,
-  `leadframe serve target/tmp/hand/<entry>/leadframe --bind 127.0.0.1:4320`, and send the
-  **Leadframe** command from an MCP client (`leadframe mcp --url http://127.0.0.1:4320/mcp`).
-  Over MCP a grouped command is its tool's action: `rotate_items` is
-  `transform_items` with `"action": "rotate_items"`, and `rename_net` is `board_tools` with
-  `"action": "rename_net"`. Then `save`, which writes the board in place.
+  `leadframe serve target/tmp/hand/<entry>/leadframe --bind 127.0.0.1:4320`, and connect an
+  MCP client (`leadframe mcp --url http://127.0.0.1:4320/mcp`). Open the board first with
+  `open_board` and `{"path": "<board>.kicad_pcb"}`: a command sent with no board open is
+  `not_found`. Then send the **Leadframe** command. Over MCP a grouped command is its tool's
+  action: `rotate_items` is `transform_items` with `"action": "rotate_items"`, and
+  `rename_net` is `board_tools` with `"action": "rename_net"`. Then `save`, which writes the
+  board in place. Once it has saved, stop the server (Ctrl-C), as the next entry serves on
+  the same port.
 - **Compare:** `diff target/tmp/hand/<entry>/kicad/<save as> target/tmp/hand/<entry>/leadframe/<board>.kicad_pcb`,
   allowing only what the entry's **Compare** lists.
 
