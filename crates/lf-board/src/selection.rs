@@ -168,7 +168,7 @@ pub fn item_position(
     id: &ItemId,
     boxes: &dyn Fn(&ItemId) -> Option<Box2I>,
 ) -> Option<Vector2I> {
-    // A footprint's pad, point or barcode is placed by its footprint's transform.
+    // A footprint's children hold library-frame values, placed by the footprint's transform.
     let index = board.index();
     let placed_by = index
         .listed_by(id)
@@ -178,6 +178,14 @@ pub fn item_position(
             _ => None,
         });
     let placed_by = placed_by.as_ref();
+    // A shape's position on the board: its placed copy's (`rebakeFromTransform`), or its
+    // library position through the transform where lf-board can't place the shape.
+    let shape_at = |shape: &Shape| match placed_by {
+        None => shape_position(shape),
+        Some(t) => crate::item_box::placed_shape(shape, t)
+            .map_or_else(|| t.apply(shape_position(shape)), |s| shape_position(&s)),
+    };
+    let at = |p: Vector2I| placed_by.map_or(p, |t| t.apply(p));
     Some(match board.item(id)? {
         BoardItem::Footprint(fp) => fp.position(),
         BoardItem::Pad(pad) => pad.position(placed_by),
@@ -187,28 +195,28 @@ pub fn item_position(
             lf_geom::arc::calc_arc_center(arc.track.start, arc.mid, arc.track.end)
         }
         BoardItem::Via(via) => via.position,
-        BoardItem::Shape(shape) => shape_position(shape),
-        BoardItem::TextBox(tb) => shape_position(&tb.shape),
-        BoardItem::Text(text) => text.text.pos,
-        BoardItem::Field(field) => field.text.text.pos,
+        BoardItem::Shape(shape) => shape_at(shape),
+        BoardItem::TextBox(tb) => shape_at(&tb.shape),
+        BoardItem::Text(text) => at(text.text.pos),
+        BoardItem::Field(field) => at(field.text.text.pos),
         // `ZONE::GetPosition`: its first corner.
-        BoardItem::Zone(zone) => zone
+        BoardItem::Zone(zone) => at(zone
             .outline
             .polys
             .first()
             .and_then(|p| p.first())
             .and_then(|c| c.points.first().copied())
-            .unwrap_or_default(),
+            .unwrap_or_default()),
         BoardItem::Point(point) => point.position(placed_by),
         BoardItem::Target(target) => target.pos,
         BoardItem::Barcode(barcode) => barcode.position(placed_by),
         BoardItem::ReferenceImage(image) => image.pos,
-        BoardItem::Dimension(dim) => dim.board_start(None),
+        BoardItem::Dimension(dim) => dim.board_start(placed_by),
         // `PCB_TABLE::GetPosition`: its first cell's.
         BoardItem::Table(table) => table
             .cells
             .first()
-            .map(|c| shape_position(&c.text_box.shape))
+            .map(|c| shape_at(&c.text_box.shape))
             .unwrap_or_default(),
         BoardItem::DrillChart(chart) => chart
             .table

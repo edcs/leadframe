@@ -972,3 +972,84 @@ fn swaps_go_in_a_batch() {
     assert_eq!(position(&ws, &key(&ws, "R10")), r10);
     assert_eq!(net_of(&ws, &a), net_a);
 }
+
+/// U3's Reference field and its first drawn line, with each one's board position: its library
+/// position through U3's transform, as KiCad's `GetPosition()` gives it.
+fn u3_children(ws: &Workspace) -> [(ItemId, lf_geom::Vector2I); 2] {
+    let board = &ws.documents()[0].board;
+    let fp = footprint(ws, "U3");
+    let t = fp.transform;
+    let field = fp
+        .fields
+        .iter()
+        .find(|f| matches!(board.item(f), Some(BoardItem::Field(f)) if f.name() == "Reference"))
+        .copied()
+        .unwrap();
+    let Some(BoardItem::Field(f)) = board.item(&field) else {
+        unreachable!()
+    };
+    let field_at = t.apply(f.text.text.pos);
+    let (line, line_at) = fp
+        .drawings
+        .iter()
+        .find_map(|d| match board.item(d) {
+            Some(BoardItem::Shape(s)) if s.kind == lf_board::ShapeKind::Segment => {
+                Some((*d, t.apply(s.start)))
+            }
+            _ => None,
+        })
+        .unwrap();
+    // Both sit by U3 on the board, not near the page's corner.
+    for p in [field_at, line_at] {
+        assert!((p - fp.position()).x.abs() < 20_000_000, "{p:?}");
+        assert!(p.x > 50_000_000, "{p:?}");
+    }
+    [(field, field_at), (line, line_at)]
+}
+
+/// A footprint's field as the reference: its board position, as the dialog's picker takes it.
+#[test]
+fn position_relative_to_a_field() {
+    let mut ws = demo("position-relative-field");
+    let [(field, field_at), _] = u3_children(&ws);
+    run(
+        &mut ws,
+        json!({"command": "position_relative", "ids": ["R7"], "reference": field.to_string(),
+               "dx": 0, "dy": 0}),
+    )
+    .unwrap();
+    assert_eq!(position(&ws, &key(&ws, "R7")), field_at);
+}
+
+/// `about: "anchor"` with a footprint's field or drawn line named first turns about its board
+/// position, the same as naming that point.
+#[test]
+fn the_anchor_of_a_footprint_child_is_its_board_position() {
+    let ws = demo("anchor-children");
+    for (i, (child, at)) in u3_children(&ws).into_iter().enumerate() {
+        let mut by_anchor = demo(&format!("anchor-child-{i}"));
+        run(
+            &mut by_anchor,
+            json!({"command": "rotate_items", "ids": [child.to_string(), "U3"], "angle": 90,
+                   "about": "anchor"}),
+        )
+        .unwrap();
+        let mut by_point = demo(&format!("anchor-child-{i}-point"));
+        let mm = |v: i32| f64::from(v) / 1_000_000.0;
+        run(
+            &mut by_point,
+            json!({"command": "rotate_items", "ids": ["U3"], "angle": 90,
+                   "about": {"x": mm(at.x), "y": mm(at.y)}}),
+        )
+        .unwrap();
+        assert_eq!(
+            footprint(&by_anchor, "U3"),
+            footprint(&by_point, "U3"),
+            "{i}"
+        );
+        assert_ne!(
+            footprint(&by_anchor, "U3").position(),
+            footprint(&ws, "U3").position()
+        );
+    }
+}
