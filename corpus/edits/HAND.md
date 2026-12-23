@@ -199,3 +199,24 @@ Edit Text & Graphics Properties opens a dialog, so `edit_text_and_graphics` has 
   0.1 mm and the references' thickness from 0.15 to 0.1 mm; the `${REFERENCE}` texts and the
   datasheet fields take the fab size, 1 mm, and thickness, 0.15 mm. The board text keeps its
   bold, which the defaults don't set.
+
+## Cleanup tracks and vias
+
+Cleanup Tracks & Vias opens a dialog, so `cleanup_tracks_and_vias` has no pair.
+
+- **Board:** `vendor/kicad/qa/data/pcbnew/issue8883.kicad_pcb`
+- **In KiCad:** Tools > Cleanup Tracks & Vias... Under Actions, untick "Refill zones before and
+  after cleanup" and tick the other six boxes: "Delete tracks connecting different nets",
+  "Delete redundant vias", "Delete vias connected on only one layer", "Merge co-linear
+  tracks", "Delete tracks unconnected at one end" and "Delete tracks fully inside pads". Untick
+  every box under Filter Items. Press "Build Changes", note the list under "Changes to be
+  applied:", then press "Update PCB".
+- **Save as:** `after-cleanup.kicad_pcb`
+- **Leadframe:** first
+  `{"command": "cleanup_tracks_and_vias", "delete_tracks_in_pads": true, "dry_run": true}`,
+  whose `items` should match the list, then
+  `{"command": "cleanup_tracks_and_vias", "delete_tracks_in_pads": true}`.
+- **Compare:** the list against the dry run's `items`, by reason and item, then the whole file.
+  Where two tracks merge, KiCad keeps the one it holds first in memory and Leadframe the one
+  earlier in the file, so the merged track's UUID, and the direction of its ends, can differ.
+  A track at the very edge of a pad can be judged inside it by one and not the other.

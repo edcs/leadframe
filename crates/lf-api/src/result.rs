@@ -347,6 +347,32 @@ pub struct EditTextAndGraphicsResult {
     pub skipped: Vec<SkippedItem>,
 }
 
+/// The result of `cleanup_tracks_and_vias`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CleanupTracksAndViasResult {
+    /// The board's revision afterwards; absent for a dry run. A cleanup that changes nothing
+    /// leaves it as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// The items that changed: the deleted ones and the tracks merges lengthened. Empty for a
+    /// dry run.
+    pub changed: Vec<ItemSummary>,
+    /// What the cleanup did, or would do, in KiCad's order: one entry for each reason an item
+    /// is cleaned, so an item can be listed more than once.
+    pub items: Vec<CleanupItem>,
+}
+
+/// One change of `cleanup_tracks_and_vias`, as a line of KiCad's dialog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CleanupItem {
+    /// `track`, `arc` or `via`.
+    pub kind: String,
+    /// The item's UUID. A merge names the track that stays and takes the other's length.
+    pub id: String,
+    /// KiCad's message, such as `Remove track not connected at both ends`.
+    pub reason: String,
+}
+
 /// An item a board-wide tool left alone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SkippedItem {

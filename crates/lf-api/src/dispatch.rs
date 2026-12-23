@@ -40,13 +40,15 @@ use crate::edit::{
 };
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
-    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, CopyItemsResult,
-    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
-    FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult,
-    Mutation, OpenBoards, OutlineResult, PasteResult, Saved, SetPropertiesResult, Short,
+    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, CleanupTracksAndViasResult,
+    CopyItemsResult, DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult,
+    FootprintList, FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured,
+    MirrorItemsResult, Mutation, OpenBoards, OutlineResult, PasteResult, Saved,
+    SetPropertiesResult, Short,
 };
 use crate::tools::{
-    StagedGraphicEdit, StagedTrackEdit, stage_edit_text_and_graphics, stage_edit_tracks_and_vias,
+    StagedCleanup, StagedGraphicEdit, StagedTrackEdit, stage_cleanup_tracks_and_vias,
+    stage_edit_text_and_graphics, stage_edit_tracks_and_vias,
 };
 use crate::view;
 
@@ -572,6 +574,30 @@ impl Document {
                     revision: mutation.revision,
                     changed: mutation.changed,
                     skipped,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::CleanupTracksAndVias { dry_run, .. } => {
+                let StagedCleanup { changes, items } = stage_cleanup_tracks_and_vias(
+                    &self.board,
+                    &self.connectivity,
+                    &command,
+                    &at.resolved,
+                )?;
+                if dry_run == Some(true) {
+                    let result = CleanupTracksAndViasResult {
+                        revision: None,
+                        changed: Vec::new(),
+                        items,
+                    };
+                    return Ok((to_json(&result)?, None));
+                }
+                let (mutation, set) =
+                    self.commit("cleanup_tracks_and_vias", changes, Vec::new(), origin, &at)?;
+                let result = CleanupTracksAndViasResult {
+                    revision: Some(mutation.revision),
+                    changed: mutation.changed,
+                    items,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -1106,6 +1132,27 @@ impl Document {
                     let connectivity = lf_connectivity::Connectivity::build(&self.board);
                     stage_swap_pad_nets(&self.board, &connectivity, command, &at.resolved)
                         .map(|changes| (changes, Vec::new()))
+                }
+                Command::CleanupTracksAndVias {
+                    dry_run: Some(true),
+                    ..
+                } => Err(ApiError::invalid(
+                    "cleanup_tracks_and_vias with dry_run: true changes nothing, so it can't go \
+                     in a batch",
+                )),
+                Command::CleanupTracksAndVias { .. } if applied.is_empty() => {
+                    stage_cleanup_tracks_and_vias(
+                        &self.board,
+                        &self.connectivity,
+                        command,
+                        &at.resolved,
+                    )
+                    .map(|s| (s.changes, Vec::new()))
+                }
+                Command::CleanupTracksAndVias { .. } => {
+                    let connectivity = lf_connectivity::Connectivity::build(&self.board);
+                    stage_cleanup_tracks_and_vias(&self.board, &connectivity, command, &at.resolved)
+                        .map(|s| (s.changes, Vec::new()))
                 }
                 command if is_transform(command) => {
                     stage_transform(&self.board, self.inspector(), command, &at.resolved)

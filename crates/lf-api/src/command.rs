@@ -592,6 +592,34 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its
+    /// order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in
+    /// `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is
+    /// left as it is, the dialog's Build Changes. Zone fills aren't recomputed. Errors:
+    /// `revision_mismatch`.
+    CleanupTracksAndVias {
+        /// Delete tracks and vias connecting different nets. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_shorts: Option<bool>,
+        /// Delete vias on through-hole pads and vias stacked on others. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_redundant_vias: Option<bool>,
+        /// Delete vias connected on only one layer. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_dangling_vias: Option<bool>,
+        /// Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_segments: Option<bool>,
+        /// Delete tracks unconnected at one end. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_dangling: Option<bool>,
+        /// Delete tracks fully inside pads. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_tracks_in_pads: Option<bool>,
+        /// List what would change and change nothing. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dry_run: Option<bool>,
+    },
 }
 
 /// The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item
@@ -1087,6 +1115,7 @@ impl Command {
             Command::Paste { .. } => "paste",
             Command::EditTracksAndVias { .. } => "edit_tracks_and_vias",
             Command::EditTextAndGraphics { .. } => "edit_text_and_graphics",
+            Command::CleanupTracksAndVias { .. } => "cleanup_tracks_and_vias",
         }
     }
 
@@ -1117,6 +1146,7 @@ impl Command {
                 | Command::Paste { .. }
                 | Command::EditTracksAndVias { .. }
                 | Command::EditTextAndGraphics { .. }
+                | Command::CleanupTracksAndVias { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -1418,6 +1448,27 @@ pub enum BatchStep {
         /// Edit locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
+    },
+    /// As the `cleanup_tracks_and_vias` command, without `dry_run`.
+    CleanupTracksAndVias {
+        /// Delete tracks and vias connecting different nets. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_shorts: Option<bool>,
+        /// Delete vias on through-hole pads and vias stacked on others. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_redundant_vias: Option<bool>,
+        /// Delete vias connected on only one layer. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_dangling_vias: Option<bool>,
+        /// Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_segments: Option<bool>,
+        /// Delete tracks unconnected at one end. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_dangling: Option<bool>,
+        /// Delete tracks fully inside pads. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_tracks_in_pads: Option<bool>,
     },
 }
 

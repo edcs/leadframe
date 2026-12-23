@@ -856,6 +856,61 @@
             "set"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `cleanup_tracks_and_vias` command, without `dry_run`.",
+          "properties": {
+            "command": {
+              "const": "cleanup_tracks_and_vias",
+              "type": "string"
+            },
+            "delete_dangling": {
+              "description": "Delete tracks unconnected at one end. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "delete_dangling_vias": {
+              "description": "Delete vias connected on only one layer. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "delete_redundant_vias": {
+              "description": "Delete vias on through-hole pads and vias stacked on others. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "delete_shorts": {
+              "description": "Delete tracks and vias connecting different nets. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "delete_tracks_in_pads": {
+              "description": "Delete tracks fully inside pads. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "merge_segments": {
+              "description": "Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
         }
       ]
     },

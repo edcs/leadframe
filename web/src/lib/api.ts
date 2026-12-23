@@ -501,6 +501,32 @@ export type BatchStep = {
    * `"layer_defaults"`, or the values to set.
    */
   set: GraphicEdit;
+} | {
+  command: "cleanup_tracks_and_vias";
+  /**
+   * Delete tracks unconnected at one end. Default true.
+   */
+  delete_dangling?: boolean | null;
+  /**
+   * Delete vias connected on only one layer. Default true.
+   */
+  delete_dangling_vias?: boolean | null;
+  /**
+   * Delete vias on through-hole pads and vias stacked on others. Default true.
+   */
+  delete_redundant_vias?: boolean | null;
+  /**
+   * Delete tracks and vias connecting different nets. Default true.
+   */
+  delete_shorts?: boolean | null;
+  /**
+   * Delete tracks fully inside pads. Default false.
+   */
+  delete_tracks_in_pads?: boolean | null;
+  /**
+   * Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
+   */
+  merge_segments?: boolean | null;
 };
 
 /**
@@ -684,9 +710,88 @@ export type ChangedItem = {
 };
 
 /**
+ * One change of `cleanup_tracks_and_vias`, as a line of KiCad's dialog.
+ */
+export type CleanupItem = {
+  /**
+   * The item's UUID. A merge names the track that stays and takes the other's length.
+   */
+  id: string;
+  /**
+   * `track`, `arc` or `via`.
+   */
+  kind: string;
+  /**
+   * KiCad's message, such as `Remove track not connected at both ends`.
+   */
+  reason: string;
+};
+
+/**
+ * Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is left as it is, the dialog's Build Changes. Zone fills aren't recomputed. Errors: `revision_mismatch`.
+ */
+export type CleanupTracksAndViasCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "cleanup_tracks_and_vias";
+  /**
+   * Delete tracks unconnected at one end. Default true.
+   */
+  delete_dangling?: boolean | null;
+  /**
+   * Delete vias connected on only one layer. Default true.
+   */
+  delete_dangling_vias?: boolean | null;
+  /**
+   * Delete vias on through-hole pads and vias stacked on others. Default true.
+   */
+  delete_redundant_vias?: boolean | null;
+  /**
+   * Delete tracks and vias connecting different nets. Default true.
+   */
+  delete_shorts?: boolean | null;
+  /**
+   * Delete tracks fully inside pads. Default false.
+   */
+  delete_tracks_in_pads?: boolean | null;
+  /**
+   * List what would change and change nothing. Default false.
+   */
+  dry_run?: boolean | null;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
+   */
+  merge_segments?: boolean | null;
+};
+
+/**
+ * The result of `cleanup_tracks_and_vias`.
+ */
+export type CleanupTracksAndViasResult = {
+  /**
+   * The items that changed: the deleted ones and the tracks merges lengthened. Empty for a dry run.
+   */
+  changed: ItemSummary[];
+  /**
+   * What the cleanup did, or would do, in KiCad's order: one entry for each reason an item is cleaned, so an item can be listed more than once.
+   */
+  items: CleanupItem[];
+  /**
+   * The board's revision afterwards; absent for a dry run. A cleanup that changes nothing leaves it as it was.
+   */
+  revision?: number | null;
+};
+
+/**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | CopyItemsCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -1626,6 +1731,36 @@ export type Envelope = ({
    * `"layer_defaults"`, or the values to set.
    */
   set: GraphicEdit;
+} | {
+  command: "cleanup_tracks_and_vias";
+  /**
+   * Delete tracks unconnected at one end. Default true.
+   */
+  delete_dangling?: boolean | null;
+  /**
+   * Delete vias connected on only one layer. Default true.
+   */
+  delete_dangling_vias?: boolean | null;
+  /**
+   * Delete vias on through-hole pads and vias stacked on others. Default true.
+   */
+  delete_redundant_vias?: boolean | null;
+  /**
+   * Delete tracks and vias connecting different nets. Default true.
+   */
+  delete_shorts?: boolean | null;
+  /**
+   * Delete tracks fully inside pads. Default false.
+   */
+  delete_tracks_in_pads?: boolean | null;
+  /**
+   * List what would change and change nothing. Default false.
+   */
+  dry_run?: boolean | null;
+  /**
+   * Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
+   */
+  merge_segments?: boolean | null;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.

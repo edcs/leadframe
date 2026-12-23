@@ -92,15 +92,19 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "board_tools",
-        description: "KiCad's board-wide tools; `filter` picks items (default all), sizes in \
-            mm. `action`: `edit_tracks_and_vias` (`set`: \"net_class\" or {track_width, layer, \
-            via_size, via_drill}) or `edit_text_and_graphics` (fields, text, graphics, \
-            dimensions; `set`: \"layer_defaults\" or {layer, line_width, text_width, \
-            text_height, text_thickness, bold, italic, font, visible, ...}). Locked items \
-            (without `include_locked`) and outline-font text a change would lay out again are \
-            left alone and listed in `skipped`. Errors: `invalid_argument`, `not_found`, \
-            `ambiguous_ref`, `revision_mismatch`.",
-        actions: &["edit_tracks_and_vias", "edit_text_and_graphics"],
+        description: "KiCad's board-wide tools, sizes in mm. `action`: `edit_tracks_and_vias` \
+            (`set`: \"net_class\" or {track_width, layer, via_size, via_drill}) or \
+            `edit_text_and_graphics` (`set`: \"layer_defaults\" or {layer, line_width, \
+            text_width, text_height, bold, font, visible, ...}), which take `filter` (default \
+            all) and list in `skipped` locked items (unless `include_locked`) and outline-font \
+            text they'd lay out again; or `cleanup_tracks_and_vias` (delete_*, merge_segments; \
+            locked items stay; `dry_run` only lists `items`). Errors: `invalid_argument`, \
+            `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+        actions: &[
+            "edit_tracks_and_vias",
+            "edit_text_and_graphics",
+            "cleanup_tracks_and_vias",
+        ],
     },
 ];
 
@@ -374,6 +378,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.message.starts_with("edit_text_and_graphics:"), "{e:?}");
+        let command = command_for(
+            "board_tools",
+            &json!({"action": "cleanup_tracks_and_vias", "merge_segments": false,
+                    "dry_run": true}),
+        )
+        .unwrap();
+        assert_eq!(command.name(), "cleanup_tracks_and_vias");
+        let e = command_for(
+            "board_tools",
+            &json!({"action": "cleanup_tracks_and_vias", "set": "net_class"}),
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("cleanup_tracks_and_vias:"), "{e:?}");
         let command = command_for(
             "arrange_items",
             &json!({"action": "align_items", "ids": ["U1", "U2"], "to": "top"}),
