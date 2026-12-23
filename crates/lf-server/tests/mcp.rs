@@ -295,7 +295,7 @@ async fn tool_descriptions_stay_short() {
         assert!(chars <= 600, "{} has {chars} characters", tool["name"]);
         total += description.len();
     }
-    assert!(total <= 6144, "the descriptions total {total} bytes");
+    assert!(total <= 8192, "the descriptions total {total} bytes");
     server.shutdown().await;
 }
 

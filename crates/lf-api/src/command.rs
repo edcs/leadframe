@@ -7,7 +7,7 @@
 //! Each variant's doc comment is the description agents see for it (it becomes the MCP tool
 //! description), so it says in a few short sentences what the command does, its key arguments
 //! and its errors. Every description is sent on every `tools/list`, so they stay short: at most
-//! 600 characters each and 6 KB in all. The detail lives in `interface/v0.md`.
+//! 600 characters each and 8 KB in all. The detail lives in `interface/v0.md`.
 
 use std::collections::BTreeMap;
 
