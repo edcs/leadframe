@@ -73,10 +73,14 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         let dir = edits.join(name);
         let made = make_pair(root, name, &dir).with_context(|| format!("pair {name}"))?;
         if check {
+            let project = made.project.iter().map(|p| ("before.kicad_pro", p));
             for (file, text) in [
                 ("before.kicad_pcb", &made.before),
                 (made.after_file, &made.after),
-            ] {
+            ]
+            .into_iter()
+            .chain(project)
+            {
                 let path = dir.join(file);
                 let committed = fs::read_to_string(&path).unwrap_or_default();
                 if &committed != text {
@@ -91,6 +95,9 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         } else {
             fs::write(dir.join("before.kicad_pcb"), &made.before)?;
             fs::write(dir.join(made.after_file), &made.after)?;
+            if let Some(project) = &made.project {
+                fs::write(dir.join("before.kicad_pro"), project)?;
+            }
             record_build(&dir.join("edit.toml"), &build)?;
             println!("{name}: made with KiCad {} ({build})", made.version);
         }
@@ -110,6 +117,8 @@ struct Made {
     /// `after.kicad_pcb`, or for a copy pair `copy.txt`.
     after: String,
     after_file: &'static str,
+    /// With `project = true`, the source's project, which the replay opens with `before`.
+    project: Option<String>,
     version: String,
 }
 
@@ -119,6 +128,8 @@ struct Edit {
     steps: Vec<Value>,
     driver: Driver,
     compare: Compare,
+    /// Whether the replay needs the source's project (`project = true`).
+    project: bool,
 }
 
 /// A KiCad with the source board open.
@@ -155,11 +166,17 @@ fn read_edit(path: &Path) -> anyhow::Result<Edit> {
     let driver = Driver::of(&edit)?;
     let compare = Compare::of(&edit)?;
     lf_conformance::edits::check_steps(&steps, driver, compare)?;
+    let project = match edit.get("project") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(other) => bail!("`project` is {other}; it is true or false"),
+    };
     Ok(Edit {
         source,
         steps,
         driver,
         compare,
+        project,
     })
 }
 
@@ -181,6 +198,15 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
     if project.is_file() {
         fs::copy(&project, board.with_extension("kicad_pro"))?;
     }
+    // The project as it was before KiCad opened it, for a pair whose replay reads it.
+    let project_text = if edit.project {
+        Some(
+            fs::read_to_string(&project)
+                .with_context(|| format!("`project = true`, but reading {}", project.display()))?,
+        )
+    } else {
+        None
+    };
 
     let mut session = match edit.driver {
         Driver::Headless => Session::Headless(KicadApi::start(&board)?),
@@ -270,6 +296,7 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         before,
         after,
         after_file,
+        project: project_text,
         version: api.version().to_string(),
     })
 }

@@ -373,6 +373,44 @@ pub struct CleanupItem {
     pub reason: String,
 }
 
+/// The result of `remove_unused_pads`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoveUnusedPadsResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The vias and footprints that changed; a change to a pad shows as its footprint.
+    pub changed: Vec<ItemSummary>,
+    /// The items left alone, each with the reason: locked vias and pads (without
+    /// `include_locked`), and named items that are neither vias, pads nor footprints.
+    pub skipped: Vec<SkippedItem>,
+}
+
+/// The result of `change_track_width`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangeTrackWidthResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The tracks, arcs and vias that changed, with those whose net the change spread through
+    /// copper.
+    pub changed: Vec<ItemSummary>,
+    /// The named items that aren't tracks, arcs or vias, as given, in the order named.
+    pub skipped: Vec<String>,
+}
+
+/// The result of `change_track_layer`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangeTrackLayerResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The tracks and arcs that changed, with those whose net the change spread through copper.
+    pub changed: Vec<ItemSummary>,
+    /// The layer the tracks went to, such as `In1.Cu`; absent when none was named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// The named items that aren't tracks, arcs or vias, as given, in the order named.
+    pub skipped: Vec<String>,
+}
+
 /// An item a board-wide tool left alone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SkippedItem {

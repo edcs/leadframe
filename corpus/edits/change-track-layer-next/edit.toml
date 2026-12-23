@@ -1,0 +1,29 @@
+# Two F.Cu tracks, a B.Cu arc and a via moved by the board editor's Change Track Layer (next).
+# The editor opens with F.Cu active, and every selected track goes to the layer after it, B.Cu,
+# so the arc stays where it is; vias stay too. Leadframe takes the first named track's layer,
+# F.Cu, for the active one.
+source = "vendor/kicad/qa/data/pcbnew/tracks_arcs_vias.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "3b5d67ef-2181-444a-b3d4-ffb387b384f4",
+    "6f36121a-dffc-4c29-8105-42f651bbab96",
+    "825f1da2-6652-47c5-bf42-9dddc8293a36",
+    "c3885fb5-6987-48b8-b7db-b6f503d67175",
+]
+
+[[kicad]]
+action = "pcbnew.Control.changeTrackLayerNext"
+
+[[leadframe]]
+command = "change_track_layer"
+ids = [
+    "3b5d67ef-2181-444a-b3d4-ffb387b384f4",
+    "6f36121a-dffc-4c29-8105-42f651bbab96",
+    "825f1da2-6652-47c5-bf42-9dddc8293a36",
+    "c3885fb5-6987-48b8-b7db-b6f503d67175",
+]
+direction = "next"

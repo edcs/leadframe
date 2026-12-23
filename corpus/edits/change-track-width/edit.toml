@@ -1,0 +1,30 @@
+# Tracks, an arc and a via given Board Setup's current sizes by the board editor's Change Track
+# Width. With no size picked in the toolbar, the current track width and via size are the
+# project's default net class's: 0.25 mm, and 0.8 mm with a 0.4 mm drill. The 0.5 mm track
+# narrows; the rest already have those sizes. The replay reads the project (`project = true`),
+# as the command takes no sizes.
+source = "vendor/kicad/qa/data/pcbnew/tracks_arcs_vias.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+project = true
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "ae2386da-5d7b-450d-b289-db8ed22fef26",
+    "5a89c2f4-8e99-4560-9ae7-f6b71e05c612",
+    "e5273671-3aaa-4947-bdfd-49bb1c112cf7",
+    "c3885fb5-6987-48b8-b7db-b6f503d67175",
+]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.changeTrackWidth"
+
+[[leadframe]]
+command = "change_track_width"
+ids = [
+    "ae2386da-5d7b-450d-b289-db8ed22fef26",
+    "5a89c2f4-8e99-4560-9ae7-f6b71e05c612",
+    "e5273671-3aaa-4947-bdfd-49bb1c112cf7",
+    "c3885fb5-6987-48b8-b7db-b6f503d67175",
+]

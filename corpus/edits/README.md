@@ -83,7 +83,9 @@ with the `text` of the last Leadframe command's result (`copy_items`).
 Leadframe commands are envelopes as the public interface takes them, run in order on the
 `before` board. KiCad opens the source with its project, but the replay opens `before` without
 one, so a command whose result rests on the project's settings, such as the default net class's
-via size, gives those values itself. When the edit adds items, each side makes up its own UUIDs: with
+via size, gives those values itself. A command that takes no such values, such as
+`change_track_width`, needs the project: with `project = true`, kicad-refs writes the source's
+`.kicad_pro` beside the pair as `before.kicad_pro`, which the replay opens with `before`. When the edit adds items, each side makes up its own UUIDs: with
 `new_ids = "in_order"` the UUIDs new in Leadframe's save are renamed, in file order, to those
 new in KiCad's before the two are compared.
 
@@ -165,6 +167,12 @@ What the editor does through the API, found with this build:
   locks; Ungroup takes the selection as it is. A justified text keeps its position, so only
   its `justify` changes, but KiCad's save sorts texts with their attributes, so the text can
   move in the file.
+- `pcbnew.InteractiveEdit.changeTrackWidth` and `pcbnew.Control.changeTrackLayerNext` read no
+  parameter. Change Track Width gives the current track width and via size, which with no size
+  picked in the toolbar are the project's default net class's, so its pair sets
+  `project = true`. Change Track Layer moves every selected track to the layer after the active
+  one, F.Cu as the editor opens, not after each track's own; its pair selects F.Cu tracks first,
+  as Leadframe takes the first named track's layer for the active one.
 - A `select` step can name a footprint's field. `AddToSelection` answers a field with its
   field number as `id` and its UUID in `text.id`, which kicad-refs reads.
 - A pair can start from another pair's `after`: `ungroup` ungroups the group `group` made, and

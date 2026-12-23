@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Give the named tracks and arcs the current track width, and the named vias the current via size and drill, as KiCad's Change Track Width action does; a microvia takes its net class's microvia size. The current sizes are Board Setup's with no size picked: the default net class's. Items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "change_track_width",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ids": {
+      "description": "UUIDs of tracks, arcs and vias.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "include_locked": {
+      "description": "Change locked items too. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command",
+    "ids"
+  ],
+  "title": "change_track_width",
+  "type": "object"
+}

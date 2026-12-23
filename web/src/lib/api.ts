@@ -527,6 +527,52 @@ export type BatchStep = {
    * Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
    */
   merge_segments?: boolean | null;
+} | {
+  command: "remove_unused_pads";
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.
+   */
+  ids?: string[] | null;
+  /**
+   * Change locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"keep_start_end"`, `"remove_all"` or `"restore"`.
+   */
+  mode: string;
+  /**
+   * Change plated through-hole pads.
+   */
+  pads?: boolean | null;
+  /**
+   * Change vias.
+   */
+  vias?: boolean | null;
+} | {
+  command: "change_track_width";
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "change_track_layer";
+  /**
+   * `"next"` or `"previous"`.
+   */
+  direction: string;
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**
@@ -692,6 +738,96 @@ export type ChangeSet = {
 };
 
 /**
+ * Move the named tracks and arcs to the next or previous copper layer, as KiCad's Change Track Layer actions do: every one goes to the layer after (or before) the first named track's, wrapping round, and gives it in `layer`. Vias stay; items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type ChangeTrackLayerCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "change_track_layer";
+  /**
+   * `"next"` or `"previous"`.
+   */
+  direction: string;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * The result of `change_track_layer`.
+ */
+export type ChangeTrackLayerResult = {
+  /**
+   * The tracks and arcs that changed, with those whose net the change spread through copper.
+   */
+  changed: ItemSummary[];
+  /**
+   * The layer the tracks went to, such as `In1.Cu`; absent when none was named.
+   */
+  layer?: string | null;
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The named items that aren't tracks, arcs or vias, as given, in the order named.
+   */
+  skipped: string[];
+};
+
+/**
+ * Give the named tracks and arcs the current track width, and the named vias the current via size and drill, as KiCad's Change Track Width action does; a microvia takes its net class's microvia size. The current sizes are Board Setup's with no size picked: the default net class's. Items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type ChangeTrackWidthCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "change_track_width";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * The result of `change_track_width`.
+ */
+export type ChangeTrackWidthResult = {
+  /**
+   * The tracks, arcs and vias that changed, with those whose net the change spread through copper.
+   */
+  changed: ItemSummary[];
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The named items that aren't tracks, arcs or vias, as given, in the order named.
+   */
+  skipped: string[];
+};
+
+/**
  * One changed top-level item.
  */
 export type ChangedItem = {
@@ -791,7 +927,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -1761,6 +1897,52 @@ export type Envelope = ({
    * Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
    */
   merge_segments?: boolean | null;
+} | {
+  command: "remove_unused_pads";
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.
+   */
+  ids?: string[] | null;
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"keep_start_end"`, `"remove_all"` or `"restore"`.
+   */
+  mode: string;
+  /**
+   * Change plated through-hole pads. Default true unless only `vias` is asked for.
+   */
+  pads?: boolean | null;
+  /**
+   * Change vias. Default true unless only `pads` is asked for.
+   */
+  vias?: boolean | null;
+} | {
+  command: "change_track_width";
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "change_track_layer";
+  /**
+   * `"next"` or `"previous"`.
+   */
+  direction: string;
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -3330,6 +3512,59 @@ export type RedoCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+};
+
+/**
+ * Set which copper layers vias and plated through-hole pads keep where nothing connects, as KiCad's Remove Unused Pads dialog does. `mode` is `"keep_start_end"` (remove the unconnected layers but keep the outside ones, the dialog's default), `"remove_all"` or `"restore"` (all layers back, the dialog's Restore All Layers). Without `ids` it works on the whole board; with them, on the named vias, pads and footprints' pads. A through via counts only on a board with more than two copper layers, a blind or buried one only when it spans more than one layer pair. Locked items are left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type RemoveUnusedPadsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "remove_unused_pads";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.
+   */
+  ids?: string[] | null;
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"keep_start_end"`, `"remove_all"` or `"restore"`.
+   */
+  mode: string;
+  /**
+   * Change plated through-hole pads. Default true unless only `vias` is asked for.
+   */
+  pads?: boolean | null;
+  /**
+   * Change vias. Default true unless only `pads` is asked for.
+   */
+  vias?: boolean | null;
+};
+
+/**
+ * The result of `remove_unused_pads`.
+ */
+export type RemoveUnusedPadsResult = {
+  /**
+   * The vias and footprints that changed; a change to a pad shows as its footprint.
+   */
+  changed: ItemSummary[];
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The items left alone, each with the reason: locked vias and pads (without `include_locked`), and named items that are neither vias, pads nor footprints.
+   */
+  skipped: SkippedItem[];
 };
 
 /**

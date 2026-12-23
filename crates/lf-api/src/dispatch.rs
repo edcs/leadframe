@@ -40,15 +40,17 @@ use crate::edit::{
 };
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
-    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, CleanupTracksAndViasResult,
-    CopyItemsResult, DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult,
-    FootprintList, FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured,
-    MirrorItemsResult, Mutation, OpenBoards, OutlineResult, PasteResult, Saved,
+    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangeTrackLayerResult,
+    ChangeTrackWidthResult, ChangedItem, CleanupTracksAndViasResult, CopyItemsResult,
+    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
+    FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult,
+    Mutation, OpenBoards, OutlineResult, PasteResult, RemoveUnusedPadsResult, Saved,
     SetPropertiesResult, Short,
 };
 use crate::tools::{
-    StagedCleanup, StagedGraphicEdit, StagedTrackEdit, stage_cleanup_tracks_and_vias,
-    stage_edit_text_and_graphics, stage_edit_tracks_and_vias,
+    StagedCleanup, StagedGraphicEdit, StagedTrackChange, StagedTrackEdit, StagedUnusedPads,
+    stage_change_track_layer, stage_change_track_width, stage_cleanup_tracks_and_vias,
+    stage_edit_text_and_graphics, stage_edit_tracks_and_vias, stage_remove_unused_pads,
 };
 use crate::view;
 
@@ -598,6 +600,53 @@ impl Document {
                     revision: Some(mutation.revision),
                     changed: mutation.changed,
                     items,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::RemoveUnusedPads { .. } => {
+                let StagedUnusedPads { changes, skipped } =
+                    stage_remove_unused_pads(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("remove_unused_pads", changes, Vec::new(), origin, &at)?;
+                let result = RemoveUnusedPadsResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    skipped,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::ChangeTrackWidth { .. } => {
+                let StagedTrackChange {
+                    changes, skipped, ..
+                } = stage_change_track_width(
+                    &self.board,
+                    self.inspector(),
+                    self.project.as_ref(),
+                    &command,
+                    &at.resolved,
+                )?;
+                let (mutation, set) =
+                    self.commit("change_track_width", changes, Vec::new(), origin, &at)?;
+                let result = ChangeTrackWidthResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    skipped,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::ChangeTrackLayer { .. } => {
+                let StagedTrackChange {
+                    changes,
+                    skipped,
+                    layer,
+                } = stage_change_track_layer(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("change_track_layer", changes, Vec::new(), origin, &at)?;
+                let result = ChangeTrackLayerResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    layer: layer.map(|l| l.name()),
+                    skipped,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -1152,6 +1201,22 @@ impl Document {
                 Command::CleanupTracksAndVias { .. } => {
                     let connectivity = lf_connectivity::Connectivity::build(&self.board);
                     stage_cleanup_tracks_and_vias(&self.board, &connectivity, command, &at.resolved)
+                        .map(|s| (s.changes, Vec::new()))
+                }
+                Command::RemoveUnusedPads { .. } => {
+                    stage_remove_unused_pads(&self.board, command, &at.resolved)
+                        .map(|s| (s.changes, Vec::new()))
+                }
+                Command::ChangeTrackWidth { .. } => stage_change_track_width(
+                    &self.board,
+                    self.inspector(),
+                    self.project.as_ref(),
+                    command,
+                    &at.resolved,
+                )
+                .map(|s| (s.changes, Vec::new())),
+                Command::ChangeTrackLayer { .. } => {
+                    stage_change_track_layer(&self.board, command, &at.resolved)
                         .map(|s| (s.changes, Vec::new()))
                 }
                 command if is_transform(command) => {

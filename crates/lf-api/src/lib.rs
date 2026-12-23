@@ -33,12 +33,13 @@ pub use dispatch::{Outcome, Workspace, board_info, locate_board, resolve, resolv
 pub use document::Document;
 pub use error::{ApiError, ErrorCode};
 pub use result::{
-    AddItemsResult, BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangedItem, CleanupItem,
-    CleanupTracksAndViasResult, ConnectedItem, ConnectedList, CopyItemsResult,
-    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FieldInfo,
-    FootprintDetail, FootprintList, FootprintSummary, FoundItems, Frame, GroupItemsResult,
-    ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult, Mutation, NetInfo, NetList,
-    OpenBoards, OutlineResult, PadInfo, PasteResult, PointMm, PropertyInfo, PropertyList,
-    ReadWarning, RenderedPng, ResolvedFrame, Saved, SetPropertiesResult, Short, Skipped,
-    SkippedItem, UnconnectedEnd, UnconnectedItem, UnconnectedList,
+    AddItemsResult, BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangeTrackLayerResult,
+    ChangeTrackWidthResult, ChangedItem, CleanupItem, CleanupTracksAndViasResult, ConnectedItem,
+    ConnectedList, CopyItemsResult, DuplicateItemsResult, EditTextAndGraphicsResult,
+    EditTracksAndViasResult, FieldInfo, FootprintDetail, FootprintList, FootprintSummary,
+    FoundItems, Frame, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured,
+    MirrorItemsResult, Mutation, NetInfo, NetList, OpenBoards, OutlineResult, PadInfo, PasteResult,
+    PointMm, PropertyInfo, PropertyList, ReadWarning, RemoveUnusedPadsResult, RenderedPng,
+    ResolvedFrame, Saved, SetPropertiesResult, Short, Skipped, SkippedItem, UnconnectedEnd,
+    UnconnectedItem, UnconnectedList,
 };

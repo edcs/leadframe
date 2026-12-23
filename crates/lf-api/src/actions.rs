@@ -74,7 +74,7 @@ pub(crate) fn named(board: &Board, ids: &[String]) -> Result<Vec<(String, ItemId
 /// `FilterCollectorForLockedItems` drops it for `IsLocked() || HasLockedDescendant()`. A
 /// generator's member is checked as its generator, which the editor selects for it
 /// (`FilterCollectorForHierarchy` runs first), and the message names both.
-fn refuse_locked(
+pub(crate) fn refuse_locked(
     board: &Board,
     named: &[(String, ItemId)],
     frame: &ResolvedFrame,

@@ -7,8 +7,12 @@
 
 pub mod cleanup;
 pub mod global_edit;
+pub mod track_changes;
+pub mod unused_pads;
 
 pub use cleanup::{StagedCleanup, stage_cleanup_tracks_and_vias};
 pub use global_edit::{
     StagedGraphicEdit, StagedTrackEdit, stage_edit_text_and_graphics, stage_edit_tracks_and_vias,
 };
+pub use track_changes::{StagedTrackChange, stage_change_track_layer, stage_change_track_width};
+pub use unused_pads::{StagedUnusedPads, stage_remove_unused_pads};

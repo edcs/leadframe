@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Move the named tracks and arcs to the next or previous copper layer, as KiCad's Change Track Layer actions do: every one goes to the layer after (or before) the first named track's, wrapping round, and gives it in `layer`. Vias stay; items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "change_track_layer",
+      "type": "string"
+    },
+    "direction": {
+      "description": "`\"next\"` or `\"previous\"`.",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ids": {
+      "description": "UUIDs of tracks, arcs and vias.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "include_locked": {
+      "description": "Change locked items too. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command",
+    "ids",
+    "direction"
+  ],
+  "title": "change_track_layer",
+  "type": "object"
+}

@@ -937,6 +937,116 @@
             "command"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `remove_unused_pads` command: the unconnected layers of vias and pads set.",
+          "properties": {
+            "command": {
+              "const": "remove_unused_pads",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "include_locked": {
+              "description": "Change locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "mode": {
+              "description": "`\"keep_start_end\"`, `\"remove_all\"` or `\"restore\"`.",
+              "type": "string"
+            },
+            "pads": {
+              "description": "Change plated through-hole pads.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "vias": {
+              "description": "Change vias.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `change_track_width` command: tracks and vias given the current sizes.",
+          "properties": {
+            "command": {
+              "const": "change_track_width",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs of tracks, arcs and vias.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Change locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `change_track_layer` command: tracks moved to the next or previous copper layer.",
+          "properties": {
+            "command": {
+              "const": "change_track_layer",
+              "type": "string"
+            },
+            "direction": {
+              "description": "`\"next\"` or `\"previous\"`.",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs of tracks, arcs and vias.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Change locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "direction"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3217,6 +3327,116 @@
       },
       "required": [
         "command"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Set which copper layers vias and plated through-hole pads keep where nothing connects, as KiCad's Remove Unused Pads dialog does. `mode` is `\"keep_start_end\"` (remove the unconnected layers but keep the outside ones, the dialog's default), `\"remove_all\"` or `\"restore\"` (all layers back, the dialog's Restore All Layers). Without `ids` it works on the whole board; with them, on the named vias, pads and footprints' pads. A through via counts only on a board with more than two copper layers, a blind or buried one only when it spans more than one layer pair. Locked items are left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "remove_unused_pads",
+          "type": "string"
+        },
+        "ids": {
+          "description": "UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "include_locked": {
+          "description": "Change locked items too. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "mode": {
+          "description": "`\"keep_start_end\"`, `\"remove_all\"` or `\"restore\"`.",
+          "type": "string"
+        },
+        "pads": {
+          "description": "Change plated through-hole pads. Default true unless only `vias` is asked for.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "vias": {
+          "description": "Change vias. Default true unless only `pads` is asked for.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Give the named tracks and arcs the current track width, and the named vias the current via size and drill, as KiCad's Change Track Width action does; a microvia takes its net class's microvia size. The current sizes are Board Setup's with no size picked: the default net class's. Items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "change_track_width",
+          "type": "string"
+        },
+        "ids": {
+          "description": "UUIDs of tracks, arcs and vias.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_locked": {
+          "description": "Change locked items too. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "ids"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Move the named tracks and arcs to the next or previous copper layer, as KiCad's Change Track Layer actions do: every one goes to the layer after (or before) the first named track's, wrapping round, and gives it in `layer`. Vias stay; items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "change_track_layer",
+          "type": "string"
+        },
+        "direction": {
+          "description": "`\"next\"` or `\"previous\"`.",
+          "type": "string"
+        },
+        "ids": {
+          "description": "UUIDs of tracks, arcs and vias.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_locked": {
+          "description": "Change locked items too. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "ids",
+        "direction"
       ],
       "type": "object"
     }

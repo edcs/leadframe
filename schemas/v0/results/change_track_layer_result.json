@@ -1,0 +1,104 @@
+{
+  "$defs": {
+    "ItemSummary": {
+      "description": "A changed top-level item, in brief.",
+      "properties": {
+        "deleted": {
+          "description": "True when the change removed the item.",
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "position_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointMm"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rotation_deg": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "deleted"
+      ],
+      "type": "object"
+    },
+    "PointMm": {
+      "description": "A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `change_track_layer`.",
+  "properties": {
+    "changed": {
+      "description": "The tracks and arcs that changed, with those whose net the change spread through copper.",
+      "items": {
+        "$ref": "#/$defs/ItemSummary"
+      },
+      "type": "array"
+    },
+    "layer": {
+      "description": "The layer the tracks went to, such as `In1.Cu`; absent when none was named.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "revision": {
+      "description": "The board's revision afterwards. A call that changes nothing leaves it as it was.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "skipped": {
+      "description": "The named items that aren't tracks, arcs or vias, as given, in the order named.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "revision",
+    "changed",
+    "skipped"
+  ],
+  "title": "ChangeTrackLayerResult",
+  "type": "object"
+}

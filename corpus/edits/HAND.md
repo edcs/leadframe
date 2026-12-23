@@ -220,3 +220,20 @@ Cleanup Tracks & Vias opens a dialog, so `cleanup_tracks_and_vias` has no pair.
   Where two tracks merge, KiCad keeps the one it holds first in memory and Leadframe the one
   earlier in the file, so the merged track's UUID, and the direction of its ends, can differ.
   A track at the very edge of a pad can be judged inside it by one and not the other.
+
+## Remove unused pads
+
+Remove Unused Pads opens a dialog, so `remove_unused_pads` has no pair.
+
+- **Board:** `vendor/kicad/qa/data/pcbnew/issue4257.kicad_pcb`
+- **In KiCad:** with nothing selected, Tools > Remove Unused Pads... Tick "Vias" and "Pads",
+  leave "Selected only" unticked and "Keep outside layers" ticked, as it opens. Press "Remove
+  Unused Layers".
+- **Save as:** `after-unused-pads.kicad_pcb`
+- **Leadframe:** `{"command": "remove_unused_pads", "mode": "keep_start_end"}`
+- **Compare:** the whole file. U1's 40 through-hole pads go from `(remove_unused_layers no)` to
+  `yes` and gain `(keep_end_layers yes)`; the two through vias gain both lines. The blind via
+  from F.Cu to In1.Cu spans one layer pair, so it stays as it was. Then open Remove Unused Pads
+  again, press "Restore All Layers" and save again; run
+  `{"command": "remove_unused_pads", "mode": "restore"}` on Leadframe's board too. Both files
+  are back to KiCad's first save.

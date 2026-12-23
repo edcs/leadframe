@@ -911,6 +911,116 @@
             "command"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `remove_unused_pads` command: the unconnected layers of vias and pads set.",
+          "properties": {
+            "command": {
+              "const": "remove_unused_pads",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "include_locked": {
+              "description": "Change locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "mode": {
+              "description": "`\"keep_start_end\"`, `\"remove_all\"` or `\"restore\"`.",
+              "type": "string"
+            },
+            "pads": {
+              "description": "Change plated through-hole pads.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "vias": {
+              "description": "Change vias.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `change_track_width` command: tracks and vias given the current sizes.",
+          "properties": {
+            "command": {
+              "const": "change_track_width",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs of tracks, arcs and vias.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Change locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `change_track_layer` command: tracks moved to the next or previous copper layer.",
+          "properties": {
+            "command": {
+              "const": "change_track_layer",
+              "type": "string"
+            },
+            "direction": {
+              "description": "`\"next\"` or `\"previous\"`.",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs of tracks, arcs and vias.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Change locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "direction"
+          ],
+          "type": "object"
         }
       ]
     },

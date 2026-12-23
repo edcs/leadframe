@@ -13,11 +13,12 @@ use serde_json::{Map, Value, json};
 use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
-    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, CleanupTracksAndViasResult, ConnectedList,
-    CopyItemsResult, DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult,
-    FootprintList, FoundItems, GroupItemsResult, ItemDetail, Measured, MirrorItemsResult, Mutation,
-    NetList, OpenBoards, OutlineResult, PasteResult, PropertyList, RenderedPng, Saved,
-    SetPropertiesResult, UnconnectedList,
+    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangeTrackLayerResult,
+    ChangeTrackWidthResult, CleanupTracksAndViasResult, ConnectedList, CopyItemsResult,
+    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
+    FoundItems, GroupItemsResult, ItemDetail, Measured, MirrorItemsResult, Mutation, NetList,
+    OpenBoards, OutlineResult, PasteResult, PropertyList, RemoveUnusedPadsResult, RenderedPng,
+    Saved, SetPropertiesResult, UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -57,6 +58,9 @@ fn result_of(command: &str) -> Option<&'static str> {
         "edit_tracks_and_vias" => "edit_tracks_and_vias_result",
         "edit_text_and_graphics" => "edit_text_and_graphics_result",
         "cleanup_tracks_and_vias" => "cleanup_tracks_and_vias_result",
+        "remove_unused_pads" => "remove_unused_pads_result",
+        "change_track_width" => "change_track_width_result",
+        "change_track_layer" => "change_track_layer_result",
         "save" => "saved",
         "render_png" => "rendered_png",
         "find_items" => "found_items",
@@ -233,6 +237,18 @@ pub fn results() -> Vec<(&'static str, Value)> {
             "cleanup_tracks_and_vias_result",
             schema_value::<CleanupTracksAndViasResult>(),
         ),
+        (
+            "remove_unused_pads_result",
+            schema_value::<RemoveUnusedPadsResult>(),
+        ),
+        (
+            "change_track_width_result",
+            schema_value::<ChangeTrackWidthResult>(),
+        ),
+        (
+            "change_track_layer_result",
+            schema_value::<ChangeTrackLayerResult>(),
+        ),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -335,7 +351,10 @@ mod tests {
                 "paste",
                 "edit_tracks_and_vias",
                 "edit_text_and_graphics",
-                "cleanup_tracks_and_vias"
+                "cleanup_tracks_and_vias",
+                "remove_unused_pads",
+                "change_track_width",
+                "change_track_layer"
             ]
         );
         for c in &commands {

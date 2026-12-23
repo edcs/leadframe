@@ -73,7 +73,7 @@ enum Action {
 
 /// The board setup minimums the implicit rules use (`m_TrackMinWidth`, `m_ViasMinSize`,
 /// `m_MinThroughDrill`, `m_MicroViasMinSize`, `m_MicroViasMinDrill`).
-struct Minimums {
+pub(crate) struct Minimums {
     track: i32,
     via: i32,
     drill: i32,
@@ -85,7 +85,7 @@ impl Minimums {
     /// The project's `board.design_settings.rules`, else the board's. A value out of the
     /// parameter's range is left at the board's. `PARAM_SCALED` falls back to its compiled
     /// default instead, which is the board's for a board that sets none in `setup`.
-    fn of(board: &Board, project: Option<&ProjectSettings>) -> Minimums {
+    pub(crate) fn of(board: &Board, project: Option<&ProjectSettings>) -> Minimums {
         let legacy = &board.design_settings.legacy;
         let rules = project.map(|p| &p.design_rules);
         let read = |key: &str, max_mm: f64, fallback: i32| {
@@ -106,7 +106,7 @@ impl Minimums {
 }
 
 /// The values of a net's effective net class that the dialog uses.
-struct ClassValues {
+pub(crate) struct ClassValues {
     track_width: i32,
     diff_pair_width: i32,
     via_diameter: i32,
@@ -116,14 +116,14 @@ struct ClassValues {
 }
 
 /// The net classes: each net's classes from the query index, their values from the project.
-struct Classes<'a> {
+pub(crate) struct Classes<'a> {
     inspector: &'a Inspector,
     /// The default class: the project's, else the board's.
     default: &'a NetClass,
 }
 
 impl<'a> Classes<'a> {
-    fn new(board: &'a Board, inspector: &'a Inspector) -> Classes<'a> {
+    pub(crate) fn new(board: &'a Board, inspector: &'a Inspector) -> Classes<'a> {
         let default = inspector
             .net_settings()
             .classes
@@ -159,7 +159,7 @@ impl<'a> Classes<'a> {
 
     /// `makeEffectiveNetclass`: each value from the highest-priority class that sets it, else
     /// the default class (`addMissingDefaults`), whose unset values are `NETCLASS`'s defaults.
-    fn values(&self, net: &str) -> ClassValues {
+    pub(crate) fn values(&self, net: &str) -> ClassValues {
         let classes: Vec<&NetClass> = self
             .names(net)
             .iter()
@@ -429,7 +429,7 @@ fn drill_value(classes: &Classes, via: &Via) -> i32 {
 
 /// `SetSizeFromRules` with the net class's microvia size: the diameter and drill pinned to the
 /// micro-via minimums.
-fn microvia_size(values: &ClassValues, min: &Minimums) -> (i32, i32) {
+pub(crate) fn microvia_size(values: &ClassValues, min: &Minimums) -> (i32, i32) {
     (
         values.microvia_diameter.max(min.microvia),
         values.microvia_drill.max(min.microvia_drill),

@@ -450,8 +450,8 @@ async fn clipboard_copies_and_pastes() {
     server.shutdown().await;
 }
 
-/// `board_tools` runs `edit_tracks_and_vias`, `edit_text_and_graphics` and
-/// `cleanup_tracks_and_vias`.
+/// `board_tools` runs `edit_tracks_and_vias`, `edit_text_and_graphics`,
+/// `cleanup_tracks_and_vias` and `remove_unused_pads`.
 #[tokio::test]
 async fn board_tools_edits_tracks_and_vias() {
     let dir = scratch("board_tools_edits_tracks_and_vias");
@@ -506,6 +506,14 @@ async fn board_tools_edits_tracks_and_vias() {
     let content = &listed["structuredContent"];
     assert!(content.get("revision").is_none(), "{content}");
     assert!(content["items"].is_array(), "{content}");
+    let set = mcp
+        .call(
+            "board_tools",
+            json!({"action": "remove_unused_pads", "mode": "remove_all"}),
+        )
+        .await;
+    assert_eq!(set["isError"], false, "{set}");
+    assert!(set["structuredContent"]["skipped"].is_array(), "{set}");
     server.shutdown().await;
 }
 

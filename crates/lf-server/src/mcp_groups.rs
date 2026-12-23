@@ -92,18 +92,21 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "board_tools",
-        description: "KiCad's board-wide tools, sizes in mm. `action`: `edit_tracks_and_vias` \
-            (`set`: \"net_class\" or {track_width, layer, via_size, via_drill}) or \
-            `edit_text_and_graphics` (`set`: \"layer_defaults\" or {layer, line_width, \
-            text_width, text_height, bold, font, visible, ...}), which take `filter` (default \
-            all) and list in `skipped` locked items (unless `include_locked`) and outline-font \
-            text they'd lay out again; or `cleanup_tracks_and_vias` (delete_*, merge_segments; \
-            locked items stay; `dry_run` only lists `items`). Errors: `invalid_argument`, \
-            `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+        description: "KiCad's board tools; sizes in mm. `action`: `edit_tracks_and_vias` \
+            (`set`: \"net_class\" or {track_width, layer, via_size, via_drill}), \
+            `edit_text_and_graphics` (`set`: \"layer_defaults\" or {layer, line_width, ...}), \
+            with `filter`; `cleanup_tracks_and_vias` (delete_*, merge_segments, dry_run); \
+            `remove_unused_pads` (`mode`: keep_start_end, remove_all, restore; ids, vias, \
+            pads); `change_track_width`, `change_track_layer` (`ids`; `direction`). Locked \
+            items are skipped, or refuse track changes, unless `include_locked`. Errors: \
+            `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
         actions: &[
             "edit_tracks_and_vias",
             "edit_text_and_graphics",
             "cleanup_tracks_and_vias",
+            "remove_unused_pads",
+            "change_track_width",
+            "change_track_layer",
         ],
     },
 ];
@@ -391,6 +394,42 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.message.starts_with("cleanup_tracks_and_vias:"), "{e:?}");
+        let command = command_for(
+            "board_tools",
+            &json!({"action": "remove_unused_pads", "mode": "remove_all", "vias": true}),
+        )
+        .unwrap();
+        assert_eq!(command.name(), "remove_unused_pads");
+        let e = command_for(
+            "board_tools",
+            &json!({"action": "remove_unused_pads", "mode": "remove_all", "direction": "next"}),
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("remove_unused_pads:"), "{e:?}");
+        let command = command_for(
+            "board_tools",
+            &json!({"action": "change_track_width", "ids": ["T1"]}),
+        )
+        .unwrap();
+        assert_eq!(command.name(), "change_track_width");
+        let e = command_for(
+            "board_tools",
+            &json!({"action": "change_track_width", "ids": ["T1"], "mode": "remove_all"}),
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("change_track_width:"), "{e:?}");
+        let command = command_for(
+            "board_tools",
+            &json!({"action": "change_track_layer", "ids": ["T1"], "direction": "next"}),
+        )
+        .unwrap();
+        assert_eq!(command.name(), "change_track_layer");
+        let e = command_for(
+            "board_tools",
+            &json!({"action": "change_track_layer", "ids": ["T1"]}),
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("change_track_layer:"), "{e:?}");
         let command = command_for(
             "arrange_items",
             &json!({"action": "align_items", "ids": ["U1", "U2"], "to": "top"}),

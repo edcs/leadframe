@@ -252,6 +252,24 @@
       "name": "cleanup_tracks_and_vias",
       "result": "results/cleanup_tracks_and_vias_result.json",
       "schema": "commands/cleanup_tracks_and_vias.json"
+    },
+    {
+      "description": "Set which copper layers vias and plated through-hole pads keep where nothing connects, as KiCad's Remove Unused Pads dialog does. `mode` is `\"keep_start_end\"` (remove the unconnected layers but keep the outside ones, the dialog's default), `\"remove_all\"` or `\"restore\"` (all layers back, the dialog's Restore All Layers). Without `ids` it works on the whole board; with them, on the named vias, pads and footprints' pads. A through via counts only on a board with more than two copper layers, a blind or buried one only when it spans more than one layer pair. Locked items are left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "remove_unused_pads",
+      "result": "results/remove_unused_pads_result.json",
+      "schema": "commands/remove_unused_pads.json"
+    },
+    {
+      "description": "Give the named tracks and arcs the current track width, and the named vias the current via size and drill, as KiCad's Change Track Width action does; a microvia takes its net class's microvia size. The current sizes are Board Setup's with no size picked: the default net class's. Items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "change_track_width",
+      "result": "results/change_track_width_result.json",
+      "schema": "commands/change_track_width.json"
+    },
+    {
+      "description": "Move the named tracks and arcs to the next or previous copper layer, as KiCad's Change Track Layer actions do: every one goes to the layer after (or before) the first named track's, wrapping round, and gives it in `layer`. Vias stay; items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "change_track_layer",
+      "result": "results/change_track_layer_result.json",
+      "schema": "commands/change_track_layer.json"
     }
   ],
   "envelope": "envelope.json",

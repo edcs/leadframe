@@ -620,6 +620,59 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dry_run: Option<bool>,
     },
+    /// Set which copper layers vias and plated through-hole pads keep where nothing connects,
+    /// as KiCad's Remove Unused Pads dialog does. `mode` is `"keep_start_end"` (remove the
+    /// unconnected layers but keep the outside ones, the dialog's default), `"remove_all"` or
+    /// `"restore"` (all layers back, the dialog's Restore All Layers). Without `ids` it works on
+    /// the whole board; with them, on the named vias, pads and footprints' pads. A through via
+    /// counts only on a board with more than two copper layers, a blind or buried one only when
+    /// it spans more than one layer pair. Locked items are left alone and listed in `skipped`
+    /// unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`,
+    /// `revision_mismatch`.
+    RemoveUnusedPads {
+        /// UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ids: Option<Vec<String>>,
+        /// Change vias. Default true unless only `pads` is asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vias: Option<bool>,
+        /// Change plated through-hole pads. Default true unless only `vias` is asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pads: Option<bool>,
+        /// `"keep_start_end"`, `"remove_all"` or `"restore"`.
+        mode: String,
+        /// Change locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Give the named tracks and arcs the current track width, and the named vias the current
+    /// via size and drill, as KiCad's Change Track Width action does; a microvia takes its net
+    /// class's microvia size. The current sizes are Board Setup's with no size picked: the
+    /// default net class's. Items that aren't tracks, arcs or vias are listed in `skipped`. A
+    /// locked track or via refuses the call unless `include_locked`. Errors:
+    /// `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    ChangeTrackWidth {
+        /// UUIDs of tracks, arcs and vias.
+        ids: Vec<String>,
+        /// Change locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Move the named tracks and arcs to the next or previous copper layer, as KiCad's Change
+    /// Track Layer actions do: every one goes to the layer after (or before) the first named
+    /// track's, wrapping round, and gives it in `layer`. Vias stay; items that aren't tracks,
+    /// arcs or vias are listed in `skipped`. A locked track or via refuses the call unless
+    /// `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`,
+    /// `revision_mismatch`.
+    ChangeTrackLayer {
+        /// UUIDs of tracks, arcs and vias.
+        ids: Vec<String>,
+        /// `"next"` or `"previous"`.
+        direction: String,
+        /// Change locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
 }
 
 /// The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item
@@ -1116,6 +1169,9 @@ impl Command {
             Command::EditTracksAndVias { .. } => "edit_tracks_and_vias",
             Command::EditTextAndGraphics { .. } => "edit_text_and_graphics",
             Command::CleanupTracksAndVias { .. } => "cleanup_tracks_and_vias",
+            Command::RemoveUnusedPads { .. } => "remove_unused_pads",
+            Command::ChangeTrackWidth { .. } => "change_track_width",
+            Command::ChangeTrackLayer { .. } => "change_track_layer",
         }
     }
 
@@ -1147,6 +1203,9 @@ impl Command {
                 | Command::EditTracksAndVias { .. }
                 | Command::EditTextAndGraphics { .. }
                 | Command::CleanupTracksAndVias { .. }
+                | Command::RemoveUnusedPads { .. }
+                | Command::ChangeTrackWidth { .. }
+                | Command::ChangeTrackLayer { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -1469,6 +1528,41 @@ pub enum BatchStep {
         /// Delete tracks fully inside pads. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delete_tracks_in_pads: Option<bool>,
+    },
+    /// As the `remove_unused_pads` command: the unconnected layers of vias and pads set.
+    RemoveUnusedPads {
+        /// UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ids: Option<Vec<String>>,
+        /// Change vias.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vias: Option<bool>,
+        /// Change plated through-hole pads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pads: Option<bool>,
+        /// `"keep_start_end"`, `"remove_all"` or `"restore"`.
+        mode: String,
+        /// Change locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `change_track_width` command: tracks and vias given the current sizes.
+    ChangeTrackWidth {
+        /// UUIDs of tracks, arcs and vias.
+        ids: Vec<String>,
+        /// Change locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `change_track_layer` command: tracks moved to the next or previous copper layer.
+    ChangeTrackLayer {
+        /// UUIDs of tracks, arcs and vias.
+        ids: Vec<String>,
+        /// `"next"` or `"previous"`.
+        direction: String,
+        /// Change locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
     },
 }
 
