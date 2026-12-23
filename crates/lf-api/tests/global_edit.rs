@@ -874,6 +874,40 @@ fn outline_font_text_is_skipped_with_a_reason() {
     assert!(!skipped.contains(&face.id.to_string()), "{result}");
 }
 
+/// A text whose file names the stroke font, as `KiCad Font` or the legacy `Default Font`, is
+/// stroke text: it can't take an outline font either.
+#[test]
+fn named_stroke_font_text_cant_take_an_outline_font() {
+    let named = |text: String| {
+        let mut text = text;
+        for (title, face) in [
+            ("(gr_text \"TRIGGERS ASSERT\"", "KiCad Font"),
+            ("(gr_text \"DOESN'T TRIGGER ASSERT\"", "Default Font"),
+        ] {
+            let at = text.find(title).unwrap();
+            let bold = at + text[at..].find("(bold yes)").unwrap();
+            text.insert_str(bold, &format!("(face \"{face}\")\n\t\t\t\t"));
+        }
+        text
+    };
+    let mut ws = open_copy(
+        "named_stroke_font_text_cant_take_an_outline_font",
+        TEXT_QA,
+        named,
+        |_| {},
+    );
+    let before = drawn(board(&ws));
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"board_text": true}, "set": {"font": "Arial"}}),
+    )
+    .unwrap();
+    assert_eq!(result["changed"], json!([]), "{result}");
+    assert_eq!(ids(&result, "skipped").len(), 3, "{result}");
+    assert_eq!(drawn(board(&ws)), before);
+}
+
 /// Two edits in a batch are one revision and one undo step.
 #[test]
 fn edit_graphics_goes_in_a_batch() {

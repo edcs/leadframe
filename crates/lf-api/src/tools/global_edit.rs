@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use lf_board::eda_text::{TEXT_MAX_SIZE_MM, TEXT_MIN_SIZE_MM};
+use lf_board::eda_text::{TEXT_MAX_SIZE_MM, TEXT_MIN_SIZE_MM, is_stroke_font_name};
 use lf_board::item_box::item_box;
 use lf_board::project::{NetClass, ProjectSettings};
 use lf_board::{
@@ -927,7 +927,7 @@ const KICAD_FONT: &str = "KiCad Font";
 const OUTLINE_LAYOUT: &str =
     "an outline font's glyphs can't be laid out until text layout is ported";
 
-/// The face a text names; empty for the stroke font.
+/// The face a text names: empty, `KiCad Font` or the legacy `Default Font` for the stroke font.
 fn font_of(item: &BoardItem) -> Option<&str> {
     let text = match item {
         BoardItem::Text(t) => &t.text,
@@ -1119,7 +1119,7 @@ impl GraphicContext<'_> {
                     if let Some(font) = &v.font {
                         // A stroke-font text given an outline font would need its glyphs laid
                         // out, as KiCad's save does.
-                        if font != KICAD_FONT && font_of(&after).is_some_and(str::is_empty) {
+                        if font != KICAD_FONT && font_of(&after).is_some_and(is_stroke_font_name) {
                             return Err(OUTLINE_LAYOUT.into());
                         }
                         set(&mut after, "Font", Value::from(font.as_str()))?;
