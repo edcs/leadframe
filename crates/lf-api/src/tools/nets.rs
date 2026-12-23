@@ -9,7 +9,7 @@ use lf_commit::Change;
 use lf_inspect::ResolvedFrame;
 
 use crate::command::Command;
-use crate::edit::{kicad_is_locked, locked_refusal};
+use crate::edit::{is_locked, locked_refusal};
 use crate::error::ApiError;
 
 /// What a net command changes: the items, and the board's net list.
@@ -150,7 +150,7 @@ pub fn stage_delete_net(
         && let Some(locked) = changes.iter().find(|c| {
             c.before
                 .as_ref()
-                .is_some_and(|item| kicad_is_locked(board, &c.id, item, frame))
+                .is_some_and(|item| is_locked(board, &c.id, item, frame))
         })
     {
         let kind = locked

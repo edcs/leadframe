@@ -92,7 +92,7 @@
       "type": "array"
     },
     "include_locked": {
-      "description": "Change locked items, and the pads and fields of locked footprints. Default false. `Locked` itself can always be set.",
+      "description": "Change locked items, and the pads of locked footprints. Default false. `Locked` itself can always be set.",
       "type": [
         "boolean",
         "null"

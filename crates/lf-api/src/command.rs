@@ -280,7 +280,7 @@ pub enum Command {
         /// Add a net the board lacks, rather than refuse it. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         create_nets: Option<bool>,
-        /// Change locked items, and the pads and fields of locked footprints. Default false.
+        /// Change locked items, and the pads of locked footprints. Default false.
         /// `Locked` itself can always be set.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
@@ -301,7 +301,7 @@ pub enum Command {
     DeleteItems {
         /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
         ids: Vec<String>,
-        /// Delete locked items, and the pads and fields of locked footprints. Default false.
+        /// Delete locked items, and the pads of locked footprints. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },

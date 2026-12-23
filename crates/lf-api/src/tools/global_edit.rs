@@ -28,7 +28,7 @@ use crate::command::{
     Command, GraphicEdit, GraphicFilter, GraphicValues, TrackEdit, TrackFilter, TrackValues,
 };
 use crate::dispatch::coordinate;
-use crate::edit::{NewItemDefaults, kicad_is_locked};
+use crate::edit::{NewItemDefaults, is_locked};
 use crate::error::ApiError;
 use crate::result::SkippedItem;
 
@@ -584,7 +584,7 @@ pub fn stage_edit_tracks_and_vias(
         if &after == item {
             continue;
         }
-        if !include_locked.unwrap_or(false) && kicad_is_locked(board, id, item, frame) {
+        if !include_locked.unwrap_or(false) && is_locked(board, id, item, frame) {
             staged.skipped.push(*id);
             continue;
         }
@@ -1009,7 +1009,7 @@ impl GraphicContext<'_> {
         if &after == item {
             return;
         }
-        if !self.include_locked && kicad_is_locked(board, id, item, self.frame) {
+        if !self.include_locked && is_locked(board, id, item, self.frame) {
             self.staged.skipped.push(SkippedItem {
                 id: id.to_string(),
                 reason: "it is locked; give include_locked: true to edit it".into(),

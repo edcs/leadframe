@@ -774,12 +774,24 @@ fn locked_needs_include_locked() {
         set(&mut ws, &[&pad], serde_json::json!({"Size X": 3.3})),
         &[&pad, "locked"],
     );
-    // So is a field of it.
+    // A field or a drawing of it isn't, as `BOARD_ITEM::IsLocked` doesn't ask the footprint.
     let field = reference_field(&ws, &reference);
-    assert_invalid(
-        set(&mut ws, &[&field], serde_json::json!({"Height": 2.2})),
-        &[&field, "locked"],
-    );
+    let done = set(&mut ws, &[&field], serde_json::json!({"Height": 2.2})).unwrap();
+    assert_eq!(done["changed"][0]["reference"], reference, "{done}");
+    let drawing = {
+        let board = &ws.documents()[0].board;
+        let fp = lf_api::resolve(board, &reference).unwrap();
+        let Some(lf_board::BoardItem::Footprint(fp)) = board.item(&fp) else {
+            panic!("{reference} is not a footprint");
+        };
+        fp.drawings
+            .iter()
+            .find(|d| matches!(board.item(d), Some(lf_board::BoardItem::Shape(_))))
+            .unwrap()
+            .to_string()
+    };
+    let done = set(&mut ws, &[&drawing], serde_json::json!({"Line Width": 0.3})).unwrap();
+    assert_eq!(done["changed"][0]["reference"], reference, "{done}");
 }
 
 /// The UUID of a footprint's Reference field.

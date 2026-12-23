@@ -1084,7 +1084,7 @@ export type DeleteItemsCommand = {
    */
   ids: string[];
   /**
-   * Delete locked items, and the pads and fields of locked footprints. Default false.
+   * Delete locked items, and the pads of locked footprints. Default false.
    */
   include_locked?: boolean | null;
 };
@@ -1607,7 +1607,7 @@ export type Envelope = ({
    */
   ids: string[];
   /**
-   * Change locked items, and the pads and fields of locked footprints. Default false. `Locked` itself can always be set.
+   * Change locked items, and the pads of locked footprints. Default false. `Locked` itself can always be set.
    */
   include_locked?: boolean | null;
   /**
@@ -1631,7 +1631,7 @@ export type Envelope = ({
    */
   ids: string[];
   /**
-   * Delete locked items, and the pads and fields of locked footprints. Default false.
+   * Delete locked items, and the pads of locked footprints. Default false.
    */
   include_locked?: boolean | null;
 } | {
@@ -3911,7 +3911,7 @@ export type SetPropertiesCommand = {
    */
   ids: string[];
   /**
-   * Change locked items, and the pads and fields of locked footprints. Default false. `Locked` itself can always be set.
+   * Change locked items, and the pads of locked footprints. Default false. `Locked` itself can always be set.
    */
   include_locked?: boolean | null;
   /**

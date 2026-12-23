@@ -291,34 +291,15 @@ pub(crate) fn locked_refusal(given: &str, what: &str) -> ApiError {
     ))
 }
 
-/// Whether an item is locked, or belongs to a locked footprint, or sits in a locked group or
-/// generator at any depth (`BOARD_ITEM::IsLocked` asks its parent group, which asks its own).
+/// `IsLocked()` as KiCad answers it: an item's own lock, or a locked group's or generator's at
+/// any depth (`BOARD_ITEM::IsLocked` asks its parent group, which asks its own), and for a pad
+/// also its footprint's (`PAD::IsLocked`). A footprint's field, text or drawing doesn't ask its
+/// footprint. Every command that checks locks uses this one rule.
 pub(crate) fn is_locked(
     board: &Board,
     id: &ItemId,
     item: &BoardItem,
     frame: &ResolvedFrame,
-) -> bool {
-    locked_through(board, id, item, frame, true)
-}
-
-/// `IsLocked()` as KiCad answers it: an item's own lock or a locked group's, and for a pad its
-/// footprint's (`PAD::IsLocked`). A field doesn't ask its footprint (`BOARD_ITEM::IsLocked`).
-pub(crate) fn kicad_is_locked(
-    board: &Board,
-    id: &ItemId,
-    item: &BoardItem,
-    frame: &ResolvedFrame,
-) -> bool {
-    locked_through(board, id, item, frame, false)
-}
-
-fn locked_through(
-    board: &Board,
-    id: &ItemId,
-    item: &BoardItem,
-    frame: &ResolvedFrame,
-    field_asks_footprint: bool,
 ) -> bool {
     let own = table_of(item)
         .iter()
@@ -327,12 +308,7 @@ fn locked_through(
     if own || locked_group_of(board, id).is_some() {
         return true;
     }
-    let asks = match item {
-        BoardItem::Pad(_) => true,
-        BoardItem::Field(_) => field_asks_footprint,
-        _ => false,
-    };
-    if !asks {
+    if !matches!(item, BoardItem::Pad(_)) {
         return false;
     }
     board.index().listed_by(id).iter().any(|owner| {

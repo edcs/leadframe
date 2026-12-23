@@ -601,7 +601,7 @@ fn locked_needs_include_locked() {
     .unwrap();
     assert!(!exists(&ws, &track), "{result}");
 
-    // A pad or a field of a locked footprint is locked too.
+    // A pad of a locked footprint is locked too (`PAD::IsLocked` asks its footprint).
     run(
         &mut ws,
         command(
@@ -619,9 +619,14 @@ fn locked_needs_include_locked() {
         ErrorCode::InvalidArgument,
         &["U1", "locked"],
     );
-    // So is a user field of a locked footprint.
+    // A field or a drawing of a locked footprint isn't: `BOARD_ITEM::IsLocked` doesn't ask the
+    // footprint.
     let locked = add(&mut ws, json!([{ "sexpr": footprint_with_mpn() }]))[0].clone();
     let mpn = field(&ws, &locked, "MPN");
+    let drawing = match ws.documents()[0].board.item(&key(&locked)) {
+        Some(BoardItem::Footprint(fp)) => fp.drawings[0].to_string(),
+        _ => panic!("{locked} is not a footprint"),
+    };
     run(
         &mut ws,
         command(
@@ -629,11 +634,9 @@ fn locked_needs_include_locked() {
         ),
     )
     .unwrap();
-    assert_error(
-        delete(&mut ws, &[&mpn]),
-        ErrorCode::InvalidArgument,
-        &[&mpn, "locked"],
-    );
+    delete(&mut ws, &[&mpn]).unwrap();
+    delete(&mut ws, &[&drawing]).unwrap();
+    assert!(!exists(&ws, &drawing));
 }
 
 #[test]

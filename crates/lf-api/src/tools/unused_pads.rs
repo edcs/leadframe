@@ -12,7 +12,7 @@ use lf_inspect::ResolvedFrame;
 
 use crate::actions::named;
 use crate::command::Command;
-use crate::edit::kicad_is_locked;
+use crate::edit::is_locked;
 use crate::error::ApiError;
 use crate::result::SkippedItem;
 
@@ -105,7 +105,7 @@ impl Stager<'_> {
         if &after == item {
             return;
         }
-        if !self.include_locked && kicad_is_locked(self.board, id, item, self.frame) {
+        if !self.include_locked && is_locked(self.board, id, item, self.frame) {
             self.staged.skipped.push(SkippedItem {
                 id: id.to_string(),
                 reason: "it is locked; give include_locked: true to change it".to_string(),

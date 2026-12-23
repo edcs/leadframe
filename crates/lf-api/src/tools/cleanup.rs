@@ -23,7 +23,7 @@ use lf_inspect::ResolvedFrame;
 use lf_props::kind_name;
 
 use crate::command::Command;
-use crate::edit::kicad_is_locked;
+use crate::edit::is_locked;
 use crate::error::ApiError;
 use crate::result::CleanupItem;
 
@@ -285,7 +285,7 @@ impl Cleaner<'_> {
     fn locked(&self, id: &ItemId) -> bool {
         self.board
             .item(id)
-            .is_some_and(|item| kicad_is_locked(&self.board, id, item, self.frame))
+            .is_some_and(|item| is_locked(&self.board, id, item, self.frame))
     }
 
     /// `filterItem`: a via stack's own vias and tracks are left to it.
