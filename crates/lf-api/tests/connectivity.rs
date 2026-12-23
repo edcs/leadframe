@@ -1055,3 +1055,29 @@ fn a_member_that_changes_side_changes_its_group() {
     .unwrap();
     assert_fresh(&ws, "the grouped track on B.Cu");
 }
+
+/// A pad of a jumper group joins the group's other pads and, after the first, itself, as
+/// KiCad's loop does. Deleting JP1's first pad leaves its second alone in the group, which
+/// then joins nothing: the engine follows the whole footprint, and stays a fresh build's.
+#[test]
+fn a_jumper_pad_deleted_leaves_the_engine_a_fresh_builds() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-api-connectivity/jumper");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(&source, dir.join("api_kitchen_sink.kicad_pcb")).unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "api_kitchen_sink.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    delete_pad(&mut ws, "JP1.1");
+    assert_fresh(&ws, "JP1.1 deleted");
+    run(&mut ws, Command::Undo).unwrap();
+    assert_fresh(&ws, "JP1.1 put back");
+}
