@@ -46,8 +46,31 @@ const OTHER_BOARD: &str = r#"(kicad_pcb (version 20260206) (generator "pcbnew")
 		(name "Pour") (hatch edge 0.5) (connect_pads (clearance 0.5)) (min_thickness 0.25)
 		(fill (thermal_gap 0.5) (thermal_bridge_width 0.5))
 		(polygon (pts (xy 15 15) (xy 25 15) (xy 25 25) (xy 15 25))))
+	(zone (net "GND") (layer "B.Cu") (uuid "d0000000-0000-4000-8000-00000000000d")
+		(name "Pour") (hatch edge 0.5) (connect_pads (clearance 0.5)) (min_thickness 0.25)
+		(fill (thermal_gap 0.5) (thermal_bridge_width 0.5))
+		(polygon (pts (xy 15 15) (xy 25 15) (xy 25 25) (xy 15 25))))
+	(segment (start 30 30) (end 35 30) (width 0.25) (layer "F.Cu") (net "GND")
+		(uuid "d0000000-0000-4000-8000-000000000008"))
+	(segment (start 30 32) (end 35 32) (width 0.25) (layer "F.Cu") (net "GND")
+		(uuid "d0000000-0000-4000-8000-000000000009"))
+	(segment (start 30 34) (end 35 34) (width 0.25) (layer "F.Cu") (net "GND")
+		(uuid "d0000000-0000-4000-8000-00000000000c"))
+	(drill_map (uuid "d0000000-0000-4000-8000-000000000007") (layer "Dwgs.User") (offset 0 0)
+		(size 1.5) (span all) (outline_slots yes) (guide_cross no))
+	(drill_map (uuid "d0000000-0000-4000-8000-00000000000e") (layer "Dwgs.User") (offset 50 0)
+		(size 1.5) (span all) (outline_slots yes) (guide_cross no))
+	(group "Mixed" (uuid "d0000000-0000-4000-8000-00000000000a")
+		(members "d0000000-0000-4000-8000-000000000008" "d0000000-0000-4000-8000-00000000000e"))
+	(group "Pair" (uuid "d0000000-0000-4000-8000-00000000000b")
+		(members "d0000000-0000-4000-8000-000000000009" "d0000000-0000-4000-8000-00000000000c"))
 )
 "#;
+
+const POUR2: &str = "d0000000-0000-4000-8000-00000000000d";
+const MAP: &str = "d0000000-0000-4000-8000-000000000007";
+const MIXED: &str = "d0000000-0000-4000-8000-00000000000a";
+const PAIR: &str = "d0000000-0000-4000-8000-00000000000b";
 
 /// The demo board, and the other board beside it, both open.
 fn workspace(name: &str) -> Workspace {
@@ -353,4 +376,104 @@ fn bad_paste_text_is_refused() {
     )
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArgument);
+}
+
+fn source(ws: &Workspace) -> &Board {
+    &ws.documents()[1].board
+}
+
+fn drill_maps(board: &Board) -> usize {
+    board
+        .items()
+        .filter(|(_, i)| matches!(i, BoardItem::DrillMap(_)))
+        .count()
+}
+
+/// `discardClashingDrillMaps`: a pasted drill map on a layer that has one is dropped, and a
+/// paste left with nothing is reverted.
+#[test]
+fn a_paste_of_only_a_clashing_drill_map_changes_nothing() {
+    let mut ws = workspace("clashing-map");
+    let before = lf_pcb_io::save_board(source(&ws)).unwrap();
+    let revision = ws.documents()[1].revision();
+    let text = copy(&mut ws, SOURCE, &[MAP]);
+    assert!(text.contains("(drill_map"), "{text}");
+    let (result, set) = execute(
+        &mut ws,
+        Some(SOURCE),
+        json!({"command": "paste", "text": text, "x": 10, "y": 10}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], json!(revision));
+    assert!(added(&result).is_empty());
+    assert!(set.is_none());
+    assert_eq!(lf_pcb_io::save_board(source(&ws)).unwrap(), before);
+}
+
+#[test]
+fn a_mixed_paste_drops_only_the_clashing_drill_map() {
+    let mut ws = workspace("mixed-map");
+    let revision = ws.documents()[1].revision();
+    let text = copy(&mut ws, SOURCE, &[MIXED]);
+    let result = run(
+        &mut ws,
+        Some(SOURCE),
+        json!({"command": "paste", "text": text, "x": 10, "y": 10}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], json!(revision + 1));
+    let board = source(&ws);
+    assert_eq!(drill_maps(board), 2);
+    // The pasted group keeps its track, and no longer lists the map.
+    let new = added(&result);
+    assert_eq!(new.len(), 1);
+    let Some(BoardItem::Group(group)) = board.item(&new[0]) else {
+        panic!("not a group");
+    };
+    assert_eq!(group.members.len(), 1);
+    assert!(matches!(
+        board.item(&group.members[0]),
+        Some(BoardItem::Track(_))
+    ));
+}
+
+#[test]
+fn a_pasted_group_holds_the_pasted_members() {
+    let mut ws = workspace("group");
+    let text = copy(&mut ws, SOURCE, &[PAIR]);
+    let result = run(
+        &mut ws,
+        Some(DEMO),
+        json!({"command": "paste", "text": text, "x": 100, "y": 100}),
+    )
+    .unwrap();
+    let board = demo(&ws);
+    let new = added(&result);
+    assert_eq!(new.len(), 1, "only the group is listed");
+    let Some(BoardItem::Group(group)) = board.item(&new[0]) else {
+        panic!("not a group");
+    };
+    assert_eq!(group.name, "Pair");
+    assert_eq!(group.members.len(), 2);
+    for member in &group.members {
+        assert_ne!(*member, key("d0000000-0000-4000-8000-000000000009"));
+        assert_ne!(*member, key("d0000000-0000-4000-8000-00000000000c"));
+        assert!(matches!(board.item(member), Some(BoardItem::Track(_))));
+    }
+}
+
+#[test]
+fn two_zones_of_one_name_in_one_paste_get_unique_names() {
+    let mut ws = workspace("two-zones");
+    let text = copy(&mut ws, SOURCE, &[POUR, POUR2]);
+    let result = run(
+        &mut ws,
+        Some(DEMO),
+        json!({"command": "paste", "text": text, "x": 100, "y": 100}),
+    )
+    .unwrap();
+    let board = demo(&ws);
+    let mut names: Vec<String> = added(&result).iter().map(|z| zone_name(board, z)).collect();
+    names.sort();
+    assert_eq!(names, ["Pour", "Pour_1"]);
 }

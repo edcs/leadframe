@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::copyToClipboard: `FilterCollectorForHierarchy`, then `SaveSelection` with the selection's reference point), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::Paste for the board editor, PCB_CONTROL::pruneItemLayers, PCB_CONTROL::placeBoardItems), pcbnew/board.cpp (BOARD::MapNets), pcbnew/tools/board_reannotate_tool.cpp (BOARD_REANNOTATE_TOOL::ReannotateDuplicates), common/refdes_utils.cpp (GetRefDesPrefix, GetRefDesNumber), pcbnew/board_item.cpp, pcbnew/footprint.h and pcbnew/pcb_track.h (FitsEnabledLayers) @ 717864d
-// Deliberate differences: the copy's origin is the selection's centre (a lone item's position, `EDIT_TOOL::updateModificationPoint` without a grid) or the point the call gives, where KiCad's Copy takes the item anchor nearest the cursor (`BestDragOrigin`); KiCad's API copies with the origin at (0, 0). The copies come in the board's order, where KiCad's come in pointer order, which is the same for a board read from a file. A footprint's pad, field or drawing can't be copied on its own (`unsupported`), where KiCad copies a pad in a footprint of its own and a field as a text. Paste puts the origin at the call's point, where KiCad's paste follows the cursor until a click; `references` defaults to `unique` where Ctrl+V keeps them (Paste Special's choices are the same three). An item on layers the board lacks is refused, where KiCad leaves it out with a warning, and an item partly on such layers keeps them. Text that isn't KiCad's clipboard is refused, where KiCad pastes it as a text item.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::copyToClipboard: `FilterCollectorForHierarchy`, then `SaveSelection` with the selection's reference point), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::Paste for the board editor, PCB_CONTROL::pruneItemLayers, PCB_CONTROL::placeBoardItems, discardClashingDrillMaps), pcbnew/board.cpp (BOARD::MapNets), pcbnew/tools/board_reannotate_tool.cpp (BOARD_REANNOTATE_TOOL::ReannotateDuplicates), common/refdes_utils.cpp (GetRefDesPrefix, GetRefDesNumber), pcbnew/board_item.cpp, pcbnew/footprint.h and pcbnew/pcb_track.h (FitsEnabledLayers) @ 717864d
+// Deliberate differences: the copy's origin is the selection's centre (a lone item's position, `EDIT_TOOL::updateModificationPoint` without a grid) or the point the call gives, where KiCad's Copy takes the item anchor nearest the cursor (`BestDragOrigin`); KiCad's API copies with the origin at (0, 0). The copies come in the board's order, where KiCad's come in pointer order, which is the same for a board read from a file. A footprint's pad, field or drawing can't be copied on its own (`unsupported`), where KiCad copies a pad in a footprint of its own and a field as a text. Paste puts the origin at the call's point, where KiCad's paste follows the cursor until a click; `references` defaults to `unique` where Ctrl+V, and Paste Special as it opens, keep them. An item on layers the board lacks is refused, where KiCad leaves it out with a warning, and an item partly on such layers keeps them. Text that isn't KiCad's clipboard is refused, where KiCad pastes it as a text item. A pasted dimension keeps its text as the clipboard has it, where `placeBoardItems` calls `UpdateUnits`, which in automatic units takes the editor's units: Leadframe has no editor units. A bare `(footprint ...)` has its nets matched by name, new ones added, and takes `clear_nets`, as a board's items do, where KiCad's footprint branch calls no `MapNets` and hides "Clear net assignments".
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `copy_items` and `paste`: KiCad's clipboard text, written from a selection and pasted.
@@ -205,6 +205,10 @@ fn stage(
     };
     let staged = stage_entries(board, entries, how, None, frame)?;
     let mut changes = staged.changes;
+    if discard_clashing_drill_maps(board, &mut changes) {
+        // KiCad reverts the paste: nothing changes.
+        return Ok(StagedPaste::default());
+    }
 
     match mode {
         PasteMode::Remove => {
@@ -225,16 +229,77 @@ fn stage(
         .filter_map(|c| c.after.as_ref())
         .flat_map(Board::member_uuids)
         .collect();
+    let kept: HashSet<ItemId> = changes.iter().map(|c| c.id).collect();
     let added = staged
         .added
         .into_iter()
-        .filter(|id| !held.contains(id))
+        .filter(|id| kept.contains(id) && !held.contains(id))
         .collect();
     Ok(StagedPaste {
         changes,
         nets_added: staged.nets_added,
         added,
     })
+}
+
+/// `discardClashingDrillMaps`: a layer holds one drill map, so a pasted map on a layer that
+/// has one, on the board or earlier in the paste, is dropped, and so is a pasted group it
+/// leaves empty, and the group that held that one. True when maps were dropped and nothing is
+/// left to add, where KiCad reverts the paste.
+fn discard_clashing_drill_maps(board: &Board, changes: &mut Vec<Change>) -> bool {
+    let mut layers: HashSet<PcbLayerId> = board
+        .items()
+        .filter_map(|(_, item)| match item {
+            BoardItem::DrillMap(map) => Some(map.layer),
+            _ => None,
+        })
+        .collect();
+    let mut clashing: Vec<ItemId> = Vec::new();
+    for change in changes.iter() {
+        if let (None, Some(BoardItem::DrillMap(map))) = (&change.before, &change.after)
+            && !layers.insert(map.layer)
+        {
+            clashing.push(change.id);
+        }
+    }
+    if clashing.is_empty() {
+        return false;
+    }
+    for map in clashing {
+        let mut gone = map;
+        loop {
+            changes.retain(|c| c.id != gone);
+            // The pasted group or generator that held it lets it go.
+            let parent = changes.iter_mut().find(|c| {
+                c.before.is_none()
+                    && match &c.after {
+                        Some(BoardItem::Group(g)) => g.members.contains(&gone),
+                        Some(BoardItem::Generator(g)) => g.members.contains(&gone),
+                        _ => false,
+                    }
+            });
+            let Some(parent) = parent else { break };
+            let emptied = match &mut parent.after {
+                Some(BoardItem::Group(g)) => {
+                    g.members.retain(|m| *m != gone);
+                    g.members.is_empty()
+                }
+                Some(BoardItem::Generator(g)) => {
+                    g.members.retain(|m| *m != gone);
+                    false
+                }
+                _ => false,
+            };
+            // `Nested empty groups are saved as dangling member references`.
+            if !emptied {
+                break;
+            }
+            gone = parent.id;
+        }
+    }
+    !changes
+        .iter()
+        .any(|c| c.before.is_none() && c.after.is_some())
 }
 
 /// `pruneItemLayers` as a refusal: an item that doesn't fit the board's layers

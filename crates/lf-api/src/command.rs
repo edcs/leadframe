@@ -537,7 +537,8 @@ pub enum Command {
     /// Every item gets new UUIDs; nets are matched by name, and a net the board lacks is added;
     /// zone names are made unique; footprints lose their paths. `references` is `"unique"`
     /// (default: a reference the board has takes the next free number), `"keep"` or `"remove"`
-    /// (`REF**`); `clear_nets` pastes without nets, as Paste Special does. Gives the new
+    /// (`REF**`); `clear_nets` pastes without nets, as Paste Special does. A drill map on a
+    /// layer that has one is left out, and a paste left empty changes nothing. Gives the new
     /// items' UUIDs in `added`. Errors: `invalid_argument` (text that isn't KiCad's clipboard,
     /// an item on a layer the board lacks), `unsupported`, `revision_mismatch`.
     Paste {
