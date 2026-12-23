@@ -31,8 +31,10 @@ const H1_NPTH: &str = "00000000-0000-4000-8000-000000000012";
 const H1_SMD: &str = "00000000-0000-4000-8000-000000000015";
 const H2_PTH: &str = "00000000-0000-4000-8000-000000000021";
 
-/// A fresh copy of the fixture board and its project (current track width 0.3 mm, via 0.9 mm
-/// with a 0.45 mm drill, microvia 0.35 mm with a 0.15 mm drill), opened.
+/// A fresh copy of the fixture board and its project, opened. The Default class (the current
+/// sizes) has 0.3 mm tracks and 0.9 mm vias with a 0.45 mm drill; net A, which every track and
+/// via is on, is in the Power class, with 0.5 mm tracks, 1.2 mm vias with a 0.6 mm drill and
+/// 0.45 mm microvias with a 0.2 mm drill.
 fn opened(name: &str) -> Workspace {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -226,8 +228,9 @@ fn unused_pads_on_selected_footprints() {
     assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
 }
 
-/// Tracks and arcs take the current track width, vias the current via size and drill, and a
-/// microvia its net class's microvia size. Other items are listed in `skipped`; a locked track
+/// Tracks and arcs take the current track width, vias the current via size and drill (the
+/// Default class's, not their own net's Power class's), and a microvia its own net class's
+/// microvia size. Other items are listed in `skipped`; a locked track
 /// refuses the call until `include_locked`, as Override locks.
 #[test]
 fn change_track_width_takes_the_current_width() {
@@ -253,7 +256,11 @@ fn change_track_width_takes_the_current_width() {
         assert_eq!(width(&ws, uuid), 300_000, "{uuid}");
     }
     assert_eq!(via_size(&ws, VIA), (900_000, 450_000));
-    assert_eq!(via_size(&ws, MICROVIA), (350_000, 150_000));
+    assert_eq!(
+        via_size(&ws, MICROVIA),
+        (450_000, 200_000),
+        "Power's microvia size"
+    );
     if let BoardItem::Via(v) = item(&ws, VIA) {
         assert_eq!(v.padstack.mode(), PadstackMode::Normal);
     }
@@ -300,6 +307,35 @@ fn change_track_layer_next_and_back() {
     for uuid in [TRACK_F, TRACK_IN1, ARC_B] {
         assert_eq!(layer(&ws, uuid), PcbLayerId::B_CU, "{uuid}");
     }
+    // The inner layers in stack order: In1.Cu, In2.Cu, then B.Cu.
+    run(
+        &mut ws,
+        json!({"command": "change_track_layer", "ids": [TRACK_IN1], "direction": "next"}),
+    )
+    .unwrap();
+    assert_eq!(
+        layer(&ws, TRACK_IN1),
+        PcbLayerId::F_CU,
+        "B.Cu wraps to F.Cu"
+    );
+    for expected in [PcbLayerId::IN1_CU, PcbLayerId(6), PcbLayerId::B_CU] {
+        run(
+            &mut ws,
+            json!({"command": "change_track_layer", "ids": [TRACK_IN1], "direction": "next"}),
+        )
+        .unwrap();
+        assert_eq!(layer(&ws, TRACK_IN1), expected);
+    }
+    run(
+        &mut ws,
+        json!({"command": "change_track_layer", "ids": [TRACK_IN1], "direction": "previous"}),
+    )
+    .unwrap();
+    assert_eq!(
+        layer(&ws, TRACK_IN1),
+        PcbLayerId(6),
+        "B.Cu's previous is In2.Cu"
+    );
     // B.Cu's next wraps to F.Cu.
     run(
         &mut ws,
