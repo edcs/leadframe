@@ -137,3 +137,36 @@ pastes are lined up on R302's position rather than on the origin.
 - **Compare:** the whole file, but for the pasted items' UUIDs. The pasted footprint is R22, the
   first number after R21 that the board doesn't have, and neither its pads nor the track has a
   net.
+
+## Edit tracks and vias to set values
+
+Edit Track & Via Properties opens a dialog, so `edit_tracks_and_vias` has no pair. The dialog
+offers only the board's predefined sizes, so the values here are ones the QA board's project
+lists.
+
+- **Board:** `vendor/kicad/qa/data/pcbnew/issue18878.kicad_pcb`
+- **In KiCad:** Edit > Edit Track & Via Properties... Under Scope, leave Tracks and Vias (and
+  all four via types) ticked. Under Filter Items, tick "Filter items by net:" and pick
+  `SPI1_MOSI`; leave the other filters unticked. Under Action, select "Set to specified
+  values:", set Track width to 0.3 mm and Via size to 0.8 mm with a 0.4 mm drill, and leave
+  Layer, Via annular rings and Via protection features on "-- leave unchanged --". Press "Apply
+  and Close".
+- **Save as:** `after-values.kicad_pcb`
+- **Leadframe:**
+  `{"command": "edit_tracks_and_vias", "filter": {"net": "SPI1_MOSI"}, "set": {"track_width": 0.3, "via_size": 0.8, "via_drill": 0.4}}`
+- **Compare:** the whole file. The net's tracks become 0.3 mm wide and its two vias 0.8 mm
+  with a 0.4 mm drill; nothing else changes.
+
+## Edit tracks and vias to net class values
+
+- **Board:** `vendor/kicad/qa/data/pcbnew/issue18878.kicad_pcb`
+- **In KiCad:** Edit > Edit Track & Via Properties... Leave Scope as it opens, with everything
+  ticked. Under Filter Items, tick only "Filter items by layer:" and pick B.Cu (untick "Filter
+  items by net:" if an earlier check left it ticked). Under Action, select "Set to net class /
+  custom rule values". Press "Apply and Close".
+- **Save as:** `after-net-class.kicad_pcb`
+- **Leadframe:**
+  `{"command": "edit_tracks_and_vias", "filter": {"layer": "B.Cu"}, "set": "net_class"}`
+- **Compare:** the whole file. Every B.Cu track becomes 0.15 mm wide: `netclass_01` and
+  `netclass_02` set no width, so their nets take the `Default` class's. Every via starts on
+  F.Cu, so the layer filter leaves the vias as they are.

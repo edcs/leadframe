@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "ItemSummary": {
+      "description": "A changed top-level item, in brief.",
+      "properties": {
+        "deleted": {
+          "description": "True when the change removed the item.",
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "position_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointMm"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rotation_deg": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "deleted"
+      ],
+      "type": "object"
+    },
+    "PointMm": {
+      "description": "A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `edit_tracks_and_vias`.",
+  "properties": {
+    "changed": {
+      "description": "The tracks, arcs and vias that changed, with those whose net the change spread through copper.",
+      "items": {
+        "$ref": "#/$defs/ItemSummary"
+      },
+      "type": "array"
+    },
+    "revision": {
+      "description": "The board's revision afterwards. A call that changes nothing leaves it as it was.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "skipped": {
+      "description": "The UUIDs of the locked items the edit would have changed and left alone, in the board's order. Empty with `include_locked`.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "revision",
+    "changed",
+    "skipped"
+  ],
+  "title": "EditTracksAndViasResult",
+  "type": "object"
+}

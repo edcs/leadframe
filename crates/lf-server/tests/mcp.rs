@@ -345,8 +345,11 @@ async fn grouped_commands_are_not_their_own_tools() {
     ] {
         assert!(!names.iter().any(|n| n == action), "{action} is listed");
     }
-    // A group with no actions yet isn't listed.
-    assert!(!names.iter().any(|n| n == "board_tools"), "{names:?}");
+    assert!(names.iter().any(|n| n == "board_tools"), "{names:?}");
+    assert!(
+        !names.iter().any(|n| n == "edit_tracks_and_vias"),
+        "{names:?}"
+    );
     let reply = mcp
         .rpc(
             "tools/call",
@@ -444,6 +447,39 @@ async fn clipboard_copies_and_pastes() {
     let content = &pasted["structuredContent"];
     assert_eq!(content["revision"], 1, "{content}");
     assert_eq!(content["added"].as_array().unwrap().len(), 1, "{content}");
+    server.shutdown().await;
+}
+
+/// `board_tools` runs `edit_tracks_and_vias`.
+#[tokio::test]
+async fn board_tools_edits_tracks_and_vias() {
+    let dir = scratch("board_tools_edits_tracks_and_vias");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::connect(server.local_addr(), "t").await;
+    let opened = mcp.call("open_board", json!({"path": BOARD})).await;
+    assert_eq!(opened["isError"], false, "{opened}");
+    let edited = mcp
+        .call(
+            "board_tools",
+            json!({"action": "edit_tracks_and_vias", "filter": {"net": "VCC", "vias": false},
+                   "set": {"track_width": 0.9}}),
+        )
+        .await;
+    assert_eq!(edited["isError"], false, "{edited}");
+    let content = &edited["structuredContent"];
+    assert_eq!(content["revision"], 1, "{content}");
+    assert!(
+        !content["changed"].as_array().unwrap().is_empty(),
+        "{content}"
+    );
+    assert_eq!(content["skipped"], json!([]), "{content}");
+    let refused = mcp
+        .call(
+            "board_tools",
+            json!({"action": "edit_tracks_and_vias", "set": {"track_width": 0.9}, "ids": []}),
+        )
+        .await;
+    assert_eq!(refused["isError"], true, "{refused}");
     server.shutdown().await;
 }
 
@@ -679,7 +715,7 @@ async fn the_bridge_relays_initialize_and_tools_list() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "leadframe");
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 28);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 29);
     assert_eq!(lines[2]["result"]["isError"], false);
 
     // A server that isn't there gives the client an error for its request, not silence.

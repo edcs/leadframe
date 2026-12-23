@@ -473,6 +473,20 @@ export type BatchStep = {
    * Y in millimetres, in the request's frame.
    */
   y: number;
+} | {
+  command: "edit_tracks_and_vias";
+  /**
+   * Which tracks, arcs and vias to edit. Left out, all of them.
+   */
+  filter?: TrackFilter;
+  /**
+   * Edit locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"net_class"`, or the values to set.
+   */
+  set: TrackEdit;
 };
 
 /**
@@ -658,7 +672,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | CopyItemsCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | CopyItemsCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -929,6 +943,51 @@ export type DuplicateItemsResult = {
 export type EdgeShape = {
   geometry: Geometry;
   id: string;
+};
+
+/**
+ * Edit tracks, arcs and vias across the board as KiCad's Edit Track & Via Properties dialog does. `filter` picks them (all by default); `set` is `"net_class"` (each takes its net class's width, or via diameter and drill, never below the board's minimums) or values: `track_width`, `layer` (tracks and arcs), `via_size` and `via_drill` (vias; a microvia takes its class's microvia size). Lengths are millimetres. Locked items are left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument` (a net, class or layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type EditTracksAndViasCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "edit_tracks_and_vias";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Which tracks, arcs and vias to edit. Left out, all of them.
+   */
+  filter?: TrackFilter;
+  /**
+   * Edit locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"net_class"`, or the values to set.
+   */
+  set: TrackEdit;
+};
+
+/**
+ * The result of `edit_tracks_and_vias`.
+ */
+export type EditTracksAndViasResult = {
+  /**
+   * The tracks, arcs and vias that changed, with those whose net the change spread through copper.
+   */
+  changed: ItemSummary[];
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The UUIDs of the locked items the edit would have changed and left alone, in the board's order. Empty with `include_locked`.
+   */
+  skipped: string[];
 };
 
 /**
@@ -1480,6 +1539,20 @@ export type Envelope = ({
    * Where the copy's origin goes: Y in millimetres, in the request's frame.
    */
   y: number;
+} | {
+  command: "edit_tracks_and_vias";
+  /**
+   * Which tracks, arcs and vias to edit. Left out, all of them.
+   */
+  filter?: TrackFilter;
+  /**
+   * Edit locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"net_class"`, or the values to set.
+   */
+  set: TrackEdit;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -2474,6 +2547,11 @@ export type Mutation = {
 export type NamedOrigin = "page" | "aux" | "grid";
 
 /**
+ * `"net_class"`.
+ */
+export type NetClassValues = "net_class";
+
+/**
  * One net.
  */
 export type NetInfo = {
@@ -3291,6 +3369,87 @@ export type SwapPositionsCommand = {
    * Swap locked items too. Default false.
    */
   include_locked?: boolean | null;
+};
+
+/**
+ * What `edit_tracks_and_vias` sets: `"net_class"` or values.
+ */
+export type TrackEdit = NetClassValues | TrackValues;
+
+/**
+ * The scope and filters of `edit_tracks_and_vias`, as the dialog's: every filter given must hold.
+ */
+export type TrackFilter = {
+  /**
+   * Blind vias. Default `vias`.
+   */
+  blind_vias?: boolean | null;
+  /**
+   * Buried vias. Default `vias`.
+   */
+  buried_vias?: boolean | null;
+  /**
+   * Items on this copper layer, such as `B.Cu`; a via's layer is its start layer.
+   */
+  layer?: string | null;
+  /**
+   * Microvias. Default `vias`.
+   */
+  microvias?: boolean | null;
+  /**
+   * Items on this net, by name; `""` is no net.
+   */
+  net?: string | null;
+  /**
+   * Items whose net has this net class among its classes.
+   */
+  net_class?: string | null;
+  /**
+   * Only these items and the members of these groups: UUIDs or footprint references.
+   */
+  selected_items?: string[] | null;
+  /**
+   * Through vias. Default `vias`.
+   */
+  through_vias?: boolean | null;
+  /**
+   * Tracks and arcs this wide, in millimetres.
+   */
+  track_width?: number | null;
+  /**
+   * Tracks and arcs. Default true.
+   */
+  tracks?: boolean | null;
+  /**
+   * Vias of this diameter, in millimetres.
+   */
+  via_diameter?: number | null;
+  /**
+   * Vias of every type: the default of the four below. Default true.
+   */
+  vias?: boolean | null;
+};
+
+/**
+ * The dialog's "Set to specified values".
+ */
+export type TrackValues = {
+  /**
+   * The copper layer tracks and arcs go to, such as `F.Cu`.
+   */
+  layer?: string | null;
+  /**
+   * The width of tracks and arcs, in millimetres.
+   */
+  track_width?: number | null;
+  /**
+   * The drill of vias, in millimetres, with `via_size`. Left out, each keeps its drill.
+   */
+  via_drill?: number | null;
+  /**
+   * The diameter of vias, in millimetres. A microvia takes its net class's microvia diameter and drill instead.
+   */
+  via_size?: number | null;
 };
 
 /**

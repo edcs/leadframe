@@ -1,0 +1,204 @@
+{
+  "$defs": {
+    "NetClassValues": {
+      "description": "`\"net_class\"`.",
+      "enum": [
+        "net_class"
+      ],
+      "type": "string"
+    },
+    "TrackEdit": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NetClassValues",
+          "description": "`\"net_class\"`: the net class / custom rule values."
+        },
+        {
+          "$ref": "#/$defs/TrackValues",
+          "description": "The values to set; one left out stays as it is."
+        }
+      ],
+      "description": "What `edit_tracks_and_vias` sets: `\"net_class\"` or values."
+    },
+    "TrackFilter": {
+      "additionalProperties": false,
+      "description": "The scope and filters of `edit_tracks_and_vias`, as the dialog's: every filter given must hold.",
+      "properties": {
+        "blind_vias": {
+          "description": "Blind vias. Default `vias`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "buried_vias": {
+          "description": "Buried vias. Default `vias`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "layer": {
+          "description": "Items on this copper layer, such as `B.Cu`; a via's layer is its start layer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "microvias": {
+          "description": "Microvias. Default `vias`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "net": {
+          "description": "Items on this net, by name; `\"\"` is no net.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "net_class": {
+          "description": "Items whose net has this net class among its classes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selected_items": {
+          "description": "Only these items and the members of these groups: UUIDs or footprint references.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "through_vias": {
+          "description": "Through vias. Default `vias`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "track_width": {
+          "description": "Tracks and arcs this wide, in millimetres.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tracks": {
+          "description": "Tracks and arcs. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "via_diameter": {
+          "description": "Vias of this diameter, in millimetres.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "vias": {
+          "description": "Vias of every type: the default of the four below. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "TrackValues": {
+      "additionalProperties": false,
+      "description": "The dialog's \"Set to specified values\".",
+      "properties": {
+        "layer": {
+          "description": "The copper layer tracks and arcs go to, such as `F.Cu`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "track_width": {
+          "description": "The width of tracks and arcs, in millimetres.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "via_drill": {
+          "description": "The drill of vias, in millimetres, with `via_size`. Left out, each keeps its drill.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "via_size": {
+          "description": "The diameter of vias, in millimetres. A microvia takes its net class's microvia diameter and drill instead.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Edit tracks, arcs and vias across the board as KiCad's Edit Track & Via Properties dialog does. `filter` picks them (all by default); `set` is `\"net_class\"` (each takes its net class's width, or via diameter and drill, never below the board's minimums) or values: `track_width`, `layer` (tracks and arcs), `via_size` and `via_drill` (vias; a microvia takes its class's microvia size). Lengths are millimetres. Locked items are left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument` (a net, class or layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "edit_tracks_and_vias",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "filter": {
+      "$ref": "#/$defs/TrackFilter",
+      "default": {},
+      "description": "Which tracks, arcs and vias to edit. Left out, all of them."
+    },
+    "include_locked": {
+      "description": "Edit locked items too. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "set": {
+      "$ref": "#/$defs/TrackEdit",
+      "description": "`\"net_class\"`, or the values to set."
+    }
+  },
+  "required": [
+    "command",
+    "set"
+  ],
+  "title": "edit_tracks_and_vias",
+  "type": "object"
+}

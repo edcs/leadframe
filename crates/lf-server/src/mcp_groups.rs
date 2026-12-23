@@ -92,8 +92,12 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "board_tools",
-        description: "KiCad's board-wide tools.",
-        actions: &[],
+        description: "KiCad's board-wide tools. `action`: `edit_tracks_and_vias` (Edit Track \
+            & Via Properties: `filter` picks tracks, arcs and vias, all by default; `set` is \
+            \"net_class\" or {track_width, layer, via_size, via_drill} in mm; locked items are \
+            left alone and listed in `skipped` unless `include_locked`). Errors: \
+            `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+        actions: &["edit_tracks_and_vias"],
     },
 ];
 
@@ -321,8 +325,22 @@ mod tests {
         assert!(e.message.contains("no action"), "{e:?}");
         let e = command_for("transform_items", &json!({"ids": []})).unwrap_err();
         assert!(e.message.contains("action"), "{e:?}");
-        let e = command_for("board_tools", &json!({"action": "rename_net"})).unwrap_err();
+        let e = command_for("board_tools", &json!({"action": "save"})).unwrap_err();
+        assert!(e.message.contains("no action"), "{e:?}");
+        let e = command_for("no_such_tool", &json!({"action": "save"})).unwrap_err();
         assert!(e.message.contains("no grouped tool"), "{e:?}");
+        let command = command_for(
+            "board_tools",
+            &json!({"action": "edit_tracks_and_vias", "filter": {"net": "GND"}, "set": "net_class"}),
+        )
+        .unwrap();
+        assert_eq!(command.name(), "edit_tracks_and_vias");
+        let e = command_for(
+            "board_tools",
+            &json!({"action": "edit_tracks_and_vias", "set": {"width": 0.2}}),
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("edit_tracks_and_vias:"), "{e:?}");
         let command = command_for(
             "arrange_items",
             &json!({"action": "align_items", "ids": ["U1", "U2"], "to": "top"}),

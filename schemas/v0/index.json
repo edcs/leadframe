@@ -234,6 +234,12 @@
       "name": "paste",
       "result": "results/paste_result.json",
       "schema": "commands/paste.json"
+    },
+    {
+      "description": "Edit tracks, arcs and vias across the board as KiCad's Edit Track & Via Properties dialog does. `filter` picks them (all by default); `set` is `\"net_class\"` (each takes its net class's width, or via diameter and drill, never below the board's minimums) or values: `track_width`, `layer` (tracks and arcs), `via_size` and `via_drill` (vias; a microvia takes its class's microvia size). Lengths are millimetres. Locked items are left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument` (a net, class or layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "edit_tracks_and_vias",
+      "result": "results/edit_tracks_and_vias_result.json",
+      "schema": "commands/edit_tracks_and_vias.json"
     }
   ],
   "envelope": "envelope.json",

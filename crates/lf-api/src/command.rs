@@ -555,6 +555,103 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear_nets: Option<bool>,
     },
+    /// Edit tracks, arcs and vias across the board as KiCad's Edit Track & Via Properties
+    /// dialog does. `filter` picks them (all by default); `set` is `"net_class"` (each takes
+    /// its net class's width, or via diameter and drill, never below the board's minimums) or
+    /// values: `track_width`, `layer` (tracks and arcs), `via_size` and `via_drill` (vias; a
+    /// microvia takes its class's microvia size). Lengths are millimetres. Locked items are
+    /// left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument`
+    /// (a net, class or layer the board lacks, a bad size), `not_found`, `ambiguous_ref`,
+    /// `revision_mismatch`.
+    EditTracksAndVias {
+        /// Which tracks, arcs and vias to edit. Left out, all of them.
+        #[serde(default)]
+        filter: TrackFilter,
+        /// `"net_class"`, or the values to set.
+        set: TrackEdit,
+        /// Edit locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+}
+
+/// The scope and filters of `edit_tracks_and_vias`, as the dialog's: every filter given must
+/// hold.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackFilter {
+    /// Tracks and arcs. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracks: Option<bool>,
+    /// Vias of every type: the default of the four below. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vias: Option<bool>,
+    /// Through vias. Default `vias`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through_vias: Option<bool>,
+    /// Microvias. Default `vias`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microvias: Option<bool>,
+    /// Blind vias. Default `vias`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blind_vias: Option<bool>,
+    /// Buried vias. Default `vias`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buried_vias: Option<bool>,
+    /// Items on this net, by name; `""` is no net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    /// Items whose net has this net class among its classes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_class: Option<String>,
+    /// Items on this copper layer, such as `B.Cu`; a via's layer is its start layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// Tracks and arcs this wide, in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_width: Option<f64>,
+    /// Vias of this diameter, in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_diameter: Option<f64>,
+    /// Only these items and the members of these groups: UUIDs or footprint references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_items: Option<Vec<String>>,
+}
+
+/// What `edit_tracks_and_vias` sets: `"net_class"` or values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum TrackEdit {
+    /// `"net_class"`: the net class / custom rule values.
+    NetClass(NetClassValues),
+    /// The values to set; one left out stays as it is.
+    Values(TrackValues),
+}
+
+/// `"net_class"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NetClassValues {
+    NetClass,
+}
+
+/// The dialog's "Set to specified values".
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackValues {
+    /// The copper layer tracks and arcs go to, such as `F.Cu`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// The width of tracks and arcs, in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_width: Option<f64>,
+    /// The diameter of vias, in millimetres. A microvia takes its net class's microvia
+    /// diameter and drill instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_size: Option<f64>,
+    /// The drill of vias, in millimetres, with `via_size`. Left out, each keeps its drill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_drill: Option<f64>,
 }
 
 /// The point a turn, flip or mirror goes about.
@@ -862,6 +959,7 @@ impl Command {
             Command::JustifyText { .. } => "justify_text",
             Command::CopyItems { .. } => "copy_items",
             Command::Paste { .. } => "paste",
+            Command::EditTracksAndVias { .. } => "edit_tracks_and_vias",
         }
     }
 
@@ -890,6 +988,7 @@ impl Command {
                 | Command::Ungroup { .. }
                 | Command::JustifyText { .. }
                 | Command::Paste { .. }
+                | Command::EditTracksAndVias { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -1169,6 +1268,17 @@ pub enum BatchStep {
         /// Paste without nets. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clear_nets: Option<bool>,
+    },
+    /// As the `edit_tracks_and_vias` command: tracks, arcs and vias edited across the board.
+    EditTracksAndVias {
+        /// Which tracks, arcs and vias to edit. Left out, all of them.
+        #[serde(default)]
+        filter: TrackFilter,
+        /// `"net_class"`, or the values to set.
+        set: TrackEdit,
+        /// Edit locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
     },
 }
 

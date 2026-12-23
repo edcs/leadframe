@@ -321,6 +321,19 @@ pub struct MirrorItemsResult {
     pub frame: Option<Frame>,
 }
 
+/// The result of `edit_tracks_and_vias`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EditTracksAndViasResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The tracks, arcs and vias that changed, with those whose net the change spread through
+    /// copper.
+    pub changed: Vec<ItemSummary>,
+    /// The UUIDs of the locked items the edit would have changed and left alone, in the board's
+    /// order. Empty with `include_locked`.
+    pub skipped: Vec<String>,
+}
+
 /// The result of `duplicate_items`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DuplicateItemsResult {

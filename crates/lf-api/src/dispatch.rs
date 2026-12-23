@@ -41,10 +41,11 @@ use crate::edit::{
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, CopyItemsResult,
-    DuplicateItemsResult, FootprintList, FoundItems, GroupItemsResult, ItemDetail, ItemSummary,
-    LayerInfo, Measured, MirrorItemsResult, Mutation, OpenBoards, OutlineResult, PasteResult,
-    Saved, SetPropertiesResult, Short,
+    DuplicateItemsResult, EditTracksAndViasResult, FootprintList, FoundItems, GroupItemsResult,
+    ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult, Mutation, OpenBoards,
+    OutlineResult, PasteResult, Saved, SetPropertiesResult, Short,
 };
+use crate::tools::{StagedTrackEdit, stage_edit_tracks_and_vias};
 use crate::view;
 
 /// The largest coordinate a board holds, in millimetres: `i32::MAX` nanometres.
@@ -535,6 +536,23 @@ impl Document {
                     added: added.iter().map(ToString::to_string).collect(),
                     nets_added,
                     frame: mutation.frame,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::EditTracksAndVias { .. } => {
+                let StagedTrackEdit { changes, skipped } = stage_edit_tracks_and_vias(
+                    &self.board,
+                    self.inspector(),
+                    self.project.as_ref(),
+                    &command,
+                    &at.resolved,
+                )?;
+                let (mutation, set) =
+                    self.commit("edit_tracks_and_vias", changes, Vec::new(), origin, &at)?;
+                let result = EditTracksAndViasResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    skipped: skipped.iter().map(ToString::to_string).collect(),
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -1037,6 +1055,14 @@ impl Document {
                     .map(|s| (s.changes, Vec::new())),
                 Command::Paste { .. } => stage_paste(&mut self.board, command, &at.resolved)
                     .map(|s| (s.changes, s.nets_added)),
+                Command::EditTracksAndVias { .. } => stage_edit_tracks_and_vias(
+                    &self.board,
+                    self.inspector(),
+                    self.project.as_ref(),
+                    command,
+                    &at.resolved,
+                )
+                .map(|s| (s.changes, Vec::new())),
                 Command::Ungroup { .. } => stage_ungroup(&self.board, command, &at.resolved)
                     .map(|changes| (changes, Vec::new())),
                 Command::JustifyText { .. } => {

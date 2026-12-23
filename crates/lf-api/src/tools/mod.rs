@@ -1,0 +1,10 @@
+// Ported from KiCad: none (a module of KiCad's board-wide tools)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! KiCad's board-wide tools, which work on the whole board rather than on a selection, staged
+//! as changes for one commit.
+
+pub mod global_edit;
+
+pub use global_edit::{StagedTrackEdit, stage_edit_tracks_and_vias};

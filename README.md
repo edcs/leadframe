@@ -69,12 +69,13 @@ An agent changes a board with these commands. Each change is one revision and on
 - `arrange_items` aligns items on an edge or centre, or distributes them evenly, as KiCad's Align and Distribute do. An alignment lines up on a locked item and leaves it in place. It also places items relative to another item or an origin, swaps items' positions and swaps pads' nets, as KiCad's Position Relative To, Swap and Swap Pad Nets do, and justifies text left, centre or right.
 - `group_items` groups items, or ungroups groups, as KiCad's Group and Ungroup do.
 - `clipboard` copies items as the text KiCad's Copy puts on the clipboard, and pastes such text at a point, as KiCad's Paste does. Text copied in KiCad pastes in Leadframe, and the other way round. Pasted items get new UUIDs, nets are matched by name, and references are made unique unless you ask to keep them.
+- `board_tools` runs KiCad's board-wide tools. `edit_tracks_and_vias` sets the width and layer of tracks and the size of vias across the board, picked by net, net class, layer or size, or sets them to their net classes' values, as KiCad's Edit Track & Via Properties does.
 
 `undo` and `redo` take back and replay any of these, whoever made the change. A `batch` puts them together with moves and rotations, so the whole set is one undo step.
 
 A few rules follow KiCad:
 
-- A locked item, or a pad or field of a locked footprint, is refused. Unlock it first, or pass `include_locked: true`.
+- A locked item, or a pad or field of a locked footprint, is refused. Unlock it first, or pass `include_locked: true`. A board-wide tool leaves locked items alone instead and lists them.
 - A net the board doesn't have is refused. Pass `create_nets: true` to add it; undo takes it off again.
 - Nets follow copper after every edit, and zones aren't refilled.
 
