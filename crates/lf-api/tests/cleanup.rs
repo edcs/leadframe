@@ -103,8 +103,8 @@ fn failed_to_clean_regressions() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// `TrackCleanerRegressionTests`: two dry runs list the same items, and the cleanup leaves no
-/// connection missing that wasn't.
+/// `TrackCleanerRegressionTests`: two dry runs list the same items, and the board has no missing
+/// connection after them, as KiCad's DRC check asks. The cleanup itself then leaves none missing.
 #[test]
 fn track_cleaner_regressions() {
     let mut ws = qa("regression-issue4257", "issue4257");
@@ -112,6 +112,8 @@ fn track_cleaner_regressions() {
     let dry = run(&mut ws, cleanup([true; 6], true)).unwrap();
     let again = run(&mut ws, cleanup([true; 6], true)).unwrap();
     assert_eq!(items(&dry), items(&again));
+    let unchanged = run(&mut ws, json!({"command": "list_unconnected"})).unwrap();
+    assert_eq!(unchanged["total"], 0, "{unchanged}");
     let real = run(&mut ws, cleanup([true; 6], false)).unwrap();
     assert!(!items(&real).is_empty(), "{real}");
     let after = run(&mut ws, json!({"command": "list_unconnected"})).unwrap();
@@ -147,6 +149,8 @@ fn dry_run_changes_nothing_and_lists_the_same_items() {
             "{item} is still on the board"
         );
     }
+    // The F.Cu fill around the deleted copper isn't recomputed, only marked stale.
+    assert!(!ws.documents()[0].stale_zones.is_empty());
     let changed = real["changed"].as_array().unwrap();
     assert_eq!(changed.len(), items(&real).len(), "{real}");
     assert!(changed.iter().all(|c| c["deleted"] == true), "{real}");

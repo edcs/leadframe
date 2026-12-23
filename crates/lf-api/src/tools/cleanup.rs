@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tracks_cleaner.cpp (TRACKS_CLEANER::CleanupBoard, filterItem, removeShortingTrackSegments, testTrackEndpointIsNode, deleteDanglingTracks, deleteTracksInPads, cleanup, testMergeCollinearSegments, mergeCollinearSegments, removeItems), pcbnew/dialogs/dialog_cleanup_tracks_and_vias.cpp (DIALOG_CLEANUP_TRACKS_AND_VIAS::doCleanup), pcbnew/dialogs/dialog_cleanup_tracks_and_vias_base.cpp (the options' defaults), pcbnew/cleanup_item.cpp (CLEANUP_ITEM::GetErrorText), pcbnew/connectivity/connectivity_data.cpp (GetConnectedPads, GetConnectedTracks), pcbnew/pcb_track.cpp (PCB_TRACK::IsPointOnEnds, IsNull, ApproxCollinear, TransformShapeToPolygon), pcbnew/pad.cpp (PAD::HitTest with an accuracy), pcbnew/zone.cpp (ZONE::HitTest, HitTestForCorner, HitTestForEdge) @ 717864d
-// Deliberate differences: A merge takes its partners in the board's order, where KiCad compares the tracks' addresses (`candidate < segment`), so the track that stays is the one earlier in the file. The dialog's filters (net, net class, layer, selected items) aren't offered: every track and via is a candidate, as with none ticked. Zones aren't refilled before or after: the stored fills are used, and the commit marks the fills near the cleaned copper stale. There is no polygon clipper, so a track is inside a pad when every corner of its polygon is inside the pad's polygon, where KiCad subtracts the one from the other; a custom pad is tested with its effective shape, and an arc's polygon is the ovals along its cut centre line. When a merge looks for what touches a track's ends, a pad or shape is hit through its effective shape within the accuracy, where KiCad tests the pad's polygon cut inside and its hole. Stacked vias and duplicate tracks are found by their positions, which finds the pairs KiCad's R-tree does, as they coincide. A round of merging that merges nothing ends the merging, where KiCad asks again and gets the same pairs. A via's end isn't set to its start, as a via here has one position. Nets aren't spread between the passes; the commit spreads them once. In a cleanup that changes the board, the tracks a round of the dangling pass deletes leave the board together at the end of the round, and are passed over as deleted until then, which gives the same answers.
+// Deliberate differences: A merge takes its partners in the board's order, where KiCad compares the tracks' addresses (`candidate < segment`), so the track that stays is the one earlier in the file. The dialog's filters (net, net class, layer, selected items) aren't offered: every track and via is a candidate, as with none ticked. Zones aren't refilled before or after: the stored fills are used, and the commit marks the fills near the cleaned copper stale. There is no polygon clipper, so a track is inside a pad when every corner of its polygon is inside the pad's polygon, where KiCad subtracts the one from the other; a custom pad is tested with its effective shape, so a track across the notch of a concave one can be deleted where KiCad keeps it; and an arc's polygon is the ovals along its cut centre line. When a merge looks for what touches a track's ends, a pad or shape is hit through its effective shape within the accuracy, where KiCad tests the pad's polygon cut inside and its hole. Stacked vias and duplicate tracks are found by their positions, which finds the pairs KiCad's R-tree does, as they coincide. A via's end isn't set to its start, as a via here has one position. Nets aren't spread between the passes; the commit spreads them once. In a cleanup that changes the board, the tracks a round of the dangling pass deletes leave the board together at the end of the round, and are passed over as deleted until then, which gives the same answers.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `cleanup_tracks_and_vias`: KiCad's Cleanup Tracks & Vias dialog, which deletes shorting,
@@ -503,6 +503,8 @@ impl Cleaner<'_> {
                     }
                     merged |= self.merge_collinear_segments(&seg1, &seg2);
                 }
+                // Only a safety stop: the first pair of a round always merges, as nothing has
+                // changed since it was found, so KiCad's loop and this one end alike.
                 if !merged {
                     break;
                 }
@@ -815,6 +817,8 @@ fn inside_pad(
     );
     match polygon {
         PadPolygon::Convex(outline) => corners.iter().all(|p| inside_convex(&outline, *p)),
+        // Corners inside a concave shape don't put the edges inside: a track across a custom
+        // pad's notch can pass here where KiCad's subtraction keeps it.
         PadPolygon::Custom { .. } => {
             let Some(shape) = effective_shape(board, pad_item, fp, layer, Flash::Always) else {
                 return false;
