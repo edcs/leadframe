@@ -75,7 +75,7 @@ An agent changes a board with these commands. Each change is one revision and on
 
 A few rules follow KiCad:
 
-- A locked item, or a pad or field of a locked footprint, is refused. Unlock it first, or pass `include_locked: true`. A board-wide tool leaves locked items alone instead and lists them. Renaming or deleting a net changes locked items too, as KiCad's net inspector does.
+- A locked item, or a pad or field of a locked footprint, is refused. Unlock it first, or pass `include_locked: true`. A board-wide tool leaves locked items alone instead and lists them. Renaming a net renames it on locked items too, as KiCad's net inspector does.
 - A net the board doesn't have is refused. Pass `create_nets: true` to add it; undo takes it off again.
 - Nets follow copper after every edit, and zones aren't refilled.
 

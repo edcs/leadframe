@@ -586,6 +586,10 @@ export type BatchStep = {
 } | {
   command: "delete_net";
   /**
+   * Change locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
    * The net's name.
    */
   net: string;
@@ -1078,7 +1082,7 @@ export type DeleteItemsCommand = {
 };
 
 /**
- * Delete a net, as KiCad's net inspector does: every item on it, locked ones too, is left on no net, and the net goes. Errors: `not_found`, `revision_mismatch`.
+ * Delete a net, as KiCad's net inspector does: every item on it is left on no net, and the net goes. A locked item on the net refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `revision_mismatch`.
  */
 export type DeleteNetCommand = {
   /**
@@ -1090,6 +1094,10 @@ export type DeleteNetCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
   /**
    * The net's name.
    */
@@ -1994,6 +2002,10 @@ export type Envelope = ({
   net: string;
 } | {
   command: "delete_net";
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
   /**
    * The net's name.
    */

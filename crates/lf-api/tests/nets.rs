@@ -174,7 +174,7 @@ fn rename_onto_an_existing_name_is_invalid() {
     assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
     assert!(e.message.contains("already in use"), "{e:?}");
     // Its own name is in use too, and an empty one is refused.
-    for name in ["GND", "", "/sheet/"] {
+    for name in ["GND", "", "/sheet/", "A\nB"] {
         let e = run(
             &mut ws,
             json!({"command": "rename_net", "net": "GND", "name": name}),
@@ -203,7 +203,11 @@ fn rename_onto_an_existing_name_is_invalid() {
 fn delete_net_leaves_items_unconnected() {
     let mut ws = opened("delete_net_leaves_items_unconnected");
     let nets = net_names(&ws);
-    let result = run(&mut ws, json!({"command": "delete_net", "net": "GND"})).unwrap();
+    let result = run(
+        &mut ws,
+        json!({"command": "delete_net", "net": "GND", "include_locked": true}),
+    )
+    .unwrap();
     assert_eq!(result["revision"], 1, "{result}");
     assert_eq!(
         changed_ids(&result),
@@ -241,6 +245,50 @@ fn delete_net_leaves_items_unconnected() {
     assert_eq!(spare.net_chain, "CH");
 }
 
+/// A locked item on the net refuses a delete unless `include_locked`, and nothing changes.
+#[test]
+fn delete_net_refuses_a_locked_item() {
+    let mut ws = opened("delete_net_refuses_a_locked_item");
+    let e = run(&mut ws, json!({"command": "delete_net", "net": "GND"})).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    assert!(
+        e.message.contains(GND_TRACK) && e.message.contains("include_locked"),
+        "{e:?}"
+    );
+    assert_eq!(revision(&ws), 0);
+    assert_eq!(net_of(&ws, GND_VIA).as_deref(), Some("GND"));
+    // A pad of a locked footprint is locked as KiCad judges it.
+    let e = run(&mut ws, json!({"command": "delete_net", "net": "VCC"})).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    run(
+        &mut ws,
+        json!({"command": "delete_net", "net": "VCC", "include_locked": true}),
+    )
+    .unwrap();
+    assert!(!net_names(&ws).contains(&"VCC".to_string()));
+}
+
+/// A batch that deleted a net from the middle of the list and then failed leaves the list
+/// exactly as it was, so the clients' net numbers still match the server's.
+#[test]
+fn a_failed_batch_keeps_the_net_order() {
+    let mut ws = opened("a_failed_batch_keeps_the_net_order");
+    let nets = net_names(&ws);
+    assert!(nets.iter().position(|n| n == "GND") < Some(nets.len() - 1));
+    let e = run(
+        &mut ws,
+        json!({"command": "batch", "commands": [
+            {"command": "delete_net", "net": "GND", "include_locked": true},
+            {"command": "rename_net", "net": "NOPE", "name": "X"},
+        ]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::BatchFailed, "{e:?}");
+    assert_eq!(net_names(&ws), nets);
+    assert_eq!(net_of(&ws, GND_VIA).as_deref(), Some("GND"));
+    assert_eq!(revision(&ws), 0);
+}
+
 #[test]
 fn net_commands_go_in_a_batch() {
     let mut ws = opened("net_commands_go_in_a_batch");
@@ -249,7 +297,7 @@ fn net_commands_go_in_a_batch() {
         &mut ws,
         json!({"command": "batch", "commands": [
             {"command": "rename_net", "net": "SIG", "name": "DATA"},
-            {"command": "delete_net", "net": "GND"},
+            {"command": "delete_net", "net": "GND", "include_locked": true},
             {"command": "set_properties", "ids": [GND_VIA], "properties": {"Net": "DATA"}},
         ]}),
     )
@@ -275,7 +323,7 @@ fn net_commands_go_in_a_batch() {
     let e = run(
         &mut ws,
         json!({"command": "batch", "commands": [
-            {"command": "delete_net", "net": "GND"},
+            {"command": "delete_net", "net": "GND", "include_locked": true},
             {"command": "rename_net", "net": "SIG", "name": "GND"},
         ]}),
     )
@@ -283,6 +331,14 @@ fn net_commands_go_in_a_batch() {
     assert_eq!(e.code, ErrorCode::BatchFailed, "{e:?}");
     assert_eq!(e.failed_index, Some(1), "{e:?}");
     assert_eq!(revision(&ws), 2);
+    // Without `include_locked`, the locked GND track refuses the step.
+    let e = run(
+        &mut ws,
+        json!({"command": "batch", "commands": [{"command": "delete_net", "net": "GND"}]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::BatchFailed, "{e:?}");
+    assert!(e.message.contains(GND_TRACK), "{e:?}");
     assert_eq!(net_of(&ws, GND_VIA).as_deref(), Some("GND"));
 }
 
@@ -317,8 +373,10 @@ fn stitch_net(ws: &Workspace, key: &str) -> Option<String> {
     }
 }
 
-/// A via stitching area holds its nets by net, so a rename reaches it, as KiCad writes the
-/// bound net's name; after a delete it keeps the name it had.
+/// A rename reaches a via stitching area's net names, so it goes on stitching its net. KiCad
+/// reaches them only once the area's net binding was set in the session, so on a board just
+/// opened its file keeps the old name: a listed difference. After a delete the area keeps the
+/// name it had, as in KiCad.
 #[test]
 fn via_stitching_follows_a_rename() {
     let mut ws = opened_via_stitch("via_stitching_follows_a_rename");

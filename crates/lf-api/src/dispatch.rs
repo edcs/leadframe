@@ -687,7 +687,7 @@ impl Document {
                     changes,
                     renamed,
                     removed,
-                } = stage_net_command(&self.board, &command)?;
+                } = stage_net_command(&self.board, &command, &at.resolved)?;
                 let nets = NetListChange {
                     added: Vec::new(),
                     renamed,
@@ -1200,9 +1200,12 @@ impl Document {
         // and adds nets before its items change and deletes them after, so no two steps may
         // touch a net of the same name.
         let mut touched: HashSet<String> = HashSet::new();
+        // Taking a step off puts a net it deleted back at the end of the list, so the list as
+        // it was is put back whole once every step is off.
+        let nets = self.board.nets.clone();
         for (index, command) in commands.iter().enumerate() {
             let step = if is_net_command(command) {
-                stage_net_command(&self.board, command).map(|s| {
+                stage_net_command(&self.board, command, &at.resolved).map(|s| {
                     let nets = NetListChange {
                         added: Vec::new(),
                         renamed: s.renamed,
@@ -1245,7 +1248,7 @@ impl Document {
                 }
             }
         }
-        self.unstage_batch(applied, failure)
+        self.unstage_batch(applied, failure, nets)
     }
 
     /// The changes and new nets of one step of a batch that isn't a net command. `first` is
@@ -1370,6 +1373,7 @@ impl Document {
         &mut self,
         applied: Vec<Commit>,
         failure: Option<ApiError>,
+        nets: Vec<lf_board::NetInfo>,
     ) -> Result<(Vec<Change>, NetListChange), ApiError> {
         // Back to the board as it was, whatever happened: every step is tried, so one that
         // won't come off doesn't leave the others on.
@@ -1390,6 +1394,7 @@ impl Document {
                 stuck.join("; ")
             )));
         }
+        self.board.nets = nets;
         if let Some(e) = failure {
             return Err(e);
         }

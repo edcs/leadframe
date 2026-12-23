@@ -278,7 +278,7 @@
       "schema": "commands/rename_net.json"
     },
     {
-      "description": "Delete a net, as KiCad's net inspector does: every item on it, locked ones too, is left on no net, and the net goes. Errors: `not_found`, `revision_mismatch`.",
+      "description": "Delete a net, as KiCad's net inspector does: every item on it is left on no net, and the net goes. A locked item on the net refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `revision_mismatch`.",
       "name": "delete_net",
       "result": "results/mutation.json",
       "schema": "commands/delete_net.json"

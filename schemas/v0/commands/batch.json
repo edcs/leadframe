@@ -1052,6 +1052,13 @@
               "const": "delete_net",
               "type": "string"
             },
+            "include_locked": {
+              "description": "Change locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "net": {
               "description": "The net's name.",
               "type": "string"

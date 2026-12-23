@@ -247,7 +247,8 @@ The board's project puts GND in the GND class by name.
 
 - **Board:** `vendor/kicad/qa/data/pcbnew/creepage/creepage.kicad_pcb`
 - **In KiCad:** first save the board unchanged as `before-nets.kicad_pcb`. View > Panels > Net
-  Inspector. In the panel, right-click GND > Rename Selected Net..., type `AGND` and press OK.
+  Inspector. In the panel, right-click GND > Rename Selected Net..., replace the `GND` it
+  shows with `AGND` and press OK.
 - **Save as:** `after-rename.kicad_pcb`
 - **Leadframe:** `{"command": "rename_net", "net": "GND", "name": "AGND"}`
 - **Compare:** the whole board file. C1's and R2's GND pads and the GND tracks name AGND. The
@@ -260,7 +261,7 @@ The board's project puts GND in the GND class by name.
 - **Board:** `vendor/kicad/qa/data/pcbnew/creepage/creepage.kicad_pcb`, a fresh copy.
 - **In KiCad:** first save the board unchanged as `before-nets.kicad_pcb`. View > Panels > Net
   Inspector. In the panel, right-click `Net-(R1-Pad2)` > Delete Selected Net. KiCad asks
-  "Net 'Net-(R1-Pad2)' is in use. Delete anyway?": press Yes.
+  "Net 'Net-(R1-Pad2)' is in use.  Delete anyway?" (two spaces): press Yes.
 - **Save as:** `after-delete.kicad_pcb`
 - **Leadframe:** `{"command": "delete_net", "net": "Net-(R1-Pad2)"}`
 - **Compare:** the whole board file. Pad 2 of R1 and of R2 and the net's two tracks are on no

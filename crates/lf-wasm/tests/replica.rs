@@ -2042,8 +2042,10 @@ fn a_renamed_and_deleted_net_reaches_the_replica() {
     .unwrap();
     assert!(net_names(pair.replica.board()).contains(&"/DATA".to_string()));
     check(&pair, "after a rename");
-    pair.edit(net_command(json!({"command": "delete_net", "net": "GND"})))
-        .unwrap();
+    pair.edit(net_command(
+        json!({"command": "delete_net", "net": "GND", "include_locked": true}),
+    ))
+    .unwrap();
     assert!(!net_names(pair.replica.board()).contains(&"GND".to_string()));
     check(&pair, "after a delete");
     let (pad, _) = two_pads(&pair);
@@ -2060,10 +2062,25 @@ fn a_renamed_and_deleted_net_reaches_the_replica() {
     // Both in one batch.
     pair.edit(net_command(json!({"command": "batch", "commands": [
         {"command": "rename_net", "net": "VCC", "name": "VDD"},
-        {"command": "delete_net", "net": "/CLOCK-RB6"},
+        {"command": "delete_net", "net": "/CLOCK-RB6", "include_locked": true},
     ]})))
     .unwrap();
     check(&pair, "after a batch");
+    // A batch that deletes a net from the middle of the list and then fails changes nothing,
+    // and the next edit still numbers the nets as the replica does.
+    let nets = net_names(&pair.doc().board);
+    assert!(nets.iter().position(|n| n == "/pic_sockets/VCC_PIC") < Some(nets.len() - 1));
+    assert!(
+        pair.edit(net_command(json!({"command": "batch", "commands": [
+            {"command": "delete_net", "net": "/pic_sockets/VCC_PIC", "include_locked": true},
+            {"command": "rename_net", "net": "NO_SUCH_NET", "name": "X"},
+        ]})))
+        .is_none()
+    );
+    assert_eq!(net_names(&pair.doc().board), nets);
+    let (_, second) = two_pads(&pair);
+    pair.edit(new_net(&second, "NET_LATER")).unwrap();
+    check(&pair, "an edit after a failed batch");
 }
 
 /// Two clients, each with its own replica, take turns adding items and changing them. After

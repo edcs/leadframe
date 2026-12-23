@@ -684,11 +684,15 @@ pub enum Command {
         /// Its new name.
         name: String,
     },
-    /// Delete a net, as KiCad's net inspector does: every item on it, locked ones too, is left
-    /// on no net, and the net goes. Errors: `not_found`, `revision_mismatch`.
+    /// Delete a net, as KiCad's net inspector does: every item on it is left on no net, and the
+    /// net goes. A locked item on the net refuses the call unless `include_locked`. Errors:
+    /// `invalid_argument`, `not_found`, `revision_mismatch`.
     DeleteNet {
         /// The net's name.
         net: String,
+        /// Change locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
     },
 }
 
@@ -1598,6 +1602,9 @@ pub enum BatchStep {
     DeleteNet {
         /// The net's name.
         net: String,
+        /// Change locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
     },
 }
 
