@@ -483,6 +483,24 @@ impl Inspector {
             }
         }
 
+        // A group's or generator's layers are its members' (`PCB_GROUP::GetLayerSet`), so a
+        // member that changed, flipped to the other side say, changes the entries of the
+        // groups that hold it, up to the top one. A footprint's own groups go with it.
+        let mut holders = Vec::new();
+        for id in ids.iter().chain(&footprints).chain(&top_level) {
+            let mut at = *id;
+            for _ in 0..MAX_GROUP_DEPTH {
+                let Some(group) = self.group_parent.get(&at).copied() else {
+                    break;
+                };
+                if !self.owners.contains_key(&group) {
+                    holders.push(group);
+                }
+                at = group;
+            }
+        }
+        top_level.extend(holders);
+
         // A drill map's shape is the board outline, so it is measured again when Edge.Cuts
         // change: when what changed was or is on Edge.Cuts. Its marks sit on the holes, so it
         // is placed again when a hole may have changed: a footprint's pads, or a via.
@@ -1815,6 +1833,9 @@ const RANK_GAP: u64 = 1 << 24;
 
 /// Up to this many items leave the order one by one; more are taken out in one pass.
 const FEW: usize = 8;
+
+/// How deep groups nest before the walk up from a member stops, as `item_layers` stops.
+const MAX_GROUP_DEPTH: usize = 64;
 
 /// `FOOTPRINT::Visit`'s order: the footprint's drawings, pads and fields, the footprint, then
 /// The points a footprint's child adds to the footprint's hull, from its prims as

@@ -1029,3 +1029,29 @@ fn a_pad_deleted_alone_leaves_the_engine_and_index_a_fresh_builds() {
     redo(&mut ws);
     assert_fresh(&ws, "R1200.2 deleted again");
 }
+
+/// A group's layers are its members', so a member that changes side changes its group's entry
+/// in the query index: a flip, a layer change and their undo leave the index a fresh build's.
+#[test]
+fn a_member_that_changes_side_changes_its_group() {
+    let mut ws = opened("a_member_that_changes_side_changes_its_group");
+    let grouped = id(GROUPED).to_string();
+    let command = |value: Value| -> Command { serde_json::from_value(value).unwrap() };
+    run(
+        &mut ws,
+        command(serde_json::json!({"command": "flip_items", "ids": [grouped]})),
+    )
+    .unwrap();
+    assert_fresh(&ws, "the grouped track flipped");
+    run(&mut ws, Command::Undo).unwrap();
+    assert_fresh(&ws, "the flip undone");
+    run(
+        &mut ws,
+        command(
+            serde_json::json!({"command": "set_properties", "ids": [grouped],
+                                   "properties": {"Layer": "B.Cu"}}),
+        ),
+    )
+    .unwrap();
+    assert_fresh(&ws, "the grouped track on B.Cu");
+}
