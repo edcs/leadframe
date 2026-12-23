@@ -81,12 +81,29 @@ fn key(ws: &Workspace, reference: &str) -> ItemId {
 /// A footprint's box without its text, as Align and Distribute use it: left, top, right,
 /// bottom in nanometres.
 fn bbox(ws: &Workspace, reference: &str) -> [i64; 4] {
+    item(ws, &key(ws, reference))
+}
+
+/// An item's box as Align and Distribute use it.
+fn item(ws: &Workspace, id: &ItemId) -> [i64; 4] {
     let doc = &ws.documents()[0];
-    let b = doc
-        .inspector()
-        .fresh_bounding_box_without_text(&doc.board, &key(ws, reference))
-        .unwrap();
-    b.map(|v| v as i64)
+    let other = |id: &ItemId| {
+        doc.inspector()
+            .fresh_bounding_box(&doc.board, id)
+            .map(|[x0, y0, x1, y1]| {
+                lf_geom::Box2I::new(
+                    lf_geom::Vector2I::new(x0 as i32, y0 as i32),
+                    lf_geom::Vector2I::new((x1 - x0) as i32, (y1 - y0) as i32),
+                )
+            })
+    };
+    let b = lf_board::item_box::item_box(&doc.board, id, true, &other).unwrap();
+    [
+        i64::from(b.origin.x),
+        i64::from(b.origin.y),
+        i64::from(b.right()),
+        i64::from(b.bottom()),
+    ]
 }
 
 fn boxes(ws: &Workspace) -> Vec<[i64; 4]> {
@@ -483,4 +500,60 @@ fn a_group_holding_a_locked_item_is_refused() {
     )
     .unwrap();
     assert_eq!(result["revision"], 1, "{result}");
+}
+
+/// A pad named with its footprint goes with it, as `FilterCollectorForHierarchy` drops it: C9
+/// stays the fixed last item, as without the pad.
+#[test]
+fn distribute_drops_a_pad_named_with_its_footprint() {
+    let mut with_pad = demo("distribute-pad");
+    run(
+        &mut with_pad,
+        json!({"command": "distribute_items", "ids": ["R10", "C5", "C9", "C9.1"],
+               "by": "horizontal_gaps"}),
+    )
+    .unwrap();
+    let mut without = demo("distribute-no-pad");
+    let c9 = bbox(&without, "C9");
+    run(
+        &mut without,
+        json!({"command": "distribute_items", "ids": ["R10", "C5", "C9"], "by": "horizontal_gaps"}),
+    )
+    .unwrap();
+    assert_eq!(bbox(&with_pad, "C9"), c9);
+    for r in ["R10", "C5", "C9"] {
+        assert_eq!(bbox(&with_pad, r), bbox(&without, r), "{r}");
+    }
+    // A footprint, its pad and one other are two items, too few, as KiCad does nothing.
+    let mut few = demo("distribute-pad-few");
+    let result = run(
+        &mut few,
+        json!({"command": "distribute_items", "ids": ["R10", "C9", "C9.1"], "by": "horizontal_gaps"}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 0, "{result}");
+}
+
+/// A group's box is its members' ported boxes grown by 0.25 mm (`PCB_GROUP::GetBoundingBox`),
+/// a track's with the unit its box adds at the right and bottom.
+#[test]
+fn a_group_holding_a_track_aligns_by_the_ported_track_box() {
+    const GROUP: &str = "a0000000-0000-4000-8000-000000000004";
+    const TRACK: &str = "0a53cf87-4439-45d5-abab-22c3eec00414";
+    let extra = format!(r#"(group "" (uuid "{GROUP}") (members "{TRACK}"))"#);
+    for (to, edge) in [("right", 2), ("bottom", 3)] {
+        let mut ws = demo_with(&format!("align-group-track-{to}"), &extra);
+        run(
+            &mut ws,
+            json!({"command": "align_items", "ids": ["R10", GROUP], "to": to}),
+        )
+        .unwrap();
+        let doc = &ws.documents()[0];
+        let track = lf_board::Kiid::parse(TRACK).unwrap();
+        let tb =
+            lf_board::bounding_box::bounding_box(&doc.board, doc.board.item(&track).unwrap(), None)
+                .unwrap();
+        let group_edge = [tb.origin.x, tb.origin.y, tb.right(), tb.bottom()][edge] as i64 + 250_000;
+        assert_eq!(bbox(&ws, "R10")[edge], group_edge, "{to}");
+    }
 }

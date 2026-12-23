@@ -649,3 +649,27 @@ fn a_tuning_pattern_track_is_refused_when_its_pattern_holds_a_locked_item() {
     );
     assert!(same(board(&ws), &before), "nothing moves");
 }
+
+/// A pad named with its footprint goes with it (`FilterCollectorForHierarchy`): the footprint
+/// moves once, where the pad alone is refused.
+#[test]
+fn a_pad_named_with_its_footprint_goes_with_it() {
+    let mut ws = demo("move-pad-with-footprint");
+    let before = position(&footprint(&mut ws, "C9"));
+    run(
+        &mut ws,
+        json!({"command": "move_items", "ids": ["C9", "C9.1"], "dx": 1, "dy": 0}),
+    )
+    .unwrap();
+    let after = position(&footprint(&mut ws, "C9"));
+    assert!(
+        (after.0 - before.0 - 1.0).abs() < 1e-9 && after.1 == before.1,
+        "{after:?}"
+    );
+    let e = run(
+        &mut ws,
+        json!({"command": "move_items", "ids": ["C9.1"], "dx": 1, "dy": 0}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+}

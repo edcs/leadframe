@@ -606,3 +606,21 @@ fn zones_in_a_duplicated_group_are_named_as_kicad_names_them() {
     assert_eq!(in_group, ["Pour_1", "Pour_1"]);
     assert_eq!(name(&copies[1]), "Pour_2");
 }
+
+/// A footprint's field named with its footprint goes with it (`FilterCollectorForHierarchy`):
+/// one copy, nothing refused.
+#[test]
+fn a_field_named_with_its_footprint_goes_with_it() {
+    let mut ws = demo("duplicate-field-with-footprint");
+    let fp = footprint_key(board(&ws), "C9");
+    let Some(BoardItem::Footprint(c9)) = board(&ws).item(&fp) else {
+        panic!("no C9");
+    };
+    let field = c9.fields[0].to_string();
+    let result = run(
+        &mut ws,
+        json!({"command": "duplicate_items", "ids": ["C9", field]}),
+    )
+    .unwrap();
+    assert_eq!(added(&result).len(), 1, "{result}");
+}

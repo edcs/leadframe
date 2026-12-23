@@ -1091,19 +1091,6 @@ impl Inspector {
         scratch.fresh_box(board, &page, id, &mut seen)
     }
 
-    /// [`Inspector::fresh_bounding_box`], but a footprint's box leaves out its text, as
-    /// `FOOTPRINT::GetBoundingBox( false )` does: no fields or texts, and no drawings on the
-    /// user comment, drawing and eco layers.
-    pub fn fresh_bounding_box_without_text(&self, board: &Board, id: &ItemId) -> Option<[f64; 4]> {
-        let Some(BoardItem::Footprint(fp)) = board.item(id) else {
-            return self.fresh_bounding_box(board, id);
-        };
-        let mut scratch = self.scratch();
-        let page = page_frame(board);
-        scratch.compute_footprint(board, &page, id, fp, None);
-        scratch.footprints.get(id).map(|c| c.bbox_no_text)
-    }
-
     /// An empty index sharing this one's settings, to work boxes out in.
     fn scratch(&self) -> Inspector {
         Inspector {
