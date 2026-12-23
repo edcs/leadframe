@@ -678,13 +678,6 @@
               },
               "type": "array"
             },
-            "include_locked": {
-              "description": "No effect: locked items are grouped anyway.",
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "name": {
               "description": "The new group's name.",
               "type": [
@@ -714,7 +707,7 @@
               "type": "array"
             },
             "include_locked": {
-              "description": "No effect: locked groups ungroup anyway.",
+              "description": "Ungroup locked groups. Default false.",
               "type": [
                 "boolean",
                 "null"

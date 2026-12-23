@@ -74,8 +74,8 @@ pub const GROUPS: &[ToolGroup] = &[
         name: "group_items",
         description: "Group or ungroup items as KiCad does. `action`: `group_items` (`ids`, \
             `name`; a grouped item stands for its top group; gives `group`, the new UUID) or \
-            `ungroup` (`ids`: groups, by UUID or name). Errors: `invalid_argument`, \
-            `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+            `ungroup` (`ids`: groups, by UUID or name; a locked one needs `include_locked`). \
+            Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
         actions: &["group_items", "ungroup"],
     },
     ToolGroup {

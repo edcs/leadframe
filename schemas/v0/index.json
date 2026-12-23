@@ -212,7 +212,7 @@
       "schema": "commands/group_items.json"
     },
     {
-      "description": "Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of any group. A locked group ungroups too. Errors: `invalid_argument` (not a group, a name several groups have), `not_found`, `revision_mismatch`.",
+      "description": "Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of any group. A locked group is refused unless `include_locked`. Errors: `invalid_argument` (not a group, a locked group, a name several groups have), `not_found`, `revision_mismatch`.",
       "name": "ungroup",
       "result": "results/mutation.json",
       "schema": "commands/ungroup.json"

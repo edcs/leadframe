@@ -482,7 +482,7 @@ impl Document {
                 Ok((to_json(&result)?, set))
             }
             command @ Command::Ungroup { .. } => {
-                let changes = stage_ungroup(&self.board, &command)?;
+                let changes = stage_ungroup(&self.board, &command, &at.resolved)?;
                 let (mutation, set) = self.commit("ungroup", changes, Vec::new(), origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
@@ -1002,9 +1002,8 @@ impl Document {
                 }
                 Command::GroupItems { .. } => stage_group_items(&self.board, command, &at.resolved)
                     .map(|s| (s.changes, Vec::new())),
-                Command::Ungroup { .. } => {
-                    stage_ungroup(&self.board, command).map(|changes| (changes, Vec::new()))
-                }
+                Command::Ungroup { .. } => stage_ungroup(&self.board, command, &at.resolved)
+                    .map(|changes| (changes, Vec::new())),
                 Command::JustifyText { .. } => {
                     stage_justify_text(&self.board, command, &at.resolved)
                         .map(|changes| (changes, Vec::new()))

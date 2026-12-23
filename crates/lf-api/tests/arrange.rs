@@ -1184,33 +1184,58 @@ fn justify_left_keeps_the_text_in_place() {
     assert_eq!(e.code, ErrorCode::InvalidArgument);
 }
 
-/// A locked text, or a field of a locked footprint, refuses the call unless `include_locked`.
+/// A locked text refuses the call unless `include_locked`.
 #[test]
 fn justify_refuses_a_locked_text() {
     let mut ws = demo("justify-locked");
-    let field = reference_field(&ws, "R10").to_string();
     run(
         &mut ws,
-        json!({"command": "set_properties", "ids": ["R10"], "properties": {"Locked": true}}),
+        json!({"command": "set_properties", "ids": [TEXT], "properties": {"Locked": true}}),
     )
     .unwrap();
     let e = run(
         &mut ws,
-        json!({"command": "justify_text", "ids": [TEXT, field], "justify": "left"}),
+        json!({"command": "justify_text", "ids": [TEXT], "justify": "left"}),
     )
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidArgument);
     assert!(
-        e.message.contains(&field) && e.message.contains("locked"),
+        e.message.contains(TEXT) && e.message.contains("locked"),
         "{e:?}"
     );
     let text = ItemId::parse(TEXT).unwrap();
     assert_eq!(justified(&ws, &text).0, lf_board::HorizAlign::Center);
     run(
         &mut ws,
-        json!({"command": "justify_text", "ids": [TEXT, field], "justify": "left",
+        json!({"command": "justify_text", "ids": [TEXT], "justify": "left",
                "include_locked": true}),
     )
     .unwrap();
     assert_eq!(justified(&ws, &text).0, lf_board::HorizAlign::Left);
+}
+
+/// A field of a locked footprint is justified without `include_locked`, as KiCad's
+/// `IsLocked()` doesn't ask a field's footprint.
+#[test]
+fn a_locked_footprints_field_is_justified() {
+    let mut ws = demo("justify-locked-footprint");
+    let field = reference_field(&ws, "R10");
+    run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": ["R10"], "properties": {"Locked": true}}),
+    )
+    .unwrap();
+    run(
+        &mut ws,
+        json!({"command": "justify_text", "ids": [field.to_string()], "justify": "left"}),
+    )
+    .unwrap();
+    assert_eq!(justified(&ws, &field).0, lf_board::HorizAlign::Left);
+    // A pad of the locked footprint is locked (`PAD::IsLocked`), so the call is refused.
+    let e = run(
+        &mut ws,
+        json!({"command": "justify_text", "ids": [TEXT, "R10.1"], "justify": "left"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
 }

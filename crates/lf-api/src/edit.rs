@@ -299,6 +299,27 @@ pub(crate) fn is_locked(
     item: &BoardItem,
     frame: &ResolvedFrame,
 ) -> bool {
+    locked_through(board, id, item, frame, true)
+}
+
+/// `IsLocked()` as KiCad answers it: an item's own lock or a locked group's, and for a pad its
+/// footprint's (`PAD::IsLocked`). A field doesn't ask its footprint (`BOARD_ITEM::IsLocked`).
+pub(crate) fn kicad_is_locked(
+    board: &Board,
+    id: &ItemId,
+    item: &BoardItem,
+    frame: &ResolvedFrame,
+) -> bool {
+    locked_through(board, id, item, frame, false)
+}
+
+fn locked_through(
+    board: &Board,
+    id: &ItemId,
+    item: &BoardItem,
+    frame: &ResolvedFrame,
+    field_asks_footprint: bool,
+) -> bool {
     let own = table_of(item)
         .iter()
         .find(|d| d.name == "Locked")
@@ -306,7 +327,12 @@ pub(crate) fn is_locked(
     if own || locked_group_of(board, id).is_some() {
         return true;
     }
-    if !matches!(item, BoardItem::Pad(_) | BoardItem::Field(_)) {
+    let asks = match item {
+        BoardItem::Pad(_) => true,
+        BoardItem::Field(_) => field_asks_footprint,
+        _ => false,
+    };
+    if !asks {
         return false;
     }
     board.index().listed_by(id).iter().any(|owner| {

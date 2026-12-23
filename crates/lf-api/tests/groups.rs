@@ -170,12 +170,21 @@ fn grouping_a_grouped_item_groups_its_group() {
     assert!(e.message.contains("two"), "{e:?}");
 }
 
-/// Ungrouping removes the group and leaves its members on the board, a locked group too; an
-/// inner group leaves its outer one, and its members don't join it.
+/// Ungrouping removes the group and leaves its members on the board; a locked group needs
+/// `include_locked`, as ungrouping deletes it and unlocks its members. An inner group leaves
+/// its outer one, and its members don't join it.
 #[test]
 fn ungroup_keeps_the_members() {
     let mut ws = demo_with("ungroup", &shapes_group(true));
-    run(&mut ws, json!({"command": "ungroup", "ids": [SHAPES]})).unwrap();
+    let e = run(&mut ws, json!({"command": "ungroup", "ids": [SHAPES]})).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    assert!(e.message.contains("locked"), "{e:?}");
+    assert_eq!(ws.documents()[0].revision(), 0);
+    run(
+        &mut ws,
+        json!({"command": "ungroup", "ids": [SHAPES], "include_locked": true}),
+    )
+    .unwrap();
     let b = board(&ws);
     assert!(b.item(&ItemId::parse(SHAPES).unwrap()).is_none());
     for id in [RECT, POLY] {
@@ -219,6 +228,32 @@ fn a_pad_cant_be_grouped() {
     let e = run(&mut ws, json!({"command": "group_items", "ids": [track]})).unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
     assert_eq!(ws.documents()[0].revision(), 0);
+}
+
+/// A group inside a footprint is refused: the board editor selects the footprint for it.
+#[test]
+fn a_footprint_group_doesnt_ungroup() {
+    let fp = r#"
+	(footprint "Test:G" (layer "F.Cu") (uuid "a0000000-0000-4000-8000-000000000010") (at 150 80)
+		(property "Reference" "G1" (at 0 -2 0) (layer "F.SilkS")
+			(uuid "a0000000-0000-4000-8000-000000000011") (effects (font (size 1 1) (thickness 0.15))))
+		(property "Value" "G" (at 0 2 0) (layer "F.Fab")
+			(uuid "a0000000-0000-4000-8000-000000000012") (effects (font (size 1 1) (thickness 0.15))))
+		(fp_line (start 0 0) (end 1 0) (stroke (width 0.1) (type solid)) (layer "F.SilkS")
+			(uuid "a0000000-0000-4000-8000-000000000013"))
+		(fp_line (start 0 1) (end 1 1) (stroke (width 0.1) (type solid)) (layer "F.SilkS")
+			(uuid "a0000000-0000-4000-8000-000000000014"))
+		(group "" (uuid "a0000000-0000-4000-8000-000000000015")
+			(members "a0000000-0000-4000-8000-000000000013" "a0000000-0000-4000-8000-000000000014"))
+	)"#;
+    let mut ws = demo_with("ungroup_footprint_group", fp);
+    let e = run(
+        &mut ws,
+        json!({"command": "ungroup", "ids": ["a0000000-0000-4000-8000-000000000015"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    assert!(e.message.contains("G1"), "{e:?}");
 }
 
 /// A locked item is grouped as any other, and the new group is locked, as KiCad's Group

@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and `FilterCollectorForLockedItems`, after which `RequestSelection` gives an empty selection if it took any item out), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints), pcbnew/tools/align_distribute_tool.cpp (getBoundingBox, ALIGN_DISTRIBUTE_TOOL::GetSelections, DistributeItems), pcbnew/tools/position_relative_tool.cpp (POSITION_RELATIVE_TOOL::PositionRelative, RelativeItemSelectionMove, moveSelectionBy), pcbnew/dialogs/dialog_position_relative.cpp (DIALOG_POSITION_RELATIVE::getAnchorPos, getTranslationInIU), pcbnew/tools/pcb_selection.cpp (PCB_SELECTION::GetTopLeftItem), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Swap, SwapPadNets, ScheduleNetSwap, ValidateNetSwapLocks, PromptConnectedPadDecision), the items' SetPosition and SetLayer, pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group, canGroupItem), pcbnew/board_item.cpp (BOARD_ITEM::IsGroupableType), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForHierarchy's top-level group), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::JustifyText), common/eda_text.cpp (EDA_TEXT::SetHorizJustify) @ 717864d
-// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them. A via stitch's via is moved or mirrored as itself, where KiCad's Mirror turns it into its stitch (`mirrorTargets`) and its Move regenerates the stitch after the via moves. `align_items` lines up on the extreme item, never one under the cursor; `include_locked` lets locked items move with the rest, which KiCad's Align has no setting for; and an unlocked group holding a locked item is refused, where Align moves it. `distribute_items` refuses a footprint's pad or other child that would move, where KiCad moves a pad inside its footprint. Align and Distribute refuse an item with no box, such as a tuning pattern. Their boxes are lf-board's ported ones (`item_box`) for tracks, arcs, vias, shapes, pads, footprints and groups; what those can't box (text, text boxes, zones, points, barcodes, tables, images, dimensions, and a footprint's ellipse, arced polygon or shape under a scaled transform) comes from the index, worked out from outlines and rounded outward, so it can be 1 nm off KiCad's, and a footprint's reference and value count as visible whatever the board's layer visibility. A footprint's child named with its footprint goes with it (`FilterCollectorForHierarchy`) for every command here but `align_items`, whose `GetSelections` runs no such filter: there it stays in the list as KiCad keeps it. In `align_items` a group member named with its group is dropped, where KiCad's skip checks only `GetParent()` and moves it twice; a pad whose footprint a named group holds is dropped, where KiCad moves the footprint twice; and "first named wins" for a pad named with its footprint is fixed by the order named, where KiCad's order follows pointer order. Two moves that would carry one item are refused with `invalid_argument`. `position_relative` takes the request frame's origin for the dialog's local origin, takes X and Y where the dialog also offers polar entry, and breaks a tie for the top-left item by the order named, where KiCad's goes by pointer order. `swap_positions` refuses a track (which KiCad's Swap leaves out), an arc, dimension or generator (whose `SetPosition` sets one point), a zone (whose `SetPosition` does nothing), a barcode (whose layer change rebuilds it) and a footprint's field or drawing, where KiCad drops, reshapes or keeps them; footprints that stand for pads join the end in the order named, where KiCad appends them in pointer order. `swap_pad_nets` refuses an item that isn't a pad, where `PadFilter` drops it, and answers the editor's question about unselected pads with its default, "Ignore Unselected Pads"; it checks locks in the order the changes are scheduled, where KiCad goes through a hash map. `group_items` refuses a footprint's child, a target or a constraint, and a call left with fewer than two items, where KiCad's Group leaves such items out or does nothing; it always takes an item's top-level group, as with no group entered. `ungroup` refuses an item that isn't a group (a generator included), where KiCad's Ungroup skips it or breaks up the generator; a group named on its own ungroups even inside another, as in a group the editor has entered. Neither checks locks, as KiCad's don't, so their `include_locked` changes nothing. `justify_text` checks locks after the hierarchy filter, as KiCad's handler does, and treats a group's member named alone as itself.
+// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them. A via stitch's via is moved or mirrored as itself, where KiCad's Mirror turns it into its stitch (`mirrorTargets`) and its Move regenerates the stitch after the via moves. `align_items` lines up on the extreme item, never one under the cursor; `include_locked` lets locked items move with the rest, which KiCad's Align has no setting for; and an unlocked group holding a locked item is refused, where Align moves it. `distribute_items` refuses a footprint's pad or other child that would move, where KiCad moves a pad inside its footprint. Align and Distribute refuse an item with no box, such as a tuning pattern. Their boxes are lf-board's ported ones (`item_box`) for tracks, arcs, vias, shapes, pads, footprints and groups; what those can't box (text, text boxes, zones, points, barcodes, tables, images, dimensions, and a footprint's ellipse, arced polygon or shape under a scaled transform) comes from the index, worked out from outlines and rounded outward, so it can be 1 nm off KiCad's, and a footprint's reference and value count as visible whatever the board's layer visibility. A footprint's child named with its footprint goes with it (`FilterCollectorForHierarchy`) for every command here but `align_items`, whose `GetSelections` runs no such filter: there it stays in the list as KiCad keeps it. In `align_items` a group member named with its group is dropped, where KiCad's skip checks only `GetParent()` and moves it twice; a pad whose footprint a named group holds is dropped, where KiCad moves the footprint twice; and "first named wins" for a pad named with its footprint is fixed by the order named, where KiCad's order follows pointer order. Two moves that would carry one item are refused with `invalid_argument`. `position_relative` takes the request frame's origin for the dialog's local origin, takes X and Y where the dialog also offers polar entry, and breaks a tie for the top-left item by the order named, where KiCad's goes by pointer order. `swap_positions` refuses a track (which KiCad's Swap leaves out), an arc, dimension or generator (whose `SetPosition` sets one point), a zone (whose `SetPosition` does nothing), a barcode (whose layer change rebuilds it) and a footprint's field or drawing, where KiCad drops, reshapes or keeps them; footprints that stand for pads join the end in the order named, where KiCad appends them in pointer order. `swap_pad_nets` refuses an item that isn't a pad, where `PadFilter` drops it, and answers the editor's question about unselected pads with its default, "Ignore Unselected Pads"; it checks locks in the order the changes are scheduled, where KiCad goes through a hash map. `group_items` refuses a footprint's child, a target or a constraint, and a call left with fewer than two items, where KiCad's Group leaves such items out or does nothing; it always takes an item's top-level group, as with no group entered. `ungroup` refuses an item that isn't a group (a generator included), where KiCad's Ungroup skips it or breaks up the generator; a group named on its own ungroups even inside another, as in a group the editor has entered. `group_items` checks no locks, as KiCad's Group doesn't; `ungroup` refuses a locked group unless `include_locked`, where KiCad's Ungroup checks no locks, as ungrouping deletes a locked item and unlocks its members; it also refuses a group inside a footprint. `justify_text` asks `IsLocked()` as KiCad does, so a field of a locked footprint isn't locked through it. `justify_text` checks locks after the hierarchy filter, as KiCad's handler does, and treats a group's member named alone as itself.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `move_items`, `move_items_to`, `rotate_items`, `flip_items`, `mirror_items`,
@@ -21,7 +21,8 @@ use lf_inspect::{Inspector, ResolvedFrame, pad_by_ref};
 use crate::command::{About, Command};
 use crate::dispatch::{board_error, connection_error, coordinate, framed_point, resolve};
 use crate::edit::{
-    Entry, Placing, Source, is_locked, locked_group_of, locked_refusal, stage_entries,
+    Entry, Placing, Source, is_locked, kicad_is_locked, locked_group_of, locked_refusal,
+    stage_entries,
 };
 use crate::error::ApiError;
 
@@ -79,6 +80,20 @@ fn refuse_locked(
     frame: &ResolvedFrame,
     what: &str,
 ) -> Result<(), ApiError> {
+    refuse_locked_by(board, named, frame, what, is_locked)
+}
+
+/// What a lock check asks of one item.
+type LockTest = fn(&Board, &ItemId, &BoardItem, &ResolvedFrame) -> bool;
+
+/// [`refuse_locked`] with `locked` deciding whether an item is locked.
+fn refuse_locked_by(
+    board: &Board,
+    named: &[(String, ItemId)],
+    frame: &ResolvedFrame,
+    what: &str,
+    locked: LockTest,
+) -> Result<(), ApiError> {
     for (given, named_id) in named {
         let id = &lf_board::selection::selected_item(board, named_id);
         let Some(item) = board.item(id) else { continue };
@@ -95,10 +110,10 @@ fn refuse_locked(
                 group_name(board, &group)
             )));
         }
-        if is_locked(board, id, item, frame) {
+        if locked(board, id, item, frame) {
             return Err(locked_refusal(&subject, what));
         }
-        if let Some(inner) = locked_descendant(board, id, frame) {
+        if let Some(inner) = locked_descendant(board, id, frame, locked) {
             return Err(ApiError::invalid(format!(
                 "{subject} holds the locked item {inner}, so {what}; unlock it first, or give \
                  include_locked: true"
@@ -118,7 +133,12 @@ fn group_name(board: &Board, id: &ItemId) -> String {
 
 /// `PCB_SELECTION_TOOL::HasLockedDescendant`: a locked member of a group or generator, at any
 /// depth, not counting a footprint's children.
-fn locked_descendant(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Option<ItemId> {
+fn locked_descendant(
+    board: &Board,
+    id: &ItemId,
+    frame: &ResolvedFrame,
+    locked: LockTest,
+) -> Option<ItemId> {
     let mut seen = HashSet::from([*id]);
     let mut stack = match board.item(id) {
         Some(item @ (BoardItem::Group(_) | BoardItem::Generator(_))) => Board::member_uuids(item),
@@ -131,7 +151,7 @@ fn locked_descendant(board: &Board, id: &ItemId, frame: &ResolvedFrame) -> Optio
         let Some(item) = board.item(&member) else {
             continue;
         };
-        if is_locked(board, &member, item, frame) {
+        if locked(board, &member, item, frame) {
             return Some(member);
         }
         if matches!(item, BoardItem::Group(_) | BoardItem::Generator(_)) {
@@ -930,7 +950,7 @@ fn align(
     }
     if !include_locked {
         for (id, _) in &items {
-            if let Some(inner) = locked_descendant(board, id, frame) {
+            if let Some(inner) = locked_descendant(board, id, frame, is_locked) {
                 let given = names.get(id).map_or_else(|| id.to_string(), Clone::clone);
                 return Err(ApiError::invalid(format!(
                     "{given} holds the locked item {inner}, so it can't move; unlock it first, or \
@@ -1410,10 +1430,20 @@ pub fn stage_group_items(
 
 /// The changes `ungroup` makes (`GROUP_TOOL::Ungroup`), staged off the board: each group is
 /// removed and its members stay where they are, in no group; a group inside another leaves
-/// it, and its members don't join the outer one. The tool takes the selection as it is, so a
-/// locked group ungroups too. A name that isn't a group is refused, where the tool skips it.
-pub fn stage_ungroup(board: &Board, command: &Command) -> Result<Vec<Change>, ApiError> {
-    let Command::Ungroup { ids, .. } = command else {
+/// it, and its members don't join the outer one. The tool takes the selection as it is and
+/// checks no locks; a locked group is refused here unless `include_locked`, as ungrouping
+/// deletes it and unlocks its members. A name that isn't a group, or a group inside a
+/// footprint, is refused, where the tool skips it.
+pub fn stage_ungroup(
+    board: &Board,
+    command: &Command,
+    frame: &ResolvedFrame,
+) -> Result<Vec<Change>, ApiError> {
+    let Command::Ungroup {
+        ids,
+        include_locked,
+    } = command
+    else {
         return Err(ApiError::internal(format!(
             "{} is not ungroup",
             command.name()
@@ -1425,6 +1455,23 @@ pub fn stage_ungroup(board: &Board, command: &Command) -> Result<Vec<Change>, Ap
     let mut groups: Vec<ItemId> = Vec::with_capacity(ids.len());
     for given in ids {
         let id = crate::dispatch::resolve_group(board, given)?;
+        if let Some(owner) = board.index().listed_by(&id).first() {
+            let reference = match board.item(owner) {
+                Some(BoardItem::Footprint(fp)) => crate::view::field_text(board, fp, "Reference"),
+                _ => owner.to_string(),
+            };
+            return Err(ApiError::invalid(format!(
+                "{given} is a group inside the footprint {reference}, which the board editor \
+                 doesn't ungroup"
+            )));
+        }
+        // Ungrouping removes the group and unlocks what its lock held.
+        if !include_locked.unwrap_or(false)
+            && let Some(item) = board.item(&id)
+            && is_locked(board, &id, item, frame)
+        {
+            return Err(locked_refusal(given, "it can't be ungrouped"));
+        }
         if !groups.contains(&id) {
             groups.push(id);
         }
@@ -1473,7 +1520,15 @@ pub fn stage_justify_text(
             .into_iter()
             .filter(|(_, id)| kept.contains(&lf_board::selection::selected_item(board, id)))
             .collect();
-        refuse_locked(board, &kept_named, frame, "it can't be justified")?;
+        // `FilterCollectorForLockedItems` asks `IsLocked()`, which a footprint's field answers
+        // without its footprint.
+        refuse_locked_by(
+            board,
+            &kept_named,
+            frame,
+            "it can't be justified",
+            kicad_is_locked,
+        )?;
     }
     let mut changes = Vec::new();
     for id in kept {

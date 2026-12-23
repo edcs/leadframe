@@ -29,13 +29,6 @@
       },
       "type": "array"
     },
-    "include_locked": {
-      "description": "No effect: locked items are grouped anyway, as in KiCad.",
-      "type": [
-        "boolean",
-        "null"
-      ]
-    },
     "name": {
       "description": "The new group's name. Left out, it has none.",
       "type": [

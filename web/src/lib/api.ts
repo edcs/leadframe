@@ -424,10 +424,6 @@ export type BatchStep = {
    */
   ids: string[];
   /**
-   * No effect: locked items are grouped anyway.
-   */
-  include_locked?: boolean | null;
-  /**
    * The new group's name.
    */
   name?: string | null;
@@ -438,7 +434,7 @@ export type BatchStep = {
    */
   ids: string[];
   /**
-   * No effect: locked groups ungroup anyway.
+   * Ungroup locked groups. Default false.
    */
   include_locked?: boolean | null;
 } | {
@@ -1354,10 +1350,6 @@ export type Envelope = ({
    */
   ids: string[];
   /**
-   * No effect: locked items are grouped anyway, as in KiCad.
-   */
-  include_locked?: boolean | null;
-  /**
    * The new group's name. Left out, it has none.
    */
   name?: string | null;
@@ -1368,7 +1360,7 @@ export type Envelope = ({
    */
   ids: string[];
   /**
-   * No effect: locked groups ungroup anyway, as in KiCad.
+   * Ungroup locked groups too. Default false.
    */
   include_locked?: boolean | null;
 } | {
@@ -1779,10 +1771,6 @@ export type GroupItemsCommand = {
    * UUIDs or footprint references.
    */
   ids: string[];
-  /**
-   * No effect: locked items are grouped anyway, as in KiCad.
-   */
-  include_locked?: boolean | null;
   /**
    * The new group's name. Left out, it has none.
    */
@@ -3218,7 +3206,7 @@ export type UndoCommand = {
 };
 
 /**
- * Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of any group. A locked group ungroups too. Errors: `invalid_argument` (not a group, a name several groups have), `not_found`, `revision_mismatch`.
+ * Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of any group. A locked group is refused unless `include_locked`. Errors: `invalid_argument` (not a group, a locked group, a name several groups have), `not_found`, `revision_mismatch`.
  */
 export type UngroupCommand = {
   /**
@@ -3235,7 +3223,7 @@ export type UngroupCommand = {
    */
   ids: string[];
   /**
-   * No effect: locked groups ungroup anyway, as in KiCad.
+   * Ungroup locked groups too. Default false.
    */
   include_locked?: boolean | null;
 };

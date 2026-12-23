@@ -491,17 +491,15 @@ pub enum Command {
         /// The new group's name. Left out, it has none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        /// No effect: locked items are grouped anyway, as in KiCad.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        include_locked: Option<bool>,
     },
     /// Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of
-    /// any group. A locked group ungroups too. Errors: `invalid_argument` (not a group, a name
-    /// several groups have), `not_found`, `revision_mismatch`.
+    /// any group. A locked group is refused unless `include_locked`. Errors: `invalid_argument`
+    /// (not a group, a locked group, a name several groups have), `not_found`,
+    /// `revision_mismatch`.
     Ungroup {
         /// Groups, by UUID or by a name only one group has.
         ids: Vec<String>,
-        /// No effect: locked groups ungroup anyway, as in KiCad.
+        /// Ungroup locked groups too. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
@@ -1094,15 +1092,12 @@ pub enum BatchStep {
         /// The new group's name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        /// No effect: locked items are grouped anyway.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        include_locked: Option<bool>,
     },
     /// As the `ungroup` command: groups gone, their members kept.
     Ungroup {
         /// Groups, by UUID or name.
         ids: Vec<String>,
-        /// No effect: locked groups ungroup anyway.
+        /// Ungroup locked groups. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
