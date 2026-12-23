@@ -560,6 +560,8 @@ fn a_group_holding_a_track_aligns_by_the_ported_track_box() {
 
 /// Align runs no hierarchy filter (`GetSelections`): a pad named before its footprint gives the
 /// footprint the pad's box, as the first named wins; named after it, the footprint's own box.
+/// Leadframe goes by the order named; KiCad's order follows pointer order (`SELECTION::Add`
+/// keeps its items sorted by address), so its choice can differ.
 #[test]
 fn align_takes_the_first_named_box_of_a_footprint() {
     let aligned = |name: &str, ids: Value| {
@@ -601,4 +603,47 @@ fn align_can_line_up_on_a_field_named_with_its_footprint() {
     .unwrap();
     assert_eq!(bbox(&ws, "C5")[1], field_top);
     assert_eq!(bbox(&ws, "C9")[1], field_top);
+}
+
+/// A group holding C9, named with C9's field or pad: the field is selected through the group and
+/// stays, the pad's footprint is already carried by the group and is dropped, and C9 moves once.
+#[test]
+fn align_moves_a_footprint_once_under_a_named_group() {
+    const GROUP: &str = "a0000000-0000-4000-8000-000000000005";
+    let extra =
+        format!(r#"(group "G" (uuid "{GROUP}") (members "00000000-0000-0000-0000-00005a250c34"))"#);
+    let field = {
+        let ws = demo("align-group-c9-probe");
+        let Some(BoardItem::Footprint(fp)) = ws.documents()[0].board.item(&key(&ws, "C9")) else {
+            panic!("no C9");
+        };
+        fp.fields[0].to_string()
+    };
+    for (name, child) in [("field", field.as_str()), ("pad", "C9.1")] {
+        let mut ws = demo_with(&format!("align-group-c9-{name}"), &extra);
+        let field_key = lf_board::Kiid::parse(&field).unwrap();
+        let (c9_before, field_before) = (bbox(&ws, "C9"), item(&ws, &field_key));
+        let result = run(
+            &mut ws,
+            json!({"command": "align_items", "ids": ["R10", GROUP, child], "to": "bottom"}),
+        )
+        .unwrap();
+        assert_eq!(result["revision"], 1, "{name}: {result}");
+        // C9 and its field moved together, by one offset: C9 moved once.
+        let (c9_after, field_after) = (bbox(&ws, "C9"), item(&ws, &field_key));
+        let dy = c9_after[1] - c9_before[1];
+        assert_eq!(c9_after[0], c9_before[0], "{name}");
+        assert_eq!(field_after[1] - field_before[1], dy, "{name}");
+        if name == "pad" {
+            // The pad is dropped: the same as the group with R10 alone.
+            let mut alone = demo_with(&format!("align-group-c9-{name}-alone"), &extra);
+            run(
+                &mut alone,
+                json!({"command": "align_items", "ids": ["R10", GROUP], "to": "bottom"}),
+            )
+            .unwrap();
+            assert_eq!(c9_after, bbox(&alone, "C9"));
+            assert_eq!(bbox(&ws, "R10"), bbox(&alone, "R10"));
+        }
+    }
 }

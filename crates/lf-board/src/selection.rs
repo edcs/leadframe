@@ -68,8 +68,8 @@ pub fn selection(board: &Board, ids: &[ItemId]) -> Vec<ItemId> {
 }
 
 /// [`selection`] that keeps a footprint's child named with its footprint, as the align tool's
-/// `GetSelections` runs no `FilterCollectorForHierarchy` on the editor's selection: a member of
-/// a named group or generator still goes with it, as in the editor's own selection.
+/// `GetSelections` runs no `FilterCollectorForHierarchy`. A member of a named group or
+/// generator is still dropped, so its group moves it once; KiCad's Align would move it twice.
 pub fn selection_keeping_children(board: &Board, ids: &[ItemId]) -> Vec<ItemId> {
     filtered(board, ids, false)
 }
