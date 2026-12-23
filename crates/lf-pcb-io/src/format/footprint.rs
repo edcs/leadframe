@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), pcbnew/pcb_shape.cpp (rebakeFromTransform for a uniformly scaled ellipse), common/string_utils.cpp (StrNumCmp, StrNumCmpStrict), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 717864d
-// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (a dimension in the format before 6.0) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. Under a non-uniform scale, ellipses sort by their library-frame values: KiCad's board-frame ellipse there comes from `decomposeBoardEllipse` or a tessellated polygon, which aren't ported. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none. Text for a replica (`write_board_transport`) isn't sorted: the children and pads keep the footprint's order. A change set's footprint text can be put together from its drawings', points' and pads' text kept from an earlier write (`FootprintTexts`), which gives the same bytes as writing it whole.
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const FOOTPRINT* ), format( const PCB_TEXT* )'s footprint and field forms, formatInternalUnits( const VECTOR2I&, const FOOTPRINT* )), pcbnew/footprint.cpp (FOOTPRINT::cmp_drawings, cmp_pads, cmp_points_opt), pcbnew/pcb_shape.cpp (rebakeFromTransform for a uniformly scaled ellipse and the shape kind it gives, GetLibraryPolyShape), common/string_utils.cpp (StrNumCmp, StrNumCmpStrict), common/embedded_files.cpp (EMBEDDED_FILES::WriteEmbeddedFiles) @ 717864d
+// Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. Raw children of families not typed yet are written as read: drawing kinds (a dimension in the format before 6.0) sort among the typed drawings by type only, then keep their file order, and zones keep their file order in their set, where KiCad sorts them. Pads sort by `cmp_pads`, with their file order last where KiCad falls back to their addresses. Items without a UUID write none, where KiCad writes the one it made up; the sort falls back to their arena key. Under a non-uniform scale, ellipses sort by their library-frame values: KiCad's board-frame ellipse there comes from `decomposeBoardEllipse` or a tessellated polygon, which aren't ported; a sheared ellipse and a rounded rectangle that become polygons in the board frame sort as polygons, the ellipse with no vertices and the rectangle by its four corners, where KiCad compares the vertices of their tessellation. A footprint written without its board (as an item on its own) has no fields or drawings to look up and writes none. Text for a replica (`write_board_transport`) isn't sorted: the children and pads keep the footprint's order. A change set's footprint text can be put together from its drawings', points' and pads' text kept from an earlier write (`FootprintTexts`), which gives the same bytes as writing it whole.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `footprint`: a footprint and everything it owns.
@@ -190,25 +190,60 @@ fn board_ellipse(lib: &Ellipse, fp: &TransformTrs) -> Ellipse {
     }
 }
 
+/// `GetShape()` of a footprint shape, the board-frame kind `PCB_SHAPE::rebakeFromTransform`
+/// gives it: a rectangle turned off the quarter turns, or a rounded one under a non-uniform
+/// scale, is a polygon there, and so is an ellipse that the scale shears.
+fn board_kind(shape: &Shape, fp: &TransformTrs) -> ShapeKind {
+    match shape.kind {
+        ShapeKind::Rectangle
+            if !(fp.rotate.is_cardinal()
+                && (shape.corner_radius == 0 || fp.is_uniform_scale())) =>
+        {
+            ShapeKind::Poly
+        }
+        ShapeKind::Ellipse | ShapeKind::EllipseArc
+            if !(fp.is_uniform_scale() || shape.ellipse.rotation.is_cardinal()) =>
+        {
+            ShapeKind::Poly
+        }
+        kind => kind,
+    }
+}
+
+/// `GetLibraryPolyShape()`'s vertices for a shape whose board-frame kind is a polygon: a
+/// library polygon's own, and a rectangle's four corners, placed by the footprint and brought
+/// back (`rebakeFromTransform`, then `transformPolyVertices` inverted).
+fn library_poly_vertices(shape: &Shape, fp: &TransformTrs) -> Vec<Vector2I> {
+    if shape.kind != ShapeKind::Rectangle {
+        return vertices(shape);
+    }
+    let (s, e) = (shape.start, shape.end);
+    [s, Vector2I::new(e.x, s.y), e, Vector2I::new(s.x, e.y)]
+        .into_iter()
+        .map(|p| fp.inverse_apply(fp.apply(p)))
+        .collect()
+}
+
 /// `FOOTPRINT::cmp_drawings` after the type and layer, for two drawings of the same type.
 fn cmp_same_type(a: &BoardItem, b: &BoardItem, fp: &TransformTrs) -> Ordering {
     match (a, b) {
         (BoardItem::Shape(x), BoardItem::Shape(y)) => {
-            let kind = (x.kind as i32).cmp(&(y.kind as i32));
+            let (kx, ky) = (board_kind(x, fp), board_kind(y, fp));
+            let kind = (kx as i32).cmp(&(ky as i32));
             if kind != Ordering::Equal {
                 return kind;
             }
             let mut ord = Ordering::Equal;
-            if x.kind != ShapeKind::Poly {
+            if kx != ShapeKind::Poly {
                 ord = cmp_points(x.start, y.start).then(cmp_points(x.end, y.end));
             }
-            ord = ord.then_with(|| match x.kind {
+            ord = ord.then_with(|| match kx {
                 ShapeKind::Arc => cmp_points(x.arc_mid, y.arc_mid),
                 ShapeKind::Bezier => {
                     cmp_points(x.bezier_c1, y.bezier_c1).then(cmp_points(x.bezier_c2, y.bezier_c2))
                 }
                 ShapeKind::Poly => {
-                    let (va, vb) = (vertices(x), vertices(y));
+                    let (va, vb) = (library_poly_vertices(x, fp), library_poly_vertices(y, fp));
                     va.len().cmp(&vb.len()).then_with(|| {
                         va.iter()
                             .zip(&vb)

@@ -663,3 +663,25 @@ fn ellipses_sort_by_their_board_frame_values() {
     let at = |uuid: &str| written.find(&format!("0000000000{uuid}\"")).unwrap();
     assert!(at("a1") < at("a2"), "{written}");
 }
+
+/// `cmp_drawings` sorts by `GetShape()`, the board-frame kind: in a footprint turned off the
+/// quarter turns a rectangle is a polygon of its four corners, so it sorts after an arc and
+/// after a three-point polygon, as `kicad-cli pcb upgrade` writes this footprint.
+#[test]
+fn a_turned_footprints_rectangle_sorts_as_a_polygon() {
+    let board = read_board(
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\")\n\
+         (footprint \"t:t\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-0000000000f1\") (at 100 100 75)\n\
+          (fp_rect (start -1 -1) (end 2 2) (stroke (width 0.12) (type solid)) (fill no) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-000000000001\"))\n\
+          (fp_arc (start 1 -1) (mid 0 0) (end -1 -1) (stroke (width 0.12) (type solid)) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-000000000002\"))\n\
+          (fp_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (stroke (width 0.12) (type solid)) (fill no) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-000000000003\"))))",
+    )
+    .unwrap();
+    let text = write_board(&board).unwrap();
+    let order: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| ["(fp_rect", "(fp_arc", "(fp_poly"].contains(l))
+        .collect();
+    assert_eq!(order, ["(fp_arc", "(fp_poly", "(fp_rect"], "{text}");
+}
