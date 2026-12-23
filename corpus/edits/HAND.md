@@ -38,3 +38,31 @@ The Move Exactly dialog gives an offset, which is `move_items`.
 - **Save as:** `after.kicad_pcb`
 - **Leadframe:** `{"command": "move_items", "ids": ["R20", "R21"], "dx": 2.54, "dy": -1.27}`
 - **Compare:** the whole file.
+
+## Position relative to an item
+
+Position Relative To opens a dialog, so it has no pair.
+
+- **Board:** `vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb`
+- **In KiCad:** select R10 and R7. Right-click > Position > Position Relative To (Shift+P).
+  Untick "Use polar coordinates". Press "Select Item..." and click C5's pad 1; the dialog's
+  reference line must name pad 1 of C5, not C5. Type Offset X 2.54 and Offset Y -1.27 mm, and
+  press OK.
+- **Save as:** `after.kicad_pcb`
+- **Leadframe:**
+  `{"command": "position_relative", "ids": ["R10", "R7"], "reference": "C5.1", "dx": 2.54, "dy": -1.27}`
+- **Compare:** the whole file. R10, the top-left footprint, lands at (132.08, 48.26), and R7
+  moves by the same amount.
+
+## Position relative to the grid origin
+
+- **Board:** `vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb`
+- **In KiCad:** select R10 and R7. Right-click > Position > Position Relative To (Shift+P).
+  Untick "Use polar coordinates". Press "Use Grid Origin". Type Offset X 120 and Offset Y 60 mm,
+  and press OK.
+- **Save as:** `after-grid.kicad_pcb`
+- **Leadframe:**
+  `{"command": "position_relative", "ids": ["R10", "R7"], "reference": "grid_origin", "dx": 120, "dy": 60}`
+- **Compare:** the whole file. The board sets no grid origin, so it is (0, 0) and R10 lands at
+  (120, 60). "Use Local Origin" gives the same file in a fresh session, where the local origin is
+  (0, 0): that is `"reference": "origin"` with no frame.

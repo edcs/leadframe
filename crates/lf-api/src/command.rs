@@ -440,6 +440,48 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// Move items as KiCad's Position Relative To does: the selection's anchor (its top-left
+    /// footprint's position, else its top-left pad's, else its top-left item's) goes to the
+    /// reference's position plus (`dx`, `dy`) mm in the `frame`. A pad moves its footprint.
+    /// Errors: as `move_items`.
+    PositionRelative {
+        /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// An item (UUID, reference or `REF.PAD`), `"origin"` (the request frame's origin) or
+        /// `"grid_origin"` (the board's grid origin).
+        reference: String,
+        /// The offset along X from the reference in millimetres, in the request's frame.
+        dx: f64,
+        /// The offset along Y from the reference in millimetres, in the request's frame.
+        dy: f64,
+        /// Move locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Swap items' positions as KiCad's Swap does: each takes the next one's position in the
+    /// order named, and the last the first's. Two footprints also trade sides and
+    /// orientations; two items of one kind trade layers. A pad stands for its footprint.
+    /// Errors: `invalid_argument` (a locked item, a track or another item Swap can't place),
+    /// `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    SwapPositions {
+        /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// Swap locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Swap pads' nets as KiCad's Swap Pad Nets does: each pad takes the next one's net in the
+    /// order named, and the last the first's. The tracks, arcs, vias and copper shapes joined
+    /// to a pad on its net follow it; other pads they reach keep their nets. Errors:
+    /// `invalid_argument` (not a pad, a locked item, copper that would take two nets),
+    /// `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    SwapPadNets {
+        /// Pads as `REF.PAD`, or their UUIDs.
+        ids: Vec<String>,
+        /// Change locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
 }
 
 /// The point a turn, flip or mirror goes about.
@@ -739,6 +781,9 @@ impl Command {
             Command::DuplicateItems { .. } => "duplicate_items",
             Command::AlignItems { .. } => "align_items",
             Command::DistributeItems { .. } => "distribute_items",
+            Command::PositionRelative { .. } => "position_relative",
+            Command::SwapPositions { .. } => "swap_positions",
+            Command::SwapPadNets { .. } => "swap_pad_nets",
         }
     }
 
@@ -760,6 +805,9 @@ impl Command {
                 | Command::DuplicateItems { .. }
                 | Command::AlignItems { .. }
                 | Command::DistributeItems { .. }
+                | Command::PositionRelative { .. }
+                | Command::SwapPositions { .. }
+                | Command::SwapPadNets { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -774,7 +822,7 @@ impl Command {
 }
 
 /// The commands the envelope's `frame` applies to; the rest ignore it.
-pub const FRAME_COMMANDS: [&str; 20] = [
+pub const FRAME_COMMANDS: [&str; 21] = [
     "board_summary",
     "list_footprints",
     "get_item",
@@ -795,6 +843,7 @@ pub const FRAME_COMMANDS: [&str; 20] = [
     "flip_items",
     "mirror_items",
     "duplicate_items",
+    "position_relative",
 ];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
@@ -962,6 +1011,37 @@ pub enum BatchStep {
         /// `"vertical_gaps"`.
         by: String,
         /// Move locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `position_relative` command: the selection's anchor to a reference plus an
+    /// offset.
+    PositionRelative {
+        /// UUIDs, footprint references or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// An item, `"origin"` or `"grid_origin"`.
+        reference: String,
+        /// The offset along X in millimetres, in the request's frame.
+        dx: f64,
+        /// The offset along Y in millimetres, in the request's frame.
+        dy: f64,
+        /// Move locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `swap_positions` command: items' positions passed along in the order named.
+    SwapPositions {
+        /// UUIDs, footprint references or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// Swap locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `swap_pad_nets` command: pads' nets passed along in the order named.
+    SwapPadNets {
+        /// Pads as `REF.PAD`, or their UUIDs.
+        ids: Vec<String>,
+        /// Change locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },

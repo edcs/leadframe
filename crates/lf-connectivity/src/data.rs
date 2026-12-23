@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/connectivity/connectivity_data.cpp (CONNECTIVITY_DATA::Build, Update, RecalculateRatsnest, internalRecalculateRatsnest, updateRatsnest, IsConnectedOnLayer, GetConnectedItems, GetUnconnectedCount, RunOnUnconnectedEdges, TestTrackEndpointDangling, getMinDist), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, its connectivity steps) @ 717864d
-// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. (4) `GetConnectedItems` always ignores the nets (`IGNORE_NETS`), and follows the item's contacts out from it instead of forming every cluster of the board, which finds the same items. It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first. (5) `TestTrackEndpointDangling` always ignores tracks inside a pad (`aIgnoreTracksInPads`), as the DRC asks it to. It tests an end against an item as a track of no length, which can differ by a nanometre from the test of a point. (6) `commit` is the connectivity part of `BOARD_COMMIT::Push`: it follows the named items, spreads nets, puts the changes on the board and gives them to the caller, with the nets the items had before for its undo, where KiCad adds them to the commit. `update` follows a change without spreading nets: undo, redo and a change set, which restore the nets they recorded. The engine notes whether every cluster has spread its net: not after `build`, nor after an `update` that left one to spread. Then the next commit spreads every cluster, as KiCad's does, and otherwise only those its edit may change. KiCad's undo builds the whole engine again when a pad changes. (7) An edit marks dirty the nets KiCad marks and also the nets of everything the edited items touched before or after it. Something of another net can cover the end of a line, which decides where a line to a zone ends, and KiCad would leave that net's lines as they were. So the engine always equals one built from the board. KiCad works out the dirty nets' missing connections again at the end of `Push`; here they are worked out when next asked for (`refresh_unconnected`), and asking before then is a fault. (8) After an edit the copper layers are worked out again for the pads and vias it may have changed, and those that changed are reported for drawing again (`take_flash_changes`). (9) Two engines compare equal by item ID (`PartialEq`, `difference`). (10) A via with no drill of its own takes its hole from its net class, so the net spreading gives it can change its hole. `load` and `commit` search such a via again once its net is set, without spreading nets again; KiCad keeps the contacts its old hole made until it or what it touched is searched again, or the board is loaded again. So the engine after a load or a commit equals one built from the board, as the browser's copy builds it.
+// Deliberate differences: (1) `IsConnectedOnLayer` is always asked about the types `PAD::FlashLayer` and `PCB_VIA::FlashLayer` give it: tracks, arcs, vias and pads, not zones or shapes, so its zone branches aren't here. (2) The layers each pad and via has copper on are worked out once, at the end of a build, where KiCad asks each time it draws one. (3) `Build` always spreads nets in KiCad; here `build` leaves the board as it is and `load` spreads them. (4) `GetConnectedItems` ignores the nets (`IGNORE_NETS`) in `connected`, and keeps to the item's own net only with `EXCLUDE_ZONES` in `connected_on_net`; both follow the item's contacts out from it instead of forming every cluster of the board, which finds the same items. It leaves out the item asked about, names an item once, and keeps the engine's order over all the clusters an item is in, where KiCad goes by the clusters' nets first. (5) `TestTrackEndpointDangling` always ignores tracks inside a pad (`aIgnoreTracksInPads`), as the DRC asks it to. It tests an end against an item as a track of no length, which can differ by a nanometre from the test of a point. (6) `commit` is the connectivity part of `BOARD_COMMIT::Push`: it follows the named items, spreads nets, puts the changes on the board and gives them to the caller, with the nets the items had before for its undo, where KiCad adds them to the commit. `update` follows a change without spreading nets: undo, redo and a change set, which restore the nets they recorded. The engine notes whether every cluster has spread its net: not after `build`, nor after an `update` that left one to spread. Then the next commit spreads every cluster, as KiCad's does, and otherwise only those its edit may change. KiCad's undo builds the whole engine again when a pad changes. (7) An edit marks dirty the nets KiCad marks and also the nets of everything the edited items touched before or after it. Something of another net can cover the end of a line, which decides where a line to a zone ends, and KiCad would leave that net's lines as they were. So the engine always equals one built from the board. KiCad works out the dirty nets' missing connections again at the end of `Push`; here they are worked out when next asked for (`refresh_unconnected`), and asking before then is a fault. (8) After an edit the copper layers are worked out again for the pads and vias it may have changed, and those that changed are reported for drawing again (`take_flash_changes`). (9) Two engines compare equal by item ID (`PartialEq`, `difference`). (10) A via with no drill of its own takes its hole from its net class, so the net spreading gives it can change its hole. `load` and `commit` search such a via again once its net is set, without spreading nets again; KiCad keeps the contacts its old hole made until it or what it touched is searched again, or the board is loaded again. So the engine after a load or a commit equals one built from the board, as the browser's copy builds it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What KiCad's connectivity answers about a board.
@@ -441,6 +441,43 @@ impl Connectivity {
             !std::mem::replace(&mut seen[n as usize], true)
         });
         self.others(id, joined.into_iter())
+    }
+
+    /// `GetConnectedItems( item, EXCLUDE_ZONES )` without `IGNORE_NETS`: what joins the item
+    /// through copper of its own net, without the item itself, in the engine's order. An item
+    /// on no net is joined to nothing; zones are neither followed nor named.
+    pub fn connected_on_net(&self, id: &ItemId) -> Vec<ItemId> {
+        let nodes = &self.algo.nodes;
+        let takes_part = |n: u32, net: NetCode| {
+            let node = &nodes[n as usize];
+            node.valid && node.net == net && !matches!(node.kind, NodeKind::Zone { .. })
+        };
+        let Some(net) = self
+            .nodes_of(id)
+            .iter()
+            .map(|n| nodes[*n as usize].net)
+            .find(|net| *net != NetCode(0))
+        else {
+            return Vec::new();
+        };
+        let mut seen = vec![false; nodes.len()];
+        let mut found: Vec<u32> = Vec::new();
+        for n in self.nodes_of(id) {
+            if takes_part(*n, net) && !std::mem::replace(&mut seen[*n as usize], true) {
+                found.push(*n);
+            }
+        }
+        let mut next = 0;
+        while next < found.len() {
+            let n = found[next];
+            next += 1;
+            for other in &nodes[n as usize].contacts {
+                if takes_part(*other, net) && !std::mem::replace(&mut seen[*other as usize], true) {
+                    found.push(*other);
+                }
+            }
+        }
+        self.others(id, found.into_iter())
     }
 
     /// The nodes that copper joins to the nodes `from`, whatever the nets, those of `from`
@@ -1158,5 +1195,46 @@ mod connected_tests {
             }
         }
         assert!(checked > 1000, "only {checked} items");
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod connected_on_net_tests {
+    use super::*;
+
+    /// What joins an item on its own net is on that net, is joined to it whatever the nets,
+    /// and holds no zone; an item on no net is joined to nothing.
+    #[test]
+    fn connected_on_net_keeps_to_the_net() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vendor/kicad/qa/data/pcbnew/issue16182.kicad_pcb"
+        );
+        let text = std::fs::read_to_string(path).expect("the board is in vendor/kicad");
+        let mut board = lf_pcb_io::read_board(&text).expect("the board reads");
+        let (c, _) = Connectivity::load(&mut board);
+        let mut found = 0;
+        for (id, item) in board.items() {
+            let on_net = c.connected_on_net(id);
+            if item.net().is_none() {
+                assert!(on_net.is_empty(), "{id}");
+                continue;
+            }
+            let any = c.connected(
+                id,
+                ConnectedOptions {
+                    direct: false,
+                    exclude_zones: true,
+                },
+            );
+            for other in &on_net {
+                let other_item = board.item(other).expect("an item");
+                assert_eq!(other_item.net(), item.net(), "{id} -> {other}");
+                assert!(!matches!(other_item, BoardItem::Zone(_)), "{id} -> {other}");
+                assert!(any.contains(other), "{id} -> {other}");
+            }
+            found += on_net.len();
+        }
+        assert!(found > 0);
     }
 }

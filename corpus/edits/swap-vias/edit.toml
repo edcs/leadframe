@@ -1,0 +1,25 @@
+# Three vias swapped by the board editor's Swap, in the order selected: each takes the next one's
+# position and the last takes the first's. Swap leaves tracks out (`PCB_TRACE_T`), so the
+# three-item pair uses vias.
+source = "vendor/kicad/demos/sonde xilinx/sonde xilinx.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "6a8a8f8d-03d4-4eaf-a5be-35e6932d5276",
+    "1361cc2b-6cfa-4cfd-b289-dac3043507a8",
+    "2be77646-59a1-4342-a436-2d34a02a9df8",
+]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.swap"
+
+[[leadframe]]
+command = "swap_positions"
+ids = [
+    "6a8a8f8d-03d4-4eaf-a5be-35e6932d5276",
+    "1361cc2b-6cfa-4cfd-b289-dac3043507a8",
+    "2be77646-59a1-4342-a436-2d34a02a9df8",
+]

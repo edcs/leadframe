@@ -25,8 +25,8 @@ pub struct ToolGroup {
 pub const GROUPS: &[ToolGroup] = &[
     ToolGroup {
         name: "transform_items",
-        description: "Move, turn, flip or mirror items as KiCad's editor does. All actions take \
-            `ids` (UUIDs or references). `action` picks: `move_items` (`dx`, `dy`), \
+        description: "Move, turn, flip or mirror items as KiCad does. All take `ids`. \
+            `action` picks: `move_items` (`dx`, `dy`), \
             `move_items_to` (`x`, `y`: where the centre goes), `rotate_items` (`angle`, degrees \
             counter-clockwise), `flip_items` (`direction`, optional) or `mirror_items` \
             (`direction`; skips footprints). The last three take `about` (\"centre\", \
@@ -43,21 +43,26 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "arrange_items",
-        description: "Align or distribute items as KiCad does, by their boxes (footprints' \
-            without text). All take `ids`. `action` picks: `align_items` (`to`: top, bottom, \
-            left, right, center_x or center_y; lines up on the extreme item, or a locked one, \
-            which stays; a pad stands for its footprint) or `distribute_items` (`by`: \
-            horizontal_centers, horizontal_gaps, vertical_centers or vertical_gaps; the outer \
-            items stay; refuses locked items). `include_locked` moves locked items \
-            too. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, \
-            `revision_mismatch`.",
-        actions: &["align_items", "distribute_items"],
+        description: "Align, distribute, place or swap items as KiCad does. All take `ids`; \
+            `include_locked` lets locked items change. `action` picks: `align_items` (`to`: \
+            top, bottom, left, right, center_x or center_y; onto the extreme or a locked \
+            item), `distribute_items` (`by`: horizontal_centers, horizontal_gaps, \
+            vertical_centers or vertical_gaps), `position_relative` (`reference`: an item, \
+            \"origin\" or \"grid_origin\"; `dx`, `dy`: the anchor's offset), \
+            `swap_positions` or `swap_pad_nets` (pads); swaps go in the order named. \
+            Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+        actions: &[
+            "align_items",
+            "distribute_items",
+            "position_relative",
+            "swap_positions",
+            "swap_pad_nets",
+        ],
     },
     ToolGroup {
         name: "duplicate_items",
-        description: "Duplicate items as KiCad's Duplicate does. `action`: `duplicate_items`, \
-            with `ids` (UUIDs, references or `REF.PAD`: a pad stands for its footprint) and \
-            `dx`, `dy` (mm, default 0) to move the copies. Copies get new UUIDs, keep their \
+        description: "Duplicate items as KiCad does. `action`: `duplicate_items`, with `ids` \
+            (a pad stands for its footprint) and `dx`, `dy` (mm, default 0) to move the copies. Copies get new UUIDs, keep their \
             references and join the original's group; zone names are made unique. Gives the \
             copies in `added`. A locked item refuses the call unless `include_locked`. Errors: \
             `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, \

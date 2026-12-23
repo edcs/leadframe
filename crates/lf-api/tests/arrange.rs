@@ -2,7 +2,8 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `align_items` and `distribute_items`.
+//! `align_items`, `distribute_items`, `position_relative`, `swap_positions` and
+//! `swap_pad_nets`.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -646,4 +647,328 @@ fn align_moves_a_footprint_once_under_a_named_group() {
             assert_eq!(bbox(&ws, "R10"), bbox(&alone, "R10"));
         }
     }
+}
+
+fn run_envelope(ws: &mut Workspace, envelope: Value) -> Result<Value, ApiError> {
+    let envelope: Envelope = serde_json::from_value(envelope).unwrap();
+    ws.execute(
+        envelope,
+        Origin::Agent {
+            client: "test".into(),
+        },
+    )
+    .map(|(v, _)| v)
+}
+
+fn pad_key(ws: &Workspace, name: &str) -> ItemId {
+    lf_inspect::pad_by_ref(&ws.documents()[0].board, name)
+        .unwrap()
+        .unwrap_or_else(|| panic!("no {name}"))
+}
+
+/// An item's `GetPosition()`.
+fn position(ws: &Workspace, id: &ItemId) -> lf_geom::Vector2I {
+    lf_board::selection::item_position(&ws.documents()[0].board, id, &|_| None).unwrap()
+}
+
+fn footprint(ws: &Workspace, reference: &str) -> lf_board::Footprint {
+    match ws.documents()[0].board.item(&key(ws, reference)) {
+        Some(BoardItem::Footprint(fp)) => (**fp).clone(),
+        _ => unreachable!(),
+    }
+}
+
+fn net_of(ws: &Workspace, id: &ItemId) -> Option<String> {
+    ws.documents()[0]
+        .board
+        .item(id)
+        .and_then(|i| i.net())
+        .map(str::to_string)
+}
+
+/// The selection's anchor (its top-left footprint's position) goes to the pad's position plus
+/// the offset.
+#[test]
+fn position_relative_to_a_pad() {
+    let mut ws = demo("position-relative-pad");
+    let pad = position(&ws, &pad_key(&ws, "C5.1"));
+    // The pad's board position, near C5, not its place in C5's own frame.
+    let c5 = position(&ws, &key(&ws, "C5"));
+    assert!(
+        (pad - c5).x.abs() < 5_000_000 && (pad - c5).y.abs() < 5_000_000,
+        "{pad:?}"
+    );
+    let (r10, r7) = (
+        position(&ws, &key(&ws, "R10")),
+        position(&ws, &key(&ws, "R7")),
+    );
+    let result = run(
+        &mut ws,
+        json!({"command": "position_relative", "ids": ["R7", "R10"], "reference": "C5.1",
+               "dx": 2.54, "dy": -1.27}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1, "{result}");
+    let target = pad + lf_geom::Vector2I::new(2_540_000, -1_270_000);
+    assert_eq!(position(&ws, &key(&ws, "R10")), target);
+    // R7 moves by the same offset.
+    assert_eq!(position(&ws, &key(&ws, "R7")) - r7, target - r10);
+}
+
+/// `origin` is the request frame's origin (the page's top-left corner without a frame), and
+/// the offset is in that frame; `grid_origin` is the board's grid origin.
+#[test]
+fn position_relative_to_the_origin() {
+    let mut ws = demo("position-relative-origin");
+    run(
+        &mut ws,
+        json!({"command": "position_relative", "ids": ["C5", "R10"], "reference": "origin",
+               "dx": 10, "dy": 20}),
+    )
+    .unwrap();
+    assert_eq!(
+        position(&ws, &key(&ws, "R10")),
+        lf_geom::Vector2I::new(10_000_000, 20_000_000)
+    );
+
+    let mut ws = demo("position-relative-frame");
+    run_envelope(
+        &mut ws,
+        json!({"command": "position_relative", "ids": ["R10"], "reference": "origin",
+               "dx": 10, "dy": 20, "frame": {"origin": [50, 60], "y_up": true}}),
+    )
+    .unwrap();
+    assert_eq!(
+        position(&ws, &key(&ws, "R10")),
+        lf_geom::Vector2I::new(60_000_000, 40_000_000)
+    );
+
+    let mut ws = demo("position-relative-grid");
+    let (gx, gy) = ws.documents()[0].board.design_settings.grid_origin;
+    run(
+        &mut ws,
+        json!({"command": "position_relative", "ids": ["R10"], "reference": "grid_origin",
+               "dx": 1, "dy": 2}),
+    )
+    .unwrap();
+    assert_eq!(
+        position(&ws, &key(&ws, "R10")),
+        lf_geom::Vector2I::new(gx + 1_000_000, gy + 2_000_000)
+    );
+}
+
+/// A locked item refuses the call unless `include_locked`.
+#[test]
+fn position_relative_refuses_a_locked_item() {
+    let mut ws = demo("position-relative-locked");
+    run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": ["R10"], "properties": {"Locked": true}}),
+    )
+    .unwrap();
+    let command = json!({"command": "position_relative", "ids": ["R10"], "reference": "origin",
+                         "dx": 10, "dy": 20});
+    let e = run(&mut ws, command.clone()).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(e.message.contains("R10"), "{e:?}");
+    let mut with = command;
+    with["include_locked"] = json!(true);
+    assert_eq!(run(&mut ws, with).unwrap()["revision"], 2);
+}
+
+/// Two footprints on different sides swap places, sides and orientations, as KiCad's Swap
+/// flips both and gives each the other's angle.
+#[test]
+fn swap_two_footprints_swaps_side_and_angle() {
+    let mut ws = demo("swap-footprints");
+    let (jp1, r13) = (footprint(&ws, "JP1"), footprint(&ws, "R13"));
+    assert!(jp1.is_flipped() && !r13.is_flipped());
+    let result = run(
+        &mut ws,
+        json!({"command": "swap_positions", "ids": ["JP1", "R13"]}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1, "{result}");
+    let (jp1_after, r13_after) = (footprint(&ws, "JP1"), footprint(&ws, "R13"));
+    assert_eq!(jp1_after.position(), r13.position());
+    assert_eq!(r13_after.position(), jp1.position());
+    assert!(!jp1_after.is_flipped() && r13_after.is_flipped());
+    assert_eq!(jp1_after.orientation(), r13.orientation());
+    assert_eq!(r13_after.orientation(), jp1.orientation());
+}
+
+/// Three items pass their positions along in the order named: each takes the next one's, and
+/// the last takes the first's.
+#[test]
+fn swap_three_items_rotates_positions() {
+    let mut ws = demo("swap-three");
+    let before: Vec<_> = ["R10", "C5", "C9"]
+        .iter()
+        .map(|r| position(&ws, &key(&ws, r)))
+        .collect();
+    run(
+        &mut ws,
+        json!({"command": "swap_positions", "ids": ["R10", "C5", "C9"]}),
+    )
+    .unwrap();
+    let after: Vec<_> = ["R10", "C5", "C9"]
+        .iter()
+        .map(|r| position(&ws, &key(&ws, r)))
+        .collect();
+    assert_eq!(after, vec![before[1], before[2], before[0]]);
+}
+
+/// A pad stands for its footprint, a track is refused, and a locked footprint refuses the call
+/// unless `include_locked`.
+#[test]
+fn swap_positions_takes_footprints_for_pads() {
+    let mut ws = demo("swap-pads");
+    let (r10, c5) = (
+        position(&ws, &key(&ws, "R10")),
+        position(&ws, &key(&ws, "C5")),
+    );
+    run(
+        &mut ws,
+        json!({"command": "swap_positions", "ids": ["R10.1", "C5.2"]}),
+    )
+    .unwrap();
+    assert_eq!(position(&ws, &key(&ws, "R10")), c5);
+    assert_eq!(position(&ws, &key(&ws, "C5")), r10);
+
+    let track = "00000000-0000-0000-0000-000054033055";
+    let e = run(
+        &mut ws,
+        json!({"command": "swap_positions", "ids": ["R10", track]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(e.message.contains(track), "{e:?}");
+
+    run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": ["C9"], "properties": {"Locked": true}}),
+    )
+    .unwrap();
+    let e = run(
+        &mut ws,
+        json!({"command": "swap_positions", "ids": ["R10", "C9"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(
+        e.message.contains("C9") && e.message.contains("locked"),
+        "{e:?}"
+    );
+    let result = run(
+        &mut ws,
+        json!({"command": "swap_positions", "ids": ["R10", "C9"], "include_locked": true}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 3, "{result}");
+}
+
+/// The first copper the connectivity engine joins to a pad on its own net, other than pads.
+fn connected_copper(ws: &mut Workspace, pad: &str) -> ItemId {
+    let list = run(
+        ws,
+        json!({"command": "list_connected", "id": pad, "exclude_zones": true}),
+    )
+    .unwrap();
+    let net = net_of(ws, &pad_key(ws, pad));
+    let found = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "track" && i["net"].as_str() == net.as_deref())
+        .unwrap_or_else(|| panic!("no track on {pad}: {list}"));
+    lf_board::Kiid::parse(found["id"].as_str().unwrap()).unwrap()
+}
+
+/// The pads' nets rotate in the order named, the copper joined to each pad on its net follows,
+/// and one undo takes it all back.
+#[test]
+fn swap_pad_nets_swaps_and_undoes() {
+    let mut ws = demo("swap-pad-nets");
+    let (a, b) = (pad_key(&ws, "R10.1"), pad_key(&ws, "R10.2"));
+    let (net_a, net_b) = (net_of(&ws, &a), net_of(&ws, &b));
+    assert_ne!(net_a, net_b);
+    let track = connected_copper(&mut ws, "R10.1");
+    let result = run(
+        &mut ws,
+        json!({"command": "swap_pad_nets", "ids": ["R10.1", "R10.2"]}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1, "{result}");
+    assert_eq!(net_of(&ws, &a), net_b);
+    assert_eq!(net_of(&ws, &b), net_a);
+    assert_eq!(net_of(&ws, &track), net_b);
+
+    run(&mut ws, json!({"command": "undo"})).unwrap();
+    assert_eq!(net_of(&ws, &a), net_a);
+    assert_eq!(net_of(&ws, &b), net_b);
+    assert_eq!(net_of(&ws, &track), net_a);
+
+    // Only pads go: a footprint is refused.
+    let e = run(
+        &mut ws,
+        json!({"command": "swap_pad_nets", "ids": ["R10.1", "C5"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(e.message.contains("C5"), "{e:?}");
+
+    // A locked footprint's pad refuses the call unless `include_locked`.
+    run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": ["R10"], "properties": {"Locked": true}}),
+    )
+    .unwrap();
+    let e = run(
+        &mut ws,
+        json!({"command": "swap_pad_nets", "ids": ["R10.1", "R10.2"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(e.message.contains("locked"), "{e:?}");
+    run(
+        &mut ws,
+        json!({"command": "swap_pad_nets", "ids": ["R10.1", "R10.2"], "include_locked": true}),
+    )
+    .unwrap();
+    assert_eq!(net_of(&ws, &a), net_b);
+}
+
+/// A swap of positions and a swap of pad nets go in one batch: one revision, one undo.
+#[test]
+fn swaps_go_in_a_batch() {
+    let mut ws = demo("swap-batch");
+    let (r10, c5) = (
+        position(&ws, &key(&ws, "R10")),
+        position(&ws, &key(&ws, "C5")),
+    );
+    let (a, b) = (pad_key(&ws, "C9.1"), pad_key(&ws, "C9.2"));
+    let (net_a, net_b) = (net_of(&ws, &a), net_of(&ws, &b));
+    let result = run(
+        &mut ws,
+        json!({"command": "batch", "commands": [
+            {"command": "swap_positions", "ids": ["R10", "C5"]},
+            {"command": "swap_pad_nets", "ids": ["C9.1", "C9.2"]},
+            {"command": "position_relative", "ids": ["R7"], "reference": "R10", "dx": 0,
+             "dy": 5},
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1, "{result}");
+    assert_eq!(position(&ws, &key(&ws, "R10")), c5);
+    assert_eq!(position(&ws, &key(&ws, "C5")), r10);
+    assert_eq!(net_of(&ws, &a), net_b);
+    assert_eq!(net_of(&ws, &b), net_a);
+    // The position is R10's after the swap.
+    assert_eq!(
+        position(&ws, &key(&ws, "R7")),
+        c5 + lf_geom::Vector2I::new(0, 5_000_000)
+    );
+    run(&mut ws, json!({"command": "undo"})).unwrap();
+    assert_eq!(position(&ws, &key(&ws, "R10")), r10);
+    assert_eq!(net_of(&ws, &a), net_a);
 }

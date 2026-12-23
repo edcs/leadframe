@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::updateModificationPoint; the points EDIT_TOOL::Rotate, Flip and Mirror turn about), common/tool/selection.cpp (SELECTION::GetCenter), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForHierarchy: a member of a selected group, or a child of a selected footprint, is not selected itself, and a generator's member stands for its generator unless its `ChildrenAreIndividuallySelectable`), common/tool/grid_helper.cpp (GRID_HELPER::AlignGrid, computeNearest), common/eda_shape.cpp (EDA_SHAPE::getPosition, getCenter), the items' GetPosition: pcbnew/pcb_track.cpp, zone.cpp, pcb_text.h, pcb_table.cpp, pcb_dimension.h, pcb_generator.h, pcb_group.cpp, pcb_drill_map.h @ 717864d
-// Deliberate differences: the edit tool snaps the selection's centre to the cursor grid of the editor's settings; Leadframe has no grid, so the caller gives one, and without it nothing snaps. Magnetic snapping to items isn't ported: the reference harness runs KiCad with it off. The boxes come from the caller (`boxes`), as each item's `GetBoundingBox` needs text layout that lives with the query index. A generator has no box, as `PCB_GENERATOR::GetBoundingBox`; a tuning pattern's own box isn't ported. A group's member named alone stands for itself, as in a group the editor has entered; with no group entered, the editor selects the top-level group.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::updateModificationPoint; the points EDIT_TOOL::Rotate, Flip and Mirror turn about), common/tool/selection.cpp (SELECTION::GetCenter), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForHierarchy: a member of a selected group, or a child of a selected footprint, is not selected itself, and a generator's member stands for its generator unless its `ChildrenAreIndividuallySelectable`; FilterCollectorForFreePads), common/tool/grid_helper.cpp (GRID_HELPER::AlignGrid, computeNearest), common/eda_shape.cpp (EDA_SHAPE::getPosition, getCenter), the items' GetPosition: pcbnew/pcb_track.cpp, zone.cpp, pcb_text.h, pcb_table.cpp, pcb_dimension.h, pcb_generator.h, pcb_group.cpp, pcb_drill_map.h @ 717864d
+// Deliberate differences: the edit tool snaps the selection's centre to the cursor grid of the editor's settings; Leadframe has no grid, so the caller gives one, and without it nothing snaps. Magnetic snapping to items isn't ported: the reference harness runs KiCad with it off. The boxes come from the caller (`boxes`), as each item's `GetBoundingBox` needs text layout that lives with the query index. A generator has no box, as `PCB_GENERATOR::GetBoundingBox`; a tuning pattern's own box isn't ported. A group's member named alone stands for itself, as in a group the editor has entered; with no group entered, the editor selects the top-level group. A footprint that stands for its pads joins the selection in the order its pads were named, where KiCad appends them in pointer order.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The points the edit tool works a selection about: its centre, snapped to the grid, and the
@@ -74,6 +74,33 @@ pub fn selection_keeping_children(board: &Board, ids: &[ItemId]) -> Vec<ItemId> 
     filtered(board, ids, false)
 }
 
+/// [`selection`], then each pad given to its footprint (`FilterCollectorForFreePads`, with
+/// free pads off, as the board editor has them by default): the pad leaves the selection and
+/// its footprint, unless already in it, joins the end, each footprint once, in the order its
+/// pads come. KiCad appends them in pointer order.
+pub fn selection_with_pads_promoted(board: &Board, ids: &[ItemId]) -> Vec<ItemId> {
+    let kept = selection(board, ids);
+    let index = board.index();
+    let mut out: Vec<ItemId> = Vec::with_capacity(kept.len());
+    let mut promoted: Vec<ItemId> = Vec::new();
+    for id in &kept {
+        match (board.item(id), index.listed_by(id).first()) {
+            (Some(BoardItem::Pad(_)), Some(fp)) => {
+                if !promoted.contains(fp) {
+                    promoted.push(*fp);
+                }
+            }
+            _ => out.push(*id),
+        }
+    }
+    for fp in promoted {
+        if !out.contains(&fp) {
+            out.push(fp);
+        }
+    }
+    out
+}
+
 fn filtered(board: &Board, ids: &[ItemId], drop_children: bool) -> Vec<ItemId> {
     let ids: Vec<ItemId> = ids.iter().map(|id| selected_item(board, id)).collect();
     let ids = &ids[..];
@@ -134,16 +161,26 @@ fn shape_center(shape: &Shape) -> Option<Vector2I> {
     }
 }
 
-/// A top-level item's `GetPosition()`. A group's is its box's centre (`PCB_GROUP::GetPosition`),
+/// An item's `GetPosition()`, on the board. A group's is its box's centre (`PCB_GROUP::GetPosition`),
 /// from `boxes`; a constraint has none.
 pub fn item_position(
     board: &Board,
     id: &ItemId,
     boxes: &dyn Fn(&ItemId) -> Option<Box2I>,
 ) -> Option<Vector2I> {
+    // A footprint's pad, point or barcode is placed by its footprint's transform.
+    let index = board.index();
+    let placed_by = index
+        .listed_by(id)
+        .first()
+        .and_then(|fp| match board.item(fp) {
+            Some(BoardItem::Footprint(fp)) => Some(fp.transform),
+            _ => None,
+        });
+    let placed_by = placed_by.as_ref();
     Some(match board.item(id)? {
         BoardItem::Footprint(fp) => fp.position(),
-        BoardItem::Pad(pad) => pad.position(None),
+        BoardItem::Pad(pad) => pad.position(placed_by),
         BoardItem::Track(track) => track.start,
         // `PCB_ARC::GetPosition`: its centre.
         BoardItem::Arc(arc) => {
@@ -162,9 +199,9 @@ pub fn item_position(
             .and_then(|p| p.first())
             .and_then(|c| c.points.first().copied())
             .unwrap_or_default(),
-        BoardItem::Point(point) => point.position(None),
+        BoardItem::Point(point) => point.position(placed_by),
         BoardItem::Target(target) => target.pos,
-        BoardItem::Barcode(barcode) => barcode.position(None),
+        BoardItem::Barcode(barcode) => barcode.position(placed_by),
         BoardItem::ReferenceImage(image) => image.pos,
         BoardItem::Dimension(dim) => dim.board_start(None),
         // `PCB_TABLE::GetPosition`: its first cell's.

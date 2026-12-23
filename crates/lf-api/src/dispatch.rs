@@ -27,7 +27,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::actions::{
-    StagedDuplicate, StagedTransform, is_transform, stage_duplicate, stage_transform,
+    StagedDuplicate, StagedTransform, is_transform, stage_duplicate, stage_swap_pad_nets,
+    stage_transform,
 };
 use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::describe::{Target, describe_properties};
@@ -442,7 +443,9 @@ impl Document {
             | Command::FlipItems { .. }
             | Command::MirrorItems { .. }
             | Command::AlignItems { .. }
-            | Command::DistributeItems { .. }) => {
+            | Command::DistributeItems { .. }
+            | Command::PositionRelative { .. }
+            | Command::SwapPositions { .. }) => {
                 let StagedTransform { changes, skipped } =
                     stage_transform(&self.board, self.inspector(), &command, &at.resolved)?;
                 let (mutation, set) =
@@ -456,6 +459,13 @@ impl Document {
                     };
                     return Ok((to_json(&result)?, set));
                 }
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::SwapPadNets { .. } => {
+                let changes =
+                    stage_swap_pad_nets(&self.board, &self.connectivity, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("swap_pad_nets", changes, Vec::new(), origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
             command @ Command::DuplicateItems { .. } => {
@@ -965,6 +975,17 @@ impl Document {
                 Command::DuplicateItems { .. } => {
                     stage_duplicate(&mut self.board, command, &at.resolved)
                         .map(|s| (s.changes, Vec::new()))
+                }
+                // The engine follows the board as the batch began, so after other steps it
+                // is built again on the board as they left it.
+                Command::SwapPadNets { .. } if applied.is_empty() => {
+                    stage_swap_pad_nets(&self.board, &self.connectivity, command, &at.resolved)
+                        .map(|changes| (changes, Vec::new()))
+                }
+                Command::SwapPadNets { .. } => {
+                    let connectivity = lf_connectivity::Connectivity::build(&self.board);
+                    stage_swap_pad_nets(&self.board, &connectivity, command, &at.resolved)
+                        .map(|changes| (changes, Vec::new()))
                 }
                 command if is_transform(command) => {
                     stage_transform(&self.board, self.inspector(), command, &at.resolved)

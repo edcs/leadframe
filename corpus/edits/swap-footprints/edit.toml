@@ -1,0 +1,19 @@
+# J2 (on B.Cu, at -90°) and R14 (on F.Cu, at 180°) swapped by the board editor's Swap: each takes
+# the other's position, both flip to the other side, and each takes the other's orientation.
+source = "vendor/kicad/demos/sonde xilinx/sonde xilinx.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "00000000-0000-0000-0000-00005a73b143",
+    "00000000-0000-0000-0000-00005a56ced6",
+]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.swap"
+
+[[leadframe]]
+command = "swap_positions"
+ids = ["J2", "R14"]

@@ -375,6 +375,48 @@ export type BatchStep = {
    * Move locked items. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "position_relative";
+  /**
+   * The offset along X in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The offset along Y in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * An item, `"origin"` or `"grid_origin"`.
+   */
+  reference: string;
+} | {
+  command: "swap_positions";
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Swap locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "swap_pad_nets";
+  /**
+   * Pads as `REF.PAD`, or their UUIDs.
+   */
+  ids: string[];
+  /**
+   * Change locked items. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**
@@ -560,7 +602,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -1223,6 +1265,48 @@ export type Envelope = ({
   ids: string[];
   /**
    * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "position_relative";
+  /**
+   * The offset along X from the reference in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The offset along Y from the reference in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * An item (UUID, reference or `REF.PAD`), `"origin"` (the request frame's origin) or `"grid_origin"` (the board's grid origin).
+   */
+  reference: string;
+} | {
+  command: "swap_positions";
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Swap locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "swap_pad_nets";
+  /**
+   * Pads as `REF.PAD`, or their UUIDs.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
    */
   include_locked?: boolean | null;
 }) & {
@@ -2406,6 +2490,45 @@ export type PolygonMm = {
 };
 
 /**
+ * Move items as KiCad's Position Relative To does: the selection's anchor (its top-left footprint's position, else its top-left pad's, else its top-left item's) goes to the reference's position plus (`dx`, `dy`) mm in the `frame`. A pad moves its footprint. Errors: as `move_items`.
+ */
+export type PositionRelativeCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "position_relative";
+  /**
+   * The offset along X from the reference in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The offset along Y from the reference in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * An item (UUID, reference or `REF.PAD`), `"origin"` (the request frame's origin) or `"grid_origin"` (the board's grid origin).
+   */
+  reference: string;
+};
+
+/**
  * One property: its name as KiCad's panel shows it, its value, and the value's unit (`mm` or `deg`) when it has one.
  */
 export type Property = {
@@ -2814,6 +2937,52 @@ export type Skipped = {
    * The property's name.
    */
   property: string;
+};
+
+/**
+ * Swap pads' nets as KiCad's Swap Pad Nets does: each pad takes the next one's net in the order named, and the last the first's. The tracks, arcs, vias and copper shapes joined to a pad on its net follow it; other pads they reach keep their nets. Errors: `invalid_argument` (not a pad, a locked item, copper that would take two nets), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type SwapPadNetsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "swap_pad_nets";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Pads as `REF.PAD`, or their UUIDs.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * Swap items' positions as KiCad's Swap does: each takes the next one's position in the order named, and the last the first's. Two footprints also trade sides and orientations; two items of one kind trade layers. A pad stands for its footprint. Errors: `invalid_argument` (a locked item, a track or another item Swap can't place), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type SwapPositionsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "swap_positions";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Swap locked items too. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**

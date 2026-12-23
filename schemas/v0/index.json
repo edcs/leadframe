@@ -186,6 +186,24 @@
       "name": "distribute_items",
       "result": "results/mutation.json",
       "schema": "commands/distribute_items.json"
+    },
+    {
+      "description": "Move items as KiCad's Position Relative To does: the selection's anchor (its top-left footprint's position, else its top-left pad's, else its top-left item's) goes to the reference's position plus (`dx`, `dy`) mm in the `frame`. A pad moves its footprint. Errors: as `move_items`.",
+      "name": "position_relative",
+      "result": "results/mutation.json",
+      "schema": "commands/position_relative.json"
+    },
+    {
+      "description": "Swap items' positions as KiCad's Swap does: each takes the next one's position in the order named, and the last the first's. Two footprints also trade sides and orientations; two items of one kind trade layers. A pad stands for its footprint. Errors: `invalid_argument` (a locked item, a track or another item Swap can't place), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "swap_positions",
+      "result": "results/mutation.json",
+      "schema": "commands/swap_positions.json"
+    },
+    {
+      "description": "Swap pads' nets as KiCad's Swap Pad Nets does: each pad takes the next one's net in the order named, and the last the first's. The tracks, arcs, vias and copper shapes joined to a pad on its net follow it; other pads they reach keep their nets. Errors: `invalid_argument` (not a pad, a locked item, copper that would take two nets), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "swap_pad_nets",
+      "result": "results/mutation.json",
+      "schema": "commands/swap_pad_nets.json"
     }
   ],
   "envelope": "envelope.json",

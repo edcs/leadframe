@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pad.cpp (PAD::TransformShapeToPolygon, PAD::ShapePos, PAD::IsRound, PAD::IsRoundDrill, PAD::BuildEffectiveShapes for the hole, PAD::MergePrimitivesAsPolygon for the anchor, PAD::GetSolderPasteMargin, PAD::GetSolderMaskExpansion, PAD::rebakePrimitiveToFootprint), pcbnew/padstack.cpp (PADSTACK::RoundRectRadius), pcbnew/pcb_shape.cpp (PCB_SHAPE::RebakeWithScale, rebakeFromTransform, transformPolyVertices) @ 717864d
+// Ported from KiCad: pcbnew/pad.cpp (PAD::TransformShapeToPolygon, PAD::ShapePos, PAD::SwapShapePositions, PAD::IsRound, PAD::IsRoundDrill, PAD::BuildEffectiveShapes for the hole, PAD::MergePrimitivesAsPolygon for the anchor, PAD::GetSolderPasteMargin, PAD::GetSolderMaskExpansion, PAD::rebakePrimitiveToFootprint), pcbnew/padstack.cpp (PADSTACK::RoundRectRadius), pcbnew/pcb_shape.cpp (PCB_SHAPE::RebakeWithScale, rebakeFromTransform, transformPolyVertices) @ 717864d
 // Deliberate differences: a pad reads its board-frame values through its footprint's transform, as the board model gives them. A custom pad isn't merged into one polygon: its anchor comes back as a polygon and its primitives are drawn one by one (they share a colour and a depth, so the overlap doesn't show), and a margin on a custom pad isn't applied. GetSolderPasteMargin and GetSolderMaskExpansion don't evaluate DRC rules, which a board file alone doesn't carry. A custom pad's primitives are rebaked for the footprint's scale when drawn or measured rather than kept rebaked; an ellipse primitive scaled unevenly always becomes a polygon, where KiCad keeps an axis-aligned one an ellipse of the same curve, and a polygon's arcs scaled unevenly move by their three points.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -35,6 +35,23 @@ pub fn shape_pos(pad: &Pad, layer: PcbLayerId, fp: Option<&TransformTrs>) -> Vec
         return pos;
     }
     pos + offset.rotate(pad.orientation(fp))
+}
+
+/// `PAD::SwapShapePositions`: two pads trade the centres of their copper shapes on `layer`
+/// (the active layer, for a padstack with more than one shape), each keeping its own shape
+/// offset and orientation. Both pads are in the footprint placed by `fp`.
+pub fn swap_shape_positions(
+    lhs: &mut Pad,
+    rhs: &mut Pad,
+    layer: PcbLayerId,
+    fp: Option<&TransformTrs>,
+) {
+    let lhs_shape = shape_pos(lhs, layer, fp);
+    let rhs_shape = shape_pos(rhs, layer, fp);
+    let lhs_offset = lhs.offset(layer, fp).rotate(lhs.orientation(fp));
+    let rhs_offset = rhs.offset(layer, fp).rotate(rhs.orientation(fp));
+    lhs.set_position(rhs_shape - lhs_offset, fp);
+    rhs.set_position(lhs_shape - rhs_offset, fp);
 }
 
 /// `PAD::IsRound`.

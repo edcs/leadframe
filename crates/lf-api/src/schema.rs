@@ -46,7 +46,8 @@ fn result_of(command: &str) -> Option<&'static str> {
         "get_item" => "item_detail",
         "move_footprint" | "rotate_footprint" | "move_group" | "batch" | "undo" | "redo"
         | "delete_items" | "move_items" | "move_items_to" | "rotate_items" | "flip_items"
-        | "align_items" | "distribute_items" => "mutation",
+        | "align_items" | "distribute_items" | "position_relative" | "swap_positions"
+        | "swap_pad_nets" => "mutation",
         "mirror_items" => "mirror_items_result",
         "duplicate_items" => "duplicate_items_result",
         "save" => "saved",
@@ -301,7 +302,10 @@ mod tests {
                 "mirror_items",
                 "duplicate_items",
                 "align_items",
-                "distribute_items"
+                "distribute_items",
+                "position_relative",
+                "swap_positions",
+                "swap_pad_nets"
             ]
         );
         for c in &commands {

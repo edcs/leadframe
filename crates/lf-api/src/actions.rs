@@ -1,11 +1,12 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and `FilterCollectorForLockedItems`, after which `RequestSelection` gives an empty selection if it took any item out), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints), pcbnew/tools/align_distribute_tool.cpp (getBoundingBox, ALIGN_DISTRIBUTE_TOOL::GetSelections, DistributeItems) @ 717864d
-// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them. A via stitch's via is moved or mirrored as itself, where KiCad's Mirror turns it into its stitch (`mirrorTargets`) and its Move regenerates the stitch after the via moves. `align_items` lines up on the extreme item, never one under the cursor; `include_locked` lets locked items move with the rest, which KiCad's Align has no setting for; and an unlocked group holding a locked item is refused, where Align moves it. `distribute_items` refuses a footprint's pad or other child that would move, where KiCad moves a pad inside its footprint. Align and Distribute refuse an item with no box, such as a tuning pattern. Their boxes are lf-board's ported ones (`item_box`) for tracks, arcs, vias, shapes, pads, footprints and groups; what those can't box (text, text boxes, zones, points, barcodes, tables, images, dimensions, and a footprint's ellipse, arced polygon or shape under a scaled transform) comes from the index, worked out from outlines and rounded outward, so it can be 1 nm off KiCad's, and a footprint's reference and value count as visible whatever the board's layer visibility. A footprint's child named with its footprint goes with it (`FilterCollectorForHierarchy`) for every command here but `align_items`, whose `GetSelections` runs no such filter: there it stays in the list as KiCad keeps it. In `align_items` a group member named with its group is dropped, where KiCad's skip checks only `GetParent()` and moves it twice; a pad whose footprint a named group holds is dropped, where KiCad moves the footprint twice; and "first named wins" for a pad named with its footprint is fixed by the order named, where KiCad's order follows pointer order. Two moves that would carry one item are refused with `invalid_argument`.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and `FilterCollectorForLockedItems`, after which `RequestSelection` gives an empty selection if it took any item out), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints), pcbnew/tools/align_distribute_tool.cpp (getBoundingBox, ALIGN_DISTRIBUTE_TOOL::GetSelections, DistributeItems), pcbnew/tools/position_relative_tool.cpp (POSITION_RELATIVE_TOOL::PositionRelative, RelativeItemSelectionMove, moveSelectionBy), pcbnew/dialogs/dialog_position_relative.cpp (DIALOG_POSITION_RELATIVE::getAnchorPos, getTranslationInIU), pcbnew/tools/pcb_selection.cpp (PCB_SELECTION::GetTopLeftItem), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Swap, SwapPadNets, ScheduleNetSwap, ValidateNetSwapLocks, PromptConnectedPadDecision), the items' SetPosition and SetLayer @ 717864d
+// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them. A via stitch's via is moved or mirrored as itself, where KiCad's Mirror turns it into its stitch (`mirrorTargets`) and its Move regenerates the stitch after the via moves. `align_items` lines up on the extreme item, never one under the cursor; `include_locked` lets locked items move with the rest, which KiCad's Align has no setting for; and an unlocked group holding a locked item is refused, where Align moves it. `distribute_items` refuses a footprint's pad or other child that would move, where KiCad moves a pad inside its footprint. Align and Distribute refuse an item with no box, such as a tuning pattern. Their boxes are lf-board's ported ones (`item_box`) for tracks, arcs, vias, shapes, pads, footprints and groups; what those can't box (text, text boxes, zones, points, barcodes, tables, images, dimensions, and a footprint's ellipse, arced polygon or shape under a scaled transform) comes from the index, worked out from outlines and rounded outward, so it can be 1 nm off KiCad's, and a footprint's reference and value count as visible whatever the board's layer visibility. A footprint's child named with its footprint goes with it (`FilterCollectorForHierarchy`) for every command here but `align_items`, whose `GetSelections` runs no such filter: there it stays in the list as KiCad keeps it. In `align_items` a group member named with its group is dropped, where KiCad's skip checks only `GetParent()` and moves it twice; a pad whose footprint a named group holds is dropped, where KiCad moves the footprint twice; and "first named wins" for a pad named with its footprint is fixed by the order named, where KiCad's order follows pointer order. Two moves that would carry one item are refused with `invalid_argument`. `position_relative` takes the request frame's origin for the dialog's local origin, takes X and Y where the dialog also offers polar entry, and breaks a tie for the top-left item by the order named, where KiCad's goes by pointer order. `swap_positions` refuses a track (which KiCad's Swap leaves out), an arc, dimension or generator (whose `SetPosition` sets one point), a zone (whose `SetPosition` does nothing), a barcode (whose layer change rebuilds it) and a footprint's field or drawing, where KiCad drops, reshapes or keeps them; footprints that stand for pads join the end in the order named, where KiCad appends them in pointer order. `swap_pad_nets` refuses an item that isn't a pad, where `PadFilter` drops it, and answers the editor's question about unselected pads with its default, "Ignore Unselected Pads"; it checks locks in the order the changes are scheduled, where KiCad goes through a hash map.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `move_items`, `move_items_to`, `rotate_items`, `flip_items`, `mirror_items`,
-//! `duplicate_items`, `align_items` and `distribute_items`: the edit tool's move, turn, flip,
-//! mirror and duplicate of a selection, and the align and distribute tool's, staged as changes
-//! for one commit.
+//! `duplicate_items`, `align_items`, `distribute_items`, `position_relative`,
+//! `swap_positions` and `swap_pad_nets`: the edit tool's move, turn, flip, mirror, duplicate
+//! and swaps of a selection, and the align, distribute and position relative tools', staged as
+//! changes for one commit.
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,6 +45,8 @@ pub fn is_transform(command: &Command) -> bool {
             | Command::MirrorItems { .. }
             | Command::AlignItems { .. }
             | Command::DistributeItems { .. }
+            | Command::PositionRelative { .. }
+            | Command::SwapPositions { .. }
     )
 }
 
@@ -377,6 +380,29 @@ pub fn stage_transform(
             let moves = distribute_moves(&placed, by);
             staged.changes = moved_each(board, &moves)?;
         }
+        Command::PositionRelative {
+            ids,
+            reference,
+            dx,
+            dy,
+            include_locked,
+        } => {
+            let (_, keys) = check(ids, include_locked, "it can't move")?;
+            staged.changes =
+                position_relative(board, inspector, &keys, reference, *dx, *dy, frame)?;
+        }
+        Command::SwapPositions {
+            ids,
+            include_locked,
+        } => {
+            staged.changes = swap_positions(
+                board,
+                inspector,
+                ids,
+                include_locked.unwrap_or(false),
+                frame,
+            )?;
+        }
         other => {
             return Err(ApiError::internal(format!(
                 "{} is not a transform",
@@ -385,6 +411,408 @@ pub fn stage_transform(
         }
     }
     Ok(staged)
+}
+
+/// Each item's `GetPosition()`, a group's from its ported box.
+fn exact_position(
+    board: &Board,
+    inspector: &Inspector,
+    given: &str,
+    id: &ItemId,
+) -> Result<Vector2I, ApiError> {
+    let other = boxes(board, inspector);
+    let exact = |id: &ItemId| lf_board::item_box::item_box(board, id, false, &other);
+    item_position(board, id, &exact)
+        .ok_or_else(|| ApiError::invalid(format!("{given} has no position")))
+}
+
+/// `PCB_SELECTION::GetTopLeftItem`: the item with the least X, and of those the least Y; the
+/// first named wins a tie.
+fn top_left(
+    board: &Board,
+    inspector: &Inspector,
+    items: impl Iterator<Item = ItemId>,
+) -> Result<Option<Vector2I>, ApiError> {
+    let mut best: Option<Vector2I> = None;
+    for id in items {
+        let p = exact_position(board, inspector, &id.to_string(), &id)?;
+        if best.is_none_or(|b| p.x < b.x || (p.x == b.x && p.y < b.y)) {
+            best = Some(p);
+        }
+    }
+    Ok(best)
+}
+
+/// The moves of `position_relative` (`POSITION_RELATIVE_TOOL::PositionRelative`,
+/// `RelativeItemSelectionMove` and `DIALOG_POSITION_RELATIVE::OnOkClick`): the anchor is the
+/// top-left footprint's position, else the top-left pad's, else the top-left item's; the
+/// selection moves so the anchor lands on the reference's point plus the offset. A pad moves
+/// its footprint (`moveSelectionBy` without free pads), each footprint once.
+fn position_relative(
+    board: &Board,
+    inspector: &Inspector,
+    keys: &[ItemId],
+    reference: &str,
+    dx: f64,
+    dy: f64,
+    frame: &ResolvedFrame,
+) -> Result<Vec<Change>, ApiError> {
+    let at = match reference {
+        // The local coordinates origin, which the request's frame stands for.
+        "origin" => framed_point(frame, 0.0, 0.0)?,
+        "grid_origin" => {
+            let (x, y) = board.design_settings.grid_origin;
+            Vector2I::new(x, y)
+        }
+        given => {
+            let (_, id) = named(board, &[given.to_string()])?.remove(0);
+            exact_position(board, inspector, given, &id)?
+        }
+    };
+    // An offset: only the Y sign of the frame applies, not its origin.
+    let sign = if frame.frame().y_up { -1 } else { 1 };
+    let offset = Vector2I::new(coordinate("dx", dx)?, sign * coordinate("dy", dy)?);
+    let is = |id: &ItemId, pad: bool| matches!(board.item(id), Some(BoardItem::Pad(_))) == pad;
+    let footprints = keys
+        .iter()
+        .copied()
+        .filter(|id| matches!(board.item(id), Some(BoardItem::Footprint(_))));
+    let anchor = match top_left(board, inspector, footprints)? {
+        Some(p) => Some(p),
+        None => top_left(
+            board,
+            inspector,
+            keys.iter().copied().filter(|id| is(id, true)),
+        )?,
+    };
+    let anchor = match anchor {
+        Some(p) => p,
+        None => match top_left(board, inspector, keys.iter().copied())? {
+            Some(p) => p,
+            None => return Ok(Vec::new()),
+        },
+    };
+    let delta = |axis: &str, to: i32, by: i32, from: i32| {
+        i32::try_from(i64::from(to) + i64::from(by) - i64::from(from)).map_err(|_| {
+            ApiError::invalid(format!(
+                "the move along {axis} is beyond the board's coordinate range"
+            ))
+        })
+    };
+    let translation = Vector2I::new(
+        delta("x", at.x, offset.x, anchor.x)?,
+        delta("y", at.y, offset.y, anchor.y)?,
+    );
+    let index = board.index();
+    let mut movers: Vec<ItemId> = Vec::with_capacity(keys.len());
+    for id in keys {
+        let mover = match (board.item(id), index.listed_by(id).first()) {
+            (Some(BoardItem::Pad(_)), Some(fp)) => *fp,
+            _ => *id,
+        };
+        if !movers.contains(&mover) {
+            movers.push(mover);
+        }
+    }
+    let copies = board
+        .moved_copies(&movers, translation)
+        .map_err(|e| board_error(&e))?;
+    Ok(changes_of(board, copies))
+}
+
+/// Whether `EDIT_TOOL::Swap` can place an item: one whose `SetPosition` moves all of it.
+/// A track is left out by the tool itself; an arc's, a dimension's and a generator's
+/// `SetPosition` set only one point, a zone's does nothing, and a barcode's layer change
+/// rebuilds it, which isn't ported.
+fn swap_takes(item: &BoardItem) -> bool {
+    matches!(
+        item,
+        BoardItem::Footprint(_)
+            | BoardItem::Via(_)
+            | BoardItem::Shape(_)
+            | BoardItem::TextBox(_)
+            | BoardItem::Text(_)
+            | BoardItem::Target(_)
+            | BoardItem::Point(_)
+            | BoardItem::ReferenceImage(_)
+            | BoardItem::Table(_)
+            | BoardItem::Group(_)
+    )
+}
+
+/// `GetLayer()` of the kinds Swap trades layers for.
+fn swap_layer(item: &BoardItem) -> Option<lf_board::PcbLayerId> {
+    Some(match item {
+        // `PCB_VIA::GetLayer`: its drill's start.
+        BoardItem::Via(via) => via.padstack.drill.start,
+        BoardItem::Shape(shape) => shape.layer,
+        BoardItem::TextBox(tb) => tb.shape.layer,
+        BoardItem::Text(text) => text.layer,
+        BoardItem::Target(target) => target.layer,
+        BoardItem::Point(point) => point.layer,
+        BoardItem::ReferenceImage(image) => image.layer,
+        BoardItem::Table(table) => table.layer,
+        _ => return None,
+    })
+}
+
+/// `SetLayer` of the kinds Swap trades layers for. A shape (a text box too) off copper loses
+/// its net (`PCB_SHAPE::SetLayer`); a via's drill starts there (`PCB_VIA::SetLayer`).
+fn set_swap_layer(item: &mut BoardItem, layer: lf_board::PcbLayerId) {
+    match item {
+        BoardItem::Via(via) => via.padstack.drill.start = layer,
+        BoardItem::Shape(shape) => {
+            shape.layer = layer;
+            if !layer.is_copper() {
+                shape.net = None;
+            }
+        }
+        BoardItem::TextBox(tb) => {
+            tb.shape.layer = layer;
+            if !layer.is_copper() {
+                tb.shape.net = None;
+            }
+        }
+        BoardItem::Text(text) => text.layer = layer,
+        BoardItem::Target(target) => target.layer = layer,
+        BoardItem::Point(point) => point.layer = layer,
+        BoardItem::ReferenceImage(image) => image.layer = layer,
+        BoardItem::Table(table) => table.set_layer(layer),
+        _ => {}
+    }
+}
+
+/// The changes `swap_positions` makes (`EDIT_TOOL::Swap`): the selection as the tool takes it
+/// (`FilterCollectorForHierarchy`, then a pad given to its footprint), in the order named;
+/// each pair in turn, the first with the second, the second with the third and so on, trades
+/// positions, and two footprints also trade sides and orientations, two other items of one
+/// kind (not groups) their layers. Fewer than two items change nothing.
+fn swap_positions(
+    board: &Board,
+    inspector: &Inspector,
+    ids: &[String],
+    include_locked: bool,
+    frame: &ResolvedFrame,
+) -> Result<Vec<Change>, ApiError> {
+    let named = named(board, ids)?;
+    let index = board.index();
+    let mut names = given_names(board, &named);
+    for (given, id) in &named {
+        if let (Some(BoardItem::Pad(_)), Some(fp)) = (board.item(id), index.listed_by(id).first()) {
+            names.entry(*fp).or_insert_with(|| given.clone());
+        }
+    }
+    let raw: Vec<ItemId> = named.iter().map(|(_, id)| *id).collect();
+    let selection = lf_board::selection::selection_with_pads_promoted(board, &raw);
+    let name = |id: &ItemId| names.get(id).map_or_else(|| id.to_string(), Clone::clone);
+    let mut chosen = Vec::with_capacity(selection.len());
+    for id in &selection {
+        let Some(item) = board.item(id) else { continue };
+        let given = name(id);
+        if let Some(owner) = index.listed_by(id).first() {
+            let reference = match board.item(owner) {
+                Some(BoardItem::Footprint(fp)) => crate::view::field_text(board, fp, "Reference"),
+                _ => owner.to_string(),
+            };
+            return Err(ApiError::invalid(format!(
+                "{given} belongs to the footprint {reference}, which moves it; name the \
+                 footprint"
+            )));
+        }
+        if matches!(item, BoardItem::Track(_)) {
+            return Err(ApiError::invalid(format!(
+                "{given} is a track, which the editor's Swap leaves out"
+            )));
+        }
+        if !swap_takes(item) {
+            return Err(ApiError::invalid(format!(
+                "{given} is a {}, which Swap can't put in another item's place",
+                lf_inspect::kind_name(item)
+            )));
+        }
+        chosen.push((given, *id));
+    }
+    if !include_locked {
+        refuse_locked(board, &chosen, frame, "it can't move")?;
+    }
+    if selection.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let mut position: HashMap<ItemId, Vector2I> = HashMap::new();
+    for (given, id) in &chosen {
+        position.insert(*id, exact_position(board, inspector, given, id)?);
+    }
+    let mut scratch = board.clone();
+    // `SetPosition`: each of these kinds moves all of itself by the difference.
+    let set_position = |scratch: &mut Board, id: &ItemId, from: Vector2I, to: Vector2I| {
+        let offset = Vector2I::new(
+            checked_delta("x", to.x, from.x)?,
+            checked_delta("y", to.y, from.y)?,
+        );
+        for (key, item) in scratch
+            .moved_copies(std::slice::from_ref(id), offset)
+            .map_err(|e| board_error(&e))?
+        {
+            scratch.replace_item(&key, item);
+        }
+        Ok::<_, ApiError>(())
+    };
+    for pair in selection.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let (a_pos, b_pos) = (position[&a], position[&b]);
+        set_position(&mut scratch, &a, a_pos, b_pos)?;
+        set_position(&mut scratch, &b, b_pos, a_pos)?;
+        position.insert(a, b_pos);
+        position.insert(b, a_pos);
+        match (scratch.item(&a), scratch.item(&b)) {
+            (Some(BoardItem::Footprint(fa)), Some(BoardItem::Footprint(fb))) => {
+                let (a_angle, b_angle) = (fa.orientation(), fb.orientation());
+                if fa.is_flipped() != fb.is_flipped() {
+                    scratch
+                        .flip_footprint(&a, b_pos, FlipDirection::TopBottom)
+                        .map_err(|e| board_error(&e))?;
+                    scratch
+                        .flip_footprint(&b, a_pos, FlipDirection::TopBottom)
+                        .map_err(|e| board_error(&e))?;
+                }
+                scratch
+                    .set_footprint_orientation(&a, b_angle)
+                    .map_err(|e| board_error(&e))?;
+                scratch
+                    .set_footprint_orientation(&b, a_angle)
+                    .map_err(|e| board_error(&e))?;
+            }
+            (Some(ia), Some(ib)) if std::mem::discriminant(ia) == std::mem::discriminant(ib) => {
+                if let (Some(la), Some(lb)) = (swap_layer(ia), swap_layer(ib)) {
+                    scratch.edit_item(&a, |item| set_swap_layer(item, lb));
+                    scratch.edit_item(&b, |item| set_swap_layer(item, la));
+                }
+            }
+            _ => {}
+        }
+    }
+    // Everything the swaps can reach: the items, the members of groups, footprints' children.
+    let mut reached = Vec::new();
+    for id in board
+        .items_to_move(&selection)
+        .map_err(|e| board_error(&e))?
+    {
+        reached.push(id);
+        if let Some(item @ BoardItem::Footprint(_)) = board.item(&id) {
+            reached.extend(Board::referenced_ids(item));
+        }
+    }
+    let copies = reached
+        .into_iter()
+        .filter_map(|id| scratch.item(&id).map(|item| (id, item.clone())))
+        .collect();
+    Ok(changes_of(board, copies))
+}
+
+/// The changes `swap_pad_nets` makes (`EDIT_TOOL::SwapPadNets`): each pad, in the order named,
+/// takes the next one's net, the last the first's; the tracks, arcs, vias, pads and shapes the
+/// connectivity engine joins to a pad on its net (zones left out) take the pad's new net, but
+/// pads not named keep theirs, as the editor's question defaults to ("Ignore Unselected
+/// Pads"). Copper that would take two nets refuses the call, as does a locked item whose net
+/// would change, unless `include_locked`. Fewer than two pads, or pads all on one net, change
+/// nothing.
+pub fn stage_swap_pad_nets(
+    board: &Board,
+    connectivity: &lf_connectivity::Connectivity,
+    command: &Command,
+    frame: &ResolvedFrame,
+) -> Result<Vec<Change>, ApiError> {
+    let Command::SwapPadNets {
+        ids,
+        include_locked,
+    } = command
+    else {
+        return Err(ApiError::internal(format!(
+            "{} is not swap_pad_nets",
+            command.name()
+        )));
+    };
+    // `PadFilter`: only pads; the selection holds each once.
+    let mut pads: Vec<(String, ItemId)> = Vec::new();
+    for (given, id) in named(board, ids)? {
+        if !matches!(board.item(&id), Some(BoardItem::Pad(_))) {
+            return Err(ApiError::invalid(format!(
+                "{given} is not a pad; swap_pad_nets takes pads, as REF.PAD"
+            )));
+        }
+        if !pads.iter().any(|(_, p)| *p == id) {
+            pads.push((given, id));
+        }
+    }
+    let net = |id: &ItemId| board.item(id).and_then(BoardItem::net).map(str::to_string);
+    let original: Vec<Option<String>> = pads.iter().map(|(_, id)| net(id)).collect();
+    if pads.len() < 2 || original.iter().all(|n| *n == original[0]) {
+        return Ok(Vec::new());
+    }
+    let new_net = |i: usize| original[(i + 1) % pads.len()].clone();
+    // `ScheduleNetSwap`: one new net per item, in the order first scheduled.
+    let mut scheduled: Vec<(ItemId, Option<String>)> = Vec::new();
+    let mut schedule =
+        |id: ItemId, to: Option<String>| match scheduled.iter().find(|(i, _)| *i == id) {
+            Some((_, already)) if *already != to => Err(ApiError::invalid(
+                "copper joined to these pads would take two different nets, so the editor \
+                 doesn't swap them",
+            )),
+            Some(_) => Ok(()),
+            None => {
+                scheduled.push((id, to));
+                Ok(())
+            }
+        };
+    for (i, (_, id)) in pads.iter().enumerate() {
+        schedule(*id, new_net(i))?;
+    }
+    for (i, (_, id)) in pads.iter().enumerate() {
+        for other in connectivity.connected_on_net(id) {
+            let Some(item) = board.item(&other) else {
+                continue;
+            };
+            if !matches!(
+                item,
+                BoardItem::Track(_)
+                    | BoardItem::Arc(_)
+                    | BoardItem::Via(_)
+                    | BoardItem::Pad(_)
+                    | BoardItem::Shape(_)
+            ) || net(&other) != original[i]
+            {
+                continue;
+            }
+            schedule(other, new_net(i))?;
+        }
+    }
+    let named_pad = |id: &ItemId| pads.iter().find(|(_, p)| p == id).map(|(g, _)| g.clone());
+    let mut changes = Vec::new();
+    for (id, to) in scheduled {
+        let Some(item) = board.item(&id) else {
+            continue;
+        };
+        if item.net().map(str::to_string) == to {
+            continue;
+        }
+        let given = named_pad(&id);
+        // Pads not named keep their nets.
+        if matches!(item, BoardItem::Pad(_)) && given.is_none() {
+            continue;
+        }
+        if !include_locked.unwrap_or(false) && is_locked(board, &id, item, frame) {
+            let subject = given.unwrap_or_else(|| id.to_string());
+            return Err(locked_refusal(&subject, "its net can't change"));
+        }
+        let mut after = item.clone();
+        after.set_net(to);
+        changes.push(Change {
+            id,
+            before: Some(item.clone()),
+            after: Some(after),
+        });
+    }
+    Ok(changes)
 }
 
 /// The box Align and Distribute go by (`getBoundingBox`): a footprint's without its text, any

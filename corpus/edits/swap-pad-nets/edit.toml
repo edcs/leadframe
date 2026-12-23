@@ -1,0 +1,21 @@
+# U2's pads 6, 7 and 8 have their nets swapped by the board editor's Swap Pad Nets, in the order
+# selected: each pad takes the next one's net and the last takes the first's. No track or other
+# pad joins them on their nets, so the editor asks nothing.
+source = "vendor/kicad/demos/sonde xilinx/sonde xilinx.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "1c964460-8cf5-428b-938d-ff69d3a18074",
+    "0f0bdd72-f350-4208-82f8-0eb0f5b20c59",
+    "e7db05f5-f671-4dbe-a34d-c12df1c8bf14",
+]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.swapPadNets"
+
+[[leadframe]]
+command = "swap_pad_nets"
+ids = ["U2.6", "U2.7", "U2.8"]

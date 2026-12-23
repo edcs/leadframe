@@ -562,6 +562,107 @@
             "by"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `position_relative` command: the selection's anchor to a reference plus an offset.",
+          "properties": {
+            "command": {
+              "const": "position_relative",
+              "type": "string"
+            },
+            "dx": {
+              "description": "The offset along X in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "dy": {
+              "description": "The offset along Y in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "ids": {
+              "description": "UUIDs, footprint references or pads as `REF.PAD`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Move locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reference": {
+              "description": "An item, `\"origin\"` or `\"grid_origin\"`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "reference",
+            "dx",
+            "dy"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `swap_positions` command: items' positions passed along in the order named.",
+          "properties": {
+            "command": {
+              "const": "swap_positions",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs, footprint references or pads as `REF.PAD`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Swap locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `swap_pad_nets` command: pads' nets passed along in the order named.",
+          "properties": {
+            "command": {
+              "const": "swap_pad_nets",
+              "type": "string"
+            },
+            "ids": {
+              "description": "Pads as `REF.PAD`, or their UUIDs.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Change locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids"
+          ],
+          "type": "object"
         }
       ]
     },

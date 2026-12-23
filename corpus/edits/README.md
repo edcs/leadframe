@@ -155,6 +155,11 @@ What the editor does through the API, found with this build:
   An alignment lines up on a locked item first, then on one whose box holds the cursor, and
   only then on the extreme item. Leadframe has no cursor and always takes the extreme item, so
   the align pairs keep their items away from the pointer; they match, so none is under it.
+- `pcbnew.InteractiveEdit.swap` and `pcbnew.InteractiveEdit.swapPadNets` read no parameter,
+  and both take the selection in the order it was made, which a `select` step sets to the order
+  of its list. Swap leaves tracks out, so the three-item pair swaps vias. Swap Pad Nets asks
+  whether to change unselected pads that the copper of a swapped net reaches, so its pair picks
+  pads that no copper joins on their nets.
 - `common.Interactive.paste` (after `common.Interactive.copy`) doesn't return: the pasted
   items follow the cursor inside the request, and neither an Enter key nor a left click sent
   through XTEST ends the move. The 10 s limit catches it.
