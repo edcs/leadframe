@@ -617,6 +617,7 @@ impl Document {
                     &self.connectivity,
                     &command,
                     &at.resolved,
+                    &self.stale_zones,
                 )?;
                 if dry_run == Some(true) {
                     let result = CleanupTracksAndViasResult {
@@ -1214,7 +1215,7 @@ impl Document {
                     (s.changes, nets)
                 })
             } else {
-                self.stage_batch_step(command, at, applied.is_empty())
+                self.stage_batch_step(command, at, &applied)
                     .map(|(changes, added)| (changes, NetListChange::added(added)))
             };
             let step = step.and_then(|(changes, nets)| {
@@ -1251,14 +1252,15 @@ impl Document {
         self.unstage_batch(applied, failure, nets)
     }
 
-    /// The changes and new nets of one step of a batch that isn't a net command. `first` is
-    /// whether no step went on before it.
+    /// The changes and new nets of one step of a batch that isn't a net command. `applied` are
+    /// the steps that went on before it.
     fn stage_batch_step(
         &mut self,
         command: &Command,
         at: &InFrame,
-        first: bool,
+        applied: &[Commit],
     ) -> Result<(Vec<Change>, Vec<String>), ApiError> {
+        let first = applied.is_empty();
         match command {
             Command::MoveFootprint { .. }
             | Command::RotateFootprint { .. }
@@ -1332,12 +1334,27 @@ impl Document {
                 &self.connectivity,
                 command,
                 &at.resolved,
+                &self.stale_zones,
             )
             .map(|s| (s.changes, Vec::new())),
             Command::CleanupTracksAndVias { .. } => {
                 let connectivity = lf_connectivity::Connectivity::build(&self.board);
-                stage_cleanup_tracks_and_vias(&self.board, &connectivity, command, &at.resolved)
-                    .map(|s| (s.changes, Vec::new()))
+                // The fills the earlier steps left stale count too.
+                let earlier: Vec<Change> = applied
+                    .iter()
+                    .flat_map(|c| c.changes.iter().cloned())
+                    .collect();
+                let zones = crate::stale_zones::top_level_zones(&self.board);
+                let mut stale = crate::stale_zones::damaged_zones(&self.board, &zones, &earlier);
+                stale.extend(self.stale_zones.iter().copied());
+                stage_cleanup_tracks_and_vias(
+                    &self.board,
+                    &connectivity,
+                    command,
+                    &at.resolved,
+                    &stale,
+                )
+                .map(|s| (s.changes, Vec::new()))
             }
             Command::RemoveUnusedPads { .. } => {
                 stage_remove_unused_pads(&self.board, command, &at.resolved)

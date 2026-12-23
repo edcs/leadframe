@@ -93,6 +93,21 @@ impl<'a> Agent<'a> {
         result["structuredContent"].clone()
     }
 
+    /// Calls a tool that must fail and returns its error text.
+    async fn refused(&mut self, tool: &str, arguments: Value) -> String {
+        self.id += 1;
+        let (_, reply) = post(
+            self.server,
+            Some(&self.session),
+            json!({"jsonrpc": "2.0", "id": self.id, "method": "tools/call",
+                   "params": {"name": tool, "arguments": arguments}}),
+        )
+        .await;
+        let result = &reply["result"];
+        assert_eq!(result["isError"], true, "{tool}: {result}");
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    }
+
     /// A footprint from `list_footprints`, by reference.
     async fn footprint(&mut self, reference: &str) -> Value {
         let list = self.call("list_footprints", json!({})).await;
@@ -240,17 +255,30 @@ async fn an_agent_lays_out_and_tidies_a_board() {
     assert_eq!(pasted_group["kind"], "group", "{pasted_group}");
     assert_ne!(added[0], group);
 
-    // The cleanup: a dry run changes nothing, then the real one.
+    // The cleanup: the edits so far left the GND fill stale, and Leadframe can't refill it as
+    // KiCad would first, so the cleanup is refused until the agent says to use the fill as it
+    // is. Then a dry run changes nothing, and the real one runs.
+    let refused = agent
+        .refused(
+            "board_tools",
+            json!({"action": "cleanup_tracks_and_vias", "dry_run": true}),
+        )
+        .await;
+    assert!(refused.contains("ignore_zone_fills"), "{refused}");
     let listed = agent
         .call(
             "board_tools",
-            json!({"action": "cleanup_tracks_and_vias", "dry_run": true}),
+            json!({"action": "cleanup_tracks_and_vias", "dry_run": true,
+                   "ignore_zone_fills": true}),
         )
         .await;
     assert!(listed.get("revision").is_none(), "{listed}");
     let found = listed["items"].as_array().unwrap().len();
     let cleaned = agent
-        .call("board_tools", json!({"action": "cleanup_tracks_and_vias"}))
+        .call(
+            "board_tools",
+            json!({"action": "cleanup_tracks_and_vias", "ignore_zone_fills": true}),
+        )
         .await;
     let after_cleanup = cleaned["revision"].as_u64().unwrap_or(5);
     if found > 0 {

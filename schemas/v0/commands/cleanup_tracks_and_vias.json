@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is left as it is, the dialog's Build Changes. Zone fills aren't recomputed. Errors: `revision_mismatch`.",
+  "description": "Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is left as it is, the dialog's Build Changes. Contacts are tested against the stored zone fills, which Leadframe can't recompute: where KiCad refills zones first, this refuses while a copper zone with a net is unfilled or its fill is stale, unless `ignore_zone_fills`. Errors: `invalid_argument`, `revision_mismatch`.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
@@ -61,6 +61,13 @@
       "minimum": 0,
       "type": [
         "integer",
+        "null"
+      ]
+    },
+    "ignore_zone_fills": {
+      "description": "Clean up against the stored zone fills even when some are missing or stale. Default false: such a cleanup is refused, as it can delete copper that connects through a zone.",
+      "type": [
+        "boolean",
         "null"
       ]
     },

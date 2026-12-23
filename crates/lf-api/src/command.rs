@@ -595,8 +595,10 @@ pub enum Command {
     /// Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its
     /// order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in
     /// `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is
-    /// left as it is, the dialog's Build Changes. Zone fills aren't recomputed. Errors:
-    /// `revision_mismatch`.
+    /// left as it is, the dialog's Build Changes. Contacts are tested against the stored zone
+    /// fills, which Leadframe can't recompute: where KiCad refills zones first, this refuses
+    /// while a copper zone with a net is unfilled or its fill is stale, unless
+    /// `ignore_zone_fills`. Errors: `invalid_argument`, `revision_mismatch`.
     CleanupTracksAndVias {
         /// Delete tracks and vias connecting different nets. Default true.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -616,6 +618,11 @@ pub enum Command {
         /// Delete tracks fully inside pads. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delete_tracks_in_pads: Option<bool>,
+        /// Clean up against the stored zone fills even when some are missing or stale. Default
+        /// false: such a cleanup is refused, as it can delete copper that connects through a
+        /// zone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ignore_zone_fills: Option<bool>,
         /// List what would change and change nothing. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dry_run: Option<bool>,
@@ -1553,6 +1560,11 @@ pub enum BatchStep {
         /// Delete tracks fully inside pads. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delete_tracks_in_pads: Option<bool>,
+        /// Clean up against the stored zone fills even when some are missing or stale. Default
+        /// false: such a cleanup is refused, as it can delete copper that connects through a
+        /// zone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ignore_zone_fills: Option<bool>,
     },
     /// As the `remove_unused_pads` command: the unconnected layers of vias and pads set.
     RemoveUnusedPads {

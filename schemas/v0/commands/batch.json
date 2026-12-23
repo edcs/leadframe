@@ -899,6 +899,13 @@
                 "null"
               ]
             },
+            "ignore_zone_fills": {
+              "description": "Clean up against the stored zone fills even when some are missing or stale. Default false: such a cleanup is refused, as it can delete copper that connects through a zone.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "merge_segments": {
               "description": "Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.",
               "type": [

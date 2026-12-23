@@ -583,8 +583,11 @@ impl Run<'_> {
                        "include_locked": n.one_in(4)})
             }
             "cleanup_tracks_and_vias" => {
+                // Most runs clean against the stored fills: an earlier edit near a zone
+                // leaves its fill stale, which refuses a cleanup that doesn't ask for that.
                 json!({"command": "cleanup_tracks_and_vias", "dry_run": n.one_in(3),
-                       "delete_tracks_in_pads": n.one_in(2)})
+                       "delete_tracks_in_pads": n.one_in(2),
+                       "ignore_zone_fills": !n.one_in(4)})
             }
             "remove_unused_pads" => {
                 let mode = ["keep_start_end", "remove_all", "restore"][n.below(3)];

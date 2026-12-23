@@ -248,7 +248,7 @@
       "schema": "commands/edit_text_and_graphics.json"
     },
     {
-      "description": "Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is left as it is, the dialog's Build Changes. Zone fills aren't recomputed. Errors: `revision_mismatch`.",
+      "description": "Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is left as it is, the dialog's Build Changes. Contacts are tested against the stored zone fills, which Leadframe can't recompute: where KiCad refills zones first, this refuses while a copper zone with a net is unfilled or its fill is stale, unless `ignore_zone_fills`. Errors: `invalid_argument`, `revision_mismatch`.",
       "name": "cleanup_tracks_and_vias",
       "result": "results/cleanup_tracks_and_vias_result.json",
       "schema": "commands/cleanup_tracks_and_vias.json"

@@ -92,15 +92,14 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "board_tools",
-        description: "KiCad board tools. `action`: `edit_tracks_and_vias` (`set`: \
-            \"net_class\" or {track_width, layer, via_*}), \
-            `edit_text_and_graphics` (`set`: \"layer_defaults\" or {layer, ...}), with \
-            `filter`; `cleanup_tracks_and_vias` (delete_*, merge_segments; `dry_run` lists); \
-            `remove_unused_pads` (`mode`); `change_track_width`, `change_track_layer` (`ids`, \
-            `direction`); `rename_net` (`net`, `name`); `delete_net` (`net`). Locked: \
-            renames take them, cleanup keeps, deletes and track changes refuse, others \
-            skip unless `include_locked`. Errors: `invalid_argument`, `not_found`, \
-            `ambiguous_ref`, `revision_mismatch`.",
+        description: "Board tools. `action`: `edit_tracks_and_vias` (`set`: \"net_class\" or \
+            values), `edit_text_and_graphics` (`set`: \"layer_defaults\" or values), with \
+            `filter`; `cleanup_tracks_and_vias` (delete_*, merge_segments, `dry_run`; refuses \
+            stale or missing zone fills); `remove_unused_pads` (`mode`); \
+            `change_track_width`, `change_track_layer` (`ids`, `direction`); `rename_net` \
+            (`net`, `name`); `delete_net` (`net`). Locked: renames take, cleanup keeps, \
+            deletes and track changes refuse, others skip unless `include_locked`. Errors: \
+            `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
         actions: &[
             "edit_tracks_and_vias",
             "edit_text_and_graphics",

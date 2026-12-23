@@ -73,6 +73,39 @@ fn cleanup(options: [bool; 6], dry_run: bool) -> Value {
     })
 }
 
+/// `command` with `ignore_zone_fills` set.
+fn ignoring_fills(mut command: Value) -> Value {
+    command["ignore_zone_fills"] = json!(true);
+    command
+}
+
+/// `text` without its zones' `(filled_polygon ...)` nodes.
+fn strip_fills(text: String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("(filled_polygon") {
+        out.push_str(&rest[..at]);
+        let mut depth = 0;
+        let mut end = at;
+        for (i, c) in rest[at..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = at + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn items(result: &Value) -> &Vec<Value> {
     result["items"].as_array().unwrap()
 }
@@ -155,8 +188,12 @@ fn dry_run_changes_nothing_and_lists_the_same_items() {
     assert_eq!(changed.len(), items(&real).len(), "{real}");
     assert!(changed.iter().all(|c| c["deleted"] == true), "{real}");
 
+    // The cleanup left the GND fill stale, so a second one is refused unless told to use it.
+    let e = run(&mut ws, cleanup(DANGLING, false)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+    assert!(e.message.contains("stale"), "{e:?}");
     // Nothing is left to clean.
-    let again = run(&mut ws, cleanup(DANGLING, false)).unwrap();
+    let again = run(&mut ws, ignoring_fills(cleanup(DANGLING, false))).unwrap();
     assert_eq!(items(&again), &Vec::<Value>::new(), "{again}");
     assert_eq!(again["revision"], 1, "{again}");
 }
@@ -198,7 +235,8 @@ fn cleaned_group_member_leaves_its_group_and_undo_restores() {
     assert!(grouped.contains(&dangling) && grouped.contains(&kept));
     let grouped_board = board(&ws).clone();
 
-    let cleaned = run(&mut ws, cleanup(DANGLING, false)).unwrap();
+    // Grouping left the fill near the tracks stale.
+    let cleaned = run(&mut ws, ignoring_fills(cleanup(DANGLING, false))).unwrap();
     assert!(
         items(&cleaned).iter().any(|i| i["id"] == dangling),
         "{cleaned}"
@@ -227,7 +265,8 @@ fn locked_tracks_are_left_alone() {
         json!({"command": "set_properties", "ids": [first], "properties": {"Locked": true}}),
     )
     .unwrap();
-    let cleaned = run(&mut ws, cleanup(DANGLING, false)).unwrap();
+    // Locking left the fill near the track stale.
+    let cleaned = run(&mut ws, ignoring_fills(cleanup(DANGLING, false))).unwrap();
     assert!(
         !items(&cleaned).iter().any(|i| i["id"] == first),
         "{cleaned}"
@@ -322,4 +361,77 @@ fn every_option_cleans_in_one_step_and_undo_restores() {
     }
     run(&mut ws, json!({"command": "undo"})).unwrap();
     assert!(board(&ws) == &before, "undo didn't restore the board");
+}
+
+/// KiCad refills zones before it cleans. Leadframe can't, so a cleanup against a board whose
+/// zones have no fill, which would delete the vias and tracks that join them, is refused unless
+/// the caller asks for it. With the fills, the cleanup finds what it did before.
+#[test]
+fn unfilled_zones_refuse_the_cleanup() {
+    let defaults = json!({"command": "cleanup_tracks_and_vias"});
+    let dry = json!({"command": "cleanup_tracks_and_vias", "dry_run": true});
+
+    let mut ws = qa("filled", "issue7325");
+    let found = run(&mut ws, dry.clone()).unwrap();
+    let count = |reason: &str| {
+        items(&found)
+            .iter()
+            .filter(|i| i["reason"] == reason)
+            .count()
+    };
+    assert_eq!(count("Merge co-linear tracks"), 4, "{found}");
+    assert_eq!(
+        count("Remove track not connected at both ends"),
+        1,
+        "{found}"
+    );
+    assert_eq!(items(&found).len(), 5, "{found}");
+
+    let mut ws = open_copy("unfilled", "issue7325", strip_fills);
+    let before = board(&ws).clone();
+    for command in [&defaults, &dry] {
+        let e = run(&mut ws, command.clone()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+        assert!(e.message.contains("unfilled"), "{e:?}");
+        assert!(e.message.contains("ignore_zone_fills"), "{e:?}");
+    }
+    let e = run(
+        &mut ws,
+        json!({"command": "batch", "commands": [defaults.clone()]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::BatchFailed, "{e:?}");
+    assert!(board(&ws) == &before, "a refused cleanup changed the board");
+    assert_eq!(ws.documents()[0].revision(), 0);
+
+    // Asked for, it cleans against no fills, and finds the vias that join the zones dangling.
+    let unfilled = run(&mut ws, ignoring_fills(dry)).unwrap();
+    let dangling_vias = items(&unfilled)
+        .iter()
+        .filter(|i| i["reason"] == "Remove via connected on less than 2 layers")
+        .count();
+    assert!(dangling_vias > 100, "{unfilled}");
+}
+
+/// In a batch, a fill an earlier step left stale refuses the cleanup too.
+#[test]
+fn a_fill_an_earlier_step_left_stale_refuses_the_cleanup() {
+    let mut ws = qa("stale-in-batch", "issue2904");
+    let dry = run(&mut ws, cleanup(DANGLING, true)).unwrap();
+    let first = items(&dry)[0]["id"].as_str().unwrap().to_string();
+    let lock = json!({"command": "set_properties", "ids": [first], "properties": {"Locked": true}});
+    let e = run(
+        &mut ws,
+        json!({"command": "batch", "commands": [lock, cleanup(DANGLING, false)]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::BatchFailed, "{e:?}");
+    assert!(e.message.contains("stale"), "{e:?}");
+    assert_eq!(ws.documents()[0].revision(), 0);
+    let done = run(
+        &mut ws,
+        json!({"command": "batch", "commands": [lock, ignoring_fills(cleanup(DANGLING, false))]}),
+    )
+    .unwrap();
+    assert_eq!(done["revision"], 1, "{done}");
 }

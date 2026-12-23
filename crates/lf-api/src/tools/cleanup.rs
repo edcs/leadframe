@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tracks_cleaner.cpp (TRACKS_CLEANER::CleanupBoard, filterItem, removeShortingTrackSegments, testTrackEndpointIsNode, deleteDanglingTracks, deleteTracksInPads, cleanup, testMergeCollinearSegments, mergeCollinearSegments, removeItems), pcbnew/dialogs/dialog_cleanup_tracks_and_vias.cpp (DIALOG_CLEANUP_TRACKS_AND_VIAS::doCleanup), pcbnew/dialogs/dialog_cleanup_tracks_and_vias_base.cpp (the options' defaults), pcbnew/cleanup_item.cpp (CLEANUP_ITEM::GetErrorText), pcbnew/connectivity/connectivity_data.cpp (GetConnectedPads, GetConnectedTracks), pcbnew/pcb_track.cpp (PCB_TRACK::IsPointOnEnds, IsNull, ApproxCollinear, TransformShapeToPolygon), pcbnew/pad.cpp (PAD::HitTest with an accuracy), pcbnew/zone.cpp (ZONE::HitTest, HitTestForCorner, HitTestForEdge) @ 717864d
-// Deliberate differences: A merge takes its partners in the board's order, where KiCad compares the tracks' addresses (`candidate < segment`), so the track that stays is the one earlier in the file. The dialog's filters (net, net class, layer, selected items) aren't offered: every track and via is a candidate, as with none ticked. Zones aren't refilled before or after: the stored fills are used, and the commit marks the fills near the cleaned copper stale. There is no polygon clipper, so a track is inside a pad when every corner of its polygon is inside the pad's polygon, where KiCad subtracts the one from the other; a custom pad is tested with its effective shape, so a track across the notch of a concave one can be deleted where KiCad keeps it; and an arc's polygon is the ovals along its cut centre line. When a merge looks for what touches a track's ends, a pad or shape is hit through its effective shape within the accuracy, where KiCad tests the pad's polygon cut inside and its hole. Stacked vias and duplicate tracks are found by their positions, which finds the pairs KiCad's R-tree does, as they coincide. A via's end isn't set to its start, as a via here has one position. Nets aren't spread between the passes; the commit spreads them once. In a cleanup that changes the board, the tracks a round of the dangling pass deletes leave the board together at the end of the round, and are passed over as deleted until then, which gives the same answers.
+// Deliberate differences: A merge takes its partners in the board's order, where KiCad compares the tracks' addresses (`candidate < segment`), so the track that stays is the one earlier in the file. The dialog's filters (net, net class, layer, selected items) aren't offered: every track and via is a candidate, as with none ticked. Zones aren't refilled before or after: the stored fills are used, and the commit marks the fills near the cleaned copper stale. Where KiCad refills an out-of-date zone first, the cleanup is refused while a top-level copper zone with a net has no fill or a stale one, unless the caller passes `ignore_zone_fills`. There is no polygon clipper, so a track is inside a pad when every corner of its polygon is inside the pad's polygon, where KiCad subtracts the one from the other; a custom pad is tested with its effective shape, so a track across the notch of a concave one can be deleted where KiCad keeps it; and an arc's polygon is the ovals along its cut centre line. When a merge looks for what touches a track's ends, a pad or shape is hit through its effective shape within the accuracy, where KiCad tests the pad's polygon cut inside and its hole. Stacked vias and duplicate tracks are found by their positions, which finds the pairs KiCad's R-tree does, as they coincide. A via's end isn't set to its start, as a via here has one position. Nets aren't spread between the passes; the commit spreads them once. In a cleanup that changes the board, the tracks a round of the dangling pass deletes leave the board together at the end of the round, and are passed over as deleted until then, which gives the same answers.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `cleanup_tracks_and_vias`: KiCad's Cleanup Tracks & Vias dialog, which deletes shorting,
@@ -81,11 +81,14 @@ pub struct StagedCleanup {
 
 /// The cleanup `command` asks for, on `board` with its engine `connectivity`. With `dry_run`
 /// the changes are left empty and only the items are listed. The board is left as it was.
+/// `stale` are the zones whose stored fills edits have left out of date. Unless the command
+/// sets `ignore_zone_fills`, it is refused while a copper zone with a net is unfilled or stale.
 pub fn stage_cleanup_tracks_and_vias(
     board: &Board,
     connectivity: &Connectivity,
     command: &Command,
     frame: &ResolvedFrame,
+    stale: &HashSet<ItemId>,
 ) -> Result<StagedCleanup, ApiError> {
     let Command::CleanupTracksAndVias {
         delete_shorts,
@@ -94,6 +97,7 @@ pub fn stage_cleanup_tracks_and_vias(
         merge_segments,
         delete_dangling,
         delete_tracks_in_pads,
+        ignore_zone_fills,
         dry_run,
     } = command
     else {
@@ -112,6 +116,9 @@ pub fn stage_cleanup_tracks_and_vias(
         dangling_vias: delete_dangling_vias.unwrap_or(true),
     };
     let dry_run = dry_run.unwrap_or(false);
+    if !ignore_zone_fills.unwrap_or(false) {
+        refuse_out_of_date_fills(board, stale)?;
+    }
     let copper = LayerSet::from_layers(
         &board
             .layers
@@ -142,6 +149,69 @@ pub fn stage_cleanup_tracks_and_vias(
         changes,
         items: cleaner.items,
     })
+}
+
+/// How many zones a refusal names before it counts the rest.
+const ZONES_NAMED: usize = 10;
+
+/// Refuses the cleanup while a top-level copper zone with a net has no fill on any copper
+/// layer, or its fill is stale (`stale`, or [`Zone::fill_stale`](lf_board::Zone)). KiCad's
+/// dialog refills such zones before it cleans (`ZONE_FILLER_TOOL::CheckAllZones`, with "Refill
+/// zones before and after cleanup" ticked as it opens); the passes test contacts against the
+/// fills, so cleaning against a missing or stale one deletes vias and tracks that connect
+/// through the zone.
+fn refuse_out_of_date_fills(board: &Board, stale: &HashSet<ItemId>) -> Result<(), ApiError> {
+    let named: Vec<String> = crate::stale_zones::top_level_zones(board)
+        .into_iter()
+        .filter_map(|id| match board.item(&id) {
+            Some(BoardItem::Zone(zone)) => Some((id, zone)),
+            _ => None,
+        })
+        .filter(|(_, zone)| {
+            !zone.is_rule_area
+                && zone.net.is_some()
+                && zone.layer_set().seq().iter().any(|l| l.is_copper())
+        })
+        .filter_map(|(id, zone)| {
+            let filled = zone.is_filled
+                && zone
+                    .filled
+                    .iter()
+                    .any(|(layer, fill)| layer.is_copper() && !fill.is_empty());
+            let state = if !filled {
+                "unfilled"
+            } else if zone.fill_stale || stale.contains(&id) {
+                "stale"
+            } else {
+                return None;
+            };
+            let net = zone.net.as_deref().unwrap_or_default();
+            Some(if zone.name.is_empty() {
+                format!("{id} (net {net:?}, {state})")
+            } else {
+                format!("{id} {:?} (net {net:?}, {state})", zone.name)
+            })
+        })
+        .collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    let mut list = named
+        .iter()
+        .take(ZONES_NAMED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if named.len() > ZONES_NAMED {
+        list.push_str(&format!(" and {} more", named.len() - ZONES_NAMED));
+    }
+    Err(ApiError::invalid(format!(
+        "the cleanup tests contacts against zone fills, and these zones' fills are missing or \
+         out of date: {list}. KiCad refills zones before it cleans up and Leadframe can't fill \
+         them, so refill and save them in KiCad first, or pass ignore_zone_fills: true to clean \
+         up against the fills as they are, which can delete vias and tracks that connect \
+         through those zones"
+    )))
 }
 
 /// `TRACKS_CLEANER`, on a copy of the board that a cleanup which changes the board edits as

@@ -524,6 +524,10 @@ export type BatchStep = {
    */
   delete_tracks_in_pads?: boolean | null;
   /**
+   * Clean up against the stored zone fills even when some are missing or stale. Default false: such a cleanup is refused, as it can delete copper that connects through a zone.
+   */
+  ignore_zone_fills?: boolean | null;
+  /**
    * Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
    */
   merge_segments?: boolean | null;
@@ -888,7 +892,7 @@ export type CleanupItem = {
 };
 
 /**
- * Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is left as it is, the dialog's Build Changes. Zone fills aren't recomputed. Errors: `revision_mismatch`.
+ * Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is left as it is, the dialog's Build Changes. Contacts are tested against the stored zone fills, which Leadframe can't recompute: where KiCad refills zones first, this refuses while a copper zone with a net is unfilled or its fill is stale, unless `ignore_zone_fills`. Errors: `invalid_argument`, `revision_mismatch`.
  */
 export type CleanupTracksAndViasCommand = {
   /**
@@ -924,6 +928,10 @@ export type CleanupTracksAndViasCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+  /**
+   * Clean up against the stored zone fills even when some are missing or stale. Default false: such a cleanup is refused, as it can delete copper that connects through a zone.
+   */
+  ignore_zone_fills?: boolean | null;
   /**
    * Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
    */
@@ -1940,6 +1948,10 @@ export type Envelope = ({
    * List what would change and change nothing. Default false.
    */
   dry_run?: boolean | null;
+  /**
+   * Clean up against the stored zone fills even when some are missing or stale. Default false: such a cleanup is refused, as it can delete copper that connects through a zone.
+   */
+  ignore_zone_fills?: boolean | null;
   /**
    * Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
    */
