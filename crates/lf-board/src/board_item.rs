@@ -294,6 +294,62 @@ impl BoardItem {
         }
     }
 
+    /// `m_isLocked`, the item's own lock as the file keeps it: `Some(false)` for a point or a
+    /// target, which the file keeps no lock for, and `None` for a constraint, a pad or a
+    /// footprint's child whose lock the file doesn't hold.
+    pub fn own_lock(&self) -> Option<bool> {
+        match self {
+            BoardItem::Track(t) => Some(t.locked),
+            BoardItem::Arc(a) => Some(a.track.locked),
+            BoardItem::Via(v) => Some(v.locked),
+            BoardItem::Shape(s) => Some(s.locked),
+            BoardItem::Text(t) => Some(t.locked),
+            BoardItem::Field(f) => Some(f.text.locked),
+            BoardItem::TextBox(tb) => Some(tb.locked),
+            BoardItem::Table(t) => Some(t.locked),
+            BoardItem::DrillChart(c) => Some(c.table.locked),
+            BoardItem::Footprint(fp) => Some(fp.locked),
+            BoardItem::Zone(z) => Some(z.locked),
+            BoardItem::Point(_) | BoardItem::Target(_) => Some(false),
+            BoardItem::Barcode(b) => Some(b.locked),
+            BoardItem::ReferenceImage(i) => Some(i.locked),
+            BoardItem::Dimension(d) => Some(d.text.locked),
+            BoardItem::Group(g) => Some(g.locked),
+            BoardItem::Generator(g) => Some(g.locked),
+            BoardItem::DrillMap(m) => Some(m.locked),
+            BoardItem::Pad(_) | BoardItem::Constraint(_) => None,
+        }
+    }
+
+    /// `SetLocked`. False, and no change, for an item the file keeps no lock for: a point, a
+    /// target, a pad or a constraint.
+    pub fn set_own_lock(&mut self, locked: bool) -> bool {
+        match self {
+            BoardItem::Track(t) => t.locked = locked,
+            BoardItem::Arc(a) => a.track.locked = locked,
+            BoardItem::Via(v) => v.locked = locked,
+            BoardItem::Shape(s) => s.locked = locked,
+            BoardItem::Text(t) => t.locked = locked,
+            BoardItem::Field(f) => f.text.locked = locked,
+            BoardItem::TextBox(tb) => tb.locked = locked,
+            BoardItem::Table(t) => t.locked = locked,
+            BoardItem::DrillChart(c) => c.table.locked = locked,
+            BoardItem::Footprint(fp) => fp.locked = locked,
+            BoardItem::Zone(z) => z.locked = locked,
+            BoardItem::Barcode(b) => b.locked = locked,
+            BoardItem::ReferenceImage(i) => i.locked = locked,
+            BoardItem::Dimension(d) => d.text.locked = locked,
+            BoardItem::Group(g) => g.locked = locked,
+            BoardItem::Generator(g) => g.locked = locked,
+            BoardItem::DrillMap(m) => m.locked = locked,
+            BoardItem::Point(_)
+            | BoardItem::Target(_)
+            | BoardItem::Pad(_)
+            | BoardItem::Constraint(_) => return false,
+        }
+        true
+    }
+
     /// The head of each raw sub-node this item holds.
     pub fn raw_node_heads(&self) -> Vec<String> {
         match self {

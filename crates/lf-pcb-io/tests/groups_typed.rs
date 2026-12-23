@@ -100,6 +100,38 @@ fn group_members_are_resolved_and_empty_groups_are_not_written() {
     assert!(!out.contains("empty"));
 }
 
+/// `format` writes `IsLocked()`, which asks the parent group: the members of a locked group, at
+/// any depth, are written locked, as `kicad-cli pcb upgrade` writes this board. A replica keeps
+/// each item's own lock.
+#[test]
+fn a_locked_groups_members_are_written_locked() {
+    let text = format!(
+        "{HEADER}(gr_line (start 0 0) (end 1 1) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-000000000001\"))\n\
+         (gr_line (start 0 0) (end 2 2) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-000000000002\"))\n\
+         (gr_line (start 0 0) (end 3 3) (layer \"F.SilkS\") (uuid \"00000000-0000-0000-0000-000000000003\"))\n\
+         (group \"inner\" (uuid \"00000000-0000-0000-0000-0000000000a1\") (members \"00000000-0000-0000-0000-000000000001\"))\n\
+         (group \"outer\" (uuid \"00000000-0000-0000-0000-0000000000a2\") (locked yes) (members \"00000000-0000-0000-0000-0000000000a1\" \"00000000-0000-0000-0000-000000000002\")))"
+    );
+    let board = read_board(&text).unwrap();
+    let locked_items = |out: &str| -> Vec<String> {
+        let mut found = Vec::new();
+        for item in out.split("\n\t(").skip(1) {
+            if item.contains("(locked yes)") {
+                found.push(item.lines().next().unwrap().to_string());
+            }
+        }
+        found
+    };
+    let saved = write_board(&board).unwrap();
+    assert_eq!(
+        locked_items(&saved),
+        ["gr_line", "gr_line", "group \"inner\"", "group \"outer\""],
+        "{saved}"
+    );
+    let replica = lf_pcb_io::write_board_transport(&board).unwrap();
+    assert_eq!(locked_items(&replica), ["group \"outer\""], "{replica}");
+}
+
 /// An item belongs to one group: a later group takes it from an earlier one.
 #[test]
 fn an_item_is_in_one_group() {
