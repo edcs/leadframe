@@ -34,16 +34,15 @@ pub enum Command {
     /// and revision. Positions in mm, in the `frame`.
     BoardSummary,
     /// List the footprints: UUID, reference, value, library ID, position, rotation, side and box,
-    /// in mm in the `frame`. `filter` keeps those whose reference, value or library ID contains it,
-    /// ignoring case.
+    /// in mm in the `frame`. `filter` matches reference, value or library ID, ignoring case.
     ListFootprints {
         /// Case-insensitive text to look for in the reference, value or library ID.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<String>,
     },
-    /// Describe one item by UUID or unique reference: its kind, owner, S-expression, `geometry` and
-    /// `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds its fields
-    /// and pads. `include_fill` adds a zone's fill. Errors: `not_found`, `ambiguous_ref`.
+    /// Describe one item by UUID or unique reference: kind, owner, S-expression, `geometry` and
+    /// `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds fields
+    /// and pads; `include_fill` a zone's fill. Errors: `not_found`, `ambiguous_ref`.
     GetItem {
         /// A UUID, or a reference designator such as `U3`.
         id: String,
@@ -51,8 +50,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_fill: Option<bool>,
     },
-    /// Move a footprint's anchor to (`x`, `y`) in mm in the `frame`: absolute, not a delta. Its
-    /// pads and children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`,
+    /// Move a footprint's anchor to (`x`, `y`) in mm in the `frame` (not a delta); its children
+    /// follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`,
     /// `unsupported`, `revision_mismatch`.
     MoveFootprint {
         /// A UUID, or a reference designator such as `U3`.
@@ -82,9 +81,8 @@ pub enum Command {
         /// The shift along Y in millimetres, in the request's frame.
         dy: f64,
     },
-    /// Apply up to 1000 edit commands (any that changes the board, but `undo` and `redo`) as one
-    /// revision and one undo step. If one fails, none applies: `batch_failed` with
-    /// `failed_index`.
+    /// Apply up to 1000 edit commands (not `undo` or `redo`) as one revision and one undo step.
+    /// If one fails, none applies: `batch_failed` with `failed_index`.
     Batch {
         /// The commands, applied in order: edits only, at most 1000 of them.
         #[schemars(with = "Vec<BatchStep>")]
@@ -106,9 +104,9 @@ pub enum Command {
         #[serde(default)]
         force: bool,
     },
-    /// Draw the board as a PNG, 1024 px by default, to see it. Zoom with `center` and `width_mm` or
-    /// `focus`. `highlight` items or a net, draw an `overlay` or the `ratsnest`, and set KiCad's
-    /// view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.
+    /// Draw the board as a PNG (1024 px by default). Zoom with `center` and `width_mm` or
+    /// `focus`; `highlight` items or a net, draw an `overlay` or the `ratsnest`, set KiCad's view
+    /// options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.
     RenderPng {
         /// The board point at the middle of the picture, as `[x, y]` in millimetres in the
         /// envelope's `frame`. Left out, the middle of the board.
@@ -158,7 +156,7 @@ pub enum Command {
         ratsnest: Option<bool>,
     },
     /// Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given
-    /// must match. Returns each item's id, kind, owner, layers, net, position and box in the
+    /// must match. Gives each item's id, kind, owner, layers, net, position and box in the
     /// `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.
     FindItems {
         /// Item kinds: `footprint`, `pad`, `track`, `arc`, `via`, `shape`, `text`, `field`,
@@ -228,8 +226,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tolerance_mm: Option<f64>,
     },
-    /// List the missing connections of KiCad's ratsnest, by net then shortest: each with `net`,
-    /// `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors:
+    /// List the ratsnest's missing connections, by net then shortest: `net`, `length_mm` and two
+    /// ends, in the `frame`. Filter by `net` or `footprint`. Errors:
     /// `not_found`, `ambiguous_ref`, `invalid_argument`.
     ListUnconnected {
         /// One net's exact name: only its missing connections.
@@ -271,9 +269,9 @@ pub enum Command {
         id: Option<String>,
     },
     /// Set properties of items by name, as `describe_properties` lists them, with values as
-    /// `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or
-    /// pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`,
-    /// `ambiguous_ref`, `unsupported` (not ported yet), `revision_mismatch`.
+    /// `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Locked items need
+    /// `include_locked`, new nets `create_nets`. Errors: `invalid_argument`, `not_found`,
+    /// `ambiguous_ref`, `unsupported`, `revision_mismatch`.
     SetProperties {
         /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
         ids: Vec<String>,
@@ -298,7 +296,7 @@ pub enum Command {
         create_nets: Option<bool>,
     },
     /// Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go.
-    /// Unlock locked items first, or pass `include_locked`. Errors: `invalid_argument`,
+    /// Locked items need `include_locked`. Errors: `invalid_argument`,
     /// `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
     DeleteItems {
         /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
@@ -479,6 +477,44 @@ pub enum Command {
         /// Pads as `REF.PAD`, or their UUIDs.
         ids: Vec<String>,
         /// Change locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Group items as KiCad's Group does: a new group holds them. An item in a group stands
+    /// for its top-level group; a locked item makes the group locked. Gives the new group's
+    /// UUID in `group`. Errors: `invalid_argument` (a footprint's pad or field, an item that
+    /// can't be grouped, fewer than two items), `not_found`, `ambiguous_ref`,
+    /// `revision_mismatch`.
+    GroupItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The new group's name. Left out, it has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// No effect: locked items are grouped anyway, as in KiCad.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of
+    /// any group. A locked group ungroups too. Errors: `invalid_argument` (not a group, a name
+    /// several groups have), `not_found`, `revision_mismatch`.
+    Ungroup {
+        /// Groups, by UUID or by a name only one group has.
+        ids: Vec<String>,
+        /// No effect: locked groups ungroup anyway, as in KiCad.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Set texts' horizontal justification as KiCad's Left, Center and Right Justify do: texts,
+    /// fields and text boxes take it and keep their positions; other items are left alone.
+    /// Errors: `invalid_argument` (a locked item, a bad `justify`), `not_found`,
+    /// `ambiguous_ref`, `revision_mismatch`.
+    JustifyText {
+        /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// `"left"`, `"center"` or `"right"`.
+        justify: String,
+        /// Justify locked texts too. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
@@ -784,6 +820,9 @@ impl Command {
             Command::PositionRelative { .. } => "position_relative",
             Command::SwapPositions { .. } => "swap_positions",
             Command::SwapPadNets { .. } => "swap_pad_nets",
+            Command::GroupItems { .. } => "group_items",
+            Command::Ungroup { .. } => "ungroup",
+            Command::JustifyText { .. } => "justify_text",
         }
     }
 
@@ -808,6 +847,9 @@ impl Command {
                 | Command::PositionRelative { .. }
                 | Command::SwapPositions { .. }
                 | Command::SwapPadNets { .. }
+                | Command::GroupItems { .. }
+                | Command::Ungroup { .. }
+                | Command::JustifyText { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -1042,6 +1084,35 @@ pub enum BatchStep {
         /// Pads as `REF.PAD`, or their UUIDs.
         ids: Vec<String>,
         /// Change locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `group_items` command: a new group holding the items.
+    GroupItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The new group's name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// No effect: locked items are grouped anyway.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `ungroup` command: groups gone, their members kept.
+    Ungroup {
+        /// Groups, by UUID or name.
+        ids: Vec<String>,
+        /// No effect: locked groups ungroup anyway.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `justify_text` command: texts' horizontal justification set.
+    JustifyText {
+        /// UUIDs, footprint references or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// `"left"`, `"center"` or `"right"`.
+        justify: String,
+        /// Justify locked texts. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },

@@ -1,0 +1,22 @@
+# Two tracks grouped by the board editor's Group. The new group's UUID is made up on each
+# side, so the two are matched in file order.
+source = "vendor/kicad/demos/sonde xilinx/sonde xilinx.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+select = [
+    "18d99a3d-a929-42de-9c4e-312d08ad54f5",
+    "5d6f6304-458c-4958-9eab-8d6fe46d003a",
+]
+
+[[kicad]]
+action = "common.Interactive.group"
+
+[[leadframe]]
+command = "group_items"
+ids = [
+    "18d99a3d-a929-42de-9c4e-312d08ad54f5",
+    "5d6f6304-458c-4958-9eab-8d6fe46d003a",
+]

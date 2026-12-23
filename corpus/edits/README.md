@@ -160,6 +160,16 @@ What the editor does through the API, found with this build:
   of its list. Swap leaves tracks out, so the three-item pair swaps vias. Swap Pad Nets asks
   whether to change unselected pads that the copper of a swapped net reaches, so its pair picks
   pads that no copper joins on their nets.
+- `common.Interactive.group`, `common.Interactive.ungroup` and the `common.Control` justify
+  actions read no parameter. Group selects nothing for a footprint's child and checks no
+  locks; Ungroup takes the selection as it is. A justified text keeps its position, so only
+  its `justify` changes, but KiCad's save sorts texts with their attributes, so the text can
+  move in the file.
+- A `select` step can name a footprint's field. `AddToSelection` answers a field with its
+  field number as `id` and its UUID in `text.id`, which kicad-refs reads.
+- A pair can start from another pair's `after`: `ungroup` ungroups the group `group` made, and
+  `justify-center` centres the texts `justify-left` justified, as the demo has no groups and
+  only centred texts. Git stores the shared files once.
 - `common.Interactive.paste` (after `common.Interactive.copy`) doesn't return: the pasted
   items follow the cursor inside the request, and neither an Enter key nor a left click sent
   through XTEST ends the move. The 10 s limit catches it.

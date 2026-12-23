@@ -27,8 +27,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::actions::{
-    StagedDuplicate, StagedTransform, is_transform, stage_duplicate, stage_swap_pad_nets,
-    stage_transform,
+    StagedDuplicate, StagedGroup, StagedTransform, is_transform, stage_duplicate,
+    stage_group_items, stage_justify_text, stage_swap_pad_nets, stage_transform, stage_ungroup,
 };
 use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::describe::{Target, describe_properties};
@@ -40,8 +40,8 @@ use crate::edit::{
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, DuplicateItemsResult,
-    FootprintList, FoundItems, ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult,
-    Mutation, OpenBoards, OutlineResult, Saved, SetPropertiesResult, Short,
+    FootprintList, FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured,
+    MirrorItemsResult, Mutation, OpenBoards, OutlineResult, Saved, SetPropertiesResult, Short,
 };
 use crate::view;
 
@@ -466,6 +466,30 @@ impl Document {
                     stage_swap_pad_nets(&self.board, &self.connectivity, &command, &at.resolved)?;
                 let (mutation, set) =
                     self.commit("swap_pad_nets", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::GroupItems { .. } => {
+                let StagedGroup { changes, group } =
+                    stage_group_items(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("group_items", changes, Vec::new(), origin, &at)?;
+                let result = GroupItemsResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    group: group.to_string(),
+                    frame: mutation.frame,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::Ungroup { .. } => {
+                let changes = stage_ungroup(&self.board, &command)?;
+                let (mutation, set) = self.commit("ungroup", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::JustifyText { .. } => {
+                let changes = stage_justify_text(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("justify_text", changes, Vec::new(), origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
             command @ Command::DuplicateItems { .. } => {
@@ -976,6 +1000,15 @@ impl Document {
                     stage_duplicate(&mut self.board, command, &at.resolved)
                         .map(|s| (s.changes, Vec::new()))
                 }
+                Command::GroupItems { .. } => stage_group_items(&self.board, command, &at.resolved)
+                    .map(|s| (s.changes, Vec::new())),
+                Command::Ungroup { .. } => {
+                    stage_ungroup(&self.board, command).map(|changes| (changes, Vec::new()))
+                }
+                Command::JustifyText { .. } => {
+                    stage_justify_text(&self.board, command, &at.resolved)
+                        .map(|changes| (changes, Vec::new()))
+                }
                 // The engine follows the board as the batch began, so after other steps it
                 // is built again on the board as they left it.
                 Command::SwapPadNets { .. } if applied.is_empty() => {
@@ -1149,40 +1182,7 @@ impl Document {
 
     /// A group by UUID or by a name only one group has.
     fn resolve_group(&self, id: &str) -> Result<ItemId, ApiError> {
-        if Kiid::sniff_test(id)
-            && let Some(kiid) = Kiid::parse(id)
-        {
-            return match self.board.item(&kiid) {
-                Some(BoardItem::Group(_)) => Ok(kiid),
-                Some(item) => Err(ApiError::invalid(format!(
-                    "{id} is a {}, not a group",
-                    view::kind_name(item)
-                ))),
-                None => Err(ApiError::not_found(format!("no item has the UUID {id}"))),
-            };
-        }
-        let matches: Vec<ItemId> = self
-            .board
-            .items()
-            .filter_map(|(key, item)| match item {
-                BoardItem::Group(g) if g.name == id => Some(*key),
-                _ => None,
-            })
-            .collect();
-        match matches.as_slice() {
-            [one] => Ok(*one),
-            [] => Err(ApiError::not_found(format!(
-                "no group has the UUID or name {id:?}"
-            ))),
-            many => Err(ApiError::invalid(format!(
-                "{} groups are named {id:?}; use a UUID: {}",
-                many.len(),
-                many.iter()
-                    .map(|k| k.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))),
-        }
+        resolve_group(&self.board, id)
     }
 
     fn summary(&self, at: &InFrame) -> Result<BoardSummary, ApiError> {
@@ -1439,6 +1439,43 @@ fn followed_ids(changes: &[Change]) -> Vec<ItemId> {
         }
     }
     ids
+}
+
+/// A group by UUID or by a name only one group has.
+pub(crate) fn resolve_group(board: &Board, id: &str) -> Result<ItemId, ApiError> {
+    if Kiid::sniff_test(id)
+        && let Some(kiid) = Kiid::parse(id)
+    {
+        return match board.item(&kiid) {
+            Some(BoardItem::Group(_)) => Ok(kiid),
+            Some(item) => Err(ApiError::invalid(format!(
+                "{id} is a {}, not a group",
+                view::kind_name(item)
+            ))),
+            None => Err(ApiError::not_found(format!("no item has the UUID {id}"))),
+        };
+    }
+    let matches: Vec<ItemId> = board
+        .items()
+        .filter_map(|(key, item)| match item {
+            BoardItem::Group(g) if g.name == id => Some(*key),
+            _ => None,
+        })
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(ApiError::not_found(format!(
+            "no group has the UUID or name {id:?}"
+        ))),
+        many => Err(ApiError::invalid(format!(
+            "{} groups are named {id:?}; use a UUID: {}",
+            many.len(),
+            many.iter()
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
 }
 
 /// Finds an item by UUID, or a footprint by a reference designator only one footprint has.

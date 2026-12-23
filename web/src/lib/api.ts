@@ -126,7 +126,7 @@ export type Area = BoxMm | {
 };
 
 /**
- * Apply up to 1000 edit commands (any that changes the board, but `undo` and `redo`) as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.
+ * Apply up to 1000 edit commands (not `undo` or `redo`) as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.
  */
 export type BatchCommand = {
   /**
@@ -417,6 +417,44 @@ export type BatchStep = {
    * Change locked items. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "group_items";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * No effect: locked items are grouped anyway.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The new group's name.
+   */
+  name?: string | null;
+} | {
+  command: "ungroup";
+  /**
+   * Groups, by UUID or name.
+   */
+  ids: string[];
+  /**
+   * No effect: locked groups ungroup anyway.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "justify_text";
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Justify locked texts. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"left"`, `"center"` or `"right"`.
+   */
+  justify: string;
 };
 
 /**
@@ -602,7 +640,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -665,7 +703,7 @@ export type Courtyard = {
 };
 
 /**
- * Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Unlock locked items first, or pass `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
+ * Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Locked items need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
  */
 export type DeleteItemsCommand = {
   /**
@@ -1309,6 +1347,44 @@ export type Envelope = ({
    * Change locked items too. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "group_items";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * No effect: locked items are grouped anyway, as in KiCad.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The new group's name. Left out, it has none.
+   */
+  name?: string | null;
+} | {
+  command: "ungroup";
+  /**
+   * Groups, by UUID or by a name only one group has.
+   */
+  ids: string[];
+  /**
+   * No effect: locked groups ungroup anyway, as in KiCad.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "justify_text";
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Justify locked texts too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"left"`, `"center"` or `"right"`.
+   */
+  justify: string;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -1338,7 +1414,7 @@ export type FieldInfo = {
 };
 
 /**
- * Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Returns each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.
+ * Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Gives each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.
  */
 export type FindItemsCommand = {
   /**
@@ -1660,7 +1736,7 @@ export type Geometry = {
 };
 
 /**
- * Describe one item by UUID or unique reference: its kind, owner, S-expression, `geometry` and `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds its fields and pads. `include_fill` adds a zone's fill. Errors: `not_found`, `ambiguous_ref`.
+ * Describe one item by UUID or unique reference: kind, owner, S-expression, `geometry` and `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds fields and pads; `include_fill` a zone's fill. Errors: `not_found`, `ambiguous_ref`.
  */
 export type GetItemCommand = {
   /**
@@ -1684,6 +1760,55 @@ export type GetItemCommand = {
    * Include a zone's filled areas, layer by layer, in its geometry. Default false.
    */
   include_fill?: boolean | null;
+};
+
+/**
+ * Group items as KiCad's Group does: a new group holds them. An item in a group stands for its top-level group; a locked item makes the group locked. Gives the new group's UUID in `group`. Errors: `invalid_argument` (a footprint's pad or field, an item that can't be grouped, fewer than two items), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type GroupItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "group_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * No effect: locked items are grouped anyway, as in KiCad.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The new group's name. Left out, it has none.
+   */
+  name?: string | null;
+};
+
+/**
+ * The result of `group_items`.
+ */
+export type GroupItemsResult = {
+  /**
+   * The top-level items that changed: the new group, and a group or generator an item left for it.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The new group's UUID.
+   */
+  group: string;
+  /**
+   * The board's revision afterwards.
+   */
+  revision: number;
 };
 
 /**
@@ -1812,6 +1937,33 @@ export type ItemSummary = {
 };
 
 /**
+ * Set texts' horizontal justification as KiCad's Left, Center and Right Justify do: texts, fields and text boxes take it and keep their positions; other items are left alone. Errors: `invalid_argument` (a locked item, a bad `justify`), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type JustifyTextCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "justify_text";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Justify locked texts too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"left"`, `"center"` or `"right"`.
+   */
+  justify: string;
+};
+
+/**
  * One enabled layer.
  */
 export type LayerInfo = {
@@ -1861,7 +2013,7 @@ export type ListConnectedCommand = {
 };
 
 /**
- * List the footprints: UUID, reference, value, library ID, position, rotation, side and box, in mm in the `frame`. `filter` keeps those whose reference, value or library ID contains it, ignoring case.
+ * List the footprints: UUID, reference, value, library ID, position, rotation, side and box, in mm in the `frame`. `filter` matches reference, value or library ID, ignoring case.
  */
 export type ListFootprintsCommand = {
   /**
@@ -1922,7 +2074,7 @@ export type ListOpenCommand = {
 };
 
 /**
- * List the missing connections of KiCad's ratsnest, by net then shortest: each with `net`, `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.
+ * List the ratsnest's missing connections, by net then shortest: `net`, `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.
  */
 export type ListUnconnectedCommand = {
   /**
@@ -2076,7 +2228,7 @@ export type MirrorItemsResult = {
 };
 
 /**
- * Move a footprint's anchor to (`x`, `y`) in mm in the `frame`: absolute, not a delta. Its pads and children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`, `unsupported`, `revision_mismatch`.
+ * Move a footprint's anchor to (`x`, `y`) in mm in the `frame` (not a delta); its children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`, `unsupported`, `revision_mismatch`.
  */
 export type MoveFootprintCommand = {
   /**
@@ -2623,7 +2775,7 @@ export type RedoCommand = {
 };
 
 /**
- * Draw the board as a PNG, 1024 px by default, to see it. Zoom with `center` and `width_mm` or `focus`. `highlight` items or a net, draw an `overlay` or the `ratsnest`, and set KiCad's view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.
+ * Draw the board as a PNG (1024 px by default). Zoom with `center` and `width_mm` or `focus`; `highlight` items or a net, draw an `overlay` or the `ratsnest`, set KiCad's view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.
  */
 export type RenderPngCommand = {
   /**
@@ -2839,7 +2991,7 @@ export type Saved = {
 };
 
 /**
- * Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (not ported yet), `revision_mismatch`.
+ * Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Locked items need `include_locked`, new nets `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
  */
 export type SetPropertiesCommand = {
   /**
@@ -3063,6 +3215,29 @@ export type UndoCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+};
+
+/**
+ * Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of any group. A locked group ungroups too. Errors: `invalid_argument` (not a group, a name several groups have), `not_found`, `revision_mismatch`.
+ */
+export type UngroupCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "ungroup";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Groups, by UUID or by a name only one group has.
+   */
+  ids: string[];
+  /**
+   * No effect: locked groups ungroup anyway, as in KiCad.
+   */
+  include_locked?: boolean | null;
 };
 
 /**

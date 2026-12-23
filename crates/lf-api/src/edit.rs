@@ -650,7 +650,7 @@ impl NewItemDefaults {
 }
 
 /// A new UUID, as `KIID()` makes one: random, version 4.
-fn fresh_kiid() -> Result<Kiid, ApiError> {
+pub(crate) fn fresh_kiid() -> Result<Kiid, ApiError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|e| ApiError::internal(format!("no random source for a new UUID: {e}")))?;

@@ -663,6 +663,102 @@
             "ids"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `group_items` command: a new group holding the items.",
+          "properties": {
+            "command": {
+              "const": "group_items",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs or footprint references.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "No effect: locked items are grouped anyway.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "The new group's name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `ungroup` command: groups gone, their members kept.",
+          "properties": {
+            "command": {
+              "const": "ungroup",
+              "type": "string"
+            },
+            "ids": {
+              "description": "Groups, by UUID or name.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "No effect: locked groups ungroup anyway.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `justify_text` command: texts' horizontal justification set.",
+          "properties": {
+            "command": {
+              "const": "justify_text",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs, footprint references or pads as `REF.PAD`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Justify locked texts. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "justify": {
+              "description": "`\"left\"`, `\"center\"` or `\"right\"`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "justify"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -749,7 +845,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Apply up to 1000 edit commands (any that changes the board, but `undo` and `redo`) as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.",
+  "description": "Apply up to 1000 edit commands (not `undo` or `redo`) as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",

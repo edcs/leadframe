@@ -180,7 +180,12 @@ impl KicadGui {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|item| item.pointer("/id/value").and_then(Value::as_str))
+            // A field's `id` is its field number; its UUID is its text's.
+            .filter_map(|item| {
+                item.pointer("/id/value")
+                    .or_else(|| item.pointer("/text/id/value"))
+                    .and_then(Value::as_str)
+            })
             .collect();
         let missing: Vec<&String> = ids
             .iter()

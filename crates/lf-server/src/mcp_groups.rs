@@ -30,8 +30,8 @@ pub const GROUPS: &[ToolGroup] = &[
             `move_items_to` (`x`, `y`: where the centre goes), `rotate_items` (`angle`, degrees \
             counter-clockwise), `flip_items` (`direction`, optional) or `mirror_items` \
             (`direction`; skips footprints). The last three take `about` (\"centre\", \
-            \"anchor\" or {x, y}) and `grid` (snaps the centre). A locked item refuses the call \
-            unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, \
+            \"anchor\" or {x, y}) and `grid` (snaps the centre). Locked items need \
+            `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, \
             `unsupported`, `revision_mismatch`.",
         actions: &[
             "move_items",
@@ -43,37 +43,40 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "arrange_items",
-        description: "Align, distribute, place or swap items like KiCad. All take `ids`; \
-            `include_locked` moves locked items too. `action` picks: `align_items` (`to`: \
-            top, bottom, left, right, center_x or center_y; onto the extreme or a locked \
-            item), `distribute_items` (`by`: horizontal_centers, horizontal_gaps, \
-            vertical_centers or vertical_gaps), `position_relative` (`reference`: an item, \
-            \"origin\" or \"grid_origin\"; `dx`, `dy`: the anchor's offset), \
-            `swap_positions` or `swap_pad_nets` (pads); swaps go in the order named. \
-            Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, \
-            `revision_mismatch`.",
+        description: "Align, distribute, place, swap or justify items like KiCad. All take \
+            `ids`; `include_locked` takes locked items too. `action` picks: `align_items` \
+            (`to`: top, bottom, left, right, center_x or center_y), `distribute_items` (`by`: \
+            horizontal_centers, horizontal_gaps, vertical_centers or vertical_gaps), \
+            `position_relative` (`reference`: an item, \"origin\" or \"grid_origin\"; `dx`, \
+            `dy`), `swap_positions`, `swap_pad_nets` (pads) or `justify_text` (`justify`: \
+            left, center or right). Errors: `invalid_argument`, `not_found`, \
+            `ambiguous_ref`, `unsupported`, `revision_mismatch`.",
         actions: &[
             "align_items",
             "distribute_items",
             "position_relative",
             "swap_positions",
             "swap_pad_nets",
+            "justify_text",
         ],
     },
     ToolGroup {
         name: "duplicate_items",
         description: "Duplicate items as KiCad does. `action`: `duplicate_items`, with `ids` \
-            (a pad stands for its footprint) and `dx`, `dy` (mm, default 0) to move the copies. Copies get new UUIDs, keep their \
-            references and join the original's group; zone names are made unique. Gives the \
-            copies in `added`. A locked item refuses the call unless `include_locked`. Errors: \
+            (a pad stands for its footprint) and `dx`, `dy` (mm, default 0) to move the copies. \
+            Copies get new UUIDs, keep references and join the original's group; zone names are \
+            made unique; `added` lists them. Locked items need `include_locked`. Errors: \
             `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, \
             `revision_mismatch`.",
         actions: &["duplicate_items"],
     },
     ToolGroup {
         name: "group_items",
-        description: "Group and ungroup items.",
-        actions: &[],
+        description: "Group or ungroup items as KiCad does. `action`: `group_items` (`ids`, \
+            `name`; a grouped item stands for its top group; gives `group`, the new UUID) or \
+            `ungroup` (`ids`: groups, by UUID or name). Errors: `invalid_argument`, \
+            `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+        actions: &["group_items", "ungroup"],
     },
     ToolGroup {
         name: "clipboard",
@@ -311,7 +314,7 @@ mod tests {
         assert!(e.message.contains("no action"), "{e:?}");
         let e = command_for("transform_items", &json!({"ids": []})).unwrap_err();
         assert!(e.message.contains("action"), "{e:?}");
-        let e = command_for("group_items", &json!({"action": "group_items"})).unwrap_err();
+        let e = command_for("clipboard", &json!({"action": "copy_items"})).unwrap_err();
         assert!(e.message.contains("no grouped tool"), "{e:?}");
         let command = command_for(
             "arrange_items",

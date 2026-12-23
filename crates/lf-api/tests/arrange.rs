@@ -1116,3 +1116,101 @@ fn swap_pad_nets_refuses_copper_taking_two_nets() {
     assert!(e.message.contains("two different nets"), "{e:?}");
     assert_eq!(ws.documents()[0].revision(), 0);
 }
+
+/// The demo's "+8/12V" text on F.Cu.
+const TEXT: &str = "14a6c3ac-e639-40b6-838b-1677460b7b74";
+
+/// A text's or field's justification and position.
+fn justified(ws: &Workspace, id: &ItemId) -> (lf_board::HorizAlign, lf_geom::Vector2I) {
+    match ws.documents()[0].board.item(id) {
+        Some(BoardItem::Text(t)) => (t.text.attributes.h_align, t.text.pos),
+        Some(BoardItem::Field(f)) => (f.text.text.attributes.h_align, f.text.text.pos),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn reference_field(ws: &Workspace, reference: &str) -> ItemId {
+    let board = &ws.documents()[0].board;
+    footprint(ws, reference)
+        .fields
+        .iter()
+        .find(|f| matches!(board.item(f), Some(BoardItem::Field(f)) if f.name() == "Reference"))
+        .copied()
+        .unwrap()
+}
+
+/// Left Justify sets a text's and a field's justification and leaves their positions, as
+/// `SetHorizJustify` does, so the text reads from its anchor. Undo puts both back; a
+/// footprint named is no text and changes nothing.
+#[test]
+fn justify_left_keeps_the_text_in_place() {
+    use lf_board::HorizAlign;
+    let mut ws = demo("justify-left");
+    let text = ItemId::parse(TEXT).unwrap();
+    let field = reference_field(&ws, "R10");
+    let (text_was, field_was) = (justified(&ws, &text), justified(&ws, &field));
+    assert_eq!(text_was.0, HorizAlign::Center);
+    let result = run(
+        &mut ws,
+        json!({"command": "justify_text", "ids": [TEXT, field.to_string()], "justify": "left"}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1, "{result}");
+    assert_eq!(justified(&ws, &text), (HorizAlign::Left, text_was.1));
+    assert_eq!(justified(&ws, &field), (HorizAlign::Left, field_was.1));
+    run(
+        &mut ws,
+        json!({"command": "justify_text", "ids": [TEXT], "justify": "right"}),
+    )
+    .unwrap();
+    assert_eq!(justified(&ws, &text), (HorizAlign::Right, text_was.1));
+    run(&mut ws, json!({"command": "undo"})).unwrap();
+    run(&mut ws, json!({"command": "undo"})).unwrap();
+    assert_eq!(justified(&ws, &text), text_was);
+    assert_eq!(justified(&ws, &field), field_was);
+
+    // A footprint isn't a text: nothing changes, as KiCad's handler skips it.
+    let result = run(
+        &mut ws,
+        json!({"command": "justify_text", "ids": ["R10"], "justify": "left"}),
+    )
+    .unwrap();
+    assert_eq!(result["changed"], json!([]));
+    let e = run(
+        &mut ws,
+        json!({"command": "justify_text", "ids": [TEXT], "justify": "middle"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+}
+
+/// A locked text, or a field of a locked footprint, refuses the call unless `include_locked`.
+#[test]
+fn justify_refuses_a_locked_text() {
+    let mut ws = demo("justify-locked");
+    let field = reference_field(&ws, "R10").to_string();
+    run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": ["R10"], "properties": {"Locked": true}}),
+    )
+    .unwrap();
+    let e = run(
+        &mut ws,
+        json!({"command": "justify_text", "ids": [TEXT, field], "justify": "left"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(
+        e.message.contains(&field) && e.message.contains("locked"),
+        "{e:?}"
+    );
+    let text = ItemId::parse(TEXT).unwrap();
+    assert_eq!(justified(&ws, &text).0, lf_board::HorizAlign::Center);
+    run(
+        &mut ws,
+        json!({"command": "justify_text", "ids": [TEXT, field], "justify": "left",
+               "include_locked": true}),
+    )
+    .unwrap();
+    assert_eq!(justified(&ws, &text).0, lf_board::HorizAlign::Left);
+}

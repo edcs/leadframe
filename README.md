@@ -66,7 +66,8 @@ An agent changes a board with these commands. Each change is one revision and on
 - `delete_items` deletes items by UUID, reference or `REF.PAD`. Deleting a field hides it, as in KiCad.
 - `transform_items` moves, turns, flips or mirrors any selection, as KiCad's editor does.
 - `duplicate_items` duplicates items as KiCad's Duplicate does, and can move the copies by an offset. Copies get new UUIDs and keep their references.
-- `arrange_items` aligns items on an edge or centre, or distributes them evenly, as KiCad's Align and Distribute do. An alignment lines up on a locked item and leaves it in place. It also places items relative to another item or an origin, swaps items' positions and swaps pads' nets, as KiCad's Position Relative To, Swap and Swap Pad Nets do.
+- `arrange_items` aligns items on an edge or centre, or distributes them evenly, as KiCad's Align and Distribute do. An alignment lines up on a locked item and leaves it in place. It also places items relative to another item or an origin, swaps items' positions and swaps pads' nets, as KiCad's Position Relative To, Swap and Swap Pad Nets do, and justifies text left, centre or right.
+- `group_items` groups items, or ungroups groups, as KiCad's Group and Ungroup do.
 
 `undo` and `redo` take back and replay any of these, whoever made the change. A `batch` puts them together with moves and rotations, so the whole set is one undo step.
 

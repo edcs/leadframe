@@ -649,7 +649,7 @@ async fn the_bridge_relays_initialize_and_tools_list() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "leadframe");
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 26);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 27);
     assert_eq!(lines[2]["result"]["isError"], false);
 
     // A server that isn't there gives the client an error for its request, not silence.

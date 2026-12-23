@@ -116,7 +116,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Returns each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.",
+  "description": "Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Gives each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.",
   "properties": {
     "area": {
       "anyOf": [

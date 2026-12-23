@@ -14,8 +14,8 @@ use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ConnectedList, DuplicateItemsResult,
-    FootprintList, FoundItems, ItemDetail, Measured, MirrorItemsResult, Mutation, NetList,
-    OpenBoards, OutlineResult, PropertyList, RenderedPng, Saved, SetPropertiesResult,
+    FootprintList, FoundItems, GroupItemsResult, ItemDetail, Measured, MirrorItemsResult, Mutation,
+    NetList, OpenBoards, OutlineResult, PropertyList, RenderedPng, Saved, SetPropertiesResult,
     UnconnectedList,
 };
 
@@ -47,9 +47,10 @@ fn result_of(command: &str) -> Option<&'static str> {
         "move_footprint" | "rotate_footprint" | "move_group" | "batch" | "undo" | "redo"
         | "delete_items" | "move_items" | "move_items_to" | "rotate_items" | "flip_items"
         | "align_items" | "distribute_items" | "position_relative" | "swap_positions"
-        | "swap_pad_nets" => "mutation",
+        | "swap_pad_nets" | "ungroup" | "justify_text" => "mutation",
         "mirror_items" => "mirror_items_result",
         "duplicate_items" => "duplicate_items_result",
+        "group_items" => "group_items_result",
         "save" => "saved",
         "render_png" => "rendered_png",
         "find_items" => "found_items",
@@ -211,6 +212,7 @@ pub fn results() -> Vec<(&'static str, Value)> {
             "duplicate_items_result",
             schema_value::<DuplicateItemsResult>(),
         ),
+        ("group_items_result", schema_value::<GroupItemsResult>()),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -305,7 +307,10 @@ mod tests {
                 "distribute_items",
                 "position_relative",
                 "swap_positions",
-                "swap_pad_nets"
+                "swap_pad_nets",
+                "group_items",
+                "ungroup",
+                "justify_text"
             ]
         );
         for c in &commands {

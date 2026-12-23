@@ -337,6 +337,21 @@ pub struct DuplicateItemsResult {
     pub frame: Option<Frame>,
 }
 
+/// The result of `group_items`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GroupItemsResult {
+    /// The board's revision afterwards.
+    pub revision: u64,
+    /// The top-level items that changed: the new group, and a group or generator an item
+    /// left for it.
+    pub changed: Vec<ItemSummary>,
+    /// The new group's UUID.
+    pub group: String,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
 /// A property `set_properties` left alone on an item that doesn't have it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Skipped {

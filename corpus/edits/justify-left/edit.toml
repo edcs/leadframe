@@ -1,0 +1,23 @@
+# A board text ("TMS-PROG") and R14's Reference field left-justified by the board editor. Both
+# keep their positions: only the justification changes.
+source = "vendor/kicad/demos/sonde xilinx/sonde xilinx.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "2a51a229-75db-4354-926d-ac6179482fc4",
+    "f961c032-2628-44fa-901a-648dc9739910",
+]
+
+[[kicad]]
+action = "common.Control.leftJustify"
+
+[[leadframe]]
+command = "justify_text"
+ids = [
+    "2a51a229-75db-4354-926d-ac6179482fc4",
+    "f961c032-2628-44fa-901a-648dc9739910",
+]
+justify = "left"

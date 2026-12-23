@@ -689,6 +689,102 @@
             "ids"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `group_items` command: a new group holding the items.",
+          "properties": {
+            "command": {
+              "const": "group_items",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs or footprint references.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "No effect: locked items are grouped anyway.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "The new group's name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `ungroup` command: groups gone, their members kept.",
+          "properties": {
+            "command": {
+              "const": "ungroup",
+              "type": "string"
+            },
+            "ids": {
+              "description": "Groups, by UUID or name.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "No effect: locked groups ungroup anyway.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `justify_text` command: texts' horizontal justification set.",
+          "properties": {
+            "command": {
+              "const": "justify_text",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs, footprint references or pads as `REF.PAD`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Justify locked texts. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "justify": {
+              "description": "`\"left\"`, `\"center\"` or `\"right\"`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "justify"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1149,7 +1245,7 @@
       "type": "object"
     },
     {
-      "description": "List the footprints: UUID, reference, value, library ID, position, rotation, side and box, in mm in the `frame`. `filter` keeps those whose reference, value or library ID contains it, ignoring case.",
+      "description": "List the footprints: UUID, reference, value, library ID, position, rotation, side and box, in mm in the `frame`. `filter` matches reference, value or library ID, ignoring case.",
       "properties": {
         "command": {
           "const": "list_footprints",
@@ -1169,7 +1265,7 @@
       "type": "object"
     },
     {
-      "description": "Describe one item by UUID or unique reference: its kind, owner, S-expression, `geometry` and `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds its fields and pads. `include_fill` adds a zone's fill. Errors: `not_found`, `ambiguous_ref`.",
+      "description": "Describe one item by UUID or unique reference: kind, owner, S-expression, `geometry` and `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds fields and pads; `include_fill` a zone's fill. Errors: `not_found`, `ambiguous_ref`.",
       "properties": {
         "command": {
           "const": "get_item",
@@ -1194,7 +1290,7 @@
       "type": "object"
     },
     {
-      "description": "Move a footprint's anchor to (`x`, `y`) in mm in the `frame`: absolute, not a delta. Its pads and children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`, `unsupported`, `revision_mismatch`.",
+      "description": "Move a footprint's anchor to (`x`, `y`) in mm in the `frame` (not a delta); its children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`, `unsupported`, `revision_mismatch`.",
       "properties": {
         "command": {
           "const": "move_footprint",
@@ -1278,7 +1374,7 @@
       "type": "object"
     },
     {
-      "description": "Apply up to 1000 edit commands (any that changes the board, but `undo` and `redo`) as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.",
+      "description": "Apply up to 1000 edit commands (not `undo` or `redo`) as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.",
       "properties": {
         "command": {
           "const": "batch",
@@ -1352,7 +1448,7 @@
       "type": "object"
     },
     {
-      "description": "Draw the board as a PNG, 1024 px by default, to see it. Zoom with `center` and `width_mm` or `focus`. `highlight` items or a net, draw an `overlay` or the `ratsnest`, and set KiCad's view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.",
+      "description": "Draw the board as a PNG (1024 px by default). Zoom with `center` and `width_mm` or `focus`; `highlight` items or a net, draw an `overlay` or the `ratsnest`, set KiCad's view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.",
       "properties": {
         "active_layer": {
           "description": "The layer being worked on, by name: drawn on top, and kept bright by `high_contrast`. Default `F.Cu`.",
@@ -1492,7 +1588,7 @@
       "type": "object"
     },
     {
-      "description": "Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Returns each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.",
+      "description": "Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Gives each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.",
       "properties": {
         "area": {
           "anyOf": [
@@ -1666,7 +1762,7 @@
       "type": "object"
     },
     {
-      "description": "List the missing connections of KiCad's ratsnest, by net then shortest: each with `net`, `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.",
+      "description": "List the ratsnest's missing connections, by net then shortest: `net`, `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.",
       "properties": {
         "command": {
           "const": "list_unconnected",
@@ -1770,7 +1866,7 @@
       "type": "object"
     },
     {
-      "description": "Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (not ported yet), `revision_mismatch`.",
+      "description": "Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Locked items need `include_locked`, new nets `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.",
       "properties": {
         "command": {
           "const": "set_properties",
@@ -1839,7 +1935,7 @@
       "type": "object"
     },
     {
-      "description": "Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Unlock locked items first, or pass `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.",
+      "description": "Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Locked items need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.",
       "properties": {
         "command": {
           "const": "delete_items",
@@ -2309,6 +2405,102 @@
       "required": [
         "command",
         "ids"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Group items as KiCad's Group does: a new group holds them. An item in a group stands for its top-level group; a locked item makes the group locked. Gives the new group's UUID in `group`. Errors: `invalid_argument` (a footprint's pad or field, an item that can't be grouped, fewer than two items), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "group_items",
+          "type": "string"
+        },
+        "ids": {
+          "description": "UUIDs or footprint references.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_locked": {
+          "description": "No effect: locked items are grouped anyway, as in KiCad.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The new group's name. Left out, it has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "ids"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of any group. A locked group ungroups too. Errors: `invalid_argument` (not a group, a name several groups have), `not_found`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "ungroup",
+          "type": "string"
+        },
+        "ids": {
+          "description": "Groups, by UUID or by a name only one group has.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_locked": {
+          "description": "No effect: locked groups ungroup anyway, as in KiCad.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "ids"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Set texts' horizontal justification as KiCad's Left, Center and Right Justify do: texts, fields and text boxes take it and keep their positions; other items are left alone. Errors: `invalid_argument` (a locked item, a bad `justify`), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "justify_text",
+          "type": "string"
+        },
+        "ids": {
+          "description": "UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_locked": {
+          "description": "Justify locked texts too. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "justify": {
+          "description": "`\"left\"`, `\"center\"` or `\"right\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "ids",
+        "justify"
       ],
       "type": "object"
     }

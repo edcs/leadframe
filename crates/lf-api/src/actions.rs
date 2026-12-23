@@ -1,19 +1,20 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and `FilterCollectorForLockedItems`, after which `RequestSelection` gives an empty selection if it took any item out), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints), pcbnew/tools/align_distribute_tool.cpp (getBoundingBox, ALIGN_DISTRIBUTE_TOOL::GetSelections, DistributeItems), pcbnew/tools/position_relative_tool.cpp (POSITION_RELATIVE_TOOL::PositionRelative, RelativeItemSelectionMove, moveSelectionBy), pcbnew/dialogs/dialog_position_relative.cpp (DIALOG_POSITION_RELATIVE::getAnchorPos, getTranslationInIU), pcbnew/tools/pcb_selection.cpp (PCB_SELECTION::GetTopLeftItem), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Swap, SwapPadNets, ScheduleNetSwap, ValidateNetSwapLocks, PromptConnectedPadDecision), the items' SetPosition and SetLayer @ 717864d
-// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them. A via stitch's via is moved or mirrored as itself, where KiCad's Mirror turns it into its stitch (`mirrorTargets`) and its Move regenerates the stitch after the via moves. `align_items` lines up on the extreme item, never one under the cursor; `include_locked` lets locked items move with the rest, which KiCad's Align has no setting for; and an unlocked group holding a locked item is refused, where Align moves it. `distribute_items` refuses a footprint's pad or other child that would move, where KiCad moves a pad inside its footprint. Align and Distribute refuse an item with no box, such as a tuning pattern. Their boxes are lf-board's ported ones (`item_box`) for tracks, arcs, vias, shapes, pads, footprints and groups; what those can't box (text, text boxes, zones, points, barcodes, tables, images, dimensions, and a footprint's ellipse, arced polygon or shape under a scaled transform) comes from the index, worked out from outlines and rounded outward, so it can be 1 nm off KiCad's, and a footprint's reference and value count as visible whatever the board's layer visibility. A footprint's child named with its footprint goes with it (`FilterCollectorForHierarchy`) for every command here but `align_items`, whose `GetSelections` runs no such filter: there it stays in the list as KiCad keeps it. In `align_items` a group member named with its group is dropped, where KiCad's skip checks only `GetParent()` and moves it twice; a pad whose footprint a named group holds is dropped, where KiCad moves the footprint twice; and "first named wins" for a pad named with its footprint is fixed by the order named, where KiCad's order follows pointer order. Two moves that would carry one item are refused with `invalid_argument`. `position_relative` takes the request frame's origin for the dialog's local origin, takes X and Y where the dialog also offers polar entry, and breaks a tie for the top-left item by the order named, where KiCad's goes by pointer order. `swap_positions` refuses a track (which KiCad's Swap leaves out), an arc, dimension or generator (whose `SetPosition` sets one point), a zone (whose `SetPosition` does nothing), a barcode (whose layer change rebuilds it) and a footprint's field or drawing, where KiCad drops, reshapes or keeps them; footprints that stand for pads join the end in the order named, where KiCad appends them in pointer order. `swap_pad_nets` refuses an item that isn't a pad, where `PadFilter` drops it, and answers the editor's question about unselected pads with its default, "Ignore Unselected Pads"; it checks locks in the order the changes are scheduled, where KiCad goes through a hash map.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and `FilterCollectorForLockedItems`, after which `RequestSelection` gives an empty selection if it took any item out), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints), pcbnew/tools/align_distribute_tool.cpp (getBoundingBox, ALIGN_DISTRIBUTE_TOOL::GetSelections, DistributeItems), pcbnew/tools/position_relative_tool.cpp (POSITION_RELATIVE_TOOL::PositionRelative, RelativeItemSelectionMove, moveSelectionBy), pcbnew/dialogs/dialog_position_relative.cpp (DIALOG_POSITION_RELATIVE::getAnchorPos, getTranslationInIU), pcbnew/tools/pcb_selection.cpp (PCB_SELECTION::GetTopLeftItem), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Swap, SwapPadNets, ScheduleNetSwap, ValidateNetSwapLocks, PromptConnectedPadDecision), the items' SetPosition and SetLayer, pcbnew/tools/pcb_group_tool.cpp (PCB_GROUP_TOOL::Group, canGroupItem), pcbnew/board_item.cpp (BOARD_ITEM::IsGroupableType), common/tool/group_tool.cpp (GROUP_TOOL::Ungroup), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForHierarchy's top-level group), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::JustifyText), common/eda_text.cpp (EDA_TEXT::SetHorizJustify) @ 717864d
+// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them. A via stitch's via is moved or mirrored as itself, where KiCad's Mirror turns it into its stitch (`mirrorTargets`) and its Move regenerates the stitch after the via moves. `align_items` lines up on the extreme item, never one under the cursor; `include_locked` lets locked items move with the rest, which KiCad's Align has no setting for; and an unlocked group holding a locked item is refused, where Align moves it. `distribute_items` refuses a footprint's pad or other child that would move, where KiCad moves a pad inside its footprint. Align and Distribute refuse an item with no box, such as a tuning pattern. Their boxes are lf-board's ported ones (`item_box`) for tracks, arcs, vias, shapes, pads, footprints and groups; what those can't box (text, text boxes, zones, points, barcodes, tables, images, dimensions, and a footprint's ellipse, arced polygon or shape under a scaled transform) comes from the index, worked out from outlines and rounded outward, so it can be 1 nm off KiCad's, and a footprint's reference and value count as visible whatever the board's layer visibility. A footprint's child named with its footprint goes with it (`FilterCollectorForHierarchy`) for every command here but `align_items`, whose `GetSelections` runs no such filter: there it stays in the list as KiCad keeps it. In `align_items` a group member named with its group is dropped, where KiCad's skip checks only `GetParent()` and moves it twice; a pad whose footprint a named group holds is dropped, where KiCad moves the footprint twice; and "first named wins" for a pad named with its footprint is fixed by the order named, where KiCad's order follows pointer order. Two moves that would carry one item are refused with `invalid_argument`. `position_relative` takes the request frame's origin for the dialog's local origin, takes X and Y where the dialog also offers polar entry, and breaks a tie for the top-left item by the order named, where KiCad's goes by pointer order. `swap_positions` refuses a track (which KiCad's Swap leaves out), an arc, dimension or generator (whose `SetPosition` sets one point), a zone (whose `SetPosition` does nothing), a barcode (whose layer change rebuilds it) and a footprint's field or drawing, where KiCad drops, reshapes or keeps them; footprints that stand for pads join the end in the order named, where KiCad appends them in pointer order. `swap_pad_nets` refuses an item that isn't a pad, where `PadFilter` drops it, and answers the editor's question about unselected pads with its default, "Ignore Unselected Pads"; it checks locks in the order the changes are scheduled, where KiCad goes through a hash map. `group_items` refuses a footprint's child, a target or a constraint, and a call left with fewer than two items, where KiCad's Group leaves such items out or does nothing; it always takes an item's top-level group, as with no group entered. `ungroup` refuses an item that isn't a group (a generator included), where KiCad's Ungroup skips it or breaks up the generator; a group named on its own ungroups even inside another, as in a group the editor has entered. Neither checks locks, as KiCad's don't, so their `include_locked` changes nothing. `justify_text` checks locks after the hierarchy filter, as KiCad's handler does, and treats a group's member named alone as itself.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `move_items`, `move_items_to`, `rotate_items`, `flip_items`, `mirror_items`,
 //! `duplicate_items`, `align_items`, `distribute_items`, `position_relative`,
-//! `swap_positions` and `swap_pad_nets`: the edit tool's move, turn, flip, mirror, duplicate
-//! and swaps of a selection, and the align, distribute and position relative tools', staged as
-//! changes for one commit.
+//! `swap_positions`, `swap_pad_nets`, `justify_text`, `group_items` and `ungroup`: the edit
+//! tool's move, turn, flip, mirror, duplicate, swaps and justification of a selection, the
+//! align, distribute and position relative tools', and the group tool's, staged as changes for
+//! one commit.
 
 use std::collections::{HashMap, HashSet};
 
 use lf_board::align_distribute::{Alignment, Distribution, align_moves, distribute_moves};
 use lf_board::selection::{flip_point, item_position, modification_point, rotation_point};
-use lf_board::{Board, BoardItem, GeneratorKind, ItemId};
-use lf_commit::Change;
+use lf_board::{Board, BoardItem, GeneratorKind, HorizAlign, ItemId};
+use lf_commit::{Change, Commit};
 use lf_geom::{Box2I, EdaAngle, FlipDirection, Vector2I};
 use lf_inspect::{Inspector, ResolvedFrame, pad_by_ref};
 
@@ -1265,4 +1266,237 @@ pub fn stage_duplicate(
         });
     }
     Ok(StagedDuplicate { changes, added })
+}
+
+/// What `group_items` makes: its changes and the new group's key.
+#[derive(Debug)]
+pub struct StagedGroup {
+    /// The new group, and each group or generator an item leaves for it.
+    pub changes: Vec<Change>,
+    /// The new group's key.
+    pub group: ItemId,
+}
+
+/// The item the editor selects for `id` with no group entered (`FilterCollectorForHierarchy`):
+/// its top-level group or generator, through nested ones, unless its own generator lets its
+/// children be selected on their own (`ChildrenAreIndividuallySelectable`: a via stitch's).
+fn top_level_holder(board: &Board, id: &ItemId) -> ItemId {
+    let index = board.index();
+    let holder = |id: &ItemId| {
+        index.named_by_key(id).iter().copied().find(|p| {
+            matches!(
+                board.item(p),
+                Some(BoardItem::Group(_) | BoardItem::Generator(_))
+            )
+        })
+    };
+    if let Some(parent) = holder(id)
+        && matches!(board.item(&parent), Some(BoardItem::Generator(g)) if g.kind == GeneratorKind::ViaStitch)
+    {
+        return *id;
+    }
+    let mut top = *id;
+    let mut seen = HashSet::from([top]);
+    while let Some(parent) = holder(&top) {
+        if !seen.insert(parent) {
+            break;
+        }
+        top = parent;
+    }
+    top
+}
+
+/// The changes `group_items` makes (`PCB_GROUP_TOOL::Group`), staged off the board. The
+/// selection is the tool's: an item stands for its top-level group, and `canGroupItem` takes
+/// out a footprint's child and a kind that can't be grouped (`IsGroupableType`), which
+/// Leadframe refuses. Locked items are grouped too, and lock the new group. An item still in
+/// a group (a via stitch's via) leaves it, as `AddItem` takes it from its old group.
+pub fn stage_group_items(
+    board: &Board,
+    command: &Command,
+    frame: &ResolvedFrame,
+) -> Result<StagedGroup, ApiError> {
+    let Command::GroupItems { ids, name, .. } = command else {
+        return Err(ApiError::internal(format!(
+            "{} is not group_items",
+            command.name()
+        )));
+    };
+    let index = board.index();
+    let mut picked: Vec<ItemId> = Vec::new();
+    for (given, id) in named(board, ids)? {
+        let Some(item) = board.item(&id) else {
+            return Err(ApiError::not_found(format!("no item {given}")));
+        };
+        if let Some(owner) = index.listed_by(&id).first() {
+            let reference = match board.item(owner) {
+                Some(BoardItem::Footprint(fp)) => crate::view::field_text(board, fp, "Reference"),
+                _ => owner.to_string(),
+            };
+            return Err(ApiError::invalid(format!(
+                "{given} belongs to the footprint {reference}, and a footprint's items can't be \
+                 grouped apart from it; name the footprint"
+            )));
+        }
+        if matches!(item, BoardItem::Target(_) | BoardItem::Constraint(_)) {
+            return Err(ApiError::invalid(format!(
+                "{given} is a {}, which can't be grouped",
+                crate::view::kind_name(item)
+            )));
+        }
+        let top = top_level_holder(board, &id);
+        if !picked.contains(&top) {
+            picked.push(top);
+        }
+    }
+    if picked.len() < 2 {
+        return Err(ApiError::invalid(
+            "a group needs at least two items, and these name one (an item in a group stands \
+             for its top-level group)",
+        ));
+    }
+    let locked = picked.iter().any(|id| {
+        board
+            .item(id)
+            .is_some_and(|item| is_locked(board, id, item, frame))
+    });
+    // `existingGroup->RemoveItem`, through `AddItem`.
+    let mut left: Vec<(ItemId, BoardItem)> = Vec::new();
+    for id in &picked {
+        for parent in index.named_by_key(id) {
+            let at = match left.iter().position(|(p, _)| p == parent) {
+                Some(at) => at,
+                None => match board.item(parent) {
+                    Some(item @ (BoardItem::Group(_) | BoardItem::Generator(_))) => {
+                        left.push((*parent, item.clone()));
+                        left.len() - 1
+                    }
+                    _ => continue,
+                },
+            };
+            match &mut left[at].1 {
+                BoardItem::Group(g) => g.members.retain(|m| m != id),
+                BoardItem::Generator(g) => g.members.retain(|m| m != id),
+                _ => {}
+            }
+        }
+    }
+    let key = crate::edit::fresh_kiid()?;
+    let group = lf_board::Group {
+        uuid: Some(key),
+        name: name.clone().unwrap_or_default(),
+        locked,
+        members: picked,
+        ..lf_board::Group::default()
+    };
+    let mut changes: Vec<Change> = left
+        .into_iter()
+        .map(|(id, after)| Change {
+            id,
+            before: board.item(&id).cloned(),
+            after: Some(after),
+        })
+        .collect();
+    changes.push(Change {
+        id: key,
+        before: None,
+        after: Some(BoardItem::Group(Box::new(group))),
+    });
+    Ok(StagedGroup {
+        changes,
+        group: key,
+    })
+}
+
+/// The changes `ungroup` makes (`GROUP_TOOL::Ungroup`), staged off the board: each group is
+/// removed and its members stay where they are, in no group; a group inside another leaves
+/// it, and its members don't join the outer one. The tool takes the selection as it is, so a
+/// locked group ungroups too. A name that isn't a group is refused, where the tool skips it.
+pub fn stage_ungroup(board: &Board, command: &Command) -> Result<Vec<Change>, ApiError> {
+    let Command::Ungroup { ids, .. } = command else {
+        return Err(ApiError::internal(format!(
+            "{} is not ungroup",
+            command.name()
+        )));
+    };
+    if ids.is_empty() {
+        return Err(ApiError::invalid("give the groups in ids"));
+    }
+    let mut groups: Vec<ItemId> = Vec::with_capacity(ids.len());
+    for given in ids {
+        let id = crate::dispatch::resolve_group(board, given)?;
+        if !groups.contains(&id) {
+            groups.push(id);
+        }
+    }
+    Commit::removal_changes(board, &groups)
+        .map_err(|e| ApiError::internal(format!("the groups can't be removed: {e}")))
+}
+
+/// The changes `justify_text` makes (`EDIT_TOOL::JustifyText`), staged off the board. The
+/// selection is the handler's: `FilterCollectorForHierarchy`, then the locked filter, which
+/// refuses the call. Each text, field or text box takes the justification and keeps its
+/// position (`SetHorizJustify`); anything else is left alone. An outline-font text loses its
+/// render cache, as `ClearRenderCache` drops it.
+pub fn stage_justify_text(
+    board: &Board,
+    command: &Command,
+    frame: &ResolvedFrame,
+) -> Result<Vec<Change>, ApiError> {
+    let Command::JustifyText {
+        ids,
+        justify,
+        include_locked,
+    } = command
+    else {
+        return Err(ApiError::internal(format!(
+            "{} is not justify_text",
+            command.name()
+        )));
+    };
+    let align = match justify.as_str() {
+        "left" => HorizAlign::Left,
+        "center" => HorizAlign::Center,
+        "right" => HorizAlign::Right,
+        other => {
+            return Err(ApiError::invalid(format!(
+                "justify {other:?}: it is \"left\", \"center\" or \"right\""
+            )));
+        }
+    };
+    let named = named(board, ids)?;
+    let keys: Vec<ItemId> = named.iter().map(|(_, id)| *id).collect();
+    let kept = lf_board::selection::selection(board, &keys);
+    if !include_locked.unwrap_or(false) {
+        // The locked filter runs on what the hierarchy filter kept.
+        let kept_named: Vec<(String, ItemId)> = named
+            .into_iter()
+            .filter(|(_, id)| kept.contains(&lf_board::selection::selected_item(board, id)))
+            .collect();
+        refuse_locked(board, &kept_named, frame, "it can't be justified")?;
+    }
+    let mut changes = Vec::new();
+    for id in kept {
+        let Some(before) = board.item(&id) else {
+            continue;
+        };
+        let mut after = before.clone();
+        let text = match &mut after {
+            BoardItem::Text(t) => &mut t.text,
+            BoardItem::Field(f) => &mut f.text.text,
+            BoardItem::TextBox(tb) => &mut tb.text,
+            _ => continue,
+        };
+        if text.attributes.h_align == align {
+            continue;
+        }
+        text.attributes.h_align = align;
+        text.render_cache = None;
+        changes.push(Change {
+            id,
+            before: Some(before.clone()),
+            after: Some(after),
+        });
+    }
+    Ok(changes)
 }

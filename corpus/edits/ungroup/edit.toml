@@ -1,0 +1,16 @@
+# The group of the `group` pair ungrouped by the board editor: the group goes and its two
+# tracks stay. The source is that pair's `after`, as the demo has no groups.
+source = "corpus/edits/group/after.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = ["a75a1bc1-2210-482b-aba1-ca425cc1c0cd"]
+
+[[kicad]]
+action = "common.Interactive.ungroup"
+
+[[leadframe]]
+command = "ungroup"
+ids = ["a75a1bc1-2210-482b-aba1-ca425cc1c0cd"]

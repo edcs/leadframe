@@ -306,7 +306,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Draw the board as a PNG, 1024 px by default, to see it. Zoom with `center` and `width_mm` or `focus`. `highlight` items or a net, draw an `overlay` or the `ratsnest`, and set KiCad's view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.",
+  "description": "Draw the board as a PNG (1024 px by default). Zoom with `center` and `width_mm` or `focus`; `highlight` items or a net, draw an `overlay` or the `ratsnest`, set KiCad's view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.",
   "properties": {
     "active_layer": {
       "description": "The layer being worked on, by name: drawn on top, and kept bright by `high_contrast`. Default `F.Cu`.",
