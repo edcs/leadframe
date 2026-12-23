@@ -1046,7 +1046,7 @@
           ]
         },
         "via_drill": {
-          "description": "The drill of vias, in millimetres, with `via_size`. Left out, each keeps its drill.",
+          "description": "The drill of vias, in millimetres, smaller than `via_size`. The two come together.",
           "format": "double",
           "type": [
             "number",
@@ -1054,7 +1054,7 @@
           ]
         },
         "via_size": {
-          "description": "The diameter of vias, in millimetres. A microvia takes its net class's microvia diameter and drill instead.",
+          "description": "The diameter of vias, in millimetres, with `via_drill`. A microvia takes its net class's microvia diameter and drill instead.",
           "format": "double",
           "type": [
             "number",

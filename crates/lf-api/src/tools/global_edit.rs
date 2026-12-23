@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/dialogs/dialog_global_edit_tracks_and_vias.cpp (DIALOG_GLOBAL_EDIT_TRACKS_AND_VIAS::TransferDataFromWindow, visitItem, processItem, buildFilterLists), pcbnew/edit_track_width.cpp (PCB_EDIT_FRAME::SetTrackSegmentWidth), pcbnew/pcb_track.cpp (PCB_TRACK::GetWidthConstraint, PCB_VIA::GetWidthConstraint, GetDrillConstraint, SetSizeFromRules), pcbnew/drc/drc_engine.cpp (DRC_ENGINE::loadImplicitRules: the board setup, micro-via and net class track width, diff pair width, via diameter and hole size rules; MatchDpSuffix), pcbnew/pcbexpr_functions.cpp (inDiffPairFunc), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `rules.min_*` parameters), common/netclass.cpp (ContainsNetclassWithName, the default class values), common/project/net_settings.cpp (makeEffectiveNetclass, addMissingDefaults), pcbnew/dialogs/panel_setup_tracks_and_vias.cpp (the predefined via sizes' ValidateViaParameters) @ 717864d
-// Deliberate differences: KiCad's dialog checks no locks and edits locked tracks and vias; here a locked item (one in a locked group or generator too) that the edit would change is left alone and listed in `skipped`, unless `include_locked`, which gives KiCad's result. The dialog offers only the board's predefined track widths and via sizes; the command takes any width or via size of at least 0.001 mm, with a via drill under its size, as the predefined sizes' validation asks. "Selected items only" is the items named in `selected_items`, with the members of groups and generators named. Custom rules (`.kicad_dru`) and tuning profile rules aren't read: the net class path takes the net class's values pinned to the board setup minimums, as KiCad's implicit rules give them. The net class filter compares class names exactly, where `ContainsNetclassWithName` uses `wxString::Matches`, so a class whose name holds `*` or `?` would match as a pattern there. The via annular rings and via protection features settings aren't offered. A net or class the board lacks is refused, where the dialog's lists can't name one.
+// Deliberate differences: KiCad's dialog checks no locks and edits locked tracks and vias; here a locked item (one in a locked group or generator too) that the edit would change is left alone and listed in `skipped`, unless `include_locked`, which gives KiCad's result. The dialog offers only the board's predefined track widths and via sizes; the command takes any width, or any via size and drill, of at least 0.001 mm, with the drill under the size, as the predefined sizes' validation asks; as each predefined via size does, `via_size` and `via_drill` come together. "Selected items only" is the items named in `selected_items`, with the members of groups and generators named. Custom rules (`.kicad_dru`) and tuning profile rules aren't read: the net class path takes the net class's values pinned to the board setup minimums, as KiCad's implicit rules give them. The net class filter compares class names exactly, where `ContainsNetclassWithName` uses `wxString::Matches`, so a class whose name holds `*` or `?` would match as a pattern there. The via annular rings and via protection features settings aren't offered. A net or class the board lacks is refused, where the dialog's lists can't name one.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `edit_tracks_and_vias`: KiCad's Edit Track & Via Properties dialog, which sets the width and
@@ -56,7 +56,7 @@ enum Action {
     Values {
         layer: Option<PcbLayerId>,
         track_width: Option<i32>,
-        via: Option<(i32, Option<i32>)>,
+        via: Option<(i32, i32)>,
     },
 }
 
@@ -72,7 +72,8 @@ struct Minimums {
 
 impl Minimums {
     /// The project's `board.design_settings.rules`, else the board's. A value out of the
-    /// parameter's range is left at the board's, as `PARAM_SCALED` keeps its default.
+    /// parameter's range is left at the board's. `PARAM_SCALED` falls back to its compiled
+    /// default instead, which is the board's for a board that sets none in `setup`.
     fn of(board: &Board, project: Option<&ProjectSettings>) -> Minimums {
         let legacy = &board.design_settings.legacy;
         let rules = project.map(|p| &p.design_rules);
@@ -256,11 +257,11 @@ fn read_filter(board: &Board, classes: &Classes, filter: &TrackFilter) -> Result
         .transpose()?;
     let track_width = filter
         .track_width
-        .map(|mm| coordinate("filter.track_width", mm))
+        .map(|mm| size("filter.track_width", mm))
         .transpose()?;
     let via_diameter = filter
         .via_diameter
-        .map(|mm| coordinate("filter.via_diameter", mm))
+        .map(|mm| size("filter.via_diameter", mm))
         .transpose()?;
     let selected = match &filter.selected_items {
         None => None,
@@ -299,19 +300,23 @@ fn read_action(board: &Board, set: &TrackEdit) -> Result<Action, ApiError> {
     let track_width = track_width
         .map(|mm| size("set.track_width", mm))
         .transpose()?;
+    // Each of the dialog's via sizes sets a diameter and a drill.
     let via = match (via_size, via_drill) {
         (None, None) => None,
         (None, Some(_)) => {
             return Err(ApiError::invalid(
-                "set.via_drill goes with set.via_size, as KiCad's via sizes give both",
+                "set.via_drill needs set.via_size: KiCad's via sizes give both",
             ));
         }
-        (Some(diameter), drill) => {
+        (Some(_), None) => {
+            return Err(ApiError::invalid(
+                "set.via_size needs set.via_drill: KiCad's via sizes give both",
+            ));
+        }
+        (Some(diameter), Some(drill)) => {
             let diameter = size("set.via_size", *diameter)?;
-            let drill = drill.map(|mm| size("set.via_drill", mm)).transpose()?;
-            if let Some(drill) = drill
-                && drill >= diameter
-            {
+            let drill = size("set.via_drill", *drill)?;
+            if drill >= diameter {
                 // `ValidateViaParameters`, as the predefined via sizes are checked.
                 return Err(ApiError::invalid(
                     "set.via_drill: Via hole size must be smaller than via diameter",
@@ -497,8 +502,7 @@ fn process(
             let size = if via.via_type == ViaType::Microvia {
                 microvia_size(&classes.values(&net), min)
             } else {
-                // `GetCurrentViaDrill` is -1 for a size without a drill.
-                (*diameter, drill.unwrap_or(-1))
+                (*diameter, *drill)
             };
             set_via_size(via, classes, size);
         }

@@ -148,7 +148,7 @@ lists.
 - **In KiCad:** Edit > Edit Track & Via Properties... Under Scope, leave Tracks and Vias (and
   all four via types) ticked. Under Filter Items, tick "Filter items by net:" and pick
   `SPI1_MOSI`; leave the other filters unticked. Under Action, select "Set to specified
-  values:", set Track width to 0.3 mm and Via size to 0.8 mm with a 0.4 mm drill, and leave
+  values:", set Track width to the 0.300 mm entry and Via size to the 0.800 / 0.400 mm entry, and leave
   Layer, Via annular rings and Via protection features on "-- leave unchanged --". Press "Apply
   and Close".
 - **Save as:** `after-values.kicad_pcb`

@@ -645,11 +645,11 @@ pub struct TrackValues {
     /// The width of tracks and arcs, in millimetres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_width: Option<f64>,
-    /// The diameter of vias, in millimetres. A microvia takes its net class's microvia
+    /// The diameter of vias, in millimetres, with `via_drill`. A microvia takes its net class's microvia
     /// diameter and drill instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_size: Option<f64>,
-    /// The drill of vias, in millimetres, with `via_size`. Left out, each keeps its drill.
+    /// The drill of vias, in millimetres, smaller than `via_size`. The two come together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_drill: Option<f64>,
 }

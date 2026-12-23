@@ -3443,11 +3443,11 @@ export type TrackValues = {
    */
   track_width?: number | null;
   /**
-   * The drill of vias, in millimetres, with `via_size`. Left out, each keeps its drill.
+   * The drill of vias, in millimetres, smaller than `via_size`. The two come together.
    */
   via_drill?: number | null;
   /**
-   * The diameter of vias, in millimetres. A microvia takes its net class's microvia diameter and drill instead.
+   * The diameter of vias, in millimetres, with `via_drill`. A microvia takes its net class's microvia diameter and drill instead.
    */
   via_size?: number | null;
 };

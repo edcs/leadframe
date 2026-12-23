@@ -295,7 +295,9 @@ fn filter_by_layer_and_width() {
     for set in [
         json!({"layer": "F.SilkS"}),
         json!({"via_size": 0.4, "via_drill": 0.4}),
+        // A via size and a drill come together, as each of KiCad's via sizes gives both.
         json!({"via_drill": 0.2}),
+        json!({"via_size": 0.3}),
         json!({"track_width": 0}),
     ] {
         let e = run(
@@ -304,6 +306,17 @@ fn filter_by_layer_and_width() {
         )
         .unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidArgument, "{set}: {e:?}");
+    }
+    for (set, missing) in [
+        (json!({"via_size": 0.3}), "set.via_drill"),
+        (json!({"via_drill": 0.2}), "set.via_size"),
+    ] {
+        let e = run(
+            &mut ws,
+            json!({"command": "edit_tracks_and_vias", "set": set.clone()}),
+        )
+        .unwrap_err();
+        assert!(e.message.contains(missing), "{set}: {e:?}");
     }
 }
 
@@ -453,6 +466,9 @@ fn net_class_values_follow_priority_pairs_and_minimums() {
             classes[0]["microvia_drill"] = json!(0.12);
             classes[1]["track_width"] = json!(0.3);
             classes[2]["track_width"] = json!(0.25);
+            // SPI1_MOSI is in both classes; netclass_02's priority 0 outranks netclass_01's 1.
+            p["net_settings"]["netclass_assignments"]["SPI1_MOSI"] =
+                json!(["netclass_01", "netclass_02"]);
             p["board"]["design_settings"]["rules"]["min_via_diameter"] = json!(0.55);
         },
     );
@@ -482,6 +498,8 @@ fn net_class_values_follow_priority_pairs_and_minimums() {
             (mm_to_iu(0.55), mm_to_iu(0.2))
         } else if c.net == "OA_P" || c.net == "OA_N" {
             (mm_to_iu(0.18), 0)
+        } else if c.net == MOSI {
+            (mm_to_iu(0.25), 0)
         } else if c.net.starts_with("SPI1_") {
             (mm_to_iu(0.3), 0)
         } else if c.net == "Net-(IC7-~{IN})" {
