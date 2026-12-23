@@ -1,0 +1,486 @@
+// Ported from KiCad: none (Leadframe's public command interface)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `align_items` and `distribute_items`.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::path::Path;
+
+use lf_api::{ApiError, Command, Envelope, ErrorCode, Workspace};
+use lf_board::{BoardItem, ItemId};
+use lf_commit::Origin;
+use serde_json::{Value, json};
+
+const DEMO: &str = "pic_programmer";
+/// Four footprints of different sizes near the top of the demo, at different X and Y.
+const SELECTION: [&str; 4] = ["R10", "C5", "R7", "C9"];
+
+fn demo(name: &str) -> Workspace {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer")
+        .join(format!("{DEMO}.kicad_pcb"));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-arrange")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = format!("{DEMO}.kicad_pcb");
+    std::fs::copy(src, dir.join(&file)).unwrap();
+    let mut ws = Workspace::new(dir);
+    run(&mut ws, json!({"command": "open_board", "path": file})).unwrap();
+    ws
+}
+
+/// The demo board with `extra` items added to the end of its file.
+fn demo_with(name: &str, extra: &str) -> Workspace {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer")
+        .join(format!("{DEMO}.kicad_pcb"));
+    let text = std::fs::read_to_string(src).unwrap();
+    let end = text.trim_end().rfind(')').unwrap();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-arrange")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = format!("{DEMO}.kicad_pcb");
+    std::fs::write(dir.join(&file), format!("{}{extra}\n)\n", &text[..end])).unwrap();
+    let mut ws = Workspace::new(dir);
+    run(&mut ws, json!({"command": "open_board", "path": file})).unwrap();
+    ws
+}
+
+fn run(ws: &mut Workspace, command: Value) -> Result<Value, ApiError> {
+    let command: Command = serde_json::from_value(command).unwrap();
+    ws.execute(
+        Envelope::new(command),
+        Origin::Agent {
+            client: "test".into(),
+        },
+    )
+    .map(|(v, _)| v)
+}
+
+fn key(ws: &Workspace, reference: &str) -> ItemId {
+    let board = &ws.documents()[0].board;
+    board
+        .items()
+        .find_map(|(k, item)| match item {
+            BoardItem::Footprint(fp)
+                if lf_api::view::field_text(board, fp, "Reference") == reference =>
+            {
+                Some(*k)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {reference}"))
+}
+
+/// A footprint's box without its text, as Align and Distribute use it: left, top, right,
+/// bottom in nanometres.
+fn bbox(ws: &Workspace, reference: &str) -> [i64; 4] {
+    let doc = &ws.documents()[0];
+    let b = doc
+        .inspector()
+        .fresh_bounding_box_without_text(&doc.board, &key(ws, reference))
+        .unwrap();
+    b.map(|v| v as i64)
+}
+
+fn boxes(ws: &Workspace) -> Vec<[i64; 4]> {
+    SELECTION.iter().map(|r| bbox(ws, r)).collect()
+}
+
+/// `BOX2I::Centre` along one axis: the start plus half the size, rounded toward zero.
+fn centre(b: &[i64; 4], axis: usize) -> i64 {
+    b[axis] + (b[axis + 2] - b[axis]) / 2
+}
+
+fn align(to: &str) -> (Vec<[i64; 4]>, Vec<[i64; 4]>) {
+    let mut ws = demo(&format!("align-{to}"));
+    let before = boxes(&ws);
+    let result = run(
+        &mut ws,
+        json!({"command": "align_items", "ids": SELECTION, "to": to}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1, "{result}");
+    (before, boxes(&ws))
+}
+
+/// Every box moved along `axis` only (0 for X, 1 for Y), by the same amount at both edges.
+fn moved_along(before: &[[i64; 4]], after: &[[i64; 4]], axis: usize) {
+    let other = 1 - axis;
+    for (b, a) in before.iter().zip(after) {
+        assert_eq!(
+            (b[other], b[other + 2]),
+            (a[other], a[other + 2]),
+            "{b:?} {a:?}"
+        );
+        assert_eq!(a[axis] - b[axis], a[axis + 2] - b[axis + 2], "{b:?} {a:?}");
+    }
+}
+
+#[test]
+fn align_top_meets_the_highest_top() {
+    let (before, after) = align("top");
+    moved_along(&before, &after, 1);
+    let top = before.iter().map(|b| b[1]).min().unwrap();
+    assert!(after.iter().all(|b| b[1] == top), "{after:?}");
+}
+
+#[test]
+fn align_bottom_meets_the_lowest_bottom() {
+    let (before, after) = align("bottom");
+    moved_along(&before, &after, 1);
+    let bottom = before.iter().map(|b| b[3]).max().unwrap();
+    assert!(after.iter().all(|b| b[3] == bottom), "{after:?}");
+}
+
+#[test]
+fn align_left_meets_the_leftmost_edge() {
+    let (before, after) = align("left");
+    moved_along(&before, &after, 0);
+    let left = before.iter().map(|b| b[0]).min().unwrap();
+    assert!(after.iter().all(|b| b[0] == left), "{after:?}");
+}
+
+#[test]
+fn align_right_meets_the_rightmost_edge() {
+    let (before, after) = align("right");
+    moved_along(&before, &after, 0);
+    let right = before.iter().map(|b| b[2]).max().unwrap();
+    assert!(after.iter().all(|b| b[2] == right), "{after:?}");
+}
+
+#[test]
+fn align_center_x_meets_the_leftmost_centre() {
+    let (before, after) = align("center_x");
+    moved_along(&before, &after, 0);
+    let x = before.iter().map(|b| centre(b, 0)).min().unwrap();
+    assert!(after.iter().all(|b| centre(b, 0) == x), "{after:?}");
+}
+
+#[test]
+fn align_center_y_meets_the_highest_centre() {
+    let (before, after) = align("center_y");
+    moved_along(&before, &after, 1);
+    let y = before.iter().map(|b| centre(b, 1)).min().unwrap();
+    assert!(after.iter().all(|b| centre(b, 1) == y), "{after:?}");
+}
+
+fn distribute(test: &str, by: &str) -> (Vec<[i64; 4]>, Vec<[i64; 4]>) {
+    let mut ws = demo(&format!("{test}-{by}"));
+    let before = boxes(&ws);
+    let result = run(
+        &mut ws,
+        json!({"command": "distribute_items", "ids": SELECTION, "by": by}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1, "{result}");
+    (before, boxes(&ws))
+}
+
+/// The boxes in the order of `key`, before and after.
+fn sorted_by(
+    before: &[[i64; 4]],
+    after: &[[i64; 4]],
+    key: impl Fn(&[i64; 4]) -> i64,
+) -> Vec<([i64; 4], [i64; 4])> {
+    let mut pairs: Vec<_> = before.iter().copied().zip(after.iter().copied()).collect();
+    pairs.sort_by_key(|(b, _)| key(b));
+    pairs
+}
+
+fn even(values: &[i64]) {
+    let steps: Vec<i64> = values.windows(2).map(|w| w[1] - w[0]).collect();
+    let (lo, hi) = (steps.iter().min().unwrap(), steps.iter().max().unwrap());
+    assert!(hi - lo <= 1, "{values:?}: steps {steps:?}");
+}
+
+fn distribute_centres(by: &str, axis: usize) {
+    let (before, after) = distribute("centres", by);
+    moved_along(&before, &after, axis);
+    let pairs = sorted_by(&before, &after, |b| centre(b, axis));
+    let centres: Vec<i64> = pairs.iter().map(|(_, a)| centre(a, axis)).collect();
+    even(&centres);
+}
+
+fn distribute_gaps(by: &str, axis: usize) {
+    let (before, after) = distribute("gaps", by);
+    moved_along(&before, &after, axis);
+    let pairs = sorted_by(&before, &after, |b| b[axis]);
+    let gaps: Vec<i64> = pairs
+        .windows(2)
+        .map(|w| w[1].1[axis] - w[0].1[axis + 2])
+        .collect();
+    let (lo, hi) = (gaps.iter().min().unwrap(), gaps.iter().max().unwrap());
+    assert!(hi - lo <= 1, "gaps {gaps:?}");
+}
+
+#[test]
+fn distribute_horizontal_centers_spaces_the_centres_evenly() {
+    distribute_centres("horizontal_centers", 0);
+}
+
+#[test]
+fn distribute_vertical_centers_spaces_the_centres_evenly() {
+    distribute_centres("vertical_centers", 1);
+}
+
+#[test]
+fn distribute_horizontal_gaps_leaves_even_gaps() {
+    distribute_gaps("horizontal_gaps", 0);
+}
+
+#[test]
+fn distribute_vertical_gaps_leaves_even_gaps() {
+    distribute_gaps("vertical_gaps", 1);
+}
+
+#[test]
+fn distribute_keeps_the_outer_items() {
+    for (by, axis) in [
+        ("horizontal_centers", 0),
+        ("horizontal_gaps", 0),
+        ("vertical_centers", 1),
+        ("vertical_gaps", 1),
+    ] {
+        let (before, after) = distribute("outer", by);
+        let pairs = if by.ends_with("centers") {
+            sorted_by(&before, &after, |b| centre(b, axis))
+        } else {
+            sorted_by(&before, &after, |b| b[axis])
+        };
+        let (first, last) = (pairs[0], pairs[pairs.len() - 1]);
+        assert_eq!(first.0, first.1, "{by}");
+        assert_eq!(last.0, last.1, "{by}");
+        assert!(pairs.iter().any(|(b, a)| b != a), "{by}: nothing moved");
+    }
+}
+
+#[test]
+fn align_one_item_keeps_the_revision() {
+    let mut ws = demo("align-one");
+    let before = ws.documents()[0].board.clone();
+    let result = run(
+        &mut ws,
+        json!({"command": "align_items", "ids": ["R10"], "to": "top"}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 0, "{result}");
+    assert_eq!(result["changed"], json!([]));
+    // Two pads of one footprint are one item.
+    let result = run(
+        &mut ws,
+        json!({"command": "align_items", "ids": ["C5.1", "C5.2"], "to": "left"}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 0, "{result}");
+    // Two items for a distribution are too few.
+    let result = run(
+        &mut ws,
+        json!({"command": "distribute_items", "ids": ["R10", "C5"], "by": "horizontal_gaps"}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 0, "{result}");
+    let board = &ws.documents()[0].board;
+    assert!(board.items().all(|(k, i)| before.item(k) == Some(i)));
+}
+
+#[test]
+fn align_goes_in_a_batch() {
+    let mut ws = demo("align-batch");
+    let result = run(
+        &mut ws,
+        json!({"command": "batch", "commands": [
+            {"command": "align_items", "ids": SELECTION, "to": "top"},
+            {"command": "distribute_items", "ids": SELECTION, "by": "horizontal_gaps"},
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1, "{result}");
+    let after = boxes(&ws);
+    // The distribution saw the aligned boxes: every top is still the same.
+    assert!(after.windows(2).all(|w| w[0][1] == w[1][1]), "{after:?}");
+    run(&mut ws, json!({"command": "undo"})).unwrap();
+    let mut fresh = demo("align-batch-fresh");
+    assert_eq!(boxes(&ws), boxes(&fresh));
+    // The same two commands one at a time give the same boxes.
+    run(
+        &mut fresh,
+        json!({"command": "align_items", "ids": SELECTION, "to": "top"}),
+    )
+    .unwrap();
+    run(
+        &mut fresh,
+        json!({"command": "distribute_items", "ids": SELECTION, "by": "horizontal_gaps"}),
+    )
+    .unwrap();
+    assert_eq!(after, boxes(&fresh));
+}
+
+/// A pad stands for its footprint, with the pad's own box.
+#[test]
+fn a_pad_aligns_its_footprint_by_the_pad() {
+    let mut ws = demo("align-pad");
+    let fp_before = bbox(&ws, "C5");
+    let r10 = bbox(&ws, "R10");
+    run(
+        &mut ws,
+        json!({"command": "align_items", "ids": ["R10", "C5.2"], "to": "top"}),
+    )
+    .unwrap();
+    let fp_after = bbox(&ws, "C5");
+    // Either the pad's top met R10's, or R10's met the pad's: one of them moved.
+    let dy = fp_after[1] - fp_before[1];
+    let r10_after = bbox(&ws, "R10");
+    assert!(dy != 0 || r10_after != r10);
+    assert_eq!(fp_after[0], fp_before[0]);
+}
+
+/// A locked item is the one aligned to, and stays; with `include_locked` it moves too.
+#[test]
+fn a_locked_item_is_aligned_to() {
+    let mut ws = demo("align-locked");
+    run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": ["R7"], "properties": {"Locked": true}}),
+    )
+    .unwrap();
+    let before = boxes(&ws);
+    run(
+        &mut ws,
+        json!({"command": "align_items", "ids": SELECTION, "to": "top"}),
+    )
+    .unwrap();
+    let after = boxes(&ws);
+    let r7 = SELECTION.iter().position(|r| *r == "R7").unwrap();
+    assert_eq!(after[r7], before[r7]);
+    assert!(after.iter().all(|b| b[1] == before[r7][1]), "{after:?}");
+
+    let mut ws = demo("align-locked-included");
+    run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": ["R7"], "properties": {"Locked": true}}),
+    )
+    .unwrap();
+    run(
+        &mut ws,
+        json!({"command": "align_items", "ids": SELECTION, "to": "top", "include_locked": true}),
+    )
+    .unwrap();
+    let top = before.iter().map(|b| b[1]).min().unwrap();
+    assert!(boxes(&ws).iter().all(|b| b[1] == top));
+}
+
+/// Distribute refuses a locked item, as the editor does nothing for it, unless
+/// `include_locked`.
+#[test]
+fn distribute_refuses_a_locked_item() {
+    let mut ws = demo("distribute-locked");
+    run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": ["C5"], "properties": {"Locked": true}}),
+    )
+    .unwrap();
+    let e = run(
+        &mut ws,
+        json!({"command": "distribute_items", "ids": SELECTION, "by": "horizontal_centers"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(
+        e.message.contains("C5") && e.message.contains("locked"),
+        "{e:?}"
+    );
+    let result = run(
+        &mut ws,
+        json!({"command": "distribute_items", "ids": SELECTION, "by": "horizontal_centers",
+               "include_locked": true}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 2, "{result}");
+}
+
+#[test]
+fn an_unknown_alignment_is_refused() {
+    let mut ws = demo("align-unknown");
+    let e = run(
+        &mut ws,
+        json!({"command": "align_items", "ids": SELECTION, "to": "middle"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(e.message.contains("center_x"), "{e:?}");
+    let e = run(
+        &mut ws,
+        json!({"command": "distribute_items", "ids": SELECTION, "by": "evenly"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+}
+
+/// A footprint's field named with its footprint stays with it, though its box can be the
+/// target, as in KiCad; named alone, it would move, and that is refused.
+#[test]
+fn a_footprint_child_stays_when_its_footprint_is_named() {
+    let mut ws = demo("align-field");
+    let field = {
+        let board = &ws.documents()[0].board;
+        let Some(BoardItem::Footprint(fp)) = board.item(&key(&ws, "C9")) else {
+            panic!("no C9");
+        };
+        fp.fields[0].to_string()
+    };
+    run(
+        &mut ws,
+        json!({"command": "align_items", "ids": ["R10", "C5", "C9", field], "to": "top"}),
+    )
+    .unwrap();
+    let after: Vec<[i64; 4]> = ["R10", "C5", "C9"].iter().map(|r| bbox(&ws, r)).collect();
+    assert!(after.windows(2).all(|w| w[0][1] == w[1][1]), "{after:?}");
+
+    let mut ws = demo("align-field-alone");
+    let e = run(
+        &mut ws,
+        json!({"command": "align_items", "ids": ["R10", field], "to": "left"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+}
+
+/// An unlocked group holding a locked item is refused unless `include_locked`, as the moves
+/// refuse it.
+#[test]
+fn a_group_holding_a_locked_item_is_refused() {
+    const GROUP: &str = "a0000000-0000-4000-8000-000000000003";
+    let extra = format!(
+        r#"
+	(gr_rect (start 150 50) (end 160 55) (stroke (width 0.2) (type solid)) (fill no)
+		(layer "F.SilkS") (uuid "a0000000-0000-4000-8000-000000000001"))
+	(gr_rect (start 165 50) (end 175 55) (stroke (width 0.2) (type solid)) (fill no) (locked yes)
+		(layer "F.SilkS") (uuid "a0000000-0000-4000-8000-000000000002"))
+	(group "Shapes" (uuid "{GROUP}") (members "a0000000-0000-4000-8000-000000000001"
+		"a0000000-0000-4000-8000-000000000002"))"#
+    );
+    let mut ws = demo_with("align-group", &extra);
+    let e = run(
+        &mut ws,
+        json!({"command": "align_items", "ids": ["R10", GROUP], "to": "top"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(
+        e.message.contains(GROUP) && e.message.contains("locked"),
+        "{e:?}"
+    );
+    let result = run(
+        &mut ws,
+        json!({"command": "align_items", "ids": ["R10", GROUP], "to": "top", "include_locked": true}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1, "{result}");
+}

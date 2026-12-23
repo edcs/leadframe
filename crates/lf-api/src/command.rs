@@ -412,6 +412,34 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// Line items up as KiCad's Align does: `to` is `top`, `bottom`, `left`, `right`,
+    /// `center_x` or `center_y`. Each moves so its box's edge or centre meets the extreme item's;
+    /// a locked item stays put and is the one aligned to. A pad stands for its footprint, and a
+    /// footprint's box leaves out its text. Errors: `invalid_argument` (a group holding a locked
+    /// item, a footprint's child that would move, an item with no box), `not_found`,
+    /// `ambiguous_ref`, `revision_mismatch`.
+    AlignItems {
+        /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// `"top"`, `"bottom"`, `"left"`, `"right"`, `"center_x"` or `"center_y"`.
+        to: String,
+        /// Move locked items like the others, rather than align to them. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Space items out as KiCad's Distribute does: `by` is `horizontal_centers`,
+    /// `horizontal_gaps`, `vertical_centers` or `vertical_gaps`. The outer items stay; fewer
+    /// than three change nothing. Errors: as `move_items`.
+    DistributeItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"horizontal_centers"`, `"horizontal_gaps"`, `"vertical_centers"` or
+        /// `"vertical_gaps"`.
+        by: String,
+        /// Move locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
 }
 
 /// The point a turn, flip or mirror goes about.
@@ -709,6 +737,8 @@ impl Command {
             Command::FlipItems { .. } => "flip_items",
             Command::MirrorItems { .. } => "mirror_items",
             Command::DuplicateItems { .. } => "duplicate_items",
+            Command::AlignItems { .. } => "align_items",
+            Command::DistributeItems { .. } => "distribute_items",
         }
     }
 
@@ -728,6 +758,8 @@ impl Command {
                 | Command::FlipItems { .. }
                 | Command::MirrorItems { .. }
                 | Command::DuplicateItems { .. }
+                | Command::AlignItems { .. }
+                | Command::DistributeItems { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -909,6 +941,27 @@ pub enum BatchStep {
         #[serde(default)]
         dy: f64,
         /// Duplicate locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `align_items` command: items lined up on an edge or centre.
+    AlignItems {
+        /// UUIDs, footprint references or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// `"top"`, `"bottom"`, `"left"`, `"right"`, `"center_x"` or `"center_y"`.
+        to: String,
+        /// Move locked items like the others. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `distribute_items` command: items spaced out evenly.
+    DistributeItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"horizontal_centers"`, `"horizontal_gaps"`, `"vertical_centers"` or
+        /// `"vertical_gaps"`.
+        by: String,
+        /// Move locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },

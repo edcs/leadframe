@@ -1,13 +1,15 @@
-// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and `FilterCollectorForLockedItems`, after which `RequestSelection` gives an empty selection if it took any item out), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints) @ 717864d
-// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them. A via stitch's via is moved or mirrored as itself, where KiCad's Mirror turns it into its stitch (`mirrorTargets`) and its Move regenerates the stitch after the via moves.
+// Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and `FilterCollectorForLockedItems`, after which `RequestSelection` gives an empty selection if it took any item out), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints), pcbnew/tools/align_distribute_tool.cpp (getBoundingBox, ALIGN_DISTRIBUTE_TOOL::GetSelections, DistributeItems) @ 717864d
+// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them. A via stitch's via is moved or mirrored as itself, where KiCad's Mirror turns it into its stitch (`mirrorTargets`) and its Move regenerates the stitch after the via moves. `align_items` lines up on the extreme item, never one under the cursor; `include_locked` lets locked items move with the rest, which KiCad's Align has no setting for; and an unlocked group holding a locked item is refused, where Align moves it. `distribute_items` refuses a footprint's pad or other child that would move, where KiCad moves a pad inside its footprint. Align and Distribute refuse an item with no box, such as a tuning pattern.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `move_items`, `move_items_to`, `rotate_items`, `flip_items`, `mirror_items` and
-//! `duplicate_items`: the edit tool's move, turn, flip, mirror and duplicate of a selection,
-//! staged as changes for one commit.
+//! `move_items`, `move_items_to`, `rotate_items`, `flip_items`, `mirror_items`,
+//! `duplicate_items`, `align_items` and `distribute_items`: the edit tool's move, turn, flip,
+//! mirror and duplicate of a selection, and the align and distribute tool's, staged as changes
+//! for one commit.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use lf_board::align_distribute::{Alignment, Distribution, align_moves, distribute_moves};
 use lf_board::selection::{flip_point, item_position, modification_point, rotation_point};
 use lf_board::{Board, BoardItem, GeneratorKind, ItemId};
 use lf_commit::Change;
@@ -40,6 +42,8 @@ pub fn is_transform(command: &Command) -> bool {
             | Command::RotateItems { .. }
             | Command::FlipItems { .. }
             | Command::MirrorItems { .. }
+            | Command::AlignItems { .. }
+            | Command::DistributeItems { .. }
     )
 }
 
@@ -328,6 +332,51 @@ pub fn stage_transform(
             staged.changes = changes_of(board, copies);
             staged.skipped = skipped;
         }
+        Command::AlignItems {
+            ids,
+            to,
+            include_locked,
+        } => {
+            let to = Alignment::from_name(to).ok_or_else(|| {
+                ApiError::invalid(format!(
+                    "to {to:?}: an alignment is \"top\", \"bottom\", \"left\", \"right\", \
+                     \"center_x\" or \"center_y\""
+                ))
+            })?;
+            let moves = align(
+                board,
+                inspector,
+                ids,
+                to,
+                include_locked.unwrap_or(false),
+                frame,
+            )?;
+            staged.changes = moved_each(board, &moves)?;
+        }
+        Command::DistributeItems {
+            ids,
+            by,
+            include_locked,
+        } => {
+            let by = Distribution::from_name(by).ok_or_else(|| {
+                ApiError::invalid(format!(
+                    "by {by:?}: a distribution is \"horizontal_centers\", \"horizontal_gaps\", \
+                     \"vertical_centers\" or \"vertical_gaps\""
+                ))
+            })?;
+            let (named, keys) = check(ids, include_locked, "it can't move")?;
+            if keys.len() < 3 {
+                return Ok(staged);
+            }
+            let names = given_names(board, &named);
+            let mut placed = Vec::with_capacity(keys.len());
+            for id in &keys {
+                let given = names.get(id).map_or_else(|| id.to_string(), Clone::clone);
+                placed.push((*id, arrange_box(board, inspector, &given, id)?));
+            }
+            let moves = distribute_moves(&placed, by);
+            staged.changes = moved_each(board, &moves)?;
+        }
         other => {
             return Err(ApiError::internal(format!(
                 "{} is not a transform",
@@ -336,6 +385,143 @@ pub fn stage_transform(
         }
     }
     Ok(staged)
+}
+
+/// The box Align and Distribute go by (`getBoundingBox`): a footprint's without its text, any
+/// other item's `GetBoundingBox`. Refused for an item with none, such as a generator.
+fn arrange_box(
+    board: &Board,
+    inspector: &Inspector,
+    given: &str,
+    id: &ItemId,
+) -> Result<Box2I, ApiError> {
+    // A board track, arc, via or shape has its box ported exactly, down to the extra unit a
+    // track's box has; the index works the others out from their outlines.
+    if let Some(
+        item @ (BoardItem::Track(_) | BoardItem::Arc(_) | BoardItem::Via(_) | BoardItem::Shape(_)),
+    ) = board.item(id)
+        && board.index().listed_by(id).is_empty()
+        && let Some(b) = lf_board::bounding_box::bounding_box(board, item, None)
+    {
+        return Ok(b);
+    }
+    inspector
+        .fresh_bounding_box_without_text(board, id)
+        .map(|[x0, y0, x1, y1]| {
+            Box2I::new(
+                Vector2I::new(x0 as i32, y0 as i32),
+                Vector2I::new((x1 - x0) as i32, (y1 - y0) as i32),
+            )
+        })
+        .ok_or_else(|| ApiError::invalid(format!("{given} has no box to line up by")))
+}
+
+/// The text that named each selected item, by the item the selection holds for it.
+fn given_names(board: &Board, named: &[(String, ItemId)]) -> HashMap<ItemId, String> {
+    let mut names = HashMap::new();
+    for (given, id) in named {
+        names
+            .entry(lf_board::selection::selected_item(board, id))
+            .or_insert_with(|| given.clone());
+    }
+    names
+}
+
+/// The moves `align_items` makes (`ALIGN_DISTRIBUTE_TOOL::GetSelections` and the Align
+/// functions): a pad stands for its footprint with the pad's own box, each item once, the first
+/// time it comes; a locked item, unless `include_locked`, is aligned to and never moves. A
+/// footprint's child whose footprint is selected too stays put. Fewer than two items make no
+/// moves.
+fn align(
+    board: &Board,
+    inspector: &Inspector,
+    ids: &[String],
+    to: Alignment,
+    include_locked: bool,
+    frame: &ResolvedFrame,
+) -> Result<Vec<(ItemId, Vector2I)>, ApiError> {
+    let named = named(board, ids)?;
+    let names = given_names(board, &named);
+    let keys: Vec<ItemId> = named.iter().map(|(_, id)| *id).collect();
+    let kept = lf_board::selection::selection(board, &keys);
+    let selected: HashSet<ItemId> = kept.iter().copied().collect();
+    let index = board.index();
+    let mut items = Vec::new();
+    let mut locked = Vec::new();
+    let mut listed = HashSet::new();
+    let mut stays = HashSet::new();
+    for id in &kept {
+        let Some(item) = board.item(id) else { continue };
+        let given = names.get(id).map_or_else(|| id.to_string(), Clone::clone);
+        let owner = index.listed_by(id).first().copied();
+        let (listed_id, bbox, is_locked) = match (item, owner) {
+            (BoardItem::Pad(_), Some(fp_id)) => {
+                let Some(fp_item @ BoardItem::Footprint(fp)) = board.item(&fp_id) else {
+                    continue;
+                };
+                let bbox = lf_board::bounding_box::bounding_box(board, item, Some(fp)).ok_or_else(
+                    || ApiError::invalid(format!("{given} has no box to line up by")),
+                )?;
+                (fp_id, bbox, is_locked(board, &fp_id, fp_item, frame))
+            }
+            _ => {
+                if owner.is_some_and(|o| selected.contains(&o)) {
+                    stays.insert(*id);
+                }
+                (
+                    *id,
+                    arrange_box(board, inspector, &given, id)?,
+                    is_locked(board, id, item, frame),
+                )
+            }
+        };
+        if !listed.insert(listed_id) {
+            continue;
+        }
+        if is_locked && !include_locked {
+            locked.push((listed_id, bbox));
+        } else {
+            items.push((listed_id, bbox));
+        }
+    }
+    if items.len() + locked.len() < 2 {
+        return Ok(Vec::new());
+    }
+    if !include_locked {
+        for (id, _) in &items {
+            if let Some(inner) = locked_descendant(board, id, frame) {
+                let given = names.get(id).map_or_else(|| id.to_string(), Clone::clone);
+                return Err(ApiError::invalid(format!(
+                    "{given} holds the locked item {inner}, so it can't move; unlock it first, or \
+                     give include_locked: true"
+                )));
+            }
+        }
+    }
+    Ok(align_moves(&items, &locked, to)
+        .into_iter()
+        .filter(|(id, d)| !stays.contains(id) && *d != Vector2I::default())
+        .collect())
+}
+
+/// The changes of moving each item by its own offset, as the tool's `Move` of each in turn.
+fn moved_each(board: &Board, moves: &[(ItemId, Vector2I)]) -> Result<Vec<Change>, ApiError> {
+    let mut copies: Vec<(ItemId, BoardItem)> = Vec::new();
+    let mut seen = HashSet::new();
+    for (id, offset) in moves {
+        for (key, item) in board
+            .moved_copies(std::slice::from_ref(id), *offset)
+            .map_err(|e| board_error(&e))?
+        {
+            if !seen.insert(key) {
+                return Err(ApiError::internal(format!(
+                    "{key} would move twice in one alignment"
+                )));
+            }
+            copies.push((key, item));
+        }
+    }
+    Ok(changes_of(board, copies))
 }
 
 /// `to - from` as a move along one axis, if it fits the coordinate range.

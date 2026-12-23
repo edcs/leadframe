@@ -4,6 +4,7 @@
 //! stored in the board's arena and referred to by its [`ItemId`], or a raw S-expression node
 //! kept as read until its item family is typed.
 
+pub mod align_distribute;
 pub mod arena;
 pub mod bitmap_mirror;
 pub mod board;

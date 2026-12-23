@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Space items out as KiCad's Distribute does: `by` is `horizontal_centers`, `horizontal_gaps`, `vertical_centers` or `vertical_gaps`. The outer items stay; fewer than three change nothing. Errors: as `move_items`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "by": {
+      "description": "`\"horizontal_centers\"`, `\"horizontal_gaps\"`, `\"vertical_centers\"` or `\"vertical_gaps\"`.",
+      "type": "string"
+    },
+    "command": {
+      "const": "distribute_items",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ids": {
+      "description": "UUIDs or footprint references.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "include_locked": {
+      "description": "Move locked items too. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command",
+    "ids",
+    "by"
+  ],
+  "title": "distribute_items",
+  "type": "object"
+}

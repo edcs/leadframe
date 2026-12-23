@@ -522,6 +522,72 @@
             "ids"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `align_items` command: items lined up on an edge or centre.",
+          "properties": {
+            "command": {
+              "const": "align_items",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs, footprint references or pads as `REF.PAD`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Move locked items like the others. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "`\"top\"`, `\"bottom\"`, `\"left\"`, `\"right\"`, `\"center_x\"` or `\"center_y\"`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `distribute_items` command: items spaced out evenly.",
+          "properties": {
+            "by": {
+              "description": "`\"horizontal_centers\"`, `\"horizontal_gaps\"`, `\"vertical_centers\"` or `\"vertical_gaps\"`.",
+              "type": "string"
+            },
+            "command": {
+              "const": "distribute_items",
+              "type": "string"
+            },
+            "ids": {
+              "description": "UUIDs or footprint references.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "include_locked": {
+              "description": "Move locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "ids",
+            "by"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1975,6 +2041,72 @@
       "required": [
         "command",
         "ids"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Line items up as KiCad's Align does: `to` is `top`, `bottom`, `left`, `right`, `center_x` or `center_y`. Each moves so its box's edge or centre meets the extreme item's; a locked item stays put and is the one aligned to. A pad stands for its footprint, and a footprint's box leaves out its text. Errors: `invalid_argument` (a group holding a locked item, a footprint's child that would move, an item with no box), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "align_items",
+          "type": "string"
+        },
+        "ids": {
+          "description": "UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_locked": {
+          "description": "Move locked items like the others, rather than align to them. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "`\"top\"`, `\"bottom\"`, `\"left\"`, `\"right\"`, `\"center_x\"` or `\"center_y\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "ids",
+        "to"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Space items out as KiCad's Distribute does: `by` is `horizontal_centers`, `horizontal_gaps`, `vertical_centers` or `vertical_gaps`. The outer items stay; fewer than three change nothing. Errors: as `move_items`.",
+      "properties": {
+        "by": {
+          "description": "`\"horizontal_centers\"`, `\"horizontal_gaps\"`, `\"vertical_centers\"` or `\"vertical_gaps\"`.",
+          "type": "string"
+        },
+        "command": {
+          "const": "distribute_items",
+          "type": "string"
+        },
+        "ids": {
+          "description": "UUIDs or footprint references.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_locked": {
+          "description": "Move locked items too. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "ids",
+        "by"
       ],
       "type": "object"
     }

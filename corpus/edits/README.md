@@ -151,6 +151,10 @@ What the editor does through the API, found with this build:
   `pcbnew.InteractiveEdit.duplicateIncrementPads` reads no parameter, and on a board gives the
   same file as Duplicate. The demo's UUIDs all start with zeros, so a copy's random UUID sorts
   after every footprint on its layer in both saves, and the new UUIDs match in file order.
+- The `pcbnew.AlignAndDistribute` actions read no parameter, so they run as in the editor.
+  An alignment lines up on a locked item first, then on one whose box holds the cursor, and
+  only then on the extreme item. Leadframe has no cursor and always takes the extreme item, so
+  the align pairs keep their items away from the pointer; they match, so none is under it.
 - `common.Interactive.paste` (after `common.Interactive.copy`) doesn't return: the pasted
   items follow the cursor inside the request, and neither an Enter key nor a left click sent
   through XTEST ends the move. The 10 s limit catches it.

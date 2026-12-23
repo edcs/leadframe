@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Line items up as KiCad's Align does: `to` is `top`, `bottom`, `left`, `right`, `center_x` or `center_y`. Each moves so its box's edge or centre meets the extreme item's; a locked item stays put and is the one aligned to. A pad stands for its footprint, and a footprint's box leaves out its text. Errors: `invalid_argument` (a group holding a locked item, a footprint's child that would move, an item with no box), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "align_items",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ids": {
+      "description": "UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "include_locked": {
+      "description": "Move locked items like the others, rather than align to them. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "to": {
+      "description": "`\"top\"`, `\"bottom\"`, `\"left\"`, `\"right\"`, `\"center_x\"` or `\"center_y\"`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "ids",
+    "to"
+  ],
+  "title": "align_items",
+  "type": "object"
+}

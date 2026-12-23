@@ -1,0 +1,32 @@
+# R10, C5 and C9, two tracks and the top right board edge, lined up by the board editor's Align to
+# Right: each item's box right edge meets the rightmost (a footprint's box without its text). No
+# item is under the cursor, so the extreme item is the target.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "00000000-0000-0000-0000-00005a22abf7",
+    "00000000-0000-0000-0000-00005a250bf8",
+    "00000000-0000-0000-0000-00005a250c34",
+    "0a53cf87-4439-45d5-abab-22c3eec00414",
+    "1bd411c4-a278-410c-8419-8dbf8c3178d8",
+    "21841d06-c33e-42a9-b4d8-e8f078d500fd",
+]
+
+[[kicad]]
+action = "pcbnew.AlignAndDistribute.alignRight"
+
+[[leadframe]]
+command = "align_items"
+ids = [
+    "R10",
+    "C5",
+    "C9",
+    "0a53cf87-4439-45d5-abab-22c3eec00414",
+    "1bd411c4-a278-410c-8419-8dbf8c3178d8",
+    "21841d06-c33e-42a9-b4d8-e8f078d500fd",
+]
+to = "right"

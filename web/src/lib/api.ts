@@ -75,6 +75,33 @@ export type AddItemsResult = {
 };
 
 /**
+ * Line items up as KiCad's Align does: `to` is `top`, `bottom`, `left`, `right`, `center_x` or `center_y`. Each moves so its box's edge or centre meets the extreme item's; a locked item stays put and is the one aligned to. A pad stands for its footprint, and a footprint's box leaves out its text. Errors: `invalid_argument` (a group holding a locked item, a footprint's child that would move, an item with no box), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type AlignItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "align_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items like the others, rather than align to them. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"top"`, `"bottom"`, `"left"`, `"right"`, `"center_x"` or `"center_y"`.
+   */
+  to: string;
+};
+
+/**
  * A refused command: the code to act on, a message for people, and the context some codes carry.
  */
 export type ApiError = {
@@ -320,6 +347,34 @@ export type BatchStep = {
    * Duplicate locked items. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "align_items";
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items like the others. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"top"`, `"bottom"`, `"left"`, `"right"`, `"center_x"` or `"center_y"`.
+   */
+  to: string;
+} | {
+  /**
+   * `"horizontal_centers"`, `"horizontal_gaps"`, `"vertical_centers"` or `"vertical_gaps"`.
+   */
+  by: string;
+  command: "distribute_items";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**
@@ -505,7 +560,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | DuplicateItemsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -621,6 +676,33 @@ export type DescribePropertiesCommand = {
    * A kind of item, such as `via`.
    */
   kind?: string | null;
+};
+
+/**
+ * Space items out as KiCad's Distribute does: `by` is `horizontal_centers`, `horizontal_gaps`, `vertical_centers` or `vertical_gaps`. The outer items stay; fewer than three change nothing. Errors: as `move_items`.
+ */
+export type DistributeItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  /**
+   * `"horizontal_centers"`, `"horizontal_gaps"`, `"vertical_centers"` or `"vertical_gaps"`.
+   */
+  by: string;
+  command: "distribute_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**
@@ -1113,6 +1195,34 @@ export type Envelope = ({
   ids: string[];
   /**
    * Duplicate locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "align_items";
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items like the others, rather than align to them. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"top"`, `"bottom"`, `"left"`, `"right"`, `"center_x"` or `"center_y"`.
+   */
+  to: string;
+} | {
+  /**
+   * `"horizontal_centers"`, `"horizontal_gaps"`, `"vertical_centers"` or `"vertical_gaps"`.
+   */
+  by: string;
+  command: "distribute_items";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
    */
   include_locked?: boolean | null;
 }) & {

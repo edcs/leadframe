@@ -43,8 +43,15 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "arrange_items",
-        description: "Align, distribute, place relative and swap items.",
-        actions: &[],
+        description: "Align or distribute items as KiCad does, by their boxes (footprints' \
+            without text). All take `ids`. `action` picks: `align_items` (`to`: top, bottom, \
+            left, right, center_x or center_y; lines up on the extreme item, or a locked one, \
+            which stays; a pad stands for its footprint) or `distribute_items` (`by`: \
+            horizontal_centers, horizontal_gaps, vertical_centers or vertical_gaps; the outer \
+            items stay; refuses locked items). `include_locked` moves locked items \
+            too. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, \
+            `revision_mismatch`.",
+        actions: &["align_items", "distribute_items"],
     },
     ToolGroup {
         name: "duplicate_items",
@@ -298,8 +305,20 @@ mod tests {
         assert!(e.message.contains("no action"), "{e:?}");
         let e = command_for("transform_items", &json!({"ids": []})).unwrap_err();
         assert!(e.message.contains("action"), "{e:?}");
-        let e = command_for("arrange_items", &json!({"action": "align_items"})).unwrap_err();
+        let e = command_for("group_items", &json!({"action": "group_items"})).unwrap_err();
         assert!(e.message.contains("no grouped tool"), "{e:?}");
+        let command = command_for(
+            "arrange_items",
+            &json!({"action": "align_items", "ids": ["U1", "U2"], "to": "top"}),
+        )
+        .unwrap();
+        assert_eq!(command.name(), "align_items");
+        let e = command_for(
+            "arrange_items",
+            &json!({"action": "align_items", "ids": ["U1"], "by": "vertical_gaps"}),
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("align_items:"), "{e:?}");
     }
 
     #[test]

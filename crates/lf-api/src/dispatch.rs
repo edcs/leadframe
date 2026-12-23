@@ -440,7 +440,9 @@ impl Document {
             | Command::MoveItemsTo { .. }
             | Command::RotateItems { .. }
             | Command::FlipItems { .. }
-            | Command::MirrorItems { .. }) => {
+            | Command::MirrorItems { .. }
+            | Command::AlignItems { .. }
+            | Command::DistributeItems { .. }) => {
                 let StagedTransform { changes, skipped } =
                     stage_transform(&self.board, self.inspector(), &command, &at.resolved)?;
                 let (mutation, set) =

@@ -1082,9 +1082,31 @@ impl Inspector {
     /// than read from the index, so it holds in the middle of a batch whose steps the index
     /// hasn't followed: `[x_min, y_min, x_max, y_max]` in board units. A footprint's box holds
     /// its visible text, as [`Inspector`]'s does. A group's box is its members', grown by
-    /// 0.25 mm (`PCB_GROUP::GetBoundingBox`); a generator and a constraint have none.
+    /// 0.25 mm (`PCB_GROUP::GetBoundingBox`); a generator and a constraint have none. A
+    /// footprint's child has its place on the board.
     pub fn fresh_bounding_box(&self, board: &Board, id: &ItemId) -> Option<[f64; 4]> {
-        let mut scratch = Inspector {
+        let mut scratch = self.scratch();
+        let page = page_frame(board);
+        let mut seen = FxHashSet::default();
+        scratch.fresh_box(board, &page, id, &mut seen)
+    }
+
+    /// [`Inspector::fresh_bounding_box`], but a footprint's box leaves out its text, as
+    /// `FOOTPRINT::GetBoundingBox( false )` does: no fields or texts, and no drawings on the
+    /// user comment, drawing and eco layers.
+    pub fn fresh_bounding_box_without_text(&self, board: &Board, id: &ItemId) -> Option<[f64; 4]> {
+        let Some(BoardItem::Footprint(fp)) = board.item(id) else {
+            return self.fresh_bounding_box(board, id);
+        };
+        let mut scratch = self.scratch();
+        let page = page_frame(board);
+        scratch.compute_footprint(board, &page, id, fp, None);
+        scratch.footprints.get(id).map(|c| c.bbox_no_text)
+    }
+
+    /// An empty index sharing this one's settings, to work boxes out in.
+    fn scratch(&self) -> Inspector {
+        Inspector {
             nets: CompiledNetSettings::default(),
             variables: self.variables.clone(),
             flashing: self.flashing.clone(),
@@ -1099,10 +1121,7 @@ impl Inspector {
             rank: FxHashMap::default(),
             group_members: FxHashMap::default(),
             group_parent: FxHashMap::default(),
-        };
-        let page = page_frame(board);
-        let mut seen = FxHashSet::default();
-        scratch.fresh_box(board, &page, id, &mut seen)
+        }
     }
 
     fn fresh_box(
@@ -1129,7 +1148,9 @@ impl Inspector {
                 self.entries.get(id)?.bbox
             }
             _ => {
-                self.compute_entry(board, page, id, None);
+                // A footprint's child is laid out by its footprint.
+                let owner = board.index().listed_by(id).first().copied();
+                self.compute_entry(board, page, id, owner.as_ref());
                 self.entries.get(id)?.bbox
             }
         }
