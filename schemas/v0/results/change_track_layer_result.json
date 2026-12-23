@@ -74,7 +74,7 @@
       "type": "array"
     },
     "layer": {
-      "description": "The layer the tracks went to, such as `In1.Cu`; absent when none was named.",
+      "description": "The layer the tracks went to, such as `In1.Cu`; absent when no track was named, or when the first one's layer is off the board's copper stack, which moves nothing.",
       "type": [
         "string",
         "null"

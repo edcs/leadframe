@@ -92,14 +92,15 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "board_tools",
-        description: "KiCad's board tools; sizes in mm. `action`: `edit_tracks_and_vias` \
-            (`set`: \"net_class\" or {track_width, layer, via_size, via_drill}), \
-            `edit_text_and_graphics` (`set`: \"layer_defaults\" or {layer, line_width, ...}), \
-            with `filter`; `cleanup_tracks_and_vias` (delete_*, merge_segments, dry_run); \
-            `remove_unused_pads` (`mode`: keep_start_end, remove_all, restore; ids, vias, \
-            pads); `change_track_width`, `change_track_layer` (`ids`; `direction`). Locked \
-            items are skipped, or refuse track changes, unless `include_locked`. Errors: \
-            `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+        description: "KiCad's board tools (mm). `action`: `edit_tracks_and_vias` (`set`: \
+            \"net_class\" or {track_width, layer, via_size, via_drill}), \
+            `edit_text_and_graphics` (`set`: \"layer_defaults\" or {layer, ...}), with \
+            `filter`; `cleanup_tracks_and_vias` (delete_*, merge_segments; locked items \
+            stay; `dry_run` lists); `remove_unused_pads` (`mode`: keep_start_end, \
+            remove_all, restore; ids, vias, pads); `change_track_width`, \
+            `change_track_layer` (`ids`; `direction`). Others skip locked items (track \
+            changes refuse) unless `include_locked`. Errors: `invalid_argument`, \
+            `not_found`, `ambiguous_ref`, `revision_mismatch`.",
         actions: &[
             "edit_tracks_and_vias",
             "edit_text_and_graphics",

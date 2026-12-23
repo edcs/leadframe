@@ -106,13 +106,9 @@ impl Stager<'_> {
             return;
         }
         if !self.include_locked && kicad_is_locked(self.board, id, item, self.frame) {
-            let reason = match item {
-                BoardItem::Pad(_) => "its footprint is locked",
-                _ => "locked",
-            };
             self.staged.skipped.push(SkippedItem {
                 id: id.to_string(),
-                reason: reason.to_string(),
+                reason: "it is locked; give include_locked: true to change it".to_string(),
             });
             return;
         }

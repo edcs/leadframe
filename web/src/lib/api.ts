@@ -773,7 +773,7 @@ export type ChangeTrackLayerResult = {
    */
   changed: ItemSummary[];
   /**
-   * The layer the tracks went to, such as `In1.Cu`; absent when none was named.
+   * The layer the tracks went to, such as `In1.Cu`; absent when no track was named, or when the first one's layer is off the board's copper stack, which moves nothing.
    */
   layer?: string | null;
   /**

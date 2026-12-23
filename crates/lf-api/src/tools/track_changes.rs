@@ -209,6 +209,14 @@ pub fn stage_change_track_layer(
         });
     };
     let layer = layer_after(board, active, next);
+    // `newLayer == origLayer`: a layer off the stack doesn't move, and neither does anything.
+    if layer == active {
+        return Ok(StagedTrackChange {
+            changes: Vec::new(),
+            skipped,
+            layer: None,
+        });
+    }
     let mut changes = Vec::new();
     for id in tracks {
         let Some(item) = board.item(&id) else {

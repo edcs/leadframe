@@ -226,14 +226,16 @@ Cleanup Tracks & Vias opens a dialog, so `cleanup_tracks_and_vias` has no pair.
 Remove Unused Pads opens a dialog, so `remove_unused_pads` has no pair.
 
 - **Board:** `vendor/kicad/qa/data/pcbnew/issue4257.kicad_pcb`
-- **In KiCad:** with nothing selected, Tools > Remove Unused Pads... Tick "Vias" and "Pads",
+- **In KiCad:** first save the board unchanged as `before-unused-pads.kicad_pcb`. With nothing
+  selected, Tools > Remove Unused Pads... Tick "Vias" and "Pads",
   leave "Selected only" unticked and "Keep outside layers" ticked, as it opens. Press "Remove
   Unused Layers".
 - **Save as:** `after-unused-pads.kicad_pcb`
 - **Leadframe:** `{"command": "remove_unused_pads", "mode": "keep_start_end"}`
 - **Compare:** the whole file. U1's 40 through-hole pads go from `(remove_unused_layers no)` to
-  `yes` and gain `(keep_end_layers yes)`; the two through vias gain both lines. The blind via
+  `yes` and gain `(keep_end_layers yes)` and `(zone_layer_connections)`; the two through vias
+  gain `(remove_unused_layers yes)`, `(keep_end_layers yes)` and `(zone_layer_connections)`. The blind via
   from F.Cu to In1.Cu spans one layer pair, so it stays as it was. Then open Remove Unused Pads
   again, press "Restore All Layers" and save again; run
   `{"command": "remove_unused_pads", "mode": "restore"}` on Leadframe's board too. Both files
-  are back to KiCad's first save.
+  match `before-unused-pads.kicad_pcb`.

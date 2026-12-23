@@ -404,7 +404,8 @@ pub struct ChangeTrackLayerResult {
     pub revision: u64,
     /// The tracks and arcs that changed, with those whose net the change spread through copper.
     pub changed: Vec<ItemSummary>,
-    /// The layer the tracks went to, such as `In1.Cu`; absent when none was named.
+    /// The layer the tracks went to, such as `In1.Cu`; absent when no track was named, or when
+    /// the first one's layer is off the board's copper stack, which moves nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
     /// The named items that aren't tracks, arcs or vias, as given, in the order named.

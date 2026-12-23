@@ -91,12 +91,19 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
                     ));
                 }
             }
+            if made.project.is_none() && dir.join("before.kicad_pro").exists() {
+                differ.push(format!(
+                    "{name}: before.kicad_pro is there without `project = true`"
+                ));
+            }
             println!("{name}: checked with KiCad {}", made.version);
         } else {
             fs::write(dir.join("before.kicad_pcb"), &made.before)?;
             fs::write(dir.join(made.after_file), &made.after)?;
-            if let Some(project) = &made.project {
-                fs::write(dir.join("before.kicad_pro"), project)?;
+            match &made.project {
+                Some(project) => fs::write(dir.join("before.kicad_pro"), project)?,
+                // Without `project = true` the replay must not find an old one.
+                None => _ = fs::remove_file(dir.join("before.kicad_pro")),
             }
             record_build(&dir.join("edit.toml"), &build)?;
             println!("{name}: made with KiCad {} ({build})", made.version);
