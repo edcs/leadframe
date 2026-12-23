@@ -2963,7 +2963,7 @@ export type SwapPadNetsCommand = {
 };
 
 /**
- * Swap items' positions as KiCad's Swap does: each takes the next one's position in the order named, and the last the first's. Two footprints also trade sides and orientations; two items of one kind trade layers. A pad stands for its footprint. Errors: `invalid_argument` (a locked item, a track or another item Swap can't place), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ * Swap items' positions as KiCad's Swap does: each takes the next one's position in the order named, and the last the first's. Two footprints also trade sides and orientations; two items of one kind trade layers. A pad stands for its footprint. Errors: `invalid_argument` (a locked item, a track or another item Swap can't place), `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
  */
 export type SwapPositionsCommand = {
   /**

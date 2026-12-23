@@ -462,7 +462,7 @@ pub enum Command {
     /// order named, and the last the first's. Two footprints also trade sides and
     /// orientations; two items of one kind trade layers. A pad stands for its footprint.
     /// Errors: `invalid_argument` (a locked item, a track or another item Swap can't place),
-    /// `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    /// `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
     SwapPositions {
         /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
         ids: Vec<String>,

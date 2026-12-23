@@ -43,14 +43,15 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "arrange_items",
-        description: "Align, distribute, place or swap items as KiCad does. All take `ids`; \
-            `include_locked` lets locked items change. `action` picks: `align_items` (`to`: \
+        description: "Align, distribute, place or swap items like KiCad. All take `ids`; \
+            `include_locked` moves locked items too. `action` picks: `align_items` (`to`: \
             top, bottom, left, right, center_x or center_y; onto the extreme or a locked \
             item), `distribute_items` (`by`: horizontal_centers, horizontal_gaps, \
             vertical_centers or vertical_gaps), `position_relative` (`reference`: an item, \
             \"origin\" or \"grid_origin\"; `dx`, `dy`: the anchor's offset), \
             `swap_positions` or `swap_pad_nets` (pads); swaps go in the order named. \
-            Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+            Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, \
+            `revision_mismatch`.",
         actions: &[
             "align_items",
             "distribute_items",
