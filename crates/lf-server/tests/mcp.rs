@@ -450,6 +450,47 @@ async fn clipboard_copies_and_pastes() {
     server.shutdown().await;
 }
 
+/// Every grouped tool runs one of its actions, each a change of one revision.
+#[tokio::test]
+async fn every_group_runs_one_of_its_actions() {
+    let dir = scratch("every_group_runs_one_of_its_actions");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::connect(server.local_addr(), "t").await;
+    let opened = mcp.call("open_board", json!({"path": BOARD})).await;
+    assert_eq!(opened["isError"], false, "{opened}");
+    let copied = mcp
+        .call("clipboard", json!({"action": "copy_items", "ids": ["R21"]}))
+        .await;
+    let text = copied["structuredContent"]["text"].clone();
+    let mut revision = 0;
+    for group in GROUPS.iter().filter(|g| !g.actions.is_empty()) {
+        let arguments = match group.name {
+            "transform_items" => json!({"action": "move_items", "ids": ["R21"], "dx": 1, "dy": 0}),
+            "arrange_items" => {
+                json!({"action": "align_items", "ids": ["R20", "R21"], "to": "left"})
+            }
+            "duplicate_items" => json!({"action": "duplicate_items", "ids": ["R21"], "dx": 5}),
+            "group_items" => json!({"action": "group_items", "ids": ["R20", "R10"]}),
+            "clipboard" => json!({"action": "paste", "text": text, "x": 100, "y": 80}),
+            "board_tools" => json!({"action": "rename_net", "net": "VCC", "name": "VCC_MAIN"}),
+            other => panic!("no call for the {other} tool: add one"),
+        };
+        let result = mcp.call(group.name, arguments.clone()).await;
+        assert_eq!(
+            result["isError"], false,
+            "{}: {arguments}: {result}",
+            group.name
+        );
+        revision += 1;
+        assert_eq!(
+            result["structuredContent"]["revision"], revision,
+            "{}: {result}",
+            group.name
+        );
+    }
+    server.shutdown().await;
+}
+
 /// `board_tools` runs `edit_tracks_and_vias`, `edit_text_and_graphics`,
 /// `cleanup_tracks_and_vias` and `remove_unused_pads`.
 #[tokio::test]
