@@ -851,6 +851,27 @@ fn outline_font_text_is_skipped_with_a_reason() {
     .unwrap();
     assert_eq!(result["skipped"], json!([]), "{result}");
     assert_eq!(ids(&result, "changed").len(), 3, "{result}");
+    // A size the outline text already has changes nothing, so it isn't skipped.
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"selected_items": [face.id.to_string()]},
+               "set": {"text_height": 1.5}}),
+    )
+    .unwrap();
+    assert_eq!(result["skipped"], json!([]), "{result}");
+    assert_eq!(result["changed"], json!([]), "{result}");
+    // An outline font on stroke-font text would need its glyphs laid out.
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"board_text": true}, "set": {"font": "Arial"}}),
+    )
+    .unwrap();
+    assert_eq!(result["changed"], json!([]), "{result}");
+    let skipped = ids(&result, "skipped");
+    assert_eq!(skipped.len(), 2, "{result}");
+    assert!(!skipped.contains(&face.id.to_string()), "{result}");
 }
 
 /// Two edits in a batch are one revision and one undo step.
@@ -918,7 +939,23 @@ fn dimensions_and_centred_text() {
     run(&mut ws, defaults).unwrap();
     assert_eq!(thickness(&ws), vec![mm_to_iu(0.1); 6]);
 
-    let mut ws = text_qa("dimensions_and_centred_text_qa");
+    // R1's reference moves well off the body, so the box with text and the one without have
+    // different centres; KiCad centres on the one without (`GetCenter`).
+    let far = |text: String| text.replacen("(at 0 -1.65 90)", "(at 0 -5 90)", 1);
+    let mut ws = open_copy("dimensions_and_centred_text_qa", TEXT_QA, far, |_| {});
+    let value_id = "896f005c-ce62-432a-8aa3-df96d7f8e230";
+    let (fp_id, centre) = {
+        let b = board(&ws);
+        let (fp_id, _) = b
+            .items()
+            .find(|(_, item)| {
+                matches!(item, BoardItem::Footprint(fp)
+                    if fp.fields.iter().any(|f| f.to_string() == value_id))
+            })
+            .unwrap();
+        let no_text = lf_board::item_box::item_box(b, fp_id, true, &|_| None).unwrap();
+        (*fp_id, no_text.center())
+    };
     let result = run(
         &mut ws,
         json!({"command": "edit_text_and_graphics",
@@ -927,17 +964,54 @@ fn dimensions_and_centred_text() {
     )
     .unwrap();
     assert_eq!(result["changed"].as_array().unwrap().len(), 1, "{result}");
-    // R1's box, text included, is about centred on the footprint's origin; the value starts
-    // 1.65 mm off it.
-    let value = board(&ws)
+    let b = board(&ws);
+    let Some(BoardItem::Footprint(fp)) = b.item(&fp_id) else {
+        panic!("R1")
+    };
+    let value = b
         .items()
         .find_map(|(id, item)| match item {
-            BoardItem::Field(f) if id.to_string() == "896f005c-ce62-432a-8aa3-df96d7f8e230" => {
-                Some(f.text.text.pos)
+            BoardItem::Field(f) if id.to_string() == value_id => {
+                Some(f.text.fp_text_pos(&fp.transform))
             }
             _ => None,
         })
         .unwrap();
-    assert!(value.x.abs() < mm_to_iu(0.3), "{value:?}");
-    assert!(value.y.abs() < mm_to_iu(0.3), "{value:?}");
+    assert_eq!(value, centre);
+}
+
+/// KiCad's `IsLocked()`: a locked footprint's fields and drawings aren't locked through it,
+/// but a drawing locked itself is.
+#[test]
+fn locks_follow_kicad() {
+    let mut ws = text_qa("locks_follow_kicad");
+    let before = drawn(board(&ws));
+    let silk: Vec<&Drawn> = before
+        .iter()
+        .filter(|d| d.layer == PcbLayerId::F_SILKS && d.kind == "shape")
+        .collect();
+    let locked_line = silk[0].id.to_string();
+    run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": ["R1", "R2", locked_line],
+               "properties": {"Locked": true}}),
+    )
+    .unwrap();
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"layer": "F.SilkS"}, "set": "layer_defaults"}),
+    )
+    .unwrap();
+    assert_eq!(result["skipped"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["skipped"][0]["id"], json!(locked_line), "{result}");
+    for (b, a) in before.iter().zip(&drawn(board(&ws))) {
+        if b.id.to_string() == locked_line {
+            assert_eq!(a, b);
+        } else if b.what == "Reference" {
+            assert_eq!(a.thickness, mm_to_iu(0.1), "{a:?}");
+        } else if b.layer == PcbLayerId::F_SILKS {
+            assert_eq!(a.width, mm_to_iu(0.1), "{a:?}");
+        }
+    }
 }

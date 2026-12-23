@@ -191,7 +191,7 @@ Edit Text & Graphics Properties opens a dialog, so `edit_text_and_graphics` has 
 
 - **Board:** `vendor/kicad/qa/data/pcbnew/orientation_drc.kicad_pcb`
 - **In KiCad:** Edit > Edit Text & Graphics Properties... Under Scope, tick all nine boxes.
-  Untick every filter under Filter Items. Under Action, select "Set to layer default values:".
+  Untick every filter under Filter Items. Under Action, select "Set to layer and dimension default values:" (the label once the dimension boxes are ticked).
   Press "Apply and Close".
 - **Save as:** `after-defaults.kicad_pcb`
 - **Leadframe:** `{"command": "edit_text_and_graphics", "set": "layer_defaults"}`
