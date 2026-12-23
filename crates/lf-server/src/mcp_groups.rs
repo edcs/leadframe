@@ -92,15 +92,15 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "board_tools",
-        description: "KiCad's board tools (mm). `action`: `edit_tracks_and_vias` (`set`: \
-            \"net_class\" or {track_width, layer, via_size, via_drill}), \
+        description: "KiCad board tools (mm). `action`: `edit_tracks_and_vias` (`set`: \
+            \"net_class\" or {track_width, layer, via_*}), \
             `edit_text_and_graphics` (`set`: \"layer_defaults\" or {layer, ...}), with \
-            `filter`; `cleanup_tracks_and_vias` (delete_*, merge_segments; locked items \
-            stay; `dry_run` lists); `remove_unused_pads` (`mode`: keep_start_end, \
-            remove_all, restore; ids, vias, pads); `change_track_width`, \
-            `change_track_layer` (`ids`; `direction`). Others skip locked items (track \
-            changes refuse) unless `include_locked`. Errors: `invalid_argument`, \
-            `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+            `filter`; `cleanup_tracks_and_vias` (delete_*, merge_segments; `dry_run` lists); \
+            `remove_unused_pads` (`mode`); `change_track_width`, `change_track_layer` (`ids`, \
+            `direction`); `rename_net` (`net`, `name`); `delete_net` (`net`). Locked: net \
+            actions take them, cleanup keeps them, track changes refuse, others skip \
+            unless `include_locked`. Errors: `invalid_argument`, `not_found`, \
+            `ambiguous_ref`, `revision_mismatch`.",
         actions: &[
             "edit_tracks_and_vias",
             "edit_text_and_graphics",
@@ -108,6 +108,8 @@ pub const GROUPS: &[ToolGroup] = &[
             "remove_unused_pads",
             "change_track_width",
             "change_track_layer",
+            "rename_net",
+            "delete_net",
         ],
     },
 ];
@@ -431,6 +433,30 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.message.starts_with("change_track_layer:"), "{e:?}");
+        let command = command_for(
+            "board_tools",
+            &json!({"action": "rename_net", "net": "GND", "name": "AGND"}),
+        )
+        .unwrap();
+        assert_eq!(command.name(), "rename_net");
+        let e = command_for(
+            "board_tools",
+            &json!({"action": "rename_net", "net": "GND", "ids": ["T1"]}),
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("rename_net:"), "{e:?}");
+        let command = command_for(
+            "board_tools",
+            &json!({"action": "delete_net", "net": "GND"}),
+        )
+        .unwrap();
+        assert_eq!(command.name(), "delete_net");
+        let e = command_for(
+            "board_tools",
+            &json!({"action": "delete_net", "net": "GND", "name": "AGND"}),
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("delete_net:"), "{e:?}");
         let command = command_for(
             "arrange_items",
             &json!({"action": "align_items", "ids": ["U1", "U2"], "to": "top"}),

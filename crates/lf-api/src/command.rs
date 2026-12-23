@@ -673,6 +673,23 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// Rename a net, as KiCad's net inspector does: every item on it, locked ones too, takes
+    /// the new name, and the net keeps its place. `name` is the whole new name, as the board
+    /// holds net names. An empty name, or one a net has already, is refused, as is a name whose
+    /// last part after a `/` names a net. Net class assignments by name stay with the old name,
+    /// as in KiCad. Errors: `invalid_argument`, `not_found`, `revision_mismatch`.
+    RenameNet {
+        /// The net's name now.
+        net: String,
+        /// Its new name.
+        name: String,
+    },
+    /// Delete a net, as KiCad's net inspector does: every item on it, locked ones too, is left
+    /// on no net, and the net goes. Errors: `not_found`, `revision_mismatch`.
+    DeleteNet {
+        /// The net's name.
+        net: String,
+    },
 }
 
 /// The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item
@@ -1172,6 +1189,8 @@ impl Command {
             Command::RemoveUnusedPads { .. } => "remove_unused_pads",
             Command::ChangeTrackWidth { .. } => "change_track_width",
             Command::ChangeTrackLayer { .. } => "change_track_layer",
+            Command::RenameNet { .. } => "rename_net",
+            Command::DeleteNet { .. } => "delete_net",
         }
     }
 
@@ -1206,6 +1225,8 @@ impl Command {
                 | Command::RemoveUnusedPads { .. }
                 | Command::ChangeTrackWidth { .. }
                 | Command::ChangeTrackLayer { .. }
+                | Command::RenameNet { .. }
+                | Command::DeleteNet { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -1563,6 +1584,20 @@ pub enum BatchStep {
         /// Change locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
+    },
+    /// As the `rename_net` command: a net renamed. Another command of the batch may not add,
+    /// rename or delete a net of the same name.
+    RenameNet {
+        /// The net's name now.
+        net: String,
+        /// Its new name.
+        name: String,
+    },
+    /// As the `delete_net` command: a net deleted, its items left on no net. Another command
+    /// of the batch may not add, rename or delete a net of the same name.
+    DeleteNet {
+        /// The net's name.
+        net: String,
     },
 }
 

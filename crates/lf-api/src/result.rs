@@ -624,9 +624,14 @@ pub struct ChangeSet {
     /// the server's net order adds these, in this order, before it reads the items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nets: Vec<String>,
-    /// The nets the change took off the board, as an undo of `set_properties` with
-    /// `create_nets` does. Left out when there are none. A client that keeps the server's net
-    /// order removes these after it reads the items.
+    /// The nets the change renamed, each as `[old, new]`, in order. Left out when there are
+    /// none. A renamed net keeps its place in the board's order. A client renames these before
+    /// it adds `nets` and reads the items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nets_renamed: Vec<(String, String)>,
+    /// The nets the change took off the board, as `delete_net` and an undo of `set_properties`
+    /// with `create_nets` do. Left out when there are none. A client that keeps the server's
+    /// net order removes these after it reads the items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nets_removed: Vec<String>,
 }

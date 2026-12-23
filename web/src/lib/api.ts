@@ -573,6 +573,22 @@ export type BatchStep = {
    * Change locked items. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "rename_net";
+  /**
+   * Its new name.
+   */
+  name: string;
+  /**
+   * The net's name now.
+   */
+  net: string;
+} | {
+  command: "delete_net";
+  /**
+   * The net's name.
+   */
+  net: string;
 };
 
 /**
@@ -724,9 +740,13 @@ export type ChangeSet = {
    */
   nets?: string[];
   /**
-   * The nets the change took off the board, as an undo of `set_properties` with `create_nets` does. Left out when there are none. A client that keeps the server's net order removes these after it reads the items.
+   * The nets the change took off the board, as `delete_net` and an undo of `set_properties` with `create_nets` do. Left out when there are none. A client that keeps the server's net order removes these after it reads the items.
    */
   nets_removed?: string[];
+  /**
+   * The nets the change renamed, each as `[old, new]`, in order. Left out when there are none. A renamed net keeps its place in the board's order. A client renames these before it adds `nets` and reads the items.
+   */
+  nets_renamed?: ([string, string])[];
   /**
    * Who made the change.
    */
@@ -927,7 +947,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -1055,6 +1075,25 @@ export type DeleteItemsCommand = {
    * Delete locked items, and the pads and fields of locked footprints. Default false.
    */
   include_locked?: boolean | null;
+};
+
+/**
+ * Delete a net, as KiCad's net inspector does: every item on it, locked ones too, is left on no net, and the net goes. Errors: `not_found`, `revision_mismatch`.
+ */
+export type DeleteNetCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "delete_net";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The net's name.
+   */
+  net: string;
 };
 
 /**
@@ -1943,6 +1982,22 @@ export type Envelope = ({
    * Change locked items too. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "rename_net";
+  /**
+   * Its new name.
+   */
+  name: string;
+  /**
+   * The net's name now.
+   */
+  net: string;
+} | {
+  command: "delete_net";
+  /**
+   * The net's name.
+   */
+  net: string;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -3565,6 +3620,29 @@ export type RemoveUnusedPadsResult = {
    * The items left alone, each with the reason: locked vias and pads (without `include_locked`), and named items that are neither vias, pads nor footprints.
    */
   skipped: SkippedItem[];
+};
+
+/**
+ * Rename a net, as KiCad's net inspector does: every item on it, locked ones too, takes the new name, and the net keeps its place. `name` is the whole new name, as the board holds net names. An empty name, or one a net has already, is refused, as is a name whose last part after a `/` names a net. Net class assignments by name stay with the old name, as in KiCad. Errors: `invalid_argument`, `not_found`, `revision_mismatch`.
+ */
+export type RenameNetCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "rename_net";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Its new name.
+   */
+  name: string;
+  /**
+   * The net's name now.
+   */
+  net: string;
 };
 
 /**

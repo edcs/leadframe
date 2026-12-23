@@ -1,11 +1,11 @@
 // Ported from KiCad: common/commit.cpp, pcbnew/board_commit.cpp @ 717864d
-// Deliberate differences: COMMIT stages items by pointer and BOARD_COMMIT pushes them through the editor frame, the view and the connectivity; here a commit is a list of before and after states of arena items, applied to the board model alone. KiCad's undo list (PICKED_ITEMS_LIST) becomes the inverse commit. A footprint's pads and children are changes of their own, as the arena holds them as separate items.
+// Deliberate differences: COMMIT stages items by pointer and BOARD_COMMIT pushes them through the editor frame, the view and the connectivity; here a commit is a list of before and after states of arena items, applied to the board model alone. KiCad's undo list (PICKED_ITEMS_LIST) becomes the inverse commit. A footprint's pads and children are changes of their own, as the arena holds them as separate items. A commit can also rename, add and remove nets, so that the net inspector's rename and delete, which KiCad makes outside any commit, can be undone.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
-use lf_board::{Board, BoardChild, BoardItem, ItemId, Kiid};
+use lf_board::{Board, BoardChild, BoardItem, ItemId, Kiid, NetInfo};
 use rustc_hash::FxHashSet;
 
 /// Who made a commit. In JSON it is tagged by `kind`: `{"kind": "agent", "client": "..."}`.
@@ -47,9 +47,16 @@ pub struct Commit {
     /// Nets the board lacks that the commit adds, at the end of `Board::nets` in this order,
     /// before its items change, so an item can name them. A revert takes them off again.
     pub nets_added: Vec<String>,
-    /// Nets the commit takes off the board after its items change: an inverse's, the nets the
-    /// commit it undoes added.
+    /// Nets the commit takes off the board after its items change: deleted nets, or an
+    /// inverse's, the nets the commit it undoes added.
     pub nets_removed: Vec<String>,
+    /// Nets the commit renames, each from its old name to its new one, in this order, before
+    /// any net is added and before its items change. A net keeps its place in the list. A
+    /// revert renames them back, in reverse order.
+    pub nets_renamed: Vec<(String, String)>,
+    /// The nets `nets_removed` takes off, as the board held them, so the inverse puts each
+    /// back with its chain and terminal pads.
+    removed_nets: Vec<NetInfo>,
 }
 
 /// Why a commit was refused. The board is unchanged in every case.
@@ -76,6 +83,9 @@ pub enum CommitError {
     DanglingMember { item: ItemId, uuid: Kiid },
     /// A removed item is still named as a member by `by`.
     StillReferenced { id: ItemId, by: ItemId },
+    /// The net `from` can't be renamed to `to`: the board has no net `from`, or already has
+    /// one named `to`.
+    NetRename { from: String, to: String },
 }
 
 impl fmt::Display for CommitError {
@@ -110,6 +120,9 @@ impl fmt::Display for CommitError {
             CommitError::StillReferenced { id, by } => {
                 write!(f, "item {id} is still a member of item {by}")
             }
+            CommitError::NetRename { from, to } => {
+                write!(f, "net {from:?} can't be renamed to {to:?}")
+            }
         }
     }
 }
@@ -128,6 +141,8 @@ impl Commit {
             positions: Vec::new(),
             nets_added: Vec::new(),
             nets_removed: Vec::new(),
+            nets_renamed: Vec::new(),
+            removed_nets: Vec::new(),
         }
     }
 
@@ -135,6 +150,32 @@ impl Commit {
     pub fn with_nets_added(mut self, nets: Vec<String>) -> Commit {
         self.nets_added = nets;
         self
+    }
+
+    /// The same commit, taking these nets off `board` after its items change. Each is
+    /// recorded as `board` holds it now, so the inverse puts it back as it was.
+    pub fn with_nets_removed(mut self, board: &Board, nets: Vec<String>) -> Commit {
+        self.removed_nets = nets
+            .iter()
+            .filter_map(|name| board.find_net(name).map(|i| board.nets[i].clone()))
+            .collect();
+        self.nets_removed = nets;
+        self
+    }
+
+    /// The same commit, renaming these nets, each from its old name to its new one, before
+    /// its items change.
+    pub fn with_nets_renamed(mut self, nets: Vec<(String, String)>) -> Commit {
+        self.nets_renamed = nets;
+        self
+    }
+
+    /// Whether the commit changes nothing: no item and no net.
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+            && self.nets_added.is_empty()
+            && self.nets_removed.is_empty()
+            && self.nets_renamed.is_empty()
     }
 
     pub fn with_message(mut self, message: impl Into<String>) -> Commit {
@@ -309,6 +350,13 @@ impl Commit {
             positions: self.positions.clone(),
             nets_added: self.nets_removed.clone(),
             nets_removed: self.nets_added.clone(),
+            nets_renamed: self
+                .nets_renamed
+                .iter()
+                .rev()
+                .map(|(from, to)| (to.clone(), from.clone()))
+                .collect(),
+            removed_nets: self.removed_nets.clone(),
         }
     }
 }
@@ -359,8 +407,8 @@ fn needs_owner(item: &BoardItem) -> bool {
 /// An added item that no footprint lists becomes top-level, at its recorded place when the
 /// commit has one and at the end of `children` otherwise.
 ///
-/// The commit's `nets_added` go on the board's net list before the items change, and its
-/// `nets_removed` come off after them.
+/// The commit's `nets_renamed` are renamed and its `nets_added` go on the board's net list
+/// before the items change, and its `nets_removed` come off after them.
 pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
     let mut changed = HashSet::new();
     for change in &commit.changes {
@@ -375,8 +423,14 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
         }
     }
 
-    // The new nets go on first, so the items can name them; a refusal takes them off again.
-    let added_nets = add_nets(board, &commit.nets_added);
+    // The renames and the new nets come first, so the items can name them; a refusal takes
+    // them back.
+    rename_nets(board, &commit.nets_renamed)?;
+    let added_nets = add_nets(board, &commit.nets_added, &commit.removed_nets);
+    let undo_nets = |board: &mut Board| {
+        remove_nets(board, &added_nets);
+        unrename_nets(board, &commit.nets_renamed);
+    };
 
     // A commit that only modifies items, each keeping what it owns, the members it names and
     // its UUIDs, can't break what the checks look for, so it needs none of the board-wide
@@ -422,7 +476,7 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
             } else if board.add_owned_item(change.id, after.clone()).is_err() {
                 // Nothing is removed yet, so `children` is as it was.
                 rollback(board, commit, Vec::new());
-                remove_nets(board, &added_nets);
+                undo_nets(board);
                 return Err(CommitError::StaleBefore { id: change.id });
             }
         }
@@ -443,7 +497,7 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
         }
         Err(e) => {
             rollback(board, commit, slots);
-            remove_nets(board, &added_nets);
+            undo_nets(board);
             Err(e)
         }
     }
@@ -462,15 +516,51 @@ fn keeps_links(change: &Change) -> bool {
 }
 
 /// Adds the nets of `names` the board lacks, at the end of its list, and gives those it added.
-fn add_nets(board: &mut Board, names: &[String]) -> Vec<String> {
+/// A net `kept` holds goes back as it is there; any other is new.
+fn add_nets(board: &mut Board, names: &[String], kept: &[NetInfo]) -> Vec<String> {
     let mut added = Vec::new();
     for name in names {
         if !name.is_empty() && board.find_net(name).is_none() {
-            board.find_or_add_net(name);
+            match kept.iter().find(|n| n.name == *name) {
+                Some(net) => board.nets.push(net.clone()),
+                None => {
+                    board.find_or_add_net(name);
+                }
+            }
             added.push(name.clone());
         }
     }
     added
+}
+
+/// Renames the nets in order, each in its place in the list. Refused, with the board as it
+/// was, when a net to rename is missing or its new name is taken.
+fn rename_nets(board: &mut Board, renames: &[(String, String)]) -> Result<(), CommitError> {
+    for (done, (from, to)) in renames.iter().enumerate() {
+        let at = board.find_net(from);
+        match at {
+            Some(i) if !to.is_empty() && board.find_net(to).is_none() => {
+                board.nets[i].name = to.clone();
+            }
+            _ => {
+                unrename_nets(board, &renames[..done]);
+                return Err(CommitError::NetRename {
+                    from: from.clone(),
+                    to: to.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes back renames that [`rename_nets`] made, last first.
+fn unrename_nets(board: &mut Board, renames: &[(String, String)]) {
+    for (from, to) in renames.iter().rev() {
+        if let Some(i) = board.find_net(to) {
+            board.nets[i].name = from.clone();
+        }
+    }
 }
 
 /// Takes the nets of `names` off the board's list.

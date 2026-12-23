@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Delete a net, as KiCad's net inspector does: every item on it, locked ones too, is left on no net, and the net goes. Errors: `not_found`, `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "delete_net",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "net": {
+      "description": "The net's name.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "net"
+  ],
+  "title": "delete_net",
+  "type": "object"
+}

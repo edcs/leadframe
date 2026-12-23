@@ -69,7 +69,7 @@ impl History {
         commit: Commit,
         after: impl FnOnce(&mut Board, &[ItemId]) -> Vec<Change>,
     ) -> Result<(), CommitError> {
-        if commit.changes.is_empty() {
+        if commit.is_empty() {
             return Ok(());
         }
         apply(board, &commit)?;

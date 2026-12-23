@@ -1047,6 +1047,47 @@
             "direction"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `rename_net` command: a net renamed. Another command of the batch may not add, rename or delete a net of the same name.",
+          "properties": {
+            "command": {
+              "const": "rename_net",
+              "type": "string"
+            },
+            "name": {
+              "description": "Its new name.",
+              "type": "string"
+            },
+            "net": {
+              "description": "The net's name now.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "net",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `delete_net` command: a net deleted, its items left on no net. Another command of the batch may not add, rename or delete a net of the same name.",
+          "properties": {
+            "command": {
+              "const": "delete_net",
+              "type": "string"
+            },
+            "net": {
+              "description": "The net's name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "net"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3437,6 +3478,47 @@
         "command",
         "ids",
         "direction"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Rename a net, as KiCad's net inspector does: every item on it, locked ones too, takes the new name, and the net keeps its place. `name` is the whole new name, as the board holds net names. An empty name, or one a net has already, is refused, as is a name whose last part after a `/` names a net. Net class assignments by name stay with the old name, as in KiCad. Errors: `invalid_argument`, `not_found`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "rename_net",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its new name.",
+          "type": "string"
+        },
+        "net": {
+          "description": "The net's name now.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "net",
+        "name"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Delete a net, as KiCad's net inspector does: every item on it, locked ones too, is left on no net, and the net goes. Errors: `not_found`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "delete_net",
+          "type": "string"
+        },
+        "net": {
+          "description": "The net's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "net"
       ],
       "type": "object"
     }

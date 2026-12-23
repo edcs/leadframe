@@ -239,3 +239,29 @@ Remove Unused Pads opens a dialog, so `remove_unused_pads` has no pair.
   again, press "Restore All Layers" and save again; run
   `{"command": "remove_unused_pads", "mode": "restore"}` on Leadframe's board too. Both files
   match `before-unused-pads.kicad_pcb`.
+
+## Rename a net
+
+Rename Net is in the net inspector, a panel the API can't drive, so `rename_net` has no pair.
+The board's project puts GND in the GND class by name.
+
+- **Board:** `vendor/kicad/qa/data/pcbnew/creepage/creepage.kicad_pcb`
+- **In KiCad:** first save the board unchanged as `before-nets.kicad_pcb`. View > Panels > Net
+  Inspector. In the panel, right-click GND > Rename Selected Net..., type `AGND` and press OK.
+- **Save as:** `after-rename.kicad_pcb`
+- **Leadframe:** `{"command": "rename_net", "net": "GND", "name": "AGND"}`
+- **Compare:** the whole board file. C1's and R2's GND pads and the GND tracks name AGND. The
+  saved `creepage.kicad_pro` still assigns GND, not AGND, to the GND class, as KiCad's rename
+  leaves the assignments; Leadframe doesn't write the project. Undo isn't compared: KiCad's
+  rename can't be undone.
+
+## Delete a net
+
+- **Board:** `vendor/kicad/qa/data/pcbnew/creepage/creepage.kicad_pcb`, a fresh copy.
+- **In KiCad:** first save the board unchanged as `before-nets.kicad_pcb`. View > Panels > Net
+  Inspector. In the panel, right-click `Net-(R1-Pad2)` > Delete Selected Net. KiCad asks
+  "Net 'Net-(R1-Pad2)' is in use. Delete anyway?": press Yes.
+- **Save as:** `after-delete.kicad_pcb`
+- **Leadframe:** `{"command": "delete_net", "net": "Net-(R1-Pad2)"}`
+- **Compare:** the whole board file. Pad 2 of R1 and of R2 and the net's two tracks are on no
+  net, and nothing else changes. The board has no zones to go stale.

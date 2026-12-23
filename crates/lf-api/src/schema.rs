@@ -49,7 +49,7 @@ fn result_of(command: &str) -> Option<&'static str> {
         "move_footprint" | "rotate_footprint" | "move_group" | "batch" | "undo" | "redo"
         | "delete_items" | "move_items" | "move_items_to" | "rotate_items" | "flip_items"
         | "align_items" | "distribute_items" | "position_relative" | "swap_positions"
-        | "swap_pad_nets" | "ungroup" | "justify_text" => "mutation",
+        | "swap_pad_nets" | "ungroup" | "justify_text" | "rename_net" | "delete_net" => "mutation",
         "mirror_items" => "mirror_items_result",
         "duplicate_items" => "duplicate_items_result",
         "group_items" => "group_items_result",
@@ -354,7 +354,9 @@ mod tests {
                 "cleanup_tracks_and_vias",
                 "remove_unused_pads",
                 "change_track_width",
-                "change_track_layer"
+                "change_track_layer",
+                "rename_net",
+                "delete_net"
             ]
         );
         for c in &commands {

@@ -47,6 +47,10 @@ pub struct ChangeSet {
     /// The nets the server's board gained, in its order. Empty from an older server.
     #[serde(default)]
     pub nets: Vec<String>,
+    /// The nets the server renamed, each from its old name to its new one, in order. Empty
+    /// from an older server.
+    #[serde(default)]
+    pub nets_renamed: Vec<(String, String)>,
     /// The nets the server's board lost, as an undo of a command that made them takes them
     /// off. Empty from an older server.
     #[serde(default)]
@@ -483,8 +487,14 @@ impl Replica {
         {
             self.scene.clear_preview();
         }
-        // The server's new nets go on the end first, in its order, so the items' nets get the
-        // server's numbers whatever order the items come in.
+        // The server's renames come first, each net keeping its place, then its new nets go on
+        // the end, in its order, so the items' nets get the server's numbers whatever order the
+        // items come in.
+        for (from, to) in &change_set.nets_renamed {
+            if let Some(i) = self.board.find_net(from) {
+                self.board.nets[i].name = to.clone();
+            }
+        }
         for name in &change_set.nets {
             self.board.find_or_add_net(name);
         }

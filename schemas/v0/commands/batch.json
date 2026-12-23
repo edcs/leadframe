@@ -1021,6 +1021,47 @@
             "direction"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `rename_net` command: a net renamed. Another command of the batch may not add, rename or delete a net of the same name.",
+          "properties": {
+            "command": {
+              "const": "rename_net",
+              "type": "string"
+            },
+            "name": {
+              "description": "Its new name.",
+              "type": "string"
+            },
+            "net": {
+              "description": "The net's name now.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "net",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `delete_net` command: a net deleted, its items left on no net. Another command of the batch may not add, rename or delete a net of the same name.",
+          "properties": {
+            "command": {
+              "const": "delete_net",
+              "type": "string"
+            },
+            "net": {
+              "description": "The net's name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "net"
+          ],
+          "type": "object"
         }
       ]
     },

@@ -787,6 +787,46 @@ fn a_commits_new_nets_come_and_go_with_it() {
     assert_eq!(names(&b), ["GND", "NEW"]);
 }
 
+/// A rename keeps the net's place, a removed net comes back on undo with its chain, and a
+/// commit that changes only nets is still a step. A rename onto a taken name is refused.
+#[test]
+fn renamed_and_removed_nets_come_and_go_with_their_commit() {
+    let mut b = board();
+    b.find_or_add_net("A");
+    b.find_or_add_net("B");
+    b.find_or_add_net("C");
+    b.nets[2].net_chain = "CH".into();
+    let names = |b: &Board| -> Vec<String> { b.nets.iter().map(|n| n.name.clone()).collect() };
+    let mut history = History::default();
+    let set = commit(Vec::new())
+        .with_nets_renamed(vec![("A".into(), "X".into()), ("X".into(), "Y".into())])
+        .with_nets_removed(&b, vec!["C".into()]);
+    assert!(!set.is_empty());
+    history.commit(&mut b, set).unwrap();
+    assert_eq!(history.revision(), 1);
+    assert_eq!(names(&b), ["Y", "B"]);
+    let inverse = history.undo(&mut b).unwrap();
+    assert_eq!(inverse.nets_added, ["C"]);
+    assert_eq!(
+        inverse.nets_renamed,
+        [("Y".to_string(), "X".to_string()), ("X".into(), "A".into())]
+    );
+    assert_eq!(names(&b), ["A", "B", "C"]);
+    assert_eq!(b.nets[2].net_chain, "CH");
+    assert!(history.redo(&mut b));
+    assert_eq!(names(&b), ["Y", "B"]);
+
+    let taken = commit(Vec::new()).with_nets_renamed(vec![("Y".into(), "B".into())]);
+    assert_eq!(
+        apply(&mut b, &taken),
+        Err(CommitError::NetRename {
+            from: "Y".into(),
+            to: "B".into()
+        })
+    );
+    assert_eq!(names(&b), ["Y", "B"]);
+}
+
 /// KiCad's commit leaves a constraint naming an item that goes: a constraint isn't a parent
 /// group, so `BOARD_COMMIT::Push` doesn't touch it.
 #[test]
