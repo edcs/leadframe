@@ -125,10 +125,11 @@ pastes are lined up on R302's position rather than on the origin.
 
 - **Board:** `vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb`, with `clip.txt` from
   "Paste Leadframe's copy in KiCad".
-- **In KiCad:** put `clip.txt` on the clipboard. Edit > Paste Special (Ctrl+Shift+V), choose
-  "Assign unique reference designators", tick "Clear nets", and press OK. Click anywhere on
-  empty board, then Position Relative To the grid origin with Offset X 150 and Offset Y 60 mm,
-  as above.
+- **In KiCad:** put `clip.txt` on the clipboard. Edit > Paste Special (Ctrl+Shift+V). The
+  dialog opens with "Keep existing reference designators, even if they are duplicated"
+  selected: under Reference Designators, select "Assign unique reference designators to pasted
+  symbols" instead. Tick "Clear net assignments" and press OK. Click anywhere on empty board,
+  then Position Relative To the grid origin with Offset X 150 and Offset Y 60 mm, as above.
 - **Save as:** `after-paste-special.kicad_pcb`
 - **Leadframe:** on a fresh copy of the board,
   `{"command": "paste", "text": <clip.txt>, "x": -8.115, "y": -42.235, "clear_nets": true}`
