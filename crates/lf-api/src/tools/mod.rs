@@ -7,4 +7,6 @@
 
 pub mod global_edit;
 
-pub use global_edit::{StagedTrackEdit, stage_edit_tracks_and_vias};
+pub use global_edit::{
+    StagedGraphicEdit, StagedTrackEdit, stage_edit_text_and_graphics, stage_edit_tracks_and_vias,
+};

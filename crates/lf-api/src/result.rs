@@ -334,6 +334,28 @@ pub struct EditTracksAndViasResult {
     pub skipped: Vec<String>,
 }
 
+/// The result of `edit_text_and_graphics`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EditTextAndGraphicsResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The items that changed; a change to a footprint's field or drawing shows as the
+    /// footprint.
+    pub changed: Vec<ItemSummary>,
+    /// The items the edit would have changed and left alone, in the order the dialog visits
+    /// them, each with the reason.
+    pub skipped: Vec<SkippedItem>,
+}
+
+/// An item a board-wide tool left alone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SkippedItem {
+    /// The item's UUID.
+    pub id: String,
+    /// Why it was left alone.
+    pub reason: String,
+}
+
 /// The result of `duplicate_items`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DuplicateItemsResult {

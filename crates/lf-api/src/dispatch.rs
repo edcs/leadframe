@@ -41,11 +41,13 @@ use crate::edit::{
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, CopyItemsResult,
-    DuplicateItemsResult, EditTracksAndViasResult, FootprintList, FoundItems, GroupItemsResult,
-    ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult, Mutation, OpenBoards,
-    OutlineResult, PasteResult, Saved, SetPropertiesResult, Short,
+    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
+    FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult,
+    Mutation, OpenBoards, OutlineResult, PasteResult, Saved, SetPropertiesResult, Short,
 };
-use crate::tools::{StagedTrackEdit, stage_edit_tracks_and_vias};
+use crate::tools::{
+    StagedGraphicEdit, StagedTrackEdit, stage_edit_text_and_graphics, stage_edit_tracks_and_vias,
+};
 use crate::view;
 
 /// The largest coordinate a board holds, in millimetres: `i32::MAX` nanometres.
@@ -556,6 +558,23 @@ impl Document {
                 };
                 Ok((to_json(&result)?, set))
             }
+            command @ Command::EditTextAndGraphics { .. } => {
+                let StagedGraphicEdit { changes, skipped } = stage_edit_text_and_graphics(
+                    &self.board,
+                    self.inspector(),
+                    self.project.as_ref(),
+                    &command,
+                    &at.resolved,
+                )?;
+                let (mutation, set) =
+                    self.commit("edit_text_and_graphics", changes, Vec::new(), origin, &at)?;
+                let result = EditTextAndGraphicsResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    skipped,
+                };
+                Ok((to_json(&result)?, set))
+            }
             Command::Batch { commands, .. } => {
                 if commands.len() > MAX_BATCH_STEPS {
                     return Err(ApiError::invalid(format!(
@@ -1056,6 +1075,14 @@ impl Document {
                 Command::Paste { .. } => stage_paste(&mut self.board, command, &at.resolved)
                     .map(|s| (s.changes, s.nets_added)),
                 Command::EditTracksAndVias { .. } => stage_edit_tracks_and_vias(
+                    &self.board,
+                    self.inspector(),
+                    self.project.as_ref(),
+                    command,
+                    &at.resolved,
+                )
+                .map(|s| (s.changes, Vec::new())),
+                Command::EditTextAndGraphics { .. } => stage_edit_text_and_graphics(
                     &self.board,
                     self.inspector(),
                     self.project.as_ref(),

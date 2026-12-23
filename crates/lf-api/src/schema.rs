@@ -14,9 +14,10 @@ use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ConnectedList, CopyItemsResult,
-    DuplicateItemsResult, EditTracksAndViasResult, FootprintList, FoundItems, GroupItemsResult,
-    ItemDetail, Measured, MirrorItemsResult, Mutation, NetList, OpenBoards, OutlineResult,
-    PasteResult, PropertyList, RenderedPng, Saved, SetPropertiesResult, UnconnectedList,
+    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
+    FoundItems, GroupItemsResult, ItemDetail, Measured, MirrorItemsResult, Mutation, NetList,
+    OpenBoards, OutlineResult, PasteResult, PropertyList, RenderedPng, Saved, SetPropertiesResult,
+    UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -54,6 +55,7 @@ fn result_of(command: &str) -> Option<&'static str> {
         "copy_items" => "copy_items_result",
         "paste" => "paste_result",
         "edit_tracks_and_vias" => "edit_tracks_and_vias_result",
+        "edit_text_and_graphics" => "edit_text_and_graphics_result",
         "save" => "saved",
         "render_png" => "rendered_png",
         "find_items" => "found_items",
@@ -222,6 +224,10 @@ pub fn results() -> Vec<(&'static str, Value)> {
             "edit_tracks_and_vias_result",
             schema_value::<EditTracksAndViasResult>(),
         ),
+        (
+            "edit_text_and_graphics_result",
+            schema_value::<EditTextAndGraphicsResult>(),
+        ),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -322,7 +328,8 @@ mod tests {
                 "justify_text",
                 "copy_items",
                 "paste",
-                "edit_tracks_and_vias"
+                "edit_tracks_and_vias",
+                "edit_text_and_graphics"
             ]
         );
         for c in &commands {

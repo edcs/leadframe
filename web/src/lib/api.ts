@@ -487,6 +487,20 @@ export type BatchStep = {
    * `"net_class"`, or the values to set.
    */
   set: TrackEdit;
+} | {
+  command: "edit_text_and_graphics";
+  /**
+   * Which items to edit. Left out, all of them.
+   */
+  filter?: GraphicFilter;
+  /**
+   * Edit locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"layer_defaults"`, or the values to set.
+   */
+  set: GraphicEdit;
 };
 
 /**
@@ -672,7 +686,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | CopyItemsCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | CopyItemsCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -943,6 +957,51 @@ export type DuplicateItemsResult = {
 export type EdgeShape = {
   geometry: Geometry;
   id: string;
+};
+
+/**
+ * Edit footprint fields and text, board text, graphics and dimensions across the board as KiCad's Edit Text & Graphics Properties dialog does. `filter` picks them (all by default); `set` is `"layer_defaults"` (each takes Board Setup's line width and text style for its layer class) or values: `layer`, `visible` (fields), `line_width`, `font`, `bold`, `italic`, `text_width`, `text_height`, `text_thickness`, `auto_thickness`, `keep_upright` and `center_on_footprint` (footprint text). Lengths are millimetres. Locked items, and outline-font text whose glyphs the change would lay out again, are left alone and listed in `skipped` with the reason. Errors: `invalid_argument` (a layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type EditTextAndGraphicsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "edit_text_and_graphics";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Which items to edit. Left out, all of them.
+   */
+  filter?: GraphicFilter;
+  /**
+   * Edit locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"layer_defaults"`, or the values to set.
+   */
+  set: GraphicEdit;
+};
+
+/**
+ * The result of `edit_text_and_graphics`.
+ */
+export type EditTextAndGraphicsResult = {
+  /**
+   * The items that changed; a change to a footprint's field or drawing shows as the footprint.
+   */
+  changed: ItemSummary[];
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The items the edit would have changed and left alone, in the order the dialog visits them, each with the reason.
+   */
+  skipped: SkippedItem[];
 };
 
 /**
@@ -1553,6 +1612,20 @@ export type Envelope = ({
    * `"net_class"`, or the values to set.
    */
   set: TrackEdit;
+} | {
+  command: "edit_text_and_graphics";
+  /**
+   * Which items to edit. Left out, all of them.
+   */
+  filter?: GraphicFilter;
+  /**
+   * Edit locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"layer_defaults"`, or the values to set.
+   */
+  set: GraphicEdit;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -1931,6 +2004,117 @@ export type GetItemCommand = {
 };
 
 /**
+ * What `edit_text_and_graphics` sets: `"layer_defaults"` or values.
+ */
+export type GraphicEdit = LayerDefaultValues | GraphicValues;
+
+/**
+ * The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item default to true while none is given true; once one is, only those given true are edited. Every other filter given must hold.
+ */
+export type GraphicFilter = {
+  /**
+   * The board's dimensions.
+   */
+  board_dimensions?: boolean | null;
+  /**
+   * The board's shapes and barcodes.
+   */
+  board_graphics?: boolean | null;
+  /**
+   * The board's text and text boxes.
+   */
+  board_text?: boolean | null;
+  /**
+   * Footprint items whose footprint's library link (`Library:Footprint`) matches this pattern (`*` and `?`, case ignored). Board items pass.
+   */
+  footprint?: string | null;
+  /**
+   * Footprints' dimensions.
+   */
+  footprint_dimensions?: boolean | null;
+  /**
+   * Footprints' shapes and barcodes.
+   */
+  footprint_graphics?: boolean | null;
+  /**
+   * Footprints' text and text boxes.
+   */
+  footprint_text?: boolean | null;
+  /**
+   * Items on this layer, such as `F.SilkS`.
+   */
+  layer?: string | null;
+  /**
+   * Footprints' other fields.
+   */
+  other_footprint_fields?: boolean | null;
+  /**
+   * Footprint items whose footprint's reference matches this pattern (`*` and `?`, case ignored). Board items pass.
+   */
+  reference?: string | null;
+  /**
+   * Footprints' reference fields, and footprint text that is `${REFERENCE}`.
+   */
+  references?: boolean | null;
+  /**
+   * Only these items, the children of these footprints and the members of these groups: UUIDs or footprint references.
+   */
+  selected_items?: string[] | null;
+  /**
+   * Footprints' value fields, and footprint text that is `${VALUE}`.
+   */
+  values?: boolean | null;
+};
+
+/**
+ * The dialog's "Set to specified values".
+ */
+export type GraphicValues = {
+  /**
+   * True makes the text thickness automatic. False leaves it.
+   */
+  auto_thickness?: boolean | null;
+  bold?: boolean | null;
+  /**
+   * True moves footprint text and fields to the centre of their footprint's box.
+   */
+  center_on_footprint?: boolean | null;
+  /**
+   * The font's name; `KiCad Font` is KiCad's own.
+   */
+  font?: string | null;
+  italic?: boolean | null;
+  /**
+   * Whether footprint text keeps upright.
+   */
+  keep_upright?: boolean | null;
+  /**
+   * The layer every item goes to, such as `F.Fab`.
+   */
+  layer?: string | null;
+  /**
+   * The line width of shapes, text boxes and dimensions, in millimetres.
+   */
+  line_width?: number | null;
+  /**
+   * The text height, in millimetres, from 0.001 to 250.
+   */
+  text_height?: number | null;
+  /**
+   * The text thickness, in millimetres. Not with `auto_thickness`.
+   */
+  text_thickness?: number | null;
+  /**
+   * The text width, in millimetres, from 0.001 to 250.
+   */
+  text_width?: number | null;
+  /**
+   * Whether fields are shown.
+   */
+  visible?: boolean | null;
+};
+
+/**
  * Group items as KiCad's Group does: a new group holds them. An item in a group stands for its top-level group; a locked item makes the group locked. Gives the new group's UUID in `group`. Errors: `invalid_argument` (a footprint's pad or field, an item that can't be grouped, fewer than two items), `not_found`, `ambiguous_ref`, `revision_mismatch`.
  */
 export type GroupItemsCommand = {
@@ -2126,6 +2310,11 @@ export type JustifyTextCommand = {
    */
   justify: string;
 };
+
+/**
+ * `"layer_defaults"`.
+ */
+export type LayerDefaultValues = "layer_defaults";
 
 /**
  * One enabled layer.
@@ -3323,6 +3512,20 @@ export type Skipped = {
    * The property's name.
    */
   property: string;
+};
+
+/**
+ * An item a board-wide tool left alone.
+ */
+export type SkippedItem = {
+  /**
+   * The item's UUID.
+   */
+  id: string;
+  /**
+   * Why it was left alone.
+   */
+  reason: string;
 };
 
 /**

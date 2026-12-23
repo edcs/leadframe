@@ -170,3 +170,32 @@ lists.
 - **Compare:** the whole file. Every B.Cu track becomes 0.15 mm wide: `netclass_01` and
   `netclass_02` set no width, so their nets take the `Default` class's. Every via starts on
   F.Cu, so the layer filter leaves the vias as they are.
+
+## Edit text and graphics to set values
+
+Edit Text & Graphics Properties opens a dialog, so `edit_text_and_graphics` has no pair.
+
+- **Board:** `vendor/kicad/qa/data/pcbnew/orientation_drc.kicad_pcb`
+- **In KiCad:** Edit > Edit Text & Graphics Properties... Under Scope, tick only "Reference
+  designators". Under Filter Items, tick "By layer:" and pick F.SilkS; leave the other filters
+  unticked. Under Action, select "Set to specified values:", set Text width to 1.2 mm and Text
+  height to 1.3 mm, and leave every other value on "-- leave unchanged --" and its tick box
+  undecided. Press "Apply and Close".
+- **Save as:** `after-values.kicad_pcb`
+- **Leadframe:**
+  `{"command": "edit_text_and_graphics", "filter": {"references": true, "layer": "F.SilkS"}, "set": {"text_width": 1.2, "text_height": 1.3}}`
+- **Compare:** the whole file. R1's and R2's references become 1.2 by 1.3 mm. Their
+  `${REFERENCE}` texts are on F.Fab, so the layer filter leaves them as they are.
+
+## Edit text and graphics to layer defaults
+
+- **Board:** `vendor/kicad/qa/data/pcbnew/orientation_drc.kicad_pcb`
+- **In KiCad:** Edit > Edit Text & Graphics Properties... Under Scope, tick all nine boxes.
+  Untick every filter under Filter Items. Under Action, select "Set to layer default values:".
+  Press "Apply and Close".
+- **Save as:** `after-defaults.kicad_pcb`
+- **Leadframe:** `{"command": "edit_text_and_graphics", "set": "layer_defaults"}`
+- **Compare:** the whole file. The project's defaults apply: the silk lines go from 0.12 to
+  0.1 mm and the references' thickness from 0.15 to 0.1 mm; the `${REFERENCE}` texts and the
+  datasheet fields take the fab size, 1 mm, and thickness, 0.15 mm. The board text keeps its
+  bold, which the defaults don't set.

@@ -573,6 +573,132 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// Edit footprint fields and text, board text, graphics and dimensions across the board as
+    /// KiCad's Edit Text & Graphics Properties dialog does. `filter` picks them (all by
+    /// default); `set` is `"layer_defaults"` (each takes Board Setup's line width and text
+    /// style for its layer class) or values: `layer`, `visible` (fields), `line_width`, `font`,
+    /// `bold`, `italic`, `text_width`, `text_height`, `text_thickness`, `auto_thickness`,
+    /// `keep_upright` and `center_on_footprint` (footprint text). Lengths are millimetres.
+    /// Locked items, and outline-font text whose glyphs the change would lay out again, are
+    /// left alone and listed in `skipped` with the reason. Errors: `invalid_argument` (a layer
+    /// the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    EditTextAndGraphics {
+        /// Which items to edit. Left out, all of them.
+        #[serde(default)]
+        filter: GraphicFilter,
+        /// `"layer_defaults"`, or the values to set.
+        set: GraphicEdit,
+        /// Edit locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+}
+
+/// The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item
+/// default to true while none is given true; once one is, only those given true are edited.
+/// Every other filter given must hold.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphicFilter {
+    /// Footprints' reference fields, and footprint text that is `${REFERENCE}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<bool>,
+    /// Footprints' value fields, and footprint text that is `${VALUE}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<bool>,
+    /// Footprints' other fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_footprint_fields: Option<bool>,
+    /// Footprints' text and text boxes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_text: Option<bool>,
+    /// Footprints' shapes and barcodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_graphics: Option<bool>,
+    /// Footprints' dimensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_dimensions: Option<bool>,
+    /// The board's text and text boxes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_text: Option<bool>,
+    /// The board's shapes and barcodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_graphics: Option<bool>,
+    /// The board's dimensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_dimensions: Option<bool>,
+    /// Items on this layer, such as `F.SilkS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// Footprint items whose footprint's reference matches this pattern (`*` and `?`, case
+    /// ignored). Board items pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// Footprint items whose footprint's library link (`Library:Footprint`) matches this
+    /// pattern (`*` and `?`, case ignored). Board items pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint: Option<String>,
+    /// Only these items, the children of these footprints and the members of these groups:
+    /// UUIDs or footprint references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_items: Option<Vec<String>>,
+}
+
+/// What `edit_text_and_graphics` sets: `"layer_defaults"` or values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum GraphicEdit {
+    /// `"layer_defaults"`: Board Setup's values for each item's layer class.
+    LayerDefaults(LayerDefaultValues),
+    /// The values to set; one left out stays as it is.
+    Values(GraphicValues),
+}
+
+/// `"layer_defaults"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerDefaultValues {
+    LayerDefaults,
+}
+
+/// The dialog's "Set to specified values".
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphicValues {
+    /// The layer every item goes to, such as `F.Fab`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// Whether fields are shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    /// The line width of shapes, text boxes and dimensions, in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_width: Option<f64>,
+    /// The font's name; `KiCad Font` is KiCad's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    /// The text width, in millimetres, from 0.001 to 250.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_width: Option<f64>,
+    /// The text height, in millimetres, from 0.001 to 250.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_height: Option<f64>,
+    /// The text thickness, in millimetres. Not with `auto_thickness`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_thickness: Option<f64>,
+    /// True makes the text thickness automatic. False leaves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_thickness: Option<bool>,
+    /// Whether footprint text keeps upright.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_upright: Option<bool>,
+    /// True moves footprint text and fields to the centre of their footprint's box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center_on_footprint: Option<bool>,
 }
 
 /// The scope and filters of `edit_tracks_and_vias`, as the dialog's: every filter given must
@@ -960,6 +1086,7 @@ impl Command {
             Command::CopyItems { .. } => "copy_items",
             Command::Paste { .. } => "paste",
             Command::EditTracksAndVias { .. } => "edit_tracks_and_vias",
+            Command::EditTextAndGraphics { .. } => "edit_text_and_graphics",
         }
     }
 
@@ -989,6 +1116,7 @@ impl Command {
                 | Command::JustifyText { .. }
                 | Command::Paste { .. }
                 | Command::EditTracksAndVias { .. }
+                | Command::EditTextAndGraphics { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -1276,6 +1404,17 @@ pub enum BatchStep {
         filter: TrackFilter,
         /// `"net_class"`, or the values to set.
         set: TrackEdit,
+        /// Edit locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `edit_text_and_graphics` command: text and graphics edited across the board.
+    EditTextAndGraphics {
+        /// Which items to edit. Left out, all of them.
+        #[serde(default)]
+        filter: GraphicFilter,
+        /// `"layer_defaults"`, or the values to set.
+        set: GraphicEdit,
         /// Edit locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,

@@ -92,12 +92,15 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "board_tools",
-        description: "KiCad's board-wide tools. `action`: `edit_tracks_and_vias` (Edit Track \
-            & Via Properties: `filter` picks tracks, arcs and vias, all by default; `set` is \
-            \"net_class\" or {track_width, layer, via_size, via_drill} in mm; locked items are \
-            left alone and listed in `skipped` unless `include_locked`). Errors: \
-            `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
-        actions: &["edit_tracks_and_vias"],
+        description: "KiCad's board-wide tools; `filter` picks items (default all), sizes in \
+            mm. `action`: `edit_tracks_and_vias` (`set`: \"net_class\" or {track_width, layer, \
+            via_size, via_drill}) or `edit_text_and_graphics` (fields, text, graphics, \
+            dimensions; `set`: \"layer_defaults\" or {layer, line_width, text_width, \
+            text_height, text_thickness, bold, italic, font, visible, ...}). Locked items \
+            (without `include_locked`) and outline-font text a change would lay out again are \
+            left alone and listed in `skipped`. Errors: `invalid_argument`, `not_found`, \
+            `ambiguous_ref`, `revision_mismatch`.",
+        actions: &["edit_tracks_and_vias", "edit_text_and_graphics"],
     },
 ];
 
@@ -188,8 +191,10 @@ fn group_listing_from(group: &ToolGroup, all: &[CommandInfo]) -> Value {
 }
 
 /// One argument's schema from the schemas of the actions that take it. Where they differ, the
-/// first one's shape is kept, made to take `null` if any does, and each action's description
-/// is given under its name. An argument only some actions take says which.
+/// first one's shape is kept, made to take `null` if any does, unless one of them refers to a
+/// definition or is a choice of shapes: then the argument is any of the distinct shapes, as a
+/// `filter` of one action has fields another's lacks. Each action's description is given under
+/// its name. An argument only some actions take says which.
 fn merged(uses: &[(&str, Value)], actions: usize) -> Value {
     let without_description = |v: &Value| {
         let mut v = v.clone();
@@ -199,7 +204,22 @@ fn merged(uses: &[(&str, Value)], actions: usize) -> Value {
         v
     };
     let mut schema = without_description(&uses[0].1);
-    if uses.iter().any(|(_, s)| without_description(s) != schema) {
+    let compound = |s: &Value| s.get("$ref").is_some() || s.get("anyOf").is_some();
+    if uses.iter().any(|(_, s)| without_description(s) != schema)
+        && uses.iter().any(|(_, s)| compound(s))
+    {
+        let mut shapes: Vec<Value> = Vec::new();
+        for (_, s) in uses {
+            let mut shape = without_description(s);
+            if let Some(o) = shape.as_object_mut() {
+                o.remove("default");
+            }
+            if !shapes.contains(&shape) {
+                shapes.push(shape);
+            }
+        }
+        schema = json!({ "anyOf": shapes });
+    } else if uses.iter().any(|(_, s)| without_description(s) != schema) {
         let nullable = |s: &Value| match &s["type"] {
             Value::Array(types) => types.iter().any(|t| t == "null"),
             _ => s["anyOf"]
@@ -342,6 +362,19 @@ mod tests {
         .unwrap_err();
         assert!(e.message.starts_with("edit_tracks_and_vias:"), "{e:?}");
         let command = command_for(
+            "board_tools",
+            &json!({"action": "edit_text_and_graphics", "filter": {"references": true},
+                    "set": "layer_defaults"}),
+        )
+        .unwrap();
+        assert_eq!(command.name(), "edit_text_and_graphics");
+        let e = command_for(
+            "board_tools",
+            &json!({"action": "edit_text_and_graphics", "set": "net_class"}),
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("edit_text_and_graphics:"), "{e:?}");
+        let command = command_for(
             "arrange_items",
             &json!({"action": "align_items", "ids": ["U1", "U2"], "to": "top"}),
         )
@@ -400,6 +433,32 @@ mod tests {
         assert_eq!(properties["direction"]["type"], json!(["string", "null"]));
         // The definitions the arguments refer to come along.
         assert!(schema["$defs"]["About"].is_object(), "{schema}");
+    }
+
+    #[test]
+    fn shared_arguments_take_each_actions_shape() {
+        let listing = group_listing(listed_group("board_tools").unwrap());
+        let schema = &listing["inputSchema"];
+        for combinator in ["oneOf", "anyOf", "allOf"] {
+            assert!(schema.get(combinator).is_none(), "{combinator}: {schema}");
+        }
+        let filter = &schema["properties"]["filter"];
+        assert_eq!(
+            filter["anyOf"],
+            json!([{"$ref": "#/$defs/TrackFilter"}, {"$ref": "#/$defs/GraphicFilter"}]),
+            "{filter}"
+        );
+        let set = &schema["properties"]["set"];
+        assert_eq!(set["anyOf"].as_array().unwrap().len(), 2, "{set}");
+        let description = set["description"].as_str().unwrap();
+        assert!(
+            description.contains("`edit_tracks_and_vias`")
+                && description.contains("`edit_text_and_graphics`"),
+            "{description}"
+        );
+        for def in ["TrackFilter", "GraphicFilter", "TrackEdit", "GraphicEdit"] {
+            assert!(schema["$defs"][def].is_object(), "{def}: {schema}");
+        }
     }
 
     #[test]

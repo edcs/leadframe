@@ -852,6 +852,36 @@
             "set"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `edit_text_and_graphics` command: text and graphics edited across the board.",
+          "properties": {
+            "command": {
+              "const": "edit_text_and_graphics",
+              "type": "string"
+            },
+            "filter": {
+              "$ref": "#/$defs/GraphicFilter",
+              "default": {},
+              "description": "Which items to edit. Left out, all of them."
+            },
+            "include_locked": {
+              "description": "Edit locked items. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "set": {
+              "$ref": "#/$defs/GraphicEdit",
+              "description": "`\"layer_defaults\"`, or the values to set."
+            }
+          },
+          "required": [
+            "command",
+            "set"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -916,6 +946,213 @@
       ],
       "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
     },
+    "GraphicEdit": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LayerDefaultValues",
+          "description": "`\"layer_defaults\"`: Board Setup's values for each item's layer class."
+        },
+        {
+          "$ref": "#/$defs/GraphicValues",
+          "description": "The values to set; one left out stays as it is."
+        }
+      ],
+      "description": "What `edit_text_and_graphics` sets: `\"layer_defaults\"` or values."
+    },
+    "GraphicFilter": {
+      "additionalProperties": false,
+      "description": "The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item default to true while none is given true; once one is, only those given true are edited. Every other filter given must hold.",
+      "properties": {
+        "board_dimensions": {
+          "description": "The board's dimensions.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "board_graphics": {
+          "description": "The board's shapes and barcodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "board_text": {
+          "description": "The board's text and text boxes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "footprint": {
+          "description": "Footprint items whose footprint's library link (`Library:Footprint`) matches this pattern (`*` and `?`, case ignored). Board items pass.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "footprint_dimensions": {
+          "description": "Footprints' dimensions.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "footprint_graphics": {
+          "description": "Footprints' shapes and barcodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "footprint_text": {
+          "description": "Footprints' text and text boxes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "layer": {
+          "description": "Items on this layer, such as `F.SilkS`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "other_footprint_fields": {
+          "description": "Footprints' other fields.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reference": {
+          "description": "Footprint items whose footprint's reference matches this pattern (`*` and `?`, case ignored). Board items pass.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "references": {
+          "description": "Footprints' reference fields, and footprint text that is `${REFERENCE}`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "selected_items": {
+          "description": "Only these items, the children of these footprints and the members of these groups: UUIDs or footprint references.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "values": {
+          "description": "Footprints' value fields, and footprint text that is `${VALUE}`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "GraphicValues": {
+      "additionalProperties": false,
+      "description": "The dialog's \"Set to specified values\".",
+      "properties": {
+        "auto_thickness": {
+          "description": "True makes the text thickness automatic. False leaves it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "center_on_footprint": {
+          "description": "True moves footprint text and fields to the centre of their footprint's box.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "font": {
+          "description": "The font's name; `KiCad Font` is KiCad's own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "italic": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "keep_upright": {
+          "description": "Whether footprint text keeps upright.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "layer": {
+          "description": "The layer every item goes to, such as `F.Fab`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line_width": {
+          "description": "The line width of shapes, text boxes and dimensions, in millimetres.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "text_height": {
+          "description": "The text height, in millimetres, from 0.001 to 250.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "text_thickness": {
+          "description": "The text thickness, in millimetres. Not with `auto_thickness`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "text_width": {
+          "description": "The text width, in millimetres, from 0.001 to 250.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "visible": {
+          "description": "Whether fields are shown.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "HighContrast": {
       "anyOf": [
         {
@@ -968,6 +1205,13 @@
         }
       ],
       "description": "What `render_png` emphasises: items or a net."
+    },
+    "LayerDefaultValues": {
+      "description": "`\"layer_defaults\"`.",
+      "enum": [
+        "layer_defaults"
+      ],
+      "type": "string"
     },
     "MeasureEnd": {
       "anyOf": [
@@ -2821,6 +3065,36 @@
         "set": {
           "$ref": "#/$defs/TrackEdit",
           "description": "`\"net_class\"`, or the values to set."
+        }
+      },
+      "required": [
+        "command",
+        "set"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Edit footprint fields and text, board text, graphics and dimensions across the board as KiCad's Edit Text & Graphics Properties dialog does. `filter` picks them (all by default); `set` is `\"layer_defaults\"` (each takes Board Setup's line width and text style for its layer class) or values: `layer`, `visible` (fields), `line_width`, `font`, `bold`, `italic`, `text_width`, `text_height`, `text_thickness`, `auto_thickness`, `keep_upright` and `center_on_footprint` (footprint text). Lengths are millimetres. Locked items, and outline-font text whose glyphs the change would lay out again, are left alone and listed in `skipped` with the reason. Errors: `invalid_argument` (a layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "edit_text_and_graphics",
+          "type": "string"
+        },
+        "filter": {
+          "$ref": "#/$defs/GraphicFilter",
+          "default": {},
+          "description": "Which items to edit. Left out, all of them."
+        },
+        "include_locked": {
+          "description": "Edit locked items too. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "set": {
+          "$ref": "#/$defs/GraphicEdit",
+          "description": "`\"layer_defaults\"`, or the values to set."
         }
       },
       "required": [

@@ -2,7 +2,7 @@
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `edit_tracks_and_vias`.
+//! `edit_tracks_and_vias` and `edit_text_and_graphics`.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -34,28 +34,41 @@ fn qa_with(
     board: impl FnOnce(String) -> String,
     project: impl FnOnce(&mut Value),
 ) -> Workspace {
+    open_copy(name, QA, board, project)
+}
+
+/// A fresh copy of the QA board `qa` and its project, if it has one, changed by `board` and `project`, opened.
+fn open_copy(
+    name: &str,
+    qa: &str,
+    board: impl FnOnce(String) -> String,
+    project: impl FnOnce(&mut Value),
+) -> Workspace {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/qa/data/pcbnew");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/tmp/lf-api-global-edit")
         .join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let file = format!("{QA}.kicad_pcb");
+    let file = format!("{qa}.kicad_pcb");
     let text = std::fs::read_to_string(src.join(&file)).unwrap();
     std::fs::write(dir.join(&file), board(text)).unwrap();
-    let file = format!("{QA}.kicad_pro");
-    let mut json: Value =
-        serde_json::from_str(&std::fs::read_to_string(src.join(&file)).unwrap()).unwrap();
-    project(&mut json);
-    std::fs::write(dir.join(&file), json.to_string()).unwrap();
+    let file = format!("{qa}.kicad_pro");
+    let has_project = src.join(&file).exists();
+    if has_project {
+        let mut json: Value =
+            serde_json::from_str(&std::fs::read_to_string(src.join(&file)).unwrap()).unwrap();
+        project(&mut json);
+        std::fs::write(dir.join(&file), json.to_string()).unwrap();
+    }
     let mut ws = Workspace::new(dir);
     let opened = run(
         &mut ws,
-        json!({"command": "open_board", "path": format!("{QA}.kicad_pcb")}),
+        json!({"command": "open_board", "path": format!("{qa}.kicad_pcb")}),
     )
     .unwrap();
     assert_eq!(opened["lossless_save"], true, "{opened}");
-    assert_eq!(opened["project_loaded"], true, "{opened}");
+    assert_eq!(opened["project_loaded"], has_project, "{opened}");
     ws
 }
 
@@ -525,4 +538,406 @@ fn net_class_values_follow_priority_pairs_and_minimums() {
         assert_eq!((c.width, c.drill), expected, "{c:?}");
     }
     assert!(!ids(&result, "changed").contains(&micro), "{result}");
+}
+
+/// A small QA board with two footprints (references on F.SilkS, values and `${REFERENCE}` text
+/// on F.Fab, lines on F.SilkS, F.Fab and F.CrtYd) and three texts and two lines on F.Cu.
+const TEXT_QA: &str = "orientation_drc";
+
+fn text_qa(name: &str) -> Workspace {
+    open_copy(name, TEXT_QA, |b| b, |_| {})
+}
+
+/// A text, field or shape as the test reads it.
+#[derive(Debug, Clone, PartialEq)]
+struct Drawn {
+    id: ItemId,
+    kind: &'static str,
+    /// The text, or the field's name for a field.
+    what: String,
+    layer: PcbLayerId,
+    size: (i32, i32),
+    thickness: i32,
+    italic: bool,
+    width: i32,
+}
+
+fn drawn(board: &Board) -> Vec<Drawn> {
+    let mut found: Vec<Drawn> = board
+        .items()
+        .filter_map(|(id, item)| {
+            let (kind, what, layer, text, width) = match item {
+                BoardItem::Text(t) => ("text", t.text.text.clone(), t.layer, Some(&t.text), 0),
+                BoardItem::Field(f) => ("field", f.name(), f.text.layer, Some(&f.text.text), 0),
+                BoardItem::Shape(s) => ("shape", String::new(), s.layer, None, s.stroke.width),
+                _ => return None,
+            };
+            let a = text.map(|t| t.attributes.clone()).unwrap_or_default();
+            Some(Drawn {
+                id: *id,
+                kind,
+                what,
+                layer,
+                size: if text.is_some() {
+                    (a.size.x, a.size.y)
+                } else {
+                    (0, 0)
+                },
+                thickness: if text.is_some() { a.stroke_width } else { 0 },
+                italic: a.italic,
+                width,
+            })
+        })
+        .collect();
+    found.sort_by_key(|d| d.id);
+    found
+}
+
+/// Layer defaults: each silk item takes the silk class's text size, thickness and line width
+/// from the project; nothing on another layer changes.
+#[test]
+fn silk_text_to_layer_defaults() {
+    let mut ws = open_copy(
+        "silk_text_to_layer_defaults",
+        TEXT_QA,
+        |b| b,
+        |p| {
+            let d = &mut p["board"]["design_settings"]["defaults"];
+            d["silk_text_size_v"] = json!(0.8);
+            d["silk_text_italic"] = json!(true);
+        },
+    );
+    let before = drawn(board(&ws));
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"layer": "F.SilkS"}, "set": "layer_defaults"}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1, "{result}");
+    assert_eq!(result["skipped"], json!([]), "{result}");
+    let after = drawn(board(&ws));
+    let mut silk = 0;
+    for (b, a) in before.iter().zip(&after) {
+        if b.layer != PcbLayerId::F_SILKS {
+            assert_eq!(a, b);
+            continue;
+        }
+        silk += 1;
+        match b.kind {
+            "field" => {
+                assert_eq!(a.size, (mm_to_iu(1.0), mm_to_iu(0.8)), "{a:?}");
+                assert_eq!(a.thickness, mm_to_iu(0.1), "{a:?}");
+                assert!(a.italic, "{a:?}");
+            }
+            "shape" => assert_eq!(a.width, mm_to_iu(0.1), "{a:?}"),
+            _ => panic!("{a:?}"),
+        }
+    }
+    assert_eq!(silk, 6);
+    run(&mut ws, json!({"command": "undo"})).unwrap();
+    assert_eq!(drawn(board(&ws)), before);
+
+    // The whole board: the fab text takes the fab defaults; the board text keeps its bold.
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics", "set": "layer_defaults"}),
+    )
+    .unwrap();
+    assert_eq!(result["skipped"], json!([]), "{result}");
+    for d in drawn(board(&ws)) {
+        if d.what == "${REFERENCE}" || d.what == "Datasheet" {
+            assert_eq!(d.size, (mm_to_iu(1.0), mm_to_iu(1.0)), "{d:?}");
+            assert_eq!(d.thickness, mm_to_iu(0.15), "{d:?}");
+        }
+    }
+    assert!(board(&ws).items().all(|(_, item)| match item {
+        BoardItem::Text(t) if t.layer == PcbLayerId::F_CU => t.text.attributes.bold,
+        _ => true,
+    }));
+}
+
+/// `references` alone picks every footprint's reference and its `${REFERENCE}` text; the sizes
+/// are checked as the dialog checks them.
+#[test]
+fn reference_size_on_every_footprint() {
+    let mut ws = text_qa("reference_size_on_every_footprint");
+    let before = drawn(board(&ws));
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"references": true},
+               "set": {"text_width": 1.2, "text_height": 1.3}}),
+    )
+    .unwrap();
+    assert_eq!(result["changed"].as_array().unwrap().len(), 2, "{result}");
+    let after = drawn(board(&ws));
+    let mut changed = 0;
+    for (b, a) in before.iter().zip(&after) {
+        if b.what == "Reference" || b.what == "${REFERENCE}" {
+            changed += 1;
+            assert_eq!(a.size, (mm_to_iu(1.2), mm_to_iu(1.3)), "{a:?}");
+            assert_eq!(a.thickness, b.thickness, "{a:?}");
+        } else {
+            assert_eq!(a, b);
+        }
+    }
+    assert_eq!(changed, 4);
+
+    for (set, message) in [
+        (
+            json!({"text_width": 0.0}),
+            "Text width must be at least 0.001 mm.",
+        ),
+        (
+            json!({"text_height": 251.0}),
+            "Text height must be less than 250 mm.",
+        ),
+        (
+            json!({"text_thickness": 0.2, "auto_thickness": true}),
+            "set.text_thickness",
+        ),
+        (json!({"layer": "In7.Cu"}), "set.layer"),
+    ] {
+        let e = run(
+            &mut ws,
+            json!({"command": "edit_text_and_graphics", "set": set}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+        assert!(e.message.contains(message), "{e:?}");
+    }
+    let e = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"layer": "Nope"}, "set": {"italic": true}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+}
+
+/// A line width on one layer changes only that layer's shapes; a locked one is left alone and
+/// listed, unless `include_locked`. The footprint filters match their patterns.
+#[test]
+fn line_width_on_one_layer() {
+    let mut ws = text_qa("line_width_on_one_layer");
+    let before = drawn(board(&ws));
+    let crtyd: Vec<&Drawn> = before
+        .iter()
+        .filter(|d| d.layer == PcbLayerId::F_CRTYD)
+        .collect();
+    assert_eq!(crtyd.len(), 8);
+    let locked = crtyd[0].id.to_string();
+    run(
+        &mut ws,
+        json!({"command": "set_properties", "ids": [locked], "properties": {"Locked": true}}),
+    )
+    .unwrap();
+    let edit = json!({"command": "edit_text_and_graphics",
+                      "filter": {"layer": "F.CrtYd"}, "set": {"line_width": 0.07}});
+    let result = run(&mut ws, edit.clone()).unwrap();
+    assert_eq!(result["skipped"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["skipped"][0]["id"], json!(locked), "{result}");
+    assert!(
+        result["skipped"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("locked"),
+        "{result}"
+    );
+    let after = drawn(board(&ws));
+    for (b, a) in before.iter().zip(&after) {
+        if b.layer == PcbLayerId::F_CRTYD && b.id.to_string() != locked {
+            assert_eq!(a.width, mm_to_iu(0.07), "{a:?}");
+        } else {
+            assert_eq!(a, b);
+        }
+    }
+    let mut with_locked = edit.clone();
+    with_locked["include_locked"] = json!(true);
+    let result = run(&mut ws, with_locked).unwrap();
+    assert_eq!(result["skipped"], json!([]), "{result}");
+    assert_eq!(ids(&result, "changed").len(), 1, "{result}");
+
+    // By parent reference and library link, as wildcards ignoring case.
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"layer": "F.Fab", "reference": "r2", "footprint": "Resistor_SMD:*0805*"},
+               "set": {"line_width": 0.09}}),
+    )
+    .unwrap();
+    assert_eq!(result["changed"].as_array().unwrap().len(), 1, "{result}");
+    let fab: Vec<i32> = drawn(board(&ws))
+        .iter()
+        .filter(|d| d.layer == PcbLayerId::F_FAB && d.kind == "shape")
+        .map(|d| d.width)
+        .collect();
+    assert_eq!(
+        fab.iter().filter(|w| **w == mm_to_iu(0.09)).count(),
+        4,
+        "{fab:?}"
+    );
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"footprint": "Other:*"}, "set": {"line_width": 0.09}}),
+    )
+    .unwrap();
+    // Board items pass the footprint filters, as in KiCad.
+    assert_eq!(result["changed"].as_array().unwrap().len(), 2, "{result}");
+    assert!(
+        result["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["kind"] == "shape"),
+        "{result}"
+    );
+}
+
+/// An outline-font text whose size would change is left alone and listed with the reason; the
+/// stroke-font texts beside it change.
+#[test]
+fn outline_font_text_is_skipped_with_a_reason() {
+    let outline = |text: String| {
+        let at = text.find("(gr_text \"TRIGGERS ASSERT\"").unwrap();
+        let bold = at + text[at..].find("(bold yes)").unwrap();
+        let mut text = text;
+        text.insert_str(bold, "(face \"Arial\")\n\t\t\t\t");
+        text
+    };
+    let mut ws = open_copy(
+        "outline_font_text_is_skipped_with_a_reason",
+        TEXT_QA,
+        outline,
+        |_| {},
+    );
+    let before = drawn(board(&ws));
+    let face = before
+        .iter()
+        .find(|d| d.what == "TRIGGERS ASSERT")
+        .unwrap()
+        .clone();
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"board_text": true}, "set": {"text_height": 2.0}}),
+    )
+    .unwrap();
+    assert_eq!(result["skipped"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["skipped"][0]["id"], json!(face.id.to_string()));
+    assert!(
+        result["skipped"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("outline-font"),
+        "{result}"
+    );
+    let after = drawn(board(&ws));
+    for (b, a) in before.iter().zip(&after) {
+        if b.kind == "text" && b.what != "${REFERENCE}" && b.id != face.id {
+            assert_eq!(a.size.1, mm_to_iu(2.0), "{a:?}");
+        } else {
+            assert_eq!(a, b);
+        }
+    }
+    // A change that keeps the render cache, such as the layer, goes through.
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"board_text": true}, "set": {"layer": "B.Cu"}}),
+    )
+    .unwrap();
+    assert_eq!(result["skipped"], json!([]), "{result}");
+    assert_eq!(ids(&result, "changed").len(), 3, "{result}");
+}
+
+/// Two edits in a batch are one revision and one undo step.
+#[test]
+fn edit_graphics_goes_in_a_batch() {
+    let mut ws = text_qa("edit_graphics_goes_in_a_batch");
+    let before = drawn(board(&ws));
+    let result = run(
+        &mut ws,
+        json!({"command": "batch", "commands": [
+            {"command": "edit_text_and_graphics",
+             "filter": {"board_graphics": true}, "set": {"line_width": 0.3}},
+            {"command": "edit_text_and_graphics",
+             "filter": {"values": true}, "set": {"italic": true, "visible": false}},
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], 1, "{result}");
+    let after = drawn(board(&ws));
+    for (b, a) in before.iter().zip(&after) {
+        if b.kind == "shape" && b.layer == PcbLayerId::F_CU {
+            assert_eq!(a.width, mm_to_iu(0.3), "{a:?}");
+        } else if b.what == "Value" {
+            assert!(a.italic, "{a:?}");
+        } else {
+            assert_eq!(a, b);
+        }
+    }
+    let hidden = board(&ws).items().any(|(_, item)| {
+        matches!(item, BoardItem::Field(f) if f.name() == "Value" && !f.text.text.visible)
+    });
+    assert!(hidden);
+    run(&mut ws, json!({"command": "undo"})).unwrap();
+    assert_eq!(drawn(board(&ws)), before);
+}
+
+/// Dimensions already at the defaults stay as they are; a line width sets their line
+/// thickness, and the layer defaults set it back. "Center on footprint" moves footprint text to
+/// the middle of its footprint.
+#[test]
+fn dimensions_and_centred_text() {
+    let mut ws = open_copy("dimensions_and_centred_text", "issue25680", |b| b, |_| {});
+    let thickness = |ws: &Workspace| -> Vec<i32> {
+        board(ws)
+            .items()
+            .filter_map(|(_, item)| match item {
+                BoardItem::Dimension(d) => Some(d.line_thickness),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(thickness(&ws), vec![mm_to_iu(0.1); 6]);
+    let defaults = json!({"command": "edit_text_and_graphics",
+                          "filter": {"board_dimensions": true}, "set": "layer_defaults"});
+    let result = run(&mut ws, defaults.clone()).unwrap();
+    assert_eq!(result["changed"], json!([]), "{result}");
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"board_dimensions": true}, "set": {"line_width": 0.2}}),
+    )
+    .unwrap();
+    assert_eq!(result["changed"].as_array().unwrap().len(), 6, "{result}");
+    assert_eq!(thickness(&ws), vec![mm_to_iu(0.2); 6]);
+    run(&mut ws, defaults).unwrap();
+    assert_eq!(thickness(&ws), vec![mm_to_iu(0.1); 6]);
+
+    let mut ws = text_qa("dimensions_and_centred_text_qa");
+    let result = run(
+        &mut ws,
+        json!({"command": "edit_text_and_graphics",
+               "filter": {"values": true, "selected_items": ["R1"]},
+               "set": {"center_on_footprint": true}}),
+    )
+    .unwrap();
+    assert_eq!(result["changed"].as_array().unwrap().len(), 1, "{result}");
+    // R1's box, text included, is about centred on the footprint's origin; the value starts
+    // 1.65 mm off it.
+    let value = board(&ws)
+        .items()
+        .find_map(|(id, item)| match item {
+            BoardItem::Field(f) if id.to_string() == "896f005c-ce62-432a-8aa3-df96d7f8e230" => {
+                Some(f.text.text.pos)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(value.x.abs() < mm_to_iu(0.3), "{value:?}");
+    assert!(value.y.abs() < mm_to_iu(0.3), "{value:?}");
 }

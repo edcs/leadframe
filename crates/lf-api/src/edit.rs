@@ -599,6 +599,18 @@ pub struct NewItemDefaults {
     pub text_italic: [bool; LAYER_CLASS_COUNT],
     /// `m_TextUpright`.
     pub text_upright: [bool; LAYER_CLASS_COUNT],
+    /// `m_DimensionUnitsMode` (`DIM_UNITS_MODE`): inch, mils, mm, automatic.
+    pub dimension_units_mode: i32,
+    /// `m_DimensionPrecision` (`DIM_PRECISION`).
+    pub dimension_precision: i32,
+    /// `m_DimensionUnitsFormat` (`DIM_UNITS_FORMAT`).
+    pub dimension_units_format: i32,
+    /// `m_DimensionSuppressZeroes`.
+    pub dimension_suppress_zeroes: bool,
+    /// `m_DimensionTextPosition` (`DIM_TEXT_POSITION`).
+    pub dimension_text_position: i32,
+    /// `m_DimensionKeepTextAligned`.
+    pub dimension_keep_text_aligned: bool,
 }
 
 impl NewItemDefaults {
@@ -624,6 +636,14 @@ impl NewItemDefaults {
             text_thickness: legacy.text_thickness,
             text_italic: legacy.text_italic,
             text_upright: legacy.text_upright,
+            dimension_units_mode: legacy.dimension_units_mode,
+            dimension_precision: legacy.dimension_precision,
+            // The `BOARD_DESIGN_SETTINGS` constructor's: no suffix, zeroes suppressed, text
+            // outside, kept aligned.
+            dimension_units_format: 0,
+            dimension_suppress_zeroes: true,
+            dimension_text_position: 0,
+            dimension_keep_text_aligned: true,
         };
         if let Some(json) = project.map(|p| &p.design_defaults) {
             defaults.read_project(json);
@@ -671,6 +691,37 @@ impl NewItemDefaults {
             if let Some(v) = flag(&format!("{name}_text_upright")) {
                 self.text_upright[at] = v;
             }
+        }
+        // `PARAM_ENUM`s within their ranges; text position leaves out manual.
+        let choice = |v: Option<&Value>, max: i64| {
+            v.and_then(Value::as_i64)
+                .filter(|n| (0..=max).contains(n))
+                .map(|n| n as i32)
+        };
+        let dims = json.get("dimensions");
+        if let Some(v) = choice(json.get("dimension_units"), 3) {
+            self.dimension_units_mode = v;
+        }
+        if let Some(v) = choice(json.get("dimension_precision"), 9) {
+            self.dimension_precision = v;
+        }
+        if let Some(v) = choice(dims.and_then(|d| d.get("units_format")), 2) {
+            self.dimension_units_format = v;
+        }
+        if let Some(v) = choice(dims.and_then(|d| d.get("text_position")), 1) {
+            self.dimension_text_position = v;
+        }
+        if let Some(v) = dims
+            .and_then(|d| d.get("suppress_zeroes"))
+            .and_then(Value::as_bool)
+        {
+            self.dimension_suppress_zeroes = v;
+        }
+        if let Some(v) = dims
+            .and_then(|d| d.get("keep_text_aligned"))
+            .and_then(Value::as_bool)
+        {
+            self.dimension_keep_text_aligned = v;
         }
     }
 }

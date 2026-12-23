@@ -240,6 +240,12 @@
       "name": "edit_tracks_and_vias",
       "result": "results/edit_tracks_and_vias_result.json",
       "schema": "commands/edit_tracks_and_vias.json"
+    },
+    {
+      "description": "Edit footprint fields and text, board text, graphics and dimensions across the board as KiCad's Edit Text & Graphics Properties dialog does. `filter` picks them (all by default); `set` is `\"layer_defaults\"` (each takes Board Setup's line width and text style for its layer class) or values: `layer`, `visible` (fields), `line_width`, `font`, `bold`, `italic`, `text_width`, `text_height`, `text_thickness`, `auto_thickness`, `keep_upright` and `center_on_footprint` (footprint text). Lengths are millimetres. Locked items, and outline-font text whose glyphs the change would lay out again, are left alone and listed in `skipped` with the reason. Errors: `invalid_argument` (a layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "edit_text_and_graphics",
+      "result": "results/edit_text_and_graphics_result.json",
+      "schema": "commands/edit_text_and_graphics.json"
     }
   ],
   "envelope": "envelope.json",
