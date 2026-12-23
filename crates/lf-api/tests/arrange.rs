@@ -557,3 +557,48 @@ fn a_group_holding_a_track_aligns_by_the_ported_track_box() {
         assert_eq!(bbox(&ws, "R10")[edge], group_edge, "{to}");
     }
 }
+
+/// Align runs no hierarchy filter (`GetSelections`): a pad named before its footprint gives the
+/// footprint the pad's box, as the first named wins; named after it, the footprint's own box.
+#[test]
+fn align_takes_the_first_named_box_of_a_footprint() {
+    let aligned = |name: &str, ids: Value| {
+        let mut ws = demo(name);
+        run(
+            &mut ws,
+            json!({"command": "align_items", "ids": ids, "to": "top"}),
+        )
+        .unwrap();
+        (bbox(&ws, "C9"), bbox(&ws, "R10"))
+    };
+    let pad_first = aligned("align-pad-first", json!(["C9.1", "C9", "R10"]));
+    let pad_alone = aligned("align-pad-alone", json!(["C9.1", "R10"]));
+    let fp_first = aligned("align-fp-first", json!(["C9", "C9.1", "R10"]));
+    let fp_alone = aligned("align-fp-alone", json!(["C9", "R10"]));
+    assert_eq!(pad_first, pad_alone);
+    assert_eq!(fp_first, fp_alone);
+    assert_ne!(pad_first, fp_first);
+}
+
+/// A field named with its footprint is an item of its own: it can be the target, and it stays
+/// with its footprint.
+#[test]
+fn align_can_line_up_on_a_field_named_with_its_footprint() {
+    let mut ws = demo("align-field-target");
+    let c9 = key(&ws, "C9");
+    let field = {
+        let Some(BoardItem::Footprint(fp)) = ws.documents()[0].board.item(&c9) else {
+            panic!("no C9");
+        };
+        fp.fields[0]
+    };
+    let field_top = item(&ws, &field)[1];
+    assert!(field_top < bbox(&ws, "C9")[1] && field_top < bbox(&ws, "C5")[1]);
+    run(
+        &mut ws,
+        json!({"command": "align_items", "ids": ["C5", "C9", field.to_string()], "to": "top"}),
+    )
+    .unwrap();
+    assert_eq!(bbox(&ws, "C5")[1], field_top);
+    assert_eq!(bbox(&ws, "C9")[1], field_top);
+}

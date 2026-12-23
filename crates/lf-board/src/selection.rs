@@ -64,6 +64,17 @@ pub fn selected_item(board: &Board, id: &ItemId) -> ItemId {
 /// group or generator that is named too, through nested groups, nor a child of a footprint
 /// that is named too, or held by a named group (`FilterCollectorForHierarchy`).
 pub fn selection(board: &Board, ids: &[ItemId]) -> Vec<ItemId> {
+    filtered(board, ids, true)
+}
+
+/// [`selection`] that keeps a footprint's child named with its footprint, as the align tool's
+/// `GetSelections` runs no `FilterCollectorForHierarchy` on the editor's selection: a member of
+/// a named group or generator still goes with it, as in the editor's own selection.
+pub fn selection_keeping_children(board: &Board, ids: &[ItemId]) -> Vec<ItemId> {
+    filtered(board, ids, false)
+}
+
+fn filtered(board: &Board, ids: &[ItemId], drop_children: bool) -> Vec<ItemId> {
     let ids: Vec<ItemId> = ids.iter().map(|id| selected_item(board, id)).collect();
     let ids = &ids[..];
     let named: HashSet<ItemId> = ids.iter().copied().collect();
@@ -73,7 +84,9 @@ pub fn selection(board: &Board, ids: &[ItemId]) -> Vec<ItemId> {
         // Its groups and generators, and a footprint's child its footprint ("Remove children
         // of selected items"), and their groups in turn.
         let mut stack: Vec<ItemId> = index.named_by_key(id).to_vec();
-        stack.extend(index.listed_by(id));
+        if drop_children {
+            stack.extend(index.listed_by(id));
+        }
         while let Some(parent) = stack.pop() {
             if !seen.insert(parent) {
                 continue;

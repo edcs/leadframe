@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Rotate, Flip, Mirror: the point each turns the selection about, and `FilterCollectorForLockedItems`, after which `RequestSelection` gives an empty selection if it took any item out), pcbnew/tools/edit_tool_move_fct.cpp (EDIT_TOOL::Move's translation of the selection), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::MoveExact with the selection's reference point), pcbnew/tools/pcb_selection_tool.cpp (FilterCollectorForLockedItems, HasLockedDescendant, FilterCollectorForHierarchy), pcbnew/tools/edit_tool.cpp (EDIT_TOOL::Duplicate, CanDuplicateSelection), pcbnew/board_item.cpp (BOARD_ITEM::Duplicate, SetDuplicateGroup), pcbnew/footprint.cpp (FOOTPRINT::Duplicate), pcbnew/zone.cpp (ZONE::Duplicate), pcbnew/pcb_group.cpp (PCB_GROUP::DeepDuplicate, hasDuplicableMember), pcbnew/constraints/constraint_copy.cpp (CloneFullySelectedConstraints), pcbnew/tools/align_distribute_tool.cpp (getBoundingBox, ALIGN_DISTRIBUTE_TOOL::GetSelections, DistributeItems) @ 717864d
-// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them. A via stitch's via is moved or mirrored as itself, where KiCad's Mirror turns it into its stitch (`mirrorTargets`) and its Move regenerates the stitch after the via moves. `align_items` lines up on the extreme item, never one under the cursor; `include_locked` lets locked items move with the rest, which KiCad's Align has no setting for; and an unlocked group holding a locked item is refused, where Align moves it. `distribute_items` refuses a footprint's pad or other child that would move, where KiCad moves a pad inside its footprint. Align and Distribute refuse an item with no box, such as a tuning pattern. Their boxes are lf-board's ported ones (`item_box`) for tracks, arcs, vias, shapes, pads, footprints and groups; what those can't box (text, text boxes, zones, points, barcodes, tables, images, dimensions, and a footprint's ellipse, arced polygon or shape under a scaled transform) comes from the index, worked out from outlines and rounded outward, so it can be 1 nm off KiCad's, and a footprint's reference and value count as visible whatever the board's layer visibility. A footprint's child named with its footprint goes with it (`FilterCollectorForHierarchy`), for every command here.
+// Deliberate differences: a locked item (one in a locked group too, or a pad or field of a locked footprint), or a group holding one, refuses the call with `invalid_argument`, where the editor does nothing and shows a warning (`RequestSelection` gives an empty selection once `FilterCollectorForLockedItems` took anything out); `include_locked` is its Override locks. The centre is snapped to the grid the call gives, not the editor's; without one it isn't snapped. `move_items_to` moves the selection so its centre (a lone item's position) lands on the point, where KiCad's Move Exactly dialog takes an offset. A flip snaps its centre when the call gives a grid, which KiCad's doesn't. `duplicate_items` applies an offset where KiCad picks the copies up for a move, and refuses a footprint's field or drawing, a drill chart or map, a group with nothing to copy, and tuning patterns or via stitches on their own, where KiCad does nothing for them. A via stitch's via is moved or mirrored as itself, where KiCad's Mirror turns it into its stitch (`mirrorTargets`) and its Move regenerates the stitch after the via moves. `align_items` lines up on the extreme item, never one under the cursor; `include_locked` lets locked items move with the rest, which KiCad's Align has no setting for; and an unlocked group holding a locked item is refused, where Align moves it. `distribute_items` refuses a footprint's pad or other child that would move, where KiCad moves a pad inside its footprint. Align and Distribute refuse an item with no box, such as a tuning pattern. Their boxes are lf-board's ported ones (`item_box`) for tracks, arcs, vias, shapes, pads, footprints and groups; what those can't box (text, text boxes, zones, points, barcodes, tables, images, dimensions, and a footprint's ellipse, arced polygon or shape under a scaled transform) comes from the index, worked out from outlines and rounded outward, so it can be 1 nm off KiCad's, and a footprint's reference and value count as visible whatever the board's layer visibility. A footprint's child named with its footprint goes with it (`FilterCollectorForHierarchy`) for every command here but `align_items`, whose `GetSelections` runs no such filter: there it stays in the list as KiCad keeps it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `move_items`, `move_items_to`, `rotate_items`, `flip_items`, `mirror_items`,
@@ -414,8 +414,9 @@ fn given_names(board: &Board, named: &[(String, ItemId)]) -> HashMap<ItemId, Str
 
 /// The moves `align_items` makes (`ALIGN_DISTRIBUTE_TOOL::GetSelections` and the Align
 /// functions): a pad stands for its footprint with the pad's own box, each item once, the first
-/// time it comes; a locked item, unless `include_locked`, is aligned to and never moves. A
-/// footprint's child named with its footprint is dropped, as `selection` drops it. Fewer than
+/// time it comes, so a pad named before its footprint gives the footprint the pad's box; a
+/// locked item, unless `include_locked`, is aligned to and never moves. A footprint's child
+/// named with its footprint stays in the list, and can be the target, but stays put. Fewer than
 /// two items make no moves.
 fn align(
     board: &Board,
@@ -428,11 +429,15 @@ fn align(
     let named = named(board, ids)?;
     let names = given_names(board, &named);
     let keys: Vec<ItemId> = named.iter().map(|(_, id)| *id).collect();
-    let kept = lf_board::selection::selection(board, &keys);
+    // `GetSelections` runs no hierarchy filter: a child named with its footprint stays in the
+    // list, and can be the target, but doesn't move (`GetParent()->IsSelected()`).
+    let kept = lf_board::selection::selection_keeping_children(board, &keys);
+    let selected: HashSet<ItemId> = kept.iter().copied().collect();
     let index = board.index();
     let mut items = Vec::new();
     let mut locked = Vec::new();
     let mut listed = HashSet::new();
+    let mut stays = HashSet::new();
     for id in &kept {
         let Some(item) = board.item(id) else { continue };
         let given = names.get(id).map_or_else(|| id.to_string(), Clone::clone);
@@ -447,11 +452,16 @@ fn align(
                 )?;
                 (fp_id, bbox, is_locked(board, &fp_id, fp_item, frame))
             }
-            _ => (
-                *id,
-                arrange_box(board, inspector, &given, id)?,
-                is_locked(board, id, item, frame),
-            ),
+            _ => {
+                if owner.is_some_and(|o| selected.contains(&o)) {
+                    stays.insert(*id);
+                }
+                (
+                    *id,
+                    arrange_box(board, inspector, &given, id)?,
+                    is_locked(board, id, item, frame),
+                )
+            }
         };
         if !listed.insert(listed_id) {
             continue;
@@ -478,7 +488,7 @@ fn align(
     }
     Ok(align_moves(&items, &locked, to)
         .into_iter()
-        .filter(|(_, d)| *d != Vector2I::default())
+        .filter(|(id, d)| !stays.contains(id) && *d != Vector2I::default())
         .collect())
 }
 
