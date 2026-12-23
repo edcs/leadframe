@@ -222,6 +222,18 @@
       "name": "justify_text",
       "result": "results/mutation.json",
       "schema": "commands/justify_text.json"
+    },
+    {
+      "description": "Copy items as KiCad's Copy does: gives the text KiCad puts on the clipboard in `text`, which KiCad's Paste and `paste` take. The copies are unlocked and moved so the origin is (0, 0): the selection's centre (a lone item's position), or (`x`, `y`) in the frame. A lone footprint's pads lose their nets. Changes nothing and can't go in a batch. Errors: `invalid_argument` (no items, `x` without `y`), `not_found`, `ambiguous_ref`, `unsupported` (a footprint's pad, field or drawing).",
+      "name": "copy_items",
+      "result": "results/copy_items_result.json",
+      "schema": "commands/copy_items.json"
+    },
+    {
+      "description": "Paste clipboard text as KiCad's Paste does, the copy's origin at (`x`, `y`) in the frame. Every item gets new UUIDs; nets are matched by name, and a net the board lacks is added; zone names are made unique; footprints lose their paths. `references` is `\"unique\"` (default: a reference the board has takes the next free number), `\"keep\"` or `\"remove\"` (`REF**`); `clear_nets` pastes without nets, as Paste Special does. Gives the new items' UUIDs in `added`. Errors: `invalid_argument` (text that isn't KiCad's clipboard, an item on a layer the board lacks), `unsupported`, `revision_mismatch`.",
+      "name": "paste",
+      "result": "results/paste_result.json",
+      "schema": "commands/paste.json"
     }
   ],
   "envelope": "envelope.json",

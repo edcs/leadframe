@@ -124,7 +124,7 @@ fn format_title_block(board: &Board) -> Option<Node> {
 }
 
 /// `formatBoardLayers`.
-fn format_board_layers(board: &Board) -> Node {
+pub(crate) fn format_board_layers(board: &Board) -> Node {
     let layers = &board.layers;
     let mut items = vec![sym("layers")];
 

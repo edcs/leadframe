@@ -80,8 +80,15 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "clipboard",
-        description: "Copy items as KiCad's clipboard text, and paste it.",
-        actions: &[],
+        description: "Copy items as KiCad's clipboard text, and paste it. `action`: \
+            `copy_items` (`ids`; `x`, `y`: the copy's origin, by default the selection's \
+            centre; gives `text` and changes nothing) or `paste` (`text` from copy_items or \
+            KiCad's Copy; `x`, `y`: where the origin goes; `references`: unique (default), keep \
+            or remove; `clear_nets`). Pasted items get new UUIDs, nets by name (`nets_added` \
+            lists those the board lacked) and unique zone names; `added` lists them. Errors: \
+            `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, \
+            `revision_mismatch`.",
+        actions: &["copy_items", "paste"],
     },
     ToolGroup {
         name: "board_tools",
@@ -314,7 +321,7 @@ mod tests {
         assert!(e.message.contains("no action"), "{e:?}");
         let e = command_for("transform_items", &json!({"ids": []})).unwrap_err();
         assert!(e.message.contains("action"), "{e:?}");
-        let e = command_for("clipboard", &json!({"action": "copy_items"})).unwrap_err();
+        let e = command_for("board_tools", &json!({"action": "rename_net"})).unwrap_err();
         assert!(e.message.contains("no grouped tool"), "{e:?}");
         let command = command_for(
             "arrange_items",

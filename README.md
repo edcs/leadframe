@@ -58,7 +58,7 @@ You can open a KiCad board, see every item on it as KiCad's editor draws it, ins
 
 ### Editing by agents
 
-An agent changes a board with these commands. Each change is one revision and one undo step.
+An agent changes a board with these commands. Each change is one revision and one undo step; copying changes nothing.
 
 - `describe_properties` lists the properties of a kind of item, or of one item, as KiCad's Properties panel names them, with their types, units and choices.
 - `set_properties` sets them on one or many items, such as `{"Width": 0.3, "Net": "GND"}`. Values are in millimetres and degrees, as `get_item` gives them.
@@ -68,6 +68,7 @@ An agent changes a board with these commands. Each change is one revision and on
 - `duplicate_items` duplicates items as KiCad's Duplicate does, and can move the copies by an offset. Copies get new UUIDs and keep their references.
 - `arrange_items` aligns items on an edge or centre, or distributes them evenly, as KiCad's Align and Distribute do. An alignment lines up on a locked item and leaves it in place. It also places items relative to another item or an origin, swaps items' positions and swaps pads' nets, as KiCad's Position Relative To, Swap and Swap Pad Nets do, and justifies text left, centre or right.
 - `group_items` groups items, or ungroups groups, as KiCad's Group and Ungroup do.
+- `clipboard` copies items as the text KiCad's Copy puts on the clipboard, and pastes such text at a point, as KiCad's Paste does. Text copied in KiCad pastes in Leadframe, and the other way round. Pasted items get new UUIDs, nets are matched by name, and references are made unique unless you ask to keep them.
 
 `undo` and `redo` take back and replay any of these, whoever made the change. A `batch` puts them together with moves and rotations, so the whole set is one undo step.
 

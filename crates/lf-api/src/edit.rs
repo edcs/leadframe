@@ -26,7 +26,7 @@ use lf_sexpr::Node;
 use serde_json::Value;
 
 use crate::command::{Command, NewItem};
-use crate::dispatch::{connection_error, resolve};
+use crate::dispatch::{board_error, connection_error, resolve};
 use crate::error::ApiError;
 use crate::result::Skipped;
 
@@ -924,6 +924,57 @@ pub(crate) fn stage_entries(
         }
     }
     Ok(staged)
+}
+
+/// Moves new items, staged as `changes`, by `offset`, as the move tool moves what a duplicate
+/// or paste selected: every top-level new item, a group's members with it, each once.
+pub(crate) fn move_new(
+    board: &Board,
+    changes: &mut [Change],
+    offset: Vector2I,
+) -> Result<(), ApiError> {
+    if offset == Vector2I::default() {
+        return Ok(());
+    }
+    // The new items on a board of their own, so the move tool's `Move` can take them.
+    let mut scratch = Board::new(board.header.clone());
+    let owned: HashSet<ItemId> = changes
+        .iter()
+        .filter_map(|c| c.after.as_ref())
+        .flat_map(Board::referenced_ids)
+        .collect();
+    for top_level in [true, false] {
+        for change in changes.iter() {
+            let Some(item) = &change.after else { continue };
+            if owned.contains(&change.id) == top_level {
+                continue;
+            }
+            let put = if top_level {
+                scratch.add_item(change.id, item.clone())
+            } else {
+                scratch.add_owned_item(change.id, item.clone())
+            };
+            put.map_err(|e| board_error(&e))?;
+        }
+    }
+    // Every top-level item, as KiCad's move takes every item it selected: a generator whose
+    // own move leaves its members behind still has them moved. Each moves once.
+    let tops: Vec<ItemId> = changes
+        .iter()
+        .filter(|c| c.after.is_some() && !owned.contains(&c.id))
+        .map(|c| c.id)
+        .collect();
+    let moved: HashMap<ItemId, BoardItem> = scratch
+        .moved_copies(&tops, offset)
+        .map_err(|e| board_error(&e))?
+        .into_iter()
+        .collect();
+    for change in changes.iter_mut() {
+        if let Some(item) = moved.get(&change.id) {
+            change.after = Some(item.clone());
+        }
+    }
+    Ok(())
 }
 
 /// Old UUIDs, as text in their usual form, with the new UUID each takes: `None` for one given

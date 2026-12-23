@@ -417,6 +417,36 @@ async fn transform_items_runs_each_action() {
     server.shutdown().await;
 }
 
+/// `clipboard` copies with `copy_items`, which changes nothing, and pastes the text back.
+#[tokio::test]
+async fn clipboard_copies_and_pastes() {
+    let dir = scratch("clipboard_copies_and_pastes");
+    let server = start(&dir).await;
+    let mut mcp = Mcp::connect(server.local_addr(), "t").await;
+    let opened = mcp.call("open_board", json!({"path": BOARD})).await;
+    assert_eq!(opened["isError"], false, "{opened}");
+    let copied = mcp
+        .call("clipboard", json!({"action": "copy_items", "ids": ["R21"]}))
+        .await;
+    assert_eq!(copied["isError"], false, "{copied}");
+    let text = copied["structuredContent"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.starts_with("(kicad_pcb"), "{text}");
+    let pasted = mcp
+        .call(
+            "clipboard",
+            json!({"action": "paste", "text": text, "x": 100, "y": 80, "references": "keep"}),
+        )
+        .await;
+    assert_eq!(pasted["isError"], false, "{pasted}");
+    let content = &pasted["structuredContent"];
+    assert_eq!(content["revision"], 1, "{content}");
+    assert_eq!(content["added"].as_array().unwrap().len(), 1, "{content}");
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_connectivity_tools_answer_with_structured_content() {
     let dir = scratch("the_connectivity_tools_answer_with_structured_content");
@@ -649,7 +679,7 @@ async fn the_bridge_relays_initialize_and_tools_list() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "leadframe");
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 27);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 28);
     assert_eq!(lines[2]["result"]["isError"], false);
 
     // A server that isn't there gives the client an error for its request, not silence.

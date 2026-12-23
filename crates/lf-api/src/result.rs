@@ -352,6 +352,33 @@ pub struct GroupItemsResult {
     pub frame: Option<Frame>,
 }
 
+/// The result of `copy_items`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyItemsResult {
+    /// The clipboard text, as KiCad's Copy gives it: `(kicad_pcb ...)` with the board's layers
+    /// and the copies.
+    pub text: String,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
+/// The result of `paste`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PasteResult {
+    /// The board's revision afterwards.
+    pub revision: u64,
+    /// The top-level items that changed: the new ones.
+    pub changed: Vec<ItemSummary>,
+    /// The UUID of each pasted item that isn't in a pasted group, in the clipboard's order.
+    pub added: Vec<String>,
+    /// The nets the paste added to the board: those the clipboard names and the board lacked.
+    pub nets_added: Vec<String>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
 /// A property `set_properties` left alone on an item that doesn't have it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Skipped {

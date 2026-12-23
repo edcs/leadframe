@@ -30,6 +30,7 @@ use crate::actions::{
     StagedDuplicate, StagedGroup, StagedTransform, is_transform, stage_duplicate,
     stage_group_items, stage_justify_text, stage_swap_pad_nets, stage_transform, stage_ungroup,
 };
+use crate::clipboard::{StagedPaste, copy_items, stage_paste};
 use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::describe::{Target, describe_properties};
 use crate::document::{Document, file_error};
@@ -39,9 +40,10 @@ use crate::edit::{
 };
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
-    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, DuplicateItemsResult,
-    FootprintList, FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured,
-    MirrorItemsResult, Mutation, OpenBoards, OutlineResult, Saved, SetPropertiesResult, Short,
+    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, CopyItemsResult,
+    DuplicateItemsResult, FootprintList, FoundItems, GroupItemsResult, ItemDetail, ItemSummary,
+    LayerInfo, Measured, MirrorItemsResult, Mutation, OpenBoards, OutlineResult, PasteResult,
+    Saved, SetPropertiesResult, Short,
 };
 use crate::view;
 
@@ -501,6 +503,37 @@ impl Document {
                     revision: mutation.revision,
                     changed: mutation.changed,
                     added: added.iter().map(ToString::to_string).collect(),
+                    frame: mutation.frame,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::CopyItems { .. } => {
+                let text = copy_items(&self.board, self.inspector(), &command, &at.resolved)?;
+                let result = CopyItemsResult {
+                    text,
+                    frame: at.echo,
+                };
+                Ok((to_json(&result)?, None))
+            }
+            command @ Command::Paste { .. } => {
+                let StagedPaste {
+                    changes,
+                    nets_added,
+                    added,
+                } = stage_paste(&mut self.board, &command, &at.resolved)?;
+                let (mutation, set) = self.commit("paste", changes, nets_added, origin, &at)?;
+                let nets_added = match &set {
+                    Some(_) => self
+                        .history
+                        .latest()
+                        .map_or_else(Vec::new, |c| c.nets_added.clone()),
+                    None => Vec::new(),
+                };
+                let result = PasteResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    added: added.iter().map(ToString::to_string).collect(),
+                    nets_added,
                     frame: mutation.frame,
                 };
                 Ok((to_json(&result)?, set))
@@ -1002,6 +1035,8 @@ impl Document {
                 }
                 Command::GroupItems { .. } => stage_group_items(&self.board, command, &at.resolved)
                     .map(|s| (s.changes, Vec::new())),
+                Command::Paste { .. } => stage_paste(&mut self.board, command, &at.resolved)
+                    .map(|s| (s.changes, s.nets_added)),
                 Command::Ungroup { .. } => stage_ungroup(&self.board, command, &at.resolved)
                     .map(|changes| (changes, Vec::new())),
                 Command::JustifyText { .. } => {

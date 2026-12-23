@@ -451,6 +451,28 @@ export type BatchStep = {
    * `"left"`, `"center"` or `"right"`.
    */
   justify: string;
+} | {
+  /**
+   * Paste without nets. Default false.
+   */
+  clear_nets?: boolean | null;
+  command: "paste";
+  /**
+   * `"unique"` (default), `"keep"` or `"remove"`.
+   */
+  references?: string | null;
+  /**
+   * The clipboard text.
+   */
+  text: string;
+  /**
+   * X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Y in millimetres, in the request's frame.
+   */
+  y: number;
 };
 
 /**
@@ -636,7 +658,7 @@ export type ChangedItem = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | CopyItemsCommand | DeleteItemsCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -688,6 +710,51 @@ export type ConnectedList = {
    * More were joined than `limit` let through.
    */
   truncated: boolean;
+};
+
+/**
+ * Copy items as KiCad's Copy does: gives the text KiCad puts on the clipboard in `text`, which KiCad's Paste and `paste` take. The copies are unlocked and moved so the origin is (0, 0): the selection's centre (a lone item's position), or (`x`, `y`) in the frame. A lone footprint's pads lose their nets. Changes nothing and can't go in a batch. Errors: `invalid_argument` (no items, `x` without `y`), `not_found`, `ambiguous_ref`, `unsupported` (a footprint's pad, field or drawing).
+ */
+export type CopyItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "copy_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * The X of the copy's origin in millimetres, in the request's frame. Left out, the selection's centre.
+   */
+  x?: number | null;
+  /**
+   * The Y of the copy's origin, with `x`.
+   */
+  y?: number | null;
+};
+
+/**
+ * The result of `copy_items`.
+ */
+export type CopyItemsResult = {
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The clipboard text, as KiCad's Copy gives it: `(kicad_pcb ...)` with the board's layers and the copies.
+   */
+  text: string;
 };
 
 /**
@@ -1377,6 +1444,42 @@ export type Envelope = ({
    * `"left"`, `"center"` or `"right"`.
    */
   justify: string;
+} | {
+  command: "copy_items";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * The X of the copy's origin in millimetres, in the request's frame. Left out, the selection's centre.
+   */
+  x?: number | null;
+  /**
+   * The Y of the copy's origin, with `x`.
+   */
+  y?: number | null;
+} | {
+  /**
+   * Paste every item without a net. Default false.
+   */
+  clear_nets?: boolean | null;
+  command: "paste";
+  /**
+   * `"unique"` (default), `"keep"` or `"remove"`.
+   */
+  references?: string | null;
+  /**
+   * The clipboard text, as `copy_items` or KiCad's Copy gives it.
+   */
+  text: string;
+  /**
+   * Where the copy's origin goes: X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Where the copy's origin goes: Y in millimetres, in the request's frame.
+   */
+  y: number;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -2611,6 +2714,71 @@ export type PadLayerShape = {
    * The shape as closed rings of points. Most pads have one; a custom pad has its anchor and one per primitive, overlapping.
    */
   polygons: PointMm[][];
+};
+
+/**
+ * Paste clipboard text as KiCad's Paste does, the copy's origin at (`x`, `y`) in the frame. Every item gets new UUIDs; nets are matched by name, and a net the board lacks is added; zone names are made unique; footprints lose their paths. `references` is `"unique"` (default: a reference the board has takes the next free number), `"keep"` or `"remove"` (`REF**`); `clear_nets` pastes without nets, as Paste Special does. Gives the new items' UUIDs in `added`. Errors: `invalid_argument` (text that isn't KiCad's clipboard, an item on a layer the board lacks), `unsupported`, `revision_mismatch`.
+ */
+export type PasteCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  /**
+   * Paste every item without a net. Default false.
+   */
+  clear_nets?: boolean | null;
+  command: "paste";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * `"unique"` (default), `"keep"` or `"remove"`.
+   */
+  references?: string | null;
+  /**
+   * The clipboard text, as `copy_items` or KiCad's Copy gives it.
+   */
+  text: string;
+  /**
+   * Where the copy's origin goes: X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Where the copy's origin goes: Y in millimetres, in the request's frame.
+   */
+  y: number;
+};
+
+/**
+ * The result of `paste`.
+ */
+export type PasteResult = {
+  /**
+   * The UUID of each pasted item that isn't in a pasted group, in the clipboard's order.
+   */
+  added: string[];
+  /**
+   * The top-level items that changed: the new ones.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The nets the paste added to the board: those the clipboard names and the board lacked.
+   */
+  nets_added: string[];
+  /**
+   * The board's revision afterwards.
+   */
+  revision: number;
 };
 
 /**

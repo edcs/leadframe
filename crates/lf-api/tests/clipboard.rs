@@ -1,0 +1,356 @@
+// Ported from KiCad: none (Leadframe's public command interface)
+// Deliberate differences: none
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `copy_items` and `paste`.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::path::{Path, PathBuf};
+
+use lf_api::{ApiError, ChangeSet, Command, Envelope, ErrorCode, Workspace};
+use lf_board::{Board, BoardItem, ItemId, Kiid};
+use lf_commit::Origin;
+use serde_json::{Value, json};
+
+const DEMO: &str = "pic_programmer.kicad_pcb";
+const SOURCE: &str = "source.kicad_pcb";
+
+/// A fresh directory under `target/tmp` for one test.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-clipboard")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+const R1: &str = "d0000000-0000-4000-8000-000000000001";
+const POUR: &str = "d0000000-0000-4000-8000-000000000004";
+
+/// Another board: R1 with a pad on GND and one on LONELY, a net the demo lacks, and a zone
+/// named "Pour" on GND.
+const OTHER_BOARD: &str = r#"(kicad_pcb (version 20260206) (generator "pcbnew")
+	(footprint "Resistor_SMD:R_0805" (layer "F.Cu") (uuid "d0000000-0000-4000-8000-000000000001")
+		(at 20 20) (path "/00000000-0000-0000-0000-000000000abc")
+		(property "Reference" "R1" (at 0 -1.5 0) (layer "F.SilkS") (uuid "d0000000-0000-4000-8000-000000000005")
+			(effects (font (size 1 1) (thickness 0.15))))
+		(property "Value" "10k" (at 0 1.5 0) (layer "F.Fab") (uuid "d0000000-0000-4000-8000-000000000006")
+			(effects (font (size 1 1) (thickness 0.15))))
+		(pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste") (net "GND")
+			(uuid "d0000000-0000-4000-8000-000000000002"))
+		(pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste") (net "LONELY")
+			(uuid "d0000000-0000-4000-8000-000000000003")))
+	(zone (net "GND") (layer "F.Cu") (uuid "d0000000-0000-4000-8000-000000000004")
+		(name "Pour") (hatch edge 0.5) (connect_pads (clearance 0.5)) (min_thickness 0.25)
+		(fill (thermal_gap 0.5) (thermal_bridge_width 0.5))
+		(polygon (pts (xy 15 15) (xy 25 15) (xy 25 25) (xy 15 25))))
+)
+"#;
+
+/// The demo board, and the other board beside it, both open.
+fn workspace(name: &str) -> Workspace {
+    let dir = scratch(name);
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/demos/pic_programmer")
+        .join(DEMO);
+    std::fs::copy(src, dir.join(DEMO)).unwrap();
+    std::fs::write(dir.join(SOURCE), OTHER_BOARD).unwrap();
+    let mut ws = Workspace::new(dir);
+    run(
+        &mut ws,
+        None,
+        json!({"command": "open_board", "path": DEMO}),
+    )
+    .unwrap();
+    run(
+        &mut ws,
+        None,
+        json!({"command": "open_board", "path": SOURCE}),
+    )
+    .unwrap();
+    ws
+}
+
+fn execute(
+    ws: &mut Workspace,
+    on: Option<&str>,
+    command: Value,
+) -> Result<(Value, Option<ChangeSet>), ApiError> {
+    let command: Command = serde_json::from_value(command).unwrap();
+    let mut envelope = Envelope::new(command);
+    if let Some(board) = on {
+        envelope = envelope.on_board(board);
+    }
+    ws.execute(
+        envelope,
+        Origin::Agent {
+            client: "test".into(),
+        },
+    )
+}
+
+fn run(ws: &mut Workspace, on: Option<&str>, command: Value) -> Result<Value, ApiError> {
+    execute(ws, on, command).map(|(v, _)| v)
+}
+
+fn demo(ws: &Workspace) -> &Board {
+    &ws.documents()[0].board
+}
+
+fn key(text: &str) -> ItemId {
+    Kiid::parse(text).unwrap()
+}
+
+fn added(result: &Value) -> Vec<ItemId> {
+    result["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| key(v.as_str().unwrap()))
+        .collect()
+}
+
+/// The text `copy_items` gives for `ids` on the board `on`.
+fn copy(ws: &mut Workspace, on: &str, ids: &[&str]) -> String {
+    let result = run(ws, Some(on), json!({"command": "copy_items", "ids": ids})).unwrap();
+    result["text"].as_str().unwrap().to_string()
+}
+
+fn reference(board: &Board, id: &ItemId) -> String {
+    let Some(BoardItem::Footprint(fp)) = board.item(id) else {
+        panic!("{id} isn't a footprint");
+    };
+    fp.fields
+        .iter()
+        .find_map(|f| match board.item(f) {
+            Some(BoardItem::Field(field)) if field.name() == "Reference" => {
+                Some(field.text.text.text.clone())
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// The pasted footprint and zone among `added`.
+fn pasted(board: &Board, added: &[ItemId]) -> (ItemId, ItemId) {
+    let find = |want: fn(&BoardItem) -> bool| {
+        *added
+            .iter()
+            .find(|id| board.item(id).is_some_and(want))
+            .unwrap()
+    };
+    (
+        find(|i| matches!(i, BoardItem::Footprint(_))),
+        find(|i| matches!(i, BoardItem::Zone(_))),
+    )
+}
+
+fn pad_nets(board: &Board, fp: &ItemId) -> Vec<Option<String>> {
+    let Some(BoardItem::Footprint(fp)) = board.item(fp) else {
+        panic!("not a footprint");
+    };
+    fp.pads
+        .iter()
+        .map(|p| match board.item(p) {
+            Some(BoardItem::Pad(pad)) => pad.net.clone(),
+            _ => panic!("not a pad"),
+        })
+        .collect()
+}
+
+fn zone_name(board: &Board, id: &ItemId) -> String {
+    match board.item(id) {
+        Some(BoardItem::Zone(z)) => z.name.clone(),
+        _ => panic!("not a zone"),
+    }
+}
+
+#[test]
+fn copy_then_paste_is_one_undo_step() {
+    let mut ws = workspace("undo");
+    let before = lf_pcb_io::save_board(demo(&ws)).unwrap();
+    let revision = ws.documents()[0].revision();
+    let text = copy(&mut ws, DEMO, &["R20", "R21"]);
+    assert!(text.starts_with("(kicad_pcb"));
+    // Copying changes nothing.
+    assert_eq!(ws.documents()[0].revision(), revision);
+
+    let result = run(
+        &mut ws,
+        Some(DEMO),
+        json!({"command": "paste", "text": text, "x": 100, "y": 50}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], json!(revision + 1));
+    assert_eq!(added(&result).len(), 2);
+
+    run(&mut ws, Some(DEMO), json!({"command": "undo"})).unwrap();
+    assert_eq!(lf_pcb_io::save_board(demo(&ws)).unwrap(), before);
+}
+
+/// Review focus: the same text, copied from another board, pasted twice.
+#[test]
+fn paste_twice_from_another_board() {
+    let mut ws = workspace("twice");
+    let text = copy(&mut ws, SOURCE, &[R1, POUR]);
+
+    let paste = json!({"command": "paste", "text": text, "x": 150, "y": 60});
+    let first = run(&mut ws, Some(DEMO), paste.clone()).unwrap();
+    let second = run(&mut ws, Some(DEMO), paste).unwrap();
+
+    let board = demo(&ws);
+    let (fp1, zone1) = pasted(board, &added(&first));
+    let (fp2, zone2) = pasted(board, &added(&second));
+    let original = board
+        .index()
+        .footprints_with_reference(board, "R1")
+        .first()
+        .copied()
+        .unwrap();
+    // Three different references: the board's R1 keeps its own.
+    let refs = [
+        reference(board, &original),
+        reference(board, &fp1),
+        reference(board, &fp2),
+    ];
+    assert_eq!(refs, ["R1", "R22", "R23"]);
+    // GND exists by name and is kept; LONELY, which the board lacks, is added as KiCad's
+    // `MapNets` adds it, once.
+    for fp in [fp1, fp2] {
+        assert_eq!(
+            pad_nets(board, &fp),
+            [Some("GND".to_string()), Some("LONELY".to_string())]
+        );
+    }
+    assert_eq!(first["nets_added"], json!(["LONELY"]));
+    assert!(second.get("nets_added").is_none_or(|v| v == &json!([])));
+    assert!(board.find_net("LONELY").is_some());
+    // Unique zone names.
+    assert_eq!(zone_name(board, &zone1), "Pour");
+    assert_eq!(zone_name(board, &zone2), "Pour_1");
+    // New UUIDs, and no footprint path.
+    assert_ne!(fp1, key(R1));
+    let Some(BoardItem::Footprint(fp)) = board.item(&fp1) else {
+        panic!()
+    };
+    assert!(fp.path.is_empty(), "{:?}", fp.path);
+    // The copy's origin, R1 and the zone's centre, lands on (150, 60).
+    assert_eq!(
+        fp.position(),
+        lf_geom::Vector2I::new(150_000_000, 60_000_000)
+    );
+    // The board saves and reads back with the pasted items.
+    let saved = lf_pcb_io::save_board(board).unwrap();
+    let read = lf_pcb_io::read_board(&saved).unwrap();
+    assert_eq!(
+        read.index().footprints_with_reference(&read, "R23").len(),
+        1
+    );
+    assert!(saved.contains("(name \"Pour_1\")"), "no Pour_1");
+}
+
+#[test]
+fn paste_keep_and_remove_references() {
+    let mut ws = workspace("references");
+    let text = copy(&mut ws, SOURCE, &[R1, POUR]);
+    let keep = run(
+        &mut ws,
+        Some(DEMO),
+        json!({"command": "paste", "text": text, "x": 150, "y": 60, "references": "keep"}),
+    )
+    .unwrap();
+    let remove = run(
+        &mut ws,
+        Some(DEMO),
+        json!({"command": "paste", "text": text, "x": 150, "y": 90, "references": "remove"}),
+    )
+    .unwrap();
+    let board = demo(&ws);
+    assert_eq!(reference(board, &pasted(board, &added(&keep)).0), "R1");
+    assert_eq!(reference(board, &pasted(board, &added(&remove)).0), "REF**");
+
+    let err = run(
+        &mut ws,
+        Some(DEMO),
+        json!({"command": "paste", "text": text, "x": 0, "y": 0, "references": "renumber"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+}
+
+#[test]
+fn clear_nets_pastes_without_nets() {
+    let mut ws = workspace("clear-nets");
+    let text = copy(&mut ws, SOURCE, &[R1, POUR]);
+    let result = run(
+        &mut ws,
+        Some(DEMO),
+        json!({"command": "paste", "text": text, "x": 150, "y": 60, "clear_nets": true}),
+    )
+    .unwrap();
+    let board = demo(&ws);
+    let (fp, zone) = pasted(board, &added(&result));
+    assert_eq!(pad_nets(board, &fp), [None, None]);
+    assert!(matches!(board.item(&zone), Some(BoardItem::Zone(z)) if z.net.is_none()));
+    assert!(board.find_net("LONELY").is_none());
+}
+
+#[test]
+fn paste_goes_in_a_batch() {
+    let mut ws = workspace("batch");
+    let text = copy(&mut ws, SOURCE, &[R1, POUR]);
+    let revision = ws.documents()[0].revision();
+    let result = run(
+        &mut ws,
+        Some(DEMO),
+        json!({"command": "batch", "commands": [
+            {"command": "paste", "text": text, "x": 150, "y": 60},
+            {"command": "paste", "text": text, "x": 150, "y": 90},
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(result["revision"], json!(revision + 1));
+    let board = demo(&ws);
+    assert!(board.find_net("LONELY").is_some());
+    let refs: Vec<_> = ["R22", "R23"]
+        .iter()
+        .map(|r| board.index().footprints_with_reference(board, r).len())
+        .collect();
+    assert_eq!(refs, [1, 1]);
+    run(&mut ws, Some(DEMO), json!({"command": "undo"})).unwrap();
+    let board = demo(&ws);
+    assert!(board.find_net("LONELY").is_none());
+    assert!(
+        board
+            .index()
+            .footprints_with_reference(board, "R22")
+            .is_empty()
+    );
+}
+
+#[test]
+fn copy_cant_go_in_a_batch() {
+    let mut ws = workspace("copy-batch");
+    let err = run(
+        &mut ws,
+        Some(DEMO),
+        json!({"command": "batch", "commands": [{"command": "copy_items", "ids": ["R20"]}]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::BatchFailed);
+    assert_eq!(err.failed_index, Some(0));
+}
+
+#[test]
+fn bad_paste_text_is_refused() {
+    let mut ws = workspace("bad-text");
+    let err = run(
+        &mut ws,
+        Some(DEMO),
+        json!({"command": "paste", "text": "hello", "x": 0, "y": 0}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+}

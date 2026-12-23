@@ -21,7 +21,7 @@ use lf_inspect::{Inspector, ResolvedFrame, pad_by_ref};
 use crate::command::{About, Command};
 use crate::dispatch::{board_error, connection_error, coordinate, framed_point, resolve};
 use crate::edit::{
-    Entry, Placing, Source, is_locked, kicad_is_locked, locked_group_of, locked_refusal,
+    Entry, Placing, Source, is_locked, kicad_is_locked, locked_group_of, locked_refusal, move_new,
     stage_entries,
 };
 use crate::error::ApiError;
@@ -54,7 +54,7 @@ pub fn is_transform(command: &Command) -> bool {
 
 /// The items `ids` name, each with the text that named it: a UUID, a footprint reference or a
 /// pad as `REF.PAD`.
-fn named(board: &Board, ids: &[String]) -> Result<Vec<(String, ItemId)>, ApiError> {
+pub(crate) fn named(board: &Board, ids: &[String]) -> Result<Vec<(String, ItemId)>, ApiError> {
     if ids.is_empty() {
         return Err(ApiError::invalid("give the items in ids"));
     }
@@ -176,7 +176,10 @@ fn grid_iu(grid: Option<f64>) -> Result<Option<i32>, ApiError> {
 }
 
 /// The items' boxes, worked out on the board as it is.
-fn boxes<'a>(board: &'a Board, inspector: &'a Inspector) -> impl Fn(&ItemId) -> Option<Box2I> + 'a {
+pub(crate) fn boxes<'a>(
+    board: &'a Board,
+    inspector: &'a Inspector,
+) -> impl Fn(&ItemId) -> Option<Box2I> + 'a {
     move |id| {
         inspector
             .fresh_bounding_box(board, id)
@@ -1215,46 +1218,7 @@ pub fn stage_duplicate(
     let added: Vec<ItemId> = tops.iter().map(|&at| staged.added[at]).collect();
     let mut changes = staged.changes;
 
-    if offset != Vector2I::default() {
-        // The copies on a board of their own, so the move tool's `Move` can take them.
-        let mut scratch = Board::new(board.header.clone());
-        let owned: HashSet<ItemId> = changes
-            .iter()
-            .filter_map(|c| c.after.as_ref())
-            .flat_map(Board::referenced_ids)
-            .collect();
-        for top_level in [true, false] {
-            for change in &changes {
-                let Some(item) = &change.after else { continue };
-                if owned.contains(&change.id) == top_level {
-                    continue;
-                }
-                let put = if top_level {
-                    scratch.add_item(change.id, item.clone())
-                } else {
-                    scratch.add_owned_item(change.id, item.clone())
-                };
-                put.map_err(|e| board_error(&e))?;
-            }
-        }
-        // Every top-level copy, as KiCad's move takes every item it selected: a generator whose
-        // own move leaves its members behind still has them moved. Each moves once.
-        let tops: Vec<ItemId> = changes
-            .iter()
-            .filter(|c| c.after.is_some() && !owned.contains(&c.id))
-            .map(|c| c.id)
-            .collect();
-        let moved: std::collections::HashMap<ItemId, BoardItem> = scratch
-            .moved_copies(&tops, offset)
-            .map_err(|e| board_error(&e))?
-            .into_iter()
-            .collect();
-        for change in &mut changes {
-            if let Some(item) = moved.get(&change.id) {
-                change.after = Some(item.clone());
-            }
-        }
-    }
+    move_new(board, &mut changes, offset)?;
 
     // `SetDuplicateGroup`: each copy joins its original's group.
     let mut joined: Vec<(ItemId, BoardItem)> = Vec::new();

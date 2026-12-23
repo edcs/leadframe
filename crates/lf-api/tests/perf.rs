@@ -511,3 +511,55 @@ fn delete_items_one_pad_of_a_large_footprint_vcu118() {
         "undoing a pad's delete on U1 took a median of {undo:.3} ms, over {CEILING_MS} ms"
     );
 }
+
+const PASTE_CEILING_MS: f64 = 1000.0;
+
+/// Pasting 1000 items of VCU118 (100 footprints and 900 tracks and vias), copied with
+/// `copy_items`, takes a median of at most 1 s through `paste`.
+#[test]
+#[ignore = "a timing test: run it in a release build"]
+fn paste_1000_items_vcu118() {
+    let (_scratch, mut ws) = opened_vcu118("perf-paste");
+    let board = &ws.documents()[0].board;
+    let (mut footprints, mut copper) = (Vec::new(), Vec::new());
+    for child in &board.children {
+        let lf_board::BoardChild::Item(id) = child else {
+            continue;
+        };
+        match board.item(id) {
+            Some(BoardItem::Footprint(_)) if footprints.len() < 100 => {
+                footprints.push(id.to_string());
+            }
+            Some(BoardItem::Track(_) | BoardItem::Via(_)) if copper.len() < 900 => {
+                copper.push(id.to_string());
+            }
+            _ => {}
+        }
+    }
+    let ids: Vec<String> = footprints.into_iter().chain(copper).collect();
+    assert_eq!(ids.len(), 1000);
+    let copy: Command =
+        serde_json::from_value(json!({"command": "copy_items", "ids": ids})).unwrap();
+    let (result, _) = ws.execute(Envelope::new(copy), origin()).unwrap();
+    let text = result["text"].as_str().unwrap().to_string();
+    let paste: Command =
+        serde_json::from_value(json!({"command": "paste", "text": text, "x": 300, "y": 300}))
+            .unwrap();
+    let mut times = Vec::new();
+    // One warm-up, then 7, each undone.
+    for _ in 0..8 {
+        let start = Instant::now();
+        let (result, _) = ws.execute(Envelope::new(paste.clone()), origin()).unwrap();
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(result["added"].as_array().unwrap().len(), 1000);
+        ws.execute(Envelope::new(Command::Undo), origin()).unwrap();
+    }
+    let mut times = times.split_off(1);
+    times.sort_by(f64::total_cmp);
+    let median = times[times.len() / 2];
+    println!("VCU118 paste of 1000 items: {median:.3} ms median");
+    assert!(
+        median <= PASTE_CEILING_MS,
+        "pasting 1000 items took a median of {median:.3} ms, over {PASTE_CEILING_MS} ms"
+    );
+}

@@ -173,6 +173,12 @@ What the editor does through the API, found with this build:
 - `common.Interactive.paste` (after `common.Interactive.copy`) doesn't return: the pasted
   items follow the cursor inside the request, and neither an Enter key nor a left click sent
   through XTEST ends the move. The 10 s limit catches it.
+- `SaveSelectionToString` copies the selection as it stands: no reference point is set after a
+  `select` step, so the copy's origin is (0, 0) and every point stays where the board has it.
+  The copy pairs give `copy_items` that origin (`x` and `y` 0). A selection holds its items in
+  pointer order (`SELECTION::Add`), not the order of the `select` list, and for a board just
+  read that is the file's order, which `copy_items` follows. A group's members come after it
+  last listed first, which is how the hash set KiCad walks orders a group read from a file.
 
 ## Checking
 

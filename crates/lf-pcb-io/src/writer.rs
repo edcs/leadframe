@@ -45,6 +45,8 @@ pub enum WriteError {
     Untyped(KicadT),
     /// The item can't be a top-level child of a board.
     NotTopLevel(KicadT),
+    /// A copy for the clipboard can't be moved to its origin.
+    Unmovable(String),
 }
 
 impl fmt::Display for WriteError {
@@ -57,6 +59,7 @@ impl fmt::Display for WriteError {
             WriteError::MissingItem(id) => write!(f, "no item with id {id}"),
             WriteError::Untyped(t) => write!(f, "{t:?} items can't be written yet"),
             WriteError::NotTopLevel(t) => write!(f, "{t:?} can't be a top-level board item"),
+            WriteError::Unmovable(why) => write!(f, "the copy can't be moved to its origin: {why}"),
         }
     }
 }

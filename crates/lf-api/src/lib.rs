@@ -10,6 +10,7 @@
 //! top-left corner, Y points down, and angles turn counter-clockwise as KiCad shows them.
 
 pub mod actions;
+pub mod clipboard;
 pub mod command;
 pub mod describe;
 pub mod dispatch;
@@ -30,9 +31,10 @@ pub use document::Document;
 pub use error::{ApiError, ErrorCode};
 pub use result::{
     AddItemsResult, BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangedItem, ConnectedItem,
-    ConnectedList, DuplicateItemsResult, FieldInfo, FootprintDetail, FootprintList,
-    FootprintSummary, FoundItems, Frame, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo,
-    Measured, MirrorItemsResult, Mutation, NetInfo, NetList, OpenBoards, OutlineResult, PadInfo,
-    PointMm, PropertyInfo, PropertyList, ReadWarning, RenderedPng, ResolvedFrame, Saved,
-    SetPropertiesResult, Short, Skipped, UnconnectedEnd, UnconnectedItem, UnconnectedList,
+    ConnectedList, CopyItemsResult, DuplicateItemsResult, FieldInfo, FootprintDetail,
+    FootprintList, FootprintSummary, FoundItems, Frame, GroupItemsResult, ItemDetail, ItemSummary,
+    LayerInfo, Measured, MirrorItemsResult, Mutation, NetInfo, NetList, OpenBoards, OutlineResult,
+    PadInfo, PasteResult, PointMm, PropertyInfo, PropertyList, ReadWarning, RenderedPng,
+    ResolvedFrame, Saved, SetPropertiesResult, Short, Skipped, UnconnectedEnd, UnconnectedItem,
+    UnconnectedList,
 };

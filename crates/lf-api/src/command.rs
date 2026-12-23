@@ -516,6 +516,44 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// Copy items as KiCad's Copy does: gives the text KiCad puts on the clipboard in `text`,
+    /// which KiCad's Paste and `paste` take. The copies are unlocked and moved so the origin is
+    /// (0, 0): the selection's centre (a lone item's position), or (`x`, `y`) in the frame. A
+    /// lone footprint's pads lose their nets. Changes nothing and can't go in a batch. Errors:
+    /// `invalid_argument` (no items, `x` without `y`), `not_found`, `ambiguous_ref`,
+    /// `unsupported` (a footprint's pad, field or drawing).
+    CopyItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The X of the copy's origin in millimetres, in the request's frame. Left out, the
+        /// selection's centre.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        /// The Y of the copy's origin, with `x`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+    },
+    /// Paste clipboard text as KiCad's Paste does, the copy's origin at (`x`, `y`) in the frame.
+    /// Every item gets new UUIDs; nets are matched by name, and a net the board lacks is added;
+    /// zone names are made unique; footprints lose their paths. `references` is `"unique"`
+    /// (default: a reference the board has takes the next free number), `"keep"` or `"remove"`
+    /// (`REF**`); `clear_nets` pastes without nets, as Paste Special does. Gives the new
+    /// items' UUIDs in `added`. Errors: `invalid_argument` (text that isn't KiCad's clipboard,
+    /// an item on a layer the board lacks), `unsupported`, `revision_mismatch`.
+    Paste {
+        /// The clipboard text, as `copy_items` or KiCad's Copy gives it.
+        text: String,
+        /// Where the copy's origin goes: X in millimetres, in the request's frame.
+        x: f64,
+        /// Where the copy's origin goes: Y in millimetres, in the request's frame.
+        y: f64,
+        /// `"unique"` (default), `"keep"` or `"remove"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        references: Option<String>,
+        /// Paste every item without a net. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear_nets: Option<bool>,
+    },
 }
 
 /// The point a turn, flip or mirror goes about.
@@ -821,6 +859,8 @@ impl Command {
             Command::GroupItems { .. } => "group_items",
             Command::Ungroup { .. } => "ungroup",
             Command::JustifyText { .. } => "justify_text",
+            Command::CopyItems { .. } => "copy_items",
+            Command::Paste { .. } => "paste",
         }
     }
 
@@ -848,6 +888,7 @@ impl Command {
                 | Command::GroupItems { .. }
                 | Command::Ungroup { .. }
                 | Command::JustifyText { .. }
+                | Command::Paste { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -862,7 +903,7 @@ impl Command {
 }
 
 /// The commands the envelope's `frame` applies to; the rest ignore it.
-pub const FRAME_COMMANDS: [&str; 21] = [
+pub const FRAME_COMMANDS: [&str; 23] = [
     "board_summary",
     "list_footprints",
     "get_item",
@@ -884,6 +925,8 @@ pub const FRAME_COMMANDS: [&str; 21] = [
     "mirror_items",
     "duplicate_items",
     "position_relative",
+    "copy_items",
+    "paste",
 ];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
@@ -1110,6 +1153,21 @@ pub enum BatchStep {
         /// Justify locked texts. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
+    },
+    /// As the `paste` command: clipboard text pasted with its origin at (`x`, `y`).
+    Paste {
+        /// The clipboard text.
+        text: String,
+        /// X in millimetres, in the request's frame.
+        x: f64,
+        /// Y in millimetres, in the request's frame.
+        y: f64,
+        /// `"unique"` (default), `"keep"` or `"remove"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        references: Option<String>,
+        /// Paste without nets. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear_nets: Option<bool>,
     },
 }
 

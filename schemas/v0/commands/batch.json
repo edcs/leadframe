@@ -752,6 +752,50 @@
             "justify"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `paste` command: clipboard text pasted with its origin at (`x`, `y`).",
+          "properties": {
+            "clear_nets": {
+              "description": "Paste without nets. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "command": {
+              "const": "paste",
+              "type": "string"
+            },
+            "references": {
+              "description": "`\"unique\"` (default), `\"keep\"` or `\"remove\"`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "The clipboard text.",
+              "type": "string"
+            },
+            "x": {
+              "description": "X in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "y": {
+              "description": "Y in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "command",
+            "text",
+            "x",
+            "y"
+          ],
+          "type": "object"
         }
       ]
     },

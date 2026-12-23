@@ -6,6 +6,7 @@
 //! unchanged.
 
 mod base64;
+pub mod clipboard;
 mod embedded;
 mod format;
 pub mod normalise;

@@ -778,6 +778,50 @@
             "justify"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `paste` command: clipboard text pasted with its origin at (`x`, `y`).",
+          "properties": {
+            "clear_nets": {
+              "description": "Paste without nets. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "command": {
+              "const": "paste",
+              "type": "string"
+            },
+            "references": {
+              "description": "`\"unique\"` (default), `\"keep\"` or `\"remove\"`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "The clipboard text.",
+              "type": "string"
+            },
+            "x": {
+              "description": "X in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "y": {
+              "description": "Y in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "command",
+            "text",
+            "x",
+            "y"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2487,6 +2531,87 @@
         "command",
         "ids",
         "justify"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Copy items as KiCad's Copy does: gives the text KiCad puts on the clipboard in `text`, which KiCad's Paste and `paste` take. The copies are unlocked and moved so the origin is (0, 0): the selection's centre (a lone item's position), or (`x`, `y`) in the frame. A lone footprint's pads lose their nets. Changes nothing and can't go in a batch. Errors: `invalid_argument` (no items, `x` without `y`), `not_found`, `ambiguous_ref`, `unsupported` (a footprint's pad, field or drawing).",
+      "properties": {
+        "command": {
+          "const": "copy_items",
+          "type": "string"
+        },
+        "ids": {
+          "description": "UUIDs or footprint references.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x": {
+          "description": "The X of the copy's origin in millimetres, in the request's frame. Left out, the selection's centre.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "y": {
+          "description": "The Y of the copy's origin, with `x`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "ids"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Paste clipboard text as KiCad's Paste does, the copy's origin at (`x`, `y`) in the frame. Every item gets new UUIDs; nets are matched by name, and a net the board lacks is added; zone names are made unique; footprints lose their paths. `references` is `\"unique\"` (default: a reference the board has takes the next free number), `\"keep\"` or `\"remove\"` (`REF**`); `clear_nets` pastes without nets, as Paste Special does. Gives the new items' UUIDs in `added`. Errors: `invalid_argument` (text that isn't KiCad's clipboard, an item on a layer the board lacks), `unsupported`, `revision_mismatch`.",
+      "properties": {
+        "clear_nets": {
+          "description": "Paste every item without a net. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "command": {
+          "const": "paste",
+          "type": "string"
+        },
+        "references": {
+          "description": "`\"unique\"` (default), `\"keep\"` or `\"remove\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The clipboard text, as `copy_items` or KiCad's Copy gives it.",
+          "type": "string"
+        },
+        "x": {
+          "description": "Where the copy's origin goes: X in millimetres, in the request's frame.",
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "description": "Where the copy's origin goes: Y in millimetres, in the request's frame.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "command",
+        "text",
+        "x",
+        "y"
       ],
       "type": "object"
     }

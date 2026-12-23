@@ -13,10 +13,10 @@ use serde_json::{Map, Value, json};
 use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
-    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ConnectedList, DuplicateItemsResult,
-    FootprintList, FoundItems, GroupItemsResult, ItemDetail, Measured, MirrorItemsResult, Mutation,
-    NetList, OpenBoards, OutlineResult, PropertyList, RenderedPng, Saved, SetPropertiesResult,
-    UnconnectedList,
+    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ConnectedList, CopyItemsResult,
+    DuplicateItemsResult, FootprintList, FoundItems, GroupItemsResult, ItemDetail, Measured,
+    MirrorItemsResult, Mutation, NetList, OpenBoards, OutlineResult, PasteResult, PropertyList,
+    RenderedPng, Saved, SetPropertiesResult, UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -51,6 +51,8 @@ fn result_of(command: &str) -> Option<&'static str> {
         "mirror_items" => "mirror_items_result",
         "duplicate_items" => "duplicate_items_result",
         "group_items" => "group_items_result",
+        "copy_items" => "copy_items_result",
+        "paste" => "paste_result",
         "save" => "saved",
         "render_png" => "rendered_png",
         "find_items" => "found_items",
@@ -213,6 +215,8 @@ pub fn results() -> Vec<(&'static str, Value)> {
             schema_value::<DuplicateItemsResult>(),
         ),
         ("group_items_result", schema_value::<GroupItemsResult>()),
+        ("copy_items_result", schema_value::<CopyItemsResult>()),
+        ("paste_result", schema_value::<PasteResult>()),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -310,7 +314,9 @@ mod tests {
                 "swap_pad_nets",
                 "group_items",
                 "ungroup",
-                "justify_text"
+                "justify_text",
+                "copy_items",
+                "paste"
             ]
         );
         for c in &commands {

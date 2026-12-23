@@ -80,3 +80,59 @@ do with it, so this case has no pair. Leadframe always takes the dialog's defaul
 - **Leadframe:** `{"command": "swap_pad_nets", "ids": ["R10.1", "R10.2"]}`
 - **Compare:** the whole file. R10's pads trade nets, the tracks from each pad take the other
   net, and U4's pad 1 and the other unselected pads keep theirs.
+
+## Paste text copied in KiCad
+
+KiCad's paste through the API runs its move inside the request and never returns (see
+`README.md`), so `paste` has no pair. Here KiCad copies from one board, and both paste into
+another. KiCad's Copy takes the item point nearest the cursor as the copy's origin, so the two
+pastes are lined up on R302's position rather than on the origin.
+
+- **Board:** copy `vendor/kicad/qa/data/pcbnew/issue22316/issue22316.kicad_pcb` and
+  `vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb`, each with its `.kicad_pro`.
+- **In KiCad:** set the grid to 0.1 mm. In `issue22316`, select R302 and the track from
+  (107.4625, 113) (UUID `5a341f0a-33cd-4f6b-b817-6ab3d84fa3c7`), and Edit > Copy (Ctrl+C).
+  Paste the clipboard into a text file and save it as `clip.txt`. Open `pic_programmer`, Edit > Paste
+  (Ctrl+V) and click anywhere on empty board. With the pasted items still selected,
+  right-click > Position > Position Relative To (Shift+P), untick "Use polar coordinates", press
+  "Use Grid Origin", type Offset X 150 and Offset Y 60 mm, and press OK.
+- **Save as:** `after-paste.kicad_pcb`, from `pic_programmer`.
+- **Leadframe:** on `pic_programmer`, read R302's `(translate px py)` in `clip.txt`, then
+  `{"command": "paste", "text": <clip.txt>, "x": 150 - px, "y": 60 - py, "references": "keep"}`
+- **Compare:** the whole file, but for the pasted items' UUIDs, which each side makes up. R302
+  lands at (150, 60) with its nets: the demo has none of them, so both add them by name. Its
+  path is gone.
+
+## Paste Leadframe's copy in KiCad
+
+- **Board:** `vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb`
+- **Leadframe:**
+  `{"command": "copy_items", "ids": ["R21", "00000000-0000-0000-0000-000054033055"], "x": 0, "y": 0}`
+  Save the result's `text` as `clip.txt`. The origin (0, 0) leaves every point where it is on
+  the board.
+- **In KiCad:** put `clip.txt` on the clipboard (`wl-copy < clip.txt`, or copy all of it from a
+  text editor). Edit > Paste (Ctrl+V) and click anywhere on empty board. With the pasted items
+  still selected, right-click > Position > Position Relative To (Shift+P), untick "Use polar
+  coordinates", press "Use Grid Origin", type Offset X 150 and Offset Y 60 mm, and press OK.
+- **Save as:** `after-copy.kicad_pcb`
+- **Leadframe:** on a fresh copy of the board,
+  `{"command": "paste", "text": <clip.txt>, "x": -8.115, "y": -42.235, "references": "keep"}`
+  (R21 sits at (158.115, 102.235), so this puts it at (150, 60)).
+- **Compare:** the whole file, but for the pasted items' UUIDs. The board has two R21s, both
+  sides keeping the reference, and the pasted track keeps `/pic_sockets/VCC_PIC`.
+
+## Paste Special
+
+- **Board:** `vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb`, with `clip.txt` from
+  "Paste Leadframe's copy in KiCad".
+- **In KiCad:** put `clip.txt` on the clipboard. Edit > Paste Special (Ctrl+Shift+V), choose
+  "Assign unique reference designators", tick "Clear nets", and press OK. Click anywhere on
+  empty board, then Position Relative To the grid origin with Offset X 150 and Offset Y 60 mm,
+  as above.
+- **Save as:** `after-paste-special.kicad_pcb`
+- **Leadframe:** on a fresh copy of the board,
+  `{"command": "paste", "text": <clip.txt>, "x": -8.115, "y": -42.235, "clear_nets": true}`
+  (`references` is `"unique"` by default).
+- **Compare:** the whole file, but for the pasted items' UUIDs. The pasted footprint is R22, the
+  first number after R21 that the board doesn't have, and neither its pads nor the track has a
+  net.

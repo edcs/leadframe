@@ -1,0 +1,16 @@
+# A lone footprint copied: KiCad's API copies with the origin at (0, 0), so Leadframe is given
+# that origin. The pads lose their nets, as they do for a lone footprint.
+source = "vendor/kicad/qa/data/pcbnew/issue22316/issue22316.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "copy"
+new_ids = "none"
+
+[[kicad]]
+select = ["0e9c743f-9a0e-4c5d-b890-d3be1412f431"]
+
+[[leadframe]]
+command = "copy_items"
+ids = ["0e9c743f-9a0e-4c5d-b890-d3be1412f431"]
+x = 0.0
+y = 0.0
