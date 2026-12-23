@@ -4,7 +4,7 @@
 
 use lf_board::{Board, ItemId};
 
-use crate::commit::{Change, Commit, CommitError, apply};
+use crate::commit::{Change, Commit, CommitError, apply, restore};
 
 /// `RefreshGeneratedTables` after a step, as the changes it made.
 fn refresh_tables(board: &mut Board) -> Vec<Change> {
@@ -90,7 +90,7 @@ impl History {
     pub fn undo(&mut self, board: &mut Board) -> Option<Commit> {
         let mut commit = self.undo.pop()?;
         let mut inverse = commit.inverse();
-        if apply(board, &inverse).is_err() {
+        if restore(board, &inverse).is_err() {
             self.undo.push(commit);
             return None;
         }

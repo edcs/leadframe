@@ -870,6 +870,52 @@ fn a_removed_item_stays_named_by_its_constraint() {
     ));
 }
 
+/// An undo puts back what the board had: a constraint whose member went before the constraint
+/// itself was removed comes back still naming nothing, and so does a revert.
+#[test]
+fn an_undo_puts_back_a_constraint_naming_an_item_that_went() {
+    let mut b = board();
+    let constraint = BoardItem::Constraint(Box::new(Constraint {
+        uuid: Some(id(3)),
+        members: vec![ConstraintMember {
+            item: id(1),
+            anchor: ConstraintAnchor::Whole,
+            index: 0,
+        }],
+        ..Constraint::default()
+    }));
+    b.add_item(id(1), track(1)).unwrap();
+    b.add_item(id(3), constraint.clone()).unwrap();
+    let original = b.clone();
+    let mut h = History::default();
+    let track_gone = Commit::remove(&b, &id(1)).unwrap();
+    h.commit(&mut b, track_gone).unwrap();
+    let after_track = b.clone();
+    let gone = Commit::remove(&b, &id(3)).unwrap();
+    h.commit(&mut b, gone.clone()).unwrap();
+    assert!(
+        h.undo(&mut b).is_some(),
+        "the constraint's removal is undone"
+    );
+    assert_eq!(b, after_track);
+    assert!(h.undo(&mut b).is_some());
+    assert_eq!(b, original);
+
+    // The same removal taken back by `revert`, as a refused batch takes back its steps.
+    let mut b = after_track.clone();
+    apply(&mut b, &gone).unwrap();
+    revert(&mut b, &gone).unwrap();
+    assert_eq!(b, after_track);
+    // A commit that isn't a restore still can't add the constraint naming nothing.
+    let mut b = after_track.clone();
+    apply(&mut b, &gone).unwrap();
+    let back = Commit::add(vec![(id(3), constraint)]);
+    assert!(matches!(
+        apply(&mut b, &back),
+        Err(CommitError::DanglingMember { uuid, .. }) if uuid == id(1)
+    ));
+}
+
 /// `with_places` records where the removed top-level items sat, so a commit built by hand
 /// reverts with them in their places, and not the pads its footprint change owns.
 #[test]

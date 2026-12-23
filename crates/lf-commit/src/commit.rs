@@ -410,6 +410,18 @@ fn needs_owner(item: &BoardItem) -> bool {
 /// The commit's `nets_renamed` are renamed and its `nets_added` go on the board's net list
 /// before the items change, and its `nets_removed` come off after them.
 pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
+    apply_checked(board, commit, false)
+}
+
+/// [`apply`] for a commit that puts back a state the board had, an undo's or a revert's: the
+/// items it brings back may name members that no item has, as they did before (a constraint
+/// keeps naming an item that went, and a file may name one it lacks), so a member that
+/// doesn't resolve isn't refused. Every other check is made.
+pub(crate) fn restore(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
+    apply_checked(board, commit, true)
+}
+
+fn apply_checked(board: &mut Board, commit: &Commit, restoring: bool) -> Result<(), CommitError> {
     let mut changed = HashSet::new();
     for change in &commit.changes {
         if !changed.insert(change.id) {
@@ -489,7 +501,7 @@ pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
         .collect();
     board.remove_items(&gone);
 
-    match check(board, commit, &dangling_before) {
+    match check(board, commit, &dangling_before, restoring) {
         Ok(top_level) => {
             insert_top_level(board, commit, top_level);
             remove_nets(board, &commit.nets_removed);
@@ -570,9 +582,9 @@ fn remove_nets(board: &mut Board, names: &[String]) {
     }
 }
 
-/// Applies the inverse of `commit` with the same checks as [`apply`].
+/// Applies the inverse of `commit` with the checks of [`restore`].
 pub fn revert(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
-    apply(board, &commit.inverse())
+    restore(board, &commit.inverse())
 }
 
 /// Puts the board back as it was before a refused commit: every changed item to its before
@@ -602,6 +614,7 @@ fn check(
     board: &Board,
     commit: &Commit,
     dangling_before: &HashSet<Member>,
+    restoring: bool,
 ) -> Result<Vec<ItemId>, CommitError> {
     let index = board.index();
     let added: HashSet<ItemId> = commit
@@ -695,7 +708,7 @@ fn check(
         }
     }
 
-    check_members(board, commit, dangling_before)?;
+    check_members(board, commit, dangling_before, restoring)?;
     Ok(top_level)
 }
 
@@ -758,11 +771,13 @@ fn dangling_members(board: &Board, commit: &Commit) -> HashSet<Member> {
 /// Group and generator members name items by arena key, constraint members by file UUID. Each
 /// must resolve to an item or to a raw node, as the reader accepts them. A member the commit
 /// adds, or makes unresolvable, is refused; one that was dangling already is left alone. An
-/// item or raw node the commit removes may not stay named by an item outside it.
+/// item or raw node the commit removes may not stay named by an item outside it. A commit
+/// `restoring` an earlier state may bring back members that don't resolve.
 fn check_members(
     board: &Board,
     commit: &Commit,
     dangling_before: &HashSet<Member>,
+    restoring: bool,
 ) -> Result<(), CommitError> {
     for change in &commit.changes {
         let Some(after) = &change.after else {
@@ -774,7 +789,7 @@ fn check_members(
             // [`Commit::remove`].
             let kept = matches!(member, Member::File(_)) || dangling_before.contains(&member);
             let already_dangling = was.contains(&member) && kept;
-            if !member.id().is_nil() && !known(board, member) && !already_dangling {
+            if !restoring && !member.id().is_nil() && !known(board, member) && !already_dangling {
                 return Err(CommitError::DanglingMember {
                     item: change.id,
                     uuid: member.id(),
