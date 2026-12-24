@@ -119,6 +119,10 @@ pub enum Step<'a> {
         role: Option<&'a str>,
         right: bool,
     },
+    /// `{ click_after = "Filter items by net:", role = "panel" }`: clicks the first widget with
+    /// the role `role` from the widget with this name (its label) on, for a control with no name
+    /// of its own, such as KiCad's net picker.
+    ClickAfter { label: &'a str, role: &'a str },
     /// `{ click_canvas = [0.5, 0.5] }`: clicks the editor's canvas at a point given as fractions
     /// of its width and height from its top left corner, `[0.5, 0.5]` being the middle;
     /// `button = "right"` clicks with the right button.
@@ -216,6 +220,12 @@ impl<'a> Step<'a> {
                 role,
                 right,
             })
+        } else if has("click_after") {
+            only("click_after", &["role"])?;
+            Ok(Step::ClickAfter {
+                label: string("click_after", "a label's text")?,
+                role: string("role", "the role of the widget to click")?,
+            })
         } else if has("click_canvas") {
             only("click_canvas", &["button"])?;
             let fractions: Vec<f64> = step
@@ -267,7 +277,7 @@ impl<'a> Step<'a> {
         } else {
             bail!(
                 "a kicad step is a request with an \"@type\", or one of `select`, `action`, \
-                 `key`, `type`, `window`, `click`, `click_canvas`, `fill`, `check`, `choose`, \
+                 `key`, `type`, `window`, `click`, `click_after`, `click_canvas`, `fill`, `check`, `choose`, \
                  `menu` and `clipboard`: {step}"
             )
         }

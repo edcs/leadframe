@@ -1,0 +1,40 @@
+# The board editor's Edit Track & Via Properties dialog, filtered to B.Cu, sets every track and
+# via there to its net class's values. Every B.Cu track becomes 0.15 mm wide: `netclass_01` and
+# `netclass_02` set no width, so their nets take the Default class's. Every via starts on F.Cu, so
+# the layer filter leaves the vias as they are. The classes are in the project, which the replay
+# reads (`project = true`).
+source = "vendor/kicad/qa/data/pcbnew/issue18878.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+project = true
+new_ids = "none"
+
+[[kicad]]
+menu = ["Edit", "Edit Track & Via Properties..."]
+
+[[kicad]]
+window = "Set Track and Via Properties"
+
+[[kicad]]
+check = "Filter items by net:"
+value = false
+
+[[kicad]]
+check = "Filter items by layer:"
+value = true
+
+[[kicad]]
+choose = "Filter items by layer:"
+item = "B.Cu"
+
+[[kicad]]
+check = "Set to net class / custom rule values"
+value = true
+
+[[kicad]]
+click = "Apply and Close"
+
+[[leadframe]]
+command = "edit_tracks_and_vias"
+filter = { layer = "B.Cu" }
+set = "net_class"

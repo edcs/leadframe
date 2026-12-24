@@ -43,6 +43,8 @@ const ACTION_FOR: Duration = Duration::from_secs(10);
 const CANVAS: (i32, i32) = (800, 500);
 /// How long a window or widget may take to appear, and the editor to settle after input.
 const WAIT_FOR: Duration = Duration::from_secs(10);
+/// How long a menu gets to open before its items are clicked.
+const MENU_OPENS: Duration = Duration::from_millis(500);
 /// AT-SPI's own bus configuration, which the session's bus copies with its socket moved.
 const A11Y_CONF: &str = "/usr/share/defaults/at-spi2/accessibility.conf";
 const DBUS_DAEMON: &str = "/usr/bin/dbus-daemon";
@@ -425,10 +427,24 @@ impl KicadGui {
             match found.len() {
                 1 => return Ok(found.remove(0)),
                 0 if started.elapsed() < WAIT_FOR => sleep(Duration::from_millis(200)),
-                0 => bail!(
-                    "no {what} within {WAIT_FOR:?}; the editor shows {:?}",
-                    windows.iter().map(|w| &w.title).collect::<Vec<_>>()
-                ),
+                0 => {
+                    // What there is instead: the named widgets of the windows looked in.
+                    let mut named: Vec<String> = Vec::new();
+                    for w in scoped.into_iter().chain(&windows).take(3) {
+                        for widget in &w.widgets {
+                            let line = format!("{} {:?}", widget.role, widget.name);
+                            if !widget.name.is_empty() && !named.contains(&line) {
+                                named.push(line);
+                            }
+                        }
+                    }
+                    named.truncate(80);
+                    bail!(
+                        "no {what} within {WAIT_FOR:?}; the editor shows the windows {:?}, with \
+                         {named:?}",
+                        windows.iter().map(|w| &w.title).collect::<Vec<_>>()
+                    )
+                }
                 n => bail!("{n} widgets are {what}: {found:?}"),
             }
         }
@@ -454,6 +470,14 @@ impl KicadGui {
             &self.display,
             &[Input::Click(x, y, if right { 3 } else { 1 })],
         )
+    }
+
+    /// Clicks the first widget with the role `role` from the widget named `label` on, in tree
+    /// order: a control with no name of its own, such as KiCad's net picker, that a label names.
+    pub fn click_after(&mut self, label: &str, role: &str) -> anyhow::Result<()> {
+        let widget = self.after_label(label, &[role])?;
+        let (x, y) = widget.centre();
+        xtest::send(&self.display, &[Input::Click(x, y, 1)])
     }
 
     /// The first widget with one of `roles` from the widget named `label` on, in tree order: the
@@ -583,6 +607,8 @@ impl KicadGui {
                 inputs.push(Input::Key("Right"));
             }
             xtest::send(&self.display, &inputs)?;
+            // GTK places a menu once it is mapped: its items' places before that are stale.
+            sleep(MENU_OPENS);
         }
         self.click(leaf, None, false)
     }
