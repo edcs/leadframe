@@ -142,7 +142,7 @@ struct Edit {
 /// A KiCad with the source board open.
 enum Session {
     Headless(KicadApi),
-    Gui(KicadGui),
+    Gui(Box<KicadGui>),
 }
 
 impl Session {
@@ -217,7 +217,7 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
 
     let mut session = match edit.driver {
         Driver::Headless => Session::Headless(KicadApi::start(&board)?),
-        Driver::Gui => Session::Gui(KicadGui::start(&board)?),
+        Driver::Gui => Session::Gui(Box::new(KicadGui::start(&board)?)),
     };
     let api = session.api();
     let docs = api.request(&json!({
@@ -263,12 +263,14 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
     }
 
     for (at, step) in edit.steps.iter().enumerate() {
-        let key_follows = edit
-            .steps
-            .get(at + 1)
-            .is_some_and(|next| matches!(Step::of(next), Ok(Step::Key(_))));
+        let input_follows = edit.steps.get(at + 1).is_some_and(|next| {
+            Step::of(next).is_ok_and(|s| s.is_editor_input() && !matches!(s, Step::Action(_)))
+        });
         match (Step::of(step)?, &mut session) {
             (Step::Request(request), session) => {
+                if let Session::Gui(gui) = session {
+                    gui.settle()?;
+                }
                 let api = session.api();
                 let request = expand(api, &document, request)?;
                 api.request(&request)?;
@@ -277,10 +279,29 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
                 let ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
                 gui.select(&ids)?;
             }
-            (Step::Action(name), Session::Gui(gui)) => gui.run_action(name, key_follows)?,
-            (Step::Key(keysym), Session::Gui(gui)) => gui.press_key(keysym)?,
+            (Step::Action(name), Session::Gui(gui)) => gui.run_action(name, input_follows)?,
+            (Step::Key(combo), Session::Gui(gui)) => gui.press_key(combo)?,
+            (Step::Type(text), Session::Gui(gui)) => gui.type_text(text)?,
+            (Step::Window(title), Session::Gui(gui)) => gui.wait_window(title)?,
+            (Step::Click { name, role, right }, Session::Gui(gui)) => {
+                gui.click(name, role, right)?
+            }
+            (Step::ClickCanvas, Session::Gui(gui)) => gui.click_canvas()?,
+            (Step::Fill { label, text }, Session::Gui(gui)) => gui.fill(label, text)?,
+            (Step::Check { name, value }, Session::Gui(gui)) => gui.check(name, value)?,
+            (Step::Choose { label, item }, Session::Gui(gui)) => gui.choose(label, item)?,
+            (Step::Menu(path), Session::Gui(gui)) => gui.menu(&path)?,
+            (Step::Clipboard(file), Session::Gui(gui)) => {
+                let path = dir.join(file);
+                let text = fs::read_to_string(&path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                gui.set_clipboard(&text)?;
+            }
             (_, Session::Headless(_)) => bail!("the headless server can't run {step}"),
         }
+    }
+    if let Session::Gui(gui) = &mut session {
+        gui.settle()?;
     }
     let api = session.api();
     let (after, after_file) = match edit.compare {

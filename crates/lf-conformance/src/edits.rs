@@ -45,8 +45,8 @@ pub struct EditPair {
 pub enum Driver {
     /// `kicad-cli api-server`: protobuf requests only.
     Headless,
-    /// The board editor under Xvfb, with the API on: requests, `select`, `action` and `key`
-    /// steps.
+    /// The board editor under Xvfb, with the API on: requests, `select` and `action` steps,
+    /// and the steps that give the editor input as a person would (keys, clicks, menus).
     Gui,
 }
 
@@ -102,51 +102,167 @@ pub enum Step<'a> {
     Select(Vec<&'a str>),
     /// `{ action = "pcbnew.InteractiveEdit.rotateCcw" }`: the editor runs this action.
     Action(&'a str),
-    /// `{ key = "Return" }`: a key pressed on the editor's display, by its X keysym name. An
-    /// action just before it may leave a tool running, such as duplicate's move, for the key to
-    /// end.
+    /// `{ key = "shift+r" }`: a key pressed on the editor's display, by its X keysym name, with
+    /// any of the modifiers `ctrl`, `shift` and `alt` held. An action just before it may leave a
+    /// tool running, such as duplicate's move, for the key to end.
     Key(&'a str),
+    /// `{ type = "2.54" }`: text typed on the editor's display, into whatever has the focus.
+    Type(&'a str),
+    /// `{ window = "Move Item" }`: waits for the editor to show a window whose title holds
+    /// this, and looks for the widgets of the steps after it there first.
+    Window(&'a str),
+    /// `{ click = "OK" }`: clicks the widget with this name, such as a button's label. `role`
+    /// narrows it to one kind of widget (`push button`, `menu item`, `table cell`...), and
+    /// `button = "right"` clicks with the right button.
+    Click {
+        name: &'a str,
+        role: Option<&'a str>,
+        right: bool,
+    },
+    /// `{ click_canvas = true }`: clicks the middle of the editor's canvas.
+    ClickCanvas,
+    /// `{ fill = "Move X:", text = "2.54" }`: replaces the text of the first text box after the
+    /// widget with this name (its label) with `text`.
+    Fill { label: &'a str, text: &'a str },
+    /// `{ check = "Use polar coordinates", value = false }`: ticks or unticks a check box, or
+    /// selects a radio button (`value = true`).
+    Check { name: &'a str, value: bool },
+    /// `{ choose = "Track width:", item = "..." }`: picks `item` in the first drop-down list
+    /// after the widget with this name (its label).
+    Choose { label: &'a str, item: &'a str },
+    /// `{ menu = ["Edit", "Edit Track & Via Properties..."] }`: a menu bar item, then each item
+    /// of the menus it opens.
+    Menu(Vec<&'a str>),
+    /// `{ clipboard = "clip.txt" }`: the text of this file, beside `edit.toml`, goes on the
+    /// display's clipboard for the editor to paste.
+    Clipboard(&'a str),
     /// A protobuf request, with its `"@type"`.
     Request(&'a Value),
 }
 
 impl<'a> Step<'a> {
     pub fn of(step: &'a Value) -> anyhow::Result<Step<'a>> {
-        let keys = step.as_object().map(|o| o.len()).unwrap_or(0);
-        if let Some(ids) = step.get("select") {
-            let ids = ids
-                .as_array()
-                .filter(|ids| !ids.is_empty())
-                .context("`select` is a list of UUIDs")?
+        let object = step.as_object();
+        // The step's keys must be `main` and those of `extra` only.
+        let only = |main: &str, extra: &[&str]| -> anyhow::Result<()> {
+            let stray: Vec<&String> = object
+                .into_iter()
+                .flatten()
+                .map(|(k, _)| k)
+                .filter(|k| k.as_str() != main && !extra.contains(&k.as_str()))
+                .collect();
+            if !stray.is_empty() {
+                bail!("a `{main}` step has no key {stray:?}: {step}");
+            }
+            Ok(())
+        };
+        let string = |key: &str, what: &str| -> anyhow::Result<&'a str> {
+            step.get(key)
+                .and_then(Value::as_str)
+                .with_context(|| format!("`{key}` is {what}: {step}"))
+        };
+        let names = |key: &str, what: &str| -> anyhow::Result<Vec<&'a str>> {
+            step.get(key)
+                .and_then(Value::as_array)
+                .filter(|v| !v.is_empty())
+                .with_context(|| format!("`{key}` is a list of {what}: {step}"))?
                 .iter()
-                .map(|id| id.as_str().context("`select` is a list of UUIDs"))
-                .collect::<anyhow::Result<_>>()?;
-            if keys != 1 {
-                bail!("a `select` step has no other keys: {step}");
-            }
-            Ok(Step::Select(ids))
-        } else if let Some(action) = step.get("action") {
-            let action = action.as_str().context("`action` is an action's name")?;
-            if keys != 1 {
-                bail!("an `action` step has no other keys: {step}");
-            }
-            Ok(Step::Action(action))
-        } else if let Some(key) = step.get("key") {
-            let key = key
-                .as_str()
-                .context("`key` is an X keysym name, such as \"Return\"")?;
-            if keys != 1 {
-                bail!("a `key` step has no other keys: {step}");
-            }
-            Ok(Step::Key(key))
-        } else if step.get("@type").and_then(Value::as_str).is_some() {
+                .map(|v| {
+                    v.as_str()
+                        .with_context(|| format!("`{key}` is a list of {what}"))
+                })
+                .collect()
+        };
+        let has = |key: &str| step.get(key).is_some();
+        // A request's own fields may share a step's key, such as `type`.
+        if step.get("@type").and_then(Value::as_str).is_some() {
             Ok(Step::Request(step))
+        } else if has("select") {
+            only("select", &[])?;
+            Ok(Step::Select(names("select", "UUIDs")?))
+        } else if has("action") {
+            only("action", &[])?;
+            Ok(Step::Action(string("action", "an action's name")?))
+        } else if has("key") {
+            only("key", &[])?;
+            Ok(Step::Key(string(
+                "key",
+                "an X keysym name with any modifiers, such as \"shift+r\"",
+            )?))
+        } else if has("type") {
+            only("type", &[])?;
+            Ok(Step::Type(string("type", "the text to type")?))
+        } else if has("window") {
+            only("window", &[])?;
+            Ok(Step::Window(string("window", "part of a window's title")?))
+        } else if has("click") {
+            only("click", &["role", "button"])?;
+            let right = match step.get("button").map(Value::as_str) {
+                None | Some(Some("left")) => false,
+                Some(Some("right")) => true,
+                Some(_) => bail!("`button` is \"left\" or \"right\": {step}"),
+            };
+            let role = match step.get("role") {
+                None => None,
+                Some(_) => Some(string("role", "a widget's role")?),
+            };
+            Ok(Step::Click {
+                name: string("click", "a widget's name")?,
+                role,
+                right,
+            })
+        } else if has("click_canvas") {
+            only("click_canvas", &[])?;
+            if step.get("click_canvas") != Some(&Value::Bool(true)) {
+                bail!("`click_canvas` is true: {step}");
+            }
+            Ok(Step::ClickCanvas)
+        } else if has("fill") {
+            only("fill", &["text"])?;
+            Ok(Step::Fill {
+                label: string("fill", "a label's text")?,
+                text: string("text", "the text to fill in")?,
+            })
+        } else if has("check") {
+            only("check", &["value"])?;
+            Ok(Step::Check {
+                name: string("check", "a check box's or radio button's label")?,
+                value: step
+                    .get("value")
+                    .and_then(Value::as_bool)
+                    .with_context(|| format!("`value` is true or false: {step}"))?,
+            })
+        } else if has("choose") {
+            only("choose", &["item"])?;
+            Ok(Step::Choose {
+                label: string("choose", "a label's text")?,
+                item: string("item", "the item to pick")?,
+            })
+        } else if has("menu") {
+            only("menu", &[])?;
+            Ok(Step::Menu(names("menu", "menu items")?))
+        } else if has("clipboard") {
+            only("clipboard", &[])?;
+            Ok(Step::Clipboard(string(
+                "clipboard",
+                "a file beside edit.toml",
+            )?))
         } else {
             bail!(
-                "a kicad step is a `select`, an `action`, a `key` or a request with an \"@type\": \
-                 {step}"
+                "a kicad step is a request with an \"@type\", or one of `select`, `action`, \
+                 `key`, `type`, `window`, `click`, `click_canvas`, `fill`, `check`, `choose`, \
+                 `menu` and `clipboard`: {step}"
             )
         }
+    }
+
+    /// Whether the step edits through the board editor itself (an action, or input a person
+    /// would give it), rather than through the API.
+    pub fn is_editor_input(&self) -> bool {
+        !matches!(
+            self,
+            Step::Select(_) | Step::Request(_) | Step::Window(_) | Step::Clipboard(_)
+        )
     }
 }
 
@@ -267,6 +383,7 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     let mut last = Value::Null;
     let open = serde_json::json!({"command": "open_board", "path": "before.kicad_pcb"});
     for (step, command) in std::iter::once(&open).chain(&pair.leadframe).enumerate() {
+        let command = &inline_files(dir, command).map_err(|e| mismatch(format!("{e:#}")))?;
         let envelope: Envelope = serde_json::from_value(command.clone())
             .map_err(|e| mismatch(format!("command {step} ({command}): {e}")))?;
         (last, _) = workspace
@@ -300,6 +417,37 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
         ))),
         _ => Ok(()),
     }
+}
+
+/// `command` with each table that is only `{ file = "<name>" }` replaced by the text of that
+/// file, a path from the pair's directory `dir`: a long text, such as what a paste is given,
+/// lives in a file of its own, which a `clipboard` step can share.
+pub fn inline_files(dir: &Path, command: &Value) -> anyhow::Result<Value> {
+    Ok(match command {
+        Value::Object(fields) => {
+            if let (1, Some(Value::String(name))) = (fields.len(), fields.get("file")) {
+                let path = dir.join(name);
+                Value::String(
+                    fs::read_to_string(&path)
+                        .with_context(|| format!("reading {}", path.display()))?,
+                )
+            } else {
+                Value::Object(
+                    fields
+                        .iter()
+                        .map(|(k, v)| Ok((k.clone(), inline_files(dir, v)?)))
+                        .collect::<anyhow::Result<_>>()?,
+                )
+            }
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| inline_files(dir, v))
+                .collect::<anyhow::Result<_>>()?,
+        ),
+        other => other.clone(),
+    })
 }
 
 /// Compares KiCad's copied text with Leadframe's, naming the first line that differs.
@@ -397,7 +545,43 @@ mod tests {
             Step::Action("pcbnew.InteractiveEdit.rotateCcw")
         );
         assert_eq!(Step::of(&request).unwrap(), Step::Request(&request));
+        let typed = serde_json::json!({"@type": "x", "type": "DOCTYPE_PCB"});
+        assert_eq!(Step::of(&typed).unwrap(), Step::Request(&typed));
+        let click = serde_json::json!({"click": "Rename", "role": "menu item", "button": "right"});
+        assert_eq!(
+            Step::of(&click).unwrap(),
+            Step::Click {
+                name: "Rename",
+                role: Some("menu item"),
+                right: true
+            }
+        );
+        let fill = serde_json::json!({"fill": "Move X:", "text": "2.54"});
+        assert_eq!(
+            Step::of(&fill).unwrap(),
+            Step::Fill {
+                label: "Move X:",
+                text: "2.54"
+            }
+        );
+        let check = serde_json::json!({"check": "Pads", "value": false});
+        assert_eq!(
+            Step::of(&check).unwrap(),
+            Step::Check {
+                name: "Pads",
+                value: false
+            }
+        );
+        let menu = serde_json::json!({"menu": ["Edit", "Paste"]});
+        assert_eq!(Step::of(&menu).unwrap(), Step::Menu(vec!["Edit", "Paste"]));
+        assert!(!Step::of(&select).unwrap().is_editor_input());
+        assert!(Step::of(&menu).unwrap().is_editor_input());
         for bad in [
+            serde_json::json!({"click": "OK", "text": "x"}),
+            serde_json::json!({"click": "OK", "button": "middle"}),
+            serde_json::json!({"check": "Pads"}),
+            serde_json::json!({"click_canvas": false}),
+            serde_json::json!({"menu": []}),
             serde_json::json!({"select": []}),
             serde_json::json!({"select": ["a"], "action": "b"}),
             serde_json::json!({"key": "Return", "action": "b"}),
@@ -427,6 +611,27 @@ mod tests {
             err.contains("line 2") && err.contains("\nb\n") && err.contains("\nc"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn file_tables_are_replaced_by_the_file() {
+        let dir = crate::scratch::scratch_dir("edits-inline-files");
+        fs::write(dir.join("clip.txt"), "(footprint)\n").unwrap();
+        let command = serde_json::json!({
+            "command": "paste",
+            "text": {"file": "clip.txt"},
+            "at": {"file": "clip.txt", "x": 1},
+        });
+        assert_eq!(
+            inline_files(&dir, &command).unwrap(),
+            serde_json::json!({
+                "command": "paste",
+                "text": "(footprint)\n",
+                "at": {"file": "clip.txt", "x": 1},
+            })
+        );
+        let missing = serde_json::json!({"text": {"file": "none.txt"}});
+        assert!(inline_files(&dir, &missing).is_err());
     }
 
     #[test]

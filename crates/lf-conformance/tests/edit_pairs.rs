@@ -53,8 +53,9 @@ fn a_wrong_after_fails() {
     );
 }
 
-/// The GUI pairs that edit the board but name no `action` step: a GUI pair exists to run one of
-/// the board editor's actions, which the headless server refuses.
+/// The GUI pairs that edit the board but give the editor no action or input of its own (a key,
+/// a click, a menu): a GUI pair exists to edit through the board editor, which the headless
+/// server can't.
 fn without_actions(pairs: &[EditPair]) -> Vec<String> {
     pairs
         .iter()
@@ -62,14 +63,14 @@ fn without_actions(pairs: &[EditPair]) -> Vec<String> {
         .filter(|p| {
             !p.kicad
                 .iter()
-                .any(|step| matches!(Step::of(step), Ok(Step::Action(_))))
+                .any(|step| Step::of(step).is_ok_and(|s| s.is_editor_input()))
         })
         .map(|p| p.name.clone())
         .collect()
 }
 
 #[test]
-fn gui_pairs_name_their_actions() {
+fn gui_pairs_edit_through_the_editor() {
     let corpus = workspace_root().join("corpus");
     let pairs = load_pairs(&corpus).expect("corpus/edits");
     assert!(
@@ -79,7 +80,7 @@ fn gui_pairs_name_their_actions() {
     let missing = without_actions(&pairs);
     assert!(
         missing.is_empty(),
-        "GUI pair(s) with no `action` step: {missing:?}"
+        "GUI pair(s) with no action or input step: {missing:?}"
     );
 
     // The check itself: a GUI pair that only selects is caught.
@@ -89,6 +90,6 @@ fn gui_pairs_name_their_actions() {
         .cloned()
         .unwrap();
     pair.kicad
-        .retain(|step| !matches!(Step::of(step), Ok(Step::Action(_))));
+        .retain(|step| !Step::of(step).is_ok_and(|s| s.is_editor_input()));
     assert_eq!(without_actions(&[pair.clone()]), [pair.name]);
 }

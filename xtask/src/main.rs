@@ -4,6 +4,7 @@
 
 //! `cargo xtask`: the entry point for codegen, the corpus and oracle runs.
 
+mod a11y;
 mod census;
 mod connectivity_check;
 mod corpus;
@@ -56,6 +57,8 @@ fn main() -> ExitCode {
             let args: Vec<String> = std::env::args().skip(2).collect();
             report("kicad-refs", kicad_refs::run(root, &args))
         }
+        // Run by kicad-refs itself, once per look at the board editor's widgets.
+        Some("kicad-gui-a11y") => report("kicad-gui-a11y", a11y::print_windows()),
         Some("schema") => report("schema", schema::run(root)),
         Some("ts-types") => report("ts-types", ts_types::run(root)),
         _ => {
