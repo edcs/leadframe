@@ -306,6 +306,12 @@
       "name": "place_footprint",
       "result": "results/place_footprint_result.json",
       "schema": "commands/place_footprint.json"
+    },
+    {
+      "description": "Replace footprints with their library footprints, as KiCad's Update Footprints from Library (`mode` `\"update\"`) and Change Footprints (`\"change\"`, to `new_lib_id`) do. Pads keep their nets where they match, the footprint keeps its UUID, reference and place, and the `reset_*` options say what else comes from the library. A footprint whose library footprint isn't found is listed `not_found` and the rest go ahead. Errors: `invalid_argument`, `not_found`, `unsupported`, `revision_mismatch`.",
+      "name": "exchange_footprints",
+      "result": "results/exchange_report.json",
+      "schema": "commands/exchange_footprints.json"
     }
   ],
   "envelope": "envelope.json",

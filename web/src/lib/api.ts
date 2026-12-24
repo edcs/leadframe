@@ -627,6 +627,60 @@ export type BatchStep = {
    * Y in millimetres, in the request's frame.
    */
   y: number;
+} | {
+  command: "exchange_footprints";
+  /**
+   * Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`.
+   */
+  match: FootprintMatch;
+  /**
+   * Shift and turn each footprint so its pads stay where they were. Default true.
+   */
+  match_pad_positions?: boolean | null;
+  /**
+   * `"update"` (Update Footprints from Library) or `"change"` (Change Footprints).
+   */
+  mode: string;
+  /**
+   * The library footprint (`Library:Name`) to change to. Required in `"change"` mode and refused in `"update"` mode.
+   */
+  new_lib_id?: string | null;
+  /**
+   * Delete text and fields the library footprint hasn't got. Default false.
+   */
+  remove_extra_text?: boolean | null;
+  /**
+   * Take 3D models from the library. Default true.
+   */
+  reset_3d_models?: boolean | null;
+  /**
+   * Take clearance and zone connection overrides from the library. Default true.
+   */
+  reset_clearance_overrides?: boolean | null;
+  /**
+   * Take the footprint type and the exclusions from the library. Default false to update, true to change.
+   */
+  reset_fabrication_attributes?: boolean | null;
+  /**
+   * Take text content from the library. Default false to update, true to change.
+   */
+  reset_text_content?: boolean | null;
+  /**
+   * Take text sizes and styles from the library. Default false to update, true to change.
+   */
+  reset_text_effects?: boolean | null;
+  /**
+   * Take text layers and visibility from the library. Default false to update, true to change.
+   */
+  reset_text_layers?: boolean | null;
+  /**
+   * Take text positions from the library. Default false to update, true to change.
+   */
+  reset_text_positions?: boolean | null;
+  /**
+   * Take the scale from the library. Default false to update, true to change.
+   */
+  reset_transform?: boolean | null;
 };
 
 /**
@@ -989,7 +1043,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -2108,6 +2162,60 @@ export type Envelope = ({
    * The anchor's Y in millimetres, in the request's frame.
    */
   y: number;
+} | {
+  command: "exchange_footprints";
+  /**
+   * Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`.
+   */
+  match: FootprintMatch;
+  /**
+   * Shift and turn each footprint so its pads stay where they were. Default true.
+   */
+  match_pad_positions?: boolean | null;
+  /**
+   * `"update"` (Update Footprints from Library) or `"change"` (Change Footprints).
+   */
+  mode: string;
+  /**
+   * The library footprint (`Library:Name`) to change to. Required in `"change"` mode and refused in `"update"` mode.
+   */
+  new_lib_id?: string | null;
+  /**
+   * Delete text and fields the library footprint hasn't got. Default false.
+   */
+  remove_extra_text?: boolean | null;
+  /**
+   * Take 3D models from the library. Default true.
+   */
+  reset_3d_models?: boolean | null;
+  /**
+   * Take clearance and zone connection overrides from the library. Default true.
+   */
+  reset_clearance_overrides?: boolean | null;
+  /**
+   * Take the footprint type and the exclusions from the library. Default false to update, true to change.
+   */
+  reset_fabrication_attributes?: boolean | null;
+  /**
+   * Take text content from the library. Default false to update, true to change.
+   */
+  reset_text_content?: boolean | null;
+  /**
+   * Take text sizes and styles from the library. Default false to update, true to change.
+   */
+  reset_text_effects?: boolean | null;
+  /**
+   * Take text layers and visibility from the library. Default false to update, true to change.
+   */
+  reset_text_layers?: boolean | null;
+  /**
+   * Take text positions from the library. Default false to update, true to change.
+   */
+  reset_text_positions?: boolean | null;
+  /**
+   * Take the scale from the library. Default false to update, true to change.
+   */
+  reset_transform?: boolean | null;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -2127,6 +2235,123 @@ export type Envelope = ({
  * Why a command was refused. A refused command changes nothing.
  */
 export type ErrorCode = "revision_mismatch" | "not_found" | "ambiguous_ref" | "ambiguous_board" | "batch_failed" | "save_conflict" | "lossy_save" | "io" | "unsupported" | "invalid_argument" | "nothing_to_undo" | "nothing_to_redo" | "internal";
+
+/**
+ * Replace footprints with their library footprints, as KiCad's Update Footprints from Library (`mode` `"update"`) and Change Footprints (`"change"`, to `new_lib_id`) do. Pads keep their nets where they match, the footprint keeps its UUID, reference and place, and the `reset_*` options say what else comes from the library. A footprint whose library footprint isn't found is listed `not_found` and the rest go ahead. Errors: `invalid_argument`, `not_found`, `unsupported`, `revision_mismatch`.
+ */
+export type ExchangeFootprintsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "exchange_footprints";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`.
+   */
+  match: FootprintMatch;
+  /**
+   * Shift and turn each footprint so its pads stay where they were. Default true.
+   */
+  match_pad_positions?: boolean | null;
+  /**
+   * `"update"` (Update Footprints from Library) or `"change"` (Change Footprints).
+   */
+  mode: string;
+  /**
+   * The library footprint (`Library:Name`) to change to. Required in `"change"` mode and refused in `"update"` mode.
+   */
+  new_lib_id?: string | null;
+  /**
+   * Delete text and fields the library footprint hasn't got. Default false.
+   */
+  remove_extra_text?: boolean | null;
+  /**
+   * Take 3D models from the library. Default true.
+   */
+  reset_3d_models?: boolean | null;
+  /**
+   * Take clearance and zone connection overrides from the library. Default true.
+   */
+  reset_clearance_overrides?: boolean | null;
+  /**
+   * Take the footprint type and the exclusions from the library. Default false to update, true to change.
+   */
+  reset_fabrication_attributes?: boolean | null;
+  /**
+   * Take text content from the library. Default false to update, true to change.
+   */
+  reset_text_content?: boolean | null;
+  /**
+   * Take text sizes and styles from the library. Default false to update, true to change.
+   */
+  reset_text_effects?: boolean | null;
+  /**
+   * Take text layers and visibility from the library. Default false to update, true to change.
+   */
+  reset_text_layers?: boolean | null;
+  /**
+   * Take text positions from the library. Default false to update, true to change.
+   */
+  reset_text_positions?: boolean | null;
+  /**
+   * Take the scale from the library. Default false to update, true to change.
+   */
+  reset_transform?: boolean | null;
+};
+
+/**
+ * The result of `exchange_footprints`.
+ */
+export type ExchangeReport = {
+  /**
+   * The footprints taken, the board's last first, as KiCad goes through them.
+   */
+  footprints: ExchangedFootprint[];
+  /**
+   * The board's revision afterwards: the same as before when nothing changed.
+   */
+  revision: number;
+};
+
+/**
+ * What `exchange_footprints` did to one footprint.
+ */
+export type ExchangeStatus = "updated" | "unchanged" | "not_found";
+
+/**
+ * One footprint `exchange_footprints` took.
+ */
+export type ExchangedFootprint = {
+  /**
+   * The library link it had.
+   */
+  from: string;
+  /**
+   * The footprint's UUID, which the new footprint keeps.
+   */
+  id: string;
+  /**
+   * In `"update"` mode, the pads the update moved, added or removed.
+   */
+  pads?: PadChanges | null;
+  /**
+   * Its reference designator.
+   */
+  reference: string;
+  /**
+   * Whether it was shifted or turned to keep its pads in place.
+   */
+  shifted: boolean;
+  status: ExchangeStatus;
+  /**
+   * The library link it has now, or would have had.
+   */
+  to: string;
+};
 
 /**
  * A footprint field.
@@ -2283,6 +2508,32 @@ export type FootprintList = {
    */
   frame?: Frame | null;
   revision: number;
+};
+
+/**
+ * Which footprints `exchange_footprints` takes, as the dialog's choices: give exactly one.
+ */
+export type FootprintMatch = {
+  /**
+   * `true`: every footprint on the board.
+   */
+  all?: boolean | null;
+  /**
+   * These footprints: UUIDs or references.
+   */
+  ids?: string[] | null;
+  /**
+   * Footprints with this library link, `Library:Name`.
+   */
+  lib_id?: string | null;
+  /**
+   * Footprints whose reference matches this pattern (`*` and `?`, case ignored).
+   */
+  reference?: string | null;
+  /**
+   * Footprints whose value matches this pattern (`*` and `?`, case ignored).
+   */
+  value?: string | null;
 };
 
 /**
@@ -3596,6 +3847,15 @@ export type OverlayShape = {
    */
   label?: string | null;
   type: "point";
+};
+
+/**
+ * The pads an update moves, adds or removes, compared in the library frame.
+ */
+export type PadChanges = {
+  added: number;
+  moved: number;
+  removed: number;
 };
 
 /**

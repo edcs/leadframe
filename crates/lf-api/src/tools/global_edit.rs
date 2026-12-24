@@ -822,7 +822,7 @@ fn read_graphic_action(
 
 /// `WildCompareString( pattern, string, false )`: `*` matches any run, `?` any one character,
 /// case ignored.
-fn wild_compare(pattern: &str, string: &str) -> bool {
+pub(crate) fn wild_compare(pattern: &str, string: &str) -> bool {
     let wild: Vec<char> = pattern.to_uppercase().chars().collect();
     let text: Vec<char> = string.to_uppercase().chars().collect();
     let (mut w, mut s) = (0, 0);
@@ -859,7 +859,7 @@ fn wild_compare(pattern: &str, string: &str) -> bool {
 }
 
 /// A footprint's reference.
-fn reference_of(board: &Board, fp: &Footprint) -> String {
+pub(crate) fn reference_of(board: &Board, fp: &Footprint) -> String {
     fp.fields
         .iter()
         .find_map(|id| match board.item(id) {

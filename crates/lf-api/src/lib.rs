@@ -25,10 +25,10 @@ pub mod tools;
 pub mod view;
 
 pub use command::{
-    About, BatchStep, Command, Envelope, FRAME_COMMANDS, GraphicEdit, GraphicFilter, GraphicValues,
-    HighContrast, Highlight, LayerDefaultValues, MAX_BATCH_STEPS, MAX_OVERLAY_SHAPES, MeasureEnd,
-    NetClassValues, NewItem, OverlayColor, OverlayShape, TrackEdit, TrackFilter, TrackValues,
-    ZoneDisplay,
+    About, BatchStep, Command, Envelope, FRAME_COMMANDS, FootprintMatch, GraphicEdit,
+    GraphicFilter, GraphicValues, HighContrast, Highlight, LayerDefaultValues, MAX_BATCH_STEPS,
+    MAX_OVERLAY_SHAPES, MeasureEnd, NetClassValues, NewItem, OverlayColor, OverlayShape, TrackEdit,
+    TrackFilter, TrackValues, ZoneDisplay,
 };
 pub use dispatch::{Outcome, Workspace, board_info, locate_board, resolve, resolve_footprint};
 pub use document::Document;

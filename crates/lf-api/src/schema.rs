@@ -15,10 +15,10 @@ use crate::error::ApiError;
 use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangeTrackLayerResult,
     ChangeTrackWidthResult, CleanupTracksAndViasResult, ConnectedList, CopyItemsResult,
-    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
-    FootprintSearch, FoundItems, GroupItemsResult, ItemDetail, LibraryFootprint, LibraryList,
-    Measured, MirrorItemsResult, Mutation, NetList, OpenBoards, OutlineResult, PasteResult,
-    PlaceFootprintResult, PropertyList, RemoveUnusedPadsResult, RenderedPng, Saved,
+    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, ExchangeReport,
+    FootprintList, FootprintSearch, FoundItems, GroupItemsResult, ItemDetail, LibraryFootprint,
+    LibraryList, Measured, MirrorItemsResult, Mutation, NetList, OpenBoards, OutlineResult,
+    PasteResult, PlaceFootprintResult, PropertyList, RemoveUnusedPadsResult, RenderedPng, Saved,
     SetPropertiesResult, UnconnectedList,
 };
 
@@ -77,6 +77,7 @@ fn result_of(command: &str) -> Option<&'static str> {
         "get_library_footprint" => "library_footprint",
         "search_footprints" => "footprint_search",
         "place_footprint" => "place_footprint_result",
+        "exchange_footprints" => "exchange_report",
         _ => return None,
     })
 }
@@ -229,6 +230,7 @@ pub fn results() -> Vec<(&'static str, Value)> {
             "place_footprint_result",
             schema_value::<PlaceFootprintResult>(),
         ),
+        ("exchange_report", schema_value::<ExchangeReport>()),
         ("mirror_items_result", schema_value::<MirrorItemsResult>()),
         (
             "duplicate_items_result",
@@ -372,7 +374,8 @@ mod tests {
                 "list_libraries",
                 "get_library_footprint",
                 "search_footprints",
-                "place_footprint"
+                "place_footprint",
+                "exchange_footprints"
             ]
         );
         for c in &commands {

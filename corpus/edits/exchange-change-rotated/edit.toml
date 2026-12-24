@@ -1,0 +1,48 @@
+# R3, turned 90°, changed to the stock R_0805_2012Metric (Edit > Change Footprints) with "Match
+# pad positions" ticked. R3 is R_0603_1608Metric with pad 2 moved 0.1 mm out, so the new pads'
+# mean offset is 0.05 mm along the footprint's X, which turns with it and moves the anchor
+# 0.05 mm up the board. R3's top silkscreen line lies where the new footprint's will, so the
+# lines pair up one way only. The source, corpus/edits/exchange-rotated.kicad_pcb, is the
+# place-footprint pair's footprint turned by hand and saved by KiCad.
+source = "corpus/edits/exchange-rotated.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+menu = ["Edit", "Change Footprints..."]
+
+[[kicad]]
+window = "Change Footprints"
+
+[[kicad]]
+check = "Change footprints matching reference designator:"
+value = true
+
+[[kicad]]
+fill = "Change footprints matching reference designator:"
+text = "R3"
+
+[[kicad]]
+fill = "New footprint library id:"
+text = "Resistor_SMD:R_0805_2012Metric"
+
+[[kicad]]
+check = "Match pad positions"
+value = true
+
+[[kicad]]
+click = "Change"
+
+[[kicad]]
+click = "Close"
+
+[[kicad]]
+window_gone = "Change Footprints"
+
+[[leadframe]]
+command = "exchange_footprints"
+mode = "change"
+match = { reference = "R3" }
+new_lib_id = "Resistor_SMD:R_0805_2012Metric"
+match_pad_positions = true

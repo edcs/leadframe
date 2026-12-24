@@ -171,6 +171,19 @@ project sets Board Setup's "Apply defaults to footprints" for fields, text and s
 replays with that project (`project = true`). The replay reads the libraries the harness's KiCad
 reads, as the search pairs do, and skips these pairs where the stock library isn't installed.
 
+## Exchange pairs
+
+The `exchange-*` pairs open `exchange.kicad_pcb`: two copies of the stock R_0603_1608Metric and
+one of SOIC-8, taken from the place pairs' boards, given references, values and nets, and edited
+by hand to drift from the library, then saved by KiCad. `exchange-update-all` and
+`exchange-update-reference` run Tools > Update Footprints from Library, and `exchange-change`
+runs Edit > Change Footprints. KiCad pairs a new footprint's items with the old ones by how alike
+they are, and two equally alike pairs go by pointer order, which no replay can follow, so each
+drift leaves one best pairing: R1's top silkscreen line sits where R_0805_2012Metric has its own
+rather than both lines moving. A changed item keeps its UUID and an unpaired one gets a new
+one, so the pairs use `new_ids = "in_order"`. `exchange-change-rotated` opens `exchange-rotated.kicad_pcb`, one R_0603_1608Metric turned 90°, and checks that the pad-position shift turns with the footprint. The replay reads the libraries the harness's KiCad
+reads, as the place pairs do.
+
 ## Search pairs
 
 A `compare = "search"` pair checks `search_footprints` against KiCad's footprint chooser. The

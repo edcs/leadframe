@@ -97,6 +97,7 @@ const KINDS: &[&str] = &[
     "rename_net",
     "delete_net",
     "place_footprint",
+    "exchange_footprints",
 ];
 
 /// Kinds a batch may hold, as `v0.md` lists them.
@@ -126,6 +127,7 @@ const BATCHABLE: &[&str] = &[
     "rename_net",
     "delete_net",
     "place_footprint",
+    "exchange_footprints",
 ];
 
 /// The footprints `place_footprint` places, from the fixture libraries of `lf-api`'s tests,
@@ -571,6 +573,27 @@ impl Run<'_> {
                 }
                 if n.one_in(3) {
                     c["reference"] = json!(format!("R{}", 900 + n.below(100)));
+                }
+                c
+            }
+            "exchange_footprints" => {
+                let ids = n.some(&items.footprints, 1, 2);
+                let mut c = if n.one_in(3) {
+                    json!({"command": "exchange_footprints", "mode": "update",
+                           "match": {"ids": ids}})
+                } else {
+                    let (library, name) = n.pick(PLACEABLE)?;
+                    json!({"command": "exchange_footprints", "mode": "change",
+                           "match": {"ids": ids}, "new_lib_id": format!("{library}:{name}")})
+                };
+                for option in [
+                    "match_pad_positions",
+                    "reset_text_positions",
+                    "remove_extra_text",
+                ] {
+                    if n.one_in(3) {
+                        c[option] = json!(n.one_in(2));
+                    }
                 }
                 c
             }

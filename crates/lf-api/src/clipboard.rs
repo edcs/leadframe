@@ -459,7 +459,7 @@ fn reannotate_duplicates(board: &Board, changes: &mut [Change]) {
 }
 
 /// `StrNumCmp` with `CMP_T::IGNORE_CASE`.
-fn str_num_cmp_no_case(a: &str, b: &str) -> Ordering {
+pub(crate) fn str_num_cmp_no_case(a: &str, b: &str) -> Ordering {
     lf_pcb_io::str_num_cmp(&a.to_uppercase(), &b.to_uppercase())
 }
 

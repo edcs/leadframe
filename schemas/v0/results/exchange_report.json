@@ -1,0 +1,121 @@
+{
+  "$defs": {
+    "ExchangeStatus": {
+      "description": "What `exchange_footprints` did to one footprint.",
+      "oneOf": [
+        {
+          "const": "updated",
+          "description": "Replaced, and different from what it was.",
+          "type": "string"
+        },
+        {
+          "const": "unchanged",
+          "description": "Replaced by a library footprint it already matched.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "Its library footprint wasn't found; it was left as it was.",
+          "type": "string"
+        }
+      ]
+    },
+    "ExchangedFootprint": {
+      "description": "One footprint `exchange_footprints` took.",
+      "properties": {
+        "from": {
+          "description": "The library link it had.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The footprint's UUID, which the new footprint keeps.",
+          "type": "string"
+        },
+        "pads": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PadChanges"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "In `\"update\"` mode, the pads the update moved, added or removed."
+        },
+        "reference": {
+          "description": "Its reference designator.",
+          "type": "string"
+        },
+        "shifted": {
+          "description": "Whether it was shifted or turned to keep its pads in place.",
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/ExchangeStatus"
+        },
+        "to": {
+          "description": "The library link it has now, or would have had.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "reference",
+        "from",
+        "to",
+        "status",
+        "shifted"
+      ],
+      "type": "object"
+    },
+    "PadChanges": {
+      "description": "The pads an update moves, adds or removes, compared in the library frame.",
+      "properties": {
+        "added": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "moved": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "moved",
+        "added",
+        "removed"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `exchange_footprints`.",
+  "properties": {
+    "footprints": {
+      "description": "The footprints taken, the board's last first, as KiCad goes through them.",
+      "items": {
+        "$ref": "#/$defs/ExchangedFootprint"
+      },
+      "type": "array"
+    },
+    "revision": {
+      "description": "The board's revision afterwards: the same as before when nothing changed.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "footprints",
+    "revision"
+  ],
+  "title": "ExchangeReport",
+  "type": "object"
+}

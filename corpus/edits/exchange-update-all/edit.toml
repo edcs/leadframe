@@ -1,0 +1,41 @@
+# Every footprint updated from its stock library footprint (Tools > Update Footprints from
+# Library), with the dialog as it opens: all footprints, the update defaults. The source board,
+# corpus/edits/exchange.kicad_pcb, is two copies of R_0603_1608Metric and one of SOIC-8 taken
+# from the place-footprint pairs' boards, given references, values and nets, then edited by
+# hand. R1 has its top silkscreen line where R_0805_2012Metric has its own and its reference
+# moved up, R2 has thicker silkscreen lines and its reference moved up, and U1 has pad 8 moved
+# 0.1 mm out. Each drift leaves one best pairing for KiCad's similarity matching, whose ties go
+# by pointer order. KiCad asks to confirm the pad change, and Update goes ahead.
+source = "corpus/edits/exchange.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+menu = ["Tools", "Update Footprints from Library..."]
+
+[[kicad]]
+window = "Update Footprints from Library"
+
+[[kicad]]
+click = "Update"
+
+[[kicad]]
+window = "Confirmation"
+
+[[kicad]]
+click = "Update"
+
+[[kicad]]
+window = "Update Footprints from Library"
+
+[[kicad]]
+click = "Close"
+
+[[kicad]]
+window_gone = "Update Footprints from Library"
+
+[[leadframe]]
+command = "exchange_footprints"
+mode = "update"
+match = { all = true }

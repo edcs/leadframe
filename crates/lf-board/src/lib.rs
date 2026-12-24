@@ -24,6 +24,7 @@ pub mod flashing;
 pub mod font;
 pub mod footprint;
 pub mod footprint_defaults;
+pub mod footprint_parity;
 pub mod footprint_transform;
 pub mod hit_test;
 pub mod item_box;

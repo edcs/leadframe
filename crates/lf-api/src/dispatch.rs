@@ -44,10 +44,10 @@ use crate::error::{ApiError, ErrorCode};
 use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangeTrackLayerResult,
     ChangeTrackWidthResult, ChangedItem, CleanupTracksAndViasResult, CopyItemsResult,
-    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
-    FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult,
-    Mutation, OpenBoards, OutlineResult, PasteResult, PlaceFootprintResult, RemoveUnusedPadsResult,
-    Saved, SetPropertiesResult, Short,
+    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, ExchangeReport,
+    FootprintList, FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured,
+    MirrorItemsResult, Mutation, OpenBoards, OutlineResult, PasteResult, PlaceFootprintResult,
+    RemoveUnusedPadsResult, Saved, SetPropertiesResult, Short,
 };
 use crate::tools::{
     StagedCleanup, StagedGraphicEdit, StagedNetEdit, StagedTrackChange, StagedTrackEdit,
@@ -604,6 +604,21 @@ impl Document {
                     changed: mutation.changed,
                     added: vec![staged.added.to_string()],
                     frame: mutation.frame,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::ExchangeFootprints { .. } => {
+                let staged = self.stage_exchange_footprints(&command, &at.resolved)?;
+                let (mutation, set) = self.commit(
+                    "exchange_footprints",
+                    staged.changes,
+                    Vec::new(),
+                    origin,
+                    &at,
+                )?;
+                let result = ExchangeReport {
+                    footprints: staged.footprints,
+                    revision: mutation.revision,
                 };
                 Ok((to_json(&result)?, set))
             }
@@ -1335,6 +1350,9 @@ impl Document {
                 .map(|s| (s.changes, s.nets_added)),
             Command::PlaceFootprint { .. } => self
                 .stage_place_footprint(command, &at.resolved)
+                .map(|s| (s.changes, Vec::new())),
+            Command::ExchangeFootprints { .. } => self
+                .stage_exchange_footprints(command, &at.resolved)
                 .map(|s| (s.changes, Vec::new())),
             Command::EditTracksAndVias { .. } => stage_edit_tracks_and_vias(
                 &self.board,

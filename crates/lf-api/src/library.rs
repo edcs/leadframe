@@ -77,7 +77,7 @@ impl Document {
     }
 
     /// The rows of `libraries` for this board.
-    fn library_rows(&self, libraries: &Libraries) -> Vec<ResolvedRow> {
+    pub(crate) fn library_rows(&self, libraries: &Libraries) -> Vec<ResolvedRow> {
         let no_variables = Default::default();
         let variables = self
             .project
@@ -120,7 +120,7 @@ impl Document {
     }
 
     /// The text of footprint `name` of the library `library`, as its file holds it.
-    fn library_text(&self, library: &str, name: &str) -> Result<String, ApiError> {
+    pub(crate) fn library_text(&self, library: &str, name: &str) -> Result<String, ApiError> {
         let libraries = self.libraries();
         let rows = self.library_rows(&libraries);
         let row = rows
@@ -172,31 +172,16 @@ impl Document {
 
         // `LoadFootprintFromProject`: the footprint as its file holds it, with no nets.
         let sexpr = self.library_text(library, name)?;
-        let (mut scratch, id) = read_library_footprint(&sexpr, name)?;
-        let keys: Vec<ItemId> = scratch.items().map(|(k, _)| *k).collect();
-        for key in keys {
-            scratch.edit_item(&key, clear_net);
-        }
-        let text = lf_pcb_io::item_to_sexpr_in(&scratch, &id)
-            .map_err(|e| ApiError::internal(format!("footprint '{name}': {e}")))?;
-        let node = lf_sexpr::parse(&text)
-            .map_err(|e| ApiError::internal(format!("footprint '{name}': {e}")))?;
-        let entry = Entry {
-            given: format!("{library}:{name}"),
-            source: Source::Text(node),
-            board_zone_names_only: false,
+        let lib_id = LibId {
+            nickname: library.clone(),
+            item_name: name.clone(),
         };
-        let how = Placing {
-            create_nets: false,
-            keep_paths: false,
-        };
-        let staged = stage_entries(&mut self.board, vec![entry], how, None, frame)?;
-        let fp = *staged
-            .added
+        let mut changes = self.staged_library_footprint(&sexpr, &lib_id, frame)?;
+        let fp = changes
             .first()
+            .map(|c| c.id)
             .ok_or_else(|| ApiError::internal(format!("footprint '{name}' added nothing")))?;
         let defaults = FpDefaults::of(&self.board, self.project.as_ref());
-        let mut changes = staged.changes;
         place_new(&self.board, &mut changes, |work| {
             apply_default_settings(work, fp, &defaults);
             if let Some(BoardItem::Footprint(footprint)) = work.item_mut(&fp) {
@@ -227,6 +212,37 @@ impl Document {
             Ok(())
         })?;
         Ok(StagedPlacement { changes, added: fp })
+    }
+
+    /// The footprint of a `.kicad_mod` file's text, `lib_id`, with no nets and a new UUID for
+    /// every item, staged off the board as additions: the footprint's first.
+    pub(crate) fn staged_library_footprint(
+        &mut self,
+        sexpr: &str,
+        lib_id: &LibId,
+        frame: &ResolvedFrame,
+    ) -> Result<Vec<Change>, ApiError> {
+        let name = &lib_id.item_name;
+        let (mut scratch, id) = read_library_footprint(sexpr, name)?;
+        let keys: Vec<ItemId> = scratch.items().map(|(k, _)| *k).collect();
+        for key in keys {
+            scratch.edit_item(&key, clear_net);
+        }
+        let text = lf_pcb_io::item_to_sexpr_in(&scratch, &id)
+            .map_err(|e| ApiError::internal(format!("footprint '{name}': {e}")))?;
+        let node = lf_sexpr::parse(&text)
+            .map_err(|e| ApiError::internal(format!("footprint '{name}': {e}")))?;
+        let entry = Entry {
+            given: lib_id.format(),
+            source: Source::Text(node),
+            board_zone_names_only: false,
+        };
+        let how = Placing {
+            create_nets: false,
+            keep_paths: false,
+        };
+        let staged = stage_entries(&mut self.board, vec![entry], how, None, frame)?;
+        Ok(staged.changes)
     }
 
     /// `search_footprints`: the chooser's search over the libraries this board sees, waiting
@@ -348,6 +364,16 @@ fn place_new(
     changes: &mut [Change],
     place: impl FnOnce(&mut Board) -> Result<(), BoardError>,
 ) -> Result<(), ApiError> {
+    let mut work = work_board(board, changes)?;
+    place(&mut work).map_err(|e| board_error(&e))?;
+    for change in changes.iter_mut() {
+        change.after = work.item(&change.id).cloned();
+    }
+    Ok(())
+}
+
+/// The new items, staged as `changes`, on a board of their own with `board`'s layers.
+pub(crate) fn work_board(board: &Board, changes: &[Change]) -> Result<Board, ApiError> {
     let mut work = Board::new(board.header.clone());
     work.layers = board.layers.clone();
     let owned: HashSet<ItemId> = changes
@@ -356,7 +382,7 @@ fn place_new(
         .flat_map(Board::referenced_ids)
         .collect();
     for top_level in [true, false] {
-        for change in changes.iter() {
+        for change in changes {
             let Some(item) = &change.after else { continue };
             if owned.contains(&change.id) == top_level {
                 continue;
@@ -369,11 +395,7 @@ fn place_new(
             put.map_err(|e| board_error(&e))?;
         }
     }
-    place(&mut work).map_err(|e| board_error(&e))?;
-    for change in changes.iter_mut() {
-        change.after = work.item(&change.id).cloned();
-    }
-    Ok(())
+    Ok(work)
 }
 
 /// The footprint's Reference field takes `reference`.

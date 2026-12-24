@@ -539,6 +539,54 @@ pub struct DuplicateItemsResult {
     pub frame: Option<Frame>,
 }
 
+/// What `exchange_footprints` did to one footprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExchangeStatus {
+    /// Replaced, and different from what it was.
+    Updated,
+    /// Replaced by a library footprint it already matched.
+    Unchanged,
+    /// Its library footprint wasn't found; it was left as it was.
+    NotFound,
+}
+
+/// The pads an update moves, adds or removes, compared in the library frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PadChanges {
+    pub moved: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// One footprint `exchange_footprints` took.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ExchangedFootprint {
+    /// The footprint's UUID, which the new footprint keeps.
+    pub id: String,
+    /// Its reference designator.
+    pub reference: String,
+    /// The library link it had.
+    pub from: String,
+    /// The library link it has now, or would have had.
+    pub to: String,
+    pub status: ExchangeStatus,
+    /// Whether it was shifted or turned to keep its pads in place.
+    pub shifted: bool,
+    /// In `"update"` mode, the pads the update moved, added or removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pads: Option<PadChanges>,
+}
+
+/// The result of `exchange_footprints`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ExchangeReport {
+    /// The footprints taken, the board's last first, as KiCad goes through them.
+    pub footprints: Vec<ExchangedFootprint>,
+    /// The board's revision afterwards: the same as before when nothing changed.
+    pub revision: u64,
+}
+
 /// The result of `place_footprint`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PlaceFootprintResult {

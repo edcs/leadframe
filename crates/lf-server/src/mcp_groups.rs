@@ -120,12 +120,13 @@ pub const GROUPS: &[ToolGroup] = &[
             pads, size, file text), `place_footprint` (`library`, `name`, `x`, `y`, `side`, \
             `angle`, `reference`), `exchange_footprints` and `set_library_table` (add, change \
             or remove a row; `global` for the global table). Errors: `invalid_argument`, \
-            `not_found`, `io`, `revision_mismatch`.",
+            `not_found`, `io`, `unsupported`, `revision_mismatch`.",
         actions: &[
             "list_libraries",
             "search_footprints",
             "get_library_footprint",
             "place_footprint",
+            "exchange_footprints",
         ],
     },
 ];

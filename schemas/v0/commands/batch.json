@@ -1133,8 +1133,153 @@
             "y"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `exchange_footprints` command: footprints replaced with library footprints.",
+          "properties": {
+            "command": {
+              "const": "exchange_footprints",
+              "type": "string"
+            },
+            "match": {
+              "$ref": "#/$defs/FootprintMatch",
+              "description": "Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`."
+            },
+            "match_pad_positions": {
+              "description": "Shift and turn each footprint so its pads stay where they were. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "mode": {
+              "description": "`\"update\"` (Update Footprints from Library) or `\"change\"` (Change Footprints).",
+              "type": "string"
+            },
+            "new_lib_id": {
+              "description": "The library footprint (`Library:Name`) to change to. Required in `\"change\"` mode and refused in `\"update\"` mode.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "remove_extra_text": {
+              "description": "Delete text and fields the library footprint hasn't got. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_3d_models": {
+              "description": "Take 3D models from the library. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_clearance_overrides": {
+              "description": "Take clearance and zone connection overrides from the library. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_fabrication_attributes": {
+              "description": "Take the footprint type and the exclusions from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_text_content": {
+              "description": "Take text content from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_text_effects": {
+              "description": "Take text sizes and styles from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_text_layers": {
+              "description": "Take text layers and visibility from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_text_positions": {
+              "description": "Take text positions from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_transform": {
+              "description": "Take the scale from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "mode",
+            "match"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "FootprintMatch": {
+      "additionalProperties": false,
+      "description": "Which footprints `exchange_footprints` takes, as the dialog's choices: give exactly one.",
+      "properties": {
+        "all": {
+          "description": "`true`: every footprint on the board.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ids": {
+          "description": "These footprints: UUIDs or references.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "lib_id": {
+          "description": "Footprints with this library link, `Library:Name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reference": {
+          "description": "Footprints whose reference matches this pattern (`*` and `?`, case ignored).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "Footprints whose value matches this pattern (`*` and `?`, case ignored).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "Frame": {
       "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",

@@ -482,11 +482,14 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     })?;
 
     let mut workspace = Workspace::new(dir);
-    // A search, or a footprint placed from a library, reads the libraries KiCad read.
-    let places = pair
-        .leadframe
-        .iter()
-        .any(|c| c.get("command").and_then(Value::as_str) == Some("place_footprint"));
+    // A search, or a footprint placed or exchanged from a library, reads the libraries KiCad
+    // read.
+    let places = pair.leadframe.iter().any(|c| {
+        matches!(
+            c.get("command").and_then(Value::as_str),
+            Some("place_footprint" | "exchange_footprints")
+        )
+    });
     if pair.compare == Compare::Search || places {
         match crate::footprints::harness_libraries() {
             Ok(libraries) => workspace.set_libraries(libraries),
