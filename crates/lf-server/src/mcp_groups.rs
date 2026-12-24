@@ -127,6 +127,7 @@ pub const GROUPS: &[ToolGroup] = &[
             "get_library_footprint",
             "place_footprint",
             "exchange_footprints",
+            "set_library_table",
         ],
     },
 ];

@@ -1043,7 +1043,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetLibraryTableCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -2216,6 +2216,28 @@ export type Envelope = ({
    * Take the scale from the library. Default false to update, true to change.
    */
   reset_transform?: boolean | null;
+} | {
+  /**
+   * `"add"`, `"change"` or `"remove"`.
+   */
+  action: string;
+  command: "set_library_table";
+  /**
+   * Edit the global table rather than the project's. Default false.
+   */
+  global?: boolean | null;
+  /**
+   * The row's nickname: the new row's for `add`, the row to change or remove otherwise.
+   */
+  name: string;
+  /**
+   * Where the row goes, counted from 0 among the table's rows: for `add`, in place of appending it; for `change`, where it moves to.
+   */
+  position?: number | null;
+  /**
+   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`.
+   */
+  row?: LibraryTableRow | null;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -3223,6 +3245,40 @@ export type LibraryRow = {
  * Which table a library row came from.
  */
 export type LibraryScope = "global" | "project";
+
+/**
+ * The fields of a library table row that `set_library_table` sets. Those left out keep their value, or for a new row take KiCad's default.
+ */
+export type LibraryTableRow = {
+  /**
+   * The library's description.
+   */
+  description?: string | null;
+  /**
+   * Whether the library is enabled. Default true.
+   */
+  enabled?: boolean | null;
+  /**
+   * Whether the library is hidden from the footprint chooser. Default false.
+   */
+  hidden?: boolean | null;
+  /**
+   * The nickname, to rename a row with `change`. For `add`, the command's `name` is used.
+   */
+  name?: string | null;
+  /**
+   * The library's options, as KiCad stores them.
+   */
+  options?: string | null;
+  /**
+   * The library's type, such as `KiCad` (a `.pretty` folder, the default) or `Table` (a nested library table).
+   */
+  type?: string | null;
+  /**
+   * Where the library is, with KiCad's variables such as `${KIPRJMOD}`.
+   */
+  uri?: string | null;
+};
 
 /**
  * List what a pad, track, arc, via, copper shape or zone (UUID or `REF.PAD`) is joined to through copper, across nets. It doesn't find shorts. `direct` keeps what touches it. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.
@@ -4497,6 +4553,41 @@ export type SearchFootprintsCommand = {
    * The search terms, as typed in the chooser.
    */
   query: string;
+};
+
+/**
+ * Add, change or remove a row of a footprint library table, as KiCad's Manage Footprint Libraries dialog does, and write the table in KiCad's format. The project table is the `fp-lib-table` beside the board, made if missing; `global: true` edits the global table in KiCad's settings directory instead. Only the table's own rows are edited: a `Table` row is one row, whatever table it names. `add` needs `row.uri`, takes `type` `KiCad` by default and appends the row unless `position` is given; `change` finds the row by `name` and sets the fields given, a rename included, and moves it to `position` if given; `remove` drops it. KiCad's checks on nicknames and URIs apply. The file is written at once: it isn't a board edit, has no undo and can't go in a batch. Gives the libraries as `list_libraries` does, after the change. Errors: `invalid_argument` (a check, or no settings directory for `global`), `not_found` (no row `name` in the table), `io`.
+ */
+export type SetLibraryTableCommand = {
+  /**
+   * `"add"`, `"change"` or `"remove"`.
+   */
+  action: string;
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "set_library_table";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Edit the global table rather than the project's. Default false.
+   */
+  global?: boolean | null;
+  /**
+   * The row's nickname: the new row's for `add`, the row to change or remove otherwise.
+   */
+  name: string;
+  /**
+   * Where the row goes, counted from 0 among the table's rows: for `add`, in place of appending it; for `change`, where it moves to.
+   */
+  position?: number | null;
+  /**
+   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`.
+   */
+  row?: LibraryTableRow | null;
 };
 
 /**

@@ -814,6 +814,63 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset_transform: Option<bool>,
     },
+    /// Add, change or remove a row of a footprint library table, as KiCad's Manage Footprint
+    /// Libraries dialog does, and write the table in KiCad's format. The project table is the
+    /// `fp-lib-table` beside the board, made if missing; `global: true` edits the global table
+    /// in KiCad's settings directory instead. Only the table's own rows are edited: a `Table`
+    /// row is one row, whatever table it names. `add` needs `row.uri`, takes `type` `KiCad` by
+    /// default and appends the row unless `position` is given; `change` finds the row by `name`
+    /// and sets the fields given, a rename included, and moves it to `position` if given;
+    /// `remove` drops it. KiCad's checks on nicknames and URIs apply. The file is written at
+    /// once: it isn't a board edit, has no undo and can't go in a batch. Gives the libraries as
+    /// `list_libraries` does, after the change. Errors: `invalid_argument` (a check, or no
+    /// settings directory for `global`), `not_found` (no row `name` in the table), `io`.
+    SetLibraryTable {
+        /// `"add"`, `"change"` or `"remove"`.
+        action: String,
+        /// The row's nickname: the new row's for `add`, the row to change or remove otherwise.
+        name: String,
+        /// Edit the global table rather than the project's. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        global: Option<bool>,
+        /// The row's fields: for `add`, the new row's (`uri` required); for `change`, those to
+        /// set. Not given for `remove`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<LibraryTableRow>,
+        /// Where the row goes, counted from 0 among the table's rows: for `add`, in place of
+        /// appending it; for `change`, where it moves to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<usize>,
+    },
+}
+
+/// The fields of a library table row that `set_library_table` sets. Those left out keep their
+/// value, or for a new row take KiCad's default.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryTableRow {
+    /// The nickname, to rename a row with `change`. For `add`, the command's `name` is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The library's type, such as `KiCad` (a `.pretty` folder, the default) or `Table` (a
+    /// nested library table).
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Where the library is, with KiCad's variables such as `${KIPRJMOD}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    /// The library's options, as KiCad stores them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<String>,
+    /// The library's description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether the library is enabled. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Whether the library is hidden from the footprint chooser. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 /// Which footprints `exchange_footprints` takes, as the dialog's choices: give exactly one.
@@ -1341,6 +1398,7 @@ impl Command {
             Command::SearchFootprints { .. } => "search_footprints",
             Command::PlaceFootprint { .. } => "place_footprint",
             Command::ExchangeFootprints { .. } => "exchange_footprints",
+            Command::SetLibraryTable { .. } => "set_library_table",
         }
     }
 

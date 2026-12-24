@@ -1,5 +1,5 @@
-// Ported from KiCad: none (Leadframe's view of the footprint libraries a board sees; the tables and their rules are in lf-library)
-// Deliberate differences: none
+// Ported from KiCad: pcbnew/dialogs/panel_fp_lib_table.cpp (PANEL_FP_LIB_TABLE::TransferDataFromWindow, PANEL_FP_LIB_TABLE::appendRowHandler), common/libraries/library_manager.cpp (LIBRARY_MANAGER::Table, which makes an empty project table when there is none), common/lib_table_grid_tricks.cpp (LIB_TABLE_GRID_TRICKS::VerifyTable, LIB_TABLE_GRID_TRICKS::AppendRowHandler) @ 717864d
+// Deliberate differences: `set_library_table` edits one row of one table per call where the dialog saves every table it shows, so only the table written is checked, not the other tables of the dialog; a row with an empty URI is refused where the dialog's grid silently deletes it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The footprint libraries of an open board.
@@ -16,11 +16,14 @@ use lf_board::{
 use lf_commit::Change;
 use lf_geom::{EdaAngle, FlipDirection, iu_to_mm};
 use lf_inspect::ResolvedFrame;
-use lf_library::{Libraries, LibraryConfig, LibraryError, ResolvedRow, Scope, pad_counts, search};
+use lf_library::{
+    Libraries, LibraryConfig, LibraryError, ResolvedRow, Scope, TableRow, pad_counts, search,
+    verify_rows, write_table_file,
+};
 use lf_pcb_io::read_footprint;
 
 use crate::clipboard::clear_net;
-use crate::command::Command;
+use crate::command::{Command, LibraryTableRow};
 use crate::dispatch::{board_error, framed_point};
 use crate::document::Document;
 use crate::edit::{Entry, Placing, Source, stage_entries};
@@ -84,6 +87,120 @@ impl Document {
             .as_ref()
             .map_or(&no_variables, |p| &p.text_variables);
         libraries.rows(self.path.parent(), variables)
+    }
+
+    /// `set_library_table`: one row of the project's or the global table added, changed or
+    /// removed, checked as `VerifyTable` checks the grid, and the table written, as Manage
+    /// Footprint Libraries' OK does. The board is left as it was.
+    pub(crate) fn set_library_table(
+        &self,
+        action: &str,
+        name: &str,
+        global: bool,
+        fields: Option<&LibraryTableRow>,
+        position: Option<usize>,
+    ) -> Result<LibraryList, ApiError> {
+        let libraries = self.libraries();
+        let (scope, which) = if global {
+            (Scope::Global, "global")
+        } else {
+            (Scope::Project, "project")
+        };
+        let file = libraries
+            .table_file(scope, self.path.parent())
+            .ok_or_else(|| match (scope, &libraries.config().settings_dir) {
+                (Scope::Global, Some(dir)) => ApiError::invalid(format!(
+                    "KiCad's settings directory {} doesn't exist, so there is no global library \
+                     table to write",
+                    dir.display()
+                )),
+                (Scope::Global, None) => ApiError::invalid(
+                    "KiCad's settings directory wasn't found, so there is no global library \
+                     table to write",
+                ),
+                (Scope::Project, _) => {
+                    ApiError::invalid("the board has no folder to hold its fp-lib-table")
+                }
+            })?;
+        let mut table = libraries
+            .table_for_edit(&file, scope)
+            .map_err(ApiError::io)?;
+        let find = |rows: &[TableRow]| {
+            rows.iter().position(|r| r.name == name).ok_or_else(|| {
+                ApiError::not_found(format!(
+                    "The {which} library table has no row named '{name}'"
+                ))
+            })
+        };
+
+        match action {
+            "add" => {
+                let fields = fields.ok_or_else(|| {
+                    ApiError::invalid("add needs `row`, with the new row's `uri`")
+                })?;
+                if fields.name.is_some() {
+                    return Err(ApiError::invalid(
+                        "add takes the new row's nickname as `name`, not `row.name`",
+                    ));
+                }
+                let uri = fields
+                    .uri
+                    .clone()
+                    .ok_or_else(|| ApiError::invalid("add needs `row.uri`"))?;
+                // `AppendRowHandler`: a new row is of KiCad's own type.
+                let row = TableRow {
+                    name: name.to_string(),
+                    kind: fields.kind.clone().unwrap_or_else(|| "KiCad".to_string()),
+                    uri,
+                    options: fields.options.clone().unwrap_or_default(),
+                    description: fields.description.clone().unwrap_or_default(),
+                    disabled: !fields.enabled.unwrap_or(true),
+                    hidden: fields.hidden.unwrap_or(false),
+                };
+                let at = position.unwrap_or(table.rows.len());
+                if at > table.rows.len() {
+                    return Err(past_the_end(at, table.rows.len()));
+                }
+                table.rows.insert(at, row);
+            }
+            "change" => {
+                let fields = fields.ok_or_else(|| {
+                    ApiError::invalid("change needs `row`, with the fields to set")
+                })?;
+                let index = find(&table.rows)?;
+                if let Some(at) = position
+                    && at >= table.rows.len()
+                {
+                    return Err(past_the_end(at, table.rows.len()));
+                }
+                let mut row = table.rows.remove(index);
+                set_fields(&mut row, fields);
+                table.rows.insert(position.unwrap_or(index), row);
+            }
+            "remove" => {
+                if fields.is_some() || position.is_some() {
+                    return Err(ApiError::invalid(
+                        "remove takes only the row's `name`, not `row` or `position`",
+                    ));
+                }
+                let index = find(&table.rows)?;
+                table.rows.remove(index);
+            }
+            other => {
+                return Err(ApiError::invalid(format!(
+                    "action {other:?}: a row is \"add\"ed, \"change\"d or \"remove\"d"
+                )));
+            }
+        }
+
+        // `VerifyTable`: the checks, then the trimmed nicknames and URIs are what is saved.
+        verify_rows(&table.rows).map_err(|e| ApiError::invalid(e.message))?;
+        for row in &mut table.rows {
+            row.name = wx_trim(&row.name).to_string();
+            row.uri = wx_trim(&row.uri).to_string();
+        }
+        write_table_file(&file, &table).map_err(ApiError::io)?;
+        Ok(self.library_list())
     }
 
     /// `get_library_footprint`: one footprint of a library, read from its file.
@@ -412,4 +529,49 @@ fn set_reference(board: &mut Board, footprint: &ItemId, reference: &str) {
             return;
         }
     }
+}
+
+/// `change`: the fields given take their new values.
+fn set_fields(row: &mut TableRow, fields: &LibraryTableRow) {
+    let LibraryTableRow {
+        name,
+        kind,
+        uri,
+        options,
+        description,
+        enabled,
+        hidden,
+    } = fields;
+    if let Some(name) = name {
+        row.name.clone_from(name);
+    }
+    if let Some(kind) = kind {
+        row.kind.clone_from(kind);
+    }
+    if let Some(uri) = uri {
+        row.uri.clone_from(uri);
+    }
+    if let Some(options) = options {
+        row.options.clone_from(options);
+    }
+    if let Some(description) = description {
+        row.description.clone_from(description);
+    }
+    if let Some(enabled) = enabled {
+        row.disabled = !enabled;
+    }
+    if let Some(hidden) = hidden {
+        row.hidden = *hidden;
+    }
+}
+
+fn past_the_end(position: usize, rows: usize) -> ApiError {
+    ApiError::invalid(format!(
+        "position {position} is past the table's end: it has {rows} rows, counted from 0"
+    ))
+}
+
+/// wxString's `Trim`, on both sides, as `VerifyTable` trims a nickname and a URI.
+fn wx_trim(text: &str) -> &str {
+    text.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'))
 }

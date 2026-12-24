@@ -925,6 +925,22 @@ impl Document {
                 Ok((to_json(&result)?, None))
             }
             Command::ListLibraries => Ok((to_json(&self.library_list())?, None)),
+            Command::SetLibraryTable {
+                action,
+                name,
+                global,
+                row,
+                position,
+            } => Ok((
+                to_json(&self.set_library_table(
+                    &action,
+                    &name,
+                    global.unwrap_or(false),
+                    row.as_ref(),
+                    position,
+                )?)?,
+                None,
+            )),
             Command::GetLibraryFootprint { library, name } => {
                 Ok((to_json(&self.library_footprint(&library, &name)?)?, None))
             }

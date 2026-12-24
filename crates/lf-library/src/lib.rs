@@ -15,7 +15,10 @@ mod table;
 
 pub use catalog::{Catalog, CatalogEntry, CatalogError, LibraryError, pad_counts};
 pub use env::{KICAD_MAJOR, expand, is_versioned_env_var, versioned_env_var_name};
-pub use manager::{Libraries, LibraryConfig, ResolvedRow, Scope, TABLE_FILE_NAME, read_table_file};
+pub use manager::{
+    Libraries, LibraryConfig, ResolvedRow, Scope, TABLE_FILE_NAME, read_table_file,
+    write_table_file,
+};
 pub use matcher::{CombinedMatcher, SearchTerm};
 pub use search::{SearchHit, SearchResult, search};
 pub use settings::{

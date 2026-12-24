@@ -78,6 +78,7 @@ fn result_of(command: &str) -> Option<&'static str> {
         "search_footprints" => "footprint_search",
         "place_footprint" => "place_footprint_result",
         "exchange_footprints" => "exchange_report",
+        "set_library_table" => "library_list",
         _ => return None,
     })
 }
@@ -375,7 +376,8 @@ mod tests {
                 "get_library_footprint",
                 "search_footprints",
                 "place_footprint",
-                "exchange_footprints"
+                "exchange_footprints",
+                "set_library_table"
             ]
         );
         for c in &commands {

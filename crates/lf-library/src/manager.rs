@@ -1,5 +1,5 @@
-// Ported from KiCad: common/libraries/library_manager.cpp (LIBRARY_MANAGER::DefaultGlobalTablePath, LIBRARY_MANAGER::StockTablePath, LIBRARY_MANAGER::CreateGlobalTable, LIBRARY_MANAGER::loadTables, LIBRARY_MANAGER::loadNestedTables, LIBRARY_MANAGER::Rows), common/libraries/library_table.cpp (LIBRARY_TABLE::LIBRARY_TABLE(wxFileName)), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (the "Footprint library '%s' not found." message) @ 717864d
-// Deliberate differences: tables are read each time rows are asked for rather than held in a manager, so a change on disk shows at once; a missing global table is read as the first-run table `CreateGlobalTable` would write (one `Table` row named KiCad pointing at the stock table) without writing it; the traversal of nested tables and the merge of global and project rows are one pass, with KiCad's seen-set and its replace-in-place order; a table that can't be read or is referenced twice is listed as a row that doesn't load, where KiCad leaves it out; a nested table named by a disabled row is read for the seen-set and not listed, as in KiCad; rows of a type other than `KiCad` are listed as not loadable; `${PROJECTNAME}` and the date variables of `PROJECT::TextVarResolver` are not defined, only the board's text variables and `KIPRJMOD`; `LibraryConfig::from_variables` falls back to the library `leadframe libraries fetch` unpacked into Leadframe's data directory when KiCad isn't installed, which KiCad has no counterpart for.
+// Ported from KiCad: common/libraries/library_manager.cpp (LIBRARY_MANAGER::DefaultGlobalTablePath, LIBRARY_MANAGER::StockTablePath, LIBRARY_MANAGER::CreateGlobalTable, LIBRARY_MANAGER::loadTables, LIBRARY_MANAGER::loadNestedTables, LIBRARY_MANAGER::Rows), common/libraries/library_table.cpp (LIBRARY_TABLE::LIBRARY_TABLE(wxFileName), LIBRARY_TABLE::IsReadOnly, LIBRARY_TABLE::Save), common/richio.cpp (PRETTIFIED_FILE_OUTPUTFORMATTER), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (the "Footprint library '%s' not found." message) @ 717864d
+// Deliberate differences: tables are read each time rows are asked for rather than held in a manager, so a change on disk shows at once; a missing global table is read as the first-run table `CreateGlobalTable` would write (one `Table` row named KiCad pointing at the stock table) without writing it; the traversal of nested tables and the merge of global and project rows are one pass, with KiCad's seen-set and its replace-in-place order; a table that can't be read or is referenced twice is listed as a row that doesn't load, where KiCad leaves it out; a nested table named by a disabled row is read for the seen-set and not listed, as in KiCad; rows of a type other than `KiCad` are listed as not loadable; `${PROJECTNAME}` and the date variables of `PROJECT::TextVarResolver` are not defined, only the board's text variables and `KIPRJMOD`; `LibraryConfig::from_variables` falls back to the library `leadframe libraries fetch` unpacked into Leadframe's data directory when KiCad isn't installed, which KiCad has no counterpart for; `write_table_file` doesn't check whether the file changed on disk since it was read, as an edit here reads the table straight before it writes it, and keeps no load stamp.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -218,6 +218,43 @@ impl Libraries {
         order
     }
 
+    /// The file of the table an edit of `scope` writes: `fp-lib-table` in the settings
+    /// directory for the global table, beside the board for the project's. `None` for the
+    /// global table when the settings directory doesn't exist, and for the project's without a
+    /// board folder.
+    pub fn table_file(&self, scope: Scope, board_dir: Option<&Path>) -> Option<PathBuf> {
+        match scope {
+            Scope::Global => self
+                .config
+                .settings_dir
+                .as_ref()
+                .filter(|d| d.is_dir())
+                .map(|d| d.join(TABLE_FILE_NAME)),
+            Scope::Project => board_dir.map(|d| d.join(TABLE_FILE_NAME)),
+        }
+    }
+
+    /// The rows of the table file `file` of `scope`, as an edit starts from them: the file's own
+    /// rows, a `Table` row as it stands and not the rows of the table it names. A missing
+    /// project table is a new empty one; a missing global table is the first-run table KiCad
+    /// would have written at start-up. A file that is there but can't be read is refused, as
+    /// `LIBRARY_TABLE::Save` refuses to overwrite it.
+    pub fn table_for_edit(&self, file: &Path, scope: Scope) -> Result<LibraryTable, String> {
+        if !file.exists() {
+            return Ok(match scope {
+                Scope::Global => self.first_run_table().unwrap_or_default(),
+                Scope::Project => LibraryTable::default(),
+            });
+        }
+        read_table_file(file).map_err(|_| {
+            format!(
+                "Library table '{}' cannot be read, so it was not overwritten. Fix or remove \
+                 the file by hand.",
+                file.display()
+            )
+        })
+    }
+
     /// The variables KiCad defines itself, at their install defaults.
     fn install_defaults(&self) -> BTreeMap<String, String> {
         let mut defaults = BTreeMap::new();
@@ -285,6 +322,38 @@ pub fn read_table_file(path: &Path) -> Result<LibraryTable, String> {
             format!("{} in {}", e.message, path.display())
         }
     })
+}
+
+/// `LIBRARY_TABLE::Save`: writes `table` to `file` in KiCad's format. A read-only file is
+/// refused. The file it replaces is kept beside it as `<file>.bak`, as best it can be. The
+/// table goes to a temporary file beside the target, a symbolic link followed, which is then
+/// renamed over it, so a failed write leaves the old file whole.
+///
+/// Nothing is cached to drop: tables are read again each time rows are asked for, and a
+/// library's catalog is cached by its folder, which a row's name or a table doesn't change.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_table_file(file: &Path, table: &LibraryTable) -> Result<(), String> {
+    if std::fs::metadata(file).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(format!("Library table '{}' is read-only", file.display()));
+    }
+    // Non-fatal, as in KiCad: the old file is still there, and the write below is atomic.
+    if let Ok(old) = std::fs::read(file) {
+        let mut bak = file.as_os_str().to_owned();
+        bak.push(".bak");
+        let _ = lf_pcb_io::save_atomic(Path::new(&bak), &String::from_utf8_lossy(&old));
+    }
+    let target = resolve_symlinks(file);
+    lf_pcb_io::save_atomic(&target, &crate::table::format_table(table))
+        .map_err(|e| format!("Write failed to '{}': {e}", target.display()))
+}
+
+/// [`write_table_file`] where there is no file system.
+#[cfg(target_arch = "wasm32")]
+pub fn write_table_file(file: &Path, _table: &LibraryTable) -> Result<(), String> {
+    Err(format!(
+        "Library table '{}' can't be written: this build has no file system",
+        file.display()
+    ))
 }
 
 struct Walk<'a> {

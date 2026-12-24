@@ -312,6 +312,12 @@
       "name": "exchange_footprints",
       "result": "results/exchange_report.json",
       "schema": "commands/exchange_footprints.json"
+    },
+    {
+      "description": "Add, change or remove a row of a footprint library table, as KiCad's Manage Footprint Libraries dialog does, and write the table in KiCad's format. The project table is the `fp-lib-table` beside the board, made if missing; `global: true` edits the global table in KiCad's settings directory instead. Only the table's own rows are edited: a `Table` row is one row, whatever table it names. `add` needs `row.uri`, takes `type` `KiCad` by default and appends the row unless `position` is given; `change` finds the row by `name` and sets the fields given, a rename included, and moves it to `position` if given; `remove` drops it. KiCad's checks on nicknames and URIs apply. The file is written at once: it isn't a board edit, has no undo and can't go in a batch. Gives the libraries as `list_libraries` does, after the change. Errors: `invalid_argument` (a check, or no settings directory for `global`), `not_found` (no row `name` in the table), `io`.",
+      "name": "set_library_table",
+      "result": "results/library_list.json",
+      "schema": "commands/set_library_table.json"
     }
   ],
   "envelope": "envelope.json",

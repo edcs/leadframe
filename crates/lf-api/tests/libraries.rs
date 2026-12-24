@@ -726,3 +726,374 @@ fn place_footprint_is_an_edit_that_names_a_schema() {
     assert!(command.edits());
     assert!(command.uses_frame());
 }
+
+fn set_table(ws: &mut Workspace, args: Value) -> Result<Value, lf_api::ApiError> {
+    let mut command = json!({"command": "set_library_table"});
+    command
+        .as_object_mut()
+        .unwrap()
+        .extend(args.as_object().unwrap().clone());
+    run(ws, command)
+}
+
+fn names(list: &Value) -> Vec<&str> {
+    list["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn adding_a_project_row_writes_fp_lib_table_beside_the_board() {
+    let (mut ws, dir) = opened("table-add");
+    // The project table is made when the board has none.
+    std::fs::remove_file(dir.join("fp-lib-table")).unwrap();
+    let before = ws.documents()[0].revision();
+    let list = set_table(
+        &mut ws,
+        json!({"action": "add", "name": "Mine", "row": {"uri": "${KIPRJMOD}/mine.pretty"}}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(dir.join("fp-lib-table")).unwrap();
+    // KiCad's format, version 7, with the type defaulting to KiCad.
+    assert_eq!(
+        text,
+        "(fp_lib_table\n\t(version 7)\n\t(lib (name \"Mine\") (type \"KiCad\") \
+         (uri \"${KIPRJMOD}/mine.pretty\") (options \"\") (descr \"\"))\n)\n"
+    );
+    // The result is the list after the change.
+    assert_eq!(
+        names(&list),
+        ["Device", "Nested_A", "Nested_B", "Connector", "Old", "Mine"]
+    );
+    assert_eq!(list["libraries"][5]["scope"], "project");
+    assert_eq!(list["libraries"][0]["scope"], "global");
+    // A table write isn't a board edit: no revision, nothing to undo.
+    assert_eq!(ws.documents()[0].revision(), before);
+    assert!(run(&mut ws, json!({"command": "undo"})).is_err());
+    assert!(dir.join("fp-lib-table").is_file());
+}
+
+#[test]
+fn rows_are_added_changed_and_removed_in_place() {
+    let (mut ws, dir) = opened("table-edit");
+    let file = dir.join("fp-lib-table");
+
+    set_table(
+        &mut ws,
+        json!({"action": "add", "name": "First", "position": 0,
+               "row": {"uri": "  ${KIPRJMOD}/first.pretty ", "type": "KiCad",
+                       "options": "a=b", "description": "First footprints",
+                       "enabled": false, "hidden": true}}),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        table(&[
+            lib(
+                "First",
+                "KiCad",
+                "${KIPRJMOD}/first.pretty",
+                " (disabled) (hidden)"
+            )
+            .replace("(options \"\")", "(options \"a=b\")"),
+            lib("Device", "KiCad", "${KIPRJMOD}/local.pretty", ""),
+            lib("Mine", "KiCad", "${KIPRJMOD}/mine.pretty", " (hidden)"),
+        ])
+    );
+
+    // A change sets only the fields given, a rename included; a position moves the row.
+    set_table(
+        &mut ws,
+        json!({"action": "change", "name": "Mine", "position": 1,
+               "row": {"name": "Ours", "hidden": false, "description": "Ours"}}),
+    )
+    .unwrap();
+    set_table(
+        &mut ws,
+        json!({"action": "change", "name": "First", "row": {"enabled": true, "hidden": false}}),
+    )
+    .unwrap();
+    let list = set_table(&mut ws, json!({"action": "remove", "name": "Device"})).unwrap();
+    let mut ours = lib("Ours", "KiCad", "${KIPRJMOD}/mine.pretty", "");
+    ours = ours.replace("Ours footprints", "Ours");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        table(&[
+            lib("First", "KiCad", "${KIPRJMOD}/first.pretty", "")
+                .replace("(options \"\")", "(options \"a=b\")"),
+            ours,
+        ])
+    );
+    // With the project's Device gone, the global Device shows again.
+    let device = list["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Device")
+        .unwrap();
+    assert_eq!(device["scope"], "global");
+
+    // KiCad keeps a copy of the table it replaced.
+    assert!(dir.join("fp-lib-table.bak").is_file());
+
+    // A name the table hasn't got, and arguments that don't fit the action.
+    for (args, code) in [
+        (
+            json!({"action": "change", "name": "Nowhere", "row": {"hidden": true}}),
+            "not_found",
+        ),
+        (json!({"action": "remove", "name": "Nowhere"}), "not_found"),
+        (
+            json!({"action": "add", "name": "X", "row": {"uri": "/x"}, "position": 9}),
+            "invalid_argument",
+        ),
+        (json!({"action": "add", "name": "X"}), "invalid_argument"),
+        (
+            json!({"action": "remove", "name": "Ours", "row": {"hidden": true}}),
+            "invalid_argument",
+        ),
+        (
+            json!({"action": "rename", "name": "Ours"}),
+            "invalid_argument",
+        ),
+    ] {
+        let e = set_table(&mut ws, args.clone()).unwrap_err();
+        assert_eq!(e.code.as_str(), code, "{args}: {}", e.message);
+    }
+}
+
+#[test]
+fn the_global_table_needs_global_true() {
+    let (mut ws, dir) = opened("table-global");
+    let global = dir.join("kicad/settings/fp-lib-table");
+    let global_before = std::fs::read_to_string(&global).unwrap();
+    let project_before = std::fs::read_to_string(dir.join("fp-lib-table")).unwrap();
+
+    // Connector is only in the global table.
+    let e = set_table(
+        &mut ws,
+        json!({"action": "change", "name": "Connector", "row": {"hidden": true}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    assert!(e.message.contains("Connector"), "{}", e.message);
+    // A row of the stock table a global row chains to isn't the global table's own.
+    let e = set_table(
+        &mut ws,
+        json!({"action": "remove", "name": "Nested_A", "global": true}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), global_before);
+
+    let list = set_table(
+        &mut ws,
+        json!({"action": "change", "name": "Connector", "global": true,
+               "row": {"enabled": false}}),
+    )
+    .unwrap();
+    let connector = list["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Connector")
+        .unwrap();
+    assert_eq!(connector["enabled"], false);
+    // The chained Table row is written back as it was; the project table isn't touched.
+    assert_eq!(
+        std::fs::read_to_string(&global).unwrap(),
+        global_before.replace(
+            "(descr \"Connector footprints\"))",
+            "(descr \"Connector footprints\") (disabled))"
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("fp-lib-table")).unwrap(),
+        project_before
+    );
+
+    // The chained Table row itself can be changed.
+    set_table(
+        &mut ws,
+        json!({"action": "change", "name": "Group", "global": true, "row": {"name": "Grouped"}}),
+    )
+    .unwrap();
+    assert!(
+        std::fs::read_to_string(&global)
+            .unwrap()
+            .contains("(lib (name \"Grouped\") (type \"Table\") (uri \"group-table\")")
+    );
+
+    // Without KiCad's settings directory there is no global table to write.
+    let mut ws = Workspace::new(&dir);
+    ws.set_libraries(Arc::new(Libraries::new(LibraryConfig {
+        settings_dir: Some(dir.join("no-such-settings")),
+        ..LibraryConfig::default()
+    })));
+    run(
+        &mut ws,
+        json!({"command": "open_board", "path": "nets.kicad_pcb"}),
+    )
+    .unwrap();
+    let e = set_table(
+        &mut ws,
+        json!({"action": "add", "name": "X", "global": true, "row": {"uri": "/x.pretty"}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "invalid_argument");
+    assert!(!dir.join("no-such-settings").exists());
+}
+
+#[test]
+fn kicads_row_checks_apply() {
+    let (mut ws, dir) = opened("table-checks");
+    let file = dir.join("fp-lib-table");
+    let before = std::fs::read_to_string(&file).unwrap();
+    for (args, message) in [
+        (
+            json!({"action": "add", "name": "Mine", "row": {"uri": "/x.pretty"}}),
+            "Multiple libraries cannot share the same nickname ('Mine').",
+        ),
+        (
+            json!({"action": "add", "name": " a:b ", "row": {"uri": "/x.pretty"}}),
+            "Illegal character ':' in nickname 'a:b'.",
+        ),
+        (
+            json!({"action": "add", "name": "Empty", "row": {"uri": "  "}}),
+            "Library must have a URI.",
+        ),
+        (
+            json!({"action": "change", "name": "Mine", "row": {"name": "Device"}}),
+            "Multiple libraries cannot share the same nickname ('Device').",
+        ),
+        (
+            json!({"action": "change", "name": "Mine", "row": {"name": ""}}),
+            "Library must have a nickname.",
+        ),
+    ] {
+        let e = set_table(&mut ws, args.clone()).unwrap_err();
+        assert_eq!(e.code.as_str(), "invalid_argument", "{args}");
+        assert!(e.message.contains(message), "{args}: {}", e.message);
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+    // A table KiCad can't read isn't overwritten.
+    write(&file, "(fp_lib_table (lib");
+    let e = set_table(
+        &mut ws,
+        json!({"action": "add", "name": "X", "row": {"uri": "/x.pretty"}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "io");
+    assert!(
+        e.message
+            .contains("cannot be read, so it was not overwritten"),
+        "{}",
+        e.message
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "(fp_lib_table (lib"
+    );
+}
+
+#[test]
+fn a_new_row_is_searchable_straight_away() {
+    let (mut ws, _dir) = opened_with_fixtures("table-search");
+    let r = search(&mut ws, json!({"query": "nocourtyard"})).unwrap();
+    assert_eq!(lib_ids(&r), ["Odd:NoCourtyard"]);
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    set_table(
+        &mut ws,
+        json!({"action": "add", "name": "Odd_Too",
+               "row": {"uri": data.join("Odd.pretty").to_string_lossy()}}),
+    )
+    .unwrap();
+    let r = search(&mut ws, json!({"query": "nocourtyard"})).unwrap();
+    assert_eq!(lib_ids(&r), ["Odd:NoCourtyard", "Odd_Too:NoCourtyard"]);
+
+    // A renamed library is searched by its new name, and a removed one not at all.
+    set_table(
+        &mut ws,
+        json!({"action": "change", "name": "Odd", "row": {"name": "Strange"}}),
+    )
+    .unwrap();
+    set_table(&mut ws, json!({"action": "remove", "name": "Odd_Too"})).unwrap();
+    let r = search(&mut ws, json!({"query": "nocourtyard"})).unwrap();
+    assert_eq!(lib_ids(&r), ["Strange:NoCourtyard"]);
+}
+
+#[test]
+fn set_library_table_writes_a_file_and_is_not_an_edit() {
+    let info = lf_api::schema::commands()
+        .into_iter()
+        .find(|c| c.name == "set_library_table")
+        .unwrap();
+    assert_eq!(info.result, Some("library_list"));
+    let command: Command = serde_json::from_value(
+        json!({"command": "set_library_table", "action": "remove", "name": "A"}),
+    )
+    .unwrap();
+    assert!(!command.edits());
+    assert!(!command.uses_frame());
+
+    // It can't go in a batch, and a batch that holds it writes nothing.
+    let (mut ws, dir) = opened("table-batch");
+    let before = std::fs::read_to_string(dir.join("fp-lib-table")).unwrap();
+    let step = json!({"command": "set_library_table", "action": "remove", "name": "Mine"});
+    assert!(run(&mut ws, json!({"command": "batch", "commands": [step]})).is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("fp-lib-table")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_missing_global_table_starts_from_kicads_first_run_table() {
+    let (_, dir) = opened("table-first-run");
+    let settings = dir.join("fresh-settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let template = dir.join("kicad/template");
+    write(
+        &template.join("fp-lib-table"),
+        &table(&[lib(
+            "Device",
+            "KiCad",
+            "${KICAD11_FOOTPRINT_DIR}/Device.pretty",
+            "",
+        )]),
+    );
+    let mut ws = Workspace::new(&dir);
+    ws.set_libraries(Arc::new(Libraries::new(LibraryConfig {
+        settings_dir: Some(settings.clone()),
+        install_footprint_dir: Some(dir.join("kicad/footprints")),
+        template_dir: Some(template.clone()),
+        env: Default::default(),
+    })));
+    run(
+        &mut ws,
+        json!({"command": "open_board", "path": "nets.kicad_pcb"}),
+    )
+    .unwrap();
+    set_table(
+        &mut ws,
+        json!({"action": "add", "name": "Extra", "global": true,
+               "row": {"uri": "${KIPRJMOD}/local.pretty", "description": "Extra footprints"}}),
+    )
+    .unwrap();
+    let stock = template.join("fp-lib-table");
+    assert_eq!(
+        std::fs::read_to_string(settings.join("fp-lib-table")).unwrap(),
+        format!(
+            "(fp_lib_table\n\t(version 7)\n\t(lib (name \"KiCad\") (type \"Table\") (uri \"{}\") \
+             (options \"\") (descr \"KiCad Default Libraries\"))\n{})\n",
+            stock.display(),
+            lib("Extra", "KiCad", "${KIPRJMOD}/local.pretty", "")
+        )
+    );
+    // There was no file to keep a copy of.
+    assert!(!settings.join("fp-lib-table.bak").exists());
+}
