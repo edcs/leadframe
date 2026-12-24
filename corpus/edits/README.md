@@ -68,13 +68,60 @@ select = ["<uuid>", ...]        # the editor's selection becomes exactly these i
 action = "pcbnew.InteractiveEdit.rotateCw"   # the editor runs one of its actions
 
 [[kicad]]
-key = "Return"   # a key pressed on the editor's display, by its X keysym name
+key = "shift+m"   # a key, by its X keysym name, with any of ctrl, shift and alt held
+
+[[kicad]]
+type = "SPI1_MOSI"   # text typed into whatever has the focus
+
+[[kicad]]
+menu = ["Edit", "Edit Track & Via Properties..."]   # a menu bar item, then each item it opens
+
+[[kicad]]
+window = "Move Item"   # wait for a window whose title holds this; look there first after
+
+[[kicad]]
+click = "OK"   # the widget with this name; `role = "menu item"` narrows it, `button = "right"`
+
+[[kicad]]
+click_after = "Filter items by net:"   # the first widget with `role` from this label on
+role = "panel"
+
+[[kicad]]
+click_canvas = [0.5, 0.5]   # the canvas, at fractions of its width and height; `button` too
+
+[[kicad]]
+fill = "Move X:"   # the first text box from this label on gets this text
+text = "2.54"
+
+[[kicad]]
+check = "Use polar coordinates"   # tick or untick a check box, or select a radio button
+value = false
+
+[[kicad]]
+choose = "Track width:"   # pick an item in the first drop-down list from this label on
+item = "Track: 0.300 mm (11.81 mils)"
+
+[[kicad]]
+clipboard = "clip.txt"   # this file, from the pair's directory, goes on the clipboard
 ```
 
-A `key` step goes to the display through XTEST, with `libX11` and `libXtst` opened when it
-runs. When one follows an `action`, the pointer is put over the canvas before the action, and
-the action may leave an interactive tool running for the key to end; kicad-refs then waits up to
-10 s for KiCad to stop answering busy.
+Input goes to the display through XTEST, with `libX11` and `libXtst` opened when it runs. Widgets
+are found by name on an accessibility bus of the session's own (AT-SPI, see below): a button's
+or check box's label, a list cell's text, a drop-down list's current item. A label names the
+text box or list after it. Each look waits up to 10 s for exactly one match, in the window of the
+last `window` step first, then in any window the editor shows, and a step that sets something
+(`fill`, `check`, `choose`) reads it back. When no widget matches, the error lists the names it
+found instead. `click_canvas` finds the canvas as the largest window the editor maps; a pair
+that clicks an item zooms to it first (`common.Control.zoomFitSelection`), so the canvas's
+middle lands on it.
+
+Input steps don't wait for what they start. Each `select`, `action` and request step, and the
+save at the end, first waits up to 10 s for the editor to be idle: no window open but the
+editor's own, and no tool running. When an input step follows an `action`, the pointer is put
+over the canvas before the action, and the action may leave an interactive tool running for the
+input to end. A `clipboard` step owns the display's CLIPBOARD selection from a thread of
+kicad-refs' own, serving the text as UTF8_STRING, STRING, TEXT and text/plain until the session
+ends.
 
 With `compare = "copy"`, nothing is saved after the steps: the text KiCad's
 `SaveSelectionToString` gives for the selection goes in `copy.txt`, and the replay compares it
@@ -85,9 +132,19 @@ Leadframe commands are envelopes as the public interface takes them, run in orde
 one, so a command whose result rests on the project's settings, such as the default net class's
 via size, gives those values itself. A command that takes no such values, such as
 `change_track_width`, needs the project: with `project = true`, kicad-refs writes the source's
-`.kicad_pro` beside the pair as `before.kicad_pro`, which the replay opens with `before`. When the edit adds items, each side makes up its own UUIDs: with
-`new_ids = "in_order"` the UUIDs new in Leadframe's save are renamed, in file order, to those
-new in KiCad's before the two are compared.
+`.kicad_pro` beside the pair as `before.kicad_pro`, which the replay opens with `before`. When
+the edit adds items, each side makes up its own UUIDs: with `new_ids = "in_order"` the UUIDs new
+in Leadframe's save are renamed, in file order, to those new in KiCad's, and the board is read
+and saved again, so a new item sorts among the others by KiCad's UUID, before the two are
+compared. A table that is only `{ file = "<name>" }` in a Leadframe command stands for the text of
+that file, from the pair's directory: the paste pairs give the clipboard text this way, from a
+copy pair's `copy.txt`, which a `clipboard` step shares.
+
+The replay assumes KiCad saves `before` unchanged when it reads it again. Two source boards
+aren't so, and their pairs start from KiCad's own save of the board, `source.kicad_pcb` in the
+pair's directory: issue8883 gives no item a UUID, so KiCad makes up new ones on every read, and
+issue4257, an older file, has its layers written without user names until KiCad reads its own
+save, which writes them, as Leadframe does.
 
 ## Edits KiCad's API can't make
 
@@ -115,16 +172,26 @@ holds only what the harness needs, and KiCad fills in the rest with its defaults
 - empty `sym-lib-table`, `fp-lib-table` and `design-block-lib-table`, without which the
   first-run wizard opens and blocks the editor.
 
+For the menu and dialog steps the session also runs an accessibility bus: `dbus-daemon` with
+AT-SPI's own configuration (`/usr/share/defaults/at-spi2/accessibility.conf`, its socket moved
+into the session's directory) and `at-spi2-registryd` on it. The editor gets its address as
+`AT_SPI_BUS_ADDRESS`, and no session bus, so GTK puts its widgets there and nothing else is on
+it. Each look at the widgets is a child process, `xtask kicad-gui-a11y`, which opens `libatspi`
+with `dlopen`: libatspi keeps a cache only its main loop updates, and joins one bus per process.
+KiCad's canvas and its other drawn controls show no children there; the net picker, a drawn
+control, is reached with `click_after` from its label, and takes typed text and Return.
+
 Kicad-refs refuses two kinds of action, killing the session and naming the action:
 
 - one that doesn't return within 10 s: a dialog, or a move run inside the request, as paste
-  does;
+  does. Its hotkey or menu item opens it outside the request, and the steps after drive it;
 - one that returns `RAS_OK` but leaves an interactive tool waiting for the mouse, as
-  duplicate does, unless a `key` step follows it. After each action kicad-refs asks
+  duplicate does, unless an input step follows it. After each action kicad-refs asks
   `GetBoardBoundingBox` once, with no retry, and an `AS_BUSY` answer means a tool is still
   running.
 
-Kicad-refs needs `Xvfb` and `pcbnew-nightly` for these pairs, and stops if either is missing.
+Kicad-refs needs `Xvfb`, `pcbnew-nightly`, `dbus-daemon` and `at-spi2-registryd` (at-spi2-core)
+for these pairs, and stops if any is missing.
 
 What the editor does through the API, found with this build:
 
@@ -141,7 +208,7 @@ What the editor does through the API, found with this build:
   zoom, so a pair's selection keeps such edges away from its centre: `mirror-v-text` mirrors an
   image on Edge.Cuts for this reason.
 - `flip`, `mirrorHoriontally` (KiCad's spelling) and `mirrorVertically` read no parameter, so
-  they run as in the editor. `rotateCcw` is on the hand-check list.
+  they run as in the editor. `rotate-ccw` presses Rotate Counterclockwise's hotkey, R, instead.
 - `common.Interactive.duplicate` returns `RAS_OK` with the copy following the cursor. Until
   the move ends, KiCad answers `AS_BUSY` to every request that edits or saves, `RunAction` with
   `common.Control.cursorClick` too, so the API can't end it. An Enter key (a `key` step) does.
@@ -161,7 +228,9 @@ What the editor does through the API, found with this build:
   and both take the selection in the order it was made, which a `select` step sets to the order
   of its list. Swap leaves tracks out, so the three-item pair swaps vias. Swap Pad Nets asks
   whether to change unselected pads that the copper of a swapped net reaches, so its pair picks
-  pads that no copper joins on their nets.
+  pads that no copper joins on their nets. `swap-pad-nets-unselected` picks pads that copper
+  does join, runs Swap Pad Nets from the canvas's context menu, and answers "Ignore Unselected
+  Pads", which is what Leadframe always does.
 - `common.Interactive.group`, `common.Interactive.ungroup` and the `common.Control` justify
   actions read no parameter. Group selects nothing for a footprint's child and checks no
   locks; Ungroup takes the selection as it is. A justified text keeps its position, so only
@@ -177,10 +246,19 @@ What the editor does through the API, found with this build:
   field number as `id` and its UUID in `text.id`, which kicad-refs reads.
 - A pair can start from another pair's `after`: `ungroup` ungroups the group `group` made, and
   `justify-center` centres the texts `justify-left` justified, as the demo has no groups and
-  only centred texts. Git stores the shared files once.
+  only centred texts, and `remove-unused-pads-restore` restores the layers `remove-unused-pads`
+  removed. Git stores the shared files once.
 - `common.Interactive.paste` (after `common.Interactive.copy`) doesn't return: the pasted
   items follow the cursor inside the request, and neither an Enter key nor a left click sent
-  through XTEST ends the move. The 10 s limit catches it.
+  through XTEST ends the move. The 10 s limit catches it. Ctrl+V pressed on the display runs
+  the same paste outside the request, and a click on the canvas ends its move. The paste pairs
+  then put the pasted items at a known point with Position Relative To, from the grid origin.
+- Edit > Paste and Paste Special read the clipboard's text, so the paste pairs put a copy
+  pair's `copy.txt` there: `copy-demo-footprint-track`, which Leadframe's `copy_items` matches,
+  for Leadframe's copy, and `copy-footprint-track`, from issue22316, for KiCad's copy from
+  another board. KiCad's own Ctrl+C takes the item point nearest the cursor as the copy's
+  origin, where the API's copy takes (0, 0), but the paste is moved to an absolute point after,
+  so the origin doesn't change the board.
 - `SaveSelectionToString` copies the selection as it stands: no reference point is set after a
   `select` step, so the copy's origin is (0, 0) and every point stays where the board has it.
   The copy pairs give `copy_items` that origin (`x` and `y` 0). A selection holds its items in
