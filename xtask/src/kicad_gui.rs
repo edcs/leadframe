@@ -405,7 +405,11 @@ impl KicadGui {
     ) -> anyhow::Result<Widget> {
         let started = Instant::now();
         loop {
-            let windows = a11y::windows(&self.bus_address)?;
+            // Only what is on the screen can be clicked or typed in.
+            let mut windows = a11y::windows(&self.bus_address)?;
+            for w in &mut windows {
+                w.widgets.retain(|widget| widget.shown);
+            }
             let scoped = self
                 .scope
                 .as_deref()
@@ -492,6 +496,39 @@ impl KicadGui {
                 .into_iter()
                 .collect()
         })
+    }
+
+    /// The cells of the table after the label `label`, in the table's order, rows scrolled out
+    /// of it included: those after the label up to the first widget that isn't a cell. Waits up
+    /// to 10 s for the table to have cells and to give the same cells on two looks running.
+    pub fn table(&mut self, label: &str) -> anyhow::Result<Vec<String>> {
+        let started = Instant::now();
+        let mut last: Option<Vec<String>> = None;
+        loop {
+            let windows = a11y::windows(&self.bus_address)?;
+            let cells: Vec<String> = windows
+                .iter()
+                .find_map(|w| {
+                    let at = w.widgets.iter().position(|x| x.shown && x.name == label)?;
+                    let rest = &w.widgets[at + 1..];
+                    // The table itself, then its cells.
+                    let rest = rest.iter().skip_while(|x| x.role != "table cell");
+                    Some(
+                        rest.take_while(|x| x.role == "table cell")
+                            .map(|x| x.name.clone())
+                            .collect(),
+                    )
+                })
+                .unwrap_or_default();
+            if !cells.is_empty() && last.as_ref() == Some(&cells) {
+                return Ok(cells);
+            }
+            if started.elapsed() > WAIT_FOR {
+                bail!("no table with steady cells after {label:?} within {WAIT_FOR:?}");
+            }
+            last = Some(cells);
+            sleep(Duration::from_millis(200));
+        }
     }
 
     /// Replaces the text of the text box after the label `label` with `text`: a click in it,

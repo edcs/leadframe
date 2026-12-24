@@ -126,3 +126,107 @@ fn the_resort_refuses_a_save_the_reader_rewrites() {
     let refused = lf_conformance::edits::resort(&turned).unwrap_err();
     assert!(refused.contains("more than the order"), "{refused}");
 }
+
+/// What the board editor's change lists call an item (`GetItemDescription`): a straight track
+/// as `Track [<net>] on <layer>, length <mm> mm`, a via as `Via [<net>] on <top> - <bottom>`.
+fn described(board: &lf_board::Board, id: &str) -> String {
+    use lf_board::BoardItem;
+    let key = lf_board::Kiid::parse(id).unwrap_or_else(|| panic!("{id} isn't a UUID"));
+    let net = |net: &Option<String>| net.clone().unwrap_or_else(|| "<no net>".to_string());
+    match board.item(&key) {
+        Some(BoardItem::Track(track)) => {
+            let (dx, dy) = (
+                f64::from(track.end.x - track.start.x),
+                f64::from(track.end.y - track.start.y),
+            );
+            format!(
+                "Track [{}] on {}, length {:.4} mm",
+                net(&track.net),
+                board.layers.layer_name(track.layer),
+                dx.hypot(dy) / 1e6
+            )
+        }
+        Some(BoardItem::Via(via)) => {
+            let (top, bottom) = via.layer_pair();
+            format!(
+                "Via [{}] on {} - {}",
+                net(&via.net),
+                board.layers.layer_name(top),
+                board.layers.layer_name(bottom)
+            )
+        }
+        other => panic!("{id} is {other:?}, which this test doesn't describe"),
+    }
+}
+
+/// The Cleanup Tracks & Vias dialog's "Changes to be applied" list, as `cleanup` saved it from
+/// KiCad (`changes.txt`), is the dry run's `items`: the same reasons, in the same order, each
+/// naming the item Leadframe names. A merge lists the track that stays and then the one it takes
+/// in, which Leadframe's item doesn't name: that line must be a track on the same net and layer.
+#[test]
+fn cleanup_lists_the_changes_kicad_lists() {
+    let dir = workspace_root().join("corpus/edits/cleanup");
+    let listed = std::fs::read_to_string(dir.join("changes.txt")).expect("cleanup/changes.txt");
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in listed.lines() {
+        if line.starts_with("Track ") || line.starts_with("Via ") {
+            groups
+                .last_mut()
+                .expect("an item before any reason")
+                .1
+                .push(line);
+        } else {
+            groups.push((line, Vec::new()));
+        }
+    }
+
+    let mut workspace = lf_api::Workspace::new(&dir);
+    let mut result = serde_json::Value::Null;
+    for command in [
+        serde_json::json!({"command": "open_board", "path": "before.kicad_pcb"}),
+        serde_json::json!({
+            "command": "cleanup_tracks_and_vias",
+            "delete_tracks_in_pads": true,
+            "dry_run": true,
+        }),
+    ] {
+        (result, _) = workspace
+            .execute(
+                serde_json::from_value(command).unwrap(),
+                lf_commit::Origin::Server,
+            )
+            .unwrap();
+    }
+    let board = &workspace.documents()[0].board;
+    let items = result["items"].as_array().expect("the dry run's items");
+    assert_eq!(
+        groups.len(),
+        items.len(),
+        "KiCad lists {} changes",
+        groups.len()
+    );
+    let without_length = |line: &str| line.split(", length").next().unwrap().to_string();
+    for (at, ((reason, lines), item)) in groups.iter().zip(items).enumerate() {
+        assert_eq!(*reason, item["reason"], "change {at}");
+        let ours = described(board, item["id"].as_str().unwrap());
+        assert_eq!(
+            lines.first().copied(),
+            Some(ours.as_str()),
+            "change {at} ({reason})"
+        );
+        if *reason == "Merge co-linear tracks" {
+            assert_eq!(
+                lines.len(),
+                2,
+                "change {at}: a merge names two tracks: {lines:?}"
+            );
+            assert_eq!(
+                without_length(lines[1]),
+                without_length(&ours),
+                "change {at}"
+            );
+        } else {
+            assert_eq!(lines.len(), 1, "change {at} names one item: {lines:?}");
+        }
+    }
+}

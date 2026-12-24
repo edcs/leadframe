@@ -74,12 +74,14 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         let made = make_pair(root, name, &dir).with_context(|| format!("pair {name}"))?;
         if check {
             let project = made.project.iter().map(|p| ("before.kicad_pro", p));
+            let tables = made.tables.iter().map(|(f, t)| (f.as_str(), t));
             for (file, text) in [
                 ("before.kicad_pcb", &made.before),
                 (made.after_file, &made.after),
             ]
             .into_iter()
             .chain(project)
+            .chain(tables)
             {
                 let path = dir.join(file);
                 let committed = fs::read_to_string(&path).unwrap_or_default();
@@ -100,6 +102,9 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         } else {
             fs::write(dir.join("before.kicad_pcb"), &made.before)?;
             fs::write(dir.join(made.after_file), &made.after)?;
+            for (file, text) in &made.tables {
+                fs::write(dir.join(file), text)?;
+            }
             match &made.project {
                 Some(project) => fs::write(dir.join("before.kicad_pro"), project)?,
                 // Without `project = true` the replay must not find an old one.
@@ -126,6 +131,8 @@ struct Made {
     after_file: &'static str,
     /// With `project = true`, the source's project, which the replay opens with `before`.
     project: Option<String>,
+    /// The files `save_table` steps write, by name.
+    tables: Vec<(String, String)>,
     version: String,
 }
 
@@ -262,6 +269,7 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         }
     }
 
+    let mut tables = Vec::new();
     for (at, step) in edit.steps.iter().enumerate() {
         let input_follows = edit.steps.get(at + 1).is_some_and(|next| {
             Step::of(next).is_ok_and(|s| s.is_editor_input() && !matches!(s, Step::Action(_)))
@@ -302,6 +310,10 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
                     .with_context(|| format!("reading {}", path.display()))?;
                 gui.set_clipboard(&text)?;
             }
+            (Step::SaveTable { label, file }, Session::Gui(gui)) => {
+                let cells = gui.table(label)?;
+                tables.push((file.to_string(), cells.join("\n") + "\n"));
+            }
             (_, Session::Headless(_)) => bail!("the headless server can't run {step}"),
         }
     }
@@ -330,6 +342,7 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         after,
         after_file,
         project: project_text,
+        tables,
         version: api.version().to_string(),
     })
 }

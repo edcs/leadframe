@@ -35,6 +35,14 @@ pub struct Widget {
     pub focused: bool,
     pub enabled: bool,
     pub text: Option<String>,
+    /// Whether it is on the screen. Only a table's cells are listed when they aren't: a long
+    /// list's rows scrolled out of it, which a pair can read but not click.
+    #[serde(default = "shown")]
+    pub shown: bool,
+}
+
+fn shown() -> bool {
+    true
 }
 
 impl Widget {
@@ -44,7 +52,8 @@ impl Widget {
     }
 }
 
-/// A window the editor shows, with its widgets in tree order, those it doesn't show left out.
+/// A window the editor shows, with its widgets in tree order, those it doesn't show left out
+/// but for a table's cells.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Window {
     pub title: String,
@@ -140,11 +149,12 @@ impl Api {
         out
     }
 
-    /// Walks `node` and the children it shows, adding each to `out`.
+    /// Walks `node` and the children it shows, adding each to `out`. In a table (`in_table`)
+    /// every cell is added, those it doesn't show marked so.
     ///
     /// # Safety
     /// `node` is a live accessible, released by the caller.
-    unsafe fn walk(&self, node: *mut Accessible, out: &mut Vec<Widget>) {
+    unsafe fn walk(&self, node: *mut Accessible, in_table: bool, out: &mut Vec<Widget>) {
         // SAFETY: `node` is live; every object got here is released before returning.
         unsafe {
             let states = (self.state_set)(node);
@@ -158,7 +168,7 @@ impl Api {
             if !states.is_null() {
                 (self.unref)(states);
             }
-            if !showing {
+            if !showing && !in_table {
                 return;
             }
             let (mut x, mut y, mut width, mut height) = (0, 0, 0, 0);
@@ -182,7 +192,8 @@ impl Api {
                 (self.unref)(iface);
             }
             // A row scrolled out of a list says it shows but has no place on the screen.
-            if x == c_int::MIN {
+            let on_screen = showing && x != c_int::MIN;
+            if !on_screen && !in_table {
                 return;
             }
             let role = self.string(self.role_name, node);
@@ -197,13 +208,18 @@ impl Api {
                 focused,
                 enabled,
                 text,
+                shown: on_screen,
             });
+            if !on_screen {
+                return;
+            }
+            let table = matches!(role.as_str(), "table" | "tree table" | "tree");
             // The menu bar's closed menus aren't shown, so it costs little to walk.
             let count = (self.child_count)(node, std::ptr::null_mut());
             for i in 0..count.max(0) {
                 let child = (self.child_at)(node, i, std::ptr::null_mut());
                 if !child.is_null() {
-                    self.walk(child, out);
+                    self.walk(child, table, out);
                     (self.unref)(child);
                 }
             }
@@ -258,7 +274,7 @@ fn look() -> anyhow::Result<Vec<Window>> {
                         continue;
                     }
                     let mut widgets = Vec::new();
-                    api.walk(window, &mut widgets);
+                    api.walk(window, false, &mut widgets);
                     if !widgets.is_empty() {
                         found.push(Window {
                             title: widgets[0].name.clone(),

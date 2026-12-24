@@ -103,6 +103,10 @@ item = "Track: 0.300 mm (11.81 mils)"
 
 [[kicad]]
 clipboard = "clip.txt"   # this file, from the pair's directory, goes on the clipboard
+
+[[kicad]]
+save_table = "Changes to be applied:"   # the cells of the table after this label, one a line,
+file = "changes.txt"                     # go in this file beside edit.toml
 ```
 
 Input goes to the display through XTEST, with `libX11` and `libXtst` opened when it runs. Widgets
@@ -119,7 +123,12 @@ Input steps don't wait for what they start. Each `select`, `action` and request 
 save at the end, first waits up to 10 s for the editor to be idle: no window open but the
 editor's own, and no tool running. When an input step follows an `action`, the pointer is put
 over the canvas before the action, and the action may leave an interactive tool running for the
-input to end. A `clipboard` step owns the display's CLIPBOARD selection from a thread of
+input to end. A `save_table` step reads every cell of the table, rows scrolled out of it included, once two
+looks running give the same cells, and kicad-refs writes the file with the pair's boards (and
+`--check` compares it). The replay doesn't read it: a test does. `cleanup` saves Cleanup Tracks &
+Vias' "Changes to be applied" list as `changes.txt`, and `cleanup_lists_the_changes_kicad_lists`
+in `edit_pairs.rs` checks that it is the dry run's `items`: the same reasons in the same order,
+each naming the item Leadframe names by its net, layer and length. A `clipboard` step owns the display's CLIPBOARD selection from a thread of
 kicad-refs' own, serving the text as UTF8_STRING, STRING, TEXT and text/plain until the session
 ends.
 

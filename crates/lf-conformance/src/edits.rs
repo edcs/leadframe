@@ -143,6 +143,10 @@ pub enum Step<'a> {
     /// `{ clipboard = "clip.txt" }`: the text of this file, beside `edit.toml`, goes on the
     /// display's clipboard for the editor to paste.
     Clipboard(&'a str),
+    /// `{ save_table = "Changes to be applied:", file = "changes.txt" }`: writes the cells of
+    /// the table after the widget with this name (its label), one per line in the table's order,
+    /// to `file` beside `edit.toml`, for a test to compare with Leadframe's answer.
+    SaveTable { label: &'a str, file: &'a str },
     /// A protobuf request, with its `"@type"`.
     Request(&'a Value),
 }
@@ -275,11 +279,17 @@ impl<'a> Step<'a> {
                 "clipboard",
                 "a file beside edit.toml",
             )?))
+        } else if has("save_table") {
+            only("save_table", &["file"])?;
+            Ok(Step::SaveTable {
+                label: string("save_table", "a label's text")?,
+                file: string("file", "a file beside edit.toml")?,
+            })
         } else {
             bail!(
                 "a kicad step is a request with an \"@type\", or one of `select`, `action`, \
-                 `key`, `type`, `window`, `click`, `click_after`, `click_canvas`, `fill`, `check`, `choose`, \
-                 `menu` and `clipboard`: {step}"
+                 `key`, `type`, `window`, `click`, `click_after`, `click_canvas`, `fill`, \
+                 `check`, `choose`, `menu`, `clipboard` and `save_table`: {step}"
             )
         }
     }
@@ -289,7 +299,11 @@ impl<'a> Step<'a> {
     pub fn is_editor_input(&self) -> bool {
         !matches!(
             self,
-            Step::Select(_) | Step::Request(_) | Step::Window(_) | Step::Clipboard(_)
+            Step::Select(_)
+                | Step::Request(_)
+                | Step::Window(_)
+                | Step::Clipboard(_)
+                | Step::SaveTable { .. }
         )
     }
 }
@@ -667,6 +681,15 @@ mod tests {
         assert_eq!(Step::of(&menu).unwrap(), Step::Menu(vec!["Edit", "Paste"]));
         assert!(!Step::of(&select).unwrap().is_editor_input());
         assert!(Step::of(&menu).unwrap().is_editor_input());
+        let table = serde_json::json!({"save_table": "Changes:", "file": "changes.txt"});
+        assert_eq!(
+            Step::of(&table).unwrap(),
+            Step::SaveTable {
+                label: "Changes:",
+                file: "changes.txt"
+            }
+        );
+        assert!(!Step::of(&table).unwrap().is_editor_input());
         for bad in [
             serde_json::json!({"click": "OK", "text": "x"}),
             serde_json::json!({"click": "OK", "button": "middle"}),

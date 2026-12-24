@@ -1,5 +1,5 @@
 # The board editor's Cleanup Tracks & Vias dialog with all six cleanups and no zone refill or
-# filter: "Build Changes" lists what it will do, and "Update PCB" does it.
+# filter: "Build Changes" lists what it will do, saved as `changes.txt`, and "Update PCB" does it.
 #
 # The source is issue8883 as KiCad saves it (`source.kicad_pcb`), not the file itself: that file
 # gives no item a UUID, so KiCad makes up new ones each time it reads it, and the pair would differ
@@ -61,6 +61,11 @@ value = true
 
 [[kicad]]
 click = "Build Changes"
+
+# The list of changes, which `cleanup_lists_the_changes_kicad_lists` compares with the dry run.
+[[kicad]]
+save_table = "Changes to be applied:"
+file = "changes.txt"
 
 [[kicad]]
 click = "Update PCB"

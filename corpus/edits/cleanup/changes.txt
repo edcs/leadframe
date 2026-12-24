@@ -1,0 +1,167 @@
+Merge co-linear tracks
+Track [PC13_OUT_BTS723_MV] on F.Cu, length 0.7071 mm
+Track [PC13_OUT_BTS723_MV] on F.Cu, length 0.0707 mm
+Remove track inside pad
+Track [Net-(C27-Pad1)] on F.Cu, length 1.1500 mm
+Remove track inside pad
+Track [Net-(C28-Pad1)] on F.Cu, length 0.6647 mm
+Remove track not connected at both ends
+Track [+3V3] on F.Cu, length 0.0283 mm
+Remove track not connected at both ends
+Track [ADC2_IN15] on F.Cu, length 0.1563 mm
+Remove track not connected at both ends
+Track [CAN1_RX] on B.Cu, length 0.1500 mm
+Remove track not connected at both ends
+Track [CAN2_RX] on B.Cu, length 0.0700 mm
+Remove track not connected at both ends
+Track [CAN2_TX] on B.Cu, length 0.1570 mm
+Remove track not connected at both ends
+Track [PB0_OUT_SM_STEP] on B.Cu, length 0.1034 mm
+Remove track not connected at both ends
+Track [PB0_OUT_SM_STEP] on B.Cu, length 14.6316 mm
+Remove track not connected at both ends
+Track [PB8_OUT__LED] on F.Cu, length 0.7375 mm
+Remove track not connected at both ends
+Track [PC13_OUT_BTS723_MV] on B.Cu, length 0.0714 mm
+Remove track not connected at both ends
+Track [PC13_OUT_BTS723_MV] on B.Cu, length 0.1495 mm
+Remove track not connected at both ends
+Track [PC15_IN_PICKUP] on F.Cu, length 0.7375 mm
+Remove track not connected at both ends
+Track [SPI1_MISO] on F.Cu, length 0.6965 mm
+Remove track not connected at both ends
+Track [SPI1_SCK] on B.Cu, length 0.0707 mm
+Remove track not connected at both ends
+Track [SPI1_~{SS}] on B.Cu, length 0.0014 mm
+Remove track not connected at both ends
+Track [SWDCLK] on B.Cu, length 0.1407 mm
+Remove track not connected at both ends
+Track [TIM1_CH1] on F.Cu, length 0.0707 mm
+Remove track not connected at both ends
+Track [TIM1_CH1] on F.Cu, length 1.3375 mm
+Remove track not connected at both ends
+Track [TIM1_CH1N] on B.Cu, length 0.0334 mm
+Remove track not connected at both ends
+Track [TIM1_CH1N] on B.Cu, length 14.1606 mm
+Remove track not connected at both ends
+Track [TIM8_CH3] on B.Cu, length 0.2114 mm
+Remove track not connected at both ends
+Track [USART1_RX] on B.Cu, length 0.1386 mm
+Remove track not connected at both ends
+Track [USART1_RX] on B.Cu, length 2.4780 mm
+Remove track not connected at both ends
+Track [USART1_RX] on B.Cu, length 0.1386 mm
+Remove track not connected at both ends
+Track [USART1_TX] on F.Cu, length 0.1407 mm
+Remove track not connected at both ends
+Track [USART2_RX] on F.Cu, length 0.0707 mm
+Remove track not connected at both ends
+Track [USART2_TX] on F.Cu, length 0.7375 mm
+Remove track not connected at both ends
+Track [~{RESET}] on F.Cu, length 0.0424 mm
+Remove track not connected at both ends
+Track [~{RESET}] on F.Cu, length 1.2150 mm
+Remove track not connected at both ends
+Track [+3V3] on F.Cu, length 3.6625 mm
+Remove track not connected at both ends
+Track [+3V3] on F.Cu, length 0.6435 mm
+Remove track not connected at both ends
+Track [ADC2_IN15] on F.Cu, length 1.6125 mm
+Remove via connected on less than 2 layers
+Via [CAN1_RX] on F.Cu - B.Cu
+Remove via connected on less than 2 layers
+Via [CAN2_RX] on F.Cu - B.Cu
+Remove via connected on less than 2 layers
+Via [CAN2_TX] on F.Cu - B.Cu
+Remove via connected on less than 2 layers
+Via [PB0_OUT_SM_STEP] on F.Cu - B.Cu
+Remove via connected on less than 2 layers
+Via [PC13_OUT_BTS723_MV] on F.Cu - B.Cu
+Remove via connected on less than 2 layers
+Via [SPI1_SCK] on F.Cu - B.Cu
+Remove track not connected at both ends
+Track [SPI1_~{SS}] on B.Cu, length 14.4343 mm
+Remove via connected on less than 2 layers
+Via [SWDCLK] on F.Cu - B.Cu
+Remove via connected on less than 2 layers
+Via [TIM1_CH1N] on F.Cu - B.Cu
+Remove via connected on less than 2 layers
+Via [TIM8_CH3] on F.Cu - B.Cu
+Remove via connected on less than 2 layers
+Via [USART1_RX] on F.Cu - B.Cu
+Remove track not connected at both ends
+Track [USART2_RX] on F.Cu, length 8.8000 mm
+Remove track not connected at both ends
+Track [USART2_RX] on F.Cu, length 1.9799 mm
+Remove track not connected at both ends
+Track [ADC2_IN15] on F.Cu, length 1.9188 mm
+Remove track not connected at both ends
+Track [CAN1_RX] on F.Cu, length 0.2828 mm
+Remove track not connected at both ends
+Track [CAN2_RX] on F.Cu, length 2.1920 mm
+Remove track not connected at both ends
+Track [CAN2_TX] on F.Cu, length 0.3260 mm
+Remove track not connected at both ends
+Track [PB0_OUT_SM_STEP] on F.Cu, length 0.0380 mm
+Remove track not connected at both ends
+Track [PC13_OUT_BTS723_MV] on F.Cu, length 2.7005 mm
+Remove track not connected at both ends
+Track [SPI1_SCK] on F.Cu, length 0.6364 mm
+Remove track not connected at both ends
+Track [SPI1_~{SS}] on B.Cu, length 0.0936 mm
+Remove track not connected at both ends
+Track [SWDCLK] on F.Cu, length 0.1500 mm
+Remove track not connected at both ends
+Track [SWDCLK] on F.Cu, length 1.4849 mm
+Remove track not connected at both ends
+Track [TIM1_CH1N] on F.Cu, length 1.3635 mm
+Remove track not connected at both ends
+Track [TIM1_CH1N] on F.Cu, length 1.5644 mm
+Remove track not connected at both ends
+Track [TIM8_CH3] on F.Cu, length 0.1462 mm
+Remove track not connected at both ends
+Track [USART1_RX] on F.Cu, length 0.0818 mm
+Remove track not connected at both ends
+Track [USART2_RX] on F.Cu, length 0.7375 mm
+Remove track not connected at both ends
+Track [CAN1_RX] on F.Cu, length 1.5875 mm
+Remove track not connected at both ends
+Track [CAN2_RX] on F.Cu, length 1.2875 mm
+Remove track not connected at both ends
+Track [CAN2_TX] on F.Cu, length 2.7733 mm
+Remove track not connected at both ends
+Track [CAN2_TX] on F.Cu, length 1.5875 mm
+Remove track not connected at both ends
+Track [PB0_OUT_SM_STEP] on F.Cu, length 0.8684 mm
+Remove track not connected at both ends
+Track [PB0_OUT_SM_STEP] on F.Cu, length 2.4749 mm
+Remove track not connected at both ends
+Track [PB0_OUT_SM_STEP] on F.Cu, length 2.0875 mm
+Remove track not connected at both ends
+Track [PC13_OUT_BTS723_MV] on F.Cu, length 0.0707 mm
+Remove track not connected at both ends
+Track [SPI1_SCK] on F.Cu, length 1.5875 mm
+Remove via connected on less than 2 layers
+Via [SPI1_~{SS}] on F.Cu - B.Cu
+Remove track not connected at both ends
+Track [SWDCLK] on F.Cu, length 0.7375 mm
+Remove track not connected at both ends
+Track [TIM1_CH1N] on F.Cu, length 0.9174 mm
+Remove track not connected at both ends
+Track [TIM1_CH1N] on F.Cu, length 0.4186 mm
+Remove track not connected at both ends
+Track [TIM8_CH3] on F.Cu, length 2.3336 mm
+Remove track not connected at both ends
+Track [USART1_RX] on F.Cu, length 1.0171 mm
+Remove track not connected at both ends
+Track [USART1_RX] on F.Cu, length 1.8646 mm
+Remove track not connected at both ends
+Track [PC13_OUT_BTS723_MV] on F.Cu, length 0.7071 mm
+Remove track not connected at both ends
+Track [PC13_OUT_BTS723_MV] on F.Cu, length 0.9375 mm
+Remove track not connected at both ends
+Track [SPI1_~{SS}] on F.Cu, length 4.8272 mm
+Remove track not connected at both ends
+Track [SPI1_~{SS}] on F.Cu, length 2.2458 mm
+Remove track not connected at both ends
+Track [TIM1_CH1N] on F.Cu, length 0.9415 mm
