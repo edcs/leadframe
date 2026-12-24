@@ -47,7 +47,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Replace footprints with their library footprints, as KiCad's Update Footprints from Library (`mode` `\"update\"`) and Change Footprints (`\"change\"`, to `new_lib_id`) do. Pads keep their nets where they match, the footprint keeps its UUID, reference and place, and the `reset_*` options say what else comes from the library. A footprint whose library footprint isn't found is listed `not_found` and the rest go ahead. Errors: `invalid_argument`, `not_found`, `unsupported`, `revision_mismatch`.",
+  "description": "Replace footprints with their library footprints, as KiCad's Update Footprints from Library (`mode` `\"update\"`) and Change Footprints (`\"change\"`, to `new_lib_id`) do. Pads keep their nets where they match, the footprint keeps its UUID, reference and place, and the `reset_*` options say what else comes from the library. A footprint whose library footprint isn't found is listed `not_found` and the rest go ahead. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.",
   "properties": {
     "board": {
       "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",

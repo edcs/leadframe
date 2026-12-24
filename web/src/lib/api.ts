@@ -2259,7 +2259,7 @@ export type Envelope = ({
 export type ErrorCode = "revision_mismatch" | "not_found" | "ambiguous_ref" | "ambiguous_board" | "batch_failed" | "save_conflict" | "lossy_save" | "io" | "unsupported" | "invalid_argument" | "nothing_to_undo" | "nothing_to_redo" | "internal";
 
 /**
- * Replace footprints with their library footprints, as KiCad's Update Footprints from Library (`mode` `"update"`) and Change Footprints (`"change"`, to `new_lib_id`) do. Pads keep their nets where they match, the footprint keeps its UUID, reference and place, and the `reset_*` options say what else comes from the library. A footprint whose library footprint isn't found is listed `not_found` and the rest go ahead. Errors: `invalid_argument`, `not_found`, `unsupported`, `revision_mismatch`.
+ * Replace footprints with their library footprints, as KiCad's Update Footprints from Library (`mode` `"update"`) and Change Footprints (`"change"`, to `new_lib_id`) do. Pads keep their nets where they match, the footprint keeps its UUID, reference and place, and the `reset_*` options say what else comes from the library. A footprint whose library footprint isn't found is listed `not_found` and the rest go ahead. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
  */
 export type ExchangeFootprintsCommand = {
   /**

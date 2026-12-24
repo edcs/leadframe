@@ -22,9 +22,10 @@ pub use manager::{
 pub use matcher::{CombinedMatcher, SearchTerm};
 pub use search::{SearchHit, SearchResult, search};
 pub use settings::{
-    FOOTPRINTS_PIN, FootprintsPin, SETTINGS_VERSION, data_dir, data_dir_in, environment_vars,
-    fetched_footprints_dir, user_settings_path,
+    FOOTPRINTS_PIN, FootprintsPin, Platform, SETTINGS_VERSION, data_dir, data_dir_in,
+    environment_vars, fetched_footprints_dir, standard_stock_dirs, user_settings_path,
 };
 pub use table::{
-    LibraryTable, RowError, TableError, TableKind, TableRow, format_table, parse_table, verify_rows,
+    LibraryTable, RowError, TableError, TableKind, TableRow, format_table, parse_table,
+    verify_rows, wx_trim,
 };

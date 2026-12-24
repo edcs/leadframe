@@ -77,6 +77,9 @@ async fn the_libraries_tool_lists_the_libraries() {
     unsafe {
         std::env::set_var("KICAD_CONFIG_HOME", &config_home);
         std::env::set_var("PATH", "");
+        // No KiCad, even on a machine that has one where its installer puts it.
+        std::env::set_var("KICAD11_FOOTPRINT_DIR", dir.join("no-kicad/footprints"));
+        std::env::set_var("KICAD11_TEMPLATE_DIR", dir.join("no-kicad/template"));
     }
     std::fs::write(
         dir.join("project/fp-lib-table"),

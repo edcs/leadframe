@@ -1,5 +1,5 @@
-// Ported from KiCad: common/paths.cpp (PATHS::GetUserSettingsPath, PATHS::CalculateUserSettingsPath, PATHS::GetStockTemplatesPath), common/settings/settings_manager.cpp (SETTINGS_MANAGER::GetSettingsVersion), common/settings/common_settings.cpp (the `environment.vars` parameter) @ 717864d
-// Deliberate differences: `data_dir`, `FOOTPRINTS_PIN` and the fetched library's paths are Leadframe's, not KiCad's; the platform's config directory is worked out from `HOME`, `XDG_CONFIG_HOME` and `APPDATA` as `KIPLATFORM::ENV::GetUserConfigPath` does, from a map of variables the caller gives rather than the process; the stock template path is found from the kicad-cli on `PATH` rather than from the running executable; only the string values of `environment.vars` are read, as KiCad's loader skips the others.
+// Ported from KiCad: common/paths.cpp (PATHS::GetUserSettingsPath, PATHS::CalculateUserSettingsPath, PATHS::GetStockDataPath, PATHS::GetStockEDALibraryPath, PATHS::GetStockFootprintsPath, PATHS::GetStockTemplatesPath, PATHS::GetOSXKicadDataDir, PATHS::getWindowsKiCadRoot, getOSXBundleRoot), common/settings/settings_manager.cpp (SETTINGS_MANAGER::GetSettingsVersion), common/settings/common_settings.cpp (the `environment.vars` parameter) @ 717864d
+// Deliberate differences: `data_dir`, `FOOTPRINTS_PIN` and the fetched library's paths are Leadframe's, not KiCad's; the platform's config directory is worked out from `HOME`, `XDG_CONFIG_HOME` and `APPDATA` as `KIPLATFORM::ENV::GetUserConfigPath` does, from a map of variables the caller gives rather than the process; the stock library path (`GetStockEDALibraryPath`) is found from the kicad-cli on `PATH`, or else in the folders KiCad's macOS and Windows installers use, rather than from the running executable, and Linux has no fixed folder in place of the compiled-in `KICAD_LIBRARY_DATA`; only the string values of `environment.vars` are read, as KiCad's loader skips the others.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
@@ -48,40 +48,153 @@ pub fn environment_vars(settings_dir: &Path) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-/// `PATHS::GetStockTemplatesPath` and the stock footprints of a KiCad installed under `prefix`:
-/// the install's `share/kicad-nightly` or `share/kicad`, whichever has footprints.
-pub fn install_under(prefix: &Path) -> Option<(PathBuf, PathBuf)> {
-    ["kicad-nightly", "kicad"].iter().find_map(|name| {
-        let share = prefix.join("share").join(name);
-        let footprints = share.join("footprints");
-        footprints
-            .is_dir()
-            .then(|| (footprints, share.join("template")))
-    })
+/// `PATHS::GetStockFootprintsPath` and `PATHS::GetStockTemplatesPath` of a KiCad whose stock
+/// library path (`GetStockEDALibraryPath`) is `data`: its `footprints` and `template` folders,
+/// when it has footprints.
+pub fn stock_library_in(data: &Path) -> Option<(PathBuf, PathBuf)> {
+    let footprints = data.join("footprints");
+    footprints
+        .is_dir()
+        .then(|| (footprints, data.join("template")))
 }
 
-/// The prefixes a kicad-cli on `PATH` may be installed under: the one its link sits in, and the
-/// one its link points to.
-pub fn kicad_cli_prefixes(path_var: &str) -> Vec<PathBuf> {
-    let mut prefixes = Vec::new();
+/// The platform whose installer layout [`standard_stock_dirs`] follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    MacOs,
+    Windows,
+    /// Linux and the rest, where KiCad's data path is compiled in.
+    Other,
+}
+
+impl Platform {
+    /// The platform this build runs on.
+    pub fn current() -> Platform {
+        if cfg!(target_os = "macos") {
+            Platform::MacOs
+        } else if cfg!(windows) {
+            Platform::Windows
+        } else {
+            Platform::Other
+        }
+    }
+}
+
+/// `PATHS::GetStockEDALibraryPath` for a KiCad installed where its installer puts it, as the
+/// folders to try in order. `root` is the file system's root, or a test's fixture folder.
+///
+/// On macOS it is the bundle's `Contents/SharedSupport` (`GetOSXKicadDataDir`), for the bundle
+/// in `/Applications/KiCad` where the disk image puts it, then in `/Applications`, then in
+/// `~/Applications`. On Windows it is `KICAD_STOCK_DATA_HOME` when set, as `GetStockDataPath`
+/// reads it, then the install's `share/kicad` (`getWindowsKiCadRoot`), the install being
+/// `KiCad\<major>.<minor>` in `%ProgramFiles%`, or in `Program Files` under `root`. Elsewhere
+/// there are none: KiCad's path is the one it was built with, and the kicad-cli on `PATH`
+/// stands in for it.
+pub fn standard_stock_dirs(
+    platform: Platform,
+    env: &BTreeMap<String, String>,
+    root: &Path,
+) -> Vec<PathBuf> {
+    let var = |name: &str| env.get(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    match platform {
+        Platform::MacOs => {
+            let mut applications = vec![root.join("Applications")];
+            if let Some(home) = var("HOME") {
+                applications.push(home.join("Applications"));
+            }
+            for apps in applications {
+                for bundle in [apps.join("KiCad").join("KiCad.app"), apps.join("KiCad.app")] {
+                    dirs.push(macos_data_dir(&bundle));
+                }
+            }
+        }
+        Platform::Windows => {
+            dirs.extend(var("KICAD_STOCK_DATA_HOME"));
+            let mut program_files: Vec<PathBuf> = ["ProgramFiles", "ProgramW6432"]
+                .iter()
+                .filter_map(|n| var(n))
+                .collect();
+            program_files.push(root.join("Program Files"));
+            for folder in program_files {
+                dirs.push(
+                    folder
+                        .join("KiCad")
+                        .join(SETTINGS_VERSION)
+                        .join("share")
+                        .join("kicad"),
+                );
+            }
+        }
+        Platform::Other => {}
+    }
+    let mut unique = Vec::new();
+    for dir in dirs {
+        if !unique.contains(&dir) {
+            unique.push(dir);
+        }
+    }
+    unique
+}
+
+/// `PATHS::GetOSXKicadDataDir`: a bundle's `Contents/SharedSupport`.
+fn macos_data_dir(bundle: &Path) -> PathBuf {
+    bundle.join("Contents").join("SharedSupport")
+}
+
+/// `getOSXBundleRoot`: the main `.app` bundle of an executable in one, the bundle of a helper
+/// app inside it (`main.app/Contents/Applications/helper.app`) counting as the main one.
+pub fn macos_bundle_root(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    if dir.file_name()? != "MacOS" {
+        return None;
+    }
+    let bundle = dir.parent()?.parent()?;
+    let name = |p: Option<&Path>| {
+        p.and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+    };
+    let applications = bundle.parent();
+    let contents = applications.and_then(Path::parent);
+    let main = contents.and_then(Path::parent);
+    if name(applications).as_deref() == Some("Applications")
+        && name(main).is_some_and(|n| n.to_lowercase().ends_with("app"))
+    {
+        return main.map(Path::to_path_buf);
+    }
+    Some(bundle.to_path_buf())
+}
+
+/// The stock library folders a kicad-cli on `PATH` may belong to, for the link and for what it
+/// points to: the `Contents/SharedSupport` of the app bundle it sits in, and the `share/kicad`
+/// and `share/kicad-nightly` of the prefix it is installed under (`<prefix>/bin/kicad-cli`).
+pub fn kicad_cli_stock_dirs(path_var: &str) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut push = |dir: PathBuf| {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
     for dir in std::env::split_paths(path_var) {
-        for name in ["kicad-cli", "kicad-cli-nightly"] {
+        for name in ["kicad-cli", "kicad-cli-nightly", "kicad-cli.exe"] {
             let exe = dir.join(name);
             if !exe.is_file() {
                 continue;
             }
             let real = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
             for path in [&exe, &real] {
-                // <prefix>/bin/kicad-cli
-                if let Some(prefix) = path.parent().and_then(Path::parent)
-                    && !prefixes.iter().any(|p| p == prefix)
-                {
-                    prefixes.push(prefix.to_path_buf());
+                if let Some(bundle) = macos_bundle_root(path) {
+                    push(macos_data_dir(&bundle));
+                }
+                if let Some(prefix) = path.parent().and_then(Path::parent) {
+                    for share in ["kicad-nightly", "kicad"] {
+                        push(prefix.join("share").join(share));
+                    }
                 }
             }
         }
     }
-    prefixes
+    dirs
 }
 
 /// The KiCad footprint library at the commit that goes with the pinned KiCad. Moving the KiCad

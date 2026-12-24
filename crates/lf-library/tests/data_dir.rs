@@ -73,13 +73,13 @@ fn a_fetched_library_stands_in_for_a_missing_install() {
     };
 
     // Nothing fetched yet: KiCad's own settings directory, no install.
-    let config = LibraryConfig::from_variables(vars(&[]));
+    let config = LibraryConfig::from_variables_with(vars(&[]), &[]);
     assert_eq!(config.install_footprint_dir, None);
     assert_eq!(config.settings_dir, Some(dir.join("kicad/11.0")));
 
     // Fetched: the data directory holds the global table and the install.
     std::fs::create_dir_all(&fetched).unwrap();
-    let config = LibraryConfig::from_variables(vars(&[]));
+    let config = LibraryConfig::from_variables_with(vars(&[]), &[]);
     assert_eq!(config.install_footprint_dir, Some(fetched.clone()));
     assert_eq!(config.settings_dir, Some(dir.clone()));
 

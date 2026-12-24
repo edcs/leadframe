@@ -769,7 +769,7 @@ pub enum Command {
     /// keep their nets where they match, the footprint keeps its UUID, reference and place,
     /// and the `reset_*` options say what else comes from the library. A footprint whose
     /// library footprint isn't found is listed `not_found` and the rest go ahead. Errors:
-    /// `invalid_argument`, `not_found`, `unsupported`, `revision_mismatch`.
+    /// `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
     ExchangeFootprints {
         /// `"update"` (Update Footprints from Library) or `"change"` (Change Footprints).
         mode: String,

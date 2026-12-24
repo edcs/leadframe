@@ -148,8 +148,7 @@ fn a_good_archive_writes_the_folders_and_the_table_and_leaves_kicads_table_alone
         .map(|r| (r.name.as_str(), r.kind.as_str()))
         .collect();
     assert_eq!(rows, [("A", "KiCad"), ("B", "KiCad")]);
-    let uri = std::path::absolute(root.join("A.pretty")).unwrap();
-    assert_eq!(table.rows[0].uri, uri.to_string_lossy());
+    assert_eq!(table.rows[0].uri, "${KICAD11_FOOTPRINT_DIR}/A.pretty");
 
     assert_eq!(
         std::fs::read_to_string(kicad.join("fp-lib-table")).unwrap(),
@@ -305,7 +304,7 @@ fn the_fetched_library_is_what_a_machine_without_kicad_lists() {
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
-    let libraries = Libraries::new(LibraryConfig::from_variables(env));
+    let libraries = Libraries::new(LibraryConfig::from_variables_with(env, &[]));
     let rows = libraries.rows(None, &BTreeMap::new());
     let listed: Vec<(&str, bool, Scope)> = rows
         .iter()
@@ -330,4 +329,130 @@ fn a_folder_without_libraries_is_fetched_again() {
         matches!(fetched, Fetched::Downloaded { libraries: 2, .. }),
         "{fetched:?}"
     );
+}
+
+#[test]
+fn a_fetch_of_a_new_commit_moves_the_table_to_it() {
+    let dir = scratch("new-commit");
+    let data = dir.join("data");
+    let bytes = archive(None);
+    let sum = sha256(&bytes);
+    let (url, server) = serve(bytes, 2);
+
+    // The old pin, fetched by an earlier Leadframe, which wrote absolute paths into its folder.
+    let old = "00000000old";
+    fetch_archive(&url, &sum, old, &data, false).unwrap();
+    let old_folder = std::path::absolute(data.join("footprints").join(old)).unwrap();
+    let table_file = data.join("fp-lib-table");
+    let mut table = read_table_file(&table_file).unwrap();
+    for row in &mut table.rows {
+        row.uri = old_folder
+            .join(format!("{}.pretty", row.name))
+            .to_string_lossy()
+            .into_owned();
+    }
+    table.rows.push(lf_library::TableRow {
+        name: "Mine".into(),
+        kind: "KiCad".into(),
+        uri: "/elsewhere/Mine.pretty".into(),
+        ..Default::default()
+    });
+    std::fs::write(&table_file, lf_library::format_table(&table)).unwrap();
+
+    // The new pin: a plain fetch, no `--force`.
+    assert!(matches!(
+        fetch_archive(&url, &sum, FOOTPRINTS_PIN.commit, &data, false).unwrap(),
+        Fetched::Downloaded { libraries: 2, .. }
+    ));
+    assert_eq!(server.join().unwrap(), 2);
+
+    let rows: Vec<(String, String)> = read_table_file(&table_file)
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|r| (r.name, r.uri))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("A".into(), "${KICAD11_FOOTPRINT_DIR}/A.pretty".into()),
+            ("B".into(), "${KICAD11_FOOTPRINT_DIR}/B.pretty".into()),
+            ("Mine".into(), "/elsewhere/Mine.pretty".into()),
+        ]
+    );
+
+    // A machine without KiCad now reads the new folder.
+    let env: BTreeMap<String, String> = [
+        ("LEADFRAME_DATA_DIR", data.to_str().unwrap()),
+        ("PATH", ""),
+        ("HOME", dir.to_str().unwrap()),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let libraries = Libraries::new(LibraryConfig::from_variables_with(env, &[]));
+    let new_folder =
+        std::path::absolute(data.join("footprints").join(FOOTPRINTS_PIN.commit)).unwrap();
+    let listed: Vec<(String, bool, Option<PathBuf>)> = libraries
+        .rows(None, &BTreeMap::new())
+        .into_iter()
+        .filter(|r| r.name != "Mine")
+        .map(|r| (r.name, r.loads, r.path))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("A".into(), true, Some(new_folder.join("A.pretty"))),
+            ("B".into(), true, Some(new_folder.join("B.pretty"))),
+        ]
+    );
+}
+
+#[test]
+fn a_plain_http_url_is_refused_unless_it_is_this_machine() {
+    let dir = scratch("plain-http");
+    let data = dir.join("data");
+    // Refused before any connection: nothing listens there, and the error says why.
+    let error = fetch_archive(
+        "http://example.invalid/archive.tar.gz",
+        &sha256(b""),
+        COMMIT,
+        &data,
+        false,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("HTTPS"), "{error}");
+    assert_eq!(names_in(&data), Vec::<String>::new());
+}
+
+#[test]
+fn a_redirect_from_a_plain_http_url_is_not_followed() {
+    let dir = scratch("redirect");
+    let data = dir.join("data");
+    let bytes = archive(None);
+    // The archive is served, but only after a redirect, which a plain-HTTP fetch won't follow.
+    let (target, archive_server) = serve(bytes.clone(), 1);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/archive.tar.gz", listener.local_addr().unwrap());
+    let redirect = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut seen = Vec::new();
+        let mut byte = [0u8; 1];
+        while !seen.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).unwrap_or(0) == 0 {
+                break;
+            }
+            seen.push(byte[0]);
+        }
+        let head = format!(
+            "HTTP/1.1 302 Found\r\nlocation: {target}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+    });
+    let error = fetch_archive(&url, &sha256(&bytes), COMMIT, &data, false).unwrap_err();
+    redirect.join().unwrap();
+    assert!(error.to_string().contains("redirect"), "{error}");
+    assert_eq!(names_in(&data), Vec::<String>::new());
+    // The archive server was never asked; its thread is left waiting and ends with the test.
+    drop(archive_server);
 }

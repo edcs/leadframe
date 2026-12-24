@@ -384,8 +384,8 @@ pub fn format_table(table: &LibraryTable) -> String {
     prettify(&compact, FormatMode::LibraryTable)
 }
 
-/// wxString's `Trim`, on both sides.
-fn trim(text: &str) -> &str {
+/// wxString's `Trim`, on both sides, as `VerifyTable` trims a nickname and a URI.
+pub fn wx_trim(text: &str) -> &str {
     text.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'))
 }
 
@@ -398,8 +398,8 @@ fn illegal_nickname_char(nickname: &str) -> Option<char> {
 /// URIs are compared trimmed, as it trims them. The error's row is the index in `rows`.
 pub fn verify_rows(rows: &[TableRow]) -> Result<(), RowError> {
     for (row, r) in rows.iter().enumerate() {
-        let nick = trim(&r.name);
-        if trim(&r.uri).is_empty() {
+        let nick = wx_trim(&r.name);
+        if wx_trim(&r.uri).is_empty() {
             return Err(RowError {
                 row,
                 message: "Library must have a URI.".to_string(),
@@ -420,9 +420,9 @@ pub fn verify_rows(rows: &[TableRow]) -> Result<(), RowError> {
     }
 
     for r1 in 0..rows.len().saturating_sub(1) {
-        let nick1 = trim(&rows[r1].name);
+        let nick1 = wx_trim(&rows[r1].name);
         for (r2, other) in rows.iter().enumerate().skip(r1 + 1) {
-            if nick1 == trim(&other.name) {
+            if nick1 == wx_trim(&other.name) {
                 return Err(RowError {
                     row: r2,
                     message: format!(

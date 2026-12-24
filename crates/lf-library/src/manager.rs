@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::env::{expand, versioned_env_var_name};
 use crate::settings::{
-    data_dir_in, environment_vars, fetched_footprints_dir, install_under, kicad_cli_prefixes,
-    user_settings_path,
+    Platform, data_dir_in, environment_vars, fetched_footprints_dir, kicad_cli_stock_dirs,
+    standard_stock_dirs, stock_library_in, user_settings_path,
 };
 use crate::table::{LibraryTable, TableRow, parse_table};
 
@@ -32,16 +32,37 @@ pub struct LibraryConfig {
 
 impl LibraryConfig {
     /// The config of this machine: the settings directory as KiCad finds it, and the install by
-    /// `KICAD11_FOOTPRINT_DIR`, then the kicad-cli on `PATH`.
+    /// `KICAD11_FOOTPRINT_DIR` and `KICAD11_TEMPLATE_DIR`, then the kicad-cli on `PATH`, then
+    /// the folders KiCad's installer uses on this platform.
     pub fn from_environment() -> LibraryConfig {
         LibraryConfig::from_variables(std::env::vars().collect())
     }
 
-    /// [`from_environment`](Self::from_environment) for a map of variables. When KiCad's install
-    /// isn't found and `leadframe libraries fetch` has unpacked the pinned library, the config
-    /// points at Leadframe's data directory instead: the fetched folders are the install, and the
-    /// global table is the one the fetch wrote there.
+    /// [`from_environment`](Self::from_environment) for a map of variables.
     pub fn from_variables(env: BTreeMap<String, String>) -> LibraryConfig {
+        let root = if cfg!(windows) {
+            let drive = env
+                .get("SystemDrive")
+                .filter(|d| !d.is_empty())
+                .cloned()
+                .unwrap_or_else(|| "C:".to_string());
+            PathBuf::from(format!("{drive}\\"))
+        } else {
+            PathBuf::from("/")
+        };
+        let installs = standard_stock_dirs(Platform::current(), &env, &root);
+        LibraryConfig::from_variables_with(env, &installs)
+    }
+
+    /// [`from_variables`](Self::from_variables) with the stock library folders to try after the
+    /// kicad-cli on `PATH` given, so a test can lay out any platform's install. When KiCad's
+    /// install isn't found and `leadframe libraries fetch` has unpacked the pinned library, the
+    /// config points at Leadframe's data directory instead: the fetched folders are the install,
+    /// and the global table is the one the fetch wrote there.
+    pub fn from_variables_with(
+        mut env: BTreeMap<String, String>,
+        installs: &[PathBuf],
+    ) -> LibraryConfig {
         let settings_dir = user_settings_path(&env);
 
         let footprint_var = versioned_env_var_name("FOOTPRINT_DIR");
@@ -57,9 +78,10 @@ impl LibraryConfig {
 
         if install_footprint_dir.is_none() || template_dir.is_none() {
             let path = env.get("PATH").cloned().unwrap_or_default();
-            let installed = kicad_cli_prefixes(&path)
+            let installed = kicad_cli_stock_dirs(&path)
                 .iter()
-                .find_map(|prefix| install_under(prefix));
+                .chain(installs)
+                .find_map(|dir| stock_library_in(dir));
             if let Some((footprints, template)) = installed {
                 install_footprint_dir.get_or_insert(footprints);
                 template_dir.get_or_insert(template);
@@ -71,6 +93,9 @@ impl LibraryConfig {
         {
             let fetched = fetched_footprints_dir(&data);
             if fetched.is_dir() {
+                // The fetched table's rows name the footprint variable, which is the fetched
+                // folder here: an empty one in the environment would hide it.
+                env.remove(&footprint_var);
                 return LibraryConfig {
                     settings_dir: Some(data),
                     install_footprint_dir: Some(fetched),
@@ -86,6 +111,17 @@ impl LibraryConfig {
             template_dir,
             env,
         }
+    }
+
+    /// KiCad's own global table, when there is one and this config reads the fetched library's
+    /// table in its place because KiCad's install wasn't found. It is never written; its rows
+    /// just don't show until KiCad is found.
+    pub fn kicad_table_set_aside(&self) -> Option<PathBuf> {
+        let kicad = user_settings_path(&self.env)?;
+        if self.settings_dir.as_ref() == Some(&kicad) {
+            return None;
+        }
+        Some(kicad.join(TABLE_FILE_NAME)).filter(|f| f.is_file())
     }
 }
 

@@ -18,7 +18,7 @@ use lf_geom::{EdaAngle, FlipDirection, iu_to_mm};
 use lf_inspect::ResolvedFrame;
 use lf_library::{
     Libraries, LibraryConfig, LibraryError, ResolvedRow, Scope, TableRow, pad_counts, search,
-    verify_rows, write_table_file,
+    verify_rows, write_table_file, wx_trim,
 };
 use lf_pcb_io::read_footprint;
 
@@ -569,9 +569,4 @@ fn past_the_end(position: usize, rows: usize) -> ApiError {
     ApiError::invalid(format!(
         "position {position} is past the table's end: it has {rows} rows, counted from 0"
     ))
-}
-
-/// wxString's `Trim`, on both sides, as `VerifyTable` trims a nickname and a URI.
-fn wx_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'))
 }

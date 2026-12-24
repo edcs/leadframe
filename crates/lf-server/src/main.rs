@@ -155,10 +155,28 @@ fn fetch_libraries(force: bool) -> ExitCode {
                 fetched.libraries(),
                 fetched.footprints().display()
             );
-            println!(
-                "Global library table: {}",
-                data_dir.join(lf_library::TABLE_FILE_NAME).display()
-            );
+            let config = lf_library::LibraryConfig::from_environment();
+            if config.settings_dir.as_deref() == Some(data_dir.as_path()) {
+                println!(
+                    "Global library table: {}",
+                    data_dir.join(lf_library::TABLE_FILE_NAME).display()
+                );
+                if let Some(kicad) = config.kicad_table_set_aside() {
+                    println!(
+                        "KiCad's install wasn't found, so its global table {} isn't read; it \
+                         was not changed. To use it again, set KICAD11_FOOTPRINT_DIR and \
+                         KICAD11_TEMPLATE_DIR to KiCad's footprints and template folders.",
+                        kicad.display()
+                    );
+                }
+            } else if let Some(install) = &config.install_footprint_dir {
+                println!(
+                    "KiCad's install was found ({}), so Leadframe reads KiCad's libraries and \
+                     global table, not this copy.",
+                    install.display()
+                );
+            }
+            println!("Restart a running Leadframe server to pick up the libraries.");
             ExitCode::SUCCESS
         }
         Err(e) => {

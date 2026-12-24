@@ -17,6 +17,7 @@ use std::time::Duration;
 use flate2::read::GzDecoder;
 use lf_library::{
     FOOTPRINTS_PIN, LibraryTable, TABLE_FILE_NAME, TableRow, format_table, read_table_file,
+    versioned_env_var_name, wx_trim,
 };
 use sha2::{Digest, Sha256};
 
@@ -172,16 +173,31 @@ impl Drop for Scratch {
     }
 }
 
-/// Downloads `url` to `file`, hashing as it goes, and fails unless the hash is `sha256`.
+/// Downloads `url` to `file`, hashing as it goes, and fails unless the hash is `sha256`. An
+/// HTTPS URL is followed through redirects only to HTTPS. A plain-HTTP URL is taken only from
+/// this machine, such as a test's local server, and its redirects aren't followed.
 fn download(url: &str, sha256: &str, file: &Path) -> Result<(), FetchError> {
+    let https = url.starts_with("https://");
+    if !https && !is_loopback_http(url) {
+        return fail(format!(
+            "refusing to download {url}: only HTTPS is used, apart from this machine"
+        ));
+    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(900)))
+        .https_only(https)
+        .max_redirects(if https { 10 } else { 0 })
         .build()
         .into();
     let mut response = agent
         .get(url)
         .call()
         .map_err(|e| FetchError(format!("downloading {url}: {e}")))?;
+    if response.status().is_redirection() {
+        return fail(format!(
+            "downloading {url}: a redirect from a plain-HTTP URL isn't followed"
+        ));
+    }
     let mut body = response.body_mut().with_config().limit(1 << 30).reader();
     let mut out = File::create(file).map_err(|e| io_error("creating", file, e))?;
     let mut hasher = Sha256::new();
@@ -209,6 +225,17 @@ fn download(url: &str, sha256: &str, file: &Path) -> Result<(), FetchError> {
         ));
     }
     Ok(())
+}
+
+/// Whether `url` is plain HTTP to this machine's loopback address.
+fn is_loopback_http(url: &str) -> bool {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    uri.scheme_str() == Some("http")
+        && uri
+            .host()
+            .is_some_and(|h| matches!(h, "localhost" | "127.0.0.1" | "[::1]" | "::1"))
 }
 
 /// Unpacks the `.pretty` folders of a GitLab archive into `into`, dropping the archive's own
@@ -278,28 +305,33 @@ fn pretty_names(dir: &Path) -> Vec<String> {
 }
 
 /// Writes `data_dir/fp-lib-table`: one `KiCad` row per `.pretty` folder in `footprints`, named
-/// after it, by its absolute path. Returns the number of rows.
+/// after it, as `${KICAD11_FOOTPRINT_DIR}/<folder>` the way KiCad's stock table names its rows.
+/// While the fetched library stands in for KiCad's install, that variable is its folder, so the
+/// rows follow the pin when a new commit is fetched. Returns the number of rows.
 fn write_table(data_dir: &Path, footprints: &Path) -> Result<usize, FetchError> {
-    let rows: Vec<TableRow> = pretty_names(footprints)
+    let var = versioned_env_var_name("FOOTPRINT_DIR");
+    let mut rows: Vec<TableRow> = pretty_names(footprints)
         .into_iter()
         .map(|folder| TableRow {
             name: folder.trim_end_matches(".pretty").to_string(),
             kind: "KiCad".to_string(),
-            uri: footprints.join(&folder).to_string_lossy().into_owned(),
+            uri: format!("${{{var}}}/{folder}"),
             ..TableRow::default()
         })
         .collect();
     let count = rows.len();
     let table = data_dir.join(TABLE_FILE_NAME);
-    // A table already there keeps the rows that don't point into the fetched folder, and any
-    // row whose name a fetched library would take; the fetched rows are made again.
-    let mut rows = rows;
+    // A table already there keeps its rows that don't point into a fetched library, and any
+    // row whose name a fetched library would take; the fetched rows are made again. A fetched
+    // row is one that names the variable, or, as an earlier fetch wrote them, a folder under
+    // `data_dir/footprints` by its absolute path, whichever commit it is.
     if table.is_file() {
         let old = read_table_file(&table).map_err(FetchError)?;
+        let fetched_root = data_dir.join("footprints");
         let kept: Vec<TableRow> = old
             .rows
             .into_iter()
-            .filter(|r| !Path::new(&r.uri).starts_with(footprints))
+            .filter(|r| !is_fetched_row(&r.uri, &var, &fetched_root))
             .collect();
         rows.retain(|r| !kept.iter().any(|k| k.name == r.name));
         rows.extend(kept);
@@ -315,4 +347,13 @@ fn write_table(data_dir: &Path, footprints: &Path) -> Result<usize, FetchError> 
         io_error("writing", &table, e)
     })?;
     Ok(count)
+}
+
+/// Whether a row's URI points into a fetched library: through `${var}` (or `$(var)`), or by an
+/// absolute path under `fetched_root`.
+fn is_fetched_row(uri: &str, var: &str, fetched_root: &Path) -> bool {
+    let uri = wx_trim(uri);
+    uri.starts_with(&format!("${{{var}}}"))
+        || uri.starts_with(&format!("$({var})"))
+        || Path::new(uri).starts_with(fetched_root)
 }
