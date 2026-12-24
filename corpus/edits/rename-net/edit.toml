@@ -1,0 +1,37 @@
+# GND renamed AGND in the board editor's net inspector (right click > Rename Selected Net...):
+# C1's and R2's GND pads and the GND tracks name AGND. KiCad's rename leaves the project's net
+# class assignments as they are, and only the board is compared.
+source = "vendor/kicad/qa/data/pcbnew/creepage/creepage.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+menu = ["View", "Panels", "Net Inspector"]
+
+[[kicad]]
+click = "GND"
+role = "table cell"
+
+[[kicad]]
+click = "GND"
+role = "table cell"
+button = "right"
+
+[[kicad]]
+click = "Rename Selected Net..."
+
+[[kicad]]
+window = "Rename Net"
+
+[[kicad]]
+fill = "Net name:"
+text = "AGND"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "rename_net"
+net = "GND"
+name = "AGND"
