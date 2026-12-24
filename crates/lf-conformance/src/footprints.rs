@@ -126,5 +126,6 @@ pub fn harness_libraries() -> Result<Arc<Libraries>, String> {
         install_footprint_dir: Some(source.footprints),
         template_dir: Some(source.template),
         env: Default::default(),
+        notice: None,
     })))
 }

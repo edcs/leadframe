@@ -834,6 +834,7 @@ fn libraries(dir: &Path) -> std::sync::Arc<lf_library::Libraries> {
         install_footprint_dir: None,
         template_dir: None,
         env: Default::default(),
+        notice: None,
     }))
 }
 

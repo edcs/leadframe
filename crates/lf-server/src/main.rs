@@ -130,6 +130,9 @@ async fn serve(config: Config) -> ExitCode {
             "listening on {addr}, which other machines can reach; the server has no accounts"
         );
     }
+    if let Some(notice) = lf_library::LibraryConfig::from_environment().notice {
+        tracing::warn!("{notice}");
+    }
     println!("Serving {} at http://{addr}/", root.display());
     println!("Press Ctrl-C to stop. Unsaved edits are lost when the server stops.");
     if let Err(e) = tokio::signal::ctrl_c().await {

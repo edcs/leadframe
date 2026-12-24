@@ -100,6 +100,7 @@ fn opened(name: &str) -> (Workspace, PathBuf) {
         install_footprint_dir: Some(footprints),
         template_dir: None,
         env: Default::default(),
+        notice: None,
     })));
     run(
         &mut ws,
@@ -165,6 +166,52 @@ fn list_libraries_merges_the_tables_in_kicads_order() {
 
     // Reading the libraries changes nothing.
     assert_eq!(ws.documents()[0].revision(), before);
+}
+
+#[test]
+fn list_libraries_says_when_the_fetched_library_is_older_than_the_pin() {
+    let (mut ws, _) = opened("pinned-notice");
+    let list = run(&mut ws, json!({"command": "list_libraries"})).unwrap();
+    assert!(list.get("notice").is_none());
+
+    // A machine without KiCad whose fetch is of an older commit than this Leadframe pins.
+    let (mut ws, dir) = opened("older-fetch");
+    let data = dir.join("data");
+    let old = "0123456789abcdef0123456789abcdef01234567";
+    std::fs::create_dir_all(data.join("footprints").join(old).join("A.pretty")).unwrap();
+    write(
+        &data.join("fp-lib-table"),
+        &table(&[lib("A", "KiCad", "${KICAD11_FOOTPRINT_DIR}/A.pretty", "")]),
+    );
+    let env = [
+        ("LEADFRAME_DATA_DIR", data.to_str().unwrap()),
+        ("PATH", ""),
+        (
+            "KICAD_CONFIG_HOME",
+            dir.join("kicad-home").to_str().unwrap(),
+        ),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    ws.set_libraries(Arc::new(Libraries::new(
+        LibraryConfig::from_variables_with(env, &[]),
+    )));
+    let list = run(&mut ws, json!({"command": "list_libraries"})).unwrap();
+    let a = list["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "A")
+        .unwrap();
+    assert_eq!(a["loads"], true);
+    let notice = list["notice"].as_str().expect("a notice");
+    assert!(notice.contains(old), "{notice}");
+    assert!(
+        notice.contains(lf_library::FOOTPRINTS_PIN.commit),
+        "{notice}"
+    );
+    assert!(notice.contains("leadframe libraries fetch"), "{notice}");
 }
 
 #[test]
@@ -1072,6 +1119,7 @@ fn a_missing_global_table_starts_from_kicads_first_run_table() {
         install_footprint_dir: Some(dir.join("kicad/footprints")),
         template_dir: Some(template.clone()),
         env: Default::default(),
+        notice: None,
     })));
     run(
         &mut ws,

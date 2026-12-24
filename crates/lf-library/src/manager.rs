@@ -1,5 +1,5 @@
 // Ported from KiCad: common/libraries/library_manager.cpp (LIBRARY_MANAGER::DefaultGlobalTablePath, LIBRARY_MANAGER::StockTablePath, LIBRARY_MANAGER::CreateGlobalTable, LIBRARY_MANAGER::loadTables, LIBRARY_MANAGER::loadNestedTables, LIBRARY_MANAGER::Rows), common/libraries/library_table.cpp (LIBRARY_TABLE::LIBRARY_TABLE(wxFileName), LIBRARY_TABLE::IsReadOnly, LIBRARY_TABLE::Save), common/richio.cpp (PRETTIFIED_FILE_OUTPUTFORMATTER), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (the "Footprint library '%s' not found." message) @ 717864d
-// Deliberate differences: tables are read each time rows are asked for rather than held in a manager, so a change on disk shows at once; a missing global table is read as the first-run table `CreateGlobalTable` would write (one `Table` row named KiCad pointing at the stock table) without writing it; the traversal of nested tables and the merge of global and project rows are one pass, with KiCad's seen-set and its replace-in-place order; a table that can't be read or is referenced twice is listed as a row that doesn't load, where KiCad leaves it out; a nested table named by a disabled row is read for the seen-set and not listed, as in KiCad; rows of a type other than `KiCad` are listed as not loadable; `${PROJECTNAME}` and the date variables of `PROJECT::TextVarResolver` are not defined, only the board's text variables and `KIPRJMOD`; `LibraryConfig::from_variables` falls back to the library `leadframe libraries fetch` unpacked into Leadframe's data directory when KiCad isn't installed, which KiCad has no counterpart for; `write_table_file` doesn't check whether the file changed on disk since it was read, as an edit here reads the table straight before it writes it, and keeps no load stamp.
+// Deliberate differences: tables are read each time rows are asked for rather than held in a manager, so a change on disk shows at once; a missing global table is read as the first-run table `CreateGlobalTable` would write (one `Table` row named KiCad pointing at the stock table) without writing it; the traversal of nested tables and the merge of global and project rows are one pass, with KiCad's seen-set and its replace-in-place order; a table that can't be read or is referenced twice is listed as a row that doesn't load, where KiCad leaves it out; a nested table named by a disabled row is read for the seen-set and not listed, as in KiCad; rows of a type other than `KiCad` are listed as not loadable; `${PROJECTNAME}` and the date variables of `PROJECT::TextVarResolver` are not defined, only the board's text variables and `KIPRJMOD`; `LibraryConfig::from_variables` falls back to the library `leadframe libraries fetch` unpacked into Leadframe's data directory when KiCad isn't installed, or, when the pin has moved since, the newest copy an earlier Leadframe fetched with a notice to fetch again, which KiCad has no counterpart for; `write_table_file` doesn't check whether the file changed on disk since it was read, as an edit here reads the table straight before it writes it, and keeps no load stamp.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::env::{expand, versioned_env_var_name};
 use crate::settings::{
-    Platform, data_dir_in, environment_vars, fetched_footprints_dir, kicad_cli_stock_dirs,
-    standard_stock_dirs, stock_library_in, user_settings_path,
+    FOOTPRINTS_PIN, Platform, data_dir_in, environment_vars, fetched_footprints_dir,
+    kicad_cli_stock_dirs, standard_stock_dirs, stock_library_in, user_settings_path,
 };
 use crate::table::{LibraryTable, TableRow, parse_table};
 
@@ -28,6 +28,9 @@ pub struct LibraryConfig {
     pub template_dir: Option<PathBuf>,
     /// The process environment, as it was when the config was made.
     pub env: BTreeMap<String, String>,
+    /// Something the user should know about where the libraries come from, such as a fetched
+    /// library older than this Leadframe's pin.
+    pub notice: Option<String>,
 }
 
 impl LibraryConfig {
@@ -58,7 +61,9 @@ impl LibraryConfig {
     /// kicad-cli on `PATH` given, so a test can lay out any platform's install. When KiCad's
     /// install isn't found and `leadframe libraries fetch` has unpacked the pinned library, the
     /// config points at Leadframe's data directory instead: the fetched folders are the install,
-    /// and the global table is the one the fetch wrote there.
+    /// and the global table is the one the fetch wrote there. When the pinned commit hasn't been
+    /// fetched but an older one has, as after an upgrade moves the pin, the newest older copy is
+    /// used and [`notice`](Self::notice) says to fetch again.
     pub fn from_variables_with(
         mut env: BTreeMap<String, String>,
         installs: &[PathBuf],
@@ -91,8 +96,26 @@ impl LibraryConfig {
         if install_footprint_dir.is_none()
             && let Some(data) = data_dir_in(&env)
         {
-            let fetched = fetched_footprints_dir(&data);
-            if fetched.is_dir() {
+            let pinned = fetched_footprints_dir(&data);
+            // After an upgrade moves the pin, the copy an earlier Leadframe fetched stands in
+            // until the user fetches again, so the data directory's table keeps loading.
+            let fetched = if pinned.is_dir() {
+                Some((pinned, None))
+            } else {
+                newest_older_fetch(&data).map(|older| {
+                    let commit = older
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let notice = format!(
+                        "The fetched footprint library is commit {commit}; this Leadframe pins \
+                         {}. Run `leadframe libraries fetch` to update it.",
+                        FOOTPRINTS_PIN.commit
+                    );
+                    (older, Some(notice))
+                })
+            };
+            if let Some((fetched, notice)) = fetched {
                 // The fetched table's rows name the footprint variable, which is the fetched
                 // folder here: an empty one in the environment would hide it.
                 env.remove(&footprint_var);
@@ -101,6 +124,7 @@ impl LibraryConfig {
                     install_footprint_dir: Some(fetched),
                     template_dir,
                     env,
+                    notice,
                 };
             }
         }
@@ -110,6 +134,7 @@ impl LibraryConfig {
             install_footprint_dir,
             template_dir,
             env,
+            notice: None,
         }
     }
 
@@ -123,6 +148,36 @@ impl LibraryConfig {
         }
         Some(kicad.join(TABLE_FILE_NAME)).filter(|f| f.is_file())
     }
+}
+
+/// The most recently changed folder under `data/footprints` other than the pinned commit's that
+/// holds a `.pretty` folder: a library an earlier Leadframe fetched. A folder whose name starts
+/// with a dot, such as a fetch's leftover `.fetch-*` scratch folder, is skipped. Only the disk
+/// is read.
+fn newest_older_fetch(data: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(data.join("footprints")).ok()?;
+    entries
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && name != FOOTPRINTS_PIN.commit
+        })
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| holds_a_library(&e.path()))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .max()
+        .map(|(_, path)| path)
+}
+
+/// Whether `dir` holds at least one `.pretty` folder.
+fn holds_a_library(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|e| {
+            e.file_name().to_string_lossy().ends_with(".pretty")
+                && e.file_type().is_ok_and(|t| t.is_dir())
+        })
+    })
 }
 
 /// Which table a row came from.

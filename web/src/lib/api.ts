@@ -3183,6 +3183,10 @@ export type LibraryList = {
    * In KiCad's order.
    */
   libraries: LibraryRow[];
+  /**
+   * Something to tell the user about where the libraries come from, such as a fetched library older than this Leadframe's pin and how to update it.
+   */
+  notice?: string | null;
 };
 
 /**

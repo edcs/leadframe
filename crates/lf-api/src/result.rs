@@ -57,6 +57,10 @@ pub struct LibraryRow {
 pub struct LibraryList {
     /// In KiCad's order.
     pub libraries: Vec<LibraryRow>,
+    /// Something to tell the user about where the libraries come from, such as a fetched
+    /// library older than this Leadframe's pin and how to update it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// One pad of a library footprint, where its file puts it: the footprint's own frame, in

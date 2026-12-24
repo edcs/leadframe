@@ -603,6 +603,7 @@ fn search_over_the_stock_library() {
             install_footprint_dir: Some(PathBuf::from(STOCK_FOOTPRINTS)),
             template_dir: Some(PathBuf::from(STOCK_TEMPLATE)),
             env: Default::default(),
+            notice: None,
         },
     )));
     let open = Command::OpenBoard {

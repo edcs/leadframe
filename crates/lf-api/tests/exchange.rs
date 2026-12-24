@@ -251,6 +251,7 @@ fn opened(name: &str) -> (Workspace, PathBuf) {
         install_footprint_dir: None,
         template_dir: None,
         env: Default::default(),
+        notice: None,
     })));
     run(
         &mut ws,

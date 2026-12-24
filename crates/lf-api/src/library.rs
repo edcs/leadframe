@@ -70,12 +70,10 @@ impl Document {
     /// The libraries KiCad would load for this board, with its project's text variables and
     /// its folder for `${KIPRJMOD}`.
     pub(crate) fn library_list(&self) -> LibraryList {
+        let libraries = self.libraries();
         LibraryList {
-            libraries: self
-                .library_rows(&self.libraries())
-                .into_iter()
-                .map(row)
-                .collect(),
+            libraries: self.library_rows(&libraries).into_iter().map(row).collect(),
+            notice: libraries.config().notice.clone(),
         }
     }
 

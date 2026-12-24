@@ -78,6 +78,13 @@
         "$ref": "#/$defs/LibraryRow"
       },
       "type": "array"
+    },
+    "notice": {
+      "description": "Something to tell the user about where the libraries come from, such as a fetched library older than this Leadframe's pin and how to update it.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

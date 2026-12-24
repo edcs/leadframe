@@ -156,6 +156,7 @@ fn a_missing_global_table_reads_as_kicads_first_run_table() {
         install_footprint_dir: Some(footprints.clone()),
         template_dir: Some(dir.join("share/template")),
         env: BTreeMap::new(),
+        notice: None,
     });
     let rows = libs.rows(None, &BTreeMap::new());
     assert_eq!(names(&rows), ["A", "B"]);
