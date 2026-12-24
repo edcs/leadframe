@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE::GetWidth, GetStroke, SetWidth), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (unbakeLinear, formatBoardLayers, formatLayers, the teardrop case of format( const ZONE* ), the layers, island area and clearance of format( const ZONE* ), the zone layer connections and primitives of format( const PAD* ) and format( const PCB_VIA* ), format( const PCB_REFERENCE_IMAGE* ), the 3D models of format( const FOOTPRINT* ), formatSetup, WriteEmbeddedFiles, formatNetChains), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLayer, the `*.Cu` layer mask, the teardrop UUID loop in parseZONE) @ 717864d
+// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE::GetWidth, GetStroke, SetWidth), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (unbakeLinear, formatBoardLayers, formatLayers, the teardrop case of format( const ZONE* ), the layers, island area and clearance of format( const ZONE* ), the zone layer connections and primitives of format( const PAD* ) and format( const PCB_VIA* ), format( const PCB_REFERENCE_IMAGE* ), the 3D models of format( const FOOTPRINT* ), formatSetup, WriteEmbeddedFiles, formatNetChains), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLayer, the `*.Cu` layer mask, the teardrop UUID loop in parseZONE) @ 717864d
 // Deliberate differences: KiCad has no such function; its save and load do these things one item at a time. Here they are gathered so a caller can tell what a save changes on purpose from what it would lose. Teardrop zones get their UUIDs in board-children order, then by footprint; a reader meets them in the written order, which differs only when two teardrops share a layer and every vertex.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -52,6 +52,7 @@ use crate::parse::zone::teardrop_uuid_name;
 ///   offset, scale, rotation and opacity come back as the text the writer gave them.
 /// - **Embedded files.** A file with no data isn't written; a footprint's files are written
 ///   with the board's.
+/// - **Locks.** A top-level item in a locked group is written locked (`BOARD_ITEM::IsLocked`).
 /// - **Nets.** The current format has no net list, so a net nothing names is gone, and a net
 ///   chain's terminal pads read from the file aren't written (`GetTerminalPad`).
 pub fn normalise_as_saved(board: &Board) -> Board {
@@ -149,6 +150,24 @@ pub fn normalise_as_saved_keeping_keys(board: &Board) -> Board {
             .embedded_files
             .entry(file.name.clone())
             .or_insert(file);
+    }
+    // The writer writes `IsLocked()`: a top-level item in a locked group comes back locked.
+    let held: Vec<ItemId> = board
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            BoardChild::Item(id) => Some(*id),
+            BoardChild::Raw(_) => None,
+        })
+        .filter(|id| {
+            board.item(id).and_then(BoardItem::own_lock).is_some()
+                && crate::writer::in_locked_group(&board, id)
+        })
+        .collect();
+    for id in held {
+        if let Some(item) = board.item_mut(&id) {
+            crate::writer::lock_in_group(item);
+        }
     }
     // The current format has no net list: a net comes back only if an item or a net chain
     // names it, as in KiCad, which writes no `net` section either.

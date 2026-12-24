@@ -234,56 +234,18 @@ pub(crate) fn set_layer(item: &mut BoardItem, layer: PcbLayerId) -> Result<(), P
 }
 
 fn locked(item: &BoardItem) -> Option<bool> {
-    match item {
-        BoardItem::Track(t) => Some(t.locked),
-        BoardItem::Arc(a) => Some(a.track.locked),
-        BoardItem::Via(v) => Some(v.locked),
-        BoardItem::Shape(s) => Some(s.locked),
-        BoardItem::Text(t) => Some(t.locked),
-        BoardItem::Field(f) => Some(f.text.locked),
-        BoardItem::TextBox(tb) => Some(tb.locked),
-        BoardItem::Table(t) => Some(t.locked),
-        BoardItem::DrillChart(c) => Some(c.table.locked),
-        BoardItem::Footprint(fp) => Some(fp.locked),
-        BoardItem::Zone(z) => Some(z.locked),
-        // The board file keeps no lock for a point or a target.
-        BoardItem::Point(_) | BoardItem::Target(_) => Some(false),
-        BoardItem::Barcode(b) => Some(b.locked),
-        BoardItem::ReferenceImage(i) => Some(i.locked),
-        BoardItem::Dimension(d) => Some(d.text.locked),
-        BoardItem::Group(g) => Some(g.locked),
-        BoardItem::Generator(g) => Some(g.locked),
-        BoardItem::DrillMap(m) => Some(m.locked),
-        _ => None,
-    }
+    item.own_lock()
 }
 
 fn set_locked(item: &mut BoardItem, locked: bool) -> Result<(), PropError> {
-    match item {
-        BoardItem::Track(t) => t.locked = locked,
-        BoardItem::Arc(a) => a.track.locked = locked,
-        BoardItem::Via(v) => v.locked = locked,
-        BoardItem::Shape(s) => s.locked = locked,
-        BoardItem::Text(t) => t.locked = locked,
-        BoardItem::Field(f) => f.text.locked = locked,
-        BoardItem::TextBox(tb) => tb.locked = locked,
-        BoardItem::Table(t) => t.locked = locked,
-        BoardItem::DrillChart(c) => c.table.locked = locked,
-        BoardItem::Footprint(fp) => fp.locked = locked,
-        BoardItem::Zone(z) => z.locked = locked,
-        BoardItem::Point(_) | BoardItem::Target(_) => {
-            return Err(PropError::Unsupported(format!(
-                "a {} has no lock in the board file",
-                crate::registry::kind_name(item)
-            )));
-        }
-        BoardItem::Barcode(b) => b.locked = locked,
-        BoardItem::ReferenceImage(i) => i.locked = locked,
-        BoardItem::Dimension(d) => d.text.locked = locked,
-        BoardItem::Group(g) => g.locked = locked,
-        BoardItem::Generator(g) => g.locked = locked,
-        BoardItem::DrillMap(m) => m.locked = locked,
-        _ => return Err(unported(item)),
+    if matches!(item, BoardItem::Point(_) | BoardItem::Target(_)) {
+        return Err(PropError::Unsupported(format!(
+            "a {} has no lock in the board file",
+            crate::registry::kind_name(item)
+        )));
+    }
+    if !item.set_own_lock(locked) {
+        return Err(unported(item));
     }
     Ok(())
 }

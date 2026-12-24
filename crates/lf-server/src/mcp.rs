@@ -12,7 +12,9 @@
 //!
 //! There is one tool per command, built from [`lf_api::schema::commands`], the same source as
 //! `schemas/v0/`: the tool is named for the command, described by its doc comment, and takes
-//! the command's fields plus an optional `board` and `expected_revision`. Commands run with
+//! the command's fields plus an optional `board` and `expected_revision`. The edit actions and
+//! board-wide tools are the exception: they are listed as a few grouped tools that take an
+//! `action` (see [`crate::mcp_groups`]). Commands run with
 //! [`Origin::Agent`], named by the client's `clientInfo.name`. A command that fails is a
 //! tool result with `isError` and the [`ApiError`] as JSON text; JSON-RPC errors are for
 //! protocol faults only.
@@ -36,6 +38,7 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::guard::{forbidden, request_host};
+use crate::mcp_groups::{GROUPS, envelope_for, group_listing, group_of, listed_group};
 use crate::ws::envelope_from;
 
 /// The protocol versions the server speaks, newest first.
@@ -167,10 +170,27 @@ impl Sessions {
     }
 }
 
-/// The tools: one per command.
+/// The tools of their own: one per command a grouped tool doesn't list.
 fn tools() -> &'static [CommandInfo] {
     static TOOLS: OnceLock<Vec<CommandInfo>> = OnceLock::new();
-    TOOLS.get_or_init(commands)
+    TOOLS.get_or_init(|| {
+        commands()
+            .into_iter()
+            .filter(|c| group_of(&c.name).is_none())
+            .collect()
+    })
+}
+
+/// The grouped tools that have actions, as `tools/list` returns them.
+fn group_tools() -> &'static [Value] {
+    static GROUPED: OnceLock<Vec<Value>> = OnceLock::new();
+    GROUPED.get_or_init(|| {
+        GROUPS
+            .iter()
+            .filter(|g| !g.actions.is_empty())
+            .map(group_listing)
+            .collect()
+    })
 }
 
 /// A tool's listing: the command's schema without its `command` tag, which the tool name
@@ -190,9 +210,13 @@ pub fn tool_listing(info: &CommandInfo) -> Value {
     })
 }
 
-/// Every tool, as `tools/list` returns it.
+/// Every tool, as `tools/list` returns it: one per command, then the grouped tools.
 pub fn tool_list() -> Vec<Value> {
-    tools().iter().map(tool_listing).collect()
+    tools()
+        .iter()
+        .map(tool_listing)
+        .chain(group_tools().iter().cloned())
+        .collect()
 }
 
 /// The handler for every method at `/mcp`.
@@ -356,7 +380,8 @@ async fn call(state: &AppState, client: &str, params: &Value) -> Result<Value, (
     let Some(name) = params["name"].as_str() else {
         return Err((-32602, "tools/call needs a tool `name`".into()));
     };
-    if !tools().iter().any(|t| t.name == name) {
+    let grouped = listed_group(name).is_some();
+    if !grouped && !tools().iter().any(|t| t.name == name) {
         return Err((-32602, format!("no tool {name:?}")));
     }
     let arguments = match &params["arguments"] {
@@ -364,7 +389,12 @@ async fn call(state: &AppState, client: &str, params: &Value) -> Result<Value, (
         Value::Object(_) => params["arguments"].clone(),
         _ => return Err((-32602, "`arguments` must be an object".into())),
     };
-    let outcome = match envelope(name, arguments) {
+    let envelope = if grouped {
+        envelope_for(name, &arguments)
+    } else {
+        envelope(name, arguments)
+    };
+    let outcome = match envelope {
         Ok(envelope) => {
             let origin = Origin::Agent {
                 client: client.to_string(),

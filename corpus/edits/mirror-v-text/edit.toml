@@ -1,0 +1,26 @@
+# A text and a reference image on Edge.Cuts mirrored top to bottom by the board editor's Mirror
+# Vertically about the centre of their box, snapped to the 0.1 mm grid. The image's pixels are
+# mirrored and written again as a new PNG. Neither is on the active layer, so the editor's snap
+# to graphics on that layer can't move the centre.
+source = "vendor/kicad/qa/data/pcbnew/issue24525/issue24525.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "c5f57c90-1d2e-41ff-b995-7a64a5942fb4",
+    "16050bfd-9070-4864-99f0-68d5a9d37c69",
+]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.mirrorVertically"
+
+[[leadframe]]
+command = "mirror_items"
+ids = [
+    "c5f57c90-1d2e-41ff-b995-7a64a5942fb4",
+    "16050bfd-9070-4864-99f0-68d5a9d37c69",
+]
+direction = "vertical"
+grid = 0.1

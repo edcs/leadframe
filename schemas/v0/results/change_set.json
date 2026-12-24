@@ -96,9 +96,26 @@
       "type": "array"
     },
     "nets_removed": {
-      "description": "The nets the change took off the board, as an undo of `set_properties` with `create_nets` does. Left out when there are none. A client that keeps the server's net order removes these after it reads the items.",
+      "description": "The nets the change took off the board, as `delete_net` and an undo of `set_properties` with `create_nets` do. Left out when there are none. A client that keeps the server's net order removes these after it reads the items.",
       "items": {
         "type": "string"
+      },
+      "type": "array"
+    },
+    "nets_renamed": {
+      "description": "The nets the change renamed, each as `[old, new]`, in order. Left out when there are none. A renamed net keeps its place in the board's order. A client renames these before it adds `nets` and reads the items.",
+      "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "type": "array"
       },
       "type": "array"
     },

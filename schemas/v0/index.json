@@ -20,19 +20,19 @@
       "schema": "commands/board_summary.json"
     },
     {
-      "description": "List the footprints: UUID, reference, value, library ID, position, rotation, side and box, in mm in the `frame`. `filter` keeps those whose reference, value or library ID contains it, ignoring case.",
+      "description": "List the footprints: UUID, reference, value, library ID, position, rotation, side and box, in mm in the `frame`. `filter` matches reference, value or library ID, ignoring case.",
       "name": "list_footprints",
       "result": "results/footprint_list.json",
       "schema": "commands/list_footprints.json"
     },
     {
-      "description": "Describe one item by UUID or unique reference: its kind, owner, S-expression, `geometry` and `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds its fields and pads. `include_fill` adds a zone's fill. Errors: `not_found`, `ambiguous_ref`.",
+      "description": "Describe one item by UUID or unique reference: kind, owner, S-expression, `geometry` and `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds fields and pads; `include_fill` a zone's fill. Errors: `not_found`, `ambiguous_ref`.",
       "name": "get_item",
       "result": "results/item_detail.json",
       "schema": "commands/get_item.json"
     },
     {
-      "description": "Move a footprint's anchor to (`x`, `y`) in mm in the `frame`: absolute, not a delta. Its pads and children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`, `unsupported`, `revision_mismatch`.",
+      "description": "Move a footprint's anchor to (`x`, `y`) in mm in the `frame` (not a delta); its children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`, `unsupported`, `revision_mismatch`.",
       "name": "move_footprint",
       "result": "results/mutation.json",
       "schema": "commands/move_footprint.json"
@@ -50,7 +50,7 @@
       "schema": "commands/move_group.json"
     },
     {
-      "description": "Apply up to 1000 `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` commands as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.",
+      "description": "Apply up to 1000 edit commands (not `undo` or `redo`) as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.",
       "name": "batch",
       "result": "results/mutation.json",
       "schema": "commands/batch.json"
@@ -74,13 +74,13 @@
       "schema": "commands/save.json"
     },
     {
-      "description": "Draw the board as a PNG, 1024 px by default, to see it. Zoom with `center` and `width_mm` or `focus`. `highlight` items or a net, draw an `overlay` or the `ratsnest`, and set KiCad's view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.",
+      "description": "Draw the board as a PNG (1024 px by default). Zoom with `center` and `width_mm` or `focus`; `highlight` items or a net, draw an `overlay` or the `ratsnest`, set KiCad's view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.",
       "name": "render_png",
       "result": "results/rendered_png.json",
       "schema": "commands/render_png.json"
     },
     {
-      "description": "Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Returns each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.",
+      "description": "Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Gives each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.",
       "name": "find_items",
       "result": "results/found_items.json",
       "schema": "commands/find_items.json"
@@ -104,7 +104,7 @@
       "schema": "commands/board_outline.json"
     },
     {
-      "description": "List the missing connections of KiCad's ratsnest, by net then shortest: each with `net`, `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.",
+      "description": "List the ratsnest's missing connections, by net then shortest: `net`, `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.",
       "name": "list_unconnected",
       "result": "results/unconnected_list.json",
       "schema": "commands/list_unconnected.json"
@@ -122,7 +122,7 @@
       "schema": "commands/describe_properties.json"
     },
     {
-      "description": "Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (not ported yet), `revision_mismatch`.",
+      "description": "Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Locked items need `include_locked`, new nets `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.",
       "name": "set_properties",
       "result": "results/set_properties_result.json",
       "schema": "commands/set_properties.json"
@@ -134,10 +134,154 @@
       "schema": "commands/add_items.json"
     },
     {
-      "description": "Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Unlock locked items first, or pass `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.",
+      "description": "Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Locked items need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.",
       "name": "delete_items",
       "result": "results/mutation.json",
       "schema": "commands/delete_items.json"
+    },
+    {
+      "description": "Move items by (`dx`, `dy`) in mm, a delta in the `frame`. A group's members go with it, each item once. Errors: `invalid_argument` (a locked item, a footprint's child), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "move_items",
+      "result": "results/mutation.json",
+      "schema": "commands/move_items.json"
+    },
+    {
+      "description": "Move items so the selection's centre (a lone item's position) lands on (`x`, `y`) in mm in the `frame`. Errors: as `move_items`.",
+      "name": "move_items_to",
+      "result": "results/mutation.json",
+      "schema": "commands/move_items_to.json"
+    },
+    {
+      "description": "Turn items by `angle` degrees counter-clockwise `about` the selection's centre (default), the first item's `anchor`, or a point. Errors: as `move_items`.",
+      "name": "rotate_items",
+      "result": "results/mutation.json",
+      "schema": "commands/rotate_items.json"
+    },
+    {
+      "description": "Flip items to the other side of the board `about` the selection's centre (default), the first item's `anchor`, or a point. Errors: as `move_items`, and `unsupported` (an image that isn't a PNG).",
+      "name": "flip_items",
+      "result": "results/mutation.json",
+      "schema": "commands/flip_items.json"
+    },
+    {
+      "description": "Mirror items `horizontally` or `vertically` about the selection's centre, keeping their layers. Footprints and what can't mirror are left alone and listed in `skipped`. Errors: as `flip_items`.",
+      "name": "mirror_items",
+      "result": "results/mirror_items_result.json",
+      "schema": "commands/mirror_items.json"
+    },
+    {
+      "description": "Duplicate items as KiCad's Duplicate does, then move the copies by (`dx`, `dy`) mm in the `frame`. Every copy gets new UUIDs and joins its original's group; references stay as they are; a pad stands for its footprint; zone names are made unique. Errors: `invalid_argument` (a locked item, a footprint's field or drawing), `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.",
+      "name": "duplicate_items",
+      "result": "results/duplicate_items_result.json",
+      "schema": "commands/duplicate_items.json"
+    },
+    {
+      "description": "Line items up as KiCad's Align does: `to` is `top`, `bottom`, `left`, `right`, `center_x` or `center_y`. Each moves so its box's edge or centre meets the extreme item's; a locked item stays put and is the one aligned to. A pad stands for its footprint, and a footprint's box leaves out its text. Errors: `invalid_argument` (a group holding a locked item, a footprint's child that would move, an item with no box), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "align_items",
+      "result": "results/mutation.json",
+      "schema": "commands/align_items.json"
+    },
+    {
+      "description": "Space items out as KiCad's Distribute does: `by` is `horizontal_centers`, `horizontal_gaps`, `vertical_centers` or `vertical_gaps`. The outer items stay; fewer than three change nothing. Errors: as `move_items`.",
+      "name": "distribute_items",
+      "result": "results/mutation.json",
+      "schema": "commands/distribute_items.json"
+    },
+    {
+      "description": "Move items as KiCad's Position Relative To does: the selection's anchor (its top-left footprint's position, else its top-left pad's, else its top-left item's) goes to the reference's position plus (`dx`, `dy`) mm in the `frame`. A pad moves its footprint. Errors: as `move_items`.",
+      "name": "position_relative",
+      "result": "results/mutation.json",
+      "schema": "commands/position_relative.json"
+    },
+    {
+      "description": "Swap items' positions as KiCad's Swap does: each takes the next one's position in the order named, and the last the first's. Two footprints also trade sides and orientations; two items of one kind trade layers. A pad stands for its footprint. Errors: `invalid_argument` (a locked item, a track or another item Swap can't place), `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.",
+      "name": "swap_positions",
+      "result": "results/mutation.json",
+      "schema": "commands/swap_positions.json"
+    },
+    {
+      "description": "Swap pads' nets as KiCad's Swap Pad Nets does: each pad takes the next one's net in the order named, and the last the first's. The tracks, arcs, vias and copper shapes joined to a pad on its net follow it; other pads they reach keep their nets. Errors: `invalid_argument` (not a pad, a locked item, copper that would take two nets), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "swap_pad_nets",
+      "result": "results/mutation.json",
+      "schema": "commands/swap_pad_nets.json"
+    },
+    {
+      "description": "Group items as KiCad's Group does: a new group holds them. An item in a group stands for its top-level group; a locked item makes the group locked. Gives the new group's UUID in `group`. Errors: `invalid_argument` (a footprint's pad or field, an item that can't be grouped, fewer than two items), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "group_items",
+      "result": "results/group_items_result.json",
+      "schema": "commands/group_items.json"
+    },
+    {
+      "description": "Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of any group. A locked group is refused unless `include_locked`. Errors: `invalid_argument` (not a group, a locked group, a name several groups have), `not_found`, `revision_mismatch`.",
+      "name": "ungroup",
+      "result": "results/mutation.json",
+      "schema": "commands/ungroup.json"
+    },
+    {
+      "description": "Set texts' horizontal justification as KiCad's Left, Center and Right Justify do: texts, fields and text boxes take it and keep their positions; other items are left alone. Errors: `invalid_argument` (a locked item, a bad `justify`), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "justify_text",
+      "result": "results/mutation.json",
+      "schema": "commands/justify_text.json"
+    },
+    {
+      "description": "Copy items as KiCad's Copy does: gives the text KiCad puts on the clipboard in `text`, which KiCad's Paste and `paste` take. The copies are unlocked and moved so the origin is (0, 0): the selection's centre (a lone item's position), or (`x`, `y`) in the frame. A lone footprint's pads lose their nets. Changes nothing and can't go in a batch. Errors: `invalid_argument` (no items, `x` without `y`), `not_found`, `ambiguous_ref`, `unsupported` (a footprint's pad, field or drawing).",
+      "name": "copy_items",
+      "result": "results/copy_items_result.json",
+      "schema": "commands/copy_items.json"
+    },
+    {
+      "description": "Paste clipboard text as KiCad's Paste does, the copy's origin at (`x`, `y`) in the frame. Every item gets new UUIDs; nets are matched by name, and a net the board lacks is added; zone names are made unique; footprints lose their paths. `references` is `\"unique\"` (default: a reference the board has takes the next free number), `\"keep\"` or `\"remove\"` (`REF**`); `clear_nets` pastes without nets, as Paste Special does. A drill map on a layer that has one is left out, and a paste left empty changes nothing. Gives the new items' UUIDs in `added`. Errors: `invalid_argument` (text that isn't KiCad's clipboard, an item on a layer the board lacks), `unsupported`, `revision_mismatch`.",
+      "name": "paste",
+      "result": "results/paste_result.json",
+      "schema": "commands/paste.json"
+    },
+    {
+      "description": "Edit tracks, arcs and vias across the board as KiCad's Edit Track & Via Properties dialog does. `filter` picks them (all by default); `set` is `\"net_class\"` (each takes its net class's width, or via diameter and drill, never below the board's minimums) or values: `track_width`, `layer` (tracks and arcs), `via_size` and `via_drill` (vias; a microvia takes its class's microvia size). Lengths are millimetres. Locked items are left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument` (a net, class or layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "edit_tracks_and_vias",
+      "result": "results/edit_tracks_and_vias_result.json",
+      "schema": "commands/edit_tracks_and_vias.json"
+    },
+    {
+      "description": "Edit footprint fields and text, board text, graphics and dimensions across the board as KiCad's Edit Text & Graphics Properties dialog does. `filter` picks them (all by default); `set` is `\"layer_defaults\"` (each takes Board Setup's line width and text style for its layer class) or values: `layer`, `visible` (fields), `line_width`, `font`, `bold`, `italic`, `text_width`, `text_height`, `text_thickness`, `auto_thickness`, `keep_upright` and `center_on_footprint` (footprint text). Lengths are millimetres. Locked items, and outline-font text whose glyphs the change would lay out again, are left alone and listed in `skipped` with the reason. Errors: `invalid_argument` (a layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "edit_text_and_graphics",
+      "result": "results/edit_text_and_graphics_result.json",
+      "schema": "commands/edit_text_and_graphics.json"
+    },
+    {
+      "description": "Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is left as it is, the dialog's Build Changes. Contacts are tested against the stored zone fills, which Leadframe can't recompute: where KiCad refills zones first, this refuses while a copper zone with a net is unfilled or its fill is stale, unless `ignore_zone_fills`. Errors: `invalid_argument`, `revision_mismatch`.",
+      "name": "cleanup_tracks_and_vias",
+      "result": "results/cleanup_tracks_and_vias_result.json",
+      "schema": "commands/cleanup_tracks_and_vias.json"
+    },
+    {
+      "description": "Set which copper layers vias and plated through-hole pads keep where nothing connects, as KiCad's Remove Unused Pads dialog does. `mode` is `\"keep_start_end\"` (remove the unconnected layers but keep the outside ones, the dialog's default), `\"remove_all\"` or `\"restore\"` (all layers back, the dialog's Restore All Layers). Without `ids` it works on the whole board; with them, on the named vias, pads and footprints' pads. A through via counts only on a board with more than two copper layers, a blind or buried one only when it spans more than one layer pair. Locked items are left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "remove_unused_pads",
+      "result": "results/remove_unused_pads_result.json",
+      "schema": "commands/remove_unused_pads.json"
+    },
+    {
+      "description": "Give the named tracks and arcs the current track width, and the named vias the current via size and drill, as KiCad's Change Track Width action does; a microvia takes its net class's microvia size. The current sizes are Board Setup's with no size picked: the default net class's. Items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "change_track_width",
+      "result": "results/change_track_width_result.json",
+      "schema": "commands/change_track_width.json"
+    },
+    {
+      "description": "Move the named tracks and arcs to the next or previous copper layer, as KiCad's Change Track Layer actions do: every one goes to the layer after (or before) the first named track's, wrapping round, and gives it in `layer`. Vias stay; items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+      "name": "change_track_layer",
+      "result": "results/change_track_layer_result.json",
+      "schema": "commands/change_track_layer.json"
+    },
+    {
+      "description": "Rename a net, as KiCad's net inspector does: every item on it, locked ones too, takes the new name, and the net keeps its place. `name` is the whole new name, as the board holds net names. An empty name, or one a net has already, is refused, as is a name whose last part after a `/` names a net. Net class assignments by name stay with the old name, as in KiCad. Errors: `invalid_argument`, `not_found`, `revision_mismatch`.",
+      "name": "rename_net",
+      "result": "results/mutation.json",
+      "schema": "commands/rename_net.json"
+    },
+    {
+      "description": "Delete a net, as KiCad's net inspector does: every item on it is left on no net, and the net goes. A locked item on the net refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `revision_mismatch`.",
+      "name": "delete_net",
+      "result": "results/mutation.json",
+      "schema": "commands/delete_net.json"
     }
   ],
   "envelope": "envelope.json",

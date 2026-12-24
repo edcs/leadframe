@@ -1010,7 +1010,8 @@ impl Algo {
     /// which an earlier edit of only some pads may have left apart from their places. When the
     /// parts would then not rise along the footprint's pads, two pads could tie or swap, so
     /// the whole footprint is followed, which gives every pad its place again. So is a
-    /// footprint a pad has left or joined, or one that is gone.
+    /// footprint a pad has left or joined, or one that is gone, and one with jumpers: a pad's
+    /// jumper contacts, its join with itself included, depend on the other pads of its group.
     fn out_of_order(&self, board: &Board, ids: &[ItemId], items: &[ItemId]) -> Vec<ItemId> {
         let named: FxHashSet<ItemId> = items.iter().copied().collect();
         let whole: FxHashSet<ItemId> = ids.iter().copied().collect();
@@ -1034,6 +1035,11 @@ impl Algo {
             let Some(BoardItem::Footprint(footprint)) = board.item(fp) else {
                 return true;
             };
+            if footprint.duplicate_pad_numbers_are_jumpers
+                || !footprint.jumper_pad_groups.is_empty()
+            {
+                return true;
+            }
             let mut last: Option<u32> = None;
             for (place, pad) in (0..).zip(&footprint.pads) {
                 let part = if named.contains(pad) {

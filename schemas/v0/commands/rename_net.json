@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Rename a net, as KiCad's net inspector does: every item on it, locked ones too, takes the new name, and the net keeps its place. `name` is the whole new name, as the board holds net names. An empty name, or one a net has already, is refused, as is a name whose last part after a `/` names a net. Net class assignments by name stay with the old name, as in KiCad. Errors: `invalid_argument`, `not_found`, `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "rename_net",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "name": {
+      "description": "Its new name.",
+      "type": "string"
+    },
+    "net": {
+      "description": "The net's name now.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "net",
+    "name"
+  ],
+  "title": "rename_net",
+  "type": "object"
+}

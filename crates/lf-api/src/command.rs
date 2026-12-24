@@ -7,7 +7,7 @@
 //! Each variant's doc comment is the description agents see for it (it becomes the MCP tool
 //! description), so it says in a few short sentences what the command does, its key arguments
 //! and its errors. Every description is sent on every `tools/list`, so they stay short: at most
-//! 600 characters each and 6 KB in all. The detail lives in `interface/v0.md`.
+//! 600 characters each and 8 KB in all. The detail lives in `interface/v0.md`.
 
 use std::collections::BTreeMap;
 
@@ -34,16 +34,15 @@ pub enum Command {
     /// and revision. Positions in mm, in the `frame`.
     BoardSummary,
     /// List the footprints: UUID, reference, value, library ID, position, rotation, side and box,
-    /// in mm in the `frame`. `filter` keeps those whose reference, value or library ID contains it,
-    /// ignoring case.
+    /// in mm in the `frame`. `filter` matches reference, value or library ID, ignoring case.
     ListFootprints {
         /// Case-insensitive text to look for in the reference, value or library ID.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<String>,
     },
-    /// Describe one item by UUID or unique reference: its kind, owner, S-expression, `geometry` and
-    /// `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds its fields
-    /// and pads. `include_fill` adds a zone's fill. Errors: `not_found`, `ambiguous_ref`.
+    /// Describe one item by UUID or unique reference: kind, owner, S-expression, `geometry` and
+    /// `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds fields
+    /// and pads; `include_fill` a zone's fill. Errors: `not_found`, `ambiguous_ref`.
     GetItem {
         /// A UUID, or a reference designator such as `U3`.
         id: String,
@@ -51,8 +50,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_fill: Option<bool>,
     },
-    /// Move a footprint's anchor to (`x`, `y`) in mm in the `frame`: absolute, not a delta. Its
-    /// pads and children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`,
+    /// Move a footprint's anchor to (`x`, `y`) in mm in the `frame` (not a delta); its children
+    /// follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`,
     /// `unsupported`, `revision_mismatch`.
     MoveFootprint {
         /// A UUID, or a reference designator such as `U3`.
@@ -82,12 +81,10 @@ pub enum Command {
         /// The shift along Y in millimetres, in the request's frame.
         dy: f64,
     },
-    /// Apply up to 1000 `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`,
-    /// `add_items` and `delete_items` commands as one revision and one undo step. If one fails,
-    /// none applies: `batch_failed` with `failed_index`.
+    /// Apply up to 1000 edit commands (not `undo` or `redo`) as one revision and one undo step.
+    /// If one fails, none applies: `batch_failed` with `failed_index`.
     Batch {
-        /// The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`,
-        /// `set_properties`, `add_items` and `delete_items` only, at most 1000 of them.
+        /// The commands, applied in order: edits only, at most 1000 of them.
         #[schemars(with = "Vec<BatchStep>")]
         commands: Vec<Command>,
         /// The revision the batch expects the board to be at; on the wire it is the
@@ -107,9 +104,9 @@ pub enum Command {
         #[serde(default)]
         force: bool,
     },
-    /// Draw the board as a PNG, 1024 px by default, to see it. Zoom with `center` and `width_mm` or
-    /// `focus`. `highlight` items or a net, draw an `overlay` or the `ratsnest`, and set KiCad's
-    /// view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.
+    /// Draw the board as a PNG (1024 px by default). Zoom with `center` and `width_mm` or
+    /// `focus`; `highlight` items or a net, draw an `overlay` or the `ratsnest`, set KiCad's view
+    /// options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.
     RenderPng {
         /// The board point at the middle of the picture, as `[x, y]` in millimetres in the
         /// envelope's `frame`. Left out, the middle of the board.
@@ -159,7 +156,7 @@ pub enum Command {
         ratsnest: Option<bool>,
     },
     /// Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given
-    /// must match. Returns each item's id, kind, owner, layers, net, position and box in the
+    /// must match. Gives each item's id, kind, owner, layers, net, position and box in the
     /// `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.
     FindItems {
         /// Item kinds: `footprint`, `pad`, `track`, `arc`, `via`, `shape`, `text`, `field`,
@@ -229,8 +226,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tolerance_mm: Option<f64>,
     },
-    /// List the missing connections of KiCad's ratsnest, by net then shortest: each with `net`,
-    /// `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors:
+    /// List the ratsnest's missing connections, by net then shortest: `net`, `length_mm` and two
+    /// ends, in the `frame`. Filter by `net` or `footprint`. Errors:
     /// `not_found`, `ambiguous_ref`, `invalid_argument`.
     ListUnconnected {
         /// One net's exact name: only its missing connections.
@@ -272,9 +269,9 @@ pub enum Command {
         id: Option<String>,
     },
     /// Set properties of items by name, as `describe_properties` lists them, with values as
-    /// `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or
-    /// pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`,
-    /// `ambiguous_ref`, `unsupported` (not ported yet), `revision_mismatch`.
+    /// `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Locked items need
+    /// `include_locked`, new nets `create_nets`. Errors: `invalid_argument`, `not_found`,
+    /// `ambiguous_ref`, `unsupported`, `revision_mismatch`.
     SetProperties {
         /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
         ids: Vec<String>,
@@ -283,7 +280,7 @@ pub enum Command {
         /// Add a net the board lacks, rather than refuse it. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         create_nets: Option<bool>,
-        /// Change locked items, and the pads and fields of locked footprints. Default false.
+        /// Change locked items, and the pads of locked footprints. Default false.
         /// `Locked` itself can always be set.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
@@ -299,15 +296,649 @@ pub enum Command {
         create_nets: Option<bool>,
     },
     /// Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go.
-    /// Unlock locked items first, or pass `include_locked`. Errors: `invalid_argument`,
+    /// Locked items need `include_locked`. Errors: `invalid_argument`,
     /// `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
     DeleteItems {
         /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD` such as `U3.2`.
         ids: Vec<String>,
-        /// Delete locked items, and the pads and fields of locked footprints. Default false.
+        /// Delete locked items, and the pads of locked footprints. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// Move items by (`dx`, `dy`) in mm, a delta in the `frame`. A group's members go with it,
+    /// each item once. Errors: `invalid_argument` (a locked item, a footprint's child),
+    /// `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    MoveItems {
+        /// UUIDs, footprint references such as `U3`, or group or other item UUIDs.
+        ids: Vec<String>,
+        /// The shift along X in millimetres, in the request's frame.
+        dx: f64,
+        /// The shift along Y in millimetres, in the request's frame.
+        dy: f64,
+        /// Move locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Move items so the selection's centre (a lone item's position) lands on (`x`, `y`) in mm
+    /// in the `frame`. Errors: as `move_items`.
+    MoveItemsTo {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// Where the centre goes: X in millimetres, in the request's frame.
+        x: f64,
+        /// Where the centre goes: Y in millimetres, in the request's frame.
+        y: f64,
+        /// Move locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Turn items by `angle` degrees counter-clockwise `about` the selection's centre (default),
+    /// the first item's `anchor`, or a point. Errors: as `move_items`.
+    RotateItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The turn in degrees, counter-clockwise.
+        angle: f64,
+        /// `"centre"` (KiCad's: a lone item's position, else the middle of the items' box),
+        /// `"anchor"` (the first item's position) or `{"x", "y"}` in the frame. Default
+        /// `"centre"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// A grid in millimetres to snap the centre of several items to, as the editor snaps
+        /// it to its grid. Left out, no snapping.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Turn locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Flip items to the other side of the board `about` the selection's centre (default), the
+    /// first item's `anchor`, or a point. Errors: as `move_items`, and `unsupported` (an image
+    /// that isn't a PNG).
+    FlipItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"centre"` (KiCad's: a lone item's position, else the middle of the items' box),
+        /// `"anchor"` or `{"x", "y"}` in the frame. Default `"centre"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// `"left_right"` (default, KiCad's setting) or `"top_bottom"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<String>,
+        /// A grid in millimetres to snap the centre to. KiCad's flip doesn't snap. Left out,
+        /// no snapping.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Flip locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Mirror items `horizontally` or `vertically` about the selection's centre, keeping their
+    /// layers. Footprints and what can't mirror are left alone and listed in `skipped`.
+    /// Errors: as `flip_items`.
+    MirrorItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"horizontal"` (left to right) or `"vertical"` (top to bottom).
+        direction: String,
+        /// `"centre"` (default), `"anchor"` or `{"x", "y"}` in the frame.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// A grid in millimetres to snap the centre of several items to. Left out, no
+        /// snapping.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Mirror locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Duplicate items as KiCad's Duplicate does, then move the copies by (`dx`, `dy`) mm in
+    /// the `frame`. Every copy gets new UUIDs and joins its original's group; references stay as
+    /// they are; a pad stands for its footprint; zone names are made unique. Errors:
+    /// `invalid_argument` (a locked item, a footprint's field or drawing), `not_found`,
+    /// `ambiguous_ref`, `unsupported`, `revision_mismatch`.
+    DuplicateItems {
+        /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// The copies' shift along X in millimetres, in the request's frame. Default 0.
+        #[serde(default)]
+        dx: f64,
+        /// The copies' shift along Y in millimetres, in the request's frame. Default 0.
+        #[serde(default)]
+        dy: f64,
+        /// Duplicate locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Line items up as KiCad's Align does: `to` is `top`, `bottom`, `left`, `right`,
+    /// `center_x` or `center_y`. Each moves so its box's edge or centre meets the extreme item's;
+    /// a locked item stays put and is the one aligned to. A pad stands for its footprint, and a
+    /// footprint's box leaves out its text. Errors: `invalid_argument` (a group holding a locked
+    /// item, a footprint's child that would move, an item with no box), `not_found`,
+    /// `ambiguous_ref`, `revision_mismatch`.
+    AlignItems {
+        /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// `"top"`, `"bottom"`, `"left"`, `"right"`, `"center_x"` or `"center_y"`.
+        to: String,
+        /// Move locked items like the others, rather than align to them. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Space items out as KiCad's Distribute does: `by` is `horizontal_centers`,
+    /// `horizontal_gaps`, `vertical_centers` or `vertical_gaps`. The outer items stay; fewer
+    /// than three change nothing. Errors: as `move_items`.
+    DistributeItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"horizontal_centers"`, `"horizontal_gaps"`, `"vertical_centers"` or
+        /// `"vertical_gaps"`.
+        by: String,
+        /// Move locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Move items as KiCad's Position Relative To does: the selection's anchor (its top-left
+    /// footprint's position, else its top-left pad's, else its top-left item's) goes to the
+    /// reference's position plus (`dx`, `dy`) mm in the `frame`. A pad moves its footprint.
+    /// Errors: as `move_items`.
+    PositionRelative {
+        /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// An item (UUID, reference or `REF.PAD`), `"origin"` (the request frame's origin) or
+        /// `"grid_origin"` (the board's grid origin).
+        reference: String,
+        /// The offset along X from the reference in millimetres, in the request's frame.
+        dx: f64,
+        /// The offset along Y from the reference in millimetres, in the request's frame.
+        dy: f64,
+        /// Move locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Swap items' positions as KiCad's Swap does: each takes the next one's position in the
+    /// order named, and the last the first's. Two footprints also trade sides and
+    /// orientations; two items of one kind trade layers. A pad stands for its footprint.
+    /// Errors: `invalid_argument` (a locked item, a track or another item Swap can't place),
+    /// `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
+    SwapPositions {
+        /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// Swap locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Swap pads' nets as KiCad's Swap Pad Nets does: each pad takes the next one's net in the
+    /// order named, and the last the first's. The tracks, arcs, vias and copper shapes joined
+    /// to a pad on its net follow it; other pads they reach keep their nets. Errors:
+    /// `invalid_argument` (not a pad, a locked item, copper that would take two nets),
+    /// `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    SwapPadNets {
+        /// Pads as `REF.PAD`, or their UUIDs.
+        ids: Vec<String>,
+        /// Change locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Group items as KiCad's Group does: a new group holds them. An item in a group stands
+    /// for its top-level group; a locked item makes the group locked. Gives the new group's
+    /// UUID in `group`. Errors: `invalid_argument` (a footprint's pad or field, an item that
+    /// can't be grouped, fewer than two items), `not_found`, `ambiguous_ref`,
+    /// `revision_mismatch`.
+    GroupItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The new group's name. Left out, it has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of
+    /// any group. A locked group is refused unless `include_locked`. Errors: `invalid_argument`
+    /// (not a group, a locked group, a name several groups have), `not_found`,
+    /// `revision_mismatch`.
+    Ungroup {
+        /// Groups, by UUID or by a name only one group has.
+        ids: Vec<String>,
+        /// Ungroup locked groups too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Set texts' horizontal justification as KiCad's Left, Center and Right Justify do: texts,
+    /// fields and text boxes take it and keep their positions; other items are left alone.
+    /// Errors: `invalid_argument` (a locked item, a bad `justify`), `not_found`,
+    /// `ambiguous_ref`, `revision_mismatch`.
+    JustifyText {
+        /// UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// `"left"`, `"center"` or `"right"`.
+        justify: String,
+        /// Justify locked texts too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Copy items as KiCad's Copy does: gives the text KiCad puts on the clipboard in `text`,
+    /// which KiCad's Paste and `paste` take. The copies are unlocked and moved so the origin is
+    /// (0, 0): the selection's centre (a lone item's position), or (`x`, `y`) in the frame. A
+    /// lone footprint's pads lose their nets. Changes nothing and can't go in a batch. Errors:
+    /// `invalid_argument` (no items, `x` without `y`), `not_found`, `ambiguous_ref`,
+    /// `unsupported` (a footprint's pad, field or drawing).
+    CopyItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The X of the copy's origin in millimetres, in the request's frame. Left out, the
+        /// selection's centre.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        /// The Y of the copy's origin, with `x`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+    },
+    /// Paste clipboard text as KiCad's Paste does, the copy's origin at (`x`, `y`) in the frame.
+    /// Every item gets new UUIDs; nets are matched by name, and a net the board lacks is added;
+    /// zone names are made unique; footprints lose their paths. `references` is `"unique"`
+    /// (default: a reference the board has takes the next free number), `"keep"` or `"remove"`
+    /// (`REF**`); `clear_nets` pastes without nets, as Paste Special does. A drill map on a
+    /// layer that has one is left out, and a paste left empty changes nothing. Gives the new
+    /// items' UUIDs in `added`. Errors: `invalid_argument` (text that isn't KiCad's clipboard,
+    /// an item on a layer the board lacks), `unsupported`, `revision_mismatch`.
+    Paste {
+        /// The clipboard text, as `copy_items` or KiCad's Copy gives it.
+        text: String,
+        /// Where the copy's origin goes: X in millimetres, in the request's frame.
+        x: f64,
+        /// Where the copy's origin goes: Y in millimetres, in the request's frame.
+        y: f64,
+        /// `"unique"` (default), `"keep"` or `"remove"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        references: Option<String>,
+        /// Paste every item without a net. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear_nets: Option<bool>,
+    },
+    /// Edit tracks, arcs and vias across the board as KiCad's Edit Track & Via Properties
+    /// dialog does. `filter` picks them (all by default); `set` is `"net_class"` (each takes
+    /// its net class's width, or via diameter and drill, never below the board's minimums) or
+    /// values: `track_width`, `layer` (tracks and arcs), `via_size` and `via_drill` (vias; a
+    /// microvia takes its class's microvia size). Lengths are millimetres. Locked items are
+    /// left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument`
+    /// (a net, class or layer the board lacks, a bad size), `not_found`, `ambiguous_ref`,
+    /// `revision_mismatch`.
+    EditTracksAndVias {
+        /// Which tracks, arcs and vias to edit. Left out, all of them.
+        #[serde(default)]
+        filter: TrackFilter,
+        /// `"net_class"`, or the values to set.
+        set: TrackEdit,
+        /// Edit locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Edit footprint fields and text, board text, graphics and dimensions across the board as
+    /// KiCad's Edit Text & Graphics Properties dialog does. `filter` picks them (all by
+    /// default); `set` is `"layer_defaults"` (each takes Board Setup's line width and text
+    /// style for its layer class) or values: `layer`, `visible` (fields), `line_width`, `font`,
+    /// `bold`, `italic`, `text_width`, `text_height`, `text_thickness`, `auto_thickness`,
+    /// `keep_upright` and `center_on_footprint` (footprint text). Lengths are millimetres.
+    /// Locked items, and outline-font text whose glyphs the change would lay out again, are
+    /// left alone and listed in `skipped` with the reason. Errors: `invalid_argument` (a layer
+    /// the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    EditTextAndGraphics {
+        /// Which items to edit. Left out, all of them.
+        #[serde(default)]
+        filter: GraphicFilter,
+        /// `"layer_defaults"`, or the values to set.
+        set: GraphicEdit,
+        /// Edit locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its
+    /// order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in
+    /// `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is
+    /// left as it is, the dialog's Build Changes. Contacts are tested against the stored zone
+    /// fills, which Leadframe can't recompute: where KiCad refills zones first, this refuses
+    /// while a copper zone with a net is unfilled or its fill is stale, unless
+    /// `ignore_zone_fills`. Errors: `invalid_argument`, `revision_mismatch`.
+    CleanupTracksAndVias {
+        /// Delete tracks and vias connecting different nets. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_shorts: Option<bool>,
+        /// Delete vias on through-hole pads and vias stacked on others. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_redundant_vias: Option<bool>,
+        /// Delete vias connected on only one layer. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_dangling_vias: Option<bool>,
+        /// Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_segments: Option<bool>,
+        /// Delete tracks unconnected at one end. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_dangling: Option<bool>,
+        /// Delete tracks fully inside pads. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_tracks_in_pads: Option<bool>,
+        /// Clean up against the stored zone fills even when some are missing or stale. Default
+        /// false: such a cleanup is refused, as it can delete copper that connects through a
+        /// zone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ignore_zone_fills: Option<bool>,
+        /// List what would change and change nothing. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dry_run: Option<bool>,
+    },
+    /// Set which copper layers vias and plated through-hole pads keep where nothing connects,
+    /// as KiCad's Remove Unused Pads dialog does. `mode` is `"keep_start_end"` (remove the
+    /// unconnected layers but keep the outside ones, the dialog's default), `"remove_all"` or
+    /// `"restore"` (all layers back, the dialog's Restore All Layers). Without `ids` it works on
+    /// the whole board; with them, on the named vias, pads and footprints' pads. A through via
+    /// counts only on a board with more than two copper layers, a blind or buried one only when
+    /// it spans more than one layer pair. Locked items are left alone and listed in `skipped`
+    /// unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`,
+    /// `revision_mismatch`.
+    RemoveUnusedPads {
+        /// UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ids: Option<Vec<String>>,
+        /// Change vias. Default true unless only `pads` is asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vias: Option<bool>,
+        /// Change plated through-hole pads. Default true unless only `vias` is asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pads: Option<bool>,
+        /// `"keep_start_end"`, `"remove_all"` or `"restore"`.
+        mode: String,
+        /// Change locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Give the named tracks and arcs the current track width, and the named vias the current
+    /// via size and drill, as KiCad's Change Track Width action does; a microvia takes its net
+    /// class's microvia size. The current sizes are Board Setup's with no size picked: the
+    /// default net class's. Items that aren't tracks, arcs or vias are listed in `skipped`. A
+    /// locked track or via refuses the call unless `include_locked`. Errors:
+    /// `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+    ChangeTrackWidth {
+        /// UUIDs of tracks, arcs and vias.
+        ids: Vec<String>,
+        /// Change locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Move the named tracks and arcs to the next or previous copper layer, as KiCad's Change
+    /// Track Layer actions do: every one goes to the layer after (or before) the first named
+    /// track's, wrapping round, and gives it in `layer`. Vias stay; items that aren't tracks,
+    /// arcs or vias are listed in `skipped`. A locked track or via refuses the call unless
+    /// `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`,
+    /// `revision_mismatch`.
+    ChangeTrackLayer {
+        /// UUIDs of tracks, arcs and vias.
+        ids: Vec<String>,
+        /// `"next"` or `"previous"`.
+        direction: String,
+        /// Change locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// Rename a net, as KiCad's net inspector does: every item on it, locked ones too, takes
+    /// the new name, and the net keeps its place. `name` is the whole new name, as the board
+    /// holds net names. An empty name, or one a net has already, is refused, as is a name whose
+    /// last part after a `/` names a net. Net class assignments by name stay with the old name,
+    /// as in KiCad. Errors: `invalid_argument`, `not_found`, `revision_mismatch`.
+    RenameNet {
+        /// The net's name now.
+        net: String,
+        /// Its new name.
+        name: String,
+    },
+    /// Delete a net, as KiCad's net inspector does: every item on it is left on no net, and the
+    /// net goes. A locked item on the net refuses the call unless `include_locked`. Errors:
+    /// `invalid_argument`, `not_found`, `revision_mismatch`.
+    DeleteNet {
+        /// The net's name.
+        net: String,
+        /// Change locked items too. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+}
+
+/// The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item
+/// default to true while none is given true; once one is, only those given true are edited.
+/// Every other filter given must hold.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphicFilter {
+    /// Footprints' reference fields, and footprint text that is `${REFERENCE}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<bool>,
+    /// Footprints' value fields, and footprint text that is `${VALUE}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<bool>,
+    /// Footprints' other fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_footprint_fields: Option<bool>,
+    /// Footprints' text and text boxes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_text: Option<bool>,
+    /// Footprints' shapes and barcodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_graphics: Option<bool>,
+    /// Footprints' dimensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_dimensions: Option<bool>,
+    /// The board's text and text boxes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_text: Option<bool>,
+    /// The board's shapes and barcodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_graphics: Option<bool>,
+    /// The board's dimensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_dimensions: Option<bool>,
+    /// Items on this layer, such as `F.SilkS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// Footprint items whose footprint's reference matches this pattern (`*` and `?`, case
+    /// ignored). Board items pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// Footprint items whose footprint's library link (`Library:Footprint`) matches this
+    /// pattern (`*` and `?`, case ignored). Board items pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint: Option<String>,
+    /// Only these items, the children of these footprints and the members of these groups:
+    /// UUIDs or footprint references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_items: Option<Vec<String>>,
+}
+
+/// What `edit_text_and_graphics` sets: `"layer_defaults"` or values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum GraphicEdit {
+    /// `"layer_defaults"`: Board Setup's values for each item's layer class.
+    LayerDefaults(LayerDefaultValues),
+    /// The values to set; one left out stays as it is.
+    Values(GraphicValues),
+}
+
+/// `"layer_defaults"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerDefaultValues {
+    LayerDefaults,
+}
+
+/// The dialog's "Set to specified values".
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphicValues {
+    /// The layer every item goes to, such as `F.Fab`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// Whether fields are shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    /// The line width of shapes, text boxes and dimensions, in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_width: Option<f64>,
+    /// The font's name; `KiCad Font` is KiCad's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    /// The text width, in millimetres, from 0.001 to 250.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_width: Option<f64>,
+    /// The text height, in millimetres, from 0.001 to 250.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_height: Option<f64>,
+    /// The text thickness, in millimetres. Not with `auto_thickness`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_thickness: Option<f64>,
+    /// True makes the text thickness automatic. False leaves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_thickness: Option<bool>,
+    /// Whether footprint text keeps upright.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_upright: Option<bool>,
+    /// True moves footprint text and fields to the centre of their footprint's box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center_on_footprint: Option<bool>,
+}
+
+/// The scope and filters of `edit_tracks_and_vias`, as the dialog's: every filter given must
+/// hold.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackFilter {
+    /// Tracks and arcs. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracks: Option<bool>,
+    /// Vias of every type: the default of the four below. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vias: Option<bool>,
+    /// Through vias. Default `vias`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through_vias: Option<bool>,
+    /// Microvias. Default `vias`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microvias: Option<bool>,
+    /// Blind vias. Default `vias`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blind_vias: Option<bool>,
+    /// Buried vias. Default `vias`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buried_vias: Option<bool>,
+    /// Items on this net, by name; `""` is no net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    /// Items whose net has this net class among its classes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_class: Option<String>,
+    /// Items on this copper layer, such as `B.Cu`; a via's layer is its start layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// Tracks and arcs this wide, in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_width: Option<f64>,
+    /// Vias of this diameter, in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_diameter: Option<f64>,
+    /// Only these items and the members of these groups: UUIDs or footprint references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_items: Option<Vec<String>>,
+}
+
+/// What `edit_tracks_and_vias` sets: `"net_class"` or values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum TrackEdit {
+    /// `"net_class"`: the net class / custom rule values.
+    NetClass(NetClassValues),
+    /// The values to set; one left out stays as it is.
+    Values(TrackValues),
+}
+
+/// `"net_class"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NetClassValues {
+    NetClass,
+}
+
+/// The dialog's "Set to specified values".
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackValues {
+    /// The copper layer tracks and arcs go to, such as `F.Cu`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// The width of tracks and arcs, in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_width: Option<f64>,
+    /// The diameter of vias, in millimetres, with `via_drill`. A microvia takes its net class's microvia
+    /// diameter and drill instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_size: Option<f64>,
+    /// The drill of vias, in millimetres, smaller than `via_size`. The two come together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_drill: Option<f64>,
+}
+
+/// The point a turn, flip or mirror goes about.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(from = "AboutInput", into = "AboutInput")]
+pub enum About {
+    /// KiCad's centre: a lone item's position, else the middle of the items' box.
+    Centre,
+    /// The first item's position.
+    Anchor,
+    /// A point in millimetres, in the envelope's frame.
+    Point { x: f64, y: f64 },
+}
+
+/// What `about` takes: `"centre"`, `"anchor"` or `{"x", "y"}`.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum AboutInput {
+    Named(AboutName),
+    Point {
+        /// X in millimetres, in the envelope's frame.
+        x: f64,
+        /// Y in millimetres, in the envelope's frame.
+        y: f64,
+    },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum AboutName {
+    Centre,
+    Anchor,
+}
+
+impl From<AboutInput> for About {
+    fn from(input: AboutInput) -> Self {
+        match input {
+            AboutInput::Named(AboutName::Centre) => About::Centre,
+            AboutInput::Named(AboutName::Anchor) => About::Anchor,
+            AboutInput::Point { x, y } => About::Point { x, y },
+        }
+    }
+}
+
+impl From<About> for AboutInput {
+    fn from(about: About) -> Self {
+        match about {
+            About::Centre => AboutInput::Named(AboutName::Centre),
+            About::Anchor => AboutInput::Named(AboutName::Anchor),
+            About::Point { x, y } => AboutInput::Point { x, y },
+        }
+    }
 }
 
 /// One item `add_items` makes: its S-expression, or its kind and properties.
@@ -547,6 +1178,30 @@ impl Command {
             Command::SetProperties { .. } => "set_properties",
             Command::AddItems { .. } => "add_items",
             Command::DeleteItems { .. } => "delete_items",
+            Command::MoveItems { .. } => "move_items",
+            Command::MoveItemsTo { .. } => "move_items_to",
+            Command::RotateItems { .. } => "rotate_items",
+            Command::FlipItems { .. } => "flip_items",
+            Command::MirrorItems { .. } => "mirror_items",
+            Command::DuplicateItems { .. } => "duplicate_items",
+            Command::AlignItems { .. } => "align_items",
+            Command::DistributeItems { .. } => "distribute_items",
+            Command::PositionRelative { .. } => "position_relative",
+            Command::SwapPositions { .. } => "swap_positions",
+            Command::SwapPadNets { .. } => "swap_pad_nets",
+            Command::GroupItems { .. } => "group_items",
+            Command::Ungroup { .. } => "ungroup",
+            Command::JustifyText { .. } => "justify_text",
+            Command::CopyItems { .. } => "copy_items",
+            Command::Paste { .. } => "paste",
+            Command::EditTracksAndVias { .. } => "edit_tracks_and_vias",
+            Command::EditTextAndGraphics { .. } => "edit_text_and_graphics",
+            Command::CleanupTracksAndVias { .. } => "cleanup_tracks_and_vias",
+            Command::RemoveUnusedPads { .. } => "remove_unused_pads",
+            Command::ChangeTrackWidth { .. } => "change_track_width",
+            Command::ChangeTrackLayer { .. } => "change_track_layer",
+            Command::RenameNet { .. } => "rename_net",
+            Command::DeleteNet { .. } => "delete_net",
         }
     }
 
@@ -560,6 +1215,29 @@ impl Command {
                 | Command::SetProperties { .. }
                 | Command::AddItems { .. }
                 | Command::DeleteItems { .. }
+                | Command::MoveItems { .. }
+                | Command::MoveItemsTo { .. }
+                | Command::RotateItems { .. }
+                | Command::FlipItems { .. }
+                | Command::MirrorItems { .. }
+                | Command::DuplicateItems { .. }
+                | Command::AlignItems { .. }
+                | Command::DistributeItems { .. }
+                | Command::PositionRelative { .. }
+                | Command::SwapPositions { .. }
+                | Command::SwapPadNets { .. }
+                | Command::GroupItems { .. }
+                | Command::Ungroup { .. }
+                | Command::JustifyText { .. }
+                | Command::Paste { .. }
+                | Command::EditTracksAndVias { .. }
+                | Command::EditTextAndGraphics { .. }
+                | Command::CleanupTracksAndVias { .. }
+                | Command::RemoveUnusedPads { .. }
+                | Command::ChangeTrackWidth { .. }
+                | Command::ChangeTrackLayer { .. }
+                | Command::RenameNet { .. }
+                | Command::DeleteNet { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -574,7 +1252,7 @@ impl Command {
 }
 
 /// The commands the envelope's `frame` applies to; the rest ignore it.
-pub const FRAME_COMMANDS: [&str; 14] = [
+pub const FRAME_COMMANDS: [&str; 23] = [
     "board_summary",
     "list_footprints",
     "get_item",
@@ -589,12 +1267,20 @@ pub const FRAME_COMMANDS: [&str; 14] = [
     "list_unconnected",
     "set_properties",
     "add_items",
+    "move_items",
+    "move_items_to",
+    "rotate_items",
+    "flip_items",
+    "mirror_items",
+    "duplicate_items",
+    "position_relative",
+    "copy_items",
+    "paste",
 ];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
 // refuses any kind but these with `batch_failed`.
-/// A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`,
-/// `set_properties`, `add_items` or `delete_items`.
+/// A command that can go in a batch: an edit, but not `undo` or `redo`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum BatchStep {
@@ -649,6 +1335,286 @@ pub enum BatchStep {
         /// UUIDs, footprint references or pads as `REF.PAD`.
         ids: Vec<String>,
         /// Delete locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `move_items` command: items by (`dx`, `dy`) millimetres.
+    MoveItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The shift along X in millimetres, in the request's frame.
+        dx: f64,
+        /// The shift along Y in millimetres, in the request's frame.
+        dy: f64,
+        /// Move locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `move_items_to` command: the selection's centre to (`x`, `y`).
+    MoveItemsTo {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// X in millimetres, in the request's frame.
+        x: f64,
+        /// Y in millimetres, in the request's frame.
+        y: f64,
+        /// Move locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `rotate_items` command: items turned by `angle` degrees.
+    RotateItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The turn in degrees, counter-clockwise.
+        angle: f64,
+        /// `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// A grid in millimetres to snap the centre to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Turn locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `flip_items` command: items to the other side.
+    FlipItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// `"left_right"` (default) or `"top_bottom"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<String>,
+        /// A grid in millimetres to snap the centre to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Flip locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `mirror_items` command: items mirrored in place.
+    MirrorItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"horizontal"` or `"vertical"`.
+        direction: String,
+        /// `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<About>,
+        /// A grid in millimetres to snap the centre to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<f64>,
+        /// Mirror locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `duplicate_items` command: copies moved by (`dx`, `dy`) millimetres.
+    DuplicateItems {
+        /// UUIDs, footprint references or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// The shift along X in millimetres, in the request's frame. Default 0.
+        #[serde(default)]
+        dx: f64,
+        /// The shift along Y in millimetres, in the request's frame. Default 0.
+        #[serde(default)]
+        dy: f64,
+        /// Duplicate locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `align_items` command: items lined up on an edge or centre.
+    AlignItems {
+        /// UUIDs, footprint references or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// `"top"`, `"bottom"`, `"left"`, `"right"`, `"center_x"` or `"center_y"`.
+        to: String,
+        /// Move locked items like the others. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `distribute_items` command: items spaced out evenly.
+    DistributeItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// `"horizontal_centers"`, `"horizontal_gaps"`, `"vertical_centers"` or
+        /// `"vertical_gaps"`.
+        by: String,
+        /// Move locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `position_relative` command: the selection's anchor to a reference plus an
+    /// offset.
+    PositionRelative {
+        /// UUIDs, footprint references or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// An item, `"origin"` or `"grid_origin"`.
+        reference: String,
+        /// The offset along X in millimetres, in the request's frame.
+        dx: f64,
+        /// The offset along Y in millimetres, in the request's frame.
+        dy: f64,
+        /// Move locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `swap_positions` command: items' positions passed along in the order named.
+    SwapPositions {
+        /// UUIDs, footprint references or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// Swap locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `swap_pad_nets` command: pads' nets passed along in the order named.
+    SwapPadNets {
+        /// Pads as `REF.PAD`, or their UUIDs.
+        ids: Vec<String>,
+        /// Change locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `group_items` command: a new group holding the items.
+    GroupItems {
+        /// UUIDs or footprint references.
+        ids: Vec<String>,
+        /// The new group's name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// As the `ungroup` command: groups gone, their members kept.
+    Ungroup {
+        /// Groups, by UUID or name.
+        ids: Vec<String>,
+        /// Ungroup locked groups. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `justify_text` command: texts' horizontal justification set.
+    JustifyText {
+        /// UUIDs, footprint references or pads as `REF.PAD`.
+        ids: Vec<String>,
+        /// `"left"`, `"center"` or `"right"`.
+        justify: String,
+        /// Justify locked texts. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `paste` command: clipboard text pasted with its origin at (`x`, `y`).
+    Paste {
+        /// The clipboard text.
+        text: String,
+        /// X in millimetres, in the request's frame.
+        x: f64,
+        /// Y in millimetres, in the request's frame.
+        y: f64,
+        /// `"unique"` (default), `"keep"` or `"remove"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        references: Option<String>,
+        /// Paste without nets. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear_nets: Option<bool>,
+    },
+    /// As the `edit_tracks_and_vias` command: tracks, arcs and vias edited across the board.
+    EditTracksAndVias {
+        /// Which tracks, arcs and vias to edit. Left out, all of them.
+        #[serde(default)]
+        filter: TrackFilter,
+        /// `"net_class"`, or the values to set.
+        set: TrackEdit,
+        /// Edit locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `edit_text_and_graphics` command: text and graphics edited across the board.
+    EditTextAndGraphics {
+        /// Which items to edit. Left out, all of them.
+        #[serde(default)]
+        filter: GraphicFilter,
+        /// `"layer_defaults"`, or the values to set.
+        set: GraphicEdit,
+        /// Edit locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `cleanup_tracks_and_vias` command, without `dry_run`.
+    CleanupTracksAndVias {
+        /// Delete tracks and vias connecting different nets. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_shorts: Option<bool>,
+        /// Delete vias on through-hole pads and vias stacked on others. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_redundant_vias: Option<bool>,
+        /// Delete vias connected on only one layer. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_dangling_vias: Option<bool>,
+        /// Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_segments: Option<bool>,
+        /// Delete tracks unconnected at one end. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_dangling: Option<bool>,
+        /// Delete tracks fully inside pads. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_tracks_in_pads: Option<bool>,
+        /// Clean up against the stored zone fills even when some are missing or stale. Default
+        /// false: such a cleanup is refused, as it can delete copper that connects through a
+        /// zone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ignore_zone_fills: Option<bool>,
+    },
+    /// As the `remove_unused_pads` command: the unconnected layers of vias and pads set.
+    RemoveUnusedPads {
+        /// UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ids: Option<Vec<String>>,
+        /// Change vias.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vias: Option<bool>,
+        /// Change plated through-hole pads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pads: Option<bool>,
+        /// `"keep_start_end"`, `"remove_all"` or `"restore"`.
+        mode: String,
+        /// Change locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `change_track_width` command: tracks and vias given the current sizes.
+    ChangeTrackWidth {
+        /// UUIDs of tracks, arcs and vias.
+        ids: Vec<String>,
+        /// Change locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `change_track_layer` command: tracks moved to the next or previous copper layer.
+    ChangeTrackLayer {
+        /// UUIDs of tracks, arcs and vias.
+        ids: Vec<String>,
+        /// `"next"` or `"previous"`.
+        direction: String,
+        /// Change locked items. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_locked: Option<bool>,
+    },
+    /// As the `rename_net` command: a net renamed. Another command of the batch may not add,
+    /// rename or delete a net of the same name.
+    RenameNet {
+        /// The net's name now.
+        net: String,
+        /// Its new name.
+        name: String,
+    },
+    /// As the `delete_net` command: a net deleted, its items left on no net. Another command
+    /// of the batch may not add, rename or delete a net of the same name.
+    DeleteNet {
+        /// The net's name.
+        net: String,
+        /// Change locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },

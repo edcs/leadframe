@@ -1,0 +1,28 @@
+# Two rectangles and two polygons, filled and not, mirrored left to right by the board editor's
+# Mirror Horizontally about the centre of their box, snapped to the 0.1 mm grid.
+source = "vendor/kicad/qa/data/pcbnew/graphics_load_save_v20240108.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "65596b4f-7b03-48e9-8be7-5824316ea7fd",
+    "cf265305-49c9-43d8-bb2a-ad34997b22d6",
+    "d0669ae2-442f-427f-af0f-bc3008af779a",
+    "fd1649a3-9a92-4dd3-96b4-88469cb257ba",
+]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.mirrorHoriontally"
+
+[[leadframe]]
+command = "mirror_items"
+ids = [
+    "65596b4f-7b03-48e9-8be7-5824316ea7fd",
+    "cf265305-49c9-43d8-bb2a-ad34997b22d6",
+    "d0669ae2-442f-427f-af0f-bc3008af779a",
+    "fd1649a3-9a92-4dd3-96b4-88469cb257ba",
+]
+direction = "horizontal"
+grid = 0.1

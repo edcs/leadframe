@@ -1,0 +1,48 @@
+# Tracks, an arc and a via given Board Setup's current sizes by the board editor's Change Track
+# Width. With no size picked in the toolbar, the current track width and via size are the
+# project's default net class's: 0.25 mm, and 0.8 mm with a 0.4 mm drill. The arc is first made
+# 0.4 mm wide and the via 0.6 mm with a 0.3 mm drill, so the 0.5 mm track, the arc and the via
+# all change; the other arc already has the width. The replay reads the project
+# (`project = true`), as the command takes no sizes.
+source = "vendor/kicad/qa/data/pcbnew/tracks_arcs_vias.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+project = true
+new_ids = "none"
+
+[[kicad]]
+"@type" = "type.googleapis.com/kiapi.common.commands.UpdateItems"
+items = [
+    { "@type" = "type.googleapis.com/kiapi.board.types.Arc", id = { value = "e5273671-3aaa-4947-bdfd-49bb1c112cf7" }, width = { value_nm = 400000 } },
+    { "@type" = "type.googleapis.com/kiapi.board.types.Via", id = { value = "c3885fb5-6987-48b8-b7db-b6f503d67175" }, pad_stack = { copper_layers = [{ layer = "BL_F_Cu", shape = "PSS_CIRCLE", custom_anchor_shape = "PSS_RECTANGLE", size = { x_nm = 600000, y_nm = 600000 } }], drill = { diameter = { x_nm = 300000, y_nm = 300000 } } } },
+]
+
+[[kicad]]
+select = [
+    "ae2386da-5d7b-450d-b289-db8ed22fef26",
+    "5a89c2f4-8e99-4560-9ae7-f6b71e05c612",
+    "e5273671-3aaa-4947-bdfd-49bb1c112cf7",
+    "c3885fb5-6987-48b8-b7db-b6f503d67175",
+]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.changeTrackWidth"
+
+[[leadframe]]
+command = "set_properties"
+ids = ["e5273671-3aaa-4947-bdfd-49bb1c112cf7"]
+properties = { Width = 0.4 }
+
+[[leadframe]]
+command = "set_properties"
+ids = ["c3885fb5-6987-48b8-b7db-b6f503d67175"]
+properties = { Diameter = 0.6, Hole = 0.3 }
+
+[[leadframe]]
+command = "change_track_width"
+ids = [
+    "ae2386da-5d7b-450d-b289-db8ed22fef26",
+    "5a89c2f4-8e99-4560-9ae7-f6b71e05c612",
+    "e5273671-3aaa-4947-bdfd-49bb1c112cf7",
+    "c3885fb5-6987-48b8-b7db-b6f503d67175",
+]

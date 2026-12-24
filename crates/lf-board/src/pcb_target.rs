@@ -1,10 +1,10 @@
-// Ported from KiCad: pcbnew/pcb_target.h (PCB_TARGET::Move), pcbnew/pcb_target.cpp (PCB_TARGET) @ 717864d
+// Ported from KiCad: pcbnew/pcb_target.h (PCB_TARGET::Move), pcbnew/pcb_target.cpp (PCB_TARGET, Rotate, Flip) @ 717864d
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
 
-use lf_geom::Vector2I;
+use lf_geom::{EdaAngle, FlipDirection, Vector2I, mirror_point};
 
 use crate::{Kiid, PcbLayerId};
 
@@ -44,6 +44,23 @@ impl Target {
     /// `PCB_TARGET::Move`.
     pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.pos = self.pos + offset;
+    }
+
+    /// `PCB_TARGET::Rotate`: the position turns about `centre`.
+    pub fn rotate(&mut self, centre: Vector2I, angle: EdaAngle) {
+        self.pos = self.pos.rotate_about(centre, angle);
+    }
+
+    /// `PCB_TARGET::Flip`: the position mirrors about `centre` and the target goes to the
+    /// other side's layer. A target has no `Mirror`.
+    pub fn flip(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+    ) {
+        self.pos = mirror_point(self.pos, centre, direction);
+        self.layer = flip_layer(self.layer);
     }
 
     /// Raw sub-nodes held: none, every token is read.

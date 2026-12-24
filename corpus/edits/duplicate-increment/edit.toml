@@ -1,0 +1,26 @@
+# A footprint duplicated by the board editor's Duplicate and Increment, its move ended where it
+# started by an Enter key, replayed by the same `duplicate_items` as `duplicate`: on a board,
+# Duplicate and Increment numbers only pads in the footprint editor, and copies the reference as
+# it is, so it gives the same file.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+select = ["00000000-0000-0000-0000-00005ca9c655"]
+
+# Zoomed in on the selection, a pixel is well under the grid, so the cursor the move warps to
+# the footprint snaps back onto it.
+[[kicad]]
+action = "common.Control.zoomFitSelection"
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.duplicateIncrementPads"
+
+[[kicad]]
+key = "Return"
+
+[[leadframe]]
+command = "duplicate_items"
+ids = ["00000000-0000-0000-0000-00005ca9c655"]

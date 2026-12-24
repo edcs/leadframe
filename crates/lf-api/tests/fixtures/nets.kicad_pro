@@ -1,0 +1,20 @@
+{
+  "meta": { "filename": "nets.kicad_pro", "version": 3 },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "priority": 2147483647,
+        "track_width": 0.25
+      },
+      {
+        "name": "Power",
+        "priority": 0,
+        "track_width": 0.5
+      }
+    ],
+    "meta": { "version": 4 },
+    "netclass_assignments": { "GND": ["Power"] },
+    "netclass_patterns": [{ "netclass": "Power", "pattern": "VCC*" }]
+  }
+}

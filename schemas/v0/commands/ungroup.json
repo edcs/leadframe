@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of any group. A locked group is refused unless `include_locked`. Errors: `invalid_argument` (not a group, a locked group, a name several groups have), `not_found`, `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "ungroup",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ids": {
+      "description": "Groups, by UUID or by a name only one group has.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "include_locked": {
+      "description": "Ungroup locked groups too. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command",
+    "ids"
+  ],
+  "title": "ungroup",
+  "type": "object"
+}

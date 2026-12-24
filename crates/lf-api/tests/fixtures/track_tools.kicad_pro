@@ -1,0 +1,28 @@
+{
+  "meta": { "filename": "track_tools.kicad_pro", "version": 3 },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "priority": 2147483647,
+        "track_width": 0.3,
+        "via_diameter": 0.9,
+        "via_drill": 0.45,
+        "microvia_diameter": 0.35,
+        "microvia_drill": 0.15
+      },
+      {
+        "name": "Power",
+        "priority": 0,
+        "track_width": 0.5,
+        "via_diameter": 1.2,
+        "via_drill": 0.6,
+        "microvia_diameter": 0.45,
+        "microvia_drill": 0.2
+      }
+    ],
+    "meta": { "version": 4 },
+    "netclass_assignments": { "A": ["Power"] },
+    "netclass_patterns": []
+  }
+}

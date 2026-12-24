@@ -9,6 +9,7 @@ mod connectivity_check;
 mod corpus;
 mod font;
 mod keywords;
+mod kicad_gui;
 mod kicad_ipc;
 mod kicad_refs;
 mod pending;
@@ -16,6 +17,7 @@ mod render_check;
 mod schema;
 mod sets;
 mod ts_types;
+mod xtest;
 mod yaml;
 
 use std::path::Path;

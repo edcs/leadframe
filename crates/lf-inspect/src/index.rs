@@ -483,6 +483,24 @@ impl Inspector {
             }
         }
 
+        // A group's or generator's layers are its members' (`PCB_GROUP::GetLayerSet`), so a
+        // member that changed, flipped to the other side say, changes the entries of the
+        // groups that hold it, up to the top one. A footprint's own groups go with it.
+        let mut holders = Vec::new();
+        for id in ids.iter().chain(&footprints).chain(&top_level) {
+            let mut at = *id;
+            for _ in 0..MAX_GROUP_DEPTH {
+                let Some(group) = self.group_parent.get(&at).copied() else {
+                    break;
+                };
+                if !self.owners.contains_key(&group) {
+                    holders.push(group);
+                }
+                at = group;
+            }
+        }
+        top_level.extend(holders);
+
         // A drill map's shape is the board outline, so it is measured again when Edge.Cuts
         // change: when what changed was or is on Edge.Cuts. Its marks sit on the holes, so it
         // is placed again when a hole may have changed: a footprint's pads, or a via.
@@ -1076,6 +1094,71 @@ impl Inspector {
     pub fn near(&self, at: Vector2I, radius_iu: i32) -> Vec<ItemId> {
         let p = (f64::from(at.x), f64::from(at.y));
         self.candidates(&bbox_around(p, f64::from(radius_iu.max(0))))
+    }
+
+    /// `GetBoundingBox()` of a top-level item as `board` has it now, worked out afresh rather
+    /// than read from the index, so it holds in the middle of a batch whose steps the index
+    /// hasn't followed: `[x_min, y_min, x_max, y_max]` in board units. A footprint's box holds
+    /// its visible text, as [`Inspector`]'s does. A group's box is its members', grown by
+    /// 0.25 mm (`PCB_GROUP::GetBoundingBox`); a generator and a constraint have none. A
+    /// footprint's child has its place on the board.
+    pub fn fresh_bounding_box(&self, board: &Board, id: &ItemId) -> Option<[f64; 4]> {
+        let mut scratch = self.scratch();
+        let page = page_frame(board);
+        let mut seen = FxHashSet::default();
+        scratch.fresh_box(board, &page, id, &mut seen)
+    }
+
+    /// An empty index sharing this one's settings, to work boxes out in.
+    fn scratch(&self) -> Inspector {
+        Inspector {
+            nets: CompiledNetSettings::default(),
+            variables: self.variables.clone(),
+            flashing: self.flashing.clone(),
+            owners: FxHashMap::default(),
+            children: FxHashMap::default(),
+            entries: FxHashMap::default(),
+            drill_maps: FxHashSet::default(),
+            footprints: FxHashMap::default(),
+            zones: FxHashMap::default(),
+            grid: Grid::new(IU_PER_MM),
+            visit: Vec::new(),
+            rank: FxHashMap::default(),
+            group_members: FxHashMap::default(),
+            group_parent: FxHashMap::default(),
+        }
+    }
+
+    fn fresh_box(
+        &mut self,
+        board: &Board,
+        page: &ResolvedFrame,
+        id: &ItemId,
+        seen: &mut FxHashSet<ItemId>,
+    ) -> Option<Bbox> {
+        if !seen.insert(*id) {
+            return None;
+        }
+        match board.item(id)? {
+            BoardItem::Group(g) => {
+                let mut bbox = None;
+                for member in &g.members {
+                    bbox = bbox_union(bbox, self.fresh_box(board, page, member, seen));
+                }
+                bbox.map(|b| bbox_inflate(&b, 0.25 * IU_PER_MM))
+            }
+            BoardItem::Generator(_) | BoardItem::Constraint(_) => None,
+            BoardItem::Footprint(fp) => {
+                self.compute_footprint(board, page, id, fp, None);
+                self.entries.get(id)?.bbox
+            }
+            _ => {
+                // A footprint's child is laid out by its footprint.
+                let owner = board.index().listed_by(id).first().copied();
+                self.compute_entry(board, page, id, owner.as_ref());
+                self.entries.get(id)?.bbox
+            }
+        }
     }
 
     /// The footprint that owns an item, if one does.
@@ -1750,6 +1833,9 @@ const RANK_GAP: u64 = 1 << 24;
 
 /// Up to this many items leave the order one by one; more are taken out in one pass.
 const FEW: usize = 8;
+
+/// How deep groups nest before the walk up from a member stops, as `item_layers` stops.
+const MAX_GROUP_DEPTH: usize = 64;
 
 /// `FOOTPRINT::Visit`'s order: the footprint's drawings, pads and fields, the footprint, then
 /// The points a footprint's child adds to the footprint's hull, from its prims as

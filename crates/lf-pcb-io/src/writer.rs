@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FormatBoardToFormatter, format( const BOARD* ), formatHeader), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h (SEXPR_BOARD_FILE_VERSION), common/build_version.cpp (GetMajorMinorVersion), pcbnew/board_loader.cpp (BOARD_LOADER::SaveBoard, its RefreshGeneratedTables) @ 717864d
-// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed. Tracks, arcs and vias are ordered by `PCB_TRACK::cmp_tracks` (net name, layer, type, UUID), and zones by `ZONE::cmp_zones` (ending on the UUID); KiCad's last tiebreak, the pointer, is the stable sort. The later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded. `save_board` rebuilds stale generated tables in a copy of the board it writes, where `SaveBoard` rebuilds them in the board itself: the board a save is given is the one its clients and its undo history hold, and an edit rebuilds them there anyway. Text for a replica (`write_board_transport`) isn't sorted: the children follow the header in the board's order. `FootprintTexts` keeps the text of footprints' children between writes of a change set, which KiCad has no need of; its text is the same as a whole write.
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FormatBoardToFormatter, format( const BOARD* ), formatHeader), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h (SEXPR_BOARD_FILE_VERSION), common/build_version.cpp (GetMajorMinorVersion), pcbnew/board_loader.cpp (BOARD_LOADER::SaveBoard, its RefreshGeneratedTables), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked, for the lock a top-level item is written with), pcbnew/pcb_tablecell.h (PCB_TABLECELL::GetParentGroup) @ 717864d
+// Deliberate differences: the sort is a stable merge sort, because drawings compare with KiCad's tolerant `EDA_SHAPE::Compare`, which isn't a strict weak order, and the standard sort may panic on such a comparator. The board-level sections (general, paper, title block, layers, setup, properties, variants, net chains) are written from the board's own fields, as KiCad writes them from the BOARD object. KiCad rebuilds the file from typed containers, each sorted by its comparator. This writer walks the board's children, raw or typed, and stable-sorts them by the container format( const BOARD* ) writes them from, then by KICAD_T among drawings (the first key of BOARD::cmp_drawings), then by layer, the item's own comparison and its UUID for the drawings that are typed. Tracks, arcs and vias are ordered by `PCB_TRACK::cmp_tracks` (net name, layer, type, UUID), and zones by `ZONE::cmp_zones` (ending on the UUID); KiCad's last tiebreak, the pointer, is the stable sort. The later keys of the other comparators come with their families. A child the writer can't place stays behind the one before it. Writing refuses a board older than the current format that still holds raw nodes, because raw text can't be upgraded. `save_board` rebuilds stale generated tables in a copy of the board it writes, where `SaveBoard` rebuilds them in the board itself: the board a save is given is the one its clients and its undo history hold, and an edit rebuilds them there anyway. Text for a replica (`write_board_transport`) isn't sorted: the children follow the header in the board's order, and each item carries its own lock where a file writes a locked group's members locked. A footprint's children are written with their own locks, whatever a group inside the footprint says. `FootprintTexts` keeps the text of footprints' children between writes of a change set, which KiCad has no need of; its text is the same as a whole write.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writing a [`Board`] as a `.kicad_pcb` file.
@@ -45,6 +45,8 @@ pub enum WriteError {
     Untyped(KicadT),
     /// The item can't be a top-level child of a board.
     NotTopLevel(KicadT),
+    /// A copy for the clipboard can't be moved to its origin.
+    Unmovable(String),
 }
 
 impl fmt::Display for WriteError {
@@ -57,6 +59,7 @@ impl fmt::Display for WriteError {
             WriteError::MissingItem(id) => write!(f, "no item with id {id}"),
             WriteError::Untyped(t) => write!(f, "{t:?} items can't be written yet"),
             WriteError::NotTopLevel(t) => write!(f, "{t:?} can't be a top-level board item"),
+            WriteError::Unmovable(why) => write!(f, "the copy can't be moved to its origin: {why}"),
         }
     }
 }
@@ -165,7 +168,10 @@ pub fn write_board(board: &Board) -> Result<String, WriteError> {
                 let item = lookup(board, id)?;
                 (
                     item_sort_key(item)?,
-                    format_item(&as_written(item, id), Some(board))?,
+                    format_item(
+                        &locked_as_saved(board, as_written(item, id), id),
+                        Some(board),
+                    )?,
                     Some((item, *id)),
                 )
             }
@@ -313,6 +319,53 @@ pub(crate) fn as_written<'a>(item: &'a BoardItem, key: &ItemId) -> Cow<'a, Board
     } else {
         Cow::Borrowed(item)
     }
+}
+
+/// The item as `format` writes its lock, which it asks `IsLocked()` for: an item in a locked
+/// group or generator, at any depth, is written locked (`BOARD_ITEM::IsLocked` asks the parent
+/// group, which asks its own). A replica keeps each item's own lock, as the board holds it.
+fn locked_as_saved<'a>(board: &Board, item: Cow<'a, BoardItem>, id: &ItemId) -> Cow<'a, BoardItem> {
+    if replica_text() || item.own_lock().is_none() || !in_locked_group(board, id) {
+        return item;
+    }
+    let mut item = item.into_owned();
+    lock_in_group(&mut item);
+    Cow::Owned(item)
+}
+
+/// Locks an item as a locked group's member is written: itself, and a table's cells, whose
+/// parent group is their table's (`PCB_TABLECELL::GetParentGroup`).
+pub(crate) fn lock_in_group(item: &mut BoardItem) {
+    item.set_own_lock(true);
+    let cells = match item {
+        BoardItem::Table(t) => &mut t.cells,
+        BoardItem::DrillChart(c) => &mut c.table.cells,
+        _ => return,
+    };
+    for cell in cells {
+        cell.text_box.locked = true;
+    }
+}
+
+/// Whether a group or generator holding `id`, at any depth, is locked.
+pub(crate) fn in_locked_group(board: &Board, id: &ItemId) -> bool {
+    let index = board.index();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<ItemId> = index.named_by_key(id).to_vec();
+    while let Some(parent) = stack.pop() {
+        if !seen.insert(parent) {
+            continue;
+        }
+        match board.item(&parent) {
+            Some(BoardItem::Group(g)) if g.locked => return true,
+            Some(BoardItem::Generator(g)) if g.locked => return true,
+            Some(BoardItem::Group(_) | BoardItem::Generator(_)) => {
+                stack.extend(index.named_by_key(&parent));
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// [`write_board`] for sending the board to a replica, not for saving it: every item's arena

@@ -2,6 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
+ * The point a turn, flip or mirror goes about.
+ */
+export type About = AboutName | {
+  /**
+   * X in millimetres, in the envelope's frame.
+   */
+  x: number;
+  /**
+   * Y in millimetres, in the envelope's frame.
+   */
+  y: number;
+};
+
+export type AboutName = "centre" | "anchor";
+
+/**
  * Add items, each a KiCad S-expression (`sexpr`) or a `kind` (track, arc, via, shape, text) with `properties` as `set_properties` takes them. New nets need `create_nets`. Errors: `invalid_argument`, `unsupported` (outline-font text), `revision_mismatch`.
  */
 export type AddItemsCommand = {
@@ -59,6 +75,33 @@ export type AddItemsResult = {
 };
 
 /**
+ * Line items up as KiCad's Align does: `to` is `top`, `bottom`, `left`, `right`, `center_x` or `center_y`. Each moves so its box's edge or centre meets the extreme item's; a locked item stays put and is the one aligned to. A pad stands for its footprint, and a footprint's box leaves out its text. Errors: `invalid_argument` (a group holding a locked item, a footprint's child that would move, an item with no box), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type AlignItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "align_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items like the others, rather than align to them. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"top"`, `"bottom"`, `"left"`, `"right"`, `"center_x"` or `"center_y"`.
+   */
+  to: string;
+};
+
+/**
  * A refused command: the code to act on, a message for people, and the context some codes carry.
  */
 export type ApiError = {
@@ -83,7 +126,7 @@ export type Area = BoxMm | {
 };
 
 /**
- * Apply up to 1000 `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` commands as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.
+ * Apply up to 1000 edit commands (not `undo` or `redo`) as one revision and one undo step. If one fails, none applies: `batch_failed` with `failed_index`.
  */
 export type BatchCommand = {
   /**
@@ -92,7 +135,7 @@ export type BatchCommand = {
   board?: string | null;
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` only, at most 1000 of them.
+   * The commands, applied in order: edits only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -106,7 +149,7 @@ export type BatchCommand = {
 };
 
 /**
- * A command that can go in a batch: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` or `delete_items`.
+ * A command that can go in a batch: an edit, but not `undo` or `redo`.
  */
 export type BatchStep = {
   command: "move_footprint";
@@ -184,6 +227,376 @@ export type BatchStep = {
    * Delete locked items. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "move_items";
+  /**
+   * The shift along X in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The shift along Y in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "move_items_to";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Y in millimetres, in the request's frame.
+   */
+  y: number;
+} | {
+  /**
+   * `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+   */
+  about?: About | null;
+  /**
+   * The turn in degrees, counter-clockwise.
+   */
+  angle: number;
+  command: "rotate_items";
+  /**
+   * A grid in millimetres to snap the centre to.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Turn locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  /**
+   * `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+   */
+  about?: About | null;
+  command: "flip_items";
+  /**
+   * `"left_right"` (default) or `"top_bottom"`.
+   */
+  direction?: string | null;
+  /**
+   * A grid in millimetres to snap the centre to.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Flip locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  /**
+   * `"centre"`, `"anchor"` or `{"x", "y"}`. Default `"centre"`.
+   */
+  about?: About | null;
+  command: "mirror_items";
+  /**
+   * `"horizontal"` or `"vertical"`.
+   */
+  direction: string;
+  /**
+   * A grid in millimetres to snap the centre to.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Mirror locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "duplicate_items";
+  /**
+   * The shift along X in millimetres, in the request's frame. Default 0.
+   */
+  dx?: number;
+  /**
+   * The shift along Y in millimetres, in the request's frame. Default 0.
+   */
+  dy?: number;
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Duplicate locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "align_items";
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items like the others. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"top"`, `"bottom"`, `"left"`, `"right"`, `"center_x"` or `"center_y"`.
+   */
+  to: string;
+} | {
+  /**
+   * `"horizontal_centers"`, `"horizontal_gaps"`, `"vertical_centers"` or `"vertical_gaps"`.
+   */
+  by: string;
+  command: "distribute_items";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "position_relative";
+  /**
+   * The offset along X in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The offset along Y in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * An item, `"origin"` or `"grid_origin"`.
+   */
+  reference: string;
+} | {
+  command: "swap_positions";
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Swap locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "swap_pad_nets";
+  /**
+   * Pads as `REF.PAD`, or their UUIDs.
+   */
+  ids: string[];
+  /**
+   * Change locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "group_items";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * The new group's name.
+   */
+  name?: string | null;
+} | {
+  command: "ungroup";
+  /**
+   * Groups, by UUID or name.
+   */
+  ids: string[];
+  /**
+   * Ungroup locked groups. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "justify_text";
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Justify locked texts. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"left"`, `"center"` or `"right"`.
+   */
+  justify: string;
+} | {
+  /**
+   * Paste without nets. Default false.
+   */
+  clear_nets?: boolean | null;
+  command: "paste";
+  /**
+   * `"unique"` (default), `"keep"` or `"remove"`.
+   */
+  references?: string | null;
+  /**
+   * The clipboard text.
+   */
+  text: string;
+  /**
+   * X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Y in millimetres, in the request's frame.
+   */
+  y: number;
+} | {
+  command: "edit_tracks_and_vias";
+  /**
+   * Which tracks, arcs and vias to edit. Left out, all of them.
+   */
+  filter?: TrackFilter;
+  /**
+   * Edit locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"net_class"`, or the values to set.
+   */
+  set: TrackEdit;
+} | {
+  command: "edit_text_and_graphics";
+  /**
+   * Which items to edit. Left out, all of them.
+   */
+  filter?: GraphicFilter;
+  /**
+   * Edit locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"layer_defaults"`, or the values to set.
+   */
+  set: GraphicEdit;
+} | {
+  command: "cleanup_tracks_and_vias";
+  /**
+   * Delete tracks unconnected at one end. Default true.
+   */
+  delete_dangling?: boolean | null;
+  /**
+   * Delete vias connected on only one layer. Default true.
+   */
+  delete_dangling_vias?: boolean | null;
+  /**
+   * Delete vias on through-hole pads and vias stacked on others. Default true.
+   */
+  delete_redundant_vias?: boolean | null;
+  /**
+   * Delete tracks and vias connecting different nets. Default true.
+   */
+  delete_shorts?: boolean | null;
+  /**
+   * Delete tracks fully inside pads. Default false.
+   */
+  delete_tracks_in_pads?: boolean | null;
+  /**
+   * Clean up against the stored zone fills even when some are missing or stale. Default false: such a cleanup is refused, as it can delete copper that connects through a zone.
+   */
+  ignore_zone_fills?: boolean | null;
+  /**
+   * Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
+   */
+  merge_segments?: boolean | null;
+} | {
+  command: "remove_unused_pads";
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.
+   */
+  ids?: string[] | null;
+  /**
+   * Change locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"keep_start_end"`, `"remove_all"` or `"restore"`.
+   */
+  mode: string;
+  /**
+   * Change plated through-hole pads.
+   */
+  pads?: boolean | null;
+  /**
+   * Change vias.
+   */
+  vias?: boolean | null;
+} | {
+  command: "change_track_width";
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "change_track_layer";
+  /**
+   * `"next"` or `"previous"`.
+   */
+  direction: string;
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "rename_net";
+  /**
+   * Its new name.
+   */
+  name: string;
+  /**
+   * The net's name now.
+   */
+  net: string;
+} | {
+  command: "delete_net";
+  /**
+   * Change locked items. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The net's name.
+   */
+  net: string;
 };
 
 /**
@@ -335,9 +748,13 @@ export type ChangeSet = {
    */
   nets?: string[];
   /**
-   * The nets the change took off the board, as an undo of `set_properties` with `create_nets` does. Left out when there are none. A client that keeps the server's net order removes these after it reads the items.
+   * The nets the change took off the board, as `delete_net` and an undo of `set_properties` with `create_nets` do. Left out when there are none. A client that keeps the server's net order removes these after it reads the items.
    */
   nets_removed?: string[];
+  /**
+   * The nets the change renamed, each as `[old, new]`, in order. Left out when there are none. A renamed net keeps its place in the board's order. A client renames these before it adds `nets` and reads the items.
+   */
+  nets_renamed?: ([string, string])[];
   /**
    * Who made the change.
    */
@@ -346,6 +763,96 @@ export type ChangeSet = {
    * The board's revision after the change.
    */
   revision: number;
+};
+
+/**
+ * Move the named tracks and arcs to the next or previous copper layer, as KiCad's Change Track Layer actions do: every one goes to the layer after (or before) the first named track's, wrapping round, and gives it in `layer`. Vias stay; items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type ChangeTrackLayerCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "change_track_layer";
+  /**
+   * `"next"` or `"previous"`.
+   */
+  direction: string;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * The result of `change_track_layer`.
+ */
+export type ChangeTrackLayerResult = {
+  /**
+   * The tracks and arcs that changed, with those whose net the change spread through copper.
+   */
+  changed: ItemSummary[];
+  /**
+   * The layer the tracks went to, such as `In1.Cu`; absent when no track was named, or when the first one's layer is off the board's copper stack, which moves nothing.
+   */
+  layer?: string | null;
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The named items that aren't tracks, arcs or vias, as given, in the order named.
+   */
+  skipped: string[];
+};
+
+/**
+ * Give the named tracks and arcs the current track width, and the named vias the current via size and drill, as KiCad's Change Track Width action does; a microvia takes its net class's microvia size. The current sizes are Board Setup's with no size picked: the default net class's. Items that aren't tracks, arcs or vias are listed in `skipped`. A locked track or via refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type ChangeTrackWidthCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "change_track_width";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * The result of `change_track_width`.
+ */
+export type ChangeTrackWidthResult = {
+  /**
+   * The tracks, arcs and vias that changed, with those whose net the change spread through copper.
+   */
+  changed: ItemSummary[];
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The named items that aren't tracks, arcs or vias, as given, in the order named.
+   */
+  skipped: string[];
 };
 
 /**
@@ -367,9 +874,92 @@ export type ChangedItem = {
 };
 
 /**
+ * One change of `cleanup_tracks_and_vias`, as a line of KiCad's dialog.
+ */
+export type CleanupItem = {
+  /**
+   * The item's UUID. A merge names the track that stays and takes the other's length.
+   */
+  id: string;
+  /**
+   * `track`, `arc` or `via`.
+   */
+  kind: string;
+  /**
+   * KiCad's message, such as `Remove track not connected at both ends`.
+   */
+  reason: string;
+};
+
+/**
+ * Clean up tracks and vias as KiCad's Cleanup Tracks & Vias dialog does, its passes in its order. Locked items are left alone, as KiCad leaves them. Each cleaned item is listed in `items` with KiCad's reason; a deleted one leaves its group. With `dry_run` the board is left as it is, the dialog's Build Changes. Contacts are tested against the stored zone fills, which Leadframe can't recompute: where KiCad refills zones first, this refuses while a copper zone with a net is unfilled or its fill is stale, unless `ignore_zone_fills`. Errors: `invalid_argument`, `revision_mismatch`.
+ */
+export type CleanupTracksAndViasCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "cleanup_tracks_and_vias";
+  /**
+   * Delete tracks unconnected at one end. Default true.
+   */
+  delete_dangling?: boolean | null;
+  /**
+   * Delete vias connected on only one layer. Default true.
+   */
+  delete_dangling_vias?: boolean | null;
+  /**
+   * Delete vias on through-hole pads and vias stacked on others. Default true.
+   */
+  delete_redundant_vias?: boolean | null;
+  /**
+   * Delete tracks and vias connecting different nets. Default true.
+   */
+  delete_shorts?: boolean | null;
+  /**
+   * Delete tracks fully inside pads. Default false.
+   */
+  delete_tracks_in_pads?: boolean | null;
+  /**
+   * List what would change and change nothing. Default false.
+   */
+  dry_run?: boolean | null;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Clean up against the stored zone fills even when some are missing or stale. Default false: such a cleanup is refused, as it can delete copper that connects through a zone.
+   */
+  ignore_zone_fills?: boolean | null;
+  /**
+   * Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
+   */
+  merge_segments?: boolean | null;
+};
+
+/**
+ * The result of `cleanup_tracks_and_vias`.
+ */
+export type CleanupTracksAndViasResult = {
+  /**
+   * The items that changed: the deleted ones and the tracks merges lengthened. Empty for a dry run.
+   */
+  changed: ItemSummary[];
+  /**
+   * What the cleanup did, or would do, in KiCad's order: one entry for each reason an item is cleaned, so an item can be listed more than once.
+   */
+  items: CleanupItem[];
+  /**
+   * The board's revision afterwards; absent for a dry run. A cleanup that changes nothing leaves it as it was.
+   */
+  revision?: number | null;
+};
+
+/**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | DeleteItemsCommand | DescribePropertiesCommand | FindItemsCommand | GetItemCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MoveFootprintCommand | MoveGroupCommand | OpenBoardCommand | RedoCommand | RenderPngCommand | RotateFootprintCommand | SaveCommand | SetPropertiesCommand | UndoCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -424,6 +1014,51 @@ export type ConnectedList = {
 };
 
 /**
+ * Copy items as KiCad's Copy does: gives the text KiCad puts on the clipboard in `text`, which KiCad's Paste and `paste` take. The copies are unlocked and moved so the origin is (0, 0): the selection's centre (a lone item's position), or (`x`, `y`) in the frame. A lone footprint's pads lose their nets. Changes nothing and can't go in a batch. Errors: `invalid_argument` (no items, `x` without `y`), `not_found`, `ambiguous_ref`, `unsupported` (a footprint's pad, field or drawing).
+ */
+export type CopyItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "copy_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * The X of the copy's origin in millimetres, in the request's frame. Left out, the selection's centre.
+   */
+  x?: number | null;
+  /**
+   * The Y of the copy's origin, with `x`.
+   */
+  y?: number | null;
+};
+
+/**
+ * The result of `copy_items`.
+ */
+export type CopyItemsResult = {
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The clipboard text, as KiCad's Copy gives it: `(kicad_pcb ...)` with the board's layers and the copies.
+   */
+  text: string;
+};
+
+/**
  * A footprint's courtyard on each side.
  */
 export type Courtyard = {
@@ -432,7 +1067,7 @@ export type Courtyard = {
 };
 
 /**
- * Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Unlock locked items first, or pass `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
+ * Delete items by UUID, reference or `REF.PAD`. A field is hidden; mandatory ones can't go. Locked items need `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (tuning pattern), `revision_mismatch`.
  */
 export type DeleteItemsCommand = {
   /**
@@ -449,9 +1084,32 @@ export type DeleteItemsCommand = {
    */
   ids: string[];
   /**
-   * Delete locked items, and the pads and fields of locked footprints. Default false.
+   * Delete locked items, and the pads of locked footprints. Default false.
    */
   include_locked?: boolean | null;
+};
+
+/**
+ * Delete a net, as KiCad's net inspector does: every item on it is left on no net, and the net goes. A locked item on the net refuses the call unless `include_locked`. Errors: `invalid_argument`, `not_found`, `revision_mismatch`.
+ */
+export type DeleteNetCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "delete_net";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The net's name.
+   */
+  net: string;
 };
 
 /**
@@ -488,6 +1146,33 @@ export type DescribePropertiesCommand = {
 };
 
 /**
+ * Space items out as KiCad's Distribute does: `by` is `horizontal_centers`, `horizontal_gaps`, `vertical_centers` or `vertical_gaps`. The outer items stay; fewer than three change nothing. Errors: as `move_items`.
+ */
+export type DistributeItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  /**
+   * `"horizontal_centers"`, `"horizontal_gaps"`, `"vertical_centers"` or `"vertical_gaps"`.
+   */
+  by: string;
+  command: "distribute_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
  * A pad's hole.
  */
 export type Drill = {
@@ -506,11 +1191,158 @@ export type Drill = {
 };
 
 /**
+ * Duplicate items as KiCad's Duplicate does, then move the copies by (`dx`, `dy`) mm in the `frame`. Every copy gets new UUIDs and joins its original's group; references stay as they are; a pad stands for its footprint; zone names are made unique. Errors: `invalid_argument` (a locked item, a footprint's field or drawing), `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
+ */
+export type DuplicateItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "duplicate_items";
+  /**
+   * The copies' shift along X in millimetres, in the request's frame. Default 0.
+   */
+  dx?: number;
+  /**
+   * The copies' shift along Y in millimetres, in the request's frame. Default 0.
+   */
+  dy?: number;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Duplicate locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * The result of `duplicate_items`.
+ */
+export type DuplicateItemsResult = {
+  /**
+   * The UUID of each copy, in the order the originals were named. A pad's footprint, a member of a group also named, or an item named twice gives one copy.
+   */
+  added: string[];
+  /**
+   * The top-level items that changed: the copies, a group a copy joined, and those whose net the change spread through copper.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The board's revision afterwards.
+   */
+  revision: number;
+};
+
+/**
  * An Edge.Cuts shape: its ID and its exact geometry.
  */
 export type EdgeShape = {
   geometry: Geometry;
   id: string;
+};
+
+/**
+ * Edit footprint fields and text, board text, graphics and dimensions across the board as KiCad's Edit Text & Graphics Properties dialog does. `filter` picks them (all by default); `set` is `"layer_defaults"` (each takes Board Setup's line width and text style for its layer class) or values: `layer`, `visible` (fields), `line_width`, `font`, `bold`, `italic`, `text_width`, `text_height`, `text_thickness`, `auto_thickness`, `keep_upright` and `center_on_footprint` (footprint text). Lengths are millimetres. Locked items, and outline-font text whose glyphs the change would lay out again, are left alone and listed in `skipped` with the reason. Errors: `invalid_argument` (a layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type EditTextAndGraphicsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "edit_text_and_graphics";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Which items to edit. Left out, all of them.
+   */
+  filter?: GraphicFilter;
+  /**
+   * Edit locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"layer_defaults"`, or the values to set.
+   */
+  set: GraphicEdit;
+};
+
+/**
+ * The result of `edit_text_and_graphics`.
+ */
+export type EditTextAndGraphicsResult = {
+  /**
+   * The items that changed; a change to a footprint's field or drawing shows as the footprint.
+   */
+  changed: ItemSummary[];
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The items the edit would have changed and left alone, in the order the dialog visits them, each with the reason.
+   */
+  skipped: SkippedItem[];
+};
+
+/**
+ * Edit tracks, arcs and vias across the board as KiCad's Edit Track & Via Properties dialog does. `filter` picks them (all by default); `set` is `"net_class"` (each takes its net class's width, or via diameter and drill, never below the board's minimums) or values: `track_width`, `layer` (tracks and arcs), `via_size` and `via_drill` (vias; a microvia takes its class's microvia size). Lengths are millimetres. Locked items are left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument` (a net, class or layer the board lacks, a bad size), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type EditTracksAndViasCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "edit_tracks_and_vias";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Which tracks, arcs and vias to edit. Left out, all of them.
+   */
+  filter?: TrackFilter;
+  /**
+   * Edit locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"net_class"`, or the values to set.
+   */
+  set: TrackEdit;
+};
+
+/**
+ * The result of `edit_tracks_and_vias`.
+ */
+export type EditTracksAndViasResult = {
+  /**
+   * The tracks, arcs and vias that changed, with those whose net the change spread through copper.
+   */
+  changed: ItemSummary[];
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The UUIDs of the locked items the edit would have changed and left alone, in the board's order. Empty with `include_locked`.
+   */
+  skipped: string[];
 };
 
 /**
@@ -583,7 +1415,7 @@ export type Envelope = ({
 } | {
   command: "batch";
   /**
-   * The commands, applied in order: `move_footprint`, `rotate_footprint`, `move_group`, `set_properties`, `add_items` and `delete_items` only, at most 1000 of them.
+   * The commands, applied in order: edits only, at most 1000 of them.
    */
   commands: BatchStep[];
   /**
@@ -775,7 +1607,7 @@ export type Envelope = ({
    */
   ids: string[];
   /**
-   * Change locked items, and the pads and fields of locked footprints. Default false. `Locked` itself can always be set.
+   * Change locked items, and the pads of locked footprints. Default false. `Locked` itself can always be set.
    */
   include_locked?: boolean | null;
   /**
@@ -799,9 +1631,397 @@ export type Envelope = ({
    */
   ids: string[];
   /**
-   * Delete locked items, and the pads and fields of locked footprints. Default false.
+   * Delete locked items, and the pads of locked footprints. Default false.
    */
   include_locked?: boolean | null;
+} | {
+  command: "move_items";
+  /**
+   * The shift along X in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The shift along Y in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * UUIDs, footprint references such as `U3`, or group or other item UUIDs.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "move_items_to";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * Where the centre goes: X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Where the centre goes: Y in millimetres, in the request's frame.
+   */
+  y: number;
+} | {
+  /**
+   * `"centre"` (KiCad's: a lone item's position, else the middle of the items' box), `"anchor"` (the first item's position) or `{"x", "y"}` in the frame. Default `"centre"`.
+   */
+  about?: About | null;
+  /**
+   * The turn in degrees, counter-clockwise.
+   */
+  angle: number;
+  command: "rotate_items";
+  /**
+   * A grid in millimetres to snap the centre of several items to, as the editor snaps it to its grid. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Turn locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  /**
+   * `"centre"` (KiCad's: a lone item's position, else the middle of the items' box), `"anchor"` or `{"x", "y"}` in the frame. Default `"centre"`.
+   */
+  about?: About | null;
+  command: "flip_items";
+  /**
+   * `"left_right"` (default, KiCad's setting) or `"top_bottom"`.
+   */
+  direction?: string | null;
+  /**
+   * A grid in millimetres to snap the centre to. KiCad's flip doesn't snap. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Flip locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  /**
+   * `"centre"` (default), `"anchor"` or `{"x", "y"}` in the frame.
+   */
+  about?: About | null;
+  command: "mirror_items";
+  /**
+   * `"horizontal"` (left to right) or `"vertical"` (top to bottom).
+   */
+  direction: string;
+  /**
+   * A grid in millimetres to snap the centre of several items to. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Mirror locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "duplicate_items";
+  /**
+   * The copies' shift along X in millimetres, in the request's frame. Default 0.
+   */
+  dx?: number;
+  /**
+   * The copies' shift along Y in millimetres, in the request's frame. Default 0.
+   */
+  dy?: number;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Duplicate locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "align_items";
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items like the others, rather than align to them. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"top"`, `"bottom"`, `"left"`, `"right"`, `"center_x"` or `"center_y"`.
+   */
+  to: string;
+} | {
+  /**
+   * `"horizontal_centers"`, `"horizontal_gaps"`, `"vertical_centers"` or `"vertical_gaps"`.
+   */
+  by: string;
+  command: "distribute_items";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "position_relative";
+  /**
+   * The offset along X from the reference in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The offset along Y from the reference in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * An item (UUID, reference or `REF.PAD`), `"origin"` (the request frame's origin) or `"grid_origin"` (the board's grid origin).
+   */
+  reference: string;
+} | {
+  command: "swap_positions";
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Swap locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "swap_pad_nets";
+  /**
+   * Pads as `REF.PAD`, or their UUIDs.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "group_items";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * The new group's name. Left out, it has none.
+   */
+  name?: string | null;
+} | {
+  command: "ungroup";
+  /**
+   * Groups, by UUID or by a name only one group has.
+   */
+  ids: string[];
+  /**
+   * Ungroup locked groups too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "justify_text";
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Justify locked texts too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"left"`, `"center"` or `"right"`.
+   */
+  justify: string;
+} | {
+  command: "copy_items";
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * The X of the copy's origin in millimetres, in the request's frame. Left out, the selection's centre.
+   */
+  x?: number | null;
+  /**
+   * The Y of the copy's origin, with `x`.
+   */
+  y?: number | null;
+} | {
+  /**
+   * Paste every item without a net. Default false.
+   */
+  clear_nets?: boolean | null;
+  command: "paste";
+  /**
+   * `"unique"` (default), `"keep"` or `"remove"`.
+   */
+  references?: string | null;
+  /**
+   * The clipboard text, as `copy_items` or KiCad's Copy gives it.
+   */
+  text: string;
+  /**
+   * Where the copy's origin goes: X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Where the copy's origin goes: Y in millimetres, in the request's frame.
+   */
+  y: number;
+} | {
+  command: "edit_tracks_and_vias";
+  /**
+   * Which tracks, arcs and vias to edit. Left out, all of them.
+   */
+  filter?: TrackFilter;
+  /**
+   * Edit locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"net_class"`, or the values to set.
+   */
+  set: TrackEdit;
+} | {
+  command: "edit_text_and_graphics";
+  /**
+   * Which items to edit. Left out, all of them.
+   */
+  filter?: GraphicFilter;
+  /**
+   * Edit locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"layer_defaults"`, or the values to set.
+   */
+  set: GraphicEdit;
+} | {
+  command: "cleanup_tracks_and_vias";
+  /**
+   * Delete tracks unconnected at one end. Default true.
+   */
+  delete_dangling?: boolean | null;
+  /**
+   * Delete vias connected on only one layer. Default true.
+   */
+  delete_dangling_vias?: boolean | null;
+  /**
+   * Delete vias on through-hole pads and vias stacked on others. Default true.
+   */
+  delete_redundant_vias?: boolean | null;
+  /**
+   * Delete tracks and vias connecting different nets. Default true.
+   */
+  delete_shorts?: boolean | null;
+  /**
+   * Delete tracks fully inside pads. Default false.
+   */
+  delete_tracks_in_pads?: boolean | null;
+  /**
+   * List what would change and change nothing. Default false.
+   */
+  dry_run?: boolean | null;
+  /**
+   * Clean up against the stored zone fills even when some are missing or stale. Default false: such a cleanup is refused, as it can delete copper that connects through a zone.
+   */
+  ignore_zone_fills?: boolean | null;
+  /**
+   * Merge co-linear tracks, and delete zero-length and duplicate ones. Default true.
+   */
+  merge_segments?: boolean | null;
+} | {
+  command: "remove_unused_pads";
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.
+   */
+  ids?: string[] | null;
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"keep_start_end"`, `"remove_all"` or `"restore"`.
+   */
+  mode: string;
+  /**
+   * Change plated through-hole pads. Default true unless only `vias` is asked for.
+   */
+  pads?: boolean | null;
+  /**
+   * Change vias. Default true unless only `pads` is asked for.
+   */
+  vias?: boolean | null;
+} | {
+  command: "change_track_width";
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "change_track_layer";
+  /**
+   * `"next"` or `"previous"`.
+   */
+  direction: string;
+  /**
+   * UUIDs of tracks, arcs and vias.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+} | {
+  command: "rename_net";
+  /**
+   * Its new name.
+   */
+  name: string;
+  /**
+   * The net's name now.
+   */
+  net: string;
+} | {
+  command: "delete_net";
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * The net's name.
+   */
+  net: string;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -831,7 +2051,7 @@ export type FieldInfo = {
 };
 
 /**
- * Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Returns each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.
+ * Find items by `kinds`, `layers`, `nets`, `footprint`, `text` and `area`; every filter given must match. Gives each item's id, kind, owner, layers, net, position and box in the `frame`, up to `limit` (500). Errors: `invalid_argument`, `not_found`, `ambiguous_ref`.
  */
 export type FindItemsCommand = {
   /**
@@ -875,6 +2095,45 @@ export type FindItemsCommand = {
    * Text that a reference, value, other field or free text contains, ignoring case.
    */
   text?: string | null;
+};
+
+/**
+ * Flip items to the other side of the board `about` the selection's centre (default), the first item's `anchor`, or a point. Errors: as `move_items`, and `unsupported` (an image that isn't a PNG).
+ */
+export type FlipItemsCommand = {
+  /**
+   * `"centre"` (KiCad's: a lone item's position, else the middle of the items' box), `"anchor"` or `{"x", "y"}` in the frame. Default `"centre"`.
+   */
+  about?: About | null;
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "flip_items";
+  /**
+   * `"left_right"` (default, KiCad's setting) or `"top_bottom"`.
+   */
+  direction?: string | null;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * A grid in millimetres to snap the centre to. KiCad's flip doesn't snap. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Flip locked items too. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**
@@ -1114,7 +2373,7 @@ export type Geometry = {
 };
 
 /**
- * Describe one item by UUID or unique reference: its kind, owner, S-expression, `geometry` and `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds its fields and pads. `include_fill` adds a zone's fill. Errors: `not_found`, `ambiguous_ref`.
+ * Describe one item by UUID or unique reference: kind, owner, S-expression, `geometry` and `properties` as KiCad's panel lists them, in mm in the `frame`. A footprint adds fields and pads; `include_fill` a zone's fill. Errors: `not_found`, `ambiguous_ref`.
  */
 export type GetItemCommand = {
   /**
@@ -1138,6 +2397,162 @@ export type GetItemCommand = {
    * Include a zone's filled areas, layer by layer, in its geometry. Default false.
    */
   include_fill?: boolean | null;
+};
+
+/**
+ * What `edit_text_and_graphics` sets: `"layer_defaults"` or values.
+ */
+export type GraphicEdit = LayerDefaultValues | GraphicValues;
+
+/**
+ * The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item default to true while none is given true; once one is, only those given true are edited. Every other filter given must hold.
+ */
+export type GraphicFilter = {
+  /**
+   * The board's dimensions.
+   */
+  board_dimensions?: boolean | null;
+  /**
+   * The board's shapes and barcodes.
+   */
+  board_graphics?: boolean | null;
+  /**
+   * The board's text and text boxes.
+   */
+  board_text?: boolean | null;
+  /**
+   * Footprint items whose footprint's library link (`Library:Footprint`) matches this pattern (`*` and `?`, case ignored). Board items pass.
+   */
+  footprint?: string | null;
+  /**
+   * Footprints' dimensions.
+   */
+  footprint_dimensions?: boolean | null;
+  /**
+   * Footprints' shapes and barcodes.
+   */
+  footprint_graphics?: boolean | null;
+  /**
+   * Footprints' text and text boxes.
+   */
+  footprint_text?: boolean | null;
+  /**
+   * Items on this layer, such as `F.SilkS`.
+   */
+  layer?: string | null;
+  /**
+   * Footprints' other fields.
+   */
+  other_footprint_fields?: boolean | null;
+  /**
+   * Footprint items whose footprint's reference matches this pattern (`*` and `?`, case ignored). Board items pass.
+   */
+  reference?: string | null;
+  /**
+   * Footprints' reference fields, and footprint text that is `${REFERENCE}`.
+   */
+  references?: boolean | null;
+  /**
+   * Only these items, the children of these footprints and the members of these groups: UUIDs or footprint references.
+   */
+  selected_items?: string[] | null;
+  /**
+   * Footprints' value fields, and footprint text that is `${VALUE}`.
+   */
+  values?: boolean | null;
+};
+
+/**
+ * The dialog's "Set to specified values".
+ */
+export type GraphicValues = {
+  /**
+   * True makes the text thickness automatic. False leaves it.
+   */
+  auto_thickness?: boolean | null;
+  bold?: boolean | null;
+  /**
+   * True moves footprint text and fields to the centre of their footprint's box.
+   */
+  center_on_footprint?: boolean | null;
+  /**
+   * The font's name; `KiCad Font` is KiCad's own.
+   */
+  font?: string | null;
+  italic?: boolean | null;
+  /**
+   * Whether footprint text keeps upright.
+   */
+  keep_upright?: boolean | null;
+  /**
+   * The layer every item goes to, such as `F.Fab`.
+   */
+  layer?: string | null;
+  /**
+   * The line width of shapes, text boxes and dimensions, in millimetres.
+   */
+  line_width?: number | null;
+  /**
+   * The text height, in millimetres, from 0.001 to 250.
+   */
+  text_height?: number | null;
+  /**
+   * The text thickness, in millimetres. Not with `auto_thickness`.
+   */
+  text_thickness?: number | null;
+  /**
+   * The text width, in millimetres, from 0.001 to 250.
+   */
+  text_width?: number | null;
+  /**
+   * Whether fields are shown.
+   */
+  visible?: boolean | null;
+};
+
+/**
+ * Group items as KiCad's Group does: a new group holds them. An item in a group stands for its top-level group; a locked item makes the group locked. Gives the new group's UUID in `group`. Errors: `invalid_argument` (a footprint's pad or field, an item that can't be grouped, fewer than two items), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type GroupItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "group_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * The new group's name. Left out, it has none.
+   */
+  name?: string | null;
+};
+
+/**
+ * The result of `group_items`.
+ */
+export type GroupItemsResult = {
+  /**
+   * The top-level items that changed: the new group, and a group or generator an item left for it.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The new group's UUID.
+   */
+  group: string;
+  /**
+   * The board's revision afterwards.
+   */
+  revision: number;
 };
 
 /**
@@ -1266,6 +2681,38 @@ export type ItemSummary = {
 };
 
 /**
+ * Set texts' horizontal justification as KiCad's Left, Center and Right Justify do: texts, fields and text boxes take it and keep their positions; other items are left alone. Errors: `invalid_argument` (a locked item, a bad `justify`), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type JustifyTextCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "justify_text";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Justify locked texts too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"left"`, `"center"` or `"right"`.
+   */
+  justify: string;
+};
+
+/**
+ * `"layer_defaults"`.
+ */
+export type LayerDefaultValues = "layer_defaults";
+
+/**
  * One enabled layer.
  */
 export type LayerInfo = {
@@ -1315,7 +2762,7 @@ export type ListConnectedCommand = {
 };
 
 /**
- * List the footprints: UUID, reference, value, library ID, position, rotation, side and box, in mm in the `frame`. `filter` keeps those whose reference, value or library ID contains it, ignoring case.
+ * List the footprints: UUID, reference, value, library ID, position, rotation, side and box, in mm in the `frame`. `filter` matches reference, value or library ID, ignoring case.
  */
 export type ListFootprintsCommand = {
   /**
@@ -1376,7 +2823,7 @@ export type ListOpenCommand = {
 };
 
 /**
- * List the missing connections of KiCad's ratsnest, by net then shortest: each with `net`, `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.
+ * List the ratsnest's missing connections, by net then shortest: `net`, `length_mm` and two ends, in the `frame`. Filter by `net` or `footprint`. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.
  */
 export type ListUnconnectedCommand = {
   /**
@@ -1469,7 +2916,68 @@ export type Measured = {
 };
 
 /**
- * Move a footprint's anchor to (`x`, `y`) in mm in the `frame`: absolute, not a delta. Its pads and children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`, `unsupported`, `revision_mismatch`.
+ * Mirror items `horizontally` or `vertically` about the selection's centre, keeping their layers. Footprints and what can't mirror are left alone and listed in `skipped`. Errors: as `flip_items`.
+ */
+export type MirrorItemsCommand = {
+  /**
+   * `"centre"` (default), `"anchor"` or `{"x", "y"}` in the frame.
+   */
+  about?: About | null;
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "mirror_items";
+  /**
+   * `"horizontal"` (left to right) or `"vertical"` (top to bottom).
+   */
+  direction: string;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * A grid in millimetres to snap the centre of several items to. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Mirror locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * The result of `mirror_items`.
+ */
+export type MirrorItemsResult = {
+  /**
+   * The top-level items that changed, with those whose net the change spread through copper.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The named items left as they were, in the order named: footprints, and what KiCad's mirror can't mirror (targets, dimensions, barcodes, groups holding a footprint).
+   */
+  skipped: string[];
+};
+
+/**
+ * Move a footprint's anchor to (`x`, `y`) in mm in the `frame` (not a delta); its children follow. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`, `unsupported`, `revision_mismatch`.
  */
 export type MoveFootprintCommand = {
   /**
@@ -1531,7 +3039,77 @@ export type MoveGroupCommand = {
 };
 
 /**
- * The result of every command that changes the board: `move_footprint`, `rotate_footprint`, `batch`, `undo` and `redo`.
+ * Move items by (`dx`, `dy`) in mm, a delta in the `frame`. A group's members go with it, each item once. Errors: `invalid_argument` (a locked item, a footprint's child), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type MoveItemsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "move_items";
+  /**
+   * The shift along X in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The shift along Y in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or group or other item UUIDs.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * Move items so the selection's centre (a lone item's position) lands on (`x`, `y`) in mm in the `frame`. Errors: as `move_items`.
+ */
+export type MoveItemsToCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "move_items_to";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * Where the centre goes: X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Where the centre goes: Y in millimetres, in the request's frame.
+   */
+  y: number;
+};
+
+/**
+ * The result of every command that changes the board and has no result of its own: `move_footprint`, `rotate_footprint`, the moves, turns and flips of items, `batch`, `undo` and `redo`.
  */
 export type Mutation = {
   /**
@@ -1552,6 +3130,11 @@ export type Mutation = {
  * A named origin, as the interface spells it.
  */
 export type NamedOrigin = "page" | "aux" | "grid";
+
+/**
+ * `"net_class"`.
+ */
+export type NetClassValues = "net_class";
 
 /**
  * One net.
@@ -1797,6 +3380,71 @@ export type PadLayerShape = {
 };
 
 /**
+ * Paste clipboard text as KiCad's Paste does, the copy's origin at (`x`, `y`) in the frame. Every item gets new UUIDs; nets are matched by name, and a net the board lacks is added; zone names are made unique; footprints lose their paths. `references` is `"unique"` (default: a reference the board has takes the next free number), `"keep"` or `"remove"` (`REF**`); `clear_nets` pastes without nets, as Paste Special does. A drill map on a layer that has one is left out, and a paste left empty changes nothing. Gives the new items' UUIDs in `added`. Errors: `invalid_argument` (text that isn't KiCad's clipboard, an item on a layer the board lacks), `unsupported`, `revision_mismatch`.
+ */
+export type PasteCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  /**
+   * Paste every item without a net. Default false.
+   */
+  clear_nets?: boolean | null;
+  command: "paste";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * `"unique"` (default), `"keep"` or `"remove"`.
+   */
+  references?: string | null;
+  /**
+   * The clipboard text, as `copy_items` or KiCad's Copy gives it.
+   */
+  text: string;
+  /**
+   * Where the copy's origin goes: X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Where the copy's origin goes: Y in millimetres, in the request's frame.
+   */
+  y: number;
+};
+
+/**
+ * The result of `paste`.
+ */
+export type PasteResult = {
+  /**
+   * The UUID of each pasted item that isn't in a pasted group, in the clipboard's order.
+   */
+  added: string[];
+  /**
+   * The top-level items that changed: the new ones.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
+  /**
+   * The nets the paste added to the board: those the clipboard names and the board lacked.
+   */
+  nets_added: string[];
+  /**
+   * The board's revision afterwards.
+   */
+  revision: number;
+};
+
+/**
  * A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).
  */
 export type PointMm = {
@@ -1810,6 +3458,45 @@ export type PointMm = {
 export type PolygonMm = {
   holes: PointMm[][];
   outline: PointMm[];
+};
+
+/**
+ * Move items as KiCad's Position Relative To does: the selection's anchor (its top-left footprint's position, else its top-left pad's, else its top-left item's) goes to the reference's position plus (`dx`, `dy`) mm in the `frame`. A pad moves its footprint. Errors: as `move_items`.
+ */
+export type PositionRelativeCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "position_relative";
+  /**
+   * The offset along X from the reference in millimetres, in the request's frame.
+   */
+  dx: number;
+  /**
+   * The offset along Y from the reference in millimetres, in the request's frame.
+   */
+  dy: number;
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Move locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * An item (UUID, reference or `REF.PAD`), `"origin"` (the request frame's origin) or `"grid_origin"` (the board's grid origin).
+   */
+  reference: string;
 };
 
 /**
@@ -1907,7 +3594,83 @@ export type RedoCommand = {
 };
 
 /**
- * Draw the board as a PNG, 1024 px by default, to see it. Zoom with `center` and `width_mm` or `focus`. `highlight` items or a net, draw an `overlay` or the `ratsnest`, and set KiCad's view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.
+ * Set which copper layers vias and plated through-hole pads keep where nothing connects, as KiCad's Remove Unused Pads dialog does. `mode` is `"keep_start_end"` (remove the unconnected layers but keep the outside ones, the dialog's default), `"remove_all"` or `"restore"` (all layers back, the dialog's Restore All Layers). Without `ids` it works on the whole board; with them, on the named vias, pads and footprints' pads. A through via counts only on a board with more than two copper layers, a blind or buried one only when it spans more than one layer pair. Locked items are left alone and listed in `skipped` unless `include_locked`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type RemoveUnusedPadsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "remove_unused_pads";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs, footprint references or pads as `REF.PAD`. Left out, the whole board.
+   */
+  ids?: string[] | null;
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+  /**
+   * `"keep_start_end"`, `"remove_all"` or `"restore"`.
+   */
+  mode: string;
+  /**
+   * Change plated through-hole pads. Default true unless only `vias` is asked for.
+   */
+  pads?: boolean | null;
+  /**
+   * Change vias. Default true unless only `pads` is asked for.
+   */
+  vias?: boolean | null;
+};
+
+/**
+ * The result of `remove_unused_pads`.
+ */
+export type RemoveUnusedPadsResult = {
+  /**
+   * The vias and footprints that changed; a change to a pad shows as its footprint.
+   */
+  changed: ItemSummary[];
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
+  /**
+   * The items left alone, each with the reason: locked vias and pads (without `include_locked`), and named items that are neither vias, pads nor footprints.
+   */
+  skipped: SkippedItem[];
+};
+
+/**
+ * Rename a net, as KiCad's net inspector does: every item on it, locked ones too, takes the new name, and the net keeps its place. `name` is the whole new name, as the board holds net names. An empty name, or one a net has already, is refused, as is a name whose last part after a `/` names a net. Net class assignments by name stay with the old name, as in KiCad. Errors: `invalid_argument`, `not_found`, `revision_mismatch`.
+ */
+export type RenameNetCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "rename_net";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Its new name.
+   */
+  name: string;
+  /**
+   * The net's name now.
+   */
+  net: string;
+};
+
+/**
+ * Draw the board as a PNG (1024 px by default). Zoom with `center` and `width_mm` or `focus`; `highlight` items or a net, draw an `overlay` or the `ratsnest`, set KiCad's view options. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`.
  */
 export type RenderPngCommand = {
   /**
@@ -2047,6 +3810,45 @@ export type RotateFootprintCommand = {
 };
 
 /**
+ * Turn items by `angle` degrees counter-clockwise `about` the selection's centre (default), the first item's `anchor`, or a point. Errors: as `move_items`.
+ */
+export type RotateItemsCommand = {
+  /**
+   * `"centre"` (KiCad's: a lone item's position, else the middle of the items' box), `"anchor"` (the first item's position) or `{"x", "y"}` in the frame. Default `"centre"`.
+   */
+  about?: About | null;
+  /**
+   * The turn in degrees, counter-clockwise.
+   */
+  angle: number;
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "rotate_items";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * A grid in millimetres to snap the centre of several items to, as the editor snaps it to its grid. Left out, no snapping.
+   */
+  grid?: number | null;
+  /**
+   * UUIDs or footprint references.
+   */
+  ids: string[];
+  /**
+   * Turn locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
  * Write the board to its `.kicad_pcb`. Errors: `save_conflict` (the file changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `io`.
  */
 export type SaveCommand = {
@@ -2084,7 +3886,7 @@ export type Saved = {
 };
 
 /**
- * Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Unlock locked items first, or pass `include_locked`; new nets need `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported` (not ported yet), `revision_mismatch`.
+ * Set properties of items by name, as `describe_properties` lists them, with values as `get_item` gives them. `ids`: UUIDs, references or `REF.PAD`. Locked items need `include_locked`, new nets `create_nets`. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
  */
 export type SetPropertiesCommand = {
   /**
@@ -2109,7 +3911,7 @@ export type SetPropertiesCommand = {
    */
   ids: string[];
   /**
-   * Change locked items, and the pads and fields of locked footprints. Default false. `Locked` itself can always be set.
+   * Change locked items, and the pads of locked footprints. Default false. `Locked` itself can always be set.
    */
   include_locked?: boolean | null;
   /**
@@ -2182,6 +3984,147 @@ export type Skipped = {
    * The property's name.
    */
   property: string;
+};
+
+/**
+ * An item a board-wide tool left alone.
+ */
+export type SkippedItem = {
+  /**
+   * The item's UUID.
+   */
+  id: string;
+  /**
+   * Why it was left alone.
+   */
+  reason: string;
+};
+
+/**
+ * Swap pads' nets as KiCad's Swap Pad Nets does: each pad takes the next one's net in the order named, and the last the first's. The tracks, arcs, vias and copper shapes joined to a pad on its net follow it; other pads they reach keep their nets. Errors: `invalid_argument` (not a pad, a locked item, copper that would take two nets), `not_found`, `ambiguous_ref`, `revision_mismatch`.
+ */
+export type SwapPadNetsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "swap_pad_nets";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Pads as `REF.PAD`, or their UUIDs.
+   */
+  ids: string[];
+  /**
+   * Change locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * Swap items' positions as KiCad's Swap does: each takes the next one's position in the order named, and the last the first's. Two footprints also trade sides and orientations; two items of one kind trade layers. A pad stands for its footprint. Errors: `invalid_argument` (a locked item, a track or another item Swap can't place), `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
+ */
+export type SwapPositionsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "swap_positions";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.
+   */
+  ids: string[];
+  /**
+   * Swap locked items too. Default false.
+   */
+  include_locked?: boolean | null;
+};
+
+/**
+ * What `edit_tracks_and_vias` sets: `"net_class"` or values.
+ */
+export type TrackEdit = NetClassValues | TrackValues;
+
+/**
+ * The scope and filters of `edit_tracks_and_vias`, as the dialog's: every filter given must hold.
+ */
+export type TrackFilter = {
+  /**
+   * Blind vias. Default `vias`.
+   */
+  blind_vias?: boolean | null;
+  /**
+   * Buried vias. Default `vias`.
+   */
+  buried_vias?: boolean | null;
+  /**
+   * Items on this copper layer, such as `B.Cu`; a via's layer is its start layer.
+   */
+  layer?: string | null;
+  /**
+   * Microvias. Default `vias`.
+   */
+  microvias?: boolean | null;
+  /**
+   * Items on this net, by name; `""` is no net.
+   */
+  net?: string | null;
+  /**
+   * Items whose net has this net class among its classes.
+   */
+  net_class?: string | null;
+  /**
+   * Only these items and the members of these groups: UUIDs or footprint references.
+   */
+  selected_items?: string[] | null;
+  /**
+   * Through vias. Default `vias`.
+   */
+  through_vias?: boolean | null;
+  /**
+   * Tracks and arcs this wide, in millimetres.
+   */
+  track_width?: number | null;
+  /**
+   * Tracks and arcs. Default true.
+   */
+  tracks?: boolean | null;
+  /**
+   * Vias of this diameter, in millimetres.
+   */
+  via_diameter?: number | null;
+  /**
+   * Vias of every type: the default of the four below. Default true.
+   */
+  vias?: boolean | null;
+};
+
+/**
+ * The dialog's "Set to specified values".
+ */
+export type TrackValues = {
+  /**
+   * The copper layer tracks and arcs go to, such as `F.Cu`.
+   */
+  layer?: string | null;
+  /**
+   * The width of tracks and arcs, in millimetres.
+   */
+  track_width?: number | null;
+  /**
+   * The drill of vias, in millimetres, smaller than `via_size`. The two come together.
+   */
+  via_drill?: number | null;
+  /**
+   * The diameter of vias, in millimetres, with `via_drill`. A microvia takes its net class's microvia diameter and drill instead.
+   */
+  via_size?: number | null;
 };
 
 /**
@@ -2262,6 +4205,29 @@ export type UndoCommand = {
    * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
    */
   expected_revision?: number | null;
+};
+
+/**
+ * Ungroup groups as KiCad's Ungroup does: each group goes and its members stay, out of any group. A locked group is refused unless `include_locked`. Errors: `invalid_argument` (not a group, a locked group, a name several groups have), `not_found`, `revision_mismatch`.
+ */
+export type UngroupCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "ungroup";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Groups, by UUID or by a name only one group has.
+   */
+  ids: string[];
+  /**
+   * Ungroup locked groups too. Default false.
+   */
+  include_locked?: boolean | null;
 };
 
 /**

@@ -2002,6 +2002,87 @@ fn an_undone_net_leaves_the_replica() {
     pair.assert_agree("after a redo");
 }
 
+fn net_command(command: Value) -> Command {
+    serde_json::from_value(command).unwrap()
+}
+
+/// The net of every item on the board, by key.
+fn item_nets(board: &lf_board::Board) -> Vec<(ItemId, Option<String>)> {
+    board
+        .items()
+        .map(|(k, i)| (*k, i.net().map(str::to_string)))
+        .collect()
+}
+
+/// A renamed net keeps its place in the replica's list and its items follow; a deleted one
+/// leaves the list and its items lose it. Undo and redo of both reach the replica too, and a
+/// net made afterwards gets the server's number.
+#[test]
+fn a_renamed_and_deleted_net_reaches_the_replica() {
+    let mut pair = Pair::open(
+        "../../vendor/kicad/demos/pic_programmer",
+        "pic_programmer.kicad_pcb",
+    );
+    let check = |pair: &Pair, what: &str| {
+        assert_eq!(
+            net_names(pair.replica.board()),
+            net_names(&pair.doc().board),
+            "{what}"
+        );
+        assert_eq!(
+            item_nets(pair.replica.board()),
+            item_nets(&pair.doc().board),
+            "{what}"
+        );
+        pair.assert_agree(what);
+    };
+    pair.edit(net_command(
+        json!({"command": "rename_net", "net": "/DATA-RB7", "name": "/DATA"}),
+    ))
+    .unwrap();
+    assert!(net_names(pair.replica.board()).contains(&"/DATA".to_string()));
+    check(&pair, "after a rename");
+    pair.edit(net_command(
+        json!({"command": "delete_net", "net": "GND", "include_locked": true}),
+    ))
+    .unwrap();
+    assert!(!net_names(pair.replica.board()).contains(&"GND".to_string()));
+    check(&pair, "after a delete");
+    let (pad, _) = two_pads(&pair);
+    pair.edit(new_net(&pad, "NET_AFTER")).unwrap();
+    check(&pair, "a new net after the delete");
+    pair.edit(Command::Undo).unwrap();
+    pair.edit(Command::Undo).unwrap();
+    check(&pair, "after the delete's undo");
+    pair.edit(Command::Undo).unwrap();
+    check(&pair, "after the rename's undo");
+    pair.edit(Command::Redo).unwrap();
+    pair.edit(Command::Redo).unwrap();
+    check(&pair, "after both redos");
+    // Both in one batch.
+    pair.edit(net_command(json!({"command": "batch", "commands": [
+        {"command": "rename_net", "net": "VCC", "name": "VDD"},
+        {"command": "delete_net", "net": "/CLOCK-RB6", "include_locked": true},
+    ]})))
+    .unwrap();
+    check(&pair, "after a batch");
+    // A batch that deletes a net from the middle of the list and then fails changes nothing,
+    // and the next edit still numbers the nets as the replica does.
+    let nets = net_names(&pair.doc().board);
+    assert!(nets.iter().position(|n| n == "/pic_sockets/VCC_PIC") < Some(nets.len() - 1));
+    assert!(
+        pair.edit(net_command(json!({"command": "batch", "commands": [
+            {"command": "delete_net", "net": "/pic_sockets/VCC_PIC", "include_locked": true},
+            {"command": "rename_net", "net": "NO_SUCH_NET", "name": "X"},
+        ]})))
+        .is_none()
+    );
+    assert_eq!(net_names(&pair.doc().board), nets);
+    let (_, second) = two_pads(&pair);
+    pair.edit(new_net(&second, "NET_LATER")).unwrap();
+    check(&pair, "an edit after a failed batch");
+}
+
 /// Two clients, each with its own replica, take turns adding items and changing them. After
 /// each step both replicas hold the server's items and agree with its engine.
 #[test]

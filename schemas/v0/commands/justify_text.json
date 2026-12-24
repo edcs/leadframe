@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Set texts' horizontal justification as KiCad's Left, Center and Right Justify do: texts, fields and text boxes take it and keep their positions; other items are left alone. Errors: `invalid_argument` (a locked item, a bad `justify`), `not_found`, `ambiguous_ref`, `revision_mismatch`.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "justify_text",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ids": {
+      "description": "UUIDs, footprint references such as `U3`, or pads as `REF.PAD`.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "include_locked": {
+      "description": "Justify locked texts too. Default false.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "justify": {
+      "description": "`\"left\"`, `\"center\"` or `\"right\"`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "ids",
+    "justify"
+  ],
+  "title": "justify_text",
+  "type": "object"
+}

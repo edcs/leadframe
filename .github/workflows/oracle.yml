@@ -103,9 +103,26 @@ jobs:
           if-no-files-found: error
 
       - name: Run conformance tests
-        run: cargo test -j 8 -p lf-conformance
+        run: cargo test -j 8 -p lf-conformance -- --skip seeded_runs_stay_consistent --skip kicad_accepts_the_result
         env:
           LEADFRAME_REQUIRE_ORACLE: "1"
+
+      # Seeded random edits on three boards, each checked against fresh connectivity and query
+      # indices, then resaved by kicad-cli. RANDOM_EDITS sets the commands a board; 300 by default.
+      - name: Run the random edits against the oracle
+        run: cargo test -j 8 -p lf-conformance --test random_edits -- --test-threads=8 --nocapture
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"
+          LEADFRAME_KICAD_CLI: kicad-cli-nightly
+
+      - name: Upload the random edits' commands
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: random-edits
+          path: target/tmp/random-edits/
+          retention-days: 14
+          if-no-files-found: ignore
 
       # Saves a board edited over MCP, then has kicad-cli read it and upgrade it to the same bytes.
       - name: Run the acceptance test against the oracle
@@ -117,6 +134,14 @@ jobs:
       # An agent adds, changes and deletes items over MCP and saves; kicad-cli's DRC reads the file.
       - name: Run the agent edits acceptance test against the oracle
         run: cargo test -j 8 -p lf-server --test agent_edits
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"
+          LEADFRAME_KICAD_CLI: kicad-cli-nightly
+
+      # An agent lays out and tidies a board with the grouped tools and saves; kicad-cli's DRC
+      # reads the file.
+      - name: Run the agent actions acceptance test against the oracle
+        run: cargo test -j 8 -p lf-server --test agent_actions
         env:
           LEADFRAME_REQUIRE_ORACLE: "1"
           LEADFRAME_KICAD_CLI: kicad-cli-nightly

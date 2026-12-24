@@ -6,7 +6,7 @@
 //! `before`, must save KiCad's `after` byte for byte. KiCad isn't needed; `cargo xtask
 //! kicad-refs` made the files.
 
-use lf_conformance::edits::{check_pair, load_pairs};
+use lf_conformance::edits::{Compare, Driver, EditPair, Step, check_pair, load_pairs};
 use lf_conformance::manifest::workspace_root;
 use lf_conformance::scratch::scratch_dir;
 
@@ -51,4 +51,44 @@ fn a_wrong_after_fails() {
         mismatch.detail.contains("first difference") && mismatch.detail.contains("footprint"),
         "{mismatch}"
     );
+}
+
+/// The GUI pairs that edit the board but name no `action` step: a GUI pair exists to run one of
+/// the board editor's actions, which the headless server refuses.
+fn without_actions(pairs: &[EditPair]) -> Vec<String> {
+    pairs
+        .iter()
+        .filter(|p| p.driver == Driver::Gui && p.compare == Compare::Board)
+        .filter(|p| {
+            !p.kicad
+                .iter()
+                .any(|step| matches!(Step::of(step), Ok(Step::Action(_))))
+        })
+        .map(|p| p.name.clone())
+        .collect()
+}
+
+#[test]
+fn gui_pairs_name_their_actions() {
+    let corpus = workspace_root().join("corpus");
+    let pairs = load_pairs(&corpus).expect("corpus/edits");
+    assert!(
+        pairs.iter().any(|p| p.driver == Driver::Gui),
+        "no pair is made with the GUI editor"
+    );
+    let missing = without_actions(&pairs);
+    assert!(
+        missing.is_empty(),
+        "GUI pair(s) with no `action` step: {missing:?}"
+    );
+
+    // The check itself: a GUI pair that only selects is caught.
+    let mut pair = pairs
+        .iter()
+        .find(|p| p.driver == Driver::Gui)
+        .cloned()
+        .unwrap();
+    pair.kicad
+        .retain(|step| !matches!(Step::of(step), Ok(Step::Action(_))));
+    assert_eq!(without_actions(&[pair.clone()]), [pair.name]);
 }

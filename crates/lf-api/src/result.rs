@@ -291,8 +291,9 @@ pub struct ItemSummary {
     pub rotation_deg: Option<f64>,
 }
 
-/// The result of every command that changes the board: `move_footprint`, `rotate_footprint`,
-/// `batch`, `undo` and `redo`.
+/// The result of every command that changes the board and has no result of its own:
+/// `move_footprint`, `rotate_footprint`, the moves, turns and flips of items, `batch`, `undo` and
+/// `redo`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Mutation {
     /// The board's revision afterwards. A command that changes nothing leaves it as it was.
@@ -300,6 +301,179 @@ pub struct Mutation {
     /// The top-level items that changed, with those whose net the change spread through copper.
     /// A change to a pad or field shows as its footprint.
     pub changed: Vec<ItemSummary>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
+/// The result of `mirror_items`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MirrorItemsResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The top-level items that changed, with those whose net the change spread through copper.
+    pub changed: Vec<ItemSummary>,
+    /// The named items left as they were, in the order named: footprints, and what KiCad's
+    /// mirror can't mirror (targets, dimensions, barcodes, groups holding a footprint).
+    pub skipped: Vec<String>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
+/// The result of `edit_tracks_and_vias`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EditTracksAndViasResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The tracks, arcs and vias that changed, with those whose net the change spread through
+    /// copper.
+    pub changed: Vec<ItemSummary>,
+    /// The UUIDs of the locked items the edit would have changed and left alone, in the board's
+    /// order. Empty with `include_locked`.
+    pub skipped: Vec<String>,
+}
+
+/// The result of `edit_text_and_graphics`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EditTextAndGraphicsResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The items that changed; a change to a footprint's field or drawing shows as the
+    /// footprint.
+    pub changed: Vec<ItemSummary>,
+    /// The items the edit would have changed and left alone, in the order the dialog visits
+    /// them, each with the reason.
+    pub skipped: Vec<SkippedItem>,
+}
+
+/// The result of `cleanup_tracks_and_vias`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CleanupTracksAndViasResult {
+    /// The board's revision afterwards; absent for a dry run. A cleanup that changes nothing
+    /// leaves it as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// The items that changed: the deleted ones and the tracks merges lengthened. Empty for a
+    /// dry run.
+    pub changed: Vec<ItemSummary>,
+    /// What the cleanup did, or would do, in KiCad's order: one entry for each reason an item
+    /// is cleaned, so an item can be listed more than once.
+    pub items: Vec<CleanupItem>,
+}
+
+/// One change of `cleanup_tracks_and_vias`, as a line of KiCad's dialog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CleanupItem {
+    /// `track`, `arc` or `via`.
+    pub kind: String,
+    /// The item's UUID. A merge names the track that stays and takes the other's length.
+    pub id: String,
+    /// KiCad's message, such as `Remove track not connected at both ends`.
+    pub reason: String,
+}
+
+/// The result of `remove_unused_pads`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoveUnusedPadsResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The vias and footprints that changed; a change to a pad shows as its footprint.
+    pub changed: Vec<ItemSummary>,
+    /// The items left alone, each with the reason: locked vias and pads (without
+    /// `include_locked`), and named items that are neither vias, pads nor footprints.
+    pub skipped: Vec<SkippedItem>,
+}
+
+/// The result of `change_track_width`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangeTrackWidthResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The tracks, arcs and vias that changed, with those whose net the change spread through
+    /// copper.
+    pub changed: Vec<ItemSummary>,
+    /// The named items that aren't tracks, arcs or vias, as given, in the order named.
+    pub skipped: Vec<String>,
+}
+
+/// The result of `change_track_layer`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangeTrackLayerResult {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The tracks and arcs that changed, with those whose net the change spread through copper.
+    pub changed: Vec<ItemSummary>,
+    /// The layer the tracks went to, such as `In1.Cu`; absent when no track was named, or when
+    /// the first one's layer is off the board's copper stack, which moves nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// The named items that aren't tracks, arcs or vias, as given, in the order named.
+    pub skipped: Vec<String>,
+}
+
+/// An item a board-wide tool left alone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SkippedItem {
+    /// The item's UUID.
+    pub id: String,
+    /// Why it was left alone.
+    pub reason: String,
+}
+
+/// The result of `duplicate_items`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DuplicateItemsResult {
+    /// The board's revision afterwards.
+    pub revision: u64,
+    /// The top-level items that changed: the copies, a group a copy joined, and those whose net
+    /// the change spread through copper.
+    pub changed: Vec<ItemSummary>,
+    /// The UUID of each copy, in the order the originals were named. A pad's footprint, a
+    /// member of a group also named, or an item named twice gives one copy.
+    pub added: Vec<String>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
+/// The result of `group_items`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GroupItemsResult {
+    /// The board's revision afterwards.
+    pub revision: u64,
+    /// The top-level items that changed: the new group, and a group or generator an item
+    /// left for it.
+    pub changed: Vec<ItemSummary>,
+    /// The new group's UUID.
+    pub group: String,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
+/// The result of `copy_items`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyItemsResult {
+    /// The clipboard text, as KiCad's Copy gives it: `(kicad_pcb ...)` with the board's layers
+    /// and the copies.
+    pub text: String,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
+/// The result of `paste`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PasteResult {
+    /// The board's revision afterwards.
+    pub revision: u64,
+    /// The top-level items that changed: the new ones.
+    pub changed: Vec<ItemSummary>,
+    /// The UUID of each pasted item that isn't in a pasted group, in the clipboard's order.
+    pub added: Vec<String>,
+    /// The nets the paste added to the board: those the clipboard names and the board lacked.
+    pub nets_added: Vec<String>,
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,
@@ -450,9 +624,14 @@ pub struct ChangeSet {
     /// the server's net order adds these, in this order, before it reads the items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nets: Vec<String>,
-    /// The nets the change took off the board, as an undo of `set_properties` with
-    /// `create_nets` does. Left out when there are none. A client that keeps the server's net
-    /// order removes these after it reads the items.
+    /// The nets the change renamed, each as `[old, new]`, in order. Left out when there are
+    /// none. A renamed net keeps its place in the board's order. A client renames these before
+    /// it adds `nets` and reads the items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nets_renamed: Vec<(String, String)>,
+    /// The nets the change took off the board, as `delete_net` and an undo of `set_properties`
+    /// with `create_nets` do. Left out when there are none. A client that keeps the server's
+    /// net order removes these after it reads the items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nets_removed: Vec<String>,
 }

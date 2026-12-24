@@ -693,6 +693,22 @@ pub(crate) fn shape_parts(s: &PcbShape, max_error: i32) -> Vec<Part> {
     out
 }
 
+/// `ROUNDRECT( SHAPE_RECT( start, w, h ), r ).TransformToPolygon()` for a rectangle shape: its
+/// outline, the corners kept as arcs; `None` for a rectangle too small to have one, where
+/// KiCad leaves the buffer as it was.
+pub(crate) fn round_rect_outline(s: &PcbShape) -> Option<lf_geom::ShapePolySet> {
+    let mut parts = Vec::new();
+    round_rect_parts(s, 0, true, false, &mut parts);
+    parts.into_iter().find_map(|part| match part {
+        Part::Simple(chain) => {
+            let mut poly = lf_geom::ShapePolySet::new();
+            poly.add_outline(chain);
+            Some(poly)
+        }
+        _ => None,
+    })
+}
+
 /// A rectangle shape with rounded corners: `ROUNDRECT( SHAPE_RECT( start, w, h ), r )` and its
 /// `TransformToPolygon`, with the corners kept as arcs, filled and stroked.
 fn round_rect_parts(s: &PcbShape, width: i32, solid_fill: bool, stroke: bool, out: &mut Vec<Part>) {

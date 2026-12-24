@@ -1,0 +1,122 @@
+{
+  "$defs": {
+    "CleanupItem": {
+      "description": "One change of `cleanup_tracks_and_vias`, as a line of KiCad's dialog.",
+      "properties": {
+        "id": {
+          "description": "The item's UUID. A merge names the track that stays and takes the other's length.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "`track`, `arc` or `via`.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "KiCad's message, such as `Remove track not connected at both ends`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ItemSummary": {
+      "description": "A changed top-level item, in brief.",
+      "properties": {
+        "deleted": {
+          "description": "True when the change removed the item.",
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "position_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointMm"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rotation_deg": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "deleted"
+      ],
+      "type": "object"
+    },
+    "PointMm": {
+      "description": "A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `cleanup_tracks_and_vias`.",
+  "properties": {
+    "changed": {
+      "description": "The items that changed: the deleted ones and the tracks merges lengthened. Empty for a dry run.",
+      "items": {
+        "$ref": "#/$defs/ItemSummary"
+      },
+      "type": "array"
+    },
+    "items": {
+      "description": "What the cleanup did, or would do, in KiCad's order: one entry for each reason an item is cleaned, so an item can be listed more than once.",
+      "items": {
+        "$ref": "#/$defs/CleanupItem"
+      },
+      "type": "array"
+    },
+    "revision": {
+      "description": "The board's revision afterwards; absent for a dry run. A cleanup that changes nothing leaves it as it was.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "changed",
+    "items"
+  ],
+  "title": "CleanupTracksAndViasResult",
+  "type": "object"
+}

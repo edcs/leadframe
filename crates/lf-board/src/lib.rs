@@ -4,7 +4,9 @@
 //! stored in the board's arena and referred to by its [`ItemId`], or a raw S-expression node
 //! kept as read until its item family is typed.
 
+pub mod align_distribute;
 pub mod arena;
+pub mod bitmap_mirror;
 pub mod board;
 pub mod board_index;
 pub mod board_item;
@@ -23,8 +25,10 @@ pub mod font;
 pub mod footprint;
 pub mod footprint_transform;
 pub mod hit_test;
+pub mod item_box;
 pub mod item_layers;
 pub mod item_move;
+pub mod item_transform;
 pub mod kiid;
 pub mod layer;
 pub mod line_ending;
@@ -37,6 +41,7 @@ pub mod page_info;
 pub mod pcb_barcode;
 pub mod pcb_constraint;
 pub mod pcb_dimension;
+pub mod pcb_dimension_transform;
 pub mod pcb_dimension_update;
 pub mod pcb_drill_chart;
 pub mod pcb_drill_map;
@@ -54,6 +59,7 @@ pub mod pcb_text;
 pub mod pcb_textbox;
 pub mod pcb_track;
 pub mod project;
+pub mod selection;
 pub mod shape_line_endings;
 pub mod solder_mask;
 pub mod stroke_params;
@@ -85,6 +91,7 @@ pub use footprint::{
     BodyLayer, EmbeddedFile, EmbeddedFileType, ExtrudedBody, ExtrusionMaterial, Footprint,
     FootprintStackup, FootprintVariant, FpUnitInfo, LibId, Model3D,
 };
+pub use item_transform::ItemTransform;
 pub use kiid::{ItemId, Kiid};
 pub use layer::{LayerDef, LayerSet, LayerTable, LayerType, PcbLayerId};
 pub use netinfo::NetInfo;

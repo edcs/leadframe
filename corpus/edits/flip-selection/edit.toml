@@ -1,0 +1,19 @@
+# R21 and a track on B.Cu flipped together by the board editor's Change Side / Flip, left to
+# right about the centre of their box, which the flip doesn't snap to the grid.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "00000000-0000-0000-0000-00005a22acbd",
+    "a56ecd2b-45d8-4c8d-a6c9-1c76c2399e05",
+]
+
+[[kicad]]
+action = "pcbnew.InteractiveEdit.flip"
+
+[[leadframe]]
+command = "flip_items"
+ids = ["R21", "a56ecd2b-45d8-4c8d-a6c9-1c76c2399e05"]

@@ -1043,11 +1043,14 @@ dependencies = [
  "lf-inspect",
  "lf-pcb-io",
  "lf-sexpr",
+ "libz-rs-sys",
+ "png",
  "regex",
  "rustc-hash 2.1.4",
  "serde",
  "serde_json",
  "sha1",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -1072,6 +1075,7 @@ dependencies = [
  "lf-commit",
  "lf-connectivity",
  "lf-geom",
+ "lf-inspect",
  "lf-pcb-io",
  "lf-sexpr",
  "serde",
@@ -1249,6 +1253,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "libz-rs-sys"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae1ae09f984d016f5437f7520c3b3f74347b5999396fd4aac1f6a64924b4eaea"
+dependencies = [
+ "zlib-rs",
 ]
 
 [[package]]

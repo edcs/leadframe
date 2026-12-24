@@ -601,7 +601,7 @@ fn locked_needs_include_locked() {
     .unwrap();
     assert!(!exists(&ws, &track), "{result}");
 
-    // A pad or a field of a locked footprint is locked too.
+    // A pad of a locked footprint is locked too (`PAD::IsLocked` asks its footprint).
     run(
         &mut ws,
         command(
@@ -619,9 +619,14 @@ fn locked_needs_include_locked() {
         ErrorCode::InvalidArgument,
         &["U1", "locked"],
     );
-    // So is a user field of a locked footprint.
+    // A field or a drawing of a locked footprint isn't: `BOARD_ITEM::IsLocked` doesn't ask the
+    // footprint.
     let locked = add(&mut ws, json!([{ "sexpr": footprint_with_mpn() }]))[0].clone();
     let mpn = field(&ws, &locked, "MPN");
+    let drawing = match ws.documents()[0].board.item(&key(&locked)) {
+        Some(BoardItem::Footprint(fp)) => fp.drawings[0].to_string(),
+        _ => panic!("{locked} is not a footprint"),
+    };
     run(
         &mut ws,
         command(
@@ -629,11 +634,9 @@ fn locked_needs_include_locked() {
         ),
     )
     .unwrap();
-    assert_error(
-        delete(&mut ws, &[&mpn]),
-        ErrorCode::InvalidArgument,
-        &[&mpn, "locked"],
-    );
+    delete(&mut ws, &[&mpn]).unwrap();
+    delete(&mut ws, &[&drawing]).unwrap();
+    assert!(!exists(&ws, &drawing));
 }
 
 #[test]
@@ -727,4 +730,54 @@ fn a_mandatory_field_with_only_its_group_named_is_refused() {
         &["field, which every footprint keeps"],
     );
     assert_eq!(revision(&ws), 0);
+}
+
+/// A footprint of the kitchen-sink board holds a constraint naming a member the file lacks.
+/// Deleting the footprint and undoing puts it back, constraint and all, and so does a batch
+/// refused after the delete.
+#[test]
+fn a_footprint_whose_constraint_names_nothing_comes_back() {
+    const FOOTPRINT: &str = "c5b4b2f5-3ec9-48de-8d18-9b8e5fe05695";
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-delete/constraint-names-nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(&source, dir.join("api_kitchen_sink.kicad_pcb")).unwrap();
+    let mut ws = Workspace::new(&dir);
+    run(
+        &mut ws,
+        Command::OpenBoard {
+            path: "api_kitchen_sink.kicad_pcb".into(),
+        },
+    )
+    .unwrap();
+    // The footprint and every item it owns, as the board holds them.
+    let held = |ws: &Workspace| -> Vec<(ItemId, BoardItem)> {
+        let board = &ws.documents()[0].board;
+        let key = Kiid::parse(FOOTPRINT).unwrap();
+        let mut ids = vec![key];
+        if let Some(BoardItem::Footprint(fp)) = board.item(&key) {
+            ids.extend(fp.constraints.iter().chain(&fp.pads).chain(&fp.drawings));
+        }
+        ids.iter()
+            .filter_map(|id| board.item(id).map(|item| (*id, item.clone())))
+            .collect()
+    };
+    let before = held(&ws);
+    assert!(before.len() > 1);
+    delete(&mut ws, &[FOOTPRINT]).unwrap();
+    run(&mut ws, Command::Undo).unwrap();
+    assert_eq!(held(&ws), before);
+    let e = run(
+        &mut ws,
+        command(json!({"command": "batch", "commands": [
+            {"command": "delete_items", "ids": [FOOTPRINT]},
+            {"command": "delete_items", "ids": ["NOPE99"]},
+        ]})),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::BatchFailed, "{e:?}");
+    assert_eq!(held(&ws), before);
 }

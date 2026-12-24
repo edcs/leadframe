@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline) @ 717864d
+// Ported from KiCad: pcbnew/widgets/pcb_properties_panel.cpp (PCB_PROPERTIES_PANEL::valueChanged: each selected item that has the property gets the value, as one commit), pcbnew/pad_utils.cpp (CheckPad as the pad dialog's OK runs it), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::placeBoardItems: pasted items get new UUIDs and references to them follow, a pasted footprint loses its path, and a pasted zone's name is unique among the board's and the batch's), pcbnew/tools/drawing_tool.cpp (DRAWING_TOOL::Reset, DrawLine, PlaceText, PlaceVia's VIA_PLACER::CreateItem), pcbnew/router/pns_kicad_iface.cpp (PNS_KICAD_IFACE_BASE::ImportSizes), pcbnew/board_design_settings.cpp (GetCurrentTrackWidth, GetCurrentViaSize, GetCurrentViaDrill, the `defaults` parameters), common/netclass.cpp (the default net class's values), pcbnew/api/api_handler_board.cpp (API_HANDLER_BOARD::deleteItemsInternal: mandatory fields are immutable, a generator goes through its own Remove), pcbnew/pcb_field.cpp (PCB_FIELD::IsMandatory), pcbnew/board_commit.cpp (BOARD_COMMIT::Push, CHT_REMOVE: an item leaves its parent group, a footprint's child leaves its footprint), pcbnew/generators/pcb_via_stack.cpp and pcb_via_stitch.cpp (Remove takes the members with it), pcbnew/generators/pcb_tuning_pattern.cpp (Remove reroutes to the baseline), pcbnew/board_item.cpp (BOARD_ITEM::IsLocked: an item in a locked group is locked) @ 717864d
 // Deliberate differences: the panel sets one property at a time; `set_properties` sets several, each item's in its table's order, and checks each changed pad once after all of its properties are set, as the pad dialog does on OK. A net the board lacks is refused, or added with `create_nets`. Locked items are refused unless the call says otherwise; `Locked` itself can always be set. `add_items` takes pasted text item by item, not as one clipboard: a group or generator member that none of the call's items has is dropped, as `resolveGroups` drops one the clipboard lacks, but a group, tuning pattern or via stack left with none is refused (KiCad pastes a ghost that its save drops; a via stitch is added empty, as KiCad saves it), and a constraint member none has is refused, as a commit can't give a constraint a member that names nothing. Each item's UUIDs are renamed on their own, so the same text twice is two items; a member naming a UUID that two of the call's items define is refused, as it can't say which. An item made by kind takes the layer it is given, or F.Cu for copper and F.SilkS for graphics, where the tools take the active layer; the current track width and via size are the default net class's, as with no size picked in the toolbar. A text without printable characters is refused, as the text tool drops it. Outline-font text without its render cache is `unsupported`, as its glyphs can't be laid out yet. `delete_items` follows the API's `DeleteItems`, not the delete tool, so a group goes without its members. A field is hidden, as KiCad's commit does (`CHT_REMOVE` of a `PCB_FIELD_T`), not removed. A tuning pattern is `unsupported`, as its removal needs the router.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -26,7 +26,7 @@ use lf_sexpr::Node;
 use serde_json::Value;
 
 use crate::command::{Command, NewItem};
-use crate::dispatch::{connection_error, resolve};
+use crate::dispatch::{board_error, connection_error, resolve};
 use crate::error::ApiError;
 use crate::result::Skipped;
 
@@ -285,29 +285,60 @@ fn refusal(given: &str, property: &str, item: &BoardItem, e: PropError) -> ApiEr
 }
 
 /// The refusal of an edit to a locked item: `what` says what can't be done.
-fn locked_refusal(given: &str, what: &str) -> ApiError {
+pub(crate) fn locked_refusal(given: &str, what: &str) -> ApiError {
     ApiError::invalid(format!(
         "{given} is locked, so {what}; unlock it first, or give include_locked: true"
     ))
 }
 
-/// Whether an item is locked, or belongs to a locked footprint.
-fn is_locked(board: &Board, id: &ItemId, item: &BoardItem, frame: &ResolvedFrame) -> bool {
+/// `IsLocked()` as KiCad answers it: an item's own lock, or a locked group's or generator's at
+/// any depth (`BOARD_ITEM::IsLocked` asks its parent group, which asks its own), and for a pad
+/// also its footprint's (`PAD::IsLocked`). A footprint's field, text or drawing doesn't ask its
+/// footprint. Every command that checks locks uses this one rule.
+pub(crate) fn is_locked(
+    board: &Board,
+    id: &ItemId,
+    item: &BoardItem,
+    frame: &ResolvedFrame,
+) -> bool {
     let own = table_of(item)
         .iter()
         .find(|d| d.name == "Locked")
         .is_some_and(|d| (d.get)(board, id, item, frame) == PropValue::Bool(true));
-    if own {
+    if own || locked_group_of(board, id).is_some() {
         return true;
     }
-    if !matches!(item, BoardItem::Pad(_) | BoardItem::Field(_)) {
+    if !matches!(item, BoardItem::Pad(_)) {
         return false;
     }
     board.index().listed_by(id).iter().any(|owner| {
         board
             .item(owner)
             .is_some_and(|o| matches!(o, BoardItem::Footprint(fp) if fp.locked))
+            || locked_group_of(board, owner).is_some()
     })
+}
+
+/// The nearest locked group or generator holding the item, through nested groups.
+pub(crate) fn locked_group_of(board: &Board, id: &ItemId) -> Option<ItemId> {
+    let index = board.index();
+    let mut seen = HashSet::new();
+    let mut stack: Vec<ItemId> = index.named_by_key(id).to_vec();
+    while let Some(parent) = stack.pop() {
+        if !seen.insert(parent) {
+            continue;
+        }
+        let locked = match board.item(&parent) {
+            Some(BoardItem::Group(g)) => g.locked,
+            Some(BoardItem::Generator(g)) => g.locked,
+            _ => continue,
+        };
+        if locked {
+            return Some(parent);
+        }
+        stack.extend(index.named_by_key(&parent));
+    }
+    None
 }
 
 /// What a `delete_items` call asks for.
@@ -544,6 +575,18 @@ pub struct NewItemDefaults {
     pub text_italic: [bool; LAYER_CLASS_COUNT],
     /// `m_TextUpright`.
     pub text_upright: [bool; LAYER_CLASS_COUNT],
+    /// `m_DimensionUnitsMode` (`DIM_UNITS_MODE`): inch, mils, mm, automatic.
+    pub dimension_units_mode: i32,
+    /// `m_DimensionPrecision` (`DIM_PRECISION`).
+    pub dimension_precision: i32,
+    /// `m_DimensionUnitsFormat` (`DIM_UNITS_FORMAT`).
+    pub dimension_units_format: i32,
+    /// `m_DimensionSuppressZeroes`.
+    pub dimension_suppress_zeroes: bool,
+    /// `m_DimensionTextPosition` (`DIM_TEXT_POSITION`).
+    pub dimension_text_position: i32,
+    /// `m_DimensionKeepTextAligned`.
+    pub dimension_keep_text_aligned: bool,
 }
 
 impl NewItemDefaults {
@@ -569,6 +612,14 @@ impl NewItemDefaults {
             text_thickness: legacy.text_thickness,
             text_italic: legacy.text_italic,
             text_upright: legacy.text_upright,
+            dimension_units_mode: legacy.dimension_units_mode,
+            dimension_precision: legacy.dimension_precision,
+            // The `BOARD_DESIGN_SETTINGS` constructor's: no suffix, zeroes suppressed, text
+            // outside, kept aligned.
+            dimension_units_format: 0,
+            dimension_suppress_zeroes: true,
+            dimension_text_position: 0,
+            dimension_keep_text_aligned: true,
         };
         if let Some(json) = project.map(|p| &p.design_defaults) {
             defaults.read_project(json);
@@ -617,11 +668,42 @@ impl NewItemDefaults {
                 self.text_upright[at] = v;
             }
         }
+        // `PARAM_ENUM`s within their ranges; text position leaves out manual.
+        let choice = |v: Option<&Value>, max: i64| {
+            v.and_then(Value::as_i64)
+                .filter(|n| (0..=max).contains(n))
+                .map(|n| n as i32)
+        };
+        let dims = json.get("dimensions");
+        if let Some(v) = choice(json.get("dimension_units"), 3) {
+            self.dimension_units_mode = v;
+        }
+        if let Some(v) = choice(json.get("dimension_precision"), 9) {
+            self.dimension_precision = v;
+        }
+        if let Some(v) = choice(dims.and_then(|d| d.get("units_format")), 2) {
+            self.dimension_units_format = v;
+        }
+        if let Some(v) = choice(dims.and_then(|d| d.get("text_position")), 1) {
+            self.dimension_text_position = v;
+        }
+        if let Some(v) = dims
+            .and_then(|d| d.get("suppress_zeroes"))
+            .and_then(Value::as_bool)
+        {
+            self.dimension_suppress_zeroes = v;
+        }
+        if let Some(v) = dims
+            .and_then(|d| d.get("keep_text_aligned"))
+            .and_then(Value::as_bool)
+        {
+            self.dimension_keep_text_aligned = v;
+        }
     }
 }
 
 /// A new UUID, as `KIID()` makes one: random, version 4.
-fn fresh_kiid() -> Result<Kiid, ApiError> {
+pub(crate) fn fresh_kiid() -> Result<Kiid, ApiError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|e| ApiError::internal(format!("no random source for a new UUID: {e}")))?;
@@ -654,30 +736,79 @@ fn stage_add(
     if request.items.is_empty() {
         return Err(ApiError::invalid("give the items to add in items"));
     }
-    // The pasted texts, each read once. Each then gets new UUIDs of its own, so two copies of
-    // one text are two items, and an item that names another of the call's items by UUID (a
-    // group's member) names its new UUID.
-    let mut nodes: Vec<Option<Node>> = Vec::with_capacity(request.items.len());
+    let mut entries = Vec::with_capacity(request.items.len());
     for (n, item) in request.items.iter().enumerate() {
-        nodes.push(match item {
+        let given = format!("items[{n}]");
+        let source = match item {
             NewItem::Sexpr { sexpr } => {
                 let node = lf_sexpr::parse(sexpr)
-                    .map_err(|e| ApiError::invalid(format!("items[{n}]: {e}")))?;
+                    .map_err(|e| ApiError::invalid(format!("{given}: {e}")))?;
                 if matches!(
                     node.head(),
                     Some("pad" | "property" | "fp_text" | "table_cell")
                 ) {
-                    return Err(ApiError::invalid(format!("items[{n}]: {IN_FOOTPRINT}")));
+                    return Err(ApiError::invalid(format!("{given}: {IN_FOOTPRINT}")));
                 }
-                Some(node)
+                Source::Text(node)
             }
-            NewItem::Kind { .. } => None,
+            NewItem::Kind { kind, properties } => Source::Kind { kind, properties },
+        };
+        entries.push(Entry {
+            given,
+            source,
+            board_zone_names_only: false,
         });
     }
-    let mut own: Vec<Renamed> = Vec::with_capacity(nodes.len());
-    for node in &mut nodes {
+    let how = Placing {
+        create_nets: request.create_nets,
+        keep_paths: false,
+    };
+    stage_entries(board, entries, how, Some(defaults), frame)
+}
+
+/// One item to add, with how errors name it.
+pub(crate) struct Entry<'a> {
+    pub given: String,
+    pub source: Source<'a>,
+    /// A named zone's new name avoids only the names of the board's zones, not those given
+    /// earlier in the call, as `ZONE::Duplicate` names a zone that has no commit to look in.
+    pub board_zone_names_only: bool,
+}
+
+/// An item to add: its text, parsed, or a kind to make with properties.
+pub(crate) enum Source<'a> {
+    Text(Node),
+    Kind {
+        kind: &'a str,
+        properties: &'a BTreeMap<String, Value>,
+    },
+}
+
+/// What differs between a paste and a duplicate.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Placing {
+    /// Add a net the board lacks, rather than refuse it.
+    pub create_nets: bool,
+    /// Keep a footprint's `path`, as `Duplicate` does; a paste clears it.
+    pub keep_paths: bool,
+}
+
+/// The items `entries` stand for, staged off the board: the board is left as it was, but for
+/// nets made for the call, which the caller takes off again.
+pub(crate) fn stage_entries(
+    board: &mut Board,
+    mut entries: Vec<Entry>,
+    how: Placing,
+    defaults: Option<&NewItemDefaults>,
+    frame: &ResolvedFrame,
+) -> Result<StagedAdd, ApiError> {
+    // The pasted texts, each read once. Each then gets new UUIDs of its own, so two copies of
+    // one text are two items, and an item that names another of the call's items by UUID (a
+    // group's member) names its new UUID.
+    let mut own: Vec<Renamed> = Vec::with_capacity(entries.len());
+    for entry in &mut entries {
         let mut renamed = Renamed::new();
-        if let Some(node) = node {
+        if let Source::Text(node) = &mut entry.source {
             new_uuids(node, &mut renamed)?;
         }
         own.push(renamed);
@@ -692,31 +823,34 @@ fn stage_add(
                 .or_insert(*new);
         }
     }
-    for (n, node) in nodes.iter_mut().enumerate() {
-        if let Some(node) = node {
+    for (n, entry) in entries.iter_mut().enumerate() {
+        if let Source::Text(node) = &mut entry.source {
             let names = Names {
                 own: &own[n],
                 call: &call,
+                keep_paths: how.keep_paths,
             };
             rename_members(node, &names)
-                .map_err(|e| ApiError::invalid(format!("items[{n}]: {e}")))?;
+                .map_err(|e| ApiError::invalid(format!("{}: {e}", entry.given)))?;
         }
     }
-    // Zone names already taken, read only when a named zone is pasted.
+    // Zone names already taken, read only when a named zone is added.
     let mut zone_names: Option<HashSet<String>> = None;
+    // The board's own zone names, for a zone that looks only at those.
+    let mut board_names: Option<HashSet<String>> = None;
 
     let mut staged = StagedAdd::default();
     let mut cx = Context {
         board,
         frame,
         work: Linked::new(),
-        create_nets: request.create_nets,
+        create_nets: how.create_nets,
     };
     let mut keys: HashSet<ItemId> = HashSet::new();
-    for (n, (item, node)) in request.items.iter().zip(&nodes).enumerate() {
-        let given = format!("items[{n}]");
-        let tree = match (item, node) {
-            (NewItem::Sexpr { .. }, Some(node)) => {
+    for (n, entry) in entries.iter().enumerate() {
+        let given = &entry.given;
+        let tree = match &entry.source {
+            Source::Text(node) => {
                 let tree = item_from_node_in(cx.board, node, Some(fresh_kiid()?)).map_err(|e| {
                     match e {
                         // The reader drops a tuning pattern or via stack whose text lists no
@@ -731,7 +865,7 @@ fn stage_add(
                     if name.is_empty() || cx.board.find_net(name).is_some() {
                         continue;
                     }
-                    if !request.create_nets {
+                    if !how.create_nets {
                         return Err(ApiError::invalid(format!(
                             "{given}: the board has no net named {name:?}; give create_nets: \
                              true to add it"
@@ -742,14 +876,14 @@ fn stage_add(
                 }
                 tree.into_items()
             }
-            (NewItem::Kind { kind, properties }, _) => {
+            Source::Kind { kind, properties } => {
+                let defaults = defaults.ok_or_else(|| {
+                    ApiError::internal(format!("{given}: no defaults to make it"))
+                })?;
                 let id = fresh_kiid()?;
-                let item = new_of_kind(&mut cx, &given, &id, kind, properties, defaults)?;
+                let item = new_of_kind(&mut cx, given, &id, kind, properties, defaults)?;
                 staged.nets_added.extend(item.1);
                 vec![(id, item.0)]
-            }
-            (NewItem::Sexpr { .. }, None) => {
-                return Err(ApiError::internal(format!("{given} wasn't read")));
             }
         };
         if matches!(
@@ -764,9 +898,18 @@ fn stage_add(
                     // `placeBoardItems`: a pasted zone doesn't reuse a name already on the board
                     // or handed out earlier in this call (`BOARD::MakeUniqueZoneName`).
                     BoardItem::Zone(zone) if !zone.name.is_empty() => {
-                        let taken = zone_names.get_or_insert_with(|| board_zone_names(cx.board));
-                        zone.name = unique_zone_name(&zone.name, taken);
-                        taken.insert(zone.name.clone());
+                        let on_board =
+                            board_names.get_or_insert_with(|| board_zone_names(cx.board));
+                        let name = if entry.board_zone_names_only {
+                            unique_zone_name(&zone.name, on_board)
+                        } else {
+                            let taken = zone_names.get_or_insert_with(|| on_board.clone());
+                            unique_zone_name(&zone.name, taken)
+                        };
+                        zone_names
+                            .get_or_insert_with(|| on_board.clone())
+                            .insert(name.clone());
+                        zone.name = name;
                     }
                     // As `ItemTree::insert_into`: the board file holds an embedded file's data
                     // once, so a footprint's file of the same name as the board's takes its data.
@@ -808,6 +951,57 @@ fn stage_add(
         }
     }
     Ok(staged)
+}
+
+/// Moves new items, staged as `changes`, by `offset`, as the move tool moves what a duplicate
+/// or paste selected: every top-level new item, a group's members with it, each once.
+pub(crate) fn move_new(
+    board: &Board,
+    changes: &mut [Change],
+    offset: Vector2I,
+) -> Result<(), ApiError> {
+    if offset == Vector2I::default() {
+        return Ok(());
+    }
+    // The new items on a board of their own, so the move tool's `Move` can take them.
+    let mut scratch = Board::new(board.header.clone());
+    let owned: HashSet<ItemId> = changes
+        .iter()
+        .filter_map(|c| c.after.as_ref())
+        .flat_map(Board::referenced_ids)
+        .collect();
+    for top_level in [true, false] {
+        for change in changes.iter() {
+            let Some(item) = &change.after else { continue };
+            if owned.contains(&change.id) == top_level {
+                continue;
+            }
+            let put = if top_level {
+                scratch.add_item(change.id, item.clone())
+            } else {
+                scratch.add_owned_item(change.id, item.clone())
+            };
+            put.map_err(|e| board_error(&e))?;
+        }
+    }
+    // Every top-level item, as KiCad's move takes every item it selected: a generator whose
+    // own move leaves its members behind still has them moved. Each moves once.
+    let tops: Vec<ItemId> = changes
+        .iter()
+        .filter(|c| c.after.is_some() && !owned.contains(&c.id))
+        .map(|c| c.id)
+        .collect();
+    let moved: HashMap<ItemId, BoardItem> = scratch
+        .moved_copies(&tops, offset)
+        .map_err(|e| board_error(&e))?
+        .into_iter()
+        .collect();
+    for change in changes.iter_mut() {
+        if let Some(item) = moved.get(&change.id) {
+            change.after = Some(item.clone());
+        }
+    }
+    Ok(())
 }
 
 /// Old UUIDs, as text in their usual form, with the new UUID each takes: `None` for one given
@@ -863,6 +1057,8 @@ fn is_via_stitch(children: &[Node]) -> bool {
 struct Names<'a> {
     own: &'a Renamed,
     call: &'a Renamed,
+    /// Keep a footprint's `path`.
+    keep_paths: bool,
 }
 
 impl Names<'_> {
@@ -925,7 +1121,7 @@ fn rename_members(node: &mut Node, names: &Names) -> Result<(), String> {
             *children = kept;
             return Ok(());
         }
-        Some("footprint") => children.retain(|c| c.head() != Some("path")),
+        Some("footprint") if !names.keep_paths => children.retain(|c| c.head() != Some("path")),
         _ => {}
     }
     let members = |children: &[Node]| {

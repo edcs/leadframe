@@ -8,8 +8,13 @@
 //! For each `corpus/edits/<name>/edit.toml`, a headless `kicad-cli api-server` opens a copy of
 //! the source board and saves it as `before.kicad_pcb`. A no-op `UpdateItems` of every item the
 //! edit touches, then a save, must give the same file, or the pair is refused: the API would
-//! change something of its own. Then the `kicad` requests run in order, and the board is saved
+//! change something of its own. Then the `kicad` steps run in order, and the board is saved
 //! as `after.kicad_pcb`. The installed KiCad package goes in `kicad_build`.
+//!
+//! A pair with `driver = "gui"` is made by the board editor under Xvfb (`kicad_gui`), whose
+//! steps can also select items, run the editor's actions and press keys. With
+//! `compare = "copy"`, the text KiCad copies for the selection is written to `copy.txt` in place
+//! of `after.kicad_pcb`.
 //!
 //! An `UpdateItems` item names its item by `id` and gives only the fields that change: it is
 //! laid over the item as `GetItemsById` returns it. A request's document is filled in when it
@@ -20,9 +25,11 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, anyhow, bail};
+use lf_conformance::edits::{Compare, Driver, Step};
 use lf_conformance::{head_path, oracle};
 use serde_json::{Value, json};
 
+use crate::kicad_gui::KicadGui;
 use crate::kicad_ipc::{self, KicadApi};
 
 const UPDATE_ITEMS: &str = "type.googleapis.com/kiapi.common.commands.UpdateItems";
@@ -66,21 +73,38 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         let dir = edits.join(name);
         let made = make_pair(root, name, &dir).with_context(|| format!("pair {name}"))?;
         if check {
-            for (file, text) in [("before", &made.before), ("after", &made.after)] {
-                let path = dir.join(format!("{file}.kicad_pcb"));
+            let project = made.project.iter().map(|p| ("before.kicad_pro", p));
+            for (file, text) in [
+                ("before.kicad_pcb", &made.before),
+                (made.after_file, &made.after),
+            ]
+            .into_iter()
+            .chain(project)
+            {
+                let path = dir.join(file);
                 let committed = fs::read_to_string(&path).unwrap_or_default();
                 if &committed != text {
                     let line = first_difference(&committed, text);
                     differ.push(format!(
-                        "{name}: {file}.kicad_pcb differs at line {line} ({})",
+                        "{name}: {file} differs at line {line} ({})",
                         head_path(text, line)
                     ));
                 }
             }
+            if made.project.is_none() && dir.join("before.kicad_pro").exists() {
+                differ.push(format!(
+                    "{name}: before.kicad_pro is there without `project = true`"
+                ));
+            }
             println!("{name}: checked with KiCad {}", made.version);
         } else {
             fs::write(dir.join("before.kicad_pcb"), &made.before)?;
-            fs::write(dir.join("after.kicad_pcb"), &made.after)?;
+            fs::write(dir.join(made.after_file), &made.after)?;
+            match &made.project {
+                Some(project) => fs::write(dir.join("before.kicad_pro"), project)?,
+                // Without `project = true` the replay must not find an old one.
+                None => _ = fs::remove_file(dir.join("before.kicad_pro")),
+            }
             record_build(&dir.join("edit.toml"), &build)?;
             println!("{name}: made with KiCad {} ({build})", made.version);
         }
@@ -97,12 +121,41 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
 
 struct Made {
     before: String,
+    /// `after.kicad_pcb`, or for a copy pair `copy.txt`.
     after: String,
+    after_file: &'static str,
+    /// With `project = true`, the source's project, which the replay opens with `before`.
+    project: Option<String>,
     version: String,
 }
 
-/// The `kicad` requests of a pair's `edit.toml`, and its source board.
-fn read_edit(path: &Path) -> anyhow::Result<(String, Vec<Value>)> {
+/// What `edit.toml` gives kicad-refs.
+struct Edit {
+    source: String,
+    steps: Vec<Value>,
+    driver: Driver,
+    compare: Compare,
+    /// Whether the replay needs the source's project (`project = true`).
+    project: bool,
+}
+
+/// A KiCad with the source board open.
+enum Session {
+    Headless(KicadApi),
+    Gui(KicadGui),
+}
+
+impl Session {
+    fn api(&mut self) -> &mut KicadApi {
+        match self {
+            Session::Headless(api) => api,
+            Session::Gui(gui) => gui.api(),
+        }
+    }
+}
+
+/// The `kicad` steps of a pair's `edit.toml`, its source board, and how it is made.
+fn read_edit(path: &Path) -> anyhow::Result<Edit> {
     let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let edit: toml::Value =
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
@@ -112,17 +165,31 @@ fn read_edit(path: &Path) -> anyhow::Result<(String, Vec<Value>)> {
         .and_then(Value::as_str)
         .context("edit.toml has no `source`")?
         .to_string();
-    let kicad = edit
+    let steps = edit
         .get("kicad")
         .and_then(Value::as_array)
-        .context("edit.toml has no `kicad` requests")?
+        .context("edit.toml has no `kicad` steps")?
         .clone();
-    Ok((source, kicad))
+    let driver = Driver::of(&edit)?;
+    let compare = Compare::of(&edit)?;
+    lf_conformance::edits::check_steps(&steps, driver, compare)?;
+    let project = match edit.get("project") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(other) => bail!("`project` is {other}; it is true or false"),
+    };
+    Ok(Edit {
+        source,
+        steps,
+        driver,
+        compare,
+        project,
+    })
 }
 
 fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
-    let (source, requests) = read_edit(&dir.join("edit.toml"))?;
-    let source = root.join(&source);
+    let edit = read_edit(&dir.join("edit.toml"))?;
+    let source = root.join(&edit.source);
     // KiCad opens a copy, with its project, so nothing it writes beside the board (a lock
     // file, local settings) lands in the vendored tree.
     let work = kicad_ipc::scratch(root).join(name);
@@ -138,8 +205,21 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
     if project.is_file() {
         fs::copy(&project, board.with_extension("kicad_pro"))?;
     }
+    // The project as it was before KiCad opened it, for a pair whose replay reads it.
+    let project_text = if edit.project {
+        Some(
+            fs::read_to_string(&project)
+                .with_context(|| format!("`project = true`, but reading {}", project.display()))?,
+        )
+    } else {
+        None
+    };
 
-    let mut api = KicadApi::start(&board)?;
+    let mut session = match edit.driver {
+        Driver::Headless => Session::Headless(KicadApi::start(&board)?),
+        Driver::Gui => Session::Gui(KicadGui::start(&board)?),
+    };
+    let api = session.api();
     let docs = api.request(&json!({
         "@type": "type.googleapis.com/kiapi.common.commands.GetOpenDocuments",
         "type": "DOCTYPE_PCB",
@@ -147,22 +227,29 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
     let document = docs
         .pointer("/documents/0")
         .cloned()
-        .context("the server has no board open")?;
+        .context("KiCad has no board open")?;
 
     let saves = work.join("saves");
     fs::create_dir_all(&saves)?;
-    let before = save(&mut api, &document, &saves.join("before.kicad_pcb"))?;
+    let before = save(api, &document, &saves.join("before.kicad_pcb"))?;
 
     // The lossless round trip: the touched items given back unchanged must save the same file.
+    // Actions edit the board inside KiCad, so only the requests' items are checked.
+    let requests: Vec<Value> = edit
+        .steps
+        .iter()
+        .filter(|step| matches!(Step::of(step), Ok(Step::Request(_))))
+        .cloned()
+        .collect();
     let touched = touched_ids(&requests);
     if !touched.is_empty() {
-        let items = get_items(&mut api, &document, &touched)?;
+        let items = get_items(api, &document, &touched)?;
         api.request(&json!({
             "@type": UPDATE_ITEMS,
             "header": {"document": document},
             "items": items,
         }))?;
-        let noop = save(&mut api, &document, &saves.join("noop.kicad_pcb"))?;
+        let noop = save(api, &document, &saves.join("noop.kicad_pcb"))?;
         if noop != before {
             let line = first_difference(&before, &noop);
             bail!(
@@ -175,14 +262,48 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         }
     }
 
-    for request in &requests {
-        let request = expand(&mut api, &document, request)?;
-        api.request(&request)?;
+    for (at, step) in edit.steps.iter().enumerate() {
+        let key_follows = edit
+            .steps
+            .get(at + 1)
+            .is_some_and(|next| matches!(Step::of(next), Ok(Step::Key(_))));
+        match (Step::of(step)?, &mut session) {
+            (Step::Request(request), session) => {
+                let api = session.api();
+                let request = expand(api, &document, request)?;
+                api.request(&request)?;
+            }
+            (Step::Select(ids), Session::Gui(gui)) => {
+                let ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
+                gui.select(&ids)?;
+            }
+            (Step::Action(name), Session::Gui(gui)) => gui.run_action(name, key_follows)?,
+            (Step::Key(keysym), Session::Gui(gui)) => gui.press_key(keysym)?,
+            (_, Session::Headless(_)) => bail!("the headless server can't run {step}"),
+        }
     }
-    let after = save(&mut api, &document, &saves.join("after.kicad_pcb"))?;
+    let api = session.api();
+    let (after, after_file) = match edit.compare {
+        Compare::Board => (
+            save(api, &document, &saves.join("after.kicad_pcb"))?,
+            "after.kicad_pcb",
+        ),
+        Compare::Copy => {
+            let reply = api.request(&json!({
+                "@type": "type.googleapis.com/kiapi.common.commands.SaveSelectionToString",
+            }))?;
+            let text = reply
+                .get("contents")
+                .and_then(Value::as_str)
+                .context("SaveSelectionToString gave no contents: is anything selected?")?;
+            (text.to_string(), "copy.txt")
+        }
+    };
     Ok(Made {
         before,
         after,
+        after_file,
+        project: project_text,
         version: api.version().to_string(),
     })
 }

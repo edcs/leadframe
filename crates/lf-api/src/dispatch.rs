@@ -26,6 +26,11 @@ use lf_pcb_io::FootprintTexts;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::actions::{
+    StagedDuplicate, StagedGroup, StagedTransform, is_transform, stage_duplicate,
+    stage_group_items, stage_justify_text, stage_swap_pad_nets, stage_transform, stage_ungroup,
+};
+use crate::clipboard::{StagedPaste, copy_items, stage_paste};
 use crate::command::{Command, Envelope, MAX_BATCH_STEPS, MeasureEnd};
 use crate::describe::{Target, describe_properties};
 use crate::document::{Document, file_error};
@@ -35,9 +40,18 @@ use crate::edit::{
 };
 use crate::error::{ApiError, ErrorCode};
 use crate::result::{
-    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangedItem, FootprintList, FoundItems,
-    ItemDetail, ItemSummary, LayerInfo, Measured, Mutation, OpenBoards, OutlineResult, Saved,
+    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangeTrackLayerResult,
+    ChangeTrackWidthResult, ChangedItem, CleanupTracksAndViasResult, CopyItemsResult,
+    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
+    FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult,
+    Mutation, OpenBoards, OutlineResult, PasteResult, RemoveUnusedPadsResult, Saved,
     SetPropertiesResult, Short,
+};
+use crate::tools::{
+    StagedCleanup, StagedGraphicEdit, StagedNetEdit, StagedTrackChange, StagedTrackEdit,
+    StagedUnusedPads, is_net_command, stage_change_track_layer, stage_change_track_width,
+    stage_cleanup_tracks_and_vias, stage_edit_text_and_graphics, stage_edit_tracks_and_vias,
+    stage_net_command, stage_remove_unused_pads,
 };
 use crate::view;
 
@@ -47,6 +61,37 @@ const MAX_MM: f64 = i32::MAX as f64 / lf_geom::IU_PER_MM;
 /// What a command returns: its result as JSON, and the change set to send every client when
 /// it changed the board.
 pub type Outcome = (Value, Option<ChangeSet>);
+
+/// What a step does to the board's net list, besides its items.
+#[derive(Debug, Default)]
+struct NetListChange {
+    /// Nets the board lacked, added at the end of its list.
+    added: Vec<String>,
+    /// Nets renamed, each from its old name to its new one, in order.
+    renamed: Vec<(String, String)>,
+    /// Nets taken off.
+    removed: Vec<String>,
+}
+
+impl NetListChange {
+    fn added(added: Vec<String>) -> NetListChange {
+        NetListChange {
+            added,
+            ..NetListChange::default()
+        }
+    }
+
+    /// Every net name it adds, renames or removes.
+    fn names(&self) -> Vec<String> {
+        let mut names = self.added.clone();
+        for (from, to) in &self.renamed {
+            names.push(from.clone());
+            names.push(to.clone());
+        }
+        names.extend(self.removed.iter().cloned());
+        names
+    }
+}
 
 /// The frame a command's coordinates are in: placed on the board, and the frame to echo in
 /// the result, which is the one the command was given, if any.
@@ -433,6 +478,226 @@ impl Document {
                     self.commit("delete_items", changes, Vec::new(), origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
+            command @ (Command::MoveItems { .. }
+            | Command::MoveItemsTo { .. }
+            | Command::RotateItems { .. }
+            | Command::FlipItems { .. }
+            | Command::MirrorItems { .. }
+            | Command::AlignItems { .. }
+            | Command::DistributeItems { .. }
+            | Command::PositionRelative { .. }
+            | Command::SwapPositions { .. }) => {
+                let StagedTransform { changes, skipped } =
+                    stage_transform(&self.board, self.inspector(), &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit(command.name(), changes, Vec::new(), origin, &at)?;
+                if matches!(command, Command::MirrorItems { .. }) {
+                    let result = MirrorItemsResult {
+                        revision: mutation.revision,
+                        changed: mutation.changed,
+                        skipped: skipped.iter().map(ToString::to_string).collect(),
+                        frame: mutation.frame,
+                    };
+                    return Ok((to_json(&result)?, set));
+                }
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::SwapPadNets { .. } => {
+                let changes =
+                    stage_swap_pad_nets(&self.board, &self.connectivity, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("swap_pad_nets", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::GroupItems { .. } => {
+                let StagedGroup { changes, group } =
+                    stage_group_items(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("group_items", changes, Vec::new(), origin, &at)?;
+                let result = GroupItemsResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    group: group.to_string(),
+                    frame: mutation.frame,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::Ungroup { .. } => {
+                let changes = stage_ungroup(&self.board, &command, &at.resolved)?;
+                let (mutation, set) = self.commit("ungroup", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::JustifyText { .. } => {
+                let changes = stage_justify_text(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("justify_text", changes, Vec::new(), origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
+            command @ Command::DuplicateItems { .. } => {
+                let StagedDuplicate { changes, added } =
+                    stage_duplicate(&mut self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("duplicate_items", changes, Vec::new(), origin, &at)?;
+                let result = DuplicateItemsResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    added: added.iter().map(ToString::to_string).collect(),
+                    frame: mutation.frame,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::CopyItems { .. } => {
+                let text = copy_items(&self.board, self.inspector(), &command, &at.resolved)?;
+                let result = CopyItemsResult {
+                    text,
+                    frame: at.echo,
+                };
+                Ok((to_json(&result)?, None))
+            }
+            command @ Command::Paste { .. } => {
+                let StagedPaste {
+                    changes,
+                    nets_added,
+                    added,
+                } = stage_paste(&mut self.board, &command, &at.resolved)?;
+                let (mutation, set) = self.commit("paste", changes, nets_added, origin, &at)?;
+                let nets_added = match &set {
+                    Some(_) => self
+                        .history
+                        .latest()
+                        .map_or_else(Vec::new, |c| c.nets_added.clone()),
+                    None => Vec::new(),
+                };
+                let result = PasteResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    added: added.iter().map(ToString::to_string).collect(),
+                    nets_added,
+                    frame: mutation.frame,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::EditTracksAndVias { .. } => {
+                let StagedTrackEdit { changes, skipped } = stage_edit_tracks_and_vias(
+                    &self.board,
+                    self.inspector(),
+                    self.project.as_ref(),
+                    &command,
+                    &at.resolved,
+                )?;
+                let (mutation, set) =
+                    self.commit("edit_tracks_and_vias", changes, Vec::new(), origin, &at)?;
+                let result = EditTracksAndViasResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    skipped: skipped.iter().map(ToString::to_string).collect(),
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::EditTextAndGraphics { .. } => {
+                let StagedGraphicEdit { changes, skipped } = stage_edit_text_and_graphics(
+                    &self.board,
+                    self.inspector(),
+                    self.project.as_ref(),
+                    &command,
+                    &at.resolved,
+                )?;
+                let (mutation, set) =
+                    self.commit("edit_text_and_graphics", changes, Vec::new(), origin, &at)?;
+                let result = EditTextAndGraphicsResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    skipped,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::CleanupTracksAndVias { dry_run, .. } => {
+                let StagedCleanup { changes, items } = stage_cleanup_tracks_and_vias(
+                    &self.board,
+                    &self.connectivity,
+                    &command,
+                    &at.resolved,
+                    &self.stale_zones,
+                )?;
+                if dry_run == Some(true) {
+                    let result = CleanupTracksAndViasResult {
+                        revision: None,
+                        changed: Vec::new(),
+                        items,
+                    };
+                    return Ok((to_json(&result)?, None));
+                }
+                let (mutation, set) =
+                    self.commit("cleanup_tracks_and_vias", changes, Vec::new(), origin, &at)?;
+                let result = CleanupTracksAndViasResult {
+                    revision: Some(mutation.revision),
+                    changed: mutation.changed,
+                    items,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::RemoveUnusedPads { .. } => {
+                let StagedUnusedPads { changes, skipped } =
+                    stage_remove_unused_pads(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("remove_unused_pads", changes, Vec::new(), origin, &at)?;
+                let result = RemoveUnusedPadsResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    skipped,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::ChangeTrackWidth { .. } => {
+                let StagedTrackChange {
+                    changes, skipped, ..
+                } = stage_change_track_width(
+                    &self.board,
+                    self.inspector(),
+                    self.project.as_ref(),
+                    &command,
+                    &at.resolved,
+                )?;
+                let (mutation, set) =
+                    self.commit("change_track_width", changes, Vec::new(), origin, &at)?;
+                let result = ChangeTrackWidthResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    skipped,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::ChangeTrackLayer { .. } => {
+                let StagedTrackChange {
+                    changes,
+                    skipped,
+                    layer,
+                } = stage_change_track_layer(&self.board, &command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("change_track_layer", changes, Vec::new(), origin, &at)?;
+                let result = ChangeTrackLayerResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    layer: layer.map(|l| l.name()),
+                    skipped,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ (Command::RenameNet { .. } | Command::DeleteNet { .. }) => {
+                let StagedNetEdit {
+                    changes,
+                    renamed,
+                    removed,
+                } = stage_net_command(&self.board, &command, &at.resolved)?;
+                let nets = NetListChange {
+                    added: Vec::new(),
+                    renamed,
+                    removed,
+                };
+                let (mutation, set) =
+                    self.commit_nets(command.name(), changes, nets, origin, &at)?;
+                Ok((to_json(&mutation)?, set))
+            }
             Command::Batch { commands, .. } => {
                 if commands.len() > MAX_BATCH_STEPS {
                     return Err(ApiError::invalid(format!(
@@ -441,7 +706,7 @@ impl Document {
                     )));
                 }
                 let (changes, nets) = self.stage_batch(&commands, &at)?;
-                let (mutation, set) = self.commit("batch", changes, nets, origin, &at)?;
+                let (mutation, set) = self.commit_nets("batch", changes, nets, origin, &at)?;
                 Ok((to_json(&mutation)?, set))
             }
             Command::Undo => {
@@ -456,12 +721,15 @@ impl Document {
                 })?;
                 self.dirty = true;
                 let ids = self.follow_recorded(&applied.changes);
-                let nets = self.new_nets();
+                let nets = NetListChange {
+                    added: self.new_nets(&applied.nets_removed),
+                    renamed: applied.nets_renamed,
+                    removed: applied.nets_removed,
+                };
                 let (mutation, set) = self.changed(
                     &applied.changes,
                     &ids,
                     nets,
-                    applied.nets_removed,
                     origin,
                     &InFrame::page(&self.board),
                 )?;
@@ -480,20 +748,22 @@ impl Document {
                     ));
                 }
                 self.dirty = true;
-                let applied = self
-                    .history
-                    .latest()
-                    .map_or_else(Vec::new, |c| c.changes.clone());
+                let (applied, renamed, removed) =
+                    self.history.latest().map_or_else(Default::default, |c| {
+                        (
+                            c.changes.clone(),
+                            c.nets_renamed.clone(),
+                            c.nets_removed.clone(),
+                        )
+                    });
                 let ids = self.follow_recorded(&applied);
-                let nets = self.new_nets();
-                let (mutation, set) = self.changed(
-                    &applied,
-                    &ids,
-                    nets,
-                    Vec::new(),
-                    origin,
-                    &InFrame::page(&self.board),
-                )?;
+                let nets = NetListChange {
+                    added: self.new_nets(&removed),
+                    renamed,
+                    removed,
+                };
+                let (mutation, set) =
+                    self.changed(&applied, &ids, nets, origin, &InFrame::page(&self.board))?;
                 Ok((to_json(&mutation)?, Some(set)))
             }
             Command::Save { force } => {
@@ -686,7 +956,22 @@ impl Document {
         origin: Origin,
         at: &InFrame,
     ) -> Result<(Mutation, Option<ChangeSet>), ApiError> {
-        if changes.is_empty() {
+        let nets = NetListChange::added(nets_added);
+        self.commit_nets(message, changes, nets, origin, at)
+    }
+
+    /// Applies the changes as one commit with the changes to the net list `nets`: renames and
+    /// new nets before the items change, removals after. No changes to items or nets make no
+    /// commit: the revision stays.
+    fn commit_nets(
+        &mut self,
+        message: &str,
+        changes: Vec<Change>,
+        nets: NetListChange,
+        origin: Origin,
+        at: &InFrame,
+    ) -> Result<(Mutation, Option<ChangeSet>), ApiError> {
+        if changes.is_empty() && nets.renamed.is_empty() && nets.removed.is_empty() {
             let mutation = Mutation {
                 revision: self.revision(),
                 changed: Vec::new(),
@@ -697,7 +982,9 @@ impl Document {
         // The places of the top-level items it removes, so its undo puts them back there.
         let followed = followed_ids(&changes);
         let commit = Commit::new(message, origin.clone(), changes)
-            .with_nets_added(nets_added)
+            .with_nets_added(nets.added)
+            .with_nets_renamed(nets.renamed)
+            .with_nets_removed(&self.board, nets.removed)
             .with_places(&self.board);
         let Document {
             history,
@@ -748,8 +1035,15 @@ impl Document {
                 missing.join(", ")
             );
         }
-        let nets = self.new_nets();
-        let (mutation, set) = self.changed(&applied, &ids, nets, Vec::new(), origin, at)?;
+        let (renamed, removed) = self.history.latest().map_or_else(Default::default, |c| {
+            (c.nets_renamed.clone(), c.nets_removed.clone())
+        });
+        let nets = NetListChange {
+            added: self.new_nets(&removed),
+            renamed,
+            removed,
+        };
+        let (mutation, set) = self.changed(&applied, &ids, nets, origin, at)?;
         Ok((mutation, Some(set)))
     }
 
@@ -791,9 +1085,11 @@ impl Document {
     }
 
     /// The nets the board gained since clients were last told, in its order, which are then
-    /// counted as told. Nets are added at the end of the board's list, and an undo takes them
-    /// off its end again, which clients are told of with the undo's own change set.
-    fn new_nets(&mut self) -> Vec<String> {
+    /// counted as told. Nets are added at the end of the board's list. `removed`, the nets the
+    /// step took off, which clients are told of with its change set, had been told, so they
+    /// are taken off the count first.
+    fn new_nets(&mut self, removed: &[String]) -> Vec<String> {
+        self.nets_sent = self.nets_sent.saturating_sub(removed.len());
         let from = self.nets_sent.min(self.board.nets.len());
         self.nets_sent = self.board.nets.len();
         self.board.nets[from..]
@@ -822,8 +1118,7 @@ impl Document {
         &mut self,
         changes: &[Change],
         ids: &[ItemId],
-        nets: Vec<String>,
-        nets_removed: Vec<String>,
+        nets: NetListChange,
         origin: Origin,
         at: &InFrame,
     ) -> Result<(Mutation, ChangeSet), ApiError> {
@@ -869,8 +1164,9 @@ impl Document {
             revision,
             origin,
             items,
-            nets,
-            nets_removed,
+            nets: nets.added,
+            nets_renamed: nets.renamed,
+            nets_removed: nets.removed,
         };
         Ok((mutation, change_set))
     }
@@ -898,43 +1194,48 @@ impl Document {
         &mut self,
         commands: &[Command],
         at: &InFrame,
-    ) -> Result<(Vec<Change>, Vec<String>), ApiError> {
+    ) -> Result<(Vec<Change>, NetListChange), ApiError> {
         let mut applied: Vec<Commit> = Vec::new();
         let mut failure = None;
+        // The names of the nets the steps so far added, renamed or deleted. A commit renames
+        // and adds nets before its items change and deletes them after, so no two steps may
+        // touch a net of the same name.
+        let mut touched: HashSet<String> = HashSet::new();
+        // Taking a step off puts a net it deleted back at the end of the list, so the list as
+        // it was is put back whole once every step is off.
+        let nets = self.board.nets.clone();
         for (index, command) in commands.iter().enumerate() {
-            let step = match command {
-                Command::MoveFootprint { .. }
-                | Command::RotateFootprint { .. }
-                | Command::MoveGroup { .. } => self.stage(command, at).map(|c| (c, Vec::new())),
-                Command::SetProperties { .. } => match Request::of(command) {
-                    Some(request) => stage_set_properties(&mut self.board, request, &at.resolved)
-                        .map(|s| (s.changes, s.nets_added)),
-                    None => Err(ApiError::internal("set_properties has no request")),
-                },
-                Command::AddItems { .. } => match AddRequest::of(command) {
-                    Some(request) => {
-                        let defaults = NewItemDefaults::of(&self.board, self.project.as_ref());
-                        stage_add_items(&mut self.board, request, &defaults, &at.resolved)
-                            .map(|s| (s.changes, s.nets_added))
-                    }
-                    None => Err(ApiError::internal("add_items has no request")),
-                },
-                Command::DeleteItems { .. } => match DeleteRequest::of(command) {
-                    Some(request) => stage_delete_items(&self.board, request, &at.resolved)
-                        .map(|changes| (changes, Vec::new())),
-                    None => Err(ApiError::internal("delete_items has no request")),
-                },
-                other => Err(ApiError::unsupported(format!(
-                    "{} can't go in a batch; only move_footprint, rotate_footprint, move_group, \
-                     set_properties, add_items and delete_items can",
-                    other.name()
-                ))),
+            let step = if is_net_command(command) {
+                stage_net_command(&self.board, command, &at.resolved).map(|s| {
+                    let nets = NetListChange {
+                        added: Vec::new(),
+                        renamed: s.renamed,
+                        removed: s.removed,
+                    };
+                    (s.changes, nets)
+                })
+            } else {
+                self.stage_batch_step(command, at, &applied)
+                    .map(|(changes, added)| (changes, NetListChange::added(added)))
             };
+            let step = step.and_then(|(changes, nets)| {
+                let names = nets.names();
+                if let Some(name) = names.iter().find(|n| touched.contains(*n)) {
+                    return Err(ApiError::invalid(format!(
+                        "another command of the batch adds, renames or deletes a net named \
+                         {name:?}; do this one in a batch of its own"
+                    )));
+                }
+                touched.extend(names);
+                Ok((changes, nets))
+            });
             let result = step.and_then(|(changes, nets)| {
                 // Each step records where the items it removes sit, so taking it back off
                 // leaves the board's order as it was.
                 let commit = Commit::new(command.name(), Origin::Server, changes)
-                    .with_nets_added(nets)
+                    .with_nets_added(nets.added)
+                    .with_nets_renamed(nets.renamed)
+                    .with_nets_removed(&self.board, nets.removed)
                     .with_places(&self.board);
                 apply(&mut self.board, &commit)
                     .map(|()| commit)
@@ -948,6 +1249,149 @@ impl Document {
                 }
             }
         }
+        self.unstage_batch(applied, failure, nets)
+    }
+
+    /// The changes and new nets of one step of a batch that isn't a net command. `applied` are
+    /// the steps that went on before it.
+    fn stage_batch_step(
+        &mut self,
+        command: &Command,
+        at: &InFrame,
+        applied: &[Commit],
+    ) -> Result<(Vec<Change>, Vec<String>), ApiError> {
+        let first = applied.is_empty();
+        match command {
+            Command::MoveFootprint { .. }
+            | Command::RotateFootprint { .. }
+            | Command::MoveGroup { .. } => self.stage(command, at).map(|c| (c, Vec::new())),
+            Command::SetProperties { .. } => match Request::of(command) {
+                Some(request) => stage_set_properties(&mut self.board, request, &at.resolved)
+                    .map(|s| (s.changes, s.nets_added)),
+                None => Err(ApiError::internal("set_properties has no request")),
+            },
+            Command::AddItems { .. } => match AddRequest::of(command) {
+                Some(request) => {
+                    let defaults = NewItemDefaults::of(&self.board, self.project.as_ref());
+                    stage_add_items(&mut self.board, request, &defaults, &at.resolved)
+                        .map(|s| (s.changes, s.nets_added))
+                }
+                None => Err(ApiError::internal("add_items has no request")),
+            },
+            Command::DeleteItems { .. } => match DeleteRequest::of(command) {
+                Some(request) => stage_delete_items(&self.board, request, &at.resolved)
+                    .map(|changes| (changes, Vec::new())),
+                None => Err(ApiError::internal("delete_items has no request")),
+            },
+            Command::DuplicateItems { .. } => {
+                stage_duplicate(&mut self.board, command, &at.resolved)
+                    .map(|s| (s.changes, Vec::new()))
+            }
+            Command::GroupItems { .. } => stage_group_items(&self.board, command, &at.resolved)
+                .map(|s| (s.changes, Vec::new())),
+            Command::Paste { .. } => stage_paste(&mut self.board, command, &at.resolved)
+                .map(|s| (s.changes, s.nets_added)),
+            Command::EditTracksAndVias { .. } => stage_edit_tracks_and_vias(
+                &self.board,
+                self.inspector(),
+                self.project.as_ref(),
+                command,
+                &at.resolved,
+            )
+            .map(|s| (s.changes, Vec::new())),
+            Command::EditTextAndGraphics { .. } => stage_edit_text_and_graphics(
+                &self.board,
+                self.inspector(),
+                self.project.as_ref(),
+                command,
+                &at.resolved,
+            )
+            .map(|s| (s.changes, Vec::new())),
+            Command::Ungroup { .. } => stage_ungroup(&self.board, command, &at.resolved)
+                .map(|changes| (changes, Vec::new())),
+            Command::JustifyText { .. } => stage_justify_text(&self.board, command, &at.resolved)
+                .map(|changes| (changes, Vec::new())),
+            // The engine follows the board as the batch began, so after other steps it
+            // is built again on the board as they left it.
+            Command::SwapPadNets { .. } if first => {
+                stage_swap_pad_nets(&self.board, &self.connectivity, command, &at.resolved)
+                    .map(|changes| (changes, Vec::new()))
+            }
+            Command::SwapPadNets { .. } => {
+                let connectivity = lf_connectivity::Connectivity::build(&self.board);
+                stage_swap_pad_nets(&self.board, &connectivity, command, &at.resolved)
+                    .map(|changes| (changes, Vec::new()))
+            }
+            Command::CleanupTracksAndVias {
+                dry_run: Some(true),
+                ..
+            } => Err(ApiError::invalid(
+                "cleanup_tracks_and_vias with dry_run: true changes nothing, so it can't go \
+                 in a batch",
+            )),
+            Command::CleanupTracksAndVias { .. } if first => stage_cleanup_tracks_and_vias(
+                &self.board,
+                &self.connectivity,
+                command,
+                &at.resolved,
+                &self.stale_zones,
+            )
+            .map(|s| (s.changes, Vec::new())),
+            Command::CleanupTracksAndVias { .. } => {
+                let connectivity = lf_connectivity::Connectivity::build(&self.board);
+                // The fills the earlier steps left stale count too.
+                let earlier: Vec<Change> = applied
+                    .iter()
+                    .flat_map(|c| c.changes.iter().cloned())
+                    .collect();
+                let zones = crate::stale_zones::top_level_zones(&self.board);
+                let mut stale = crate::stale_zones::damaged_zones(&self.board, &zones, &earlier);
+                stale.extend(self.stale_zones.iter().copied());
+                stage_cleanup_tracks_and_vias(
+                    &self.board,
+                    &connectivity,
+                    command,
+                    &at.resolved,
+                    &stale,
+                )
+                .map(|s| (s.changes, Vec::new()))
+            }
+            Command::RemoveUnusedPads { .. } => {
+                stage_remove_unused_pads(&self.board, command, &at.resolved)
+                    .map(|s| (s.changes, Vec::new()))
+            }
+            Command::ChangeTrackWidth { .. } => stage_change_track_width(
+                &self.board,
+                self.inspector(),
+                self.project.as_ref(),
+                command,
+                &at.resolved,
+            )
+            .map(|s| (s.changes, Vec::new())),
+            Command::ChangeTrackLayer { .. } => {
+                stage_change_track_layer(&self.board, command, &at.resolved)
+                    .map(|s| (s.changes, Vec::new()))
+            }
+            command if is_transform(command) => {
+                stage_transform(&self.board, self.inspector(), command, &at.resolved)
+                    .map(|s| (s.changes, Vec::new()))
+            }
+            other => Err(ApiError::unsupported(format!(
+                "{} can't go in a batch; only commands that edit the board can, but not \
+                 undo and redo",
+                other.name()
+            ))),
+        }
+    }
+
+    /// Takes the steps of a batch back off the board and merges them into one set of changes,
+    /// or gives the step's failure.
+    fn unstage_batch(
+        &mut self,
+        applied: Vec<Commit>,
+        failure: Option<ApiError>,
+        nets: Vec<lf_board::NetInfo>,
+    ) -> Result<(Vec<Change>, NetListChange), ApiError> {
         // Back to the board as it was, whatever happened: every step is tried, so one that
         // won't come off doesn't leave the others on.
         let mut stuck = Vec::new();
@@ -967,10 +1411,21 @@ impl Document {
                 stuck.join("; ")
             )));
         }
+        self.board.nets = nets;
         if let Some(e) = failure {
             return Err(e);
         }
-        let nets = applied.iter().flat_map(|c| c.nets_added.clone()).collect();
+        let nets = NetListChange {
+            added: applied.iter().flat_map(|c| c.nets_added.clone()).collect(),
+            renamed: applied
+                .iter()
+                .flat_map(|c| c.nets_renamed.clone())
+                .collect(),
+            removed: applied
+                .iter()
+                .flat_map(|c| c.nets_removed.clone())
+                .collect(),
+        };
         Ok((merge(applied.into_iter().flat_map(|c| c.changes)), nets))
     }
 
@@ -1082,40 +1537,7 @@ impl Document {
 
     /// A group by UUID or by a name only one group has.
     fn resolve_group(&self, id: &str) -> Result<ItemId, ApiError> {
-        if Kiid::sniff_test(id)
-            && let Some(kiid) = Kiid::parse(id)
-        {
-            return match self.board.item(&kiid) {
-                Some(BoardItem::Group(_)) => Ok(kiid),
-                Some(item) => Err(ApiError::invalid(format!(
-                    "{id} is a {}, not a group",
-                    view::kind_name(item)
-                ))),
-                None => Err(ApiError::not_found(format!("no item has the UUID {id}"))),
-            };
-        }
-        let matches: Vec<ItemId> = self
-            .board
-            .items()
-            .filter_map(|(key, item)| match item {
-                BoardItem::Group(g) if g.name == id => Some(*key),
-                _ => None,
-            })
-            .collect();
-        match matches.as_slice() {
-            [one] => Ok(*one),
-            [] => Err(ApiError::not_found(format!(
-                "no group has the UUID or name {id:?}"
-            ))),
-            many => Err(ApiError::invalid(format!(
-                "{} groups are named {id:?}; use a UUID: {}",
-                many.len(),
-                many.iter()
-                    .map(|k| k.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))),
-        }
+        resolve_group(&self.board, id)
     }
 
     fn summary(&self, at: &InFrame) -> Result<BoardSummary, ApiError> {
@@ -1374,6 +1796,43 @@ fn followed_ids(changes: &[Change]) -> Vec<ItemId> {
     ids
 }
 
+/// A group by UUID or by a name only one group has.
+pub(crate) fn resolve_group(board: &Board, id: &str) -> Result<ItemId, ApiError> {
+    if Kiid::sniff_test(id)
+        && let Some(kiid) = Kiid::parse(id)
+    {
+        return match board.item(&kiid) {
+            Some(BoardItem::Group(_)) => Ok(kiid),
+            Some(item) => Err(ApiError::invalid(format!(
+                "{id} is a {}, not a group",
+                view::kind_name(item)
+            ))),
+            None => Err(ApiError::not_found(format!("no item has the UUID {id}"))),
+        };
+    }
+    let matches: Vec<ItemId> = board
+        .items()
+        .filter_map(|(key, item)| match item {
+            BoardItem::Group(g) if g.name == id => Some(*key),
+            _ => None,
+        })
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(ApiError::not_found(format!(
+            "no group has the UUID or name {id:?}"
+        ))),
+        many => Err(ApiError::invalid(format!(
+            "{} groups are named {id:?}; use a UUID: {}",
+            many.len(),
+            many.iter()
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
 /// Finds an item by UUID, or a footprint by a reference designator only one footprint has.
 pub fn resolve(board: &Board, id: &str) -> Result<ItemId, ApiError> {
     if Kiid::sniff_test(id)
@@ -1418,7 +1877,7 @@ pub fn resolve_footprint(board: &Board, id: &str) -> Result<ItemId, ApiError> {
 }
 
 /// A coordinate in millimetres as internal units, if it is on the board's range.
-fn coordinate(name: &str, mm: f64) -> Result<i32, ApiError> {
+pub(crate) fn coordinate(name: &str, mm: f64) -> Result<i32, ApiError> {
     if !mm.is_finite() || mm.abs() > MAX_MM {
         return Err(ApiError::invalid(format!(
             "{name} = {mm} mm is not a finite number within ±{MAX_MM} mm"
@@ -1428,7 +1887,7 @@ fn coordinate(name: &str, mm: f64) -> Result<i32, ApiError> {
 }
 
 /// A point given in a frame, as a board point, if it lies on the board's range.
-fn framed_point(frame: &ResolvedFrame, x: f64, y: f64) -> Result<Vector2I, ApiError> {
+pub(crate) fn framed_point(frame: &ResolvedFrame, x: f64, y: f64) -> Result<Vector2I, ApiError> {
     frame.from_frame(PointMm { x, y }).map_err(|e| {
         ApiError::invalid(format!(
             "({x}, {y}) mm in the frame: {e}; a board point lies within ±{MAX_MM} mm of the page's corner"
@@ -1469,14 +1928,15 @@ pub(crate) fn connection_error(e: &ConnectionError) -> ApiError {
     ApiError::new(code, e.to_string())
 }
 
-fn board_error(e: &BoardError) -> ApiError {
+pub(crate) fn board_error(e: &BoardError) -> ApiError {
     match e {
         BoardError::NoSuchItem(_) => ApiError::not_found(e.to_string()),
         BoardError::NotAFootprint(_)
         | BoardError::OutOfRange { .. }
         | BoardError::MoveOutOfRange(_)
+        | BoardError::TransformOutOfRange(_)
         | BoardError::InFootprint { .. } => ApiError::invalid(e.to_string()),
-        BoardError::UntypedFootprintChild { .. } | BoardError::FlipRewritesImage { .. } => {
+        BoardError::UntypedFootprintChild { .. } | BoardError::ImageUnreadable(_) => {
             ApiError::unsupported(e.to_string())
         }
         BoardError::DuplicateId(_) => ApiError::internal(e.to_string()),

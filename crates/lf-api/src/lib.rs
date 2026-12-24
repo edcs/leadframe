@@ -9,6 +9,8 @@
 //! Units are millimetres and degrees, in absolute board coordinates: the origin is the page's
 //! top-left corner, Y points down, and angles turn counter-clockwise as KiCad shows them.
 
+pub mod actions;
+pub mod clipboard;
 pub mod command;
 pub mod describe;
 pub mod dispatch;
@@ -18,20 +20,26 @@ pub mod error;
 pub mod result;
 pub mod schema;
 mod stale_zones;
+pub mod tools;
 pub mod view;
 
 pub use command::{
-    BatchStep, Command, Envelope, FRAME_COMMANDS, HighContrast, Highlight, MAX_BATCH_STEPS,
-    MAX_OVERLAY_SHAPES, MeasureEnd, NewItem, OverlayColor, OverlayShape, ZoneDisplay,
+    About, BatchStep, Command, Envelope, FRAME_COMMANDS, GraphicEdit, GraphicFilter, GraphicValues,
+    HighContrast, Highlight, LayerDefaultValues, MAX_BATCH_STEPS, MAX_OVERLAY_SHAPES, MeasureEnd,
+    NetClassValues, NewItem, OverlayColor, OverlayShape, TrackEdit, TrackFilter, TrackValues,
+    ZoneDisplay,
 };
 pub use dispatch::{Outcome, Workspace, board_info, locate_board, resolve, resolve_footprint};
 pub use document::Document;
 pub use error::{ApiError, ErrorCode};
 pub use result::{
-    AddItemsResult, BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangedItem, ConnectedItem,
-    ConnectedList, FieldInfo, FootprintDetail, FootprintList, FootprintSummary, FoundItems, Frame,
-    ItemDetail, ItemSummary, LayerInfo, Measured, Mutation, NetInfo, NetList, OpenBoards,
-    OutlineResult, PadInfo, PointMm, PropertyInfo, PropertyList, ReadWarning, RenderedPng,
-    ResolvedFrame, Saved, SetPropertiesResult, Short, Skipped, UnconnectedEnd, UnconnectedItem,
-    UnconnectedList,
+    AddItemsResult, BoardInfo, BoardSummary, BoxMm, ChangeSet, ChangeTrackLayerResult,
+    ChangeTrackWidthResult, ChangedItem, CleanupItem, CleanupTracksAndViasResult, ConnectedItem,
+    ConnectedList, CopyItemsResult, DuplicateItemsResult, EditTextAndGraphicsResult,
+    EditTracksAndViasResult, FieldInfo, FootprintDetail, FootprintList, FootprintSummary,
+    FoundItems, Frame, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured,
+    MirrorItemsResult, Mutation, NetInfo, NetList, OpenBoards, OutlineResult, PadInfo, PasteResult,
+    PointMm, PropertyInfo, PropertyList, ReadWarning, RemoveUnusedPadsResult, RenderedPng,
+    ResolvedFrame, Saved, SetPropertiesResult, Short, Skipped, SkippedItem, UnconnectedEnd,
+    UnconnectedItem, UnconnectedList,
 };

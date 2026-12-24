@@ -500,6 +500,33 @@ fn a_track_dangles_where_nothing_is() {
     assert_eq!(dangling(99), None);
 }
 
+/// The track cleaner's test: a track wholly inside a pad dangles at its end further from the
+/// pad's centre, and items marked deleted hold nothing.
+#[test]
+fn a_track_in_a_pad_dangles_when_asked_and_deleted_items_hold_nothing() {
+    let b = board(&[
+        track(1, (30.2, 0.0), (30.0, 0.0), "F.Cu", "A"),
+        pad_at(21, (30.0, 0.0), "A"),
+        track(2, (0.0, 0.0), (5.0, 0.0), "F.Cu", "A"),
+        track(3, (5.0, 0.0), (10.0, 0.0), "F.Cu", "A"),
+        pad_at(22, (0.0, 0.0), "A"),
+        pad_at(23, (10.0, 0.0), "A"),
+    ]);
+    let c = Connectivity::build(&b);
+    let none = |_: &ItemId| false;
+    assert_eq!(c.dangling(&b, &id(1)), None);
+    assert_eq!(
+        c.dangling_with(&b, &id(1), false, &none),
+        Some(at(30.2, 0.0))
+    );
+    assert_eq!(c.dangling_with(&b, &id(2), false, &none), None);
+    let gone = id(3);
+    assert_eq!(
+        c.dangling_with(&b, &id(2), false, &|i| *i == gone),
+        Some(at(5.0, 0.0))
+    );
+}
+
 #[test]
 fn a_via_without_a_ring_holds_a_track_by_its_hole() {
     // The track runs over the hole from under the ring. On another net it gets no ring.

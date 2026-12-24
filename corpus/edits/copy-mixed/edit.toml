@@ -1,0 +1,25 @@
+# A footprint, a track, a rectangle and a zone copied together: the pads keep their nets.
+source = "vendor/kicad/qa/data/pcbnew/issue22316/issue22316.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "copy"
+new_ids = "none"
+
+[[kicad]]
+select = [
+    "16566376-4907-4511-9813-a4561ec76698",
+    "5a341f0a-33cd-4f6b-b817-6ab3d84fa3c7",
+    "823edcad-112c-443e-abc6-b704f0f7c07b",
+    "bd214f6f-6846-4593-be6e-f3ac87b502ec",
+]
+
+[[leadframe]]
+command = "copy_items"
+ids = [
+    "16566376-4907-4511-9813-a4561ec76698",
+    "5a341f0a-33cd-4f6b-b817-6ab3d84fa3c7",
+    "823edcad-112c-443e-abc6-b704f0f7c07b",
+    "bd214f6f-6846-4593-be6e-f3ac87b502ec",
+]
+x = 0.0
+y = 0.0

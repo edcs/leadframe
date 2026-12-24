@@ -58,6 +58,17 @@ pub(crate) fn clearing(item: &mut BoardItem) -> Result<&mut EdaText, PropError> 
     Ok(text)
 }
 
+/// Whether a change that clears the item's render cache can be made: refused, as by every
+/// such setter here, for a text in an outline font. An item without text passes.
+pub fn check_clearable(item: &BoardItem) -> Result<(), PropError> {
+    match text(item) {
+        Some(t) if !lf_board::eda_text::is_stroke_font_name(&t.attributes.font_name) => {
+            Err(outline_unsupported())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The orientation as the board has it: a footprint's text turns with the footprint.
 fn orientation_of(t: &Option<TransformTrs>, item: &BoardItem) -> Option<EdaAngle> {
     match (item, t) {

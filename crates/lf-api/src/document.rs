@@ -60,7 +60,8 @@ pub struct Document {
     /// and redo) updates it; a reload builds it again.
     index: QueryIndex,
     /// How many of the board's nets clients have been told of: those it had when it was read,
-    /// and those change sets have listed since. Nets are only ever added, at the end.
+    /// and those change sets have listed since, less those they have listed as removed. Nets
+    /// are added at the end; a rename keeps the count.
     pub(crate) nets_sent: usize,
     /// The zones whose stored fills edits since the board was read have left stale: zones they
     /// changed, and zones on copper they changed nearby. Undo leaves a zone stale, and a save

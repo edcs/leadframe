@@ -13,8 +13,11 @@ use serde_json::{Map, Value, json};
 use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
-    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ConnectedList, FootprintList, FoundItems,
-    ItemDetail, Measured, Mutation, NetList, OpenBoards, OutlineResult, PropertyList, RenderedPng,
+    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangeTrackLayerResult,
+    ChangeTrackWidthResult, CleanupTracksAndViasResult, ConnectedList, CopyItemsResult,
+    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
+    FoundItems, GroupItemsResult, ItemDetail, Measured, MirrorItemsResult, Mutation, NetList,
+    OpenBoards, OutlineResult, PasteResult, PropertyList, RemoveUnusedPadsResult, RenderedPng,
     Saved, SetPropertiesResult, UnconnectedList,
 };
 
@@ -44,7 +47,20 @@ fn result_of(command: &str) -> Option<&'static str> {
         "list_footprints" => "footprint_list",
         "get_item" => "item_detail",
         "move_footprint" | "rotate_footprint" | "move_group" | "batch" | "undo" | "redo"
-        | "delete_items" => "mutation",
+        | "delete_items" | "move_items" | "move_items_to" | "rotate_items" | "flip_items"
+        | "align_items" | "distribute_items" | "position_relative" | "swap_positions"
+        | "swap_pad_nets" | "ungroup" | "justify_text" | "rename_net" | "delete_net" => "mutation",
+        "mirror_items" => "mirror_items_result",
+        "duplicate_items" => "duplicate_items_result",
+        "group_items" => "group_items_result",
+        "copy_items" => "copy_items_result",
+        "paste" => "paste_result",
+        "edit_tracks_and_vias" => "edit_tracks_and_vias_result",
+        "edit_text_and_graphics" => "edit_text_and_graphics_result",
+        "cleanup_tracks_and_vias" => "cleanup_tracks_and_vias_result",
+        "remove_unused_pads" => "remove_unused_pads_result",
+        "change_track_width" => "change_track_width_result",
+        "change_track_layer" => "change_track_layer_result",
         "save" => "saved",
         "render_png" => "rendered_png",
         "find_items" => "found_items",
@@ -201,6 +217,38 @@ pub fn results() -> Vec<(&'static str, Value)> {
             schema_value::<SetPropertiesResult>(),
         ),
         ("add_items_result", schema_value::<AddItemsResult>()),
+        ("mirror_items_result", schema_value::<MirrorItemsResult>()),
+        (
+            "duplicate_items_result",
+            schema_value::<DuplicateItemsResult>(),
+        ),
+        ("group_items_result", schema_value::<GroupItemsResult>()),
+        ("copy_items_result", schema_value::<CopyItemsResult>()),
+        ("paste_result", schema_value::<PasteResult>()),
+        (
+            "edit_tracks_and_vias_result",
+            schema_value::<EditTracksAndViasResult>(),
+        ),
+        (
+            "edit_text_and_graphics_result",
+            schema_value::<EditTextAndGraphicsResult>(),
+        ),
+        (
+            "cleanup_tracks_and_vias_result",
+            schema_value::<CleanupTracksAndViasResult>(),
+        ),
+        (
+            "remove_unused_pads_result",
+            schema_value::<RemoveUnusedPadsResult>(),
+        ),
+        (
+            "change_track_width_result",
+            schema_value::<ChangeTrackWidthResult>(),
+        ),
+        (
+            "change_track_layer_result",
+            schema_value::<ChangeTrackLayerResult>(),
+        ),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -284,7 +332,31 @@ mod tests {
                 "describe_properties",
                 "set_properties",
                 "add_items",
-                "delete_items"
+                "delete_items",
+                "move_items",
+                "move_items_to",
+                "rotate_items",
+                "flip_items",
+                "mirror_items",
+                "duplicate_items",
+                "align_items",
+                "distribute_items",
+                "position_relative",
+                "swap_positions",
+                "swap_pad_nets",
+                "group_items",
+                "ungroup",
+                "justify_text",
+                "copy_items",
+                "paste",
+                "edit_tracks_and_vias",
+                "edit_text_and_graphics",
+                "cleanup_tracks_and_vias",
+                "remove_unused_pads",
+                "change_track_width",
+                "change_track_layer",
+                "rename_net",
+                "delete_net"
             ]
         );
         for c in &commands {

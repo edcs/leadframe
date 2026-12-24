@@ -30,8 +30,124 @@ pub struct EditPair {
     /// The edit as KiCad API requests, in protobuf JSON.
     pub kicad: Vec<Value>,
     /// The edit as Leadframe commands, each an envelope as the public interface takes it.
+    /// Empty when the edit has no command yet and a test of its own replays it on the board
+    /// model; [`check_pair`] refuses such a pair.
     pub leadframe: Vec<Value>,
     pub new_ids: NewIds,
+    /// Which KiCad made the pair: the headless server or the GUI board editor.
+    pub driver: Driver,
+    /// What the replay is compared with.
+    pub compare: Compare,
+}
+
+/// The KiCad that runs a pair's `kicad` steps (`driver` in `edit.toml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driver {
+    /// `kicad-cli api-server`: protobuf requests only.
+    Headless,
+    /// The board editor under Xvfb, with the API on: requests, `select`, `action` and `key`
+    /// steps.
+    Gui,
+}
+
+/// What a pair compares (`compare` in `edit.toml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compare {
+    /// The board saved after the edit, `after.kicad_pcb`.
+    Board,
+    /// The text KiCad's `SaveSelectionToString` gives for the selection, `copy.txt`, against
+    /// the `text` of the last Leadframe command's result (`copy_items`).
+    Copy,
+}
+
+impl Driver {
+    /// The `driver` key of an edit file, `"headless"` when it is left out.
+    pub fn of(edit: &Value) -> anyhow::Result<Driver> {
+        match edit.get("driver").map(|d| d.as_str()) {
+            None | Some(Some("headless")) => Ok(Driver::Headless),
+            Some(Some("gui")) => Ok(Driver::Gui),
+            Some(other) => bail!("`driver` is {other:?}; it is \"headless\" or \"gui\""),
+        }
+    }
+}
+
+impl Compare {
+    /// The `compare` key of an edit file, `"board"` when it is left out.
+    pub fn of(edit: &Value) -> anyhow::Result<Compare> {
+        match edit.get("compare").map(|d| d.as_str()) {
+            None | Some(Some("board")) => Ok(Compare::Board),
+            Some(Some("copy")) => Ok(Compare::Copy),
+            Some(other) => bail!("`compare` is {other:?}; it is \"board\" or \"copy\""),
+        }
+    }
+}
+
+/// Checks that `driver` can run every step and make what `compare` needs.
+pub fn check_steps(steps: &[Value], driver: Driver, compare: Compare) -> anyhow::Result<()> {
+    for step in steps {
+        if !matches!(Step::of(step)?, Step::Request(_)) && driver == Driver::Headless {
+            bail!("the headless server can't run {step}: give the pair `driver = \"gui\"`");
+        }
+    }
+    if compare == Compare::Copy && driver == Driver::Headless {
+        bail!("only the GUI can copy a selection: give the pair `driver = \"gui\"`");
+    }
+    Ok(())
+}
+
+/// One `kicad` step of an edit file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step<'a> {
+    /// `{ select = ["<uuid>", ...] }`: the editor's selection becomes these items.
+    Select(Vec<&'a str>),
+    /// `{ action = "pcbnew.InteractiveEdit.rotateCcw" }`: the editor runs this action.
+    Action(&'a str),
+    /// `{ key = "Return" }`: a key pressed on the editor's display, by its X keysym name. An
+    /// action just before it may leave a tool running, such as duplicate's move, for the key to
+    /// end.
+    Key(&'a str),
+    /// A protobuf request, with its `"@type"`.
+    Request(&'a Value),
+}
+
+impl<'a> Step<'a> {
+    pub fn of(step: &'a Value) -> anyhow::Result<Step<'a>> {
+        let keys = step.as_object().map(|o| o.len()).unwrap_or(0);
+        if let Some(ids) = step.get("select") {
+            let ids = ids
+                .as_array()
+                .filter(|ids| !ids.is_empty())
+                .context("`select` is a list of UUIDs")?
+                .iter()
+                .map(|id| id.as_str().context("`select` is a list of UUIDs"))
+                .collect::<anyhow::Result<_>>()?;
+            if keys != 1 {
+                bail!("a `select` step has no other keys: {step}");
+            }
+            Ok(Step::Select(ids))
+        } else if let Some(action) = step.get("action") {
+            let action = action.as_str().context("`action` is an action's name")?;
+            if keys != 1 {
+                bail!("an `action` step has no other keys: {step}");
+            }
+            Ok(Step::Action(action))
+        } else if let Some(key) = step.get("key") {
+            let key = key
+                .as_str()
+                .context("`key` is an X keysym name, such as \"Return\"")?;
+            if keys != 1 {
+                bail!("a `key` step has no other keys: {step}");
+            }
+            Ok(Step::Key(key))
+        } else if step.get("@type").and_then(Value::as_str).is_some() {
+            Ok(Step::Request(step))
+        } else {
+            bail!(
+                "a kicad step is a `select`, an `action`, a `key` or a request with an \"@type\": \
+                 {step}"
+            )
+        }
+    }
 }
 
 /// How the items an edit adds are matched up, since each side makes up its own UUIDs.
@@ -98,17 +214,28 @@ fn parse_pair(name: String, file: &Path) -> anyhow::Result<EditPair> {
             _ => bail!("no `{key}` list"),
         }
     };
+    // A pair may leave out its Leadframe commands while the edit has none yet.
+    let leadframe = match edit.get("leadframe") {
+        None => Vec::new(),
+        Some(_) => list("leadframe")?,
+    };
     let new_ids = match string("new_ids")?.as_str() {
         "none" => NewIds::None,
         "in_order" => NewIds::InOrder,
         other => bail!("`new_ids` is {other:?}; it is \"none\" or \"in_order\""),
     };
+    let driver = Driver::of(&edit)?;
+    let compare = Compare::of(&edit)?;
+    let kicad = list("kicad")?;
+    check_steps(&kicad, driver, compare)?;
     Ok(EditPair {
         source: string("source")?,
         kicad_build: string("kicad_build")?,
-        kicad: list("kicad")?,
-        leadframe: list("leadframe")?,
+        kicad,
+        leadframe,
         new_ids,
+        driver,
+        compare,
         name,
     })
 }
@@ -124,22 +251,38 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     let read = |file: &str| {
         fs::read_to_string(dir.join(file)).map_err(|e| mismatch(format!("reading {file}: {e}")))
     };
+    if pair.leadframe.is_empty() {
+        return Err(mismatch(
+            "the pair has no `leadframe` commands to replay".to_string(),
+        ));
+    }
     let before = read("before.kicad_pcb")?;
-    let after = read("after.kicad_pcb")?;
+    let after = read(match pair.compare {
+        Compare::Board => "after.kicad_pcb",
+        Compare::Copy => "copy.txt",
+    })?;
 
     let mut workspace = Workspace::new(dir);
     let mut ours_before = String::new();
+    let mut last = Value::Null;
     let open = serde_json::json!({"command": "open_board", "path": "before.kicad_pcb"});
     for (step, command) in std::iter::once(&open).chain(&pair.leadframe).enumerate() {
         let envelope: Envelope = serde_json::from_value(command.clone())
             .map_err(|e| mismatch(format!("command {step} ({command}): {e}")))?;
-        workspace
+        (last, _) = workspace
             .execute(envelope, Origin::Server)
             .map_err(|e| mismatch(format!("command {step} ({command}) failed: {e:?}")))?;
         if step == 0 {
             ours_before = lf_pcb_io::save_board(&workspace.documents()[0].board)
                 .map_err(|e| mismatch(format!("saving before the edit: {e}")))?;
         }
+    }
+    if pair.compare == Compare::Copy {
+        let ours = last
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| mismatch(format!("the last command's result has no `text`: {last}")))?;
+        return compare_text(&after, ours).map_err(mismatch);
     }
     let board = &workspace.documents()[0].board;
     let mut ours = lf_pcb_io::save_board(board).map_err(|e| mismatch(format!("saving: {e}")))?;
@@ -157,6 +300,23 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
         ))),
         _ => Ok(()),
     }
+}
+
+/// Compares KiCad's copied text with Leadframe's, naming the first line that differs.
+fn compare_text(kicad: &str, ours: &str) -> Result<(), String> {
+    if kicad == ours {
+        return Ok(());
+    }
+    let (k, o): (Vec<&str>, Vec<&str>) = (kicad.split('\n').collect(), ours.split('\n').collect());
+    let line = (0..k.len().max(o.len()))
+        .find(|&i| k.get(i) != o.get(i))
+        .unwrap_or(0);
+    Err(format!(
+        "the copied text differs at line {}\n--- KiCad\n{}\n--- Leadframe\n{}",
+        line + 1,
+        k.get(line).unwrap_or(&"(end)"),
+        o.get(line).unwrap_or(&"(end)")
+    ))
 }
 
 /// The `(uuid "...")` values of a saved board, in file order, once each.
@@ -222,6 +382,51 @@ mod tests {
             "(a\n\t(uuid \"old\")\n\t(uuid \"k1\")\n\t(member \"k2\")\n\t(uuid \"k2\")\n)\n"
         );
         assert!(rename_new_ids(before, before, before, ours).is_err());
+    }
+
+    #[test]
+    fn steps_are_selections_actions_or_requests() {
+        let select = serde_json::json!({"select": ["a", "b"]});
+        let action = serde_json::json!({"action": "pcbnew.InteractiveEdit.rotateCcw"});
+        let request = serde_json::json!({"@type": "x"});
+        let key = serde_json::json!({"key": "Return"});
+        assert_eq!(Step::of(&key).unwrap(), Step::Key("Return"));
+        assert_eq!(Step::of(&select).unwrap(), Step::Select(vec!["a", "b"]));
+        assert_eq!(
+            Step::of(&action).unwrap(),
+            Step::Action("pcbnew.InteractiveEdit.rotateCcw")
+        );
+        assert_eq!(Step::of(&request).unwrap(), Step::Request(&request));
+        for bad in [
+            serde_json::json!({"select": []}),
+            serde_json::json!({"select": ["a"], "action": "b"}),
+            serde_json::json!({"key": "Return", "action": "b"}),
+            serde_json::json!({"key": 13}),
+            serde_json::json!({"items": []}),
+        ] {
+            assert!(Step::of(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn driver_and_compare_default_to_headless_and_board() {
+        let none = serde_json::json!({});
+        assert_eq!(Driver::of(&none).unwrap(), Driver::Headless);
+        assert_eq!(Compare::of(&none).unwrap(), Compare::Board);
+        let gui = serde_json::json!({"driver": "gui", "compare": "copy"});
+        assert_eq!(Driver::of(&gui).unwrap(), Driver::Gui);
+        assert_eq!(Compare::of(&gui).unwrap(), Compare::Copy);
+        assert!(Driver::of(&serde_json::json!({"driver": "x"})).is_err());
+    }
+
+    #[test]
+    fn copied_text_names_its_first_difference() {
+        assert!(compare_text("a\nb\n", "a\nb\n").is_ok());
+        let err = compare_text("a\nb\n", "a\nc\n").unwrap_err();
+        assert!(
+            err.contains("line 2") && err.contains("\nb\n") && err.contains("\nc"),
+            "{err}"
+        );
     }
 
     #[test]

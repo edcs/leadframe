@@ -787,6 +787,46 @@ fn a_commits_new_nets_come_and_go_with_it() {
     assert_eq!(names(&b), ["GND", "NEW"]);
 }
 
+/// A rename keeps the net's place, a removed net comes back on undo with its chain, and a
+/// commit that changes only nets is still a step. A rename onto a taken name is refused.
+#[test]
+fn renamed_and_removed_nets_come_and_go_with_their_commit() {
+    let mut b = board();
+    b.find_or_add_net("A");
+    b.find_or_add_net("B");
+    b.find_or_add_net("C");
+    b.nets[2].net_chain = "CH".into();
+    let names = |b: &Board| -> Vec<String> { b.nets.iter().map(|n| n.name.clone()).collect() };
+    let mut history = History::default();
+    let set = commit(Vec::new())
+        .with_nets_renamed(vec![("A".into(), "X".into()), ("X".into(), "Y".into())])
+        .with_nets_removed(&b, vec!["C".into()]);
+    assert!(!set.is_empty());
+    history.commit(&mut b, set).unwrap();
+    assert_eq!(history.revision(), 1);
+    assert_eq!(names(&b), ["Y", "B"]);
+    let inverse = history.undo(&mut b).unwrap();
+    assert_eq!(inverse.nets_added, ["C"]);
+    assert_eq!(
+        inverse.nets_renamed,
+        [("Y".to_string(), "X".to_string()), ("X".into(), "A".into())]
+    );
+    assert_eq!(names(&b), ["A", "B", "C"]);
+    assert_eq!(b.nets[2].net_chain, "CH");
+    assert!(history.redo(&mut b));
+    assert_eq!(names(&b), ["Y", "B"]);
+
+    let taken = commit(Vec::new()).with_nets_renamed(vec![("Y".into(), "B".into())]);
+    assert_eq!(
+        apply(&mut b, &taken),
+        Err(CommitError::NetRename {
+            from: "Y".into(),
+            to: "B".into()
+        })
+    );
+    assert_eq!(names(&b), ["Y", "B"]);
+}
+
 /// KiCad's commit leaves a constraint naming an item that goes: a constraint isn't a parent
 /// group, so `BOARD_COMMIT::Push` doesn't touch it.
 #[test]
@@ -827,6 +867,52 @@ fn a_removed_item_stays_named_by_its_constraint() {
     assert!(matches!(
         apply(&mut b, &m),
         Err(CommitError::DanglingMember { uuid, .. }) if uuid == id(9)
+    ));
+}
+
+/// An undo puts back what the board had: a constraint whose member went before the constraint
+/// itself was removed comes back still naming nothing, and so does a revert.
+#[test]
+fn an_undo_puts_back_a_constraint_naming_an_item_that_went() {
+    let mut b = board();
+    let constraint = BoardItem::Constraint(Box::new(Constraint {
+        uuid: Some(id(3)),
+        members: vec![ConstraintMember {
+            item: id(1),
+            anchor: ConstraintAnchor::Whole,
+            index: 0,
+        }],
+        ..Constraint::default()
+    }));
+    b.add_item(id(1), track(1)).unwrap();
+    b.add_item(id(3), constraint.clone()).unwrap();
+    let original = b.clone();
+    let mut h = History::default();
+    let track_gone = Commit::remove(&b, &id(1)).unwrap();
+    h.commit(&mut b, track_gone).unwrap();
+    let after_track = b.clone();
+    let gone = Commit::remove(&b, &id(3)).unwrap();
+    h.commit(&mut b, gone.clone()).unwrap();
+    assert!(
+        h.undo(&mut b).is_some(),
+        "the constraint's removal is undone"
+    );
+    assert_eq!(b, after_track);
+    assert!(h.undo(&mut b).is_some());
+    assert_eq!(b, original);
+
+    // The same removal taken back by `revert`, as a refused batch takes back its steps.
+    let mut b = after_track.clone();
+    apply(&mut b, &gone).unwrap();
+    revert(&mut b, &gone).unwrap();
+    assert_eq!(b, after_track);
+    // A commit that isn't a restore still can't add the constraint naming nothing.
+    let mut b = after_track.clone();
+    apply(&mut b, &gone).unwrap();
+    let back = Commit::add(vec![(id(3), constraint)]);
+    assert!(matches!(
+        apply(&mut b, &back),
+        Err(CommitError::DanglingMember { uuid, .. }) if uuid == id(1)
     ));
 }
 

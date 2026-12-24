@@ -106,7 +106,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The result of every command that changes the board: `move_footprint`, `rotate_footprint`, `batch`, `undo` and `redo`.",
+  "description": "The result of every command that changes the board and has no result of its own: `move_footprint`, `rotate_footprint`, the moves, turns and flips of items, `batch`, `undo` and `redo`.",
   "properties": {
     "changed": {
       "description": "The top-level items that changed, with those whose net the change spread through copper. A change to a pad or field shows as its footprint.",

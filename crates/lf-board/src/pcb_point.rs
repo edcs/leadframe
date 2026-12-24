@@ -1,11 +1,11 @@
-// Ported from KiCad: pcbnew/pcb_point.h (PCB_POINT::Move), pcbnew/pcb_point.cpp (PCB_POINT, cmp_points, Flip) @ 717864d
+// Ported from KiCad: pcbnew/pcb_point.h (PCB_POINT::Move), pcbnew/pcb_point.cpp (PCB_POINT, cmp_points, Rotate, Mirror, Flip) @ 717864d
 // Deliberate differences: a point keeps only its library-frame position, which the file gives; the board-frame position `m_pos` KiCad caches is worked out from the footprint's transform when asked for.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use lf_geom::{FlipDirection, TransformTrs, Vector2I, mirror_point};
+use lf_geom::{EdaAngle, FlipDirection, TransformTrs, Vector2I, mirror_point};
 
 use crate::{Kiid, PcbLayerId};
 
@@ -54,6 +54,30 @@ impl Point {
     /// offset )`, where the position is the library position.
     pub(crate) fn move_by(&mut self, offset: Vector2I) {
         self.lib_pos = self.lib_pos + offset;
+    }
+
+    /// `PCB_POINT::Rotate` for a point that isn't in a footprint: the position turns about
+    /// `centre`.
+    pub fn rotate(&mut self, centre: Vector2I, angle: EdaAngle) {
+        self.lib_pos = self.lib_pos.rotate_about(centre, angle);
+    }
+
+    /// `PCB_POINT::Mirror` for a point that isn't in a footprint: the position mirrors about
+    /// `centre`; the layer stays.
+    pub fn mirror(&mut self, centre: Vector2I, direction: FlipDirection) {
+        self.lib_pos = mirror_point(self.lib_pos, centre, direction);
+    }
+
+    /// `PCB_POINT::Flip` for a point that isn't in a footprint: the position mirrors and the
+    /// point goes to the other side's layer.
+    pub fn flip(
+        &mut self,
+        centre: Vector2I,
+        direction: FlipDirection,
+        flip_layer: &impl Fn(PcbLayerId) -> PcbLayerId,
+    ) {
+        self.mirror(centre, direction);
+        self.layer = flip_layer(self.layer);
     }
 
     /// `PCB_POINT::Flip` inside a footprint: the library position mirrors about the axis

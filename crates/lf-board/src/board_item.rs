@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::Move), pcbnew/constraints/pcb_constraint.h (PCB_CONSTRAINT::Move), pcbnew/board_connected_item.h (BOARD_CONNECTED_ITEM::GetNetname, SetNet) @ 717864d
-// Deliberate differences: KiCad's BOARD_ITEM is a class hierarchy dispatched through virtual calls; here it is a closed enum over the item types a board file holds, and items refer to each other by ItemId rather than by pointer. A net is the name of the net an item is on, for the item types that are on one (`BOARD_CONNECTED_ITEM`). `BoardItem::move_by` is each type's `Move` for an item on the board; what an item reaches through other arena items (a footprint's children, a group's or generator's members) moves through `Board::move_items`.
+// Deliberate differences: KiCad's BOARD_ITEM is a class hierarchy dispatched through virtual calls; here it is a closed enum over the item types a board file holds, and items refer to each other by ItemId rather than by pointer. A net is the name of the net an item is on, for the item types that are on one (`BOARD_CONNECTED_ITEM`). `BoardItem::move_by` is each type's `Move` for an item on the board; what an item reaches through other arena items (a footprint's children, a group's or generator's members) moves through `Board::move_items`, and turns, flips and mirrors through `Board::rotate_items`, `flip_items` and `mirror_items`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lf_geom::Vector2I;
@@ -183,6 +183,34 @@ impl BoardItem {
         }
     }
 
+    /// The points a turn, flip or mirror of an item that isn't in a footprint could put out
+    /// of range: every point its `Move` shifts, and the other two corners of each rectangle
+    /// (a rectangle turned off the quarter turns becomes the polygon of its corners).
+    pub(crate) fn transformed_points(&self) -> Vec<Vector2I> {
+        let mut copy = self.clone();
+        let mut out = Vec::new();
+        copy.moved_points(&mut |p| out.push(*p));
+        let mut corners = |s: &Shape| {
+            if s.kind == crate::ShapeKind::Rectangle {
+                out.push(Vector2I::new(s.start.x, s.end.y));
+                out.push(Vector2I::new(s.end.x, s.start.y));
+            }
+        };
+        match self {
+            BoardItem::Shape(s) => corners(s),
+            BoardItem::TextBox(t) => corners(&t.shape),
+            BoardItem::Table(t) => t.cells.iter().for_each(|c| corners(&c.text_box.shape)),
+            BoardItem::DrillChart(c) => {
+                c.table
+                    .cells
+                    .iter()
+                    .for_each(|c| corners(&c.text_box.shape));
+            }
+            _ => {}
+        }
+        out
+    }
+
     /// `BOARD_ITEM::Move`: the type's own `Move`, for an item that isn't in a footprint.
     ///
     /// Private to the crate: outside it, items move through `Board::move_items`, and a drag
@@ -264,6 +292,62 @@ impl BoardItem {
             BoardItem::Zone(i) => i.set_net(net),
             _ => {}
         }
+    }
+
+    /// `m_isLocked`, the item's own lock as the file keeps it: `Some(false)` for a point or a
+    /// target, which the file keeps no lock for, and `None` for a constraint, a pad or a
+    /// footprint's child whose lock the file doesn't hold.
+    pub fn own_lock(&self) -> Option<bool> {
+        match self {
+            BoardItem::Track(t) => Some(t.locked),
+            BoardItem::Arc(a) => Some(a.track.locked),
+            BoardItem::Via(v) => Some(v.locked),
+            BoardItem::Shape(s) => Some(s.locked),
+            BoardItem::Text(t) => Some(t.locked),
+            BoardItem::Field(f) => Some(f.text.locked),
+            BoardItem::TextBox(tb) => Some(tb.locked),
+            BoardItem::Table(t) => Some(t.locked),
+            BoardItem::DrillChart(c) => Some(c.table.locked),
+            BoardItem::Footprint(fp) => Some(fp.locked),
+            BoardItem::Zone(z) => Some(z.locked),
+            BoardItem::Point(_) | BoardItem::Target(_) => Some(false),
+            BoardItem::Barcode(b) => Some(b.locked),
+            BoardItem::ReferenceImage(i) => Some(i.locked),
+            BoardItem::Dimension(d) => Some(d.text.locked),
+            BoardItem::Group(g) => Some(g.locked),
+            BoardItem::Generator(g) => Some(g.locked),
+            BoardItem::DrillMap(m) => Some(m.locked),
+            BoardItem::Pad(_) | BoardItem::Constraint(_) => None,
+        }
+    }
+
+    /// `SetLocked`. False, and no change, for an item the file keeps no lock for: a point, a
+    /// target, a pad or a constraint.
+    pub fn set_own_lock(&mut self, locked: bool) -> bool {
+        match self {
+            BoardItem::Track(t) => t.locked = locked,
+            BoardItem::Arc(a) => a.track.locked = locked,
+            BoardItem::Via(v) => v.locked = locked,
+            BoardItem::Shape(s) => s.locked = locked,
+            BoardItem::Text(t) => t.locked = locked,
+            BoardItem::Field(f) => f.text.locked = locked,
+            BoardItem::TextBox(tb) => tb.locked = locked,
+            BoardItem::Table(t) => t.locked = locked,
+            BoardItem::DrillChart(c) => c.table.locked = locked,
+            BoardItem::Footprint(fp) => fp.locked = locked,
+            BoardItem::Zone(z) => z.locked = locked,
+            BoardItem::Barcode(b) => b.locked = locked,
+            BoardItem::ReferenceImage(i) => i.locked = locked,
+            BoardItem::Dimension(d) => d.text.locked = locked,
+            BoardItem::Group(g) => g.locked = locked,
+            BoardItem::Generator(g) => g.locked = locked,
+            BoardItem::DrillMap(m) => m.locked = locked,
+            BoardItem::Point(_)
+            | BoardItem::Target(_)
+            | BoardItem::Pad(_)
+            | BoardItem::Constraint(_) => return false,
+        }
+        true
     }
 
     /// The head of each raw sub-node this item holds.

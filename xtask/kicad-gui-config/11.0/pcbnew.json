@@ -1,0 +1,27 @@
+{
+  "editing": {
+    "magnetic_all_layers": false,
+    "magnetic_graphics": false,
+    "magnetic_pads": 0,
+    "magnetic_tracks": 0,
+    "rotation_angle": 900
+  },
+  "meta": {
+    "version": 5
+  },
+  "window": {
+    "grid": {
+      "fast_grid_1": 0,
+      "fast_grid_2": 0,
+      "last_size": 0,
+      "overrides_enabled": false,
+      "sizes": [
+        {
+          "name": "",
+          "x": "0.1 mm",
+          "y": "0.1 mm"
+        }
+      ]
+    }
+  }
+}

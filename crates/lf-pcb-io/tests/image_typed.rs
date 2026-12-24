@@ -110,13 +110,15 @@ fn flipping_an_image_flips_its_layer_and_keeps_its_position() {
         })
         .unwrap();
     let (layer, pos) = (image.layer, image.pos);
+    let pixels = lf_board::bitmap_mirror::Bitmap::read(&image.data).unwrap();
     for direction in [FlipDirection::LeftRight, FlipDirection::TopBottom] {
-        image.flip(pos, direction, &flip_layer);
+        image.flip(pos, direction, &flip_layer).unwrap();
         assert_eq!(image.layer, flip_layer(layer));
         assert_eq!(image.pos, pos);
-        image.flip(pos, direction, &flip_layer);
+        image.flip(pos, direction, &flip_layer).unwrap();
         assert_eq!(image.layer, layer);
         assert_eq!(image.pos, pos);
+        assert_eq!(image.pixels.as_deref(), Some(&pixels));
     }
 }
 
