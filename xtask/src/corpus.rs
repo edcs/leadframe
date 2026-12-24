@@ -152,14 +152,70 @@ pub fn run_oracle(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks the installed oracle package is the one the corpus baselines were made with, or with
-/// `--record`, records the installed one.
+/// The footprint library pin recorded in `corpus/oracle.toml`, as the two keys it holds.
+#[derive(serde::Deserialize)]
+struct RecordedFootprints {
+    footprints_commit: Option<String>,
+    footprints_sha256: Option<String>,
+}
+
+/// Why `corpus/oracle.toml` and `lf_library::FOOTPRINTS_PIN` disagree on the footprint library,
+/// with how to bring them together; `None` when they agree.
+pub fn footprints_pin_mismatch(root: &Path) -> Option<String> {
+    let pin = lf_library::FOOTPRINTS_PIN;
+    let path = oracle::recorded_path(root);
+    let recorded = std::fs::read_to_string(&path)
+        .map_err(|e| format!("reading {path:?}: {e}"))
+        .and_then(|text| {
+            toml::from_str::<RecordedFootprints>(&text)
+                .map_err(|e| format!("parsing {path:?}: {e}"))
+        });
+    let recorded = match recorded {
+        Ok(recorded) => recorded,
+        Err(e) => return Some(e),
+    };
+    let fix = "Both name the kicad-footprints commit that goes with the pinned KiCad: change \
+               FOOTPRINTS_PIN in crates/lf-library/src/settings.rs and `cargo xtask oracle-check \
+               --record` together, as PORTING.md says.";
+    for (key, recorded, pinned) in [
+        ("footprints_commit", recorded.footprints_commit, pin.commit),
+        ("footprints_sha256", recorded.footprints_sha256, pin.sha256),
+    ] {
+        match recorded {
+            Some(recorded) if recorded == pinned => {}
+            Some(recorded) => {
+                return Some(format!(
+                    "{key} in corpus/oracle.toml is {recorded}, but FOOTPRINTS_PIN has {pinned}. {fix}"
+                ));
+            }
+            None => {
+                return Some(format!(
+                    "corpus/oracle.toml has no {key}; FOOTPRINTS_PIN has {pinned}. {fix}"
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Checks the installed oracle package is the one the corpus baselines were made with, and that
+/// the footprint library pin recorded with it is the one the code has, or with `--record`,
+/// records the installed package and the code's pin.
 pub fn check_oracle(root: &Path, record: bool) -> Result<(), String> {
+    if !record && let Some(why) = footprints_pin_mismatch(root) {
+        return Err(why);
+    }
     let installed = oracle::installed_package()?;
     if record {
+        let pin = lf_library::FOOTPRINTS_PIN;
         let path = oracle::recorded_path(root);
-        std::fs::write(&path, oracle::record_text(&installed))
-            .map_err(|e| format!("writing {path:?}: {e}"))?;
+        let text = format!(
+            "{}footprints_commit = \"{}\"\nfootprints_sha256 = \"{}\"\n",
+            oracle::record_text(&installed),
+            pin.commit,
+            pin.sha256
+        );
+        std::fs::write(&path, text).map_err(|e| format!("writing {path:?}: {e}"))?;
         println!("recorded {installed} in {path:?}");
         return Ok(());
     }
@@ -170,5 +226,50 @@ pub fn check_oracle(root: &Path, record: bool) -> Result<(), String> {
             println!("oracle {installed} matches the baselines");
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lf_conformance::scratch::scratch_dir;
+
+    fn root_with(oracle_toml: &str) -> lf_conformance::scratch::Scratch {
+        let root = scratch_dir("oracle-check");
+        std::fs::create_dir_all(root.join("corpus")).unwrap();
+        std::fs::write(root.join("corpus/oracle.toml"), oracle_toml).unwrap();
+        root
+    }
+
+    fn record(commit: &str, sha256: &str) -> String {
+        format!(
+            "package = \"kicad-nightly-x\"\nfootprints_commit = \"{commit}\"\nfootprints_sha256 = \"{sha256}\"\n"
+        )
+    }
+
+    #[test]
+    fn oracle_check_refuses_a_mismatched_footprints_pin() {
+        let pin = lf_library::FOOTPRINTS_PIN;
+        let root = root_with(&record("0000000", pin.sha256));
+        let why = check_oracle(&root, false).unwrap_err();
+        assert!(why.contains("footprints_commit"), "{why}");
+        assert!(why.contains("0000000") && why.contains(pin.commit), "{why}");
+
+        let root = root_with(&record(pin.commit, "ffff"));
+        let why = check_oracle(&root, false).unwrap_err();
+        assert!(why.contains("footprints_sha256"), "{why}");
+    }
+
+    #[test]
+    fn a_missing_footprints_pin_is_refused() {
+        let root = root_with("package = \"kicad-nightly-x\"\n");
+        let why = check_oracle(&root, false).unwrap_err();
+        assert!(why.contains("footprints_commit"), "{why}");
+    }
+
+    #[test]
+    fn the_committed_footprints_pin_matches_the_code() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        assert_eq!(footprints_pin_mismatch(root), None);
     }
 }

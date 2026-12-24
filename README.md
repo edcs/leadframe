@@ -187,6 +187,10 @@ cargo install --locked --path crates/lf-server
 
 The binary serves the web app from `web/dist` in this checkout. If you move or delete the checkout, pass `--web-dir` with the path to a built `web/dist`. The submodule holds KiCad's source and demo boards, which the quick start uses. It is large, so the first update takes a while.
 
+### Footprint libraries without KiCad
+
+If KiCad is installed, Leadframe reads its libraries and its global table, and never changes them. Once a library is fetched and no KiCad install is found, Leadframe reads its global table from the data directory instead of KiCad's settings, and still never writes KiCad's. On a machine without KiCad, `leadframe libraries fetch` downloads KiCad's footprint library at the commit that goes with the KiCad version Leadframe is checked against, and checks it against a pinned SHA-256. It unpacks the `.pretty` folders into `footprints/<commit>` in Leadframe's data directory, and writes a global `fp-lib-table` beside it with one `KiCad` row per folder. The data directory is `$LEADFRAME_DATA_DIR`, else `$XDG_DATA_HOME/leadframe` or `~/.local/share/leadframe` on Linux, and `~/Library/Application Support/leadframe` on a Mac. The command prints the folder it filled. A second run does nothing, and leaves the table as it is. `--force` downloads again and replaces the copy, and keeps the rows of the table that don't point into it, such as ones you added. A fetch that fails leaves nothing behind.
+
 ## Quick start
 
 Copy one of KiCad's demo projects out of the submodule, so your edits don't touch it, and serve the copy:

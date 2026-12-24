@@ -1,12 +1,15 @@
 // Ported from KiCad: common/libraries/library_manager.cpp (LIBRARY_MANAGER::DefaultGlobalTablePath, LIBRARY_MANAGER::StockTablePath, LIBRARY_MANAGER::CreateGlobalTable, LIBRARY_MANAGER::loadTables, LIBRARY_MANAGER::loadNestedTables, LIBRARY_MANAGER::Rows), common/libraries/library_table.cpp (LIBRARY_TABLE::LIBRARY_TABLE(wxFileName)), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (the "Footprint library '%s' not found." message) @ 717864d
-// Deliberate differences: tables are read each time rows are asked for rather than held in a manager, so a change on disk shows at once; a missing global table is read as the first-run table `CreateGlobalTable` would write (one `Table` row named KiCad pointing at the stock table) without writing it; the traversal of nested tables and the merge of global and project rows are one pass, with KiCad's seen-set and its replace-in-place order; a table that can't be read or is referenced twice is listed as a row that doesn't load, where KiCad leaves it out; a nested table named by a disabled row is read for the seen-set and not listed, as in KiCad; rows of a type other than `KiCad` are listed as not loadable; `${PROJECTNAME}` and the date variables of `PROJECT::TextVarResolver` are not defined, only the board's text variables and `KIPRJMOD`.
+// Deliberate differences: tables are read each time rows are asked for rather than held in a manager, so a change on disk shows at once; a missing global table is read as the first-run table `CreateGlobalTable` would write (one `Table` row named KiCad pointing at the stock table) without writing it; the traversal of nested tables and the merge of global and project rows are one pass, with KiCad's seen-set and its replace-in-place order; a table that can't be read or is referenced twice is listed as a row that doesn't load, where KiCad leaves it out; a nested table named by a disabled row is read for the seen-set and not listed, as in KiCad; rows of a type other than `KiCad` are listed as not loadable; `${PROJECTNAME}` and the date variables of `PROJECT::TextVarResolver` are not defined, only the board's text variables and `KIPRJMOD`; `LibraryConfig::from_variables` falls back to the library `leadframe libraries fetch` unpacked into Leadframe's data directory when KiCad isn't installed, which KiCad has no counterpart for.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::env::{expand, versioned_env_var_name};
-use crate::settings::{environment_vars, install_under, kicad_cli_prefixes, user_settings_path};
+use crate::settings::{
+    data_dir_in, environment_vars, fetched_footprints_dir, install_under, kicad_cli_prefixes,
+    user_settings_path,
+};
 use crate::table::{LibraryTable, TableRow, parse_table};
 
 /// The name of a footprint library table file.
@@ -31,7 +34,14 @@ impl LibraryConfig {
     /// The config of this machine: the settings directory as KiCad finds it, and the install by
     /// `KICAD11_FOOTPRINT_DIR`, then the kicad-cli on `PATH`.
     pub fn from_environment() -> LibraryConfig {
-        let env: BTreeMap<String, String> = std::env::vars().collect();
+        LibraryConfig::from_variables(std::env::vars().collect())
+    }
+
+    /// [`from_environment`](Self::from_environment) for a map of variables. When KiCad's install
+    /// isn't found and `leadframe libraries fetch` has unpacked the pinned library, the config
+    /// points at Leadframe's data directory instead: the fetched folders are the install, and the
+    /// global table is the one the fetch wrote there.
+    pub fn from_variables(env: BTreeMap<String, String>) -> LibraryConfig {
         let settings_dir = user_settings_path(&env);
 
         let footprint_var = versioned_env_var_name("FOOTPRINT_DIR");
@@ -53,6 +63,20 @@ impl LibraryConfig {
             if let Some((footprints, template)) = installed {
                 install_footprint_dir.get_or_insert(footprints);
                 template_dir.get_or_insert(template);
+            }
+        }
+
+        if install_footprint_dir.is_none()
+            && let Some(data) = data_dir_in(&env)
+        {
+            let fetched = fetched_footprints_dir(&data);
+            if fetched.is_dir() {
+                return LibraryConfig {
+                    settings_dir: Some(data),
+                    install_footprint_dir: Some(fetched),
+                    template_dir,
+                    env,
+                };
             }
         }
 

@@ -54,6 +54,23 @@ enum Commands {
         #[arg(long, default_value = "http://127.0.0.1:4310/mcp")]
         url: String,
     },
+    /// Work with footprint libraries.
+    Libraries {
+        #[command(subcommand)]
+        action: LibrariesCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum LibrariesCommand {
+    /// Download KiCad's footprint library at the pinned commit into Leadframe's data directory,
+    /// and write a global library table that points at it, for a machine without KiCad. KiCad's
+    /// own settings are never changed.
+    Fetch {
+        /// Download again, replacing a copy that is already there.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -82,6 +99,9 @@ fn main() -> ExitCode {
             allow_hosts,
             preload_libraries: true,
         })),
+        Commands::Libraries {
+            action: LibrariesCommand::Fetch { force },
+        } => fetch_libraries(force),
         Commands::Mcp { url } => runtime.block_on(async {
             let input = tokio::io::BufReader::new(tokio::io::stdin());
             match lf_server::bridge::relay(&url, input, tokio::io::stdout()).await {
@@ -118,4 +138,32 @@ async fn serve(config: Config) -> ExitCode {
     println!("Stopping.");
     server.shutdown().await;
     ExitCode::SUCCESS
+}
+
+fn fetch_libraries(force: bool) -> ExitCode {
+    let data_dir = lf_library::data_dir();
+    match lf_server::fetch::fetch_pinned(&data_dir, force) {
+        Ok(fetched) => {
+            let verb = match fetched {
+                lf_server::fetch::Fetched::Downloaded { .. } => "Fetched",
+                lf_server::fetch::Fetched::AlreadyThere { .. } => {
+                    "Already fetched (use --force to download again)"
+                }
+            };
+            println!(
+                "{verb}: {} libraries in {}",
+                fetched.libraries(),
+                fetched.footprints().display()
+            );
+            println!(
+                "Global library table: {}",
+                data_dir.join(lf_library::TABLE_FILE_NAME).display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("leadframe libraries fetch: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }

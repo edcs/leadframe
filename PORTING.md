@@ -76,4 +76,6 @@ Move the pin on purpose, in a change of its own:
 4. Record the format changes the new pin brings in the pull request.
 5. Refresh the oracle outputs and run the conformance suite.
 
+The footprint library pin moves with it: `FOOTPRINTS_PIN` in `crates/lf-library/src/settings.rs` and `footprints_commit` and `footprints_sha256` in `corpus/oracle.toml` name the `kicad-footprints` commit whose `.pretty` folders match the new KiCad package. Find it by comparing a clone's `.kicad_mod` files with the package's `footprints` folder, download that commit's GitLab archive to get its SHA-256, and run `cargo xtask oracle-check --record`. `cargo xtask oracle-check` refuses a pin that disagrees with the code.
+
 When KiCad 11 is tagged, move the pin to the `11.0` tag.

@@ -13,6 +13,7 @@
 
 pub mod boards;
 pub mod bridge;
+pub mod fetch;
 pub mod guard;
 pub mod mcp;
 pub mod mcp_groups;
