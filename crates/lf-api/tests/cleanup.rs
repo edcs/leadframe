@@ -344,7 +344,8 @@ fn merging_lengthens_one_track_and_deletes_the_other() {
     assert!(board(&ws) == &before, "undo didn't restore the board");
 }
 
-/// Every option at once, as the hand check runs it: one revision, and undo puts the board back.
+/// Every option at once, as the `cleanup` edit pair runs it: one revision, and undo puts the
+/// board back.
 #[test]
 fn every_option_cleans_in_one_step_and_undo_restores() {
     let mut ws = qa("every-option", "issue8883");

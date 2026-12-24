@@ -1,0 +1,49 @@
+# R21 and the track from its pad, as Leadframe copies them (`copy-demo-footprint-track` shows the
+# text is KiCad's own), pasted into the same board by the board editor's Paste (Ctrl+V), placed
+# with a click, then put at (150, 60) from the grid origin with Position Relative To (Shift+P).
+# R21, the paste's anchor, lands at (150, 60). Both sides keep the reference, so the board has
+# two R21s, and the pasted track keeps its net.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+clipboard = "../copy-demo-footprint-track/copy.txt"
+
+[[kicad]]
+key = "ctrl+v"
+
+[[kicad]]
+click_canvas = [0.5, 0.5]
+
+[[kicad]]
+key = "shift+p"
+
+[[kicad]]
+window = "Position Relative"
+
+[[kicad]]
+check = "Use polar coordinates"
+value = false
+
+[[kicad]]
+click = "Use Grid Origin"
+
+[[kicad]]
+fill = "Offset X:"
+text = "150"
+
+[[kicad]]
+fill = "Offset Y:"
+text = "60"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "paste"
+text = { file = "../copy-demo-footprint-track/copy.txt" }
+x = -8.115
+y = -42.235
+references = "keep"

@@ -1,0 +1,36 @@
+# R20 and R21 moved by the board editor's Move Exactly dialog (Shift+M): X 2.54 mm, Y -1.27 mm,
+# no rotation.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = ["00000000-0000-0000-0000-00005a22acd3", "00000000-0000-0000-0000-00005a22acbd"]
+
+[[kicad]]
+key = "shift+m"
+
+[[kicad]]
+window = "Move Item"
+
+[[kicad]]
+fill = "Move X:"
+text = "2.54"
+
+[[kicad]]
+fill = "Move Y:"
+text = "-1.27"
+
+[[kicad]]
+fill = "Rotate:"
+text = "0"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "move_items"
+ids = ["R20", "R21"]
+dx = 2.54
+dy = -1.27

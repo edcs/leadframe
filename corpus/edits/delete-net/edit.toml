@@ -1,0 +1,30 @@
+# Net-(R1-Pad2) deleted in the board editor's net inspector (right click > Delete Selected Net).
+# KiCad asks "Net 'Net-(R1-Pad2)' is in use.  Delete anyway?", answered Yes. Pad 2 of R1 and of
+# R2 and the net's two tracks are on no net after, and nothing else changes; the board has no
+# zones to go stale.
+source = "vendor/kicad/qa/data/pcbnew/creepage/creepage.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+menu = ["View", "Panels", "Net Inspector"]
+
+[[kicad]]
+click = "Net-(R1-Pad2)"
+role = "table cell"
+
+[[kicad]]
+click = "Net-(R1-Pad2)"
+role = "table cell"
+button = "right"
+
+[[kicad]]
+click = "Delete Selected Net"
+
+[[kicad]]
+click = "Yes"
+
+[[leadframe]]
+command = "delete_net"
+net = "Net-(R1-Pad2)"

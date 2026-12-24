@@ -1,0 +1,79 @@
+# The board editor's Edit Text & Graphics Properties dialog, on everything, sets every text and
+# graphic to the project's layer and dimension defaults: the silk lines go from 0.12 to 0.1 mm
+# and the references' thickness from 0.15 to 0.1 mm; the `${REFERENCE}` texts and the datasheet
+# fields take the fab size, 1 mm, and thickness, 0.15 mm. The board text keeps its bold, which the
+# defaults don't set.
+source = "vendor/kicad/qa/data/pcbnew/orientation_drc.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+menu = ["Edit", "Edit Text & Graphics Properties..."]
+
+[[kicad]]
+window = "Edit Text and Graphic Properties"
+
+[[kicad]]
+check = "Reference designators"
+value = true
+
+[[kicad]]
+check = "PCB graphic items"
+value = true
+
+[[kicad]]
+check = "Values"
+value = true
+
+[[kicad]]
+check = "PCB text items"
+value = true
+
+[[kicad]]
+check = "Other footprint fields"
+value = true
+
+[[kicad]]
+check = "PCB dimensions"
+value = true
+
+[[kicad]]
+check = "Footprint graphic items"
+value = true
+
+[[kicad]]
+check = "Footprint text items"
+value = true
+
+[[kicad]]
+check = "Footprint dimensions"
+value = true
+
+[[kicad]]
+check = "By layer:"
+value = false
+
+[[kicad]]
+check = "By parent reference designator:"
+value = false
+
+[[kicad]]
+check = "By parent footprint library link:"
+value = false
+
+[[kicad]]
+check = "Selected items only"
+value = false
+
+# The label reads so once the dimension boxes are ticked.
+[[kicad]]
+check = "Set to layer and dimension default values:"
+value = true
+
+[[kicad]]
+click = "Apply and Close"
+
+[[leadframe]]
+command = "edit_text_and_graphics"
+set = "layer_defaults"

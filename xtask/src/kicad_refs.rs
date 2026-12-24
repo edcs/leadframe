@@ -74,12 +74,14 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         let made = make_pair(root, name, &dir).with_context(|| format!("pair {name}"))?;
         if check {
             let project = made.project.iter().map(|p| ("before.kicad_pro", p));
+            let tables = made.tables.iter().map(|(f, t)| (f.as_str(), t));
             for (file, text) in [
                 ("before.kicad_pcb", &made.before),
                 (made.after_file, &made.after),
             ]
             .into_iter()
             .chain(project)
+            .chain(tables)
             {
                 let path = dir.join(file);
                 let committed = fs::read_to_string(&path).unwrap_or_default();
@@ -100,6 +102,9 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         } else {
             fs::write(dir.join("before.kicad_pcb"), &made.before)?;
             fs::write(dir.join(made.after_file), &made.after)?;
+            for (file, text) in &made.tables {
+                fs::write(dir.join(file), text)?;
+            }
             match &made.project {
                 Some(project) => fs::write(dir.join("before.kicad_pro"), project)?,
                 // Without `project = true` the replay must not find an old one.
@@ -126,6 +131,8 @@ struct Made {
     after_file: &'static str,
     /// With `project = true`, the source's project, which the replay opens with `before`.
     project: Option<String>,
+    /// The files `save_table` steps write, by name.
+    tables: Vec<(String, String)>,
     version: String,
 }
 
@@ -142,7 +149,7 @@ struct Edit {
 /// A KiCad with the source board open.
 enum Session {
     Headless(KicadApi),
-    Gui(KicadGui),
+    Gui(Box<KicadGui>),
 }
 
 impl Session {
@@ -217,7 +224,7 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
 
     let mut session = match edit.driver {
         Driver::Headless => Session::Headless(KicadApi::start(&board)?),
-        Driver::Gui => Session::Gui(KicadGui::start(&board)?),
+        Driver::Gui => Session::Gui(Box::new(KicadGui::start(&board)?)),
     };
     let api = session.api();
     let docs = api.request(&json!({
@@ -262,13 +269,16 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         }
     }
 
+    let mut tables = Vec::new();
     for (at, step) in edit.steps.iter().enumerate() {
-        let key_follows = edit
-            .steps
-            .get(at + 1)
-            .is_some_and(|next| matches!(Step::of(next), Ok(Step::Key(_))));
+        let input_follows = edit.steps.get(at + 1).is_some_and(|next| {
+            Step::of(next).is_ok_and(|s| s.is_editor_input() && !matches!(s, Step::Action(_)))
+        });
         match (Step::of(step)?, &mut session) {
             (Step::Request(request), session) => {
+                if let Session::Gui(gui) = session {
+                    gui.settle()?;
+                }
                 let api = session.api();
                 let request = expand(api, &document, request)?;
                 api.request(&request)?;
@@ -277,10 +287,44 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
                 let ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
                 gui.select(&ids)?;
             }
-            (Step::Action(name), Session::Gui(gui)) => gui.run_action(name, key_follows)?,
-            (Step::Key(keysym), Session::Gui(gui)) => gui.press_key(keysym)?,
+            (Step::Action(name), Session::Gui(gui)) => gui.run_action(name, input_follows)?,
+            (Step::Key(combo), Session::Gui(gui)) => gui.press_key(combo)?,
+            (Step::Type(text), Session::Gui(gui)) => gui.type_text(text)?,
+            (Step::Window(title), Session::Gui(gui)) => gui.wait_window(title)?,
+            (Step::Click { name, role, right }, Session::Gui(gui)) => {
+                gui.click(name, role, right)?
+            }
+            (Step::ClickAfter { label, role }, Session::Gui(gui)) => {
+                gui.click_after(label, role)?
+            }
+            (Step::ClickCanvas { x, y, right }, Session::Gui(gui)) => {
+                // Input just before, such as Ctrl+V, starts a tool for the click to end.
+                let after_input = at.checked_sub(1).is_some_and(|before| {
+                    Step::of(&edit.steps[before]).is_ok_and(|s| {
+                        s.is_editor_input() && !matches!(s, Step::ClickCanvas { .. })
+                    })
+                });
+                gui.click_canvas(x, y, right, after_input)?
+            }
+            (Step::Fill { label, text }, Session::Gui(gui)) => gui.fill(label, text)?,
+            (Step::Check { name, value }, Session::Gui(gui)) => gui.check(name, value)?,
+            (Step::Choose { label, item }, Session::Gui(gui)) => gui.choose(label, item)?,
+            (Step::Menu(path), Session::Gui(gui)) => gui.menu(&path)?,
+            (Step::Clipboard(file), Session::Gui(gui)) => {
+                let path = dir.join(file);
+                let text = fs::read_to_string(&path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                gui.set_clipboard(&text)?;
+            }
+            (Step::SaveTable { label, file }, Session::Gui(gui)) => {
+                let cells = gui.table(label)?;
+                tables.push((file.to_string(), cells.join("\n") + "\n"));
+            }
             (_, Session::Headless(_)) => bail!("the headless server can't run {step}"),
         }
+    }
+    if let Session::Gui(gui) = &mut session {
+        gui.settle()?;
     }
     let api = session.api();
     let (after, after_file) = match edit.compare {
@@ -304,6 +348,7 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         after,
         after_file,
         project: project_text,
+        tables,
         version: api.version().to_string(),
     })
 }

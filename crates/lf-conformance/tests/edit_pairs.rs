@@ -53,8 +53,9 @@ fn a_wrong_after_fails() {
     );
 }
 
-/// The GUI pairs that edit the board but name no `action` step: a GUI pair exists to run one of
-/// the board editor's actions, which the headless server refuses.
+/// The GUI pairs that edit the board but give the editor no action or input of its own (a key,
+/// a click, a menu): a GUI pair exists to edit through the board editor, which the headless
+/// server can't.
 fn without_actions(pairs: &[EditPair]) -> Vec<String> {
     pairs
         .iter()
@@ -62,14 +63,14 @@ fn without_actions(pairs: &[EditPair]) -> Vec<String> {
         .filter(|p| {
             !p.kicad
                 .iter()
-                .any(|step| matches!(Step::of(step), Ok(Step::Action(_))))
+                .any(|step| Step::of(step).is_ok_and(|s| s.is_editor_input()))
         })
         .map(|p| p.name.clone())
         .collect()
 }
 
 #[test]
-fn gui_pairs_name_their_actions() {
+fn gui_pairs_edit_through_the_editor() {
     let corpus = workspace_root().join("corpus");
     let pairs = load_pairs(&corpus).expect("corpus/edits");
     assert!(
@@ -79,7 +80,7 @@ fn gui_pairs_name_their_actions() {
     let missing = without_actions(&pairs);
     assert!(
         missing.is_empty(),
-        "GUI pair(s) with no `action` step: {missing:?}"
+        "GUI pair(s) with no action or input step: {missing:?}"
     );
 
     // The check itself: a GUI pair that only selects is caught.
@@ -89,6 +90,143 @@ fn gui_pairs_name_their_actions() {
         .cloned()
         .unwrap();
     pair.kicad
-        .retain(|step| !matches!(Step::of(step), Ok(Step::Action(_))));
+        .retain(|step| !Step::of(step).is_ok_and(|s| s.is_editor_input()));
     assert_eq!(without_actions(&[pair.clone()]), [pair.name]);
+}
+
+/// Remove Unused Pads' "Restore All Layers" gives back the board as it was before the removal:
+/// `remove-unused-pads-restore` starts from `remove-unused-pads`' after, and KiCad saves it as
+/// that pair's before.
+#[test]
+fn restoring_unused_pad_layers_gives_the_board_back() {
+    let edits = workspace_root().join("corpus/edits");
+    let read = |path: &str| {
+        std::fs::read_to_string(edits.join(path)).unwrap_or_else(|e| panic!("reading {path}: {e}"))
+    };
+    assert!(
+        read("remove-unused-pads-restore/after.kicad_pcb")
+            == read("remove-unused-pads/before.kicad_pcb"),
+        "restoring the layers doesn't give back the board as it was"
+    );
+}
+
+/// The re-save that sorts renamed new items refuses a board the reader rewrites: a text at a
+/// negative angle, which the reader turns to 0-360, would otherwise match KiCad's save of the
+/// normalised angle.
+#[test]
+fn the_resort_refuses_a_save_the_reader_rewrites() {
+    let path = workspace_root().join("corpus/edits/add-text/before.kicad_pcb");
+    let board = std::fs::read_to_string(&path).unwrap();
+    assert!(lf_conformance::edits::resort(&board).is_ok());
+    let turned = board.replacen("(at 81.5 55.5 0)", "(at 81.5 55.5 -90)", 1);
+    assert!(
+        turned != board,
+        "the text to turn isn't in add-text's board"
+    );
+    let refused = lf_conformance::edits::resort(&turned).unwrap_err();
+    assert!(refused.contains("more than the order"), "{refused}");
+}
+
+/// What the board editor's change lists call an item (`GetItemDescription`): a straight track
+/// as `Track [<net>] on <layer>, length <mm> mm`, a via as `Via [<net>] on <top> - <bottom>`.
+fn described(board: &lf_board::Board, id: &str) -> String {
+    use lf_board::BoardItem;
+    let key = lf_board::Kiid::parse(id).unwrap_or_else(|| panic!("{id} isn't a UUID"));
+    let net = |net: &Option<String>| net.clone().unwrap_or_else(|| "<no net>".to_string());
+    match board.item(&key) {
+        Some(BoardItem::Track(track)) => {
+            let (dx, dy) = (
+                f64::from(track.end.x - track.start.x),
+                f64::from(track.end.y - track.start.y),
+            );
+            format!(
+                "Track [{}] on {}, length {:.4} mm",
+                net(&track.net),
+                board.layers.layer_name(track.layer),
+                dx.hypot(dy) / 1e6
+            )
+        }
+        Some(BoardItem::Via(via)) => {
+            let (top, bottom) = via.layer_pair();
+            format!(
+                "Via [{}] on {} - {}",
+                net(&via.net),
+                board.layers.layer_name(top),
+                board.layers.layer_name(bottom)
+            )
+        }
+        other => panic!("{id} is {other:?}, which this test doesn't describe"),
+    }
+}
+
+/// The Cleanup Tracks & Vias dialog's "Changes to be applied" list, as `cleanup` saved it from
+/// KiCad (`changes.txt`), is the dry run's `items`: the same reasons, in the same order, each
+/// naming the item Leadframe names. A merge lists the track that stays and then the one it takes
+/// in, which Leadframe's item doesn't name: that line must be a track on the same net and layer.
+#[test]
+fn cleanup_lists_the_changes_kicad_lists() {
+    let dir = workspace_root().join("corpus/edits/cleanup");
+    let listed = std::fs::read_to_string(dir.join("changes.txt")).expect("cleanup/changes.txt");
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in listed.lines() {
+        if line.starts_with("Track ") || line.starts_with("Via ") {
+            groups
+                .last_mut()
+                .expect("an item before any reason")
+                .1
+                .push(line);
+        } else {
+            groups.push((line, Vec::new()));
+        }
+    }
+
+    let mut workspace = lf_api::Workspace::new(&dir);
+    let mut result = serde_json::Value::Null;
+    for command in [
+        serde_json::json!({"command": "open_board", "path": "before.kicad_pcb"}),
+        serde_json::json!({
+            "command": "cleanup_tracks_and_vias",
+            "delete_tracks_in_pads": true,
+            "dry_run": true,
+        }),
+    ] {
+        (result, _) = workspace
+            .execute(
+                serde_json::from_value(command).unwrap(),
+                lf_commit::Origin::Server,
+            )
+            .unwrap();
+    }
+    let board = &workspace.documents()[0].board;
+    let items = result["items"].as_array().expect("the dry run's items");
+    assert_eq!(
+        groups.len(),
+        items.len(),
+        "KiCad lists {} changes",
+        groups.len()
+    );
+    let without_length = |line: &str| line.split(", length").next().unwrap().to_string();
+    for (at, ((reason, lines), item)) in groups.iter().zip(items).enumerate() {
+        assert_eq!(*reason, item["reason"], "change {at}");
+        let ours = described(board, item["id"].as_str().unwrap());
+        assert_eq!(
+            lines.first().copied(),
+            Some(ours.as_str()),
+            "change {at} ({reason})"
+        );
+        if *reason == "Merge co-linear tracks" {
+            assert_eq!(
+                lines.len(),
+                2,
+                "change {at}: a merge names two tracks: {lines:?}"
+            );
+            assert_eq!(
+                without_length(lines[1]),
+                without_length(&ours),
+                "change {at}"
+            );
+        } else {
+            assert_eq!(lines.len(), 1, "change {at} names one item: {lines:?}");
+        }
+    }
 }

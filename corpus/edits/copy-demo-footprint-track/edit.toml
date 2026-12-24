@@ -1,0 +1,16 @@
+# R21 and the F.Cu track from its pad copied together: the text the paste pairs put on the
+# clipboard, `paste-leadframe-copy` and `paste-special`, and the same as Leadframe copies.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "copy"
+new_ids = "none"
+
+[[kicad]]
+select = ["00000000-0000-0000-0000-00005a22acbd", "00000000-0000-0000-0000-000054033055"]
+
+[[leadframe]]
+command = "copy_items"
+ids = ["R21", "00000000-0000-0000-0000-000054033055"]
+x = 0.0
+y = 0.0

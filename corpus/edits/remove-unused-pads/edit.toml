@@ -1,0 +1,41 @@
+# The board editor's Remove Unused Pads dialog on vias and pads, keeping outside layers. U1's 40
+# through-hole pads go from `(remove_unused_layers no)` to `yes` and gain `(keep_end_layers yes)`
+# and `(zone_layer_connections)`; the two through vias gain all three. The blind via from F.Cu to
+# In1.Cu spans one layer pair, so it stays as it was. `remove-unused-pads-restore` undoes it.
+#
+# The source is issue4257 as KiCad saves it (`source.kicad_pcb`), not the file itself: KiCad
+# writes that older file's layers without their user names, but writes them with the names once
+# it reads its own save, as Leadframe does, so the pair starts from a board KiCad saves unchanged.
+source = "corpus/edits/remove-unused-pads/source.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+menu = ["Tools", "Remove Unused Pads..."]
+
+[[kicad]]
+window = "Unused Pads"
+
+[[kicad]]
+check = "Vias"
+value = true
+
+[[kicad]]
+check = "Pads"
+value = true
+
+[[kicad]]
+check = "Selected only"
+value = false
+
+[[kicad]]
+check = "Keep outside layers"
+value = true
+
+[[kicad]]
+click = "Remove Unused Layers"
+
+[[leadframe]]
+command = "remove_unused_pads"
+mode = "keep_start_end"

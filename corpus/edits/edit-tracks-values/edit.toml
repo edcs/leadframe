@@ -1,0 +1,92 @@
+# The board editor's Edit Track & Via Properties dialog, filtered to the net SPI1_MOSI, sets its
+# tracks to 0.3 mm and its two vias to 0.8 mm with a 0.4 mm drill: sizes the project lists, as
+# the dialog offers only those. Nothing else changes.
+source = "vendor/kicad/qa/data/pcbnew/issue18878.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+menu = ["Edit", "Edit Track & Via Properties..."]
+
+[[kicad]]
+window = "Set Track and Via Properties"
+
+# Every kind of track and via, and only the filters below.
+[[kicad]]
+check = "Tracks"
+value = true
+
+[[kicad]]
+check = "Vias"
+value = true
+
+[[kicad]]
+check = "Through vias"
+value = true
+
+[[kicad]]
+check = "Microvias"
+value = true
+
+[[kicad]]
+check = "Blind vias"
+value = true
+
+[[kicad]]
+check = "Buried vias"
+value = true
+
+[[kicad]]
+check = "Filter items by net class:"
+value = false
+
+[[kicad]]
+check = "Filter items by layer:"
+value = false
+
+[[kicad]]
+check = "Filter tracks by width:"
+value = false
+
+[[kicad]]
+check = "Filter vias by diameter:"
+value = false
+
+[[kicad]]
+check = "Selected items only"
+value = false
+
+[[kicad]]
+click_after = "Filter items by net:"
+role = "panel"
+
+[[kicad]]
+type = "SPI1_MOSI"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+check = "Filter items by net:"
+value = true
+
+[[kicad]]
+check = "Set to specified values:"
+value = true
+
+[[kicad]]
+choose = "Track width:"
+item = "Track: 0.300 mm (11.81 mils)"
+
+[[kicad]]
+choose = "Via size:"
+item = "Via: 0.800 / 0.400 mm (31.50 / 15.75 mils)"
+
+[[kicad]]
+click = "Apply and Close"
+
+[[leadframe]]
+command = "edit_tracks_and_vias"
+filter = { net = "SPI1_MOSI" }
+set = { track_width = 0.3, via_size = 0.8, via_drill = 0.4 }
