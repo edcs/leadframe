@@ -422,6 +422,13 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     let mut ours = lf_pcb_io::save_board(board).map_err(|e| mismatch(format!("saving: {e}")))?;
     if pair.new_ids == NewIds::InOrder {
         ours = rename_new_ids(&before, &after, &ours_before, &ours).map_err(mismatch)?;
+        // The save sorts items such as tracks by UUID, so a new item sits among the others where
+        // its made-up UUID puts it. Read and saved again under KiCad's UUIDs, it sits where
+        // KiCad's save put it.
+        let board = lf_pcb_io::read_board(&ours)
+            .map_err(|e| mismatch(format!("reading the renamed save: {e}")))?;
+        ours = lf_pcb_io::save_board(&board)
+            .map_err(|e| mismatch(format!("saving the renamed board: {e}")))?;
     }
     match diff(&after, &ours) {
         Outcome::Fail {
