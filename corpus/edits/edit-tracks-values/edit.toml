@@ -12,6 +12,51 @@ menu = ["Edit", "Edit Track & Via Properties..."]
 [[kicad]]
 window = "Set Track and Via Properties"
 
+# Every kind of track and via, and only the filters below.
+[[kicad]]
+check = "Tracks"
+value = true
+
+[[kicad]]
+check = "Vias"
+value = true
+
+[[kicad]]
+check = "Through vias"
+value = true
+
+[[kicad]]
+check = "Microvias"
+value = true
+
+[[kicad]]
+check = "Blind vias"
+value = true
+
+[[kicad]]
+check = "Buried vias"
+value = true
+
+[[kicad]]
+check = "Filter items by net class:"
+value = false
+
+[[kicad]]
+check = "Filter items by layer:"
+value = false
+
+[[kicad]]
+check = "Filter tracks by width:"
+value = false
+
+[[kicad]]
+check = "Filter vias by diameter:"
+value = false
+
+[[kicad]]
+check = "Selected items only"
+value = false
+
 [[kicad]]
 click_after = "Filter items by net:"
 role = "panel"
