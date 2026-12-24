@@ -395,6 +395,14 @@ Reference edits in `corpus/edits/` are boards KiCad saved before and after an ed
 
 `cargo test -p lf-conformance --test random_edits` runs seeded random edits on three boards: adds, property changes, deletes, every edit action, paste, the board-wide tools, batches, undo and redo. Commands that the board refuses, such as an edit to a locked item, count as normal outcomes. After every step the connectivity engine and the query indices must equal ones built from scratch. Each board is then saved, and `kicad-cli pcb upgrade` must resave it without a warning and to the same bytes, or to the bytes Leadframe gives when it reads and writes its own save, where KiCad's load rewrites something its own edit left, such as a negative text angle. A board takes 300 commands, or the number in `RANDOM_EDITS`. The commands each board was sent are written to `target/tmp/random-edits/<board>/commands.jsonl`.
 
+The library round trip places every footprint of KiCad's library, one board per library, each footprint on a 25 mm grid of an empty two-layer board, and saves. `kicad-cli pcb upgrade` must resave each board without a warning and to the same bytes. The test lists the footprints KiCad's own load rewrites, each with its reason; for those, KiCad's resave must equal Leadframe's read and write of its save. It runs a kicad-cli per library, so it is ignored by default:
+
+```sh
+cargo test --release -j 8 -p lf-conformance --test library_roundtrip -- --ignored --test-threads=8
+```
+
+It reads the folder of `.pretty` folders `LEADFRAME_FOOTPRINT_DIR` names, such as `footprints/<commit>` from `leadframe libraries fetch`, or else the installed nightly's library, and skips with a message when there is neither. `LIBRARY_ROUNDTRIP_ONLY=Resistor_SMD,Package_SO` checks those libraries only. The reference edits that search or place footprints read the same library. The `Oracle` workflow's `libraries` job fetches the pinned library, cached by its commit, and runs both against it.
+
 The render check compares each layer as Leadframe draws it with KiCad's plot of it:
 
 ```sh

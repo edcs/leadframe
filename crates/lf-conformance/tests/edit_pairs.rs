@@ -54,11 +54,11 @@ fn a_wrong_after_fails() {
 }
 
 /// A search pair fails when KiCad's chooser lists the footprints in another order: here its
-/// first two swapped. Skipped where KiCad's stock library isn't installed, as the pair is.
+/// first two swapped. Skipped where there is no footprint library to read, as the pair is.
 #[test]
 fn a_wrong_search_order_fails() {
-    if !std::path::Path::new("/usr/share/kicad-nightly/footprints").is_dir() {
-        println!("skipped: KiCad's stock footprint library isn't installed");
+    if let Err(why) = lf_conformance::footprints::harness_libraries() {
+        println!("skipped: {why}");
         return;
     }
     let corpus = workspace_root().join("corpus");

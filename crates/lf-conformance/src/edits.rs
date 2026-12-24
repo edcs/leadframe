@@ -63,7 +63,8 @@ pub enum Compare {
     /// step's file), against the `items` of the last Leadframe command's result
     /// (`search_footprints`), by lib id in order. Leadframe reads the libraries the harness's
     /// KiCad reads: the global table of `xtask/kicad-gui-config`, with the stock library of the
-    /// installed `kicad-nightly`. Without that library the pair is skipped, with a message.
+    /// installed `kicad-nightly`, or the folder `LEADFRAME_FOOTPRINT_DIR` names. Without either
+    /// the pair is skipped, with a message.
     Search,
 }
 
@@ -487,13 +488,10 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
         .iter()
         .any(|c| c.get("command").and_then(Value::as_str) == Some("place_footprint"));
     if pair.compare == Compare::Search || places {
-        match harness_libraries() {
-            Some(libraries) => workspace.set_libraries(libraries),
-            None => {
-                println!(
-                    "{}: skipped: KiCad's stock footprint library isn't at {STOCK_FOOTPRINTS}",
-                    pair.name
-                );
+        match crate::footprints::harness_libraries() {
+            Ok(libraries) => workspace.set_libraries(libraries),
+            Err(why) => {
+                println!("{}: skipped: {why}", pair.name);
                 return Ok(());
             }
         }
@@ -552,29 +550,6 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
 
 /// The file a `compare = "search"` pair's `save_chooser` step writes.
 pub const SEARCH_RESULTS: &str = "results.txt";
-/// The stock footprint library and table of the `kicad-nightly` package the oracle pins.
-const STOCK_FOOTPRINTS: &str = "/usr/share/kicad-nightly/footprints";
-const STOCK_TEMPLATE: &str = "/usr/share/kicad-nightly/template";
-
-/// The libraries the GUI harness's KiCad reads: the global table of `xtask/kicad-gui-config`
-/// (one row naming the stock table), with the stock library as the install's. `None` when the
-/// stock library isn't installed here.
-fn harness_libraries() -> Option<std::sync::Arc<lf_library::Libraries>> {
-    let template = Path::new(STOCK_TEMPLATE);
-    if !Path::new(STOCK_FOOTPRINTS).is_dir() || !template.join("fp-lib-table").is_file() {
-        return None;
-    }
-    let settings = crate::manifest::workspace_root().join("xtask/kicad-gui-config/11.0");
-    Some(std::sync::Arc::new(lf_library::Libraries::new(
-        lf_library::LibraryConfig {
-            settings_dir: Some(settings),
-            install_footprint_dir: Some(STOCK_FOOTPRINTS.into()),
-            template_dir: Some(template.into()),
-            env: Default::default(),
-        },
-    )))
-}
-
 /// `command` with each table that is only `{ file = "<name>" }` replaced by the text of that
 /// file, a path from the pair's directory `dir`: a long text, such as what a paste is given,
 /// lives in a file of its own, which a `clipboard` step can share.
