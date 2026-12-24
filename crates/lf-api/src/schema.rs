@@ -15,10 +15,11 @@ use crate::error::ApiError;
 use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangeTrackLayerResult,
     ChangeTrackWidthResult, CleanupTracksAndViasResult, ConnectedList, CopyItemsResult,
-    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
-    FoundItems, GroupItemsResult, ItemDetail, Measured, MirrorItemsResult, Mutation, NetList,
-    OpenBoards, OutlineResult, PasteResult, PropertyList, RemoveUnusedPadsResult, RenderedPng,
-    Saved, SetPropertiesResult, UnconnectedList,
+    DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, ExchangeReport,
+    FootprintList, FootprintSearch, FoundItems, GroupItemsResult, ItemDetail, LibraryFootprint,
+    LibraryList, Measured, MirrorItemsResult, Mutation, NetList, OpenBoards, OutlineResult,
+    PasteResult, PlaceFootprintResult, PropertyList, RemoveUnusedPadsResult, RenderedPng, Saved,
+    SetPropertiesResult, UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -72,6 +73,12 @@ fn result_of(command: &str) -> Option<&'static str> {
         "describe_properties" => "property_list",
         "set_properties" => "set_properties_result",
         "add_items" => "add_items_result",
+        "list_libraries" => "library_list",
+        "get_library_footprint" => "library_footprint",
+        "search_footprints" => "footprint_search",
+        "place_footprint" => "place_footprint_result",
+        "exchange_footprints" => "exchange_report",
+        "set_library_table" => "library_list",
         _ => return None,
     })
 }
@@ -217,6 +224,14 @@ pub fn results() -> Vec<(&'static str, Value)> {
             schema_value::<SetPropertiesResult>(),
         ),
         ("add_items_result", schema_value::<AddItemsResult>()),
+        ("library_list", schema_value::<LibraryList>()),
+        ("library_footprint", schema_value::<LibraryFootprint>()),
+        ("footprint_search", schema_value::<FootprintSearch>()),
+        (
+            "place_footprint_result",
+            schema_value::<PlaceFootprintResult>(),
+        ),
+        ("exchange_report", schema_value::<ExchangeReport>()),
         ("mirror_items_result", schema_value::<MirrorItemsResult>()),
         (
             "duplicate_items_result",
@@ -356,7 +371,13 @@ mod tests {
                 "change_track_width",
                 "change_track_layer",
                 "rename_net",
-                "delete_net"
+                "delete_net",
+                "list_libraries",
+                "get_library_footprint",
+                "search_footprints",
+                "place_footprint",
+                "exchange_footprints",
+                "set_library_table"
             ]
         );
         for c in &commands {

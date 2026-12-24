@@ -18,6 +18,7 @@ fault-injection = ["lf-render/fault-injection"]
 axum = { version = "0.8.9", features = ["ws"] }
 clap = { version = "4.6.10", features = ["derive"] }
 base64 = "0.22.1"
+flate2 = "1.1.11"
 futures-util = "0.3.34"
 getrandom = "0.3.4"
 http-body-util = "0.1.5"
@@ -26,10 +27,13 @@ lf-api = { path = "../lf-api" }
 lf-board = { path = "../lf-board" }
 lf-commit = { path = "../lf-commit" }
 lf-geom = { path = "../lf-geom" }
+lf-library = { path = "../lf-library" }
 lf-pcb-io = { path = "../lf-pcb-io" }
 lf-render = { path = "../lf-render" }
 notify-debouncer-full = "0.8.0"
 png = "0.18.1"
+sha2 = "0.10.9"
+tar = "0.4"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "fs", "time", "io-std", "io-util"] }
@@ -37,6 +41,7 @@ tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["fs"] }
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 mimalloc = { version = "0.1.52", default-features = false }
 
 [dev-dependencies]

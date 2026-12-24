@@ -54,6 +54,23 @@ enum Commands {
         #[arg(long, default_value = "http://127.0.0.1:4310/mcp")]
         url: String,
     },
+    /// Work with footprint libraries.
+    Libraries {
+        #[command(subcommand)]
+        action: LibrariesCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum LibrariesCommand {
+    /// Download KiCad's footprint library at the pinned commit into Leadframe's data directory,
+    /// and write a global library table that points at it, for a machine without KiCad. KiCad's
+    /// own settings are never changed.
+    Fetch {
+        /// Download again, replacing a copy that is already there.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -80,7 +97,11 @@ fn main() -> ExitCode {
             bind,
             web_dist: web_dir,
             allow_hosts,
+            preload_libraries: true,
         })),
+        Commands::Libraries {
+            action: LibrariesCommand::Fetch { force },
+        } => fetch_libraries(force),
         Commands::Mcp { url } => runtime.block_on(async {
             let input = tokio::io::BufReader::new(tokio::io::stdin());
             match lf_server::bridge::relay(&url, input, tokio::io::stdout()).await {
@@ -109,6 +130,9 @@ async fn serve(config: Config) -> ExitCode {
             "listening on {addr}, which other machines can reach; the server has no accounts"
         );
     }
+    if let Some(notice) = lf_library::LibraryConfig::from_environment().notice {
+        tracing::warn!("{notice}");
+    }
     println!("Serving {} at http://{addr}/", root.display());
     println!("Press Ctrl-C to stop. Unsaved edits are lost when the server stops.");
     if let Err(e) = tokio::signal::ctrl_c().await {
@@ -117,4 +141,50 @@ async fn serve(config: Config) -> ExitCode {
     println!("Stopping.");
     server.shutdown().await;
     ExitCode::SUCCESS
+}
+
+fn fetch_libraries(force: bool) -> ExitCode {
+    let data_dir = lf_library::data_dir();
+    match lf_server::fetch::fetch_pinned(&data_dir, force) {
+        Ok(fetched) => {
+            let verb = match fetched {
+                lf_server::fetch::Fetched::Downloaded { .. } => "Fetched",
+                lf_server::fetch::Fetched::AlreadyThere { .. } => {
+                    "Already fetched (use --force to download again)"
+                }
+            };
+            println!(
+                "{verb}: {} libraries in {}",
+                fetched.libraries(),
+                fetched.footprints().display()
+            );
+            let config = lf_library::LibraryConfig::from_environment();
+            if config.settings_dir.as_deref() == Some(data_dir.as_path()) {
+                println!(
+                    "Global library table: {}",
+                    data_dir.join(lf_library::TABLE_FILE_NAME).display()
+                );
+                if let Some(kicad) = config.kicad_table_set_aside() {
+                    println!(
+                        "KiCad's install wasn't found, so its global table {} isn't read; it \
+                         was not changed. To use it again, set KICAD11_FOOTPRINT_DIR and \
+                         KICAD11_TEMPLATE_DIR to KiCad's footprints and template folders.",
+                        kicad.display()
+                    );
+                }
+            } else if let Some(install) = &config.install_footprint_dir {
+                println!(
+                    "KiCad's install was found ({}), so Leadframe reads KiCad's libraries and \
+                     global table, not this copy.",
+                    install.display()
+                );
+            }
+            println!("Restart a running Leadframe server to pick up the libraries.");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("leadframe libraries fetch: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }

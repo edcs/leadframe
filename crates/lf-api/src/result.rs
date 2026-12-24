@@ -16,6 +16,112 @@ pub use lf_inspect::{
     NetInfo, NetList, Property, UnconnectedEnd, UnconnectedItem, UnconnectedList,
 };
 
+/// Which table a library row came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryScope {
+    /// The user's global `fp-lib-table`, or a table nested in it.
+    Global,
+    /// The board's own `fp-lib-table`, or a table nested in it.
+    Project,
+}
+
+/// One footprint library, as `list_libraries` gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LibraryRow {
+    /// The library's nickname, the part of a library ID before the colon.
+    pub name: String,
+    pub scope: LibraryScope,
+    /// The row's type: `KiCad` for a `.pretty` folder, the only kind that loads. A nested table
+    /// that couldn't be read is `Table`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The URI as the table has it, with its variables.
+    pub uri: String,
+    pub description: String,
+    /// False for a row the table disables.
+    pub enabled: bool,
+    /// True for a row the table hides, or that sits in a nested table it hides. A hidden row
+    /// still loads.
+    pub hidden: bool,
+    /// True when the library's folder was found and Leadframe can read it.
+    pub loads: bool,
+    /// Why the row doesn't load, when it is enabled and doesn't: KiCad's words where it has
+    /// them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The result of `list_libraries`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LibraryList {
+    /// In KiCad's order.
+    pub libraries: Vec<LibraryRow>,
+    /// Something to tell the user about where the libraries come from, such as a fetched
+    /// library older than this Leadframe's pin and how to update it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
+/// One pad of a library footprint, where its file puts it: the footprint's own frame, in
+/// millimetres, Y down, with no board frame applied.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LibraryPad {
+    /// The pad's number; empty for a pad with none.
+    pub number: String,
+    /// `circle`, `rect`, `oval`, `trapezoid`, `roundrect`, `chamfered_rect` or `custom`.
+    pub shape: String,
+    /// `smd`, `thru_hole`, `connect`, `np_thru_hole` or `non_component`, as the footprint file says.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The result of `get_library_footprint`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LibraryFootprint {
+    /// The library's nickname and the footprint's name, `Library:Name`.
+    pub lib_id: String,
+    pub description: String,
+    pub keywords: String,
+    /// The pads that map to a schematic pin, as KiCad's footprint chooser counts them: on
+    /// copper, not a non-plated hole, and numbered as a pin is (`1`, `A1`, `A1_B12`). Pads
+    /// that share a number count once. `pads` lists every pad.
+    pub pad_count: usize,
+    /// The distinct numbers among the pads on copper.
+    pub unique_pad_count: usize,
+    /// The width and height of the courtyard's box, or of the footprint's pads and shapes
+    /// without its fields when it has no courtyard, in millimetres.
+    pub size: PointMm,
+    pub pads: Vec<LibraryPad>,
+    /// The `.kicad_mod` file's text as it is on disk.
+    pub sexpr: String,
+}
+
+/// One footprint `search_footprints` found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FootprintHit {
+    /// The library's nickname and the footprint's name, `Library:Name`.
+    pub lib_id: String,
+    pub description: String,
+    pub keywords: String,
+    /// The pads that map to a schematic pin, as `get_library_footprint` counts them.
+    pub pad_count: usize,
+}
+
+/// The result of `search_footprints`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FootprintSearch {
+    /// Best first, in the order KiCad's footprint chooser shows them: libraries by their best
+    /// footprint, then each library's footprints. At most `limit`.
+    pub items: Vec<FootprintHit>,
+    /// How many footprints matched, `limit` aside.
+    pub total: usize,
+    /// More footprints matched than `items` holds.
+    pub truncated: bool,
+}
+
 /// An open board. Returned by `open_board`, and listed by `list_open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BoardInfo {
@@ -431,6 +537,68 @@ pub struct DuplicateItemsResult {
     pub changed: Vec<ItemSummary>,
     /// The UUID of each copy, in the order the originals were named. A pad's footprint, a
     /// member of a group also named, or an item named twice gives one copy.
+    pub added: Vec<String>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
+/// What `exchange_footprints` did to one footprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExchangeStatus {
+    /// Replaced, and different from what it was.
+    Updated,
+    /// Replaced by a library footprint it already matched.
+    Unchanged,
+    /// Its library footprint wasn't found; it was left as it was.
+    NotFound,
+}
+
+/// The pads an update moves, adds or removes, compared in the library frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PadChanges {
+    pub moved: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// One footprint `exchange_footprints` took.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ExchangedFootprint {
+    /// The footprint's UUID, which the new footprint keeps.
+    pub id: String,
+    /// Its reference designator.
+    pub reference: String,
+    /// The library link it had.
+    pub from: String,
+    /// The library link it has now, or would have had.
+    pub to: String,
+    pub status: ExchangeStatus,
+    /// Whether it was shifted or turned to keep its pads in place.
+    pub shifted: bool,
+    /// In `"update"` mode, the pads the update moved, added or removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pads: Option<PadChanges>,
+}
+
+/// The result of `exchange_footprints`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ExchangeReport {
+    /// The footprints taken, the board's last first, as KiCad goes through them.
+    pub footprints: Vec<ExchangedFootprint>,
+    /// The board's revision afterwards: the same as before when nothing changed.
+    pub revision: u64,
+}
+
+/// The result of `place_footprint`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PlaceFootprintResult {
+    /// The board's revision afterwards.
+    pub revision: u64,
+    /// The top-level items that changed: the new footprint.
+    pub changed: Vec<ItemSummary>,
+    /// The new footprint's UUID.
     pub added: Vec<String>,
     /// The frame the coordinates are in, when the command was given one.
     #[serde(default, skip_serializing_if = "Option::is_none")]

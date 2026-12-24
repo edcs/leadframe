@@ -1,0 +1,95 @@
+{
+  "$defs": {
+    "LibraryRow": {
+      "description": "One footprint library, as `list_libraries` gives it.",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "enabled": {
+          "description": "False for a row the table disables.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why the row doesn't load, when it is enabled and doesn't: KiCad's words where it has them.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hidden": {
+          "description": "True for a row the table hides, or that sits in a nested table it hides. A hidden row still loads.",
+          "type": "boolean"
+        },
+        "loads": {
+          "description": "True when the library's folder was found and Leadframe can read it.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "The library's nickname, the part of a library ID before the colon.",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/LibraryScope"
+        },
+        "type": {
+          "description": "The row's type: `KiCad` for a `.pretty` folder, the only kind that loads. A nested table that couldn't be read is `Table`.",
+          "type": "string"
+        },
+        "uri": {
+          "description": "The URI as the table has it, with its variables.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "scope",
+        "type",
+        "uri",
+        "description",
+        "enabled",
+        "hidden",
+        "loads"
+      ],
+      "type": "object"
+    },
+    "LibraryScope": {
+      "description": "Which table a library row came from.",
+      "oneOf": [
+        {
+          "const": "global",
+          "description": "The user's global `fp-lib-table`, or a table nested in it.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "The board's own `fp-lib-table`, or a table nested in it.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `list_libraries`.",
+  "properties": {
+    "libraries": {
+      "description": "In KiCad's order.",
+      "items": {
+        "$ref": "#/$defs/LibraryRow"
+      },
+      "type": "array"
+    },
+    "notice": {
+      "description": "Something to tell the user about where the libraries come from, such as a fetched library older than this Leadframe's pin and how to update it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "libraries"
+  ],
+  "title": "LibraryList",
+  "type": "object"
+}

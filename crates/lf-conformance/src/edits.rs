@@ -59,6 +59,13 @@ pub enum Compare {
     /// The text KiCad's `SaveSelectionToString` gives for the selection, `copy.txt`, against
     /// the `text` of the last Leadframe command's result (`copy_items`).
     Copy,
+    /// The footprints KiCad's chooser lists for a query, `results.txt` (a `save_chooser`
+    /// step's file), against the `items` of the last Leadframe command's result
+    /// (`search_footprints`), by lib id in order. Leadframe reads the libraries the harness's
+    /// KiCad reads: the global table of `xtask/kicad-gui-config`, with the stock library of the
+    /// installed `kicad-nightly`, or the folder `LEADFRAME_FOOTPRINT_DIR` names. Without either
+    /// the pair is skipped, with a message.
+    Search,
 }
 
 impl Driver {
@@ -78,7 +85,10 @@ impl Compare {
         match edit.get("compare").map(|d| d.as_str()) {
             None | Some(Some("board")) => Ok(Compare::Board),
             Some(Some("copy")) => Ok(Compare::Copy),
-            Some(other) => bail!("`compare` is {other:?}; it is \"board\" or \"copy\""),
+            Some(Some("search")) => Ok(Compare::Search),
+            Some(other) => {
+                bail!("`compare` is {other:?}; it is \"board\", \"copy\" or \"search\"")
+            }
         }
     }
 }
@@ -92,6 +102,24 @@ pub fn check_steps(steps: &[Value], driver: Driver, compare: Compare) -> anyhow:
     }
     if compare == Compare::Copy && driver == Driver::Headless {
         bail!("only the GUI can copy a selection: give the pair `driver = \"gui\"`");
+    }
+    if compare == Compare::Search {
+        if driver == Driver::Headless {
+            bail!("only the GUI has the footprint chooser: give the pair `driver = \"gui\"`");
+        }
+        let files: Vec<&str> = steps
+            .iter()
+            .filter_map(|step| match Step::of(step) {
+                Ok(Step::SaveChooser { file, .. }) => Some(file),
+                _ => None,
+            })
+            .collect();
+        if files != [SEARCH_RESULTS] {
+            bail!(
+                "a `compare = \"search\"` pair has one `save_chooser` step, whose file is \
+                 {SEARCH_RESULTS:?}"
+            );
+        }
     }
     Ok(())
 }
@@ -112,6 +140,9 @@ pub enum Step<'a> {
     /// `{ window = "Move Item" }`: waits for the editor to show a window whose title holds
     /// this, and looks for the widgets of the steps after it there first.
     Window(&'a str),
+    /// `{ window_gone = "Footprint Chooser" }`: waits for the editor to show no window whose
+    /// title holds this, for input that must reach the editor once a dialog has closed.
+    WindowGone(&'a str),
     /// `{ click = "OK" }`: clicks the widget with this name, such as a button's label. `role`
     /// narrows it to one kind of widget (`push button`, `menu item`, `table cell`...), and
     /// `button = "right"` clicks with the right button.
@@ -147,6 +178,15 @@ pub enum Step<'a> {
     /// the table after the widget with this name (its label), one per line in the table's order,
     /// to `file` beside `edit.toml`, for a test to compare with Leadframe's answer.
     SaveTable { label: &'a str, file: &'a str },
+    /// `{ save_chooser = "0603", rows = 10, file = "results.txt" }`: writes the first `rows`
+    /// footprints the footprint chooser lists for the query (all of them if it lists fewer), as `Lib:Name`, one per line, to
+    /// `file` beside `edit.toml`. The chooser's cells have no names on the accessibility bus,
+    /// so each footprint is picked in turn and read from the place tool's selection.
+    SaveChooser {
+        query: &'a str,
+        rows: usize,
+        file: &'a str,
+    },
     /// A protobuf request, with its `"@type"`.
     Request(&'a Value),
 }
@@ -213,6 +253,12 @@ impl<'a> Step<'a> {
         } else if has("window") {
             only("window", &[])?;
             Ok(Step::Window(string("window", "part of a window's title")?))
+        } else if has("window_gone") {
+            only("window_gone", &[])?;
+            Ok(Step::WindowGone(string(
+                "window_gone",
+                "part of a window's title",
+            )?))
         } else if has("click") {
             only("click", &["role", "button"])?;
             let right = right_button()?;
@@ -285,11 +331,23 @@ impl<'a> Step<'a> {
                 label: string("save_table", "a label's text")?,
                 file: string("file", "a file beside edit.toml")?,
             })
+        } else if has("save_chooser") {
+            only("save_chooser", &["rows", "file"])?;
+            Ok(Step::SaveChooser {
+                query: string("save_chooser", "the text to search for")?,
+                rows: step
+                    .get("rows")
+                    .and_then(Value::as_u64)
+                    .filter(|n| *n > 0)
+                    .with_context(|| format!("`rows` is a number above 0: {step}"))?
+                    as usize,
+                file: string("file", "a file beside edit.toml")?,
+            })
         } else {
             bail!(
                 "a kicad step is a request with an \"@type\", or one of `select`, `action`, \
-                 `key`, `type`, `window`, `click`, `click_after`, `click_canvas`, `fill`, \
-                 `check`, `choose`, `menu`, `clipboard` and `save_table`: {step}"
+                 `key`, `type`, `window`, `window_gone`, `click`, `click_after`, `click_canvas`, `fill`, \
+                 `check`, `choose`, `menu`, `clipboard`, `save_table` and `save_chooser`: {step}"
             )
         }
     }
@@ -302,8 +360,10 @@ impl<'a> Step<'a> {
             Step::Select(_)
                 | Step::Request(_)
                 | Step::Window(_)
+                | Step::WindowGone(_)
                 | Step::Clipboard(_)
                 | Step::SaveTable { .. }
+                | Step::SaveChooser { .. }
         )
     }
 }
@@ -418,9 +478,27 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     let after = read(match pair.compare {
         Compare::Board => "after.kicad_pcb",
         Compare::Copy => "copy.txt",
+        Compare::Search => SEARCH_RESULTS,
     })?;
 
     let mut workspace = Workspace::new(dir);
+    // A search, or a footprint placed or exchanged from a library, reads the libraries KiCad
+    // read.
+    let places = pair.leadframe.iter().any(|c| {
+        matches!(
+            c.get("command").and_then(Value::as_str),
+            Some("place_footprint" | "exchange_footprints")
+        )
+    });
+    if pair.compare == Compare::Search || places {
+        match crate::footprints::harness_libraries() {
+            Ok(libraries) => workspace.set_libraries(libraries),
+            Err(why) => {
+                println!("{}: skipped: {why}", pair.name);
+                return Ok(());
+            }
+        }
+    }
     let mut ours_before = String::new();
     let mut last = Value::Null;
     let open = serde_json::json!({"command": "open_board", "path": "before.kicad_pcb"});
@@ -436,12 +514,23 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
                 .map_err(|e| mismatch(format!("saving before the edit: {e}")))?;
         }
     }
+    if pair.compare == Compare::Search {
+        let ours: Vec<&str> = last
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or_else(|| mismatch(format!("the last command's result has no `items`: {last}")))?
+            .iter()
+            .filter_map(|item| item.get("lib_id").and_then(Value::as_str))
+            .collect();
+        let ours = ours.join("\n") + "\n";
+        return compare_text(&after, &ours, "the footprints found differ").map_err(mismatch);
+    }
     if pair.compare == Compare::Copy {
         let ours = last
             .get("text")
             .and_then(Value::as_str)
             .ok_or_else(|| mismatch(format!("the last command's result has no `text`: {last}")))?;
-        return compare_text(&after, ours).map_err(mismatch);
+        return compare_text(&after, ours, "the copied text differs").map_err(mismatch);
     }
     let board = &workspace.documents()[0].board;
     let mut ours = lf_pcb_io::save_board(board).map_err(|e| mismatch(format!("saving: {e}")))?;
@@ -462,6 +551,8 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     }
 }
 
+/// The file a `compare = "search"` pair's `save_chooser` step writes.
+pub const SEARCH_RESULTS: &str = "results.txt";
 /// `command` with each table that is only `{ file = "<name>" }` replaced by the text of that
 /// file, a path from the pair's directory `dir`: a long text, such as what a paste is given,
 /// lives in a file of its own, which a `clipboard` step can share.
@@ -493,8 +584,9 @@ pub fn inline_files(dir: &Path, command: &Value) -> anyhow::Result<Value> {
     })
 }
 
-/// Compares KiCad's copied text with Leadframe's, naming the first line that differs.
-fn compare_text(kicad: &str, ours: &str) -> Result<(), String> {
+/// Compares KiCad's text with Leadframe's, naming the first line that differs. `what` begins
+/// the message, such as "the copied text differs".
+fn compare_text(kicad: &str, ours: &str, what: &str) -> Result<(), String> {
     if kicad == ours {
         return Ok(());
     }
@@ -503,7 +595,7 @@ fn compare_text(kicad: &str, ours: &str) -> Result<(), String> {
         .find(|&i| k.get(i) != o.get(i))
         .unwrap_or(0);
     Err(format!(
-        "the copied text differs at line {}\n--- KiCad\n{}\n--- Leadframe\n{}",
+        "{what} at line {}\n--- KiCad\n{}\n--- Leadframe\n{}",
         line + 1,
         k.get(line).unwrap_or(&"(end)"),
         o.get(line).unwrap_or(&"(end)")
@@ -690,6 +782,19 @@ mod tests {
             }
         );
         assert!(!Step::of(&table).unwrap().is_editor_input());
+        let chooser =
+            serde_json::json!({"save_chooser": "0603", "rows": 10, "file": "results.txt"});
+        assert_eq!(
+            Step::of(&chooser).unwrap(),
+            Step::SaveChooser {
+                query: "0603",
+                rows: 10,
+                file: "results.txt"
+            }
+        );
+        assert!(
+            Step::of(&serde_json::json!({"save_chooser": "x", "rows": 0, "file": "f"})).is_err()
+        );
         for bad in [
             serde_json::json!({"click": "OK", "text": "x"}),
             serde_json::json!({"click": "OK", "button": "middle"}),
@@ -716,12 +821,18 @@ mod tests {
         assert_eq!(Driver::of(&gui).unwrap(), Driver::Gui);
         assert_eq!(Compare::of(&gui).unwrap(), Compare::Copy);
         assert!(Driver::of(&serde_json::json!({"driver": "x"})).is_err());
+        let search = serde_json::json!({"compare": "search"});
+        assert_eq!(Compare::of(&search).unwrap(), Compare::Search);
+        let chooser = serde_json::json!({"save_chooser": "LED", "rows": 10, "file": "results.txt"});
+        assert!(check_steps(std::slice::from_ref(&chooser), Driver::Gui, Compare::Search).is_ok());
+        assert!(check_steps(&[chooser], Driver::Headless, Compare::Search).is_err());
+        assert!(check_steps(&[], Driver::Gui, Compare::Search).is_err());
     }
 
     #[test]
     fn copied_text_names_its_first_difference() {
-        assert!(compare_text("a\nb\n", "a\nb\n").is_ok());
-        let err = compare_text("a\nb\n", "a\nc\n").unwrap_err();
+        assert!(compare_text("a\nb\n", "a\nb\n", "the text differs").is_ok());
+        let err = compare_text("a\nb\n", "a\nc\n", "the text differs").unwrap_err();
         assert!(
             err.contains("line 2") && err.contains("\nb\n") && err.contains("\nc"),
             "{err}"

@@ -1,0 +1,66 @@
+# R_0603_1608Metric placed as `place-footprint` places it, on an empty board whose project sets
+# Board Setup's "Apply defaults to footprints" for fields, text and shapes: as KiCad loads it,
+# its fields, its ${REFERENCE} text on F.Fab and its silkscreen, courtyard and fab lines take
+# the board's defaults for their layers (1 mm text, 0.15 mm thick on F.Fab, 0.1 mm silk lines).
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+project = true
+
+[[kicad]]
+menu = ["Place", "Place Footprints"]
+
+[[kicad]]
+window = "Footprint Chooser"
+
+[[kicad]]
+fill = "Search"
+text = "Resistor_SMD:R_0603_1608Metric"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+window_gone = "Footprint Chooser"
+
+[[kicad]]
+click_canvas = [0.5, 0.5]
+
+[[kicad]]
+key = "Escape"
+
+[[kicad]]
+key = "ctrl+a"
+
+[[kicad]]
+key = "shift+p"
+
+[[kicad]]
+window = "Position Relative"
+
+[[kicad]]
+check = "Use polar coordinates"
+value = false
+
+[[kicad]]
+click = "Use Grid Origin"
+
+[[kicad]]
+fill = "Offset X:"
+text = "100"
+
+[[kicad]]
+fill = "Offset Y:"
+text = "80"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "place_footprint"
+library = "Resistor_SMD"
+name = "R_0603_1608Metric"
+x = 100
+y = 80
+

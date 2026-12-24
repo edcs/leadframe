@@ -49,6 +49,7 @@ async fn start(dir: &Path) -> Server {
         bind: "127.0.0.1:0".parse().unwrap(),
         web_dist: dir.join("dist"),
         allow_hosts: Vec::new(),
+        preload_libraries: false,
     })
     .await
     .unwrap()
@@ -473,6 +474,8 @@ async fn every_group_runs_one_of_its_actions() {
             "group_items" => json!({"action": "group_items", "ids": ["R20", "R10"]}),
             "clipboard" => json!({"action": "paste", "text": text, "x": 100, "y": 80}),
             "board_tools" => json!({"action": "rename_net", "net": "VCC", "name": "VCC_MAIN"}),
+            // A read: it makes no revision. `tests/libraries.rs` runs it against fixture tables.
+            "libraries" => continue,
             other => panic!("no call for the {other} tool: add one"),
         };
         let result = mcp.call(group.name, arguments.clone()).await;
@@ -799,7 +802,7 @@ async fn the_bridge_relays_initialize_and_tools_list() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "leadframe");
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 29);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 30);
     assert_eq!(lines[2]["result"]["isError"], false);
 
     // A server that isn't there gives the client an error for its request, not silence.
@@ -869,6 +872,7 @@ async fn the_bridge_starts_a_new_session_after_a_restart() {
         bind: addr,
         web_dist: dir.join("dist"),
         allow_hosts: Vec::new(),
+        preload_libraries: false,
     })
     .await
     .unwrap();

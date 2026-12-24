@@ -1,0 +1,107 @@
+{
+  "$defs": {
+    "LibraryPad": {
+      "description": "One pad of a library footprint, where its file puts it: the footprint's own frame, in millimetres, Y down, with no board frame applied.",
+      "properties": {
+        "number": {
+          "description": "The pad's number; empty for a pad with none.",
+          "type": "string"
+        },
+        "shape": {
+          "description": "`circle`, `rect`, `oval`, `trapezoid`, `roundrect`, `chamfered_rect` or `custom`.",
+          "type": "string"
+        },
+        "type": {
+          "description": "`smd`, `thru_hole`, `connect`, `np_thru_hole` or `non_component`, as the footprint file says.",
+          "type": "string"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "number",
+        "shape",
+        "type",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "PointMm": {
+      "description": "A point in millimetres, in the request's frame (page coordinates, Y down, when no frame is given).",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `get_library_footprint`.",
+  "properties": {
+    "description": {
+      "type": "string"
+    },
+    "keywords": {
+      "type": "string"
+    },
+    "lib_id": {
+      "description": "The library's nickname and the footprint's name, `Library:Name`.",
+      "type": "string"
+    },
+    "pad_count": {
+      "description": "The pads that map to a schematic pin, as KiCad's footprint chooser counts them: on copper, not a non-plated hole, and numbered as a pin is (`1`, `A1`, `A1_B12`). Pads that share a number count once. `pads` lists every pad.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pads": {
+      "items": {
+        "$ref": "#/$defs/LibraryPad"
+      },
+      "type": "array"
+    },
+    "sexpr": {
+      "description": "The `.kicad_mod` file's text as it is on disk.",
+      "type": "string"
+    },
+    "size": {
+      "$ref": "#/$defs/PointMm",
+      "description": "The width and height of the courtyard's box, or of the footprint's pads and shapes without its fields when it has no courtyard, in millimetres."
+    },
+    "unique_pad_count": {
+      "description": "The distinct numbers among the pads on copper.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "lib_id",
+    "description",
+    "keywords",
+    "pad_count",
+    "unique_pad_count",
+    "size",
+    "pads",
+    "sexpr"
+  ],
+  "title": "LibraryFootprint",
+  "type": "object"
+}

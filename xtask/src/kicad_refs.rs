@@ -14,7 +14,8 @@
 //! A pair with `driver = "gui"` is made by the board editor under Xvfb (`kicad_gui`), whose
 //! steps can also select items, run the editor's actions and press keys. With
 //! `compare = "copy"`, the text KiCad copies for the selection is written to `copy.txt` in place
-//! of `after.kicad_pcb`.
+//! of `after.kicad_pcb`. With `compare = "search"`, nothing is saved after the steps: the
+//! `save_chooser` step's file holds what the pair compares.
 //!
 //! An `UpdateItems` item names its item by `id` and gives only the fields that change: it is
 //! laid over the item as `GetItemsById` returns it. A request's document is filled in when it
@@ -75,13 +76,12 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         if check {
             let project = made.project.iter().map(|p| ("before.kicad_pro", p));
             let tables = made.tables.iter().map(|(f, t)| (f.as_str(), t));
-            for (file, text) in [
-                ("before.kicad_pcb", &made.before),
-                (made.after_file, &made.after),
-            ]
-            .into_iter()
-            .chain(project)
-            .chain(tables)
+            let after = made.after.iter().map(|(f, t)| (*f, t));
+            for (file, text) in [("before.kicad_pcb", &made.before)]
+                .into_iter()
+                .chain(after)
+                .chain(project)
+                .chain(tables)
             {
                 let path = dir.join(file);
                 let committed = fs::read_to_string(&path).unwrap_or_default();
@@ -101,7 +101,9 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
             println!("{name}: checked with KiCad {}", made.version);
         } else {
             fs::write(dir.join("before.kicad_pcb"), &made.before)?;
-            fs::write(dir.join(made.after_file), &made.after)?;
+            if let Some((file, text)) = &made.after {
+                fs::write(dir.join(file), text)?;
+            }
             for (file, text) in &made.tables {
                 fs::write(dir.join(file), text)?;
             }
@@ -126,9 +128,8 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
 
 struct Made {
     before: String,
-    /// `after.kicad_pcb`, or for a copy pair `copy.txt`.
-    after: String,
-    after_file: &'static str,
+    /// `after.kicad_pcb`, or for a copy pair `copy.txt`, by file name; none for a search pair.
+    after: Option<(&'static str, String)>,
     /// With `project = true`, the source's project, which the replay opens with `before`.
     project: Option<String>,
     /// The files `save_table` steps write, by name.
@@ -291,6 +292,7 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
             (Step::Key(combo), Session::Gui(gui)) => gui.press_key(combo)?,
             (Step::Type(text), Session::Gui(gui)) => gui.type_text(text)?,
             (Step::Window(title), Session::Gui(gui)) => gui.wait_window(title)?,
+            (Step::WindowGone(title), Session::Gui(gui)) => gui.wait_gone(title)?,
             (Step::Click { name, role, right }, Session::Gui(gui)) => {
                 gui.click(name, role, right)?
             }
@@ -320,6 +322,21 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
                 let cells = gui.table(label)?;
                 tables.push((file.to_string(), cells.join("\n") + "\n"));
             }
+            (Step::SaveChooser { query, rows, file }, Session::Gui(gui)) => {
+                let mut found = Vec::new();
+                // The chooser may list fewer than `rows`: then all it lists.
+                for index in 0..rows {
+                    let picked =
+                        gui.chooser_pick(query, index, found.len())
+                            .with_context(|| {
+                                format!("picking footprint {} for {query:?}", index + 1)
+                            })?;
+                    let Some(lib_id) = picked else { break };
+                    println!("{name}: {query:?} {}: {lib_id}", index + 1);
+                    found.push(lib_id);
+                }
+                tables.push((file.to_string(), found.join("\n") + "\n"));
+            }
             (_, Session::Headless(_)) => bail!("the headless server can't run {step}"),
         }
     }
@@ -327,11 +344,12 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         gui.settle()?;
     }
     let api = session.api();
-    let (after, after_file) = match edit.compare {
-        Compare::Board => (
-            save(api, &document, &saves.join("after.kicad_pcb"))?,
+    let after = match edit.compare {
+        Compare::Board => Some((
             "after.kicad_pcb",
-        ),
+            save(api, &document, &saves.join("after.kicad_pcb"))?,
+        )),
+        Compare::Search => None,
         Compare::Copy => {
             let reply = api.request(&json!({
                 "@type": "type.googleapis.com/kiapi.common.commands.SaveSelectionToString",
@@ -340,13 +358,12 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
                 .get("contents")
                 .and_then(Value::as_str)
                 .context("SaveSelectionToString gave no contents: is anything selected?")?;
-            (text.to_string(), "copy.txt")
+            Some(("copy.txt", text.to_string()))
         }
     };
     Ok(Made {
         before,
         after,
-        after_file,
         project: project_text,
         tables,
         version: api.version().to_string(),

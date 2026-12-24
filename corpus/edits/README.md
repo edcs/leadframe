@@ -6,7 +6,8 @@ Each directory here is one edit, made by KiCad and replayed by Leadframe. It hol
   (`kicad`) and as Leadframe commands (`leadframe`), and `new_ids`.
 - `before.kicad_pcb`: KiCad's own save of the source board, with no edit.
 - `after.kicad_pcb`: KiCad's save after the `kicad` steps; or, for a `compare = "copy"` pair,
-  `copy.txt`: the text KiCad copies for the selection.
+  `copy.txt`: the text KiCad copies for the selection; or, for a `compare = "search"` pair,
+  `results.txt`: the footprints KiCad's chooser lists for a query.
 
 ## Making a pair
 
@@ -80,6 +81,9 @@ menu = ["Edit", "Edit Track & Via Properties..."]   # a menu bar item, then each
 window = "Move Item"   # wait for a window whose title holds this; look there first after
 
 [[kicad]]
+window_gone = "Footprint Chooser"   # wait for no window whose title holds this to show
+
+[[kicad]]
 click = "OK"   # the widget with this name; `role = "menu item"` narrows it, `button = "right"`
 
 [[kicad]]
@@ -107,6 +111,11 @@ clipboard = "clip.txt"   # this file, from the pair's directory, goes on the cli
 [[kicad]]
 save_table = "Changes to be applied:"   # the cells of the table after this label, one a line,
 file = "changes.txt"                     # go in this file beside edit.toml
+
+[[kicad]]
+save_chooser = "0603"   # the first `rows` footprints the footprint chooser lists for this
+rows = 10               # query, as `Lib:Name`, one a line, go in this file beside edit.toml
+file = "results.txt"
 ```
 
 Input goes to the display through XTEST, with `libX11` and `libXtst` opened when it runs. Widgets
@@ -146,6 +155,63 @@ serving the text as UTF8_STRING, STRING, TEXT and text/plain until the session e
 With `compare = "copy"`, nothing is saved after the steps: the text KiCad's
 `SaveSelectionToString` gives for the selection goes in `copy.txt`, and the replay compares it
 with the `text` of the last Leadframe command's result (`copy_items`).
+
+## Place pairs
+
+The `place-footprint*` pairs place a footprint from the stock library on `empty.kicad_pcb`, as
+a person does: Place > Place Footprints opens the chooser, the lib id typed in its search box
+finds the footprint, and Return picks it. A `window_gone` step waits for the chooser to close,
+as a key pressed before then goes to the chooser: `place-footprint-rotated` presses R and
+`place-footprint-flipped` presses F while the footprint follows the pointer. A click on the
+canvas places it, Escape ends the place tool and Ctrl+A selects the footprint, the board's only
+item, so Position Relative To puts its anchor at a known point from the grid origin, which the
+empty board leaves at (0, 0). The `place_footprint` command takes that point, with `angle = 90`
+for R and `side = "back"` for F. `place-footprint-styled` opens `empty-styled.kicad_pcb`, whose
+project sets Board Setup's "Apply defaults to footprints" for fields, text and shapes, and
+replays with that project (`project = true`). The replay reads the libraries the harness's KiCad
+reads, as the search pairs do, and skips these pairs where the stock library isn't installed.
+
+## Exchange pairs
+
+The `exchange-*` pairs open `exchange.kicad_pcb`: two copies of the stock R_0603_1608Metric and
+one of SOIC-8, taken from the place pairs' boards, given references, values and nets, and edited
+by hand to drift from the library, then saved by KiCad. `exchange-update-all` and
+`exchange-update-reference` run Tools > Update Footprints from Library, and `exchange-change`
+runs Edit > Change Footprints. KiCad pairs a new footprint's items with the old ones by how alike
+they are, and two equally alike pairs go by pointer order, which no replay can follow, so each
+drift leaves one best pairing: R1's top silkscreen line sits where R_0805_2012Metric has its own
+rather than both lines moving. A changed item keeps its UUID and an unpaired one gets a new
+one, so the pairs use `new_ids = "in_order"`. `exchange-change-rotated` opens `exchange-rotated.kicad_pcb`, one R_0603_1608Metric turned 90°, and checks that the pad-position shift turns with the footprint. The replay reads the libraries the harness's KiCad
+reads, as the place pairs do.
+
+## Search pairs
+
+A `compare = "search"` pair checks `search_footprints` against KiCad's footprint chooser. The
+`search-*` pairs open `empty.kicad_pcb`, so the chooser's "Already Placed" group is empty, and
+the harness's config is fresh, so "Recently Used" starts empty. The harness's global
+`fp-lib-table` is the table KiCad's first-run wizard writes: one `Table` row named `KiCad`
+pointing at `${KICAD11_TEMPLATE_DIR}/fp-lib-table`, the stock table of the installed
+`kicad-nightly`, which KiCad defines itself.
+
+The chooser's tree draws its cells itself (`LIB_TREE_RENDERER`, a `wxDataViewCustomRenderer`),
+so GTK gives them no names on the accessibility bus, and `save_table` can't read it. Each cell
+still says whether its row can expand, which tells library rows from footprint rows. So
+`save_chooser` picks each footprint in turn: it opens the chooser (Place > Place Footprints),
+types the query, waits for the tree to change and settle, moves the selection with Up and Down
+from the search box to the next footprint row, checking the selected row on the bus, and
+presses Return. The place tool selects the footprint it attaches to the pointer, and
+`GetSelection` gives its lib id while the tool runs. Two Escapes drop the footprint and end the
+tool, so nothing is placed. Each pick goes in the chooser's history, whose "Recently Used" group
+heads the tree from the second pick on, so the step skips the first group, and fails unless it
+holds as many footprints as were picked (at most 7, what the history shows). When the chooser
+lists fewer footprints than `rows`, the file holds all it lists. A row takes about 5 s.
+
+The replay runs the pair's `search_footprints` (with `limit = 10`) on `before.kicad_pcb`, with
+libraries read as the harness's KiCad reads them: the global table of
+`xtask/kicad-gui-config/11.0`, with `/usr/share/kicad-nightly` as the install. It compares the
+lib ids of the result's `items` with `results.txt`, line by line. Where that library isn't
+installed, as in CI, the pair is skipped and says so. Leadframe doesn't port the chooser's
+"Recently Used" and "Already Placed" groups, which these pairs keep empty.
 
 Leadframe commands are envelopes as the public interface takes them, run in order on the
 `before` board. KiCad opens the source with its project, but the replay opens `before` without
@@ -204,8 +270,9 @@ holds only what the harness needs, and KiCad fills in the rest with its defaults
 
 - `kicad_common.json`: the API server on, and the first-run questions answered;
 - `pcbnew.json`: a 0.1 mm grid, magnetic snapping off, and a 90° rotation step;
-- empty `sym-lib-table`, `fp-lib-table` and `design-block-lib-table`, without which the
-  first-run wizard opens and blocks the editor.
+- `sym-lib-table`, `fp-lib-table` and `design-block-lib-table`, without which the first-run
+  wizard opens and blocks the editor. The symbol and design block tables are empty; the
+  footprint table names KiCad's stock table, as the wizard would, for the search pairs.
 
 For the menu and dialog steps the session also runs an accessibility bus: `dbus-daemon` with
 AT-SPI's own configuration (`/usr/share/defaults/at-spi2/accessibility.conf`, its socket moved

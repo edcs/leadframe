@@ -1,0 +1,67 @@
+# SOIC-8_3.9x4.9mm_P1.27mm placed as `place-footprint` places R_0603_1608Metric, with R pressed
+# once while it follows the pointer: a quarter turn counter-clockwise about its anchor, which
+# keeps its text upright. Then put at (60, 40) from the grid origin.
+source = "corpus/edits/empty.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+menu = ["Place", "Place Footprints"]
+
+[[kicad]]
+window = "Footprint Chooser"
+
+[[kicad]]
+fill = "Search"
+text = "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+window_gone = "Footprint Chooser"
+
+[[kicad]]
+key = "r"
+
+[[kicad]]
+click_canvas = [0.5, 0.5]
+
+[[kicad]]
+key = "Escape"
+
+[[kicad]]
+key = "ctrl+a"
+
+[[kicad]]
+key = "shift+p"
+
+[[kicad]]
+window = "Position Relative"
+
+[[kicad]]
+check = "Use polar coordinates"
+value = false
+
+[[kicad]]
+click = "Use Grid Origin"
+
+[[kicad]]
+fill = "Offset X:"
+text = "60"
+
+[[kicad]]
+fill = "Offset Y:"
+text = "40"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "place_footprint"
+library = "Package_SO"
+name = "SOIC-8_3.9x4.9mm_P1.27mm"
+x = 60
+y = 40
+angle = 90.0

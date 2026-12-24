@@ -1,0 +1,47 @@
+# R1 changed to the stock R_0805_2012Metric (Edit > Change Footprints), matched by reference
+# designator, with "Match pad positions" ticked and the other change defaults. The new pads sit
+# symmetrically about R1's, so their mean offset is nothing and R1 stays put. R1's top
+# silkscreen line lies where the new footprint's does, so the lines pair up one way only. The
+# source is exchange-update-all's.
+source = "corpus/edits/exchange.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+menu = ["Edit", "Change Footprints..."]
+
+[[kicad]]
+window = "Change Footprints"
+
+[[kicad]]
+check = "Change footprints matching reference designator:"
+value = true
+
+[[kicad]]
+fill = "Change footprints matching reference designator:"
+text = "R1"
+
+[[kicad]]
+fill = "New footprint library id:"
+text = "Resistor_SMD:R_0805_2012Metric"
+
+[[kicad]]
+check = "Match pad positions"
+value = true
+
+[[kicad]]
+click = "Change"
+
+[[kicad]]
+click = "Close"
+
+[[kicad]]
+window_gone = "Change Footprints"
+
+[[leadframe]]
+command = "exchange_footprints"
+mode = "change"
+match = { reference = "R1" }
+new_lib_id = "Resistor_SMD:R_0805_2012Metric"
+match_pad_positions = true

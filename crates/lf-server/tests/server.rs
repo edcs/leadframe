@@ -74,6 +74,7 @@ async fn start(dir: &Path) -> Server {
         bind: "127.0.0.1:0".parse().unwrap(),
         web_dist: dir.join("dist"),
         allow_hosts: Vec::new(),
+        preload_libraries: false,
     })
     .await
     .unwrap()
@@ -501,6 +502,7 @@ async fn allowed_proxy_host_is_answered() {
         bind: "127.0.0.1:0".parse().unwrap(),
         web_dist: dir.join("dist"),
         allow_hosts: vec!["leadframe.test".to_string()],
+        preload_libraries: false,
     })
     .await
     .unwrap();

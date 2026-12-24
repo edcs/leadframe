@@ -4,8 +4,9 @@
 
 //! Seeded runs of random commands on a fixed set of corpus boards: pic_programmer, a board
 //! with zones and groups, and one with dimensions and text boxes. Each run sends adds, property
-//! changes, deletes, every edit action, copy and paste, the board-wide tools, batches, undo and
-//! redo, picked from the items the board holds at that step, then saves.
+//! changes, deletes, every edit action, copy and paste, the board-wide tools, footprints placed
+//! from a fixture library, batches, undo and redo, picked from the items the board holds at that
+//! step, then saves.
 //!
 //! - `seeded_runs_stay_consistent`: after every step, the connectivity engine and the query
 //!   indices equal ones built from scratch, and every kind of command was taken at least once
@@ -95,6 +96,8 @@ const KINDS: &[&str] = &[
     "change_track_layer",
     "rename_net",
     "delete_net",
+    "place_footprint",
+    "exchange_footprints",
 ];
 
 /// Kinds a batch may hold, as `v0.md` lists them.
@@ -123,6 +126,17 @@ const BATCHABLE: &[&str] = &[
     "change_track_layer",
     "rename_net",
     "delete_net",
+    "place_footprint",
+    "exchange_footprints",
+];
+
+/// The footprints `place_footprint` places, from the fixture libraries of `lf-api`'s tests,
+/// which `libraries` puts in a global table of the run's own.
+const PLACEABLE: &[(&str, &str)] = &[
+    ("Resistor_SMD", "R_0603_1608Metric"),
+    ("Resistor_SMD", "R_Array_Convex_4x0603"),
+    ("Odd", "NoCourtyard"),
+    ("Odd", "Old_Custom"),
 ];
 
 fn steps() -> usize {
@@ -546,6 +560,43 @@ impl Run<'_> {
                 json!({"command": "paste", "text": text, "x": x, "y": y,
                        "references": references, "clear_nets": n.one_in(4)})
             }
+            "place_footprint" => {
+                let (library, name) = n.pick(PLACEABLE)?;
+                let (x, y) = area.point(n);
+                let mut c = json!({"command": "place_footprint", "library": library,
+                                   "name": name, "x": x, "y": y});
+                if n.one_in(2) {
+                    c["angle"] = json!([90.0, -90.0, 45.0, 180.0][n.below(4)]);
+                }
+                if n.one_in(2) {
+                    c["side"] = json!(if n.one_in(2) { "back" } else { "front" });
+                }
+                if n.one_in(3) {
+                    c["reference"] = json!(format!("R{}", 900 + n.below(100)));
+                }
+                c
+            }
+            "exchange_footprints" => {
+                let ids = n.some(&items.footprints, 1, 2);
+                let mut c = if n.one_in(3) {
+                    json!({"command": "exchange_footprints", "mode": "update",
+                           "match": {"ids": ids}})
+                } else {
+                    let (library, name) = n.pick(PLACEABLE)?;
+                    json!({"command": "exchange_footprints", "mode": "change",
+                           "match": {"ids": ids}, "new_lib_id": format!("{library}:{name}")})
+                };
+                for option in [
+                    "match_pad_positions",
+                    "reset_text_positions",
+                    "remove_extra_text",
+                ] {
+                    if n.one_in(3) {
+                        c[option] = json!(n.one_in(2));
+                    }
+                }
+                c
+            }
             "edit_tracks_and_vias" => {
                 let mut filter = json!({});
                 match n.below(3) {
@@ -757,12 +808,43 @@ fn scratch_for(file: &str) -> PathBuf {
     dir
 }
 
+/// Libraries with a global table, in `dir`, that names the fixture libraries of `lf-api`'s
+/// tests, and nothing of the machine's KiCad.
+fn libraries(dir: &Path) -> std::sync::Arc<lf_library::Libraries> {
+    let data = workspace_root().join("crates/lf-api/tests/data");
+    let settings = dir.join("kicad-settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let rows: String = ["Resistor_SMD", "Odd"]
+        .iter()
+        .map(|lib| {
+            let uri = data.join(format!("{lib}.pretty"));
+            format!(
+                "\t(lib (name \"{lib}\") (type \"KiCad\") (uri \"{}\") (options \"\") (descr \"\"))\n",
+                uri.display()
+            )
+        })
+        .collect();
+    std::fs::write(
+        settings.join("fp-lib-table"),
+        format!("(fp_lib_table\n\t(version 7)\n{rows})\n"),
+    )
+    .unwrap();
+    std::sync::Arc::new(lf_library::Libraries::new(lf_library::LibraryConfig {
+        settings_dir: Some(settings),
+        install_footprint_dir: None,
+        template_dir: None,
+        env: Default::default(),
+        notice: None,
+    }))
+}
+
 /// Runs the commands on one board, checking after each, and saves.
 fn run_board(file: &str, seed: u64, steps: usize) -> BoardRun {
     let started = Instant::now();
     let dir = scratch_for(file);
     let name = Path::new(file).file_name().unwrap().to_str().unwrap();
     let mut ws = Workspace::new(&dir);
+    ws.set_libraries(libraries(&dir));
     let opened = run(&mut ws, Command::OpenBoard { path: name.into() })
         .unwrap_or_else(|e| panic!("{file}: {e:?}"));
     assert_eq!(opened["lossless_save"], true, "{file}: {opened}");
@@ -1032,7 +1114,7 @@ fn canonical(node: &Node) -> String {
                     *part = with_angle_in_range(part);
                 }
             }
-            if matches!(kind, "gr_rect" | "fp_rect") {
+            if matches!(kind, "gr_rect" | "fp_rect" | "gr_bbox") {
                 order_corners(&mut parts);
             }
             if kind == "dimension" && !manual_text(children) {

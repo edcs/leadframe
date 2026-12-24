@@ -9,9 +9,9 @@
 //! one track through `add_items`, deleting one through `delete_items`, and deleting one pad and
 //! undoing that, under 5 ms, also for a pad of U1, the board's largest footprint with 2104
 //! pads. Turning U1 must take
-//! a median of under 50 ms, and building a freshly read board's indices under 200 ms. Run them
-//! with
-//! `cargo test --release -p lf-api --test perf -- --ignored`.
+//! a median of under 50 ms, and building a freshly read board's indices under 200 ms. A search
+//! of KiCad's stock footprint library, once it is read, must take a median of under 100 ms. Run
+//! them with `cargo test --release -p lf-api --test perf -- --ignored`.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -561,5 +561,102 @@ fn paste_1000_items_vcu118() {
     assert!(
         median <= PASTE_CEILING_MS,
         "pasting 1000 items took a median of {median:.3} ms, over {PASTE_CEILING_MS} ms"
+    );
+}
+
+const SEARCH_CEILING_MS: f64 = 100.0;
+
+/// KiCad's own footprint library on this machine, when it is installed there.
+const STOCK_FOOTPRINTS: &str = "/usr/share/kicad-nightly/footprints";
+const STOCK_TEMPLATE: &str = "/usr/share/kicad-nightly/template";
+
+/// A search over the whole stock library, once it is read, takes a median of under 100 ms
+/// through `search_footprints`, over twenty queries. The first search reads the library; its
+/// time is printed, with no limit.
+#[test]
+#[ignore = "a timing test: run it in a release build"]
+fn search_over_the_stock_library() {
+    if !Path::new(STOCK_FOOTPRINTS).is_dir()
+        || !Path::new(STOCK_TEMPLATE).join("fp-lib-table").is_file()
+    {
+        println!("skipped: KiCad's stock library isn't at {STOCK_FOOTPRINTS}");
+        return;
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/lf-api/perf-search");
+    let _ = std::fs::remove_dir_all(&dir);
+    // An empty settings directory, so the global table is KiCad's first-run one, which names
+    // the stock table.
+    std::fs::create_dir_all(dir.join("settings")).unwrap();
+    let _scratch = Scratch(dir.clone());
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for ext in ["kicad_pcb", "kicad_pro"] {
+        std::fs::copy(
+            src.join(format!("nets.{ext}")),
+            dir.join(format!("nets.{ext}")),
+        )
+        .unwrap();
+    }
+    let mut ws = Workspace::new(&dir);
+    ws.set_libraries(std::sync::Arc::new(lf_library::Libraries::new(
+        lf_library::LibraryConfig {
+            settings_dir: Some(dir.join("settings")),
+            install_footprint_dir: Some(PathBuf::from(STOCK_FOOTPRINTS)),
+            template_dir: Some(PathBuf::from(STOCK_TEMPLATE)),
+            env: Default::default(),
+            notice: None,
+        },
+    )));
+    let open = Command::OpenBoard {
+        path: "nets.kicad_pcb".into(),
+    };
+    ws.execute(Envelope::new(open), origin()).unwrap();
+
+    let search = |query: &str| -> Command {
+        serde_json::from_value(json!({"command": "search_footprints", "query": query})).unwrap()
+    };
+    let start = Instant::now();
+    let (all, _) = ws.execute(Envelope::new(search("")), origin()).unwrap();
+    let cold = start.elapsed().as_secs_f64() * 1000.0;
+    let total = all["total"].as_u64().unwrap();
+    assert!(total > 10_000, "the stock library has {total} footprints");
+    println!("stock library: {total} footprints, read by the first search in {cold:.0} ms");
+
+    let queries = [
+        "0603",
+        "R_0805",
+        "SOIC-8",
+        "pinheader 2x05",
+        "usb c",
+        "LED",
+        "QFN-32 5x5",
+        "crystal",
+        "TO-220",
+        "SOT-23",
+        "",
+        "C_0402_1005Metric",
+        "Resistor_SMD:R_1206_3216Metric",
+        "tssop*20",
+        "/^r_0[0-9]{3}_/",
+        "pins>=40",
+        "mounting hole m3",
+        "connector jst ph",
+        "bga 0.8",
+        "testpoint",
+    ];
+    let mut times = Vec::new();
+    for query in queries {
+        let start = Instant::now();
+        ws.execute(Envelope::new(search(query)), origin()).unwrap();
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    let median = times[times.len() / 2];
+    println!(
+        "stock library search: {median:.3} ms median, {:.3} ms slowest",
+        times[times.len() - 1]
+    );
+    assert!(
+        median < SEARCH_CEILING_MS,
+        "a search took a median of {median:.3} ms, over {SEARCH_CEILING_MS} ms"
     );
 }

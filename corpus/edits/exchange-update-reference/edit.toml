@@ -1,0 +1,41 @@
+# R2 updated from its stock library footprint (Tools > Update Footprints from Library), matched
+# by reference designator, with "Update/reset text position and rotation" ticked, so its
+# reference goes back where the library puts it. The source is exchange-update-all's: R2 has
+# thicker silkscreen lines and its reference moved up.
+source = "corpus/edits/exchange.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+menu = ["Tools", "Update Footprints from Library..."]
+
+[[kicad]]
+window = "Update Footprints from Library"
+
+[[kicad]]
+check = "Update footprints matching reference designator:"
+value = true
+
+[[kicad]]
+fill = "Update footprints matching reference designator:"
+text = "R2"
+
+[[kicad]]
+check = "Update/reset text position and rotation"
+value = true
+
+[[kicad]]
+click = "Update"
+
+[[kicad]]
+click = "Close"
+
+[[kicad]]
+window_gone = "Update Footprints from Library"
+
+[[leadframe]]
+command = "exchange_footprints"
+mode = "update"
+match = { reference = "R2" }
+reset_text_positions = true

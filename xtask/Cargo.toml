@@ -13,6 +13,7 @@ lf-board = { path = "../crates/lf-board" }
 lf-connectivity = { path = "../crates/lf-connectivity" }
 lf-pcb-io = { path = "../crates/lf-pcb-io" }
 lf-api = { path = "../crates/lf-api" }
+lf-library = { path = "../crates/lf-library" }
 serde_json = "1.0.157"
 lf-render = { path = "../crates/lf-render" }
 lf-inspect = { path = "../crates/lf-inspect" }

@@ -39,6 +39,12 @@ pub struct Widget {
     /// list's rows scrolled out of it, which a pair can read but not click.
     #[serde(default = "shown")]
     pub shown: bool,
+    /// Whether it is selected, as a list's row is.
+    #[serde(default)]
+    pub selected: bool,
+    /// Whether it can be expanded: a tree row with children.
+    #[serde(default)]
+    pub expandable: bool,
 }
 
 fn shown() -> bool {
@@ -111,7 +117,9 @@ struct Rect {
 
 // `AtspiStateType` and `AtspiCoordType` values.
 const STATE_CHECKED: c_int = 4;
+const STATE_EXPANDABLE: c_int = 9;
 const STATE_FOCUSED: c_int = 12;
+const STATE_SELECTED: c_int = 23;
 const STATE_SENSITIVE: c_int = 24;
 const STATE_SHOWING: c_int = 25;
 const COORD_SCREEN: c_int = 0;
@@ -165,6 +173,7 @@ impl Api {
                 has(STATE_FOCUSED),
                 has(STATE_SENSITIVE),
             );
+            let (selected, expandable) = (has(STATE_SELECTED), has(STATE_EXPANDABLE));
             if !states.is_null() {
                 (self.unref)(states);
             }
@@ -209,6 +218,8 @@ impl Api {
                 enabled,
                 text,
                 shown: on_screen,
+                selected,
+                expandable,
             });
             if !on_screen {
                 return;

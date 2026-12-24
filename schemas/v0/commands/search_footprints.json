@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Search the footprint libraries as KiCad's footprint chooser does. Each term of `query` (split at white space) must match a footprint's name, library, keywords or description, as text, a `*`/`?` wildcard, a `/regex/` or a `key<op>value` comparison; the scores and the order are the chooser's, without its recently used and already placed groups. An empty query lists every footprint. Waits for the libraries when they are still being read. A `library` that isn't in the tables, or doesn't load, is `not_found`; a `limit` over 1000 is `invalid_argument`. Changes nothing.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "search_footprints",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "library": {
+      "description": "Search only this library, by nickname.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "description": "The most footprints to return: 50 by default, at most 1000.",
+      "format": "uint",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "query": {
+      "description": "The search terms, as typed in the chooser.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "query"
+  ],
+  "title": "search_footprints",
+  "type": "object"
+}

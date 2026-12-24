@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 use lf_board::net_settings::NetSettings;
@@ -16,6 +16,7 @@ use lf_commit::{Change, History};
 use lf_connectivity::Connectivity;
 use lf_geom::EdaAngle;
 use lf_inspect::Inspector;
+use lf_library::Libraries;
 use lf_pcb_io::{FootprintTexts, WriteError, read_board, read_board_reporting, save_board};
 use sha2::{Digest, Sha256};
 
@@ -73,6 +74,8 @@ pub struct Document {
     /// The text of footprints' children as change sets last carried them, so a change to a
     /// few children of a large footprint writes only those again.
     pub(crate) footprint_texts: FootprintTexts,
+    /// The footprint libraries this board sees, when they aren't this machine's KiCad's.
+    libraries: Option<Arc<Libraries>>,
 }
 
 /// The work the index thread does before it builds, for tests that need it held back or failed.
@@ -241,7 +244,21 @@ impl Document {
             stale_zones: HashSet::new(),
             zones,
             footprint_texts: FootprintTexts::default(),
+            libraries: None,
         })
+    }
+
+    /// Reads libraries from `libraries` instead of this machine's KiCad configuration.
+    pub fn set_libraries(&mut self, libraries: Arc<Libraries>) {
+        self.libraries = Some(libraries);
+    }
+
+    /// The footprint libraries this board sees: those given to [`Document::set_libraries`], or
+    /// else one process-wide set made from the environment on first use.
+    pub fn libraries(&self) -> Arc<Libraries> {
+        self.libraries
+            .clone()
+            .unwrap_or_else(crate::library::default_libraries)
     }
 
     /// The query index, current with the board. Waits for it if it is still building. Should

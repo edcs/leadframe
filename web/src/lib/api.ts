@@ -597,6 +597,90 @@ export type BatchStep = {
    * The net's name.
    */
   net: string;
+} | {
+  /**
+   * The turn in degrees, counter-clockwise. Default 0.
+   */
+  angle?: number | null;
+  command: "place_footprint";
+  /**
+   * The library's nickname.
+   */
+  library: string;
+  /**
+   * The footprint's name.
+   */
+  name: string;
+  /**
+   * The reference designator. Left out, the library's.
+   */
+  reference?: string | null;
+  /**
+   * `"front"` (default) or `"back"`.
+   */
+  side?: string | null;
+  /**
+   * X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Y in millimetres, in the request's frame.
+   */
+  y: number;
+} | {
+  command: "exchange_footprints";
+  /**
+   * Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`.
+   */
+  match: FootprintMatch;
+  /**
+   * Shift and turn each footprint so its pads stay where they were. Default true.
+   */
+  match_pad_positions?: boolean | null;
+  /**
+   * `"update"` (Update Footprints from Library) or `"change"` (Change Footprints).
+   */
+  mode: string;
+  /**
+   * The library footprint (`Library:Name`) to change to. Required in `"change"` mode and refused in `"update"` mode.
+   */
+  new_lib_id?: string | null;
+  /**
+   * Delete text and fields the library footprint hasn't got. Default false.
+   */
+  remove_extra_text?: boolean | null;
+  /**
+   * Take 3D models from the library. Default true.
+   */
+  reset_3d_models?: boolean | null;
+  /**
+   * Take clearance and zone connection overrides from the library. Default true.
+   */
+  reset_clearance_overrides?: boolean | null;
+  /**
+   * Take the footprint type and the exclusions from the library. Default false to update, true to change.
+   */
+  reset_fabrication_attributes?: boolean | null;
+  /**
+   * Take text content from the library. Default false to update, true to change.
+   */
+  reset_text_content?: boolean | null;
+  /**
+   * Take text sizes and styles from the library. Default false to update, true to change.
+   */
+  reset_text_effects?: boolean | null;
+  /**
+   * Take text layers and visibility from the library. Default false to update, true to change.
+   */
+  reset_text_layers?: boolean | null;
+  /**
+   * Take text positions from the library. Default false to update, true to change.
+   */
+  reset_text_positions?: boolean | null;
+  /**
+   * Take the scale from the library. Default false to update, true to change.
+   */
+  reset_transform?: boolean | null;
 };
 
 /**
@@ -959,7 +1043,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetLibraryTableCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -2022,6 +2106,138 @@ export type Envelope = ({
    * The net's name.
    */
   net: string;
+} | {
+  command: "list_libraries";
+} | {
+  command: "get_library_footprint";
+  /**
+   * The library's nickname.
+   */
+  library: string;
+  /**
+   * The footprint's name: its file's name without `.kicad_mod`.
+   */
+  name: string;
+} | {
+  command: "search_footprints";
+  /**
+   * Search only this library, by nickname.
+   */
+  library?: string | null;
+  /**
+   * The most footprints to return: 50 by default, at most 1000.
+   */
+  limit?: number | null;
+  /**
+   * The search terms, as typed in the chooser.
+   */
+  query: string;
+} | {
+  /**
+   * The turn in degrees, counter-clockwise. Default 0.
+   */
+  angle?: number | null;
+  command: "place_footprint";
+  /**
+   * The library's nickname.
+   */
+  library: string;
+  /**
+   * The footprint's name.
+   */
+  name: string;
+  /**
+   * The reference designator. Left out, the library's.
+   */
+  reference?: string | null;
+  /**
+   * `"front"` (default) or `"back"`.
+   */
+  side?: string | null;
+  /**
+   * The anchor's X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * The anchor's Y in millimetres, in the request's frame.
+   */
+  y: number;
+} | {
+  command: "exchange_footprints";
+  /**
+   * Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`.
+   */
+  match: FootprintMatch;
+  /**
+   * Shift and turn each footprint so its pads stay where they were. Default true.
+   */
+  match_pad_positions?: boolean | null;
+  /**
+   * `"update"` (Update Footprints from Library) or `"change"` (Change Footprints).
+   */
+  mode: string;
+  /**
+   * The library footprint (`Library:Name`) to change to. Required in `"change"` mode and refused in `"update"` mode.
+   */
+  new_lib_id?: string | null;
+  /**
+   * Delete text and fields the library footprint hasn't got. Default false.
+   */
+  remove_extra_text?: boolean | null;
+  /**
+   * Take 3D models from the library. Default true.
+   */
+  reset_3d_models?: boolean | null;
+  /**
+   * Take clearance and zone connection overrides from the library. Default true.
+   */
+  reset_clearance_overrides?: boolean | null;
+  /**
+   * Take the footprint type and the exclusions from the library. Default false to update, true to change.
+   */
+  reset_fabrication_attributes?: boolean | null;
+  /**
+   * Take text content from the library. Default false to update, true to change.
+   */
+  reset_text_content?: boolean | null;
+  /**
+   * Take text sizes and styles from the library. Default false to update, true to change.
+   */
+  reset_text_effects?: boolean | null;
+  /**
+   * Take text layers and visibility from the library. Default false to update, true to change.
+   */
+  reset_text_layers?: boolean | null;
+  /**
+   * Take text positions from the library. Default false to update, true to change.
+   */
+  reset_text_positions?: boolean | null;
+  /**
+   * Take the scale from the library. Default false to update, true to change.
+   */
+  reset_transform?: boolean | null;
+} | {
+  /**
+   * `"add"`, `"change"` or `"remove"`.
+   */
+  action: string;
+  command: "set_library_table";
+  /**
+   * Edit the global table rather than the project's. Default false.
+   */
+  global?: boolean | null;
+  /**
+   * The row's nickname: the new row's for `add`, the row to change or remove otherwise.
+   */
+  name: string;
+  /**
+   * Where the row goes, counted from 0 among the table's rows: for `add`, in place of appending it; for `change`, where it moves to.
+   */
+  position?: number | null;
+  /**
+   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`.
+   */
+  row?: LibraryTableRow | null;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -2041,6 +2257,123 @@ export type Envelope = ({
  * Why a command was refused. A refused command changes nothing.
  */
 export type ErrorCode = "revision_mismatch" | "not_found" | "ambiguous_ref" | "ambiguous_board" | "batch_failed" | "save_conflict" | "lossy_save" | "io" | "unsupported" | "invalid_argument" | "nothing_to_undo" | "nothing_to_redo" | "internal";
+
+/**
+ * Replace footprints with their library footprints, as KiCad's Update Footprints from Library (`mode` `"update"`) and Change Footprints (`"change"`, to `new_lib_id`) do. Pads keep their nets where they match, the footprint keeps its UUID, reference and place, and the `reset_*` options say what else comes from the library. A footprint whose library footprint isn't found is listed `not_found` and the rest go ahead. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
+ */
+export type ExchangeFootprintsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "exchange_footprints";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`.
+   */
+  match: FootprintMatch;
+  /**
+   * Shift and turn each footprint so its pads stay where they were. Default true.
+   */
+  match_pad_positions?: boolean | null;
+  /**
+   * `"update"` (Update Footprints from Library) or `"change"` (Change Footprints).
+   */
+  mode: string;
+  /**
+   * The library footprint (`Library:Name`) to change to. Required in `"change"` mode and refused in `"update"` mode.
+   */
+  new_lib_id?: string | null;
+  /**
+   * Delete text and fields the library footprint hasn't got. Default false.
+   */
+  remove_extra_text?: boolean | null;
+  /**
+   * Take 3D models from the library. Default true.
+   */
+  reset_3d_models?: boolean | null;
+  /**
+   * Take clearance and zone connection overrides from the library. Default true.
+   */
+  reset_clearance_overrides?: boolean | null;
+  /**
+   * Take the footprint type and the exclusions from the library. Default false to update, true to change.
+   */
+  reset_fabrication_attributes?: boolean | null;
+  /**
+   * Take text content from the library. Default false to update, true to change.
+   */
+  reset_text_content?: boolean | null;
+  /**
+   * Take text sizes and styles from the library. Default false to update, true to change.
+   */
+  reset_text_effects?: boolean | null;
+  /**
+   * Take text layers and visibility from the library. Default false to update, true to change.
+   */
+  reset_text_layers?: boolean | null;
+  /**
+   * Take text positions from the library. Default false to update, true to change.
+   */
+  reset_text_positions?: boolean | null;
+  /**
+   * Take the scale from the library. Default false to update, true to change.
+   */
+  reset_transform?: boolean | null;
+};
+
+/**
+ * The result of `exchange_footprints`.
+ */
+export type ExchangeReport = {
+  /**
+   * The footprints taken, the board's last first, as KiCad goes through them.
+   */
+  footprints: ExchangedFootprint[];
+  /**
+   * The board's revision afterwards: the same as before when nothing changed.
+   */
+  revision: number;
+};
+
+/**
+ * What `exchange_footprints` did to one footprint.
+ */
+export type ExchangeStatus = "updated" | "unchanged" | "not_found";
+
+/**
+ * One footprint `exchange_footprints` took.
+ */
+export type ExchangedFootprint = {
+  /**
+   * The library link it had.
+   */
+  from: string;
+  /**
+   * The footprint's UUID, which the new footprint keeps.
+   */
+  id: string;
+  /**
+   * In `"update"` mode, the pads the update moved, added or removed.
+   */
+  pads?: PadChanges | null;
+  /**
+   * Its reference designator.
+   */
+  reference: string;
+  /**
+   * Whether it was shifted or turned to keep its pads in place.
+   */
+  shifted: boolean;
+  status: ExchangeStatus;
+  /**
+   * The library link it has now, or would have had.
+   */
+  to: string;
+};
 
 /**
  * A footprint field.
@@ -2172,6 +2505,22 @@ export type FootprintDetail = {
 };
 
 /**
+ * One footprint `search_footprints` found.
+ */
+export type FootprintHit = {
+  description: string;
+  keywords: string;
+  /**
+   * The library's nickname and the footprint's name, `Library:Name`.
+   */
+  lib_id: string;
+  /**
+   * The pads that map to a schematic pin, as `get_library_footprint` counts them.
+   */
+  pad_count: number;
+};
+
+/**
  * The result of `list_footprints`.
  */
 export type FootprintList = {
@@ -2181,6 +2530,50 @@ export type FootprintList = {
    */
   frame?: Frame | null;
   revision: number;
+};
+
+/**
+ * Which footprints `exchange_footprints` takes, as the dialog's choices: give exactly one.
+ */
+export type FootprintMatch = {
+  /**
+   * `true`: every footprint on the board.
+   */
+  all?: boolean | null;
+  /**
+   * These footprints: UUIDs or references.
+   */
+  ids?: string[] | null;
+  /**
+   * Footprints with this library link, `Library:Name`.
+   */
+  lib_id?: string | null;
+  /**
+   * Footprints whose reference matches this pattern (`*` and `?`, case ignored).
+   */
+  reference?: string | null;
+  /**
+   * Footprints whose value matches this pattern (`*` and `?`, case ignored).
+   */
+  value?: string | null;
+};
+
+/**
+ * The result of `search_footprints`.
+ */
+export type FootprintSearch = {
+  /**
+   * Best first, in the order KiCad's footprint chooser shows them: libraries by their best footprint, then each library's footprints. At most `limit`.
+   */
+  items: FootprintHit[];
+  /**
+   * How many footprints matched, `limit` aside.
+   */
+  total: number;
+  /**
+   * More footprints matched than `items` holds.
+   */
+  truncated: boolean;
 };
 
 /**
@@ -2397,6 +2790,29 @@ export type GetItemCommand = {
    * Include a zone's filled areas, layer by layer, in its geometry. Default false.
    */
   include_fill?: boolean | null;
+};
+
+/**
+ * Read one footprint from a library, without placing it: its description, keywords, pad counts, the size of its courtyard (or of its pads and shapes when it has none), each pad's number, shape, type and place in the footprint's own frame, and the `.kicad_mod` file's text. `library` is a nickname from `list_libraries`. A `library` that isn't in the tables, one that doesn't load and a `name` the library hasn't got are all `not_found`. Reads the file from disk each time; changes nothing.
+ */
+export type GetLibraryFootprintCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "get_library_footprint";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The library's nickname.
+   */
+  library: string;
+  /**
+   * The footprint's name: its file's name without `.kicad_mod`.
+   */
+  name: string;
 };
 
 /**
@@ -2731,6 +3147,144 @@ export type LayerInfo = {
 };
 
 /**
+ * The result of `get_library_footprint`.
+ */
+export type LibraryFootprint = {
+  description: string;
+  keywords: string;
+  /**
+   * The library's nickname and the footprint's name, `Library:Name`.
+   */
+  lib_id: string;
+  /**
+   * The pads that map to a schematic pin, as KiCad's footprint chooser counts them: on copper, not a non-plated hole, and numbered as a pin is (`1`, `A1`, `A1_B12`). Pads that share a number count once. `pads` lists every pad.
+   */
+  pad_count: number;
+  pads: LibraryPad[];
+  /**
+   * The `.kicad_mod` file's text as it is on disk.
+   */
+  sexpr: string;
+  /**
+   * The width and height of the courtyard's box, or of the footprint's pads and shapes without its fields when it has no courtyard, in millimetres.
+   */
+  size: PointMm;
+  /**
+   * The distinct numbers among the pads on copper.
+   */
+  unique_pad_count: number;
+};
+
+/**
+ * The result of `list_libraries`.
+ */
+export type LibraryList = {
+  /**
+   * In KiCad's order.
+   */
+  libraries: LibraryRow[];
+  /**
+   * Something to tell the user about where the libraries come from, such as a fetched library older than this Leadframe's pin and how to update it.
+   */
+  notice?: string | null;
+};
+
+/**
+ * One pad of a library footprint, where its file puts it: the footprint's own frame, in millimetres, Y down, with no board frame applied.
+ */
+export type LibraryPad = {
+  /**
+   * The pad's number; empty for a pad with none.
+   */
+  number: string;
+  /**
+   * `circle`, `rect`, `oval`, `trapezoid`, `roundrect`, `chamfered_rect` or `custom`.
+   */
+  shape: string;
+  /**
+   * `smd`, `thru_hole`, `connect`, `np_thru_hole` or `non_component`, as the footprint file says.
+   */
+  type: string;
+  x: number;
+  y: number;
+};
+
+/**
+ * One footprint library, as `list_libraries` gives it.
+ */
+export type LibraryRow = {
+  description: string;
+  /**
+   * False for a row the table disables.
+   */
+  enabled: boolean;
+  /**
+   * Why the row doesn't load, when it is enabled and doesn't: KiCad's words where it has them.
+   */
+  error?: string | null;
+  /**
+   * True for a row the table hides, or that sits in a nested table it hides. A hidden row still loads.
+   */
+  hidden: boolean;
+  /**
+   * True when the library's folder was found and Leadframe can read it.
+   */
+  loads: boolean;
+  /**
+   * The library's nickname, the part of a library ID before the colon.
+   */
+  name: string;
+  scope: LibraryScope;
+  /**
+   * The row's type: `KiCad` for a `.pretty` folder, the only kind that loads. A nested table that couldn't be read is `Table`.
+   */
+  type: string;
+  /**
+   * The URI as the table has it, with its variables.
+   */
+  uri: string;
+};
+
+/**
+ * Which table a library row came from.
+ */
+export type LibraryScope = "global" | "project";
+
+/**
+ * The fields of a library table row that `set_library_table` sets. Those left out keep their value, or for a new row take KiCad's default.
+ */
+export type LibraryTableRow = {
+  /**
+   * The library's description.
+   */
+  description?: string | null;
+  /**
+   * Whether the library is enabled. Default true.
+   */
+  enabled?: boolean | null;
+  /**
+   * Whether the library is hidden from the footprint chooser. Default false.
+   */
+  hidden?: boolean | null;
+  /**
+   * The nickname, to rename a row with `change`. For `add`, the command's `name` is used.
+   */
+  name?: string | null;
+  /**
+   * The library's options, as KiCad stores them.
+   */
+  options?: string | null;
+  /**
+   * The library's type, such as `KiCad` (a `.pretty` folder, the default) or `Table` (a nested library table).
+   */
+  type?: string | null;
+  /**
+   * Where the library is, with KiCad's variables such as `${KIPRJMOD}`.
+   */
+  uri?: string | null;
+};
+
+/**
  * List what a pad, track, arc, via, copper shape or zone (UUID or `REF.PAD`) is joined to through copper, across nets. It doesn't find shorts. `direct` keeps what touches it. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.
  */
 export type ListConnectedCommand = {
@@ -2782,6 +3336,21 @@ export type ListFootprintsCommand = {
    * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
    */
   frame?: Frame | null;
+};
+
+/**
+ * List the footprint libraries KiCad would load for this board: the global table's rows in order, then those of the board's `fp-lib-table` that aren't already listed (a project row hides the global row of the same name), with nested tables expanded in place. Each row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each time; changes nothing.
+ */
+export type ListLibrariesCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "list_libraries";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
 };
 
 /**
@@ -3341,6 +3910,15 @@ export type OverlayShape = {
 };
 
 /**
+ * The pads an update moves, adds or removes, compared in the library frame.
+ */
+export type PadChanges = {
+  added: number;
+  moved: number;
+  removed: number;
+};
+
+/**
  * A pad with its board position.
  */
 export type PadInfo = {
@@ -3438,6 +4016,75 @@ export type PasteResult = {
    * The nets the paste added to the board: those the clipboard names and the board lacked.
    */
   nets_added: string[];
+  /**
+   * The board's revision afterwards.
+   */
+  revision: number;
+};
+
+/**
+ * Place a footprint from a library as KiCad's Place Footprint does: its anchor at (`x`, `y`) in the frame, on the front at angle 0, then turned by `angle` degrees (counter-clockwise) and flipped left to right if `side` is `"back"`, both about the anchor, as `R` and `F` do while placing. It gets new UUIDs, no pad keeps a net, a footprint the library stored flipped goes to the front first, and the reference stays the library's (`REF**`) unless `reference` is given. Board Setup's "apply defaults to footprints" styles apply. Gives the footprint's UUID first in `added`. Errors: `not_found` (a library or footprint that isn't there, or a library that doesn't load, with its reason), `invalid_argument`, `io`, `revision_mismatch`.
+ */
+export type PlaceFootprintCommand = {
+  /**
+   * The turn in degrees, counter-clockwise. Default 0.
+   */
+  angle?: number | null;
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "place_footprint";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * The library's nickname.
+   */
+  library: string;
+  /**
+   * The footprint's name.
+   */
+  name: string;
+  /**
+   * The reference designator. Left out, the library's.
+   */
+  reference?: string | null;
+  /**
+   * `"front"` (default) or `"back"`.
+   */
+  side?: string | null;
+  /**
+   * The anchor's X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * The anchor's Y in millimetres, in the request's frame.
+   */
+  y: number;
+};
+
+/**
+ * The result of `place_footprint`.
+ */
+export type PlaceFootprintResult = {
+  /**
+   * The new footprint's UUID.
+   */
+  added: string[];
+  /**
+   * The top-level items that changed: the new footprint.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
   /**
    * The board's revision afterwards.
    */
@@ -3883,6 +4530,68 @@ export type Saved = {
    * What the save left out of the file on purpose, by kind, in the form `open_board` uses for `warnings`. Left out of the result when there is nothing to report.
    */
   warnings?: ReadWarning[];
+};
+
+/**
+ * Search the footprint libraries as KiCad's footprint chooser does. Each term of `query` (split at white space) must match a footprint's name, library, keywords or description, as text, a `*`/`?` wildcard, a `/regex/` or a `key<op>value` comparison; the scores and the order are the chooser's, without its recently used and already placed groups. An empty query lists every footprint. Waits for the libraries when they are still being read. A `library` that isn't in the tables, or doesn't load, is `not_found`; a `limit` over 1000 is `invalid_argument`. Changes nothing.
+ */
+export type SearchFootprintsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "search_footprints";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Search only this library, by nickname.
+   */
+  library?: string | null;
+  /**
+   * The most footprints to return: 50 by default, at most 1000.
+   */
+  limit?: number | null;
+  /**
+   * The search terms, as typed in the chooser.
+   */
+  query: string;
+};
+
+/**
+ * Add, change or remove a row of a footprint library table, as KiCad's Manage Footprint Libraries dialog does, and write the table in KiCad's format. The project table is the `fp-lib-table` beside the board, made if missing; `global: true` edits the global table in KiCad's settings directory instead. Only the table's own rows are edited: a `Table` row is one row, whatever table it names. `add` needs `row.uri`, takes `type` `KiCad` by default and appends the row unless `position` is given; `change` finds the row by `name` and sets the fields given, a rename included, and moves it to `position` if given; `remove` drops it. KiCad's checks on nicknames and URIs apply. The file is written at once: it isn't a board edit, has no undo and can't go in a batch. Gives the libraries as `list_libraries` does, after the change. Errors: `invalid_argument` (a check, or no settings directory for `global`), `not_found` (no row `name` in the table), `io`.
+ */
+export type SetLibraryTableCommand = {
+  /**
+   * `"add"`, `"change"` or `"remove"`.
+   */
+  action: string;
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "set_library_table";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Edit the global table rather than the project's. Default false.
+   */
+  global?: boolean | null;
+  /**
+   * The row's nickname: the new row's for `add`, the row to change or remove otherwise.
+   */
+  name: string;
+  /**
+   * Where the row goes, counted from 0 among the table's rows: for `add`, in place of appending it; for `change`, where it moves to.
+   */
+  position?: number | null;
+  /**
+   * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`.
+   */
+  row?: LibraryTableRow | null;
 };
 
 /**

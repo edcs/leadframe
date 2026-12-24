@@ -174,3 +174,66 @@ jobs:
         env:
           LEADFRAME_REQUIRE_ORACLE: "1"
           LEADFRAME_KICAD_CLI: kicad-cli-nightly
+
+  # Every footprint of KiCad's library at the pinned commit, fetched as `leadframe libraries
+  # fetch` fetches it, placed on a board and saved; kicad-cli must read each board back to the
+  # same bytes.
+  libraries:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      # gcc builds aws-lc, which the fetch's TLS needs.
+      - name: Install build tools
+        run: dnf install -y dnf-plugins-core git gcc tar gzip rustup
+
+      - uses: actions/checkout@v4
+
+      - name: Install KiCad nightly
+        run: |
+          dnf copr enable -y @kicad/kicad
+          package=$(sed -n 's/^package = "\(.*\)"$/\1/p' corpus/oracle.toml)
+          if ! dnf install -y "$package"; then
+            echo "::warning::$package is no longer in COPR; installing the newest kicad-nightly"
+            dnf install -y kicad-nightly
+          fi
+
+      - name: Install Rust
+        run: |
+          rustup-init -y --default-toolchain none
+          "$HOME/.cargo/bin/rustup" toolchain install
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check the oracle is the build the baselines were made with
+        run: cargo xtask oracle-check
+
+      # The download lives in the workspace, outside target/, so the cache below holds it and
+      # rust-cache doesn't.
+      - name: Read the library pin
+        id: pin
+        run: |
+          commit=$(sed -n 's/^    commit: "\([0-9a-f]*\)",$/\1/p' crates/lf-library/src/settings.rs)
+          test -n "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "LEADFRAME_DATA_DIR=$GITHUB_WORKSPACE/.leadframe-data" >> "$GITHUB_ENV"
+          echo "LEADFRAME_FOOTPRINT_DIR=$GITHUB_WORKSPACE/.leadframe-data/footprints/$commit" >> "$GITHUB_ENV"
+
+      - name: Restore the fetched library
+        uses: actions/cache@v4
+        with:
+          path: .leadframe-data/footprints/${{ steps.pin.outputs.commit }}
+          key: kicad-footprints-${{ steps.pin.outputs.commit }}
+
+      - name: Fetch the pinned library
+        run: cargo run --release -p lf-server --bin leadframe -- libraries fetch
+
+      - name: Place and save every library footprint
+        run: cargo test --release -j 8 -p lf-conformance --test library_roundtrip -- --ignored --test-threads=8 --nocapture
+        env:
+          LEADFRAME_REQUIRE_ORACLE: "1"
+          LEADFRAME_KICAD_CLI: kicad-cli-nightly
+
+      # The reference edits, the chooser's search pairs among them, read the fetched library.
+      - name: Run the reference edits on the fetched library
+        run: cargo test --release -j 8 -p lf-conformance --test edit_pairs -- --test-threads=8

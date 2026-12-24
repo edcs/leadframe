@@ -1,0 +1,15 @@
+source = "corpus/edits/empty.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "search"
+new_ids = "none"
+
+[[kicad]]
+save_chooser = "SOT-23"
+rows = 10
+file = "results.txt"
+
+[[leadframe]]
+command = "search_footprints"
+query = "SOT-23"
+limit = 10

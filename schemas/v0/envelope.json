@@ -1102,6 +1102,163 @@
             "net"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `place_footprint` command: a library footprint placed at (`x`, `y`).",
+          "properties": {
+            "angle": {
+              "description": "The turn in degrees, counter-clockwise. Default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "command": {
+              "const": "place_footprint",
+              "type": "string"
+            },
+            "library": {
+              "description": "The library's nickname.",
+              "type": "string"
+            },
+            "name": {
+              "description": "The footprint's name.",
+              "type": "string"
+            },
+            "reference": {
+              "description": "The reference designator. Left out, the library's.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "side": {
+              "description": "`\"front\"` (default) or `\"back\"`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "x": {
+              "description": "X in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "y": {
+              "description": "Y in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "command",
+            "library",
+            "name",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As the `exchange_footprints` command: footprints replaced with library footprints.",
+          "properties": {
+            "command": {
+              "const": "exchange_footprints",
+              "type": "string"
+            },
+            "match": {
+              "$ref": "#/$defs/FootprintMatch",
+              "description": "Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`."
+            },
+            "match_pad_positions": {
+              "description": "Shift and turn each footprint so its pads stay where they were. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "mode": {
+              "description": "`\"update\"` (Update Footprints from Library) or `\"change\"` (Change Footprints).",
+              "type": "string"
+            },
+            "new_lib_id": {
+              "description": "The library footprint (`Library:Name`) to change to. Required in `\"change\"` mode and refused in `\"update\"` mode.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "remove_extra_text": {
+              "description": "Delete text and fields the library footprint hasn't got. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_3d_models": {
+              "description": "Take 3D models from the library. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_clearance_overrides": {
+              "description": "Take clearance and zone connection overrides from the library. Default true.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_fabrication_attributes": {
+              "description": "Take the footprint type and the exclusions from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_text_content": {
+              "description": "Take text content from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_text_effects": {
+              "description": "Take text sizes and styles from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_text_layers": {
+              "description": "Take text layers and visibility from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_text_positions": {
+              "description": "Take text positions from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "reset_transform": {
+              "description": "Take the scale from the library. Default false to update, true to change.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command",
+            "mode",
+            "match"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1131,6 +1288,51 @@
         "x_max",
         "y_max"
       ],
+      "type": "object"
+    },
+    "FootprintMatch": {
+      "additionalProperties": false,
+      "description": "Which footprints `exchange_footprints` takes, as the dialog's choices: give exactly one.",
+      "properties": {
+        "all": {
+          "description": "`true`: every footprint on the board.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ids": {
+          "description": "These footprints: UUIDs or references.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "lib_id": {
+          "description": "Footprints with this library link, `Library:Name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reference": {
+          "description": "Footprints whose reference matches this pattern (`*` and `?`, case ignored).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "Footprints whose value matches this pattern (`*` and `?`, case ignored).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "Frame": {
@@ -1432,6 +1634,62 @@
         "layer_defaults"
       ],
       "type": "string"
+    },
+    "LibraryTableRow": {
+      "additionalProperties": false,
+      "description": "The fields of a library table row that `set_library_table` sets. Those left out keep their value, or for a new row take KiCad's default.",
+      "properties": {
+        "description": {
+          "description": "The library's description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Whether the library is enabled. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hidden": {
+          "description": "Whether the library is hidden from the footprint chooser. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The nickname, to rename a row with `change`. For `add`, the command's `name` is used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "description": "The library's options, as KiCad stores them.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "The library's type, such as `KiCad` (a `.pretty` folder, the default) or `Table` (a nested library table).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uri": {
+          "description": "Where the library is, with KiCad's variables such as `${KIPRJMOD}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "MeasureEnd": {
       "anyOf": [
@@ -3547,6 +3805,283 @@
       "required": [
         "command",
         "net"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "List the footprint libraries KiCad would load for this board: the global table's rows in order, then those of the board's `fp-lib-table` that aren't already listed (a project row hides the global row of the same name), with nested tables expanded in place. Each row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each time; changes nothing.",
+      "properties": {
+        "command": {
+          "const": "list_libraries",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Read one footprint from a library, without placing it: its description, keywords, pad counts, the size of its courtyard (or of its pads and shapes when it has none), each pad's number, shape, type and place in the footprint's own frame, and the `.kicad_mod` file's text. `library` is a nickname from `list_libraries`. A `library` that isn't in the tables, one that doesn't load and a `name` the library hasn't got are all `not_found`. Reads the file from disk each time; changes nothing.",
+      "properties": {
+        "command": {
+          "const": "get_library_footprint",
+          "type": "string"
+        },
+        "library": {
+          "description": "The library's nickname.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The footprint's name: its file's name without `.kicad_mod`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "library",
+        "name"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Search the footprint libraries as KiCad's footprint chooser does. Each term of `query` (split at white space) must match a footprint's name, library, keywords or description, as text, a `*`/`?` wildcard, a `/regex/` or a `key<op>value` comparison; the scores and the order are the chooser's, without its recently used and already placed groups. An empty query lists every footprint. Waits for the libraries when they are still being read. A `library` that isn't in the tables, or doesn't load, is `not_found`; a `limit` over 1000 is `invalid_argument`. Changes nothing.",
+      "properties": {
+        "command": {
+          "const": "search_footprints",
+          "type": "string"
+        },
+        "library": {
+          "description": "Search only this library, by nickname.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "The most footprints to return: 50 by default, at most 1000.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "The search terms, as typed in the chooser.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "query"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Place a footprint from a library as KiCad's Place Footprint does: its anchor at (`x`, `y`) in the frame, on the front at angle 0, then turned by `angle` degrees (counter-clockwise) and flipped left to right if `side` is `\"back\"`, both about the anchor, as `R` and `F` do while placing. It gets new UUIDs, no pad keeps a net, a footprint the library stored flipped goes to the front first, and the reference stays the library's (`REF**`) unless `reference` is given. Board Setup's \"apply defaults to footprints\" styles apply. Gives the footprint's UUID first in `added`. Errors: `not_found` (a library or footprint that isn't there, or a library that doesn't load, with its reason), `invalid_argument`, `io`, `revision_mismatch`.",
+      "properties": {
+        "angle": {
+          "description": "The turn in degrees, counter-clockwise. Default 0.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "command": {
+          "const": "place_footprint",
+          "type": "string"
+        },
+        "library": {
+          "description": "The library's nickname.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The footprint's name.",
+          "type": "string"
+        },
+        "reference": {
+          "description": "The reference designator. Left out, the library's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "side": {
+          "description": "`\"front\"` (default) or `\"back\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "x": {
+          "description": "The anchor's X in millimetres, in the request's frame.",
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "description": "The anchor's Y in millimetres, in the request's frame.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "command",
+        "library",
+        "name",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Replace footprints with their library footprints, as KiCad's Update Footprints from Library (`mode` `\"update\"`) and Change Footprints (`\"change\"`, to `new_lib_id`) do. Pads keep their nets where they match, the footprint keeps its UUID, reference and place, and the `reset_*` options say what else comes from the library. A footprint whose library footprint isn't found is listed `not_found` and the rest go ahead. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.",
+      "properties": {
+        "command": {
+          "const": "exchange_footprints",
+          "type": "string"
+        },
+        "match": {
+          "$ref": "#/$defs/FootprintMatch",
+          "description": "Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`."
+        },
+        "match_pad_positions": {
+          "description": "Shift and turn each footprint so its pads stay where they were. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "mode": {
+          "description": "`\"update\"` (Update Footprints from Library) or `\"change\"` (Change Footprints).",
+          "type": "string"
+        },
+        "new_lib_id": {
+          "description": "The library footprint (`Library:Name`) to change to. Required in `\"change\"` mode and refused in `\"update\"` mode.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remove_extra_text": {
+          "description": "Delete text and fields the library footprint hasn't got. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reset_3d_models": {
+          "description": "Take 3D models from the library. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reset_clearance_overrides": {
+          "description": "Take clearance and zone connection overrides from the library. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reset_fabrication_attributes": {
+          "description": "Take the footprint type and the exclusions from the library. Default false to update, true to change.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reset_text_content": {
+          "description": "Take text content from the library. Default false to update, true to change.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reset_text_effects": {
+          "description": "Take text sizes and styles from the library. Default false to update, true to change.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reset_text_layers": {
+          "description": "Take text layers and visibility from the library. Default false to update, true to change.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reset_text_positions": {
+          "description": "Take text positions from the library. Default false to update, true to change.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reset_transform": {
+          "description": "Take the scale from the library. Default false to update, true to change.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "mode",
+        "match"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Add, change or remove a row of a footprint library table, as KiCad's Manage Footprint Libraries dialog does, and write the table in KiCad's format. The project table is the `fp-lib-table` beside the board, made if missing; `global: true` edits the global table in KiCad's settings directory instead. Only the table's own rows are edited: a `Table` row is one row, whatever table it names. `add` needs `row.uri`, takes `type` `KiCad` by default and appends the row unless `position` is given; `change` finds the row by `name` and sets the fields given, a rename included, and moves it to `position` if given; `remove` drops it. KiCad's checks on nicknames and URIs apply. The file is written at once: it isn't a board edit, has no undo and can't go in a batch. Gives the libraries as `list_libraries` does, after the change. Errors: `invalid_argument` (a check, or no settings directory for `global`), `not_found` (no row `name` in the table), `io`.",
+      "properties": {
+        "action": {
+          "description": "`\"add\"`, `\"change\"` or `\"remove\"`.",
+          "type": "string"
+        },
+        "command": {
+          "const": "set_library_table",
+          "type": "string"
+        },
+        "global": {
+          "description": "Edit the global table rather than the project's. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The row's nickname: the new row's for `add`, the row to change or remove otherwise.",
+          "type": "string"
+        },
+        "position": {
+          "description": "Where the row goes, counted from 0 among the table's rows: for `add`, in place of appending it; for `change`, where it moves to.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "row": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LibraryTableRow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`."
+        }
+      },
+      "required": [
+        "command",
+        "action",
+        "name"
       ],
       "type": "object"
     }

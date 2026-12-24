@@ -6,6 +6,7 @@
 //! as changes for one commit.
 
 pub mod cleanup;
+pub mod exchange;
 pub mod global_edit;
 pub mod nets;
 pub mod track_changes;

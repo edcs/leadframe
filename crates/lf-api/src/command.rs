@@ -701,6 +701,197 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// List the footprint libraries KiCad would load for this board: the global table's rows in
+    /// order, then those of the board's `fp-lib-table` that aren't already listed (a project
+    /// row hides the global row of the same name), with nested tables expanded in place. Each
+    /// row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each
+    /// time; changes nothing.
+    ListLibraries,
+    /// Read one footprint from a library, without placing it: its description, keywords, pad
+    /// counts, the size of its courtyard (or of its pads and shapes when it has none), each pad's
+    /// number, shape, type and place in the footprint's own frame, and the `.kicad_mod` file's
+    /// text. `library` is a nickname from `list_libraries`. A `library` that isn't in the tables,
+    /// one that doesn't load and a `name` the library hasn't got are all `not_found`. Reads the
+    /// file from disk each time; changes nothing.
+    GetLibraryFootprint {
+        /// The library's nickname.
+        library: String,
+        /// The footprint's name: its file's name without `.kicad_mod`.
+        name: String,
+    },
+    /// Search the footprint libraries as KiCad's footprint chooser does. Each term of `query`
+    /// (split at white space) must match a footprint's name, library, keywords or description,
+    /// as text, a `*`/`?` wildcard, a `/regex/` or a `key<op>value` comparison; the scores and
+    /// the order are the chooser's, without its recently used and already placed groups. An
+    /// empty query lists every footprint. Waits for the libraries when they are still being
+    /// read. A `library` that isn't in the tables, or doesn't load, is `not_found`; a `limit`
+    /// over 1000 is `invalid_argument`. Changes nothing.
+    SearchFootprints {
+        /// The search terms, as typed in the chooser.
+        query: String,
+        /// Search only this library, by nickname.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<String>,
+        /// The most footprints to return: 50 by default, at most 1000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    /// Place a footprint from a library as KiCad's Place Footprint does: its anchor at (`x`,
+    /// `y`) in the frame, on the front at angle 0, then turned by `angle` degrees
+    /// (counter-clockwise) and flipped left to right if `side` is `"back"`, both about the
+    /// anchor, as `R` and `F` do while placing. It gets new UUIDs, no pad keeps a net, a
+    /// footprint the library stored flipped goes to the front first, and the reference stays
+    /// the library's (`REF**`) unless `reference` is given. Board Setup's "apply defaults to
+    /// footprints" styles apply. Gives the footprint's UUID first in `added`. Errors:
+    /// `not_found` (a library or footprint that isn't there, or a library that doesn't load,
+    /// with its reason), `invalid_argument`, `io`, `revision_mismatch`.
+    PlaceFootprint {
+        /// The library's nickname.
+        library: String,
+        /// The footprint's name.
+        name: String,
+        /// The anchor's X in millimetres, in the request's frame.
+        x: f64,
+        /// The anchor's Y in millimetres, in the request's frame.
+        y: f64,
+        /// `"front"` (default) or `"back"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
+        /// The turn in degrees, counter-clockwise. Default 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f64>,
+        /// The reference designator. Left out, the library's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+    },
+    /// Replace footprints with their library footprints, as KiCad's Update Footprints from
+    /// Library (`mode` `"update"`) and Change Footprints (`"change"`, to `new_lib_id`) do. Pads
+    /// keep their nets where they match, the footprint keeps its UUID, reference and place,
+    /// and the `reset_*` options say what else comes from the library. A footprint whose
+    /// library footprint isn't found is listed `not_found` and the rest go ahead. Errors:
+    /// `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.
+    ExchangeFootprints {
+        /// `"update"` (Update Footprints from Library) or `"change"` (Change Footprints).
+        mode: String,
+        /// Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`.
+        #[serde(rename = "match")]
+        match_: FootprintMatch,
+        /// The library footprint (`Library:Name`) to change to. Required in `"change"` mode
+        /// and refused in `"update"` mode.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_lib_id: Option<String>,
+        /// Shift and turn each footprint so its pads stay where they were. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        match_pad_positions: Option<bool>,
+        /// Delete text and fields the library footprint hasn't got. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remove_extra_text: Option<bool>,
+        /// Take text layers and visibility from the library. Default false to update, true to
+        /// change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_text_layers: Option<bool>,
+        /// Take text sizes and styles from the library. Default false to update, true to
+        /// change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_text_effects: Option<bool>,
+        /// Take text positions from the library. Default false to update, true to change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_text_positions: Option<bool>,
+        /// Take text content from the library. Default false to update, true to change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_text_content: Option<bool>,
+        /// Take the footprint type and the exclusions from the library. Default false to
+        /// update, true to change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_fabrication_attributes: Option<bool>,
+        /// Take clearance and zone connection overrides from the library. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_clearance_overrides: Option<bool>,
+        /// Take 3D models from the library. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_3d_models: Option<bool>,
+        /// Take the scale from the library. Default false to update, true to change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_transform: Option<bool>,
+    },
+    /// Add, change or remove a row of a footprint library table, as KiCad's Manage Footprint
+    /// Libraries dialog does, and write the table in KiCad's format. The project table is the
+    /// `fp-lib-table` beside the board, made if missing; `global: true` edits the global table
+    /// in KiCad's settings directory instead. Only the table's own rows are edited: a `Table`
+    /// row is one row, whatever table it names. `add` needs `row.uri`, takes `type` `KiCad` by
+    /// default and appends the row unless `position` is given; `change` finds the row by `name`
+    /// and sets the fields given, a rename included, and moves it to `position` if given;
+    /// `remove` drops it. KiCad's checks on nicknames and URIs apply. The file is written at
+    /// once: it isn't a board edit, has no undo and can't go in a batch. Gives the libraries as
+    /// `list_libraries` does, after the change. Errors: `invalid_argument` (a check, or no
+    /// settings directory for `global`), `not_found` (no row `name` in the table), `io`.
+    SetLibraryTable {
+        /// `"add"`, `"change"` or `"remove"`.
+        action: String,
+        /// The row's nickname: the new row's for `add`, the row to change or remove otherwise.
+        name: String,
+        /// Edit the global table rather than the project's. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        global: Option<bool>,
+        /// The row's fields: for `add`, the new row's (`uri` required); for `change`, those to
+        /// set. Not given for `remove`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<LibraryTableRow>,
+        /// Where the row goes, counted from 0 among the table's rows: for `add`, in place of
+        /// appending it; for `change`, where it moves to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<usize>,
+    },
+}
+
+/// The fields of a library table row that `set_library_table` sets. Those left out keep their
+/// value, or for a new row take KiCad's default.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryTableRow {
+    /// The nickname, to rename a row with `change`. For `add`, the command's `name` is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The library's type, such as `KiCad` (a `.pretty` folder, the default) or `Table` (a
+    /// nested library table).
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Where the library is, with KiCad's variables such as `${KIPRJMOD}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    /// The library's options, as KiCad stores them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<String>,
+    /// The library's description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether the library is enabled. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Whether the library is hidden from the footprint chooser. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+}
+
+/// Which footprints `exchange_footprints` takes, as the dialog's choices: give exactly one.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FootprintMatch {
+    /// `true`: every footprint on the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+    /// These footprints: UUIDs or references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
+    /// Footprints whose reference matches this pattern (`*` and `?`, case ignored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// Footprints whose value matches this pattern (`*` and `?`, case ignored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Footprints with this library link, `Library:Name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lib_id: Option<String>,
 }
 
 /// The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item
@@ -1202,6 +1393,12 @@ impl Command {
             Command::ChangeTrackLayer { .. } => "change_track_layer",
             Command::RenameNet { .. } => "rename_net",
             Command::DeleteNet { .. } => "delete_net",
+            Command::ListLibraries => "list_libraries",
+            Command::GetLibraryFootprint { .. } => "get_library_footprint",
+            Command::SearchFootprints { .. } => "search_footprints",
+            Command::PlaceFootprint { .. } => "place_footprint",
+            Command::ExchangeFootprints { .. } => "exchange_footprints",
+            Command::SetLibraryTable { .. } => "set_library_table",
         }
     }
 
@@ -1238,6 +1435,8 @@ impl Command {
                 | Command::ChangeTrackLayer { .. }
                 | Command::RenameNet { .. }
                 | Command::DeleteNet { .. }
+                | Command::PlaceFootprint { .. }
+                | Command::ExchangeFootprints { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -1252,7 +1451,7 @@ impl Command {
 }
 
 /// The commands the envelope's `frame` applies to; the rest ignore it.
-pub const FRAME_COMMANDS: [&str; 23] = [
+pub const FRAME_COMMANDS: [&str; 24] = [
     "board_summary",
     "list_footprints",
     "get_item",
@@ -1276,6 +1475,7 @@ pub const FRAME_COMMANDS: [&str; 23] = [
     "position_relative",
     "copy_items",
     "paste",
+    "place_footprint",
 ];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
@@ -1617,6 +1817,71 @@ pub enum BatchStep {
         /// Change locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
+    },
+    /// As the `place_footprint` command: a library footprint placed at (`x`, `y`).
+    PlaceFootprint {
+        /// The library's nickname.
+        library: String,
+        /// The footprint's name.
+        name: String,
+        /// X in millimetres, in the request's frame.
+        x: f64,
+        /// Y in millimetres, in the request's frame.
+        y: f64,
+        /// `"front"` (default) or `"back"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
+        /// The turn in degrees, counter-clockwise. Default 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f64>,
+        /// The reference designator. Left out, the library's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+    },
+    /// As the `exchange_footprints` command: footprints replaced with library footprints.
+    ExchangeFootprints {
+        /// `"update"` (Update Footprints from Library) or `"change"` (Change Footprints).
+        mode: String,
+        /// Which footprints: exactly one of `all`, `ids`, `reference`, `value` or `lib_id`.
+        #[serde(rename = "match")]
+        match_: FootprintMatch,
+        /// The library footprint (`Library:Name`) to change to. Required in `"change"` mode
+        /// and refused in `"update"` mode.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_lib_id: Option<String>,
+        /// Shift and turn each footprint so its pads stay where they were. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        match_pad_positions: Option<bool>,
+        /// Delete text and fields the library footprint hasn't got. Default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remove_extra_text: Option<bool>,
+        /// Take text layers and visibility from the library. Default false to update, true to
+        /// change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_text_layers: Option<bool>,
+        /// Take text sizes and styles from the library. Default false to update, true to
+        /// change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_text_effects: Option<bool>,
+        /// Take text positions from the library. Default false to update, true to change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_text_positions: Option<bool>,
+        /// Take text content from the library. Default false to update, true to change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_text_content: Option<bool>,
+        /// Take the footprint type and the exclusions from the library. Default false to
+        /// update, true to change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_fabrication_attributes: Option<bool>,
+        /// Take clearance and zone connection overrides from the library. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_clearance_overrides: Option<bool>,
+        /// Take 3D models from the library. Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_3d_models: Option<bool>,
+        /// Take the scale from the library. Default false to update, true to change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reset_transform: Option<bool>,
     },
 }
 

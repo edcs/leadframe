@@ -1,0 +1,66 @@
+# R_0603_1608Metric placed on an empty board from the board editor's footprint chooser (Place >
+# Place Footprints), found by its lib id and picked with Return, placed with a click, then put at
+# (100, 80) from the grid origin, which the board leaves at (0, 0), with Position Relative To
+# (Shift+P), after Escape ends the place tool and Ctrl+A selects the footprint. Its reference is
+# the library's, REF**, and it has new UUIDs.
+source = "corpus/edits/empty.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+menu = ["Place", "Place Footprints"]
+
+[[kicad]]
+window = "Footprint Chooser"
+
+[[kicad]]
+fill = "Search"
+text = "Resistor_SMD:R_0603_1608Metric"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+window_gone = "Footprint Chooser"
+
+[[kicad]]
+click_canvas = [0.5, 0.5]
+
+[[kicad]]
+key = "Escape"
+
+[[kicad]]
+key = "ctrl+a"
+
+[[kicad]]
+key = "shift+p"
+
+[[kicad]]
+window = "Position Relative"
+
+[[kicad]]
+check = "Use polar coordinates"
+value = false
+
+[[kicad]]
+click = "Use Grid Origin"
+
+[[kicad]]
+fill = "Offset X:"
+text = "100"
+
+[[kicad]]
+fill = "Offset Y:"
+text = "80"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "place_footprint"
+library = "Resistor_SMD"
+name = "R_0603_1608Metric"
+x = 100
+y = 80
+

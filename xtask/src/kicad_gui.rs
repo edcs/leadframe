@@ -8,7 +8,8 @@
 //!
 //! Each session gets a directory in `target/tmp/kicad-gui/`: a copy of `xtask/kicad-gui-config/`
 //! as `KICAD_CONFIG_HOME` (the API server on, a 0.1 mm grid, magnetic snapping off, a 90°
-//! rotation step, empty library tables so the first-run wizard stays shut), and `TMPDIR`,
+//! rotation step, library tables so the first-run wizard stays shut: the footprint one names
+//! KiCad's stock table, the others are empty), and `TMPDIR`,
 //! where the editor puts its socket (`kicad/api.sock`). Input goes to the display through XTEST
 //! (see `xtest`): keys, for a tool the API can't end, such as duplicate's move, and clicks and
 //! typing for the editor's menus and dialogs. Those widgets are found by their labels on an
@@ -565,6 +566,186 @@ impl KicadGui {
         }
     }
 
+    /// The rows of the footprint chooser's tree, in its order, rows scrolled out of it included:
+    /// for each, whether it is a library (a row that can expand) and whether it is selected.
+    /// Its cells have no names (KiCad draws them itself), so only these states can be read.
+    fn chooser_rows(&mut self) -> anyhow::Result<Vec<ChooserRow>> {
+        let windows = a11y::windows(&self.bus_address)?;
+        let Some(window) = windows.iter().find(|w| w.title.contains(CHOOSER)) else {
+            bail!("the footprint chooser isn't open");
+        };
+        let Some(at) = window.widgets.iter().position(|w| w.role == "tree table") else {
+            bail!("the footprint chooser shows no tree");
+        };
+        let rest = &window.widgets[at + 1..];
+        let columns = rest
+            .iter()
+            .take_while(|w| w.role == "table column header")
+            .count()
+            .max(1);
+        let cells: Vec<&Widget> = rest
+            .iter()
+            .skip_while(|w| w.role == "table column header")
+            .take_while(|w| w.role == "table cell")
+            .collect();
+        Ok(cells
+            .chunks(columns)
+            .map(|row| ChooserRow {
+                library: row[0].expandable,
+                selected: row.iter().any(|c| c.selected),
+            })
+            .collect())
+    }
+
+    /// Waits up to 10 s for the chooser's rows to differ from `before` and give the same rows
+    /// on two looks running: the tree after a search, which KiCad runs 200 ms after the last
+    /// key.
+    fn chooser_rows_after(&mut self, before: &[ChooserRow]) -> anyhow::Result<Vec<ChooserRow>> {
+        let started = Instant::now();
+        let mut last: Option<Vec<ChooserRow>> = None;
+        loop {
+            sleep(Duration::from_millis(250));
+            let rows = self.chooser_rows()?;
+            if rows != before && last.as_ref().is_some_and(|l| same_shape(l, &rows)) {
+                return Ok(rows);
+            }
+            if started.elapsed() > WAIT_FOR {
+                bail!("the footprint chooser's tree didn't settle within {WAIT_FOR:?}");
+            }
+            last = Some(rows);
+        }
+    }
+
+    /// The footprint KiCad's chooser lists `index`-th (from 0) for `query`, as `Lib:Name`, or
+    /// `None` when it lists fewer.
+    ///
+    /// Opens the chooser (Place > Place Footprints), types the query, and moves the selection
+    /// from the search box with Up and Down to the `index`-th footprint row, library rows
+    /// skipped. Return picks it, and the place tool selects the footprint it attaches to the
+    /// pointer, which `GetSelection` gives while the tool runs. Two Escapes cancel it, so the
+    /// board doesn't change. Each pick goes in the chooser's history, whose "Recently Used"
+    /// group heads the tree after: `picked` footprints picked before in this session, all
+    /// matching the query, so the group must hold `min(picked, 7)` of them, and is skipped.
+    pub fn chooser_pick(
+        &mut self,
+        query: &str,
+        index: usize,
+        picked: usize,
+    ) -> anyhow::Result<Option<String>> {
+        self.menu(&["Place", "Place Footprints"])?;
+        self.wait_window(CHOOSER)?;
+        // The tree as it opens, before the search.
+        let mut before = self.chooser_rows()?;
+        loop {
+            sleep(Duration::from_millis(250));
+            let again = self.chooser_rows()?;
+            if again == before && !again.is_empty() {
+                break;
+            }
+            before = again;
+        }
+        self.fill("Search", query)?;
+        let rows = self.chooser_rows_after(&before)?;
+
+        // The rows by library: each library row and the footprint rows under it.
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for (at, row) in rows.iter().enumerate() {
+            if row.library {
+                groups.push(Vec::new());
+            } else if let Some(group) = groups.last_mut() {
+                group.push(at);
+            } else {
+                bail!("the chooser's tree starts with a footprint row, outside any library");
+            }
+        }
+        let recent = picked.min(RECENT_SHOWN);
+        if recent > 0 {
+            let first = groups.first().map_or(0, Vec::len);
+            if first != recent {
+                bail!(
+                    "after {picked} pick(s) the chooser's first group should be Recently Used \
+                     with {recent} footprint(s), but it has {first}"
+                );
+            }
+            groups.remove(0);
+        }
+        let Some(&target) = groups.iter().flatten().nth(index) else {
+            // Cancel closes the chooser, and Escape ends the place tool.
+            self.click("Cancel", Some("button"), false)?;
+            self.wait_gone(CHOOSER)?;
+            xtest::send(&self.display, &[Input::Key("Escape")])?;
+            self.settle()?;
+            return Ok(None);
+        };
+
+        let started = Instant::now();
+        loop {
+            let rows = self.chooser_rows()?;
+            let selected = rows.iter().position(|r| r.selected);
+            if selected == Some(target) {
+                break;
+            }
+            if started.elapsed() > WAIT_FOR {
+                bail!("the chooser's selection is on row {selected:?}, not {target}");
+            }
+            let keys: Vec<Input> = match selected {
+                // With nothing selected, Down selects KiCad's current row.
+                None => vec![Input::Key("Down")],
+                Some(at) if at < target => vec![Input::Key("Down"); target - at],
+                Some(at) => vec![Input::Key("Up"); at - target],
+            };
+            xtest::send(&self.display, &keys)?;
+            sleep(Duration::from_millis(200));
+        }
+        xtest::send(&self.display, &[Input::Key("Return")])?;
+
+        let started = Instant::now();
+        let lib_id = loop {
+            let windows = a11y::windows(&self.bus_address)?;
+            if !windows.iter().any(|w| w.title.contains(CHOOSER)) {
+                let header = json!({"document": self.document});
+                let reply = self.api().request(&json!({
+                    "@type": "type.googleapis.com/kiapi.common.commands.GetSelection",
+                    "header": header,
+                }))?;
+                let id = reply.pointer("/items/0/definition/id");
+                if let Some((lib, name)) = id.and_then(|id| {
+                    Some((
+                        id.get("library_nickname")?.as_str()?,
+                        id.get("entry_name")?.as_str()?,
+                    ))
+                }) {
+                    break format!("{lib}:{name}");
+                }
+            }
+            if started.elapsed() > WAIT_FOR {
+                bail!("no footprint followed the pointer {WAIT_FOR:?} after picking row {target}");
+            }
+            sleep(Duration::from_millis(200));
+        };
+        // The first Escape drops the footprint, the second ends the place tool.
+        xtest::send(&self.display, &[Input::Key("Escape")])?;
+        sleep(Duration::from_millis(300));
+        xtest::send(&self.display, &[Input::Key("Escape")])?;
+        self.settle()?;
+        Ok(Some(lib_id))
+    }
+
+    /// Waits up to 10 s for no window titled with `title` to show.
+    pub fn wait_gone(&mut self, title: &str) -> anyhow::Result<()> {
+        let started = Instant::now();
+        while a11y::windows(&self.bus_address)?
+            .iter()
+            .any(|w| w.title.contains(title))
+        {
+            if started.elapsed() > WAIT_FOR {
+                bail!("the window {title:?} stayed open for {WAIT_FOR:?}");
+            }
+            sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    }
+
     /// Replaces the text of the text box after the label `label` with `text`: a click in it,
     /// Ctrl+A and the text typed. Fails unless the box then holds `text`.
     pub fn fill(&mut self, label: &str, text: &str) -> anyhow::Result<()> {
@@ -782,6 +963,25 @@ impl Drop for KicadGui {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The footprint chooser's window title, which goes on with the number of items it loaded.
+const CHOOSER: &str = "Footprint Chooser";
+/// How many footprints the chooser's "Recently Used" group shows at most: its history keeps 8,
+/// less one (`AddFootprintToHistory` in `pcbnew/footprint_chooser_frame.cpp`).
+const RECENT_SHOWN: usize = 7;
+
+/// A row of the footprint chooser's tree.
+#[derive(Debug, Clone, PartialEq)]
+struct ChooserRow {
+    /// A library row, which can expand, rather than a footprint.
+    library: bool,
+    selected: bool,
+}
+
+/// Whether two looks at the tree give the same rows, whatever is selected.
+fn same_shape(a: &[ChooserRow], b: &[ChooserRow]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.library == y.library)
 }
 
 /// The path of `program` on PATH, if it is there.

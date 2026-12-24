@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lf_board::eda_text::is_stroke_font_name;
+use lf_board::footprint_defaults::ItemStyles;
 use lf_board::padstack::is_back_layer;
 use lf_board::{
     Arc, Board, BoardChild, BoardItem, EdaText, Footprint, GeneratorKind, HorizAlign, ItemId, Kiid,
@@ -602,102 +603,22 @@ impl NewItemDefaults {
             .unwrap_or(&board.design_settings.net_settings.default_netclass);
         // `DEFAULT_TRACK_WIDTH`, `DEFAULT_VIA_DIAMETER` and `DEFAULT_VIA_DRILL` in netclass.cpp.
         let drill = class.via_drill.unwrap_or_else(|| mm_to_iu(0.3));
-        let legacy = &board.design_settings.legacy;
-        let mut defaults = NewItemDefaults {
+        let styles = ItemStyles::of(board, project);
+        NewItemDefaults {
             track_width: class.track_width.unwrap_or_else(|| mm_to_iu(0.2)),
             via_diameter: class.via_diameter.unwrap_or_else(|| mm_to_iu(0.6)),
             via_drill: if drill > 0 { drill } else { -1 },
-            line_thickness: legacy.line_thickness,
-            text_size: legacy.text_size,
-            text_thickness: legacy.text_thickness,
-            text_italic: legacy.text_italic,
-            text_upright: legacy.text_upright,
-            dimension_units_mode: legacy.dimension_units_mode,
-            dimension_precision: legacy.dimension_precision,
-            // The `BOARD_DESIGN_SETTINGS` constructor's: no suffix, zeroes suppressed, text
-            // outside, kept aligned.
-            dimension_units_format: 0,
-            dimension_suppress_zeroes: true,
-            dimension_text_position: 0,
-            dimension_keep_text_aligned: true,
-        };
-        if let Some(json) = project.map(|p| &p.design_defaults) {
-            defaults.read_project(json);
-        }
-        defaults
-    }
-
-    /// The `defaults.*` parameters `BOARD_DESIGN_SETTINGS` reads from the project file.
-    fn read_project(&mut self, json: &Value) {
-        let length = |key: &str| json.get(key).and_then(Value::as_f64).map(mm_to_iu);
-        let flag = |key: &str| json.get(key).and_then(Value::as_bool);
-        let lines = [
-            ("silk_line_width", LayerClass::Silk),
-            ("copper_line_width", LayerClass::Copper),
-            ("board_outline_line_width", LayerClass::Edges),
-            ("courtyard_line_width", LayerClass::Courtyard),
-            ("fab_line_width", LayerClass::Fab),
-            ("other_line_width", LayerClass::Others),
-        ];
-        for (key, class) in lines {
-            if let Some(v) = length(key) {
-                self.line_thickness[class as usize] = v;
-            }
-        }
-        let texts = [
-            ("silk", LayerClass::Silk),
-            ("copper", LayerClass::Copper),
-            ("fab", LayerClass::Fab),
-            ("other", LayerClass::Others),
-        ];
-        for (name, class) in texts {
-            let at = class as usize;
-            if let Some(v) = length(&format!("{name}_text_size_h")) {
-                self.text_size[at].0 = v;
-            }
-            if let Some(v) = length(&format!("{name}_text_size_v")) {
-                self.text_size[at].1 = v;
-            }
-            if let Some(v) = length(&format!("{name}_text_thickness")) {
-                self.text_thickness[at] = v;
-            }
-            if let Some(v) = flag(&format!("{name}_text_italic")) {
-                self.text_italic[at] = v;
-            }
-            if let Some(v) = flag(&format!("{name}_text_upright")) {
-                self.text_upright[at] = v;
-            }
-        }
-        // `PARAM_ENUM`s within their ranges; text position leaves out manual.
-        let choice = |v: Option<&Value>, max: i64| {
-            v.and_then(Value::as_i64)
-                .filter(|n| (0..=max).contains(n))
-                .map(|n| n as i32)
-        };
-        let dims = json.get("dimensions");
-        if let Some(v) = choice(json.get("dimension_units"), 3) {
-            self.dimension_units_mode = v;
-        }
-        if let Some(v) = choice(json.get("dimension_precision"), 9) {
-            self.dimension_precision = v;
-        }
-        if let Some(v) = choice(dims.and_then(|d| d.get("units_format")), 2) {
-            self.dimension_units_format = v;
-        }
-        if let Some(v) = choice(dims.and_then(|d| d.get("text_position")), 1) {
-            self.dimension_text_position = v;
-        }
-        if let Some(v) = dims
-            .and_then(|d| d.get("suppress_zeroes"))
-            .and_then(Value::as_bool)
-        {
-            self.dimension_suppress_zeroes = v;
-        }
-        if let Some(v) = dims
-            .and_then(|d| d.get("keep_text_aligned"))
-            .and_then(Value::as_bool)
-        {
-            self.dimension_keep_text_aligned = v;
+            line_thickness: styles.line_thickness,
+            text_size: styles.text_size,
+            text_thickness: styles.text_thickness,
+            text_italic: styles.text_italic,
+            text_upright: styles.text_upright,
+            dimension_units_mode: styles.dimension_units_mode,
+            dimension_precision: styles.dimension_precision,
+            dimension_units_format: styles.dimension_units_format,
+            dimension_suppress_zeroes: styles.dimension_suppress_zeroes,
+            dimension_text_position: styles.dimension_text_position,
+            dimension_keep_text_aligned: styles.dimension_keep_text_aligned,
         }
     }
 }

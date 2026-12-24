@@ -7,6 +7,7 @@
 pub mod compare;
 pub mod drc;
 pub mod edits;
+pub mod footprints;
 pub mod manifest;
 pub mod oracle;
 pub mod pending;

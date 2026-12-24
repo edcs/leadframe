@@ -282,6 +282,42 @@
       "name": "delete_net",
       "result": "results/mutation.json",
       "schema": "commands/delete_net.json"
+    },
+    {
+      "description": "List the footprint libraries KiCad would load for this board: the global table's rows in order, then those of the board's `fp-lib-table` that aren't already listed (a project row hides the global row of the same name), with nested tables expanded in place. Each row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each time; changes nothing.",
+      "name": "list_libraries",
+      "result": "results/library_list.json",
+      "schema": "commands/list_libraries.json"
+    },
+    {
+      "description": "Read one footprint from a library, without placing it: its description, keywords, pad counts, the size of its courtyard (or of its pads and shapes when it has none), each pad's number, shape, type and place in the footprint's own frame, and the `.kicad_mod` file's text. `library` is a nickname from `list_libraries`. A `library` that isn't in the tables, one that doesn't load and a `name` the library hasn't got are all `not_found`. Reads the file from disk each time; changes nothing.",
+      "name": "get_library_footprint",
+      "result": "results/library_footprint.json",
+      "schema": "commands/get_library_footprint.json"
+    },
+    {
+      "description": "Search the footprint libraries as KiCad's footprint chooser does. Each term of `query` (split at white space) must match a footprint's name, library, keywords or description, as text, a `*`/`?` wildcard, a `/regex/` or a `key<op>value` comparison; the scores and the order are the chooser's, without its recently used and already placed groups. An empty query lists every footprint. Waits for the libraries when they are still being read. A `library` that isn't in the tables, or doesn't load, is `not_found`; a `limit` over 1000 is `invalid_argument`. Changes nothing.",
+      "name": "search_footprints",
+      "result": "results/footprint_search.json",
+      "schema": "commands/search_footprints.json"
+    },
+    {
+      "description": "Place a footprint from a library as KiCad's Place Footprint does: its anchor at (`x`, `y`) in the frame, on the front at angle 0, then turned by `angle` degrees (counter-clockwise) and flipped left to right if `side` is `\"back\"`, both about the anchor, as `R` and `F` do while placing. It gets new UUIDs, no pad keeps a net, a footprint the library stored flipped goes to the front first, and the reference stays the library's (`REF**`) unless `reference` is given. Board Setup's \"apply defaults to footprints\" styles apply. Gives the footprint's UUID first in `added`. Errors: `not_found` (a library or footprint that isn't there, or a library that doesn't load, with its reason), `invalid_argument`, `io`, `revision_mismatch`.",
+      "name": "place_footprint",
+      "result": "results/place_footprint_result.json",
+      "schema": "commands/place_footprint.json"
+    },
+    {
+      "description": "Replace footprints with their library footprints, as KiCad's Update Footprints from Library (`mode` `\"update\"`) and Change Footprints (`\"change\"`, to `new_lib_id`) do. Pads keep their nets where they match, the footprint keeps its UUID, reference and place, and the `reset_*` options say what else comes from the library. A footprint whose library footprint isn't found is listed `not_found` and the rest go ahead. Errors: `invalid_argument`, `not_found`, `ambiguous_ref`, `unsupported`, `revision_mismatch`.",
+      "name": "exchange_footprints",
+      "result": "results/exchange_report.json",
+      "schema": "commands/exchange_footprints.json"
+    },
+    {
+      "description": "Add, change or remove a row of a footprint library table, as KiCad's Manage Footprint Libraries dialog does, and write the table in KiCad's format. The project table is the `fp-lib-table` beside the board, made if missing; `global: true` edits the global table in KiCad's settings directory instead. Only the table's own rows are edited: a `Table` row is one row, whatever table it names. `add` needs `row.uri`, takes `type` `KiCad` by default and appends the row unless `position` is given; `change` finds the row by `name` and sets the fields given, a rename included, and moves it to `position` if given; `remove` drops it. KiCad's checks on nicknames and URIs apply. The file is written at once: it isn't a board edit, has no undo and can't go in a batch. Gives the libraries as `list_libraries` does, after the change. Errors: `invalid_argument` (a check, or no settings directory for `global`), `not_found` (no row `name` in the table), `io`.",
+      "name": "set_library_table",
+      "result": "results/library_list.json",
+      "schema": "commands/set_library_table.json"
     }
   ],
   "envelope": "envelope.json",
