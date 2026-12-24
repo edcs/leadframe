@@ -136,7 +136,8 @@ via size, gives those values itself. A command that takes no such values, such a
 the edit adds items, each side makes up its own UUIDs: with `new_ids = "in_order"` the UUIDs new
 in Leadframe's save are renamed, in file order, to those new in KiCad's, and the board is read
 and saved again, so a new item sorts among the others by KiCad's UUID, before the two are
-compared. A table that is only `{ file = "<name>" }` in a Leadframe command stands for the text of
+compared. The reader rewrites some things an edit can leave, such as a negative text angle, so
+that second save may only move lines: if it changes one, the pair fails, naming the line. A table that is only `{ file = "<name>" }` in a Leadframe command stands for the text of
 that file, from the pair's directory: the paste pairs give the clipboard text this way, from a
 copy pair's `copy.txt`, which a `clipboard` step shares.
 

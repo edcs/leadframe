@@ -109,3 +109,20 @@ fn restoring_unused_pad_layers_gives_the_board_back() {
         "restoring the layers doesn't give back the board as it was"
     );
 }
+
+/// The re-save that sorts renamed new items refuses a board the reader rewrites: a text at a
+/// negative angle, which the reader turns to 0-360, would otherwise match KiCad's save of the
+/// normalised angle.
+#[test]
+fn the_resort_refuses_a_save_the_reader_rewrites() {
+    let path = workspace_root().join("corpus/edits/add-text/before.kicad_pcb");
+    let board = std::fs::read_to_string(&path).unwrap();
+    assert!(lf_conformance::edits::resort(&board).is_ok());
+    let turned = board.replacen("(at 81.5 55.5 0)", "(at 81.5 55.5 -90)", 1);
+    assert!(
+        turned != board,
+        "the text to turn isn't in add-text's board"
+    );
+    let refused = lf_conformance::edits::resort(&turned).unwrap_err();
+    assert!(refused.contains("more than the order"), "{refused}");
+}

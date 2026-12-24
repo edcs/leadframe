@@ -7,6 +7,7 @@
 //! (`edit.toml`). `cargo xtask kicad-refs` makes the boards; [`check_pair`] replays the
 //! Leadframe side and compares.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -431,14 +432,8 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     let board = &workspace.documents()[0].board;
     let mut ours = lf_pcb_io::save_board(board).map_err(|e| mismatch(format!("saving: {e}")))?;
     if pair.new_ids == NewIds::InOrder {
-        ours = rename_new_ids(&before, &after, &ours_before, &ours).map_err(mismatch)?;
-        // The save sorts items such as tracks by UUID, so a new item sits among the others where
-        // its made-up UUID puts it. Read and saved again under KiCad's UUIDs, it sits where
-        // KiCad's save put it.
-        let board = lf_pcb_io::read_board(&ours)
-            .map_err(|e| mismatch(format!("reading the renamed save: {e}")))?;
-        ours = lf_pcb_io::save_board(&board)
-            .map_err(|e| mismatch(format!("saving the renamed board: {e}")))?;
+        let renamed = rename_new_ids(&before, &after, &ours_before, &ours).map_err(mismatch)?;
+        ours = resort(&renamed).map_err(mismatch)?;
     }
     match diff(&after, &ours) {
         Outcome::Fail {
@@ -520,6 +515,48 @@ fn uuids(text: &str) -> Vec<&str> {
 /// `ours` with each UUID that `ours_before` lacks renamed to the one in the same place among
 /// those `after` adds over `before`. Our own save is the base for our side, since opening and
 /// saving can introduce UUIDs the file lacked.
+/// `renamed`, a save with new UUIDs renamed to KiCad's, read and saved again so that each new
+/// item sorts among the others by KiCad's UUID, as the save sorts items such as tracks by UUID.
+/// The reader also rewrites some things an edit can leave, such as a negative text angle, so the
+/// second save may only move lines: one that changes or adds a line is refused, naming it, so
+/// the read can't turn a Leadframe save that differs from KiCad's into a match.
+pub fn resort(renamed: &str) -> Result<String, String> {
+    let board =
+        lf_pcb_io::read_board(renamed).map_err(|e| format!("reading the renamed save: {e}"))?;
+    let resaved =
+        lf_pcb_io::save_board(&board).map_err(|e| format!("saving the renamed board: {e}"))?;
+    only_reordered(renamed, &resaved)?;
+    Ok(resaved)
+}
+
+/// Whether `moved` holds exactly the lines of `text`, in any order; if not, the first line of
+/// `moved` that `text` doesn't hold as many times.
+fn only_reordered(text: &str, moved: &str) -> Result<(), String> {
+    let mut left: HashMap<&str, i64> = HashMap::new();
+    for line in text.lines() {
+        *left.entry(line).or_default() += 1;
+    }
+    for (number, line) in moved.lines().enumerate() {
+        let count = left.entry(line).or_default();
+        *count -= 1;
+        if *count < 0 {
+            return Err(format!(
+                "reading and saving the renamed save again changes more than the order: line {} \
+                 is `{}`, which the renamed save doesn't hold",
+                number + 1,
+                line.trim()
+            ));
+        }
+    }
+    if let Some((line, _)) = left.iter().find(|(_, count)| **count > 0) {
+        return Err(format!(
+            "reading and saving the renamed save again drops the line `{}`",
+            line.trim()
+        ));
+    }
+    Ok(())
+}
+
 fn rename_new_ids(
     before: &str,
     after: &str,
@@ -553,6 +590,17 @@ fn rename_new_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resave_may_only_reorder_lines() {
+        assert!(only_reordered("a\nb\nb\n", "b\na\nb\n").is_ok());
+        let changed = only_reordered("a\nb\n", "a\nc\n").unwrap_err();
+        assert!(
+            changed.contains("line 2") && changed.contains("`c`"),
+            "{changed}"
+        );
+        assert!(only_reordered("a\nb\nb\n", "a\nb\n").is_err());
+    }
 
     #[test]
     fn new_ids_are_renamed_in_order() {
