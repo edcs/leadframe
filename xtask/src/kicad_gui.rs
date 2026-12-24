@@ -732,7 +732,7 @@ impl KicadGui {
     }
 
     /// Waits up to 10 s for no window titled with `title` to show.
-    fn wait_gone(&mut self, title: &str) -> anyhow::Result<()> {
+    pub fn wait_gone(&mut self, title: &str) -> anyhow::Result<()> {
         let started = Instant::now();
         while a11y::windows(&self.bus_address)?
             .iter()

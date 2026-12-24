@@ -736,6 +736,34 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
     },
+    /// Place a footprint from a library as KiCad's Place Footprint does: its anchor at (`x`,
+    /// `y`) in the frame, on the front at angle 0, then turned by `angle` degrees
+    /// (counter-clockwise) and flipped left to right if `side` is `"back"`, both about the
+    /// anchor, as `R` and `F` do while placing. It gets new UUIDs, no pad keeps a net, a
+    /// footprint the library stored flipped goes to the front first, and the reference stays
+    /// the library's (`REF**`) unless `reference` is given. Board Setup's "apply defaults to
+    /// footprints" styles apply. Gives the footprint's UUID first in `added`. Errors:
+    /// `not_found` (a library or footprint that isn't there, or a library that doesn't load,
+    /// with its reason), `invalid_argument`, `io`, `revision_mismatch`.
+    PlaceFootprint {
+        /// The library's nickname.
+        library: String,
+        /// The footprint's name.
+        name: String,
+        /// The anchor's X in millimetres, in the request's frame.
+        x: f64,
+        /// The anchor's Y in millimetres, in the request's frame.
+        y: f64,
+        /// `"front"` (default) or `"back"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
+        /// The turn in degrees, counter-clockwise. Default 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f64>,
+        /// The reference designator. Left out, the library's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+    },
 }
 
 /// The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item
@@ -1240,6 +1268,7 @@ impl Command {
             Command::ListLibraries => "list_libraries",
             Command::GetLibraryFootprint { .. } => "get_library_footprint",
             Command::SearchFootprints { .. } => "search_footprints",
+            Command::PlaceFootprint { .. } => "place_footprint",
         }
     }
 
@@ -1276,6 +1305,7 @@ impl Command {
                 | Command::ChangeTrackLayer { .. }
                 | Command::RenameNet { .. }
                 | Command::DeleteNet { .. }
+                | Command::PlaceFootprint { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -1290,7 +1320,7 @@ impl Command {
 }
 
 /// The commands the envelope's `frame` applies to; the rest ignore it.
-pub const FRAME_COMMANDS: [&str; 23] = [
+pub const FRAME_COMMANDS: [&str; 24] = [
     "board_summary",
     "list_footprints",
     "get_item",
@@ -1314,6 +1344,7 @@ pub const FRAME_COMMANDS: [&str; 23] = [
     "position_relative",
     "copy_items",
     "paste",
+    "place_footprint",
 ];
 
 // The schema of a batch's commands. `Command::Batch` holds `Command`s, and the dispatcher
@@ -1655,6 +1686,26 @@ pub enum BatchStep {
         /// Change locked items. Default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
+    },
+    /// As the `place_footprint` command: a library footprint placed at (`x`, `y`).
+    PlaceFootprint {
+        /// The library's nickname.
+        library: String,
+        /// The footprint's name.
+        name: String,
+        /// X in millimetres, in the request's frame.
+        x: f64,
+        /// Y in millimetres, in the request's frame.
+        y: f64,
+        /// `"front"` (default) or `"back"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<String>,
+        /// The turn in degrees, counter-clockwise. Default 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<f64>,
+        /// The reference designator. Left out, the library's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
     },
 }
 

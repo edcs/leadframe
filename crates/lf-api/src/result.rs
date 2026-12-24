@@ -539,6 +539,20 @@ pub struct DuplicateItemsResult {
     pub frame: Option<Frame>,
 }
 
+/// The result of `place_footprint`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PlaceFootprintResult {
+    /// The board's revision afterwards.
+    pub revision: u64,
+    /// The top-level items that changed: the new footprint.
+    pub changed: Vec<ItemSummary>,
+    /// The new footprint's UUID.
+    pub added: Vec<String>,
+    /// The frame the coordinates are in, when the command was given one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
 /// The result of `group_items`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GroupItemsResult {

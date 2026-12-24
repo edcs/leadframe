@@ -4,14 +4,26 @@
 
 //! The footprint libraries of an open board.
 
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
-use lf_board::{Board, BoardItem, Footprint, Pad, PadAttrib, PadShape, PcbLayerId};
-use lf_geom::iu_to_mm;
+use lf_board::footprint::LibId;
+use lf_board::footprint_defaults::{FpDefaults, apply_default_settings};
+use lf_board::pcb_field::FieldId;
+use lf_board::{
+    Board, BoardError, BoardItem, Footprint, ItemId, Pad, PadAttrib, PadShape, PcbLayerId,
+};
+use lf_commit::Change;
+use lf_geom::{EdaAngle, FlipDirection, iu_to_mm};
+use lf_inspect::ResolvedFrame;
 use lf_library::{Libraries, LibraryConfig, LibraryError, ResolvedRow, Scope, pad_counts, search};
 use lf_pcb_io::read_footprint;
 
+use crate::clipboard::clear_net;
+use crate::command::Command;
+use crate::dispatch::{board_error, framed_point};
 use crate::document::Document;
+use crate::edit::{Entry, Placing, Source, stage_entries};
 use crate::error::ApiError;
 use crate::result::{
     FootprintHit, FootprintSearch, LibraryFootprint, LibraryList, LibraryPad, LibraryRow,
@@ -80,25 +92,11 @@ impl Document {
         library: &str,
         name: &str,
     ) -> Result<LibraryFootprint, ApiError> {
-        let libraries = self.libraries();
-        let rows = self.library_rows(&libraries);
-        let row = rows
-            .iter()
-            .find(|r| r.name == library)
-            .ok_or_else(|| ApiError::not_found(format!("No library named '{library}'")))?;
-        let sexpr = libraries.footprint_text(row, name).map_err(|e| match e {
-            LibraryError::Io(message) => ApiError::io(message),
-            other => ApiError::not_found(other.to_string()),
-        })?;
-        let scratch = read_footprint(&sexpr)
-            .map_err(|e| ApiError::io(format!("Unable to read footprint '{name}': {e}")))?;
-        let footprint = scratch
-            .items()
-            .find_map(|(_, item)| match item {
-                BoardItem::Footprint(fp) => Some(&**fp),
-                _ => None,
-            })
-            .ok_or_else(|| ApiError::io(format!("Footprint '{name}' has no footprint in it")))?;
+        let sexpr = self.library_text(library, name)?;
+        let (scratch, id) = read_library_footprint(&sexpr, name)?;
+        let Some(BoardItem::Footprint(footprint)) = scratch.item(&id) else {
+            return Err(ApiError::internal(format!("{id} is not a footprint")));
+        };
 
         let (pad_count, unique_pad_count) = pad_counts(&scratch, footprint);
         let pads = footprint
@@ -110,7 +108,7 @@ impl Document {
             })
             .collect();
         Ok(LibraryFootprint {
-            lib_id: format!("{}:{name}", row.name),
+            lib_id: format!("{library}:{name}"),
             description: footprint.lib_description.clone(),
             keywords: footprint.keywords.clone(),
             pad_count,
@@ -119,6 +117,116 @@ impl Document {
             pads,
             sexpr,
         })
+    }
+
+    /// The text of footprint `name` of the library `library`, as its file holds it.
+    fn library_text(&self, library: &str, name: &str) -> Result<String, ApiError> {
+        let libraries = self.libraries();
+        let rows = self.library_rows(&libraries);
+        let row = rows
+            .iter()
+            .find(|r| r.name == library)
+            .ok_or_else(|| ApiError::not_found(format!("No library named '{library}'")))?;
+        libraries.footprint_text(row, name).map_err(|e| match e {
+            LibraryError::Io(message) => ApiError::io(message),
+            other => ApiError::not_found(other.to_string()),
+        })
+    }
+
+    /// `place_footprint`: the footprint `PlaceFootprint` adds, staged off the board, which is
+    /// left as it was.
+    pub(crate) fn stage_place_footprint(
+        &mut self,
+        command: &Command,
+        frame: &ResolvedFrame,
+    ) -> Result<StagedPlacement, ApiError> {
+        let Command::PlaceFootprint {
+            library,
+            name,
+            x,
+            y,
+            side,
+            angle,
+            reference,
+        } = command
+        else {
+            return Err(ApiError::internal(format!(
+                "{} is not place_footprint",
+                command.name()
+            )));
+        };
+        let back = match side.as_deref() {
+            None | Some("front") => false,
+            Some("back") => true,
+            Some(other) => {
+                return Err(ApiError::invalid(format!(
+                    "side {other:?}: a footprint goes on the \"front\" or the \"back\""
+                )));
+            }
+        };
+        let angle = angle.unwrap_or(0.0);
+        if !angle.is_finite() {
+            return Err(ApiError::invalid(format!("angle {angle} is not finite")));
+        }
+        let to = framed_point(frame, *x, *y)?;
+
+        // `LoadFootprintFromProject`: the footprint as its file holds it, with no nets.
+        let sexpr = self.library_text(library, name)?;
+        let (mut scratch, id) = read_library_footprint(&sexpr, name)?;
+        let keys: Vec<ItemId> = scratch.items().map(|(k, _)| *k).collect();
+        for key in keys {
+            scratch.edit_item(&key, clear_net);
+        }
+        let text = lf_pcb_io::item_to_sexpr_in(&scratch, &id)
+            .map_err(|e| ApiError::internal(format!("footprint '{name}': {e}")))?;
+        let node = lf_sexpr::parse(&text)
+            .map_err(|e| ApiError::internal(format!("footprint '{name}': {e}")))?;
+        let entry = Entry {
+            given: format!("{library}:{name}"),
+            source: Source::Text(node),
+            board_zone_names_only: false,
+        };
+        let how = Placing {
+            create_nets: false,
+            keep_paths: false,
+        };
+        let staged = stage_entries(&mut self.board, vec![entry], how, None, frame)?;
+        let fp = *staged
+            .added
+            .first()
+            .ok_or_else(|| ApiError::internal(format!("footprint '{name}' added nothing")))?;
+        let defaults = FpDefaults::of(&self.board, self.project.as_ref());
+        let mut changes = staged.changes;
+        place_new(&self.board, &mut changes, |work| {
+            apply_default_settings(work, fp, &defaults);
+            if let Some(BoardItem::Footprint(footprint)) = work.item_mut(&fp) {
+                footprint.fpid = LibId {
+                    nickname: library.clone(),
+                    item_name: name.clone(),
+                };
+            }
+            // `PlaceFootprint`: to the front if the library stored it flipped, at angle 0, at
+            // the point.
+            let Some(BoardItem::Footprint(footprint)) = work.item(&fp) else {
+                return Err(BoardError::NotAFootprint(fp));
+            };
+            let (flipped, at) = (footprint.is_flipped(), footprint.position());
+            if flipped {
+                work.flip_footprint(&fp, at, FlipDirection::LeftRight)?;
+            }
+            work.set_footprint_orientation(&fp, EdaAngle::from_degrees(0.0))?;
+            work.set_footprint_position(&fp, to)?;
+            if let Some(reference) = reference {
+                set_reference(work, &fp, reference);
+            }
+            // `R` and `F` pressed while placing: turned, then flipped, about the position.
+            work.rotate_footprint(&fp, to, EdaAngle::from_degrees(angle))?;
+            if back {
+                work.flip_footprint(&fp, to, FlipDirection::LeftRight)?;
+            }
+            Ok(())
+        })?;
+        Ok(StagedPlacement { changes, added: fp })
     }
 
     /// `search_footprints`: the chooser's search over the libraries this board sees, waiting
@@ -212,5 +320,74 @@ fn library_pad(pad: &Pad) -> LibraryPad {
         .to_string(),
         x: iu_to_mm(at.x),
         y: iu_to_mm(at.y),
+    }
+}
+
+/// What a `place_footprint` adds: the footprint and what it owns, from absent to placed.
+pub(crate) struct StagedPlacement {
+    pub changes: Vec<Change>,
+    /// The footprint's key.
+    pub added: ItemId,
+}
+
+/// The footprint of a `.kicad_mod` file's text, on a board of its own, with its key.
+fn read_library_footprint(sexpr: &str, name: &str) -> Result<(Board, ItemId), ApiError> {
+    let scratch = read_footprint(sexpr)
+        .map_err(|e| ApiError::io(format!("Unable to read footprint '{name}': {e}")))?;
+    let id = scratch
+        .items()
+        .find_map(|(id, item)| matches!(item, BoardItem::Footprint(_)).then_some(*id))
+        .ok_or_else(|| ApiError::io(format!("Footprint '{name}' has no footprint in it")))?;
+    Ok((scratch, id))
+}
+
+/// Runs `place` on the new items, staged as `changes`, on a board of their own with `board`'s
+/// layers, and stages them as it leaves them.
+fn place_new(
+    board: &Board,
+    changes: &mut [Change],
+    place: impl FnOnce(&mut Board) -> Result<(), BoardError>,
+) -> Result<(), ApiError> {
+    let mut work = Board::new(board.header.clone());
+    work.layers = board.layers.clone();
+    let owned: HashSet<ItemId> = changes
+        .iter()
+        .filter_map(|c| c.after.as_ref())
+        .flat_map(Board::referenced_ids)
+        .collect();
+    for top_level in [true, false] {
+        for change in changes.iter() {
+            let Some(item) = &change.after else { continue };
+            if owned.contains(&change.id) == top_level {
+                continue;
+            }
+            let put = if top_level {
+                work.add_item(change.id, item.clone())
+            } else {
+                work.add_owned_item(change.id, item.clone())
+            };
+            put.map_err(|e| board_error(&e))?;
+        }
+    }
+    place(&mut work).map_err(|e| board_error(&e))?;
+    for change in changes.iter_mut() {
+        change.after = work.item(&change.id).cloned();
+    }
+    Ok(())
+}
+
+/// The footprint's Reference field takes `reference`.
+fn set_reference(board: &mut Board, footprint: &ItemId, reference: &str) {
+    let Some(BoardItem::Footprint(fp)) = board.item(footprint) else {
+        return;
+    };
+    let fields = fp.fields.clone();
+    for key in fields {
+        if let Some(BoardItem::Field(field)) = board.item_mut(&key)
+            && field.id == FieldId::Reference
+        {
+            field.text.text.text = reference.to_string();
+            return;
+        }
     }
 }

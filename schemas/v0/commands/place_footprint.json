@@ -1,0 +1,130 @@
+{
+  "$defs": {
+    "Frame": {
+      "description": "A coordinate frame: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. The default, the page with Y down, is board coordinates as the file holds them.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/FrameOrigin",
+          "default": "page",
+          "description": "Where positions are measured from: `page`, `aux` (the drill/place origin), `grid` (the grid origin), or `[x, y]`, a point in page millimetres."
+        },
+        "y_up": {
+          "default": false,
+          "description": "Y points up, as most mechanical CAD has it. Angles keep their on-screen sense.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "FrameOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NamedOrigin"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      ],
+      "description": "How `Origin` reads and writes: a name, or `[x, y]` in page millimetres."
+    },
+    "NamedOrigin": {
+      "description": "A named origin, as the interface spells it.",
+      "enum": [
+        "page",
+        "aux",
+        "grid"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Place a footprint from a library as KiCad's Place Footprint does: its anchor at (`x`, `y`) in the frame, on the front at angle 0, then turned by `angle` degrees (counter-clockwise) and flipped left to right if `side` is `\"back\"`, both about the anchor, as `R` and `F` do while placing. It gets new UUIDs, no pad keeps a net, a footprint the library stored flipped goes to the front first, and the reference stays the library's (`REF**`) unless `reference` is given. Board Setup's \"apply defaults to footprints\" styles apply. Gives the footprint's UUID first in `added`. Errors: `not_found` (a library or footprint that isn't there, or a library that doesn't load, with its reason), `invalid_argument`, `io`, `revision_mismatch`.",
+  "properties": {
+    "angle": {
+      "description": "The turn in degrees, counter-clockwise. Default 0.",
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "place_footprint",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "frame": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Frame"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The coordinate frame for the command's coordinates, in and out: `{\"origin\": \"page\" | \"aux\" | \"grid\" | [x, y], \"y_up\": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates."
+    },
+    "library": {
+      "description": "The library's nickname.",
+      "type": "string"
+    },
+    "name": {
+      "description": "The footprint's name.",
+      "type": "string"
+    },
+    "reference": {
+      "description": "The reference designator. Left out, the library's.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "side": {
+      "description": "`\"front\"` (default) or `\"back\"`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "x": {
+      "description": "The anchor's X in millimetres, in the request's frame.",
+      "format": "double",
+      "type": "number"
+    },
+    "y": {
+      "description": "The anchor's Y in millimetres, in the request's frame.",
+      "format": "double",
+      "type": "number"
+    }
+  },
+  "required": [
+    "command",
+    "library",
+    "name",
+    "x",
+    "y"
+  ],
+  "title": "place_footprint",
+  "type": "object"
+}

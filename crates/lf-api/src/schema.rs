@@ -18,7 +18,8 @@ use crate::result::{
     DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
     FootprintSearch, FoundItems, GroupItemsResult, ItemDetail, LibraryFootprint, LibraryList,
     Measured, MirrorItemsResult, Mutation, NetList, OpenBoards, OutlineResult, PasteResult,
-    PropertyList, RemoveUnusedPadsResult, RenderedPng, Saved, SetPropertiesResult, UnconnectedList,
+    PlaceFootprintResult, PropertyList, RemoveUnusedPadsResult, RenderedPng, Saved,
+    SetPropertiesResult, UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -75,6 +76,7 @@ fn result_of(command: &str) -> Option<&'static str> {
         "list_libraries" => "library_list",
         "get_library_footprint" => "library_footprint",
         "search_footprints" => "footprint_search",
+        "place_footprint" => "place_footprint_result",
         _ => return None,
     })
 }
@@ -223,6 +225,10 @@ pub fn results() -> Vec<(&'static str, Value)> {
         ("library_list", schema_value::<LibraryList>()),
         ("library_footprint", schema_value::<LibraryFootprint>()),
         ("footprint_search", schema_value::<FootprintSearch>()),
+        (
+            "place_footprint_result",
+            schema_value::<PlaceFootprintResult>(),
+        ),
         ("mirror_items_result", schema_value::<MirrorItemsResult>()),
         (
             "duplicate_items_result",
@@ -365,7 +371,8 @@ mod tests {
                 "delete_net",
                 "list_libraries",
                 "get_library_footprint",
-                "search_footprints"
+                "search_footprints",
+                "place_footprint"
             ]
         );
         for c in &commands {

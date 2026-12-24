@@ -1076,6 +1076,63 @@
             "net"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `place_footprint` command: a library footprint placed at (`x`, `y`).",
+          "properties": {
+            "angle": {
+              "description": "The turn in degrees, counter-clockwise. Default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "command": {
+              "const": "place_footprint",
+              "type": "string"
+            },
+            "library": {
+              "description": "The library's nickname.",
+              "type": "string"
+            },
+            "name": {
+              "description": "The footprint's name.",
+              "type": "string"
+            },
+            "reference": {
+              "description": "The reference designator. Left out, the library's.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "side": {
+              "description": "`\"front\"` (default) or `\"back\"`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "x": {
+              "description": "X in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "y": {
+              "description": "Y in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "command",
+            "library",
+            "name",
+            "x",
+            "y"
+          ],
+          "type": "object"
         }
       ]
     },

@@ -597,6 +597,36 @@ export type BatchStep = {
    * The net's name.
    */
   net: string;
+} | {
+  /**
+   * The turn in degrees, counter-clockwise. Default 0.
+   */
+  angle?: number | null;
+  command: "place_footprint";
+  /**
+   * The library's nickname.
+   */
+  library: string;
+  /**
+   * The footprint's name.
+   */
+  name: string;
+  /**
+   * The reference designator. Left out, the library's.
+   */
+  reference?: string | null;
+  /**
+   * `"front"` (default) or `"back"`.
+   */
+  side?: string | null;
+  /**
+   * X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * Y in millimetres, in the request's frame.
+   */
+  y: number;
 };
 
 /**
@@ -959,7 +989,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -2048,6 +2078,36 @@ export type Envelope = ({
    * The search terms, as typed in the chooser.
    */
   query: string;
+} | {
+  /**
+   * The turn in degrees, counter-clockwise. Default 0.
+   */
+  angle?: number | null;
+  command: "place_footprint";
+  /**
+   * The library's nickname.
+   */
+  library: string;
+  /**
+   * The footprint's name.
+   */
+  name: string;
+  /**
+   * The reference designator. Left out, the library's.
+   */
+  reference?: string | null;
+  /**
+   * `"front"` (default) or `"back"`.
+   */
+  side?: string | null;
+  /**
+   * The anchor's X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * The anchor's Y in millimetres, in the request's frame.
+   */
+  y: number;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -3636,6 +3696,75 @@ export type PasteResult = {
    * The nets the paste added to the board: those the clipboard names and the board lacked.
    */
   nets_added: string[];
+  /**
+   * The board's revision afterwards.
+   */
+  revision: number;
+};
+
+/**
+ * Place a footprint from a library as KiCad's Place Footprint does: its anchor at (`x`, `y`) in the frame, on the front at angle 0, then turned by `angle` degrees (counter-clockwise) and flipped left to right if `side` is `"back"`, both about the anchor, as `R` and `F` do while placing. It gets new UUIDs, no pad keeps a net, a footprint the library stored flipped goes to the front first, and the reference stays the library's (`REF**`) unless `reference` is given. Board Setup's "apply defaults to footprints" styles apply. Gives the footprint's UUID first in `added`. Errors: `not_found` (a library or footprint that isn't there, or a library that doesn't load, with its reason), `invalid_argument`, `io`, `revision_mismatch`.
+ */
+export type PlaceFootprintCommand = {
+  /**
+   * The turn in degrees, counter-clockwise. Default 0.
+   */
+  angle?: number | null;
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "place_footprint";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
+   */
+  frame?: Frame | null;
+  /**
+   * The library's nickname.
+   */
+  library: string;
+  /**
+   * The footprint's name.
+   */
+  name: string;
+  /**
+   * The reference designator. Left out, the library's.
+   */
+  reference?: string | null;
+  /**
+   * `"front"` (default) or `"back"`.
+   */
+  side?: string | null;
+  /**
+   * The anchor's X in millimetres, in the request's frame.
+   */
+  x: number;
+  /**
+   * The anchor's Y in millimetres, in the request's frame.
+   */
+  y: number;
+};
+
+/**
+ * The result of `place_footprint`.
+ */
+export type PlaceFootprintResult = {
+  /**
+   * The new footprint's UUID.
+   */
+  added: string[];
+  /**
+   * The top-level items that changed: the new footprint.
+   */
+  changed: ItemSummary[];
+  /**
+   * The frame the coordinates are in, when the command was given one.
+   */
+  frame?: Frame | null;
   /**
    * The board's revision afterwards.
    */

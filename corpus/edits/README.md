@@ -81,6 +81,9 @@ menu = ["Edit", "Edit Track & Via Properties..."]   # a menu bar item, then each
 window = "Move Item"   # wait for a window whose title holds this; look there first after
 
 [[kicad]]
+window_gone = "Footprint Chooser"   # wait for no window whose title holds this to show
+
+[[kicad]]
 click = "OK"   # the widget with this name; `role = "menu item"` narrows it, `button = "right"`
 
 [[kicad]]
@@ -152,6 +155,21 @@ serving the text as UTF8_STRING, STRING, TEXT and text/plain until the session e
 With `compare = "copy"`, nothing is saved after the steps: the text KiCad's
 `SaveSelectionToString` gives for the selection goes in `copy.txt`, and the replay compares it
 with the `text` of the last Leadframe command's result (`copy_items`).
+
+## Place pairs
+
+The `place-footprint*` pairs place a footprint from the stock library on `empty.kicad_pcb`, as
+a person does: Place > Place Footprints opens the chooser, the lib id typed in its search box
+finds the footprint, and Return picks it. A `window_gone` step waits for the chooser to close,
+as a key pressed before then goes to the chooser: `place-footprint-rotated` presses R and
+`place-footprint-flipped` presses F while the footprint follows the pointer. A click on the
+canvas places it, Escape ends the place tool and Ctrl+A selects the footprint, the board's only
+item, so Position Relative To puts its anchor at a known point from the grid origin, which the
+empty board leaves at (0, 0). The `place_footprint` command takes that point, with `angle = 90`
+for R and `side = "back"` for F. `place-footprint-styled` opens `empty-styled.kicad_pcb`, whose
+project sets Board Setup's "Apply defaults to footprints" for fields, text and shapes, and
+replays with that project (`project = true`). The replay reads the libraries the harness's KiCad
+reads, as the search pairs do, and skips these pairs where the stock library isn't installed.
 
 ## Search pairs
 

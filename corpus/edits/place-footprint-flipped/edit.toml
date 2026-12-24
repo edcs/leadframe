@@ -1,0 +1,67 @@
+# PinHeader_2x05_P2.54mm_Vertical placed as `place-footprint` places R_0603_1608Metric, with F
+# pressed once while it follows the pointer: flipped to the back, left to right about its anchor,
+# KiCad's default flip direction. Then put at (70, 50) from the grid origin.
+source = "corpus/edits/empty.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+menu = ["Place", "Place Footprints"]
+
+[[kicad]]
+window = "Footprint Chooser"
+
+[[kicad]]
+fill = "Search"
+text = "Connector_PinHeader_2.54mm:PinHeader_2x05_P2.54mm_Vertical"
+
+[[kicad]]
+key = "Return"
+
+[[kicad]]
+window_gone = "Footprint Chooser"
+
+[[kicad]]
+key = "f"
+
+[[kicad]]
+click_canvas = [0.5, 0.5]
+
+[[kicad]]
+key = "Escape"
+
+[[kicad]]
+key = "ctrl+a"
+
+[[kicad]]
+key = "shift+p"
+
+[[kicad]]
+window = "Position Relative"
+
+[[kicad]]
+check = "Use polar coordinates"
+value = false
+
+[[kicad]]
+click = "Use Grid Origin"
+
+[[kicad]]
+fill = "Offset X:"
+text = "70"
+
+[[kicad]]
+fill = "Offset Y:"
+text = "50"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "place_footprint"
+library = "Connector_PinHeader_2.54mm"
+name = "PinHeader_2x05_P2.54mm_Vertical"
+x = 70
+y = 50
+side = "back"

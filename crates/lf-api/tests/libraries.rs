@@ -485,3 +485,244 @@ fn search_footprints_is_a_read_that_names_a_schema() {
         serde_json::from_value(json!({"command": "search_footprints", "query": "x"})).unwrap();
     assert!(!command.edits());
 }
+
+/// A footprint as a board archives it: stored flipped and turned, with a net on its pad.
+const ARCHIVED: &str = r#"(footprint "Archived"
+	(version 20241229)
+	(generator "pcbnew")
+	(layer "B.Cu")
+	(at 0 0 30)
+	(property "Reference" "U9"
+		(at 0 -2 30)
+		(layer "B.SilkS")
+		(effects (font (size 1 1) (thickness 0.15)) (justify mirror))
+	)
+	(property "Value" "Archived"
+		(at 0 2 30)
+		(layer "B.Fab")
+		(effects (font (size 1 1) (thickness 0.15)) (justify mirror))
+	)
+	(fp_line (start -1 -1) (end 1 -1) (stroke (width 0.12) (type solid)) (layer "B.SilkS"))
+	(pad "1" smd rect (at -1 0 30) (size 1 1) (layers "B.Cu" "B.Paste" "B.Mask") (net 1 "GND"))
+	(pad "2" smd rect (at 1 0 30) (size 1 1) (layers "B.Cu" "B.Paste" "B.Mask") (net 2 "VCC"))
+)
+"#;
+
+/// `opened_with_fixtures`, with a library `Archive` in the board's folder holding `Archived`.
+fn opened_for_placing(name: &str) -> (Workspace, PathBuf) {
+    let (ws, dir) = opened_with_fixtures(name);
+    write(&dir.join("archive.pretty/Archived.kicad_mod"), ARCHIVED);
+    let mut rows = std::fs::read_to_string(dir.join("fp-lib-table")).unwrap();
+    rows.truncate(rows.trim_end().len() - 1);
+    rows.push_str(&lib("Archive", "KiCad", "${KIPRJMOD}/archive.pretty", ""));
+    rows.push_str(")\n");
+    write(&dir.join("fp-lib-table"), &rows);
+    (ws, dir)
+}
+
+fn place(ws: &mut Workspace, args: Value) -> Result<Value, lf_api::ApiError> {
+    let mut command = json!({"command": "place_footprint"});
+    command
+        .as_object_mut()
+        .unwrap()
+        .extend(args.as_object().unwrap().clone());
+    run(ws, command)
+}
+
+fn footprint(ws: &mut Workspace, id: &Value) -> Value {
+    run(ws, json!({"command": "get_item", "id": id})).unwrap()["footprint"].clone()
+}
+
+fn footprint_count(ws: &Workspace) -> usize {
+    ws.documents()[0].board.footprints().count()
+}
+
+#[test]
+fn a_placed_footprint_follows_place_footprint() {
+    let (mut ws, _dir) = opened_for_placing("place");
+    let before = ws.documents()[0].revision();
+    let r = place(
+        &mut ws,
+        json!({"library": "Resistor_SMD", "name": "R_0603_1608Metric", "x": 10.0, "y": 20.0}),
+    )
+    .unwrap();
+    assert_eq!(r["revision"], before + 1);
+    let fp = footprint(&mut ws, &r["added"][0]);
+    assert_eq!(fp["reference"], "REF**");
+    assert_eq!(fp["lib_id"], "Resistor_SMD:R_0603_1608Metric");
+    assert_eq!(fp["rotation_deg"], 0.0);
+    assert_eq!(fp["side"], "front");
+    assert_eq!(fp["locked"], false);
+    assert_eq!(fp["position_mm"], json!({"x": 10.0, "y": 20.0}));
+    let pads = fp["pads"].as_array().unwrap();
+    assert_eq!(pads.len(), 2);
+    assert!(pads.iter().all(|p| p.get("net").is_none()), "{pads:?}");
+    // The new footprint is listed as changed.
+    assert!(
+        r["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == r["added"][0])
+    );
+}
+
+#[test]
+fn a_footprint_stored_flipped_is_placed_on_the_front_without_nets() {
+    let (mut ws, _dir) = opened_for_placing("place-archived");
+    let nets = ws.documents()[0].board.nets.len();
+    let r = place(
+        &mut ws,
+        json!({"library": "Archive", "name": "Archived", "x": 5.0, "y": 5.0}),
+    )
+    .unwrap();
+    let fp = footprint(&mut ws, &r["added"][0]);
+    assert_eq!(fp["side"], "front");
+    assert_eq!(fp["rotation_deg"], 0.0);
+    assert_eq!(fp["lib_id"], "Archive:Archived");
+    assert_eq!(fp["reference"], "U9");
+    let pads = fp["pads"].as_array().unwrap();
+    assert!(pads.iter().all(|p| p.get("net").is_none()), "{pads:?}");
+    // Its nets aren't added to the board.
+    assert_eq!(ws.documents()[0].board.nets.len(), nets);
+}
+
+#[test]
+fn angle_and_back_side_turn_then_flip_about_the_position() {
+    let (mut ws, _dir) = opened_for_placing("place-turned");
+    let at = json!({"library": "Resistor_SMD", "name": "R_0603_1608Metric", "x": 10.0, "y": 20.0});
+    let mut turned = at.clone();
+    turned["angle"] = json!(90.0);
+    turned["side"] = json!("back");
+    let r = place(&mut ws, turned).unwrap();
+    let placed = footprint(&mut ws, &r["added"][0]);
+
+    // The same as placing it as it is, then turning and flipping it about its anchor.
+    let plain = place(&mut ws, at).unwrap()["added"][0].clone();
+    run(
+        &mut ws,
+        json!({"command": "rotate_items", "ids": [plain], "angle": 90.0, "about": "anchor"}),
+    )
+    .unwrap();
+    run(
+        &mut ws,
+        json!({"command": "flip_items", "ids": [plain], "about": "anchor"}),
+    )
+    .unwrap();
+    let expected = footprint(&mut ws, &plain);
+
+    assert_eq!(placed["side"], "back");
+    assert_eq!(placed["position_mm"], json!({"x": 10.0, "y": 20.0}));
+    for key in ["side", "rotation_deg", "position_mm", "bbox_mm"] {
+        assert_eq!(placed[key], expected[key], "{key}");
+    }
+    let pads = |fp: &Value| -> Vec<(Value, Value)> {
+        fp["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["position_mm"].clone(), p["rotation_deg"].clone()))
+            .collect()
+    };
+    assert_eq!(pads(&placed), pads(&expected));
+
+    let e = place(
+        &mut ws,
+        json!({"library": "Resistor_SMD", "name": "R_0603_1608Metric", "x": 0.0, "y": 0.0,
+               "side": "top"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.as_str(), "invalid_argument");
+}
+
+#[test]
+fn a_given_reference_is_used() {
+    let (mut ws, _dir) = opened_for_placing("place-reference");
+    let r = place(
+        &mut ws,
+        json!({"library": "Resistor_SMD", "name": "R_0603_1608Metric", "x": 0.0, "y": 0.0,
+               "reference": "R7"}),
+    )
+    .unwrap();
+    assert_eq!(footprint(&mut ws, &r["added"][0])["reference"], "R7");
+}
+
+#[test]
+fn placing_from_a_row_that_does_not_load_is_not_found() {
+    let (mut ws, dir) = opened_for_placing("place-not-found");
+    let before = ws.documents()[0].revision();
+    let at =
+        |library: &str, name: &str| json!({"library": library, "name": name, "x": 0.0, "y": 0.0});
+
+    let e = place(&mut ws, at("Mine", "Anything")).unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    let missing = std::fs::canonicalize(&dir).unwrap().join("mine.pretty");
+    assert!(e.message.contains("'Mine'"), "{}", e.message);
+    assert!(
+        e.message.contains(&format!(
+            "Footprint library '{}' not found.",
+            missing.display()
+        )),
+        "{}",
+        e.message
+    );
+    let e = place(&mut ws, at("Old", "Anything")).unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    assert!(e.message.contains("'Old'"), "{}", e.message);
+    let e = place(&mut ws, at("Nowhere", "R_0603_1608Metric")).unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    assert!(e.message.contains("Nowhere"), "{}", e.message);
+    let e = place(&mut ws, at("Resistor_SMD", "R_9999")).unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    assert!(e.message.contains("R_9999"), "{}", e.message);
+
+    assert_eq!(ws.documents()[0].revision(), before);
+}
+
+#[test]
+fn placing_is_one_undo_step() {
+    let (mut ws, _dir) = opened_for_placing("place-undo");
+    let count = footprint_count(&ws);
+    let r = place(
+        &mut ws,
+        json!({"library": "Resistor_SMD", "name": "R_0603_1608Metric", "x": 1.0, "y": 2.0,
+               "angle": 45.0, "side": "back"}),
+    )
+    .unwrap();
+    assert_eq!(footprint_count(&ws), count + 1);
+    run(&mut ws, json!({"command": "undo"})).unwrap();
+    assert_eq!(footprint_count(&ws), count);
+    let e = run(&mut ws, json!({"command": "get_item", "id": r["added"][0]})).unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+}
+
+#[test]
+fn place_footprint_goes_in_a_batch() {
+    let (mut ws, _dir) = opened_for_placing("place-batch");
+    let count = footprint_count(&ws);
+    let step = json!({"command": "place_footprint", "library": "Resistor_SMD",
+                      "name": "R_0603_1608Metric", "x": 1.0, "y": 2.0});
+    run(
+        &mut ws,
+        json!({"command": "batch", "commands": [step, step]}),
+    )
+    .unwrap();
+    assert_eq!(footprint_count(&ws), count + 2);
+    run(&mut ws, json!({"command": "undo"})).unwrap();
+    assert_eq!(footprint_count(&ws), count);
+}
+
+#[test]
+fn place_footprint_is_an_edit_that_names_a_schema() {
+    let info = lf_api::schema::commands()
+        .into_iter()
+        .find(|c| c.name == "place_footprint")
+        .unwrap();
+    assert_eq!(info.result, Some("place_footprint_result"));
+    let command: Command = serde_json::from_value(
+        json!({"command": "place_footprint", "library": "A", "name": "B", "x": 0.0, "y": 0.0}),
+    )
+    .unwrap();
+    assert!(command.edits());
+    assert!(command.uses_frame());
+}

@@ -1102,6 +1102,63 @@
             "net"
           ],
           "type": "object"
+        },
+        {
+          "description": "As the `place_footprint` command: a library footprint placed at (`x`, `y`).",
+          "properties": {
+            "angle": {
+              "description": "The turn in degrees, counter-clockwise. Default 0.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "command": {
+              "const": "place_footprint",
+              "type": "string"
+            },
+            "library": {
+              "description": "The library's nickname.",
+              "type": "string"
+            },
+            "name": {
+              "description": "The footprint's name.",
+              "type": "string"
+            },
+            "reference": {
+              "description": "The reference designator. Left out, the library's.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "side": {
+              "description": "`\"front\"` (default) or `\"back\"`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "x": {
+              "description": "X in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            },
+            "y": {
+              "description": "Y in millimetres, in the request's frame.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "command",
+            "library",
+            "name",
+            "x",
+            "y"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3617,6 +3674,63 @@
       "required": [
         "command",
         "query"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Place a footprint from a library as KiCad's Place Footprint does: its anchor at (`x`, `y`) in the frame, on the front at angle 0, then turned by `angle` degrees (counter-clockwise) and flipped left to right if `side` is `\"back\"`, both about the anchor, as `R` and `F` do while placing. It gets new UUIDs, no pad keeps a net, a footprint the library stored flipped goes to the front first, and the reference stays the library's (`REF**`) unless `reference` is given. Board Setup's \"apply defaults to footprints\" styles apply. Gives the footprint's UUID first in `added`. Errors: `not_found` (a library or footprint that isn't there, or a library that doesn't load, with its reason), `invalid_argument`, `io`, `revision_mismatch`.",
+      "properties": {
+        "angle": {
+          "description": "The turn in degrees, counter-clockwise. Default 0.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "command": {
+          "const": "place_footprint",
+          "type": "string"
+        },
+        "library": {
+          "description": "The library's nickname.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The footprint's name.",
+          "type": "string"
+        },
+        "reference": {
+          "description": "The reference designator. Left out, the library's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "side": {
+          "description": "`\"front\"` (default) or `\"back\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "x": {
+          "description": "The anchor's X in millimetres, in the request's frame.",
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "description": "The anchor's Y in millimetres, in the request's frame.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "command",
+        "library",
+        "name",
+        "x",
+        "y"
       ],
       "type": "object"
     }

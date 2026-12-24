@@ -350,7 +350,7 @@ fn refuse_missing_layers(board: &Board, clip: &Board) -> Result<(), ApiError> {
 }
 
 /// `SetNet( NETINFO_LIST::OrphanedItem() )` for a connected item.
-fn clear_net(item: &mut BoardItem) {
+pub(crate) fn clear_net(item: &mut BoardItem) {
     match item {
         BoardItem::Track(t) => t.net = None,
         BoardItem::Arc(a) => a.track.net = None,

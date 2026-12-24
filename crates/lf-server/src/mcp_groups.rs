@@ -114,18 +114,18 @@ pub const GROUPS: &[ToolGroup] = &[
     ToolGroup {
         name: "libraries",
         description: "Footprint libraries from KiCad's tables (global, then the board's \
-            `fp-lib-table`; `.pretty` folders only). `action`: `list_libraries` \
-            (rows: name, scope, type, uri, enabled, hidden, `loads`, `error`), \
-            `search_footprints` (`query`, `library`, `limit` max 1000; KiCad's order, \
-            `total`, `truncated`), `get_library_footprint` (`library`, `name`: pads, size, file \
-            text), \
-            `place_footprint` (library, name, position, side, angle), `exchange_footprints` \
-            and `set_library_table` (add, change or remove a row; `global` for the global \
-            table). Errors: `invalid_argument`, `not_found`, `io`, `revision_mismatch`.",
+            `fp-lib-table`; `.pretty` folders only). `action`: `list_libraries` (rows with \
+            `loads`, `error`), `search_footprints` (`query`, `library`, `limit` max 1000; \
+            KiCad's order, `total`, `truncated`), `get_library_footprint` (`library`, `name`: \
+            pads, size, file text), `place_footprint` (`library`, `name`, `x`, `y`, `side`, \
+            `angle`, `reference`), `exchange_footprints` and `set_library_table` (add, change \
+            or remove a row; `global` for the global table). Errors: `invalid_argument`, \
+            `not_found`, `io`, `revision_mismatch`.",
         actions: &[
             "list_libraries",
             "search_footprints",
             "get_library_footprint",
+            "place_footprint",
         ],
     },
 ];

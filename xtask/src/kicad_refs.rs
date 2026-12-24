@@ -292,6 +292,7 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
             (Step::Key(combo), Session::Gui(gui)) => gui.press_key(combo)?,
             (Step::Type(text), Session::Gui(gui)) => gui.type_text(text)?,
             (Step::Window(title), Session::Gui(gui)) => gui.wait_window(title)?,
+            (Step::WindowGone(title), Session::Gui(gui)) => gui.wait_gone(title)?,
             (Step::Click { name, role, right }, Session::Gui(gui)) => {
                 gui.click(name, role, right)?
             }

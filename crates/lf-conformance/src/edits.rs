@@ -139,6 +139,9 @@ pub enum Step<'a> {
     /// `{ window = "Move Item" }`: waits for the editor to show a window whose title holds
     /// this, and looks for the widgets of the steps after it there first.
     Window(&'a str),
+    /// `{ window_gone = "Footprint Chooser" }`: waits for the editor to show no window whose
+    /// title holds this, for input that must reach the editor once a dialog has closed.
+    WindowGone(&'a str),
     /// `{ click = "OK" }`: clicks the widget with this name, such as a button's label. `role`
     /// narrows it to one kind of widget (`push button`, `menu item`, `table cell`...), and
     /// `button = "right"` clicks with the right button.
@@ -249,6 +252,12 @@ impl<'a> Step<'a> {
         } else if has("window") {
             only("window", &[])?;
             Ok(Step::Window(string("window", "part of a window's title")?))
+        } else if has("window_gone") {
+            only("window_gone", &[])?;
+            Ok(Step::WindowGone(string(
+                "window_gone",
+                "part of a window's title",
+            )?))
         } else if has("click") {
             only("click", &["role", "button"])?;
             let right = right_button()?;
@@ -336,7 +345,7 @@ impl<'a> Step<'a> {
         } else {
             bail!(
                 "a kicad step is a request with an \"@type\", or one of `select`, `action`, \
-                 `key`, `type`, `window`, `click`, `click_after`, `click_canvas`, `fill`, \
+                 `key`, `type`, `window`, `window_gone`, `click`, `click_after`, `click_canvas`, `fill`, \
                  `check`, `choose`, `menu`, `clipboard`, `save_table` and `save_chooser`: {step}"
             )
         }
@@ -350,6 +359,7 @@ impl<'a> Step<'a> {
             Step::Select(_)
                 | Step::Request(_)
                 | Step::Window(_)
+                | Step::WindowGone(_)
                 | Step::Clipboard(_)
                 | Step::SaveTable { .. }
                 | Step::SaveChooser { .. }
@@ -471,7 +481,12 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     })?;
 
     let mut workspace = Workspace::new(dir);
-    if pair.compare == Compare::Search {
+    // A search, or a footprint placed from a library, reads the libraries KiCad read.
+    let places = pair
+        .leadframe
+        .iter()
+        .any(|c| c.get("command").and_then(Value::as_str) == Some("place_footprint"));
+    if pair.compare == Compare::Search || places {
         match harness_libraries() {
             Some(libraries) => workspace.set_libraries(libraries),
             None => {

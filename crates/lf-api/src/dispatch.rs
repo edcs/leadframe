@@ -46,8 +46,8 @@ use crate::result::{
     ChangeTrackWidthResult, ChangedItem, CleanupTracksAndViasResult, CopyItemsResult,
     DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
     FoundItems, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured, MirrorItemsResult,
-    Mutation, OpenBoards, OutlineResult, PasteResult, RemoveUnusedPadsResult, Saved,
-    SetPropertiesResult, Short,
+    Mutation, OpenBoards, OutlineResult, PasteResult, PlaceFootprintResult, RemoveUnusedPadsResult,
+    Saved, SetPropertiesResult, Short,
 };
 use crate::tools::{
     StagedCleanup, StagedGraphicEdit, StagedNetEdit, StagedTrackChange, StagedTrackEdit,
@@ -591,6 +591,18 @@ impl Document {
                     changed: mutation.changed,
                     added: added.iter().map(ToString::to_string).collect(),
                     nets_added,
+                    frame: mutation.frame,
+                };
+                Ok((to_json(&result)?, set))
+            }
+            command @ Command::PlaceFootprint { .. } => {
+                let staged = self.stage_place_footprint(&command, &at.resolved)?;
+                let (mutation, set) =
+                    self.commit("place_footprint", staged.changes, Vec::new(), origin, &at)?;
+                let result = PlaceFootprintResult {
+                    revision: mutation.revision,
+                    changed: mutation.changed,
+                    added: vec![staged.added.to_string()],
                     frame: mutation.frame,
                 };
                 Ok((to_json(&result)?, set))
@@ -1321,6 +1333,9 @@ impl Document {
                 .map(|s| (s.changes, Vec::new())),
             Command::Paste { .. } => stage_paste(&mut self.board, command, &at.resolved)
                 .map(|s| (s.changes, s.nets_added)),
+            Command::PlaceFootprint { .. } => self
+                .stage_place_footprint(command, &at.resolved)
+                .map(|s| (s.changes, Vec::new())),
             Command::EditTracksAndVias { .. } => stage_edit_tracks_and_vias(
                 &self.board,
                 self.inspector(),
