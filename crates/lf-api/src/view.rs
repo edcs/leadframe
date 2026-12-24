@@ -183,6 +183,22 @@ pub fn footprint_summary(
     fp: &Footprint,
     frame: &ResolvedFrame,
 ) -> FootprintSummary {
+    let extent = footprint_extent(board, fp);
+    FootprintSummary {
+        id: id.to_string(),
+        reference: field_text(board, fp, "Reference"),
+        value: field_text(board, fp, "Value"),
+        lib_id: fp.fpid.format(),
+        position_mm: frame.to_frame(fp.position()),
+        rotation_deg: frame.angle_to_frame(fp.orientation()),
+        side: if fp.is_flipped() { "back" } else { "front" }.to_string(),
+        locked: fp.locked,
+        bbox_mm: extent.to_frame(frame),
+    }
+}
+
+/// The box of a footprint's pads and shapes, without its fields and other text.
+pub fn footprint_extent(board: &Board, fp: &Footprint) -> Extent {
     let mut extent = Extent::default();
     for pad in fp.pads.iter().filter_map(|p| match board.item(p) {
         Some(BoardItem::Pad(pad)) => Some(pad),
@@ -195,17 +211,7 @@ pub fn footprint_summary(
             add_shape(&mut extent, shape, Some(&fp.transform));
         }
     }
-    FootprintSummary {
-        id: id.to_string(),
-        reference: field_text(board, fp, "Reference"),
-        value: field_text(board, fp, "Value"),
-        lib_id: fp.fpid.format(),
-        position_mm: frame.to_frame(fp.position()),
-        rotation_deg: frame.angle_to_frame(fp.orientation()),
-        side: if fp.is_flipped() { "back" } else { "front" }.to_string(),
-        locked: fp.locked,
-        bbox_mm: extent.to_frame(frame),
-    }
+    extent
 }
 
 /// The footprint with its fields and pads, in a frame.

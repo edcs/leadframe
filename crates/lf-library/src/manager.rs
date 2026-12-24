@@ -96,11 +96,16 @@ pub struct ResolvedRow {
 #[derive(Debug, Clone)]
 pub struct Libraries {
     config: LibraryConfig,
+    /// The catalogs read so far, by library folder.
+    pub(crate) cache: crate::catalog::LibraryCache,
 }
 
 impl Libraries {
     pub fn new(config: LibraryConfig) -> Libraries {
-        Libraries { config }
+        Libraries {
+            config,
+            cache: Default::default(),
+        }
     }
 
     pub fn config(&self) -> &LibraryConfig {

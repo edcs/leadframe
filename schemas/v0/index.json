@@ -288,6 +288,12 @@
       "name": "list_libraries",
       "result": "results/library_list.json",
       "schema": "commands/list_libraries.json"
+    },
+    {
+      "description": "Read one footprint from a library, without placing it: its description, keywords, pad counts, the size of its courtyard (or of its pads and shapes when it has none), each pad's number, shape, type and place in the footprint's own frame, and the `.kicad_mod` file's text. `library` is a nickname from `list_libraries`. A `library` that isn't in the tables, one that doesn't load and a `name` the library hasn't got are all `not_found`. Reads the file from disk each time; changes nothing.",
+      "name": "get_library_footprint",
+      "result": "results/library_footprint.json",
+      "schema": "commands/get_library_footprint.json"
     }
   ],
   "envelope": "envelope.json",

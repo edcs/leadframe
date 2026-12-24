@@ -707,6 +707,18 @@ pub enum Command {
     /// row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each
     /// time; changes nothing.
     ListLibraries,
+    /// Read one footprint from a library, without placing it: its description, keywords, pad
+    /// counts, the size of its courtyard (or of its pads and shapes when it has none), each pad's
+    /// number, shape, type and place in the footprint's own frame, and the `.kicad_mod` file's
+    /// text. `library` is a nickname from `list_libraries`. A `library` that isn't in the tables,
+    /// one that doesn't load and a `name` the library hasn't got are all `not_found`. Reads the
+    /// file from disk each time; changes nothing.
+    GetLibraryFootprint {
+        /// The library's nickname.
+        library: String,
+        /// The footprint's name: its file's name without `.kicad_mod`.
+        name: String,
+    },
 }
 
 /// The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item
@@ -1209,6 +1221,7 @@ impl Command {
             Command::RenameNet { .. } => "rename_net",
             Command::DeleteNet { .. } => "delete_net",
             Command::ListLibraries => "list_libraries",
+            Command::GetLibraryFootprint { .. } => "get_library_footprint",
         }
     }
 

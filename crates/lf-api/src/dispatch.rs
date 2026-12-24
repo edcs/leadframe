@@ -898,6 +898,9 @@ impl Document {
                 Ok((to_json(&result)?, None))
             }
             Command::ListLibraries => Ok((to_json(&self.library_list())?, None)),
+            Command::GetLibraryFootprint { library, name } => {
+                Ok((to_json(&self.library_footprint(&library, &name)?)?, None))
+            }
             Command::ListNets { net, name_contains } => {
                 let inspector = self.inspector();
                 let list = net_list_with(

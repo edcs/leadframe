@@ -959,7 +959,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -2024,6 +2024,16 @@ export type Envelope = ({
   net: string;
 } | {
   command: "list_libraries";
+} | {
+  command: "get_library_footprint";
+  /**
+   * The library's nickname.
+   */
+  library: string;
+  /**
+   * The footprint's name: its file's name without `.kicad_mod`.
+   */
+  name: string;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -2402,6 +2412,29 @@ export type GetItemCommand = {
 };
 
 /**
+ * Read one footprint from a library, without placing it: its description, keywords, pad counts, the size of its courtyard (or of its pads and shapes when it has none), each pad's number, shape, type and place in the footprint's own frame, and the `.kicad_mod` file's text. `library` is a nickname from `list_libraries`. A `library` that isn't in the tables, one that doesn't load and a `name` the library hasn't got are all `not_found`. Reads the file from disk each time; changes nothing.
+ */
+export type GetLibraryFootprintCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "get_library_footprint";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The library's nickname.
+   */
+  library: string;
+  /**
+   * The footprint's name: its file's name without `.kicad_mod`.
+   */
+  name: string;
+};
+
+/**
  * What `edit_text_and_graphics` sets: `"layer_defaults"` or values.
  */
 export type GraphicEdit = LayerDefaultValues | GraphicValues;
@@ -2733,6 +2766,35 @@ export type LayerInfo = {
 };
 
 /**
+ * The result of `get_library_footprint`.
+ */
+export type LibraryFootprint = {
+  description: string;
+  keywords: string;
+  /**
+   * The library's nickname and the footprint's name, `Library:Name`.
+   */
+  lib_id: string;
+  /**
+   * The pads that map to a schematic pin, as KiCad's footprint chooser counts them: on copper, not a non-plated hole, and numbered as a pin is (`1`, `A1`, `A1_B12`). Pads that share a number count once. `pads` lists every pad.
+   */
+  pad_count: number;
+  pads: LibraryPad[];
+  /**
+   * The `.kicad_mod` file's text as it is on disk.
+   */
+  sexpr: string;
+  /**
+   * The width and height of the courtyard's box, or of the footprint's pads and shapes without its fields when it has no courtyard, in millimetres.
+   */
+  size: PointMm;
+  /**
+   * The distinct numbers among the pads on copper.
+   */
+  unique_pad_count: number;
+};
+
+/**
  * The result of `list_libraries`.
  */
 export type LibraryList = {
@@ -2740,6 +2802,26 @@ export type LibraryList = {
    * In KiCad's order.
    */
   libraries: LibraryRow[];
+};
+
+/**
+ * One pad of a library footprint, where its file puts it: the footprint's own frame, in millimetres, Y down, with no board frame applied.
+ */
+export type LibraryPad = {
+  /**
+   * The pad's number; empty for a pad with none.
+   */
+  number: string;
+  /**
+   * `circle`, `rect`, `oval`, `trapezoid`, `roundrect`, `chamfered_rect` or `custom`.
+   */
+  shape: string;
+  /**
+   * `smd`, `thru_hole`, `connect`, `np_thru_hole` or `non_component`, as the footprint file says.
+   */
+  type: string;
+  x: number;
+  y: number;
 };
 
 /**

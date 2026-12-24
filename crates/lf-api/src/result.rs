@@ -59,6 +59,42 @@ pub struct LibraryList {
     pub libraries: Vec<LibraryRow>,
 }
 
+/// One pad of a library footprint, where its file puts it: the footprint's own frame, in
+/// millimetres, Y down, with no board frame applied.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LibraryPad {
+    /// The pad's number; empty for a pad with none.
+    pub number: String,
+    /// `circle`, `rect`, `oval`, `trapezoid`, `roundrect`, `chamfered_rect` or `custom`.
+    pub shape: String,
+    /// `smd`, `thru_hole`, `connect`, `np_thru_hole` or `non_component`, as the footprint file says.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The result of `get_library_footprint`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LibraryFootprint {
+    /// The library's nickname and the footprint's name, `Library:Name`.
+    pub lib_id: String,
+    pub description: String,
+    pub keywords: String,
+    /// The pads that map to a schematic pin, as KiCad's footprint chooser counts them: on
+    /// copper, not a non-plated hole, and numbered as a pin is (`1`, `A1`, `A1_B12`). Pads
+    /// that share a number count once. `pads` lists every pad.
+    pub pad_count: usize,
+    /// The distinct numbers among the pads on copper.
+    pub unique_pad_count: usize,
+    /// The width and height of the courtyard's box, or of the footprint's pads and shapes
+    /// without its fields when it has no courtyard, in millimetres.
+    pub size: PointMm,
+    pub pads: Vec<LibraryPad>,
+    /// The `.kicad_mod` file's text as it is on disk.
+    pub sexpr: String,
+}
+
 /// An open board. Returned by `open_board`, and listed by `list_open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BoardInfo {

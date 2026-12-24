@@ -3562,6 +3562,29 @@
         "command"
       ],
       "type": "object"
+    },
+    {
+      "description": "Read one footprint from a library, without placing it: its description, keywords, pad counts, the size of its courtyard (or of its pads and shapes when it has none), each pad's number, shape, type and place in the footprint's own frame, and the `.kicad_mod` file's text. `library` is a nickname from `list_libraries`. A `library` that isn't in the tables, one that doesn't load and a `name` the library hasn't got are all `not_found`. Reads the file from disk each time; changes nothing.",
+      "properties": {
+        "command": {
+          "const": "get_library_footprint",
+          "type": "string"
+        },
+        "library": {
+          "description": "The library's nickname.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The footprint's name: its file's name without `.kicad_mod`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "library",
+        "name"
+      ],
+      "type": "object"
     }
   ],
   "properties": {

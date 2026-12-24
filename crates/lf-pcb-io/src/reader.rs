@@ -15,7 +15,7 @@ use crate::parse::embedded_files::{
 use crate::parse::item_tokens::parse_bool;
 use crate::parse::pcb_group::{resolve_constraints, resolve_groups};
 use crate::parse::{Parsed, ParsedItem, ReadContext, header, parse_item};
-use crate::writer::SEXPR_BOARD_FILE_VERSION;
+use crate::writer::{GENERATOR, GENERATOR_VERSION, SEXPR_BOARD_FILE_VERSION};
 
 /// The version KiCad assumes for a file with no `(version N)`: the last one before footprint
 /// files carried version numbers too.
@@ -27,6 +27,8 @@ pub enum ReadError {
     Parse(lf_sexpr::ParseError),
     /// The top-level list is not `(kicad_pcb ...)`.
     NotABoard,
+    /// The top-level list is not `(footprint ...)` or its older name, `(module ...)`.
+    NotAFootprint,
     /// A header field is malformed or out of place.
     BadHeader(String),
     /// The file is newer than this reader's format: `FUTURE_FORMAT_ERROR`.
@@ -48,6 +50,7 @@ impl fmt::Display for ReadError {
         match self {
             ReadError::Parse(e) => write!(f, "{e}"),
             ReadError::NotABoard => f.write_str("not a kicad_pcb file"),
+            ReadError::NotAFootprint => f.write_str("not a footprint file"),
             ReadError::BadHeader(why) => write!(f, "bad header: {why}"),
             ReadError::FutureFormat { version } => write!(
                 f,
@@ -292,7 +295,17 @@ pub fn item_from_node_in(
     node: &Node,
     fresh: Option<Kiid>,
 ) -> Result<ItemTree, ReadError> {
-    let mut ctx = ReadContext::new(SEXPR_BOARD_FILE_VERSION, node);
+    read_item_in(board, node, fresh, SEXPR_BOARD_FILE_VERSION)
+}
+
+/// [`item_from_node_in`] starting the parser at `version`.
+fn read_item_in(
+    board: &Board,
+    node: &Node,
+    fresh: Option<Kiid>,
+    version: u32,
+) -> Result<ItemTree, ReadError> {
+    let mut ctx = ReadContext::new(version, node);
     if let Some(base) = fresh {
         ctx.ids.start_from(base);
     }
@@ -310,6 +323,32 @@ pub fn item_from_node_in(
             Err(ReadError::Untyped(node.head().unwrap_or("").to_string()))
         }
     }
+}
+
+/// `PCB_IO_KICAD_SEXPR::FootprintLoad` for a library file's text: a scratch board holding the
+/// one footprint, as [`crate::clipboard::parse_clipboard`] builds for a bare footprint. The
+/// footprint is read at the file's own `(version N)`; `ParseFootprintLib` starts the parser's
+/// `m_requiredVersion` at 0, so a file with no version is read at the oldest syntax.
+pub fn read_footprint(text: &str) -> Result<Board, ReadError> {
+    let root = lf_sexpr::parse(text)?;
+    if !matches!(root.head(), Some("footprint" | "module")) {
+        return Err(ReadError::NotAFootprint);
+    }
+    let mut board = Board::new(Header {
+        version: SEXPR_BOARD_FILE_VERSION,
+        generator: GENERATOR.into(),
+        generator_version: Some(GENERATOR_VERSION.into()),
+    });
+    // The footprint's own `(version N)` raises this; a file without one stays at 0.
+    let tree = read_item_in(&board, &root, None, 0)?;
+    let id = tree.insert_into(&mut board, None)?;
+    if let Some(BoardItem::Footprint(fp)) = board.item_mut(&id) {
+        // `ParseFootprintLib`: the library name is no part of the footprint's ID, and locking
+        // a footprint has no meaning outside a board.
+        fp.fpid.nickname.clear();
+        fp.locked = false;
+    }
+    Ok(board)
 }
 
 impl ItemTree {

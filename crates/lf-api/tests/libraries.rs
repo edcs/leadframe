@@ -198,3 +198,162 @@ fn list_libraries_takes_no_arguments_and_names_a_schema() {
     let command: Command = serde_json::from_value(json!({"command": "list_libraries"})).unwrap();
     assert!(!command.edits());
 }
+
+/// `opened`, with the fixture libraries `Resistor_SMD` and `Odd` added to the project table.
+fn opened_with_fixtures(name: &str) -> (Workspace, PathBuf) {
+    let (ws, dir) = opened(name);
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    write(
+        &dir.join("fp-lib-table"),
+        &table(&[
+            lib("Device", "KiCad", "${KIPRJMOD}/local.pretty", ""),
+            lib("Mine", "KiCad", "${KIPRJMOD}/mine.pretty", ""),
+            lib(
+                "Resistor_SMD",
+                "KiCad",
+                &data.join("Resistor_SMD.pretty").to_string_lossy(),
+                "",
+            ),
+            lib(
+                "Odd",
+                "KiCad",
+                &data.join("Odd.pretty").to_string_lossy(),
+                "",
+            ),
+        ]),
+    );
+    (ws, dir)
+}
+
+fn get(ws: &mut Workspace, library: &str, name: &str) -> Result<Value, lf_api::ApiError> {
+    run(
+        ws,
+        json!({"command": "get_library_footprint", "library": library, "name": name}),
+    )
+}
+
+#[test]
+fn get_library_footprint_reports_pads_and_text() {
+    let (mut ws, _dir) = opened_with_fixtures("get");
+    let before = ws.documents()[0].revision();
+    let r = get(&mut ws, "Resistor_SMD", "R_0603_1608Metric").unwrap();
+    let file = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod"),
+    )
+    .unwrap();
+
+    assert_eq!(r["lib_id"], "Resistor_SMD:R_0603_1608Metric");
+    assert_eq!(r["pad_count"], 2);
+    assert_eq!(r["unique_pad_count"], 2);
+    assert!(
+        r["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Resistor SMD 0603 (1608 Metric)")
+    );
+    assert_eq!(r["keywords"], "resistor");
+    // The text is the file's, byte for byte.
+    assert_eq!(r["sexpr"], file);
+    assert!(
+        r["sexpr"]
+            .as_str()
+            .unwrap()
+            .starts_with("(footprint \"R_0603_1608Metric\"")
+    );
+
+    let pads = r["pads"].as_array().unwrap();
+    assert_eq!(pads.len(), 2);
+    assert_eq!(pads[0]["number"], "1");
+    assert_eq!(pads[0]["shape"], "roundrect");
+    assert_eq!(pads[0]["type"], "smd");
+    assert!((pads[0]["x"].as_f64().unwrap() + 0.825).abs() < 1e-9);
+    assert_eq!(pads[0]["y"], 0.0);
+    assert!((pads[1]["x"].as_f64().unwrap() - 0.825).abs() < 1e-9);
+
+    // The courtyard is 2.96 by 1.46 mm.
+    assert!((r["size"]["x"].as_f64().unwrap() - 2.96).abs() < 1e-9);
+    assert!((r["size"]["y"].as_f64().unwrap() - 1.46).abs() < 1e-9);
+
+    // Reading a footprint changes nothing.
+    assert_eq!(ws.documents()[0].revision(), before);
+}
+
+#[test]
+fn without_a_courtyard_the_size_is_the_pads_and_shapes() {
+    let (mut ws, _dir) = opened_with_fixtures("no-courtyard");
+    let r = get(&mut ws, "Odd", "NoCourtyard").unwrap();
+    // Pads reach -1.8 to 1.5 and the line -2 to 2 across, -0.8 to 3 down; the Reference field
+    // 3 mm above doesn't count.
+    assert!((r["size"]["x"].as_f64().unwrap() - 4.0).abs() < 1e-9);
+    assert!((r["size"]["y"].as_f64().unwrap() - 3.8).abs() < 1e-9);
+    // The hole has no number and isn't a pin; the pad with one is.
+    assert_eq!(r["pad_count"], 1);
+    assert_eq!(r["unique_pad_count"], 1);
+    let pads = r["pads"].as_array().unwrap();
+    assert_eq!(pads.len(), 2);
+    assert_eq!(pads[0]["type"], "thru_hole");
+    assert_eq!(pads[0]["shape"], "circle");
+    assert_eq!(pads[1]["type"], "np_thru_hole");
+    assert_eq!(pads[1]["number"], "");
+}
+
+#[test]
+fn a_footprint_in_an_older_format_reads() {
+    let (mut ws, _dir) = opened_with_fixtures("old");
+    let r = get(&mut ws, "Odd", "Old_Custom").unwrap();
+    assert_eq!(r["lib_id"], "Odd:Old_Custom");
+    assert_eq!(r["description"], "An old footprint with a custom pad");
+    assert_eq!(r["pads"][0]["shape"], "custom");
+    assert!(r["sexpr"].as_str().unwrap().starts_with("(module "));
+    assert!((r["size"]["x"].as_f64().unwrap() - 3.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_library_or_footprint_that_is_not_there_is_not_found() {
+    let (mut ws, dir) = opened_with_fixtures("not-found");
+
+    let e = get(&mut ws, "Nowhere", "R_0603_1608Metric").unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    assert!(e.message.contains("Nowhere"), "{}", e.message);
+
+    let e = get(&mut ws, "Resistor_SMD", "R_9999").unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    assert!(e.message.contains("R_9999"), "{}", e.message);
+
+    // A name that tries to leave the library's folder is not a footprint.
+    let e = get(&mut ws, "Resistor_SMD", "../Odd.pretty/NoCourtyard").unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+
+    // A row whose folder is missing, and a row that isn't a `.pretty` folder, name the row and
+    // the reason `list_libraries` gives.
+    let e = get(&mut ws, "Mine", "Anything").unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    let missing = std::fs::canonicalize(&dir).unwrap().join("mine.pretty");
+    assert!(e.message.contains("'Mine'"), "{}", e.message);
+    assert!(
+        e.message.contains(&format!(
+            "Footprint library '{}' not found.",
+            missing.display()
+        )),
+        "{}",
+        e.message
+    );
+    let e = get(&mut ws, "Old", "Anything").unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    assert!(e.message.contains("'Old'"), "{}", e.message);
+}
+
+#[test]
+fn get_library_footprint_is_a_read_that_names_a_schema() {
+    let info = lf_api::schema::commands()
+        .into_iter()
+        .find(|c| c.name == "get_library_footprint")
+        .unwrap();
+    assert_eq!(info.result, Some("library_footprint"));
+    let command: Command = serde_json::from_value(
+        json!({"command": "get_library_footprint", "library": "A", "name": "B"}),
+    )
+    .unwrap();
+    assert!(!command.edits());
+}
