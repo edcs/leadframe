@@ -43,8 +43,8 @@ const ACTION_FOR: Duration = Duration::from_secs(10);
 const CANVAS: (i32, i32) = (800, 500);
 /// How long a window or widget may take to appear, and the editor to settle after input.
 const WAIT_FOR: Duration = Duration::from_secs(10);
-/// How long a menu gets to open before its items are clicked.
-const MENU_OPENS: Duration = Duration::from_millis(500);
+/// How long GTK ignores clicks on a menu it has just opened, with a margin.
+const MENU_SHELL_TIMEOUT: Duration = Duration::from_millis(600);
 /// AT-SPI's own bus configuration, which the session's bus copies with its socket moved.
 const A11Y_CONF: &str = "/usr/share/defaults/at-spi2/accessibility.conf";
 const DBUS_DAEMON: &str = "/usr/bin/dbus-daemon";
@@ -365,7 +365,41 @@ impl KicadGui {
 
     /// Clicks the editor's canvas (the largest window it maps) at the fractions `fx` and `fy`
     /// of its width and height from its top left corner, with the right button if `right`.
-    pub fn click_canvas(&mut self, fx: f64, fy: f64, right: bool) -> anyhow::Result<()> {
+    ///
+    /// XTEST's click goes where the pointer is when the X server gets it, so it first waits up
+    /// to 10 s for the window of the last `window` step to go, as a dialog the step before
+    /// closed or hid may still cover the canvas. (Other windows may stay: a tool such as the
+    /// item picker shows a small window of its own beside the pointer.) After input (`after_input`), such as Ctrl+V or a dialog's button
+    /// that hands over to the canvas, it also waits for the tool that input starts to run: until
+    /// KiCad answers busy.
+    pub fn click_canvas(
+        &mut self,
+        fx: f64,
+        fy: f64,
+        right: bool,
+        after_input: bool,
+    ) -> anyhow::Result<()> {
+        let started = Instant::now();
+        loop {
+            let windows = a11y::windows(&self.bus_address)?;
+            let open = self
+                .scope
+                .clone()
+                .filter(|t| windows.iter().any(|w| w.title.contains(t.as_str())));
+            if open.is_none() && (!after_input || self.busy()?) {
+                break;
+            }
+            if started.elapsed() > WAIT_FOR {
+                bail!(
+                    "the canvas wasn't ready for a click within {WAIT_FOR:?}: {}",
+                    match open {
+                        Some(title) => format!("the editor still shows {title:?}"),
+                        None => "no tool started".to_string(),
+                    }
+                );
+            }
+            sleep(Duration::from_millis(100));
+        }
         let (x, y, w, h) = xtest::canvas(&self.display)?;
         let at = |origin: i32, size: i32, f: f64| origin + (f64::from(size) * f).round() as i32;
         let button = if right { 3 } else { 1 };
@@ -644,10 +678,39 @@ impl KicadGui {
                 inputs.push(Input::Key("Right"));
             }
             xtest::send(&self.display, &inputs)?;
-            // GTK places a menu once it is mapped: its items' places before that are stale.
-            sleep(MENU_OPENS);
+            let opened = Instant::now();
+            self.steady(path[at + 1])?;
+            // GTK ignores a click on a menu it opened less than `MENU_SHELL_TIMEOUT` (500 ms)
+            // before (`gtk_menu_shell_button_release`), so this much has to pass whatever the
+            // look shows.
+            if let Some(left) = MENU_SHELL_TIMEOUT.checked_sub(opened.elapsed()) {
+                sleep(left);
+            }
         }
         self.click(leaf, None, false)
+    }
+
+    /// Waits up to 10 s for the one widget named `name` to stay in the same place on two looks
+    /// 150 ms apart: GTK places a menu once it is mapped, and its items' places before that are
+    /// stale.
+    fn steady(&mut self, name: &str) -> anyhow::Result<()> {
+        let started = Instant::now();
+        let what = format!("a widget named {name:?}");
+        let mut last = None;
+        loop {
+            let widget = self.find(&what, |ws| {
+                (0..ws.len()).filter(|&i| ws[i].name == name).collect()
+            })?;
+            let place = (widget.x, widget.y, widget.width, widget.height);
+            if last == Some(place) {
+                return Ok(());
+            }
+            if started.elapsed() > WAIT_FOR {
+                bail!("{what} kept moving for {WAIT_FOR:?}");
+            }
+            last = Some(place);
+            sleep(Duration::from_millis(150));
+        }
     }
 
     /// Waits up to 10 s for the editor to be idle: no window open but the editor's own, and no

@@ -298,7 +298,13 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
                 gui.click_after(label, role)?
             }
             (Step::ClickCanvas { x, y, right }, Session::Gui(gui)) => {
-                gui.click_canvas(x, y, right)?
+                // Input just before, such as Ctrl+V, starts a tool for the click to end.
+                let after_input = at.checked_sub(1).is_some_and(|before| {
+                    Step::of(&edit.steps[before]).is_ok_and(|s| {
+                        s.is_editor_input() && !matches!(s, Step::ClickCanvas { .. })
+                    })
+                });
+                gui.click_canvas(x, y, right, after_input)?
             }
             (Step::Fill { label, text }, Session::Gui(gui)) => gui.fill(label, text)?,
             (Step::Check { name, value }, Session::Gui(gui)) => gui.check(name, value)?,

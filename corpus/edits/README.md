@@ -112,25 +112,36 @@ file = "changes.txt"                     # go in this file beside edit.toml
 Input goes to the display through XTEST, with `libX11` and `libXtst` opened when it runs. Widgets
 are found by name on an accessibility bus of the session's own (AT-SPI, see below): a button's
 or check box's label, a list cell's text, a drop-down list's current item. A label names the
-text box or list after it. Each look waits up to 10 s for exactly one match, in the window of the
-last `window` step first, then in any window the editor shows, and a step that sets something
-(`fill`, `check`, `choose`) reads it back. When no widget matches, the error lists the names it
-found instead. `click_canvas` finds the canvas as the largest window the editor maps; a pair
-that clicks an item zooms to it first (`common.Control.zoomFitSelection`), so the canvas's
-middle lands on it.
+text box or list after it. A look searches the window of the last `window` step first, then any
+window the editor shows, among the widgets on the screen. While nothing matches it looks again,
+for up to 10 s; several matches fail the step at once. A step that sets something (`fill`,
+`check`, `choose`) reads it back. When no widget matches, the error lists the names it found
+instead. `click_canvas` finds the canvas as the largest window the editor maps. A pair that
+clicks an item zooms to it first (`common.Control.zoomFitSelection`) and picks the point per
+pair: the middle lands on the item zoomed to, but where another item lies there too, as a track
+ending on a pad, a point off the middle can be needed.
 
-Input steps don't wait for what they start. Each `select`, `action` and request step, and the
-save at the end, first waits up to 10 s for the editor to be idle: no window open but the
-editor's own, and no tool running. When an input step follows an `action`, the pointer is put
-over the canvas before the action, and the action may leave an interactive tool running for the
-input to end. A `save_table` step reads every cell of the table, rows scrolled out of it included, once two
+Input steps don't wait for what they start, with two exceptions. A `click_canvas` waits up to
+10 s for the window of the last `window` step to go, as a dialog the step before closed may
+still cover the canvas; after other input, such as Ctrl+V or a dialog button that hands over to
+the canvas, it also waits for the tool that input starts (KiCad answers busy). A `menu` step
+waits for each item it opens to stay in place on two looks, then for 600 ms from the click that
+opened its menu in all: GTK ignores a click on a menu it opened less than 500 ms before
+(`MENU_SHELL_TIMEOUT` in `gtkmenushell.c`), which no look can show. Each `select`, `action` and
+request step, and the save at the end, first waits up to 10 s for the editor to be idle: no
+window open but the editor's own, and no tool running. When an input step follows an `action`,
+the pointer is put over the canvas before the action, and the action may leave an interactive
+tool running for the input to end.
+
+A `save_table` step reads every cell of the table, rows scrolled out of it included, once two
 looks running give the same cells, and kicad-refs writes the file with the pair's boards (and
-`--check` compares it). The replay doesn't read it: a test does. `cleanup` saves Cleanup Tracks &
-Vias' "Changes to be applied" list as `changes.txt`, and `cleanup_lists_the_changes_kicad_lists`
+`--check` compares it). The replay doesn't read it: a test does. `cleanup` saves Cleanup Tracks
+& Vias' "Changes to be applied" list as `changes.txt`, and `cleanup_lists_the_changes_kicad_lists`
 in `edit_pairs.rs` checks that it is the dry run's `items`: the same reasons in the same order,
-each naming the item Leadframe names by its net, layer and length. A `clipboard` step owns the display's CLIPBOARD selection from a thread of
-kicad-refs' own, serving the text as UTF8_STRING, STRING, TEXT and text/plain until the session
-ends.
+each naming the item Leadframe names by its net, layer and length.
+
+A `clipboard` step owns the display's CLIPBOARD selection from a thread of kicad-refs' own,
+serving the text as UTF8_STRING, STRING, TEXT and text/plain until the session ends.
 
 With `compare = "copy"`, nothing is saved after the steps: the text KiCad's
 `SaveSelectionToString` gives for the selection goes in `copy.txt`, and the replay compares it
@@ -155,6 +166,20 @@ aren't so, and their pairs start from KiCad's own save of the board, `source.kic
 pair's directory: issue8883 gives no item a UUID, so KiCad makes up new ones on every read, and
 issue4257, an older file, has its layers written without user names until KiCad reads its own
 save, which writes them, as Leadframe does.
+
+To make a `source.kicad_pcb` again, after a KiCad whose save differs, point the pair's `source` at
+the vendor board for one run, keep KiCad's save of it, and point `source` back:
+
+```sh
+sed -i 's|^source = .*|source = "vendor/kicad/qa/data/pcbnew/issue8883.kicad_pcb"|' corpus/edits/cleanup/edit.toml
+cargo xtask kicad-refs --only cleanup
+cp corpus/edits/cleanup/before.kicad_pcb corpus/edits/cleanup/source.kicad_pcb
+git checkout corpus/edits/cleanup/edit.toml
+cargo xtask kicad-refs --only cleanup
+```
+
+The same goes for `remove-unused-pads` with `issue4257.kicad_pcb`, then
+`remove-unused-pads-restore`, which starts from its `after`.
 
 ## Edits KiCad's API can't make
 

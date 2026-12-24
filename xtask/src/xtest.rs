@@ -518,11 +518,20 @@ fn serve(
                 );
                 true
             } else if texts.contains(&target) {
+                // TEXT and text/plain name no encoding of their own (ICCCM): the reply's type
+                // says which, so STRING answers as STRING and the rest as UTF8_STRING. The text
+                // goes in one property, with no INCR transfer: fine for a copy of a few items,
+                // but a text past the server's request size (about 256 KiB) would fail.
+                let kind = if target == texts[1] {
+                    texts[1]
+                } else {
+                    texts[0]
+                };
                 change(
                     dpy,
                     requestor,
                     property,
-                    target,
+                    kind,
                     8,
                     PROP_MODE_REPLACE,
                     text.as_ptr(),
