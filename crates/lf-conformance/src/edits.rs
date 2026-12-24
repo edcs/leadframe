@@ -120,8 +120,9 @@ pub enum Step<'a> {
         right: bool,
     },
     /// `{ click_canvas = [0.5, 0.5] }`: clicks the editor's canvas at a point given as fractions
-    /// of its width and height from its top left corner, `[0.5, 0.5]` being the middle.
-    ClickCanvas(f64, f64),
+    /// of its width and height from its top left corner, `[0.5, 0.5]` being the middle;
+    /// `button = "right"` clicks with the right button.
+    ClickCanvas { x: f64, y: f64, right: bool },
     /// `{ fill = "Move X:", text = "2.54" }`: replaces the text of the first text box after the
     /// widget with this name (its label) with `text`.
     Fill { label: &'a str, text: &'a str },
@@ -175,6 +176,13 @@ impl<'a> Step<'a> {
                 .collect()
         };
         let has = |key: &str| step.get(key).is_some();
+        let right_button = || -> anyhow::Result<bool> {
+            match step.get("button").map(Value::as_str) {
+                None | Some(Some("left")) => Ok(false),
+                Some(Some("right")) => Ok(true),
+                Some(_) => bail!("`button` is \"left\" or \"right\": {step}"),
+            }
+        };
         // A request's own fields may share a step's key, such as `type`.
         if step.get("@type").and_then(Value::as_str).is_some() {
             Ok(Step::Request(step))
@@ -198,11 +206,7 @@ impl<'a> Step<'a> {
             Ok(Step::Window(string("window", "part of a window's title")?))
         } else if has("click") {
             only("click", &["role", "button"])?;
-            let right = match step.get("button").map(Value::as_str) {
-                None | Some(Some("left")) => false,
-                Some(Some("right")) => true,
-                Some(_) => bail!("`button` is \"left\" or \"right\": {step}"),
-            };
+            let right = right_button()?;
             let role = match step.get("role") {
                 None => None,
                 Some(_) => Some(string("role", "a widget's role")?),
@@ -213,7 +217,7 @@ impl<'a> Step<'a> {
                 right,
             })
         } else if has("click_canvas") {
-            only("click_canvas", &[])?;
+            only("click_canvas", &["button"])?;
             let fractions: Vec<f64> = step
                 .get("click_canvas")
                 .and_then(Value::as_array)
@@ -225,7 +229,11 @@ impl<'a> Step<'a> {
             let [fx, fy] = fractions[..] else {
                 bail!("`click_canvas` is two fractions of the canvas, such as [0.5, 0.5]: {step}");
             };
-            Ok(Step::ClickCanvas(fx, fy))
+            Ok(Step::ClickCanvas {
+                x: fx,
+                y: fy,
+                right: right_button()?,
+            })
         } else if has("fill") {
             only("fill", &["text"])?;
             Ok(Step::Fill {
@@ -581,8 +589,15 @@ mod tests {
                 value: false
             }
         );
-        let canvas = serde_json::json!({"click_canvas": [0.25, 1]});
-        assert_eq!(Step::of(&canvas).unwrap(), Step::ClickCanvas(0.25, 1.0));
+        let canvas = serde_json::json!({"click_canvas": [0.25, 1], "button": "right"});
+        assert_eq!(
+            Step::of(&canvas).unwrap(),
+            Step::ClickCanvas {
+                x: 0.25,
+                y: 1.0,
+                right: true
+            }
+        );
         let menu = serde_json::json!({"menu": ["Edit", "Paste"]});
         assert_eq!(Step::of(&menu).unwrap(), Step::Menu(vec!["Edit", "Paste"]));
         assert!(!Step::of(&select).unwrap().is_editor_input());

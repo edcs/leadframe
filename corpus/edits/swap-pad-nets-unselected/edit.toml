@@ -1,0 +1,33 @@
+# R10's two pads have their nets swapped by the board editor's Swap Pad Nets, from the canvas's
+# context menu. The copper of both nets reaches pads that aren't selected, U4's pad 1 among them,
+# so the editor asks what to do with them, and "Ignore Unselected Pads" leaves them as they are:
+# the tracks from each selected pad take the other net. The view is zoomed to pad 1 first, so a
+# right click in the middle of the canvas lands on a selected pad and keeps the selection.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = ["f6c24668-69e6-443d-8c36-17ebba6a6669"]
+
+[[kicad]]
+action = "common.Control.zoomFitSelection"
+
+[[kicad]]
+select = ["f6c24668-69e6-443d-8c36-17ebba6a6669", "0ccd58db-a1f1-4d40-b48e-d9bd46f59b5b"]
+
+[[kicad]]
+click_canvas = [0.5, 0.5]
+button = "right"
+
+[[kicad]]
+click = "Swap Pad Nets"
+role = "menu item"
+
+[[kicad]]
+click = "Ignore Unselected Pads"
+
+[[leadframe]]
+command = "swap_pad_nets"
+ids = ["R10.1", "R10.2"]

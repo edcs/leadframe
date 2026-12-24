@@ -286,7 +286,9 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
             (Step::Click { name, role, right }, Session::Gui(gui)) => {
                 gui.click(name, role, right)?
             }
-            (Step::ClickCanvas(fx, fy), Session::Gui(gui)) => gui.click_canvas(fx, fy)?,
+            (Step::ClickCanvas { x, y, right }, Session::Gui(gui)) => {
+                gui.click_canvas(x, y, right)?
+            }
             (Step::Fill { label, text }, Session::Gui(gui)) => gui.fill(label, text)?,
             (Step::Check { name, value }, Session::Gui(gui)) => gui.check(name, value)?,
             (Step::Choose { label, item }, Session::Gui(gui)) => gui.choose(label, item)?,

@@ -362,13 +362,14 @@ impl KicadGui {
     }
 
     /// Clicks the editor's canvas (the largest window it maps) at the fractions `fx` and `fy`
-    /// of its width and height from its top left corner.
-    pub fn click_canvas(&mut self, fx: f64, fy: f64) -> anyhow::Result<()> {
+    /// of its width and height from its top left corner, with the right button if `right`.
+    pub fn click_canvas(&mut self, fx: f64, fy: f64, right: bool) -> anyhow::Result<()> {
         let (x, y, w, h) = xtest::canvas(&self.display)?;
         let at = |origin: i32, size: i32, f: f64| origin + (f64::from(size) * f).round() as i32;
+        let button = if right { 3 } else { 1 };
         xtest::send(
             &self.display,
-            &[Input::Click(at(x, w, fx), at(y, h, fy), 1)],
+            &[Input::Click(at(x, w, fx), at(y, h, fy), button)],
         )
     }
 
