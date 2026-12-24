@@ -1121,6 +1121,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lf-library"
+version = "0.0.0"
+dependencies = [
+ "lf-sexpr",
+]
+
+[[package]]
 name = "lf-pcb-io"
 version = "0.0.0"
 dependencies = [
