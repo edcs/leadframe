@@ -1,0 +1,49 @@
+# R302 and the track from its pad, as KiCad copies them from issue22316 (`copy-footprint-track`),
+# pasted into the demo by the board editor's Paste (Ctrl+V), placed with a click, then put at
+# (150, 60) from the grid origin with Position Relative To (Shift+P). The copy's origin is (0, 0),
+# so R302's own position, (82.39, 69.83), gives Leadframe's offset. The demo has none of the
+# copy's nets, so both sides add them by name; R302's path is gone.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "in_order"
+
+[[kicad]]
+clipboard = "../copy-footprint-track/copy.txt"
+
+[[kicad]]
+key = "ctrl+v"
+
+[[kicad]]
+click_canvas = [0.5, 0.5]
+
+[[kicad]]
+key = "shift+p"
+
+[[kicad]]
+window = "Position Relative"
+
+[[kicad]]
+check = "Use polar coordinates"
+value = false
+
+[[kicad]]
+click = "Use Grid Origin"
+
+[[kicad]]
+fill = "Offset X:"
+text = "150"
+
+[[kicad]]
+fill = "Offset Y:"
+text = "60"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "paste"
+text = { file = "../copy-footprint-track/copy.txt" }
+x = 67.61
+y = -9.83
+references = "keep"

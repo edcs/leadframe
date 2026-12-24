@@ -1,0 +1,16 @@
+# R302 and the track from (107.4625, 113) copied together: the pads keep their nets. The text
+# `paste-kicad-copy` pastes into another board.
+source = "vendor/kicad/qa/data/pcbnew/issue22316/issue22316.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "copy"
+new_ids = "none"
+
+[[kicad]]
+select = ["16566376-4907-4511-9813-a4561ec76698", "5a341f0a-33cd-4f6b-b817-6ab3d84fa3c7"]
+
+[[leadframe]]
+command = "copy_items"
+ids = ["16566376-4907-4511-9813-a4561ec76698", "5a341f0a-33cd-4f6b-b817-6ab3d84fa3c7"]
+x = 0.0
+y = 0.0
