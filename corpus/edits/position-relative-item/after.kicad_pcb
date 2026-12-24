@@ -8021,7 +8021,7 @@
 		(layer "F.Cu")
 		(uuid "00000000-0000-0000-0000-00005a22abf7")
 		(transform
-			(translate 132.08 48.26)
+			(translate 137.08 48.26)
 			(rotate 0)
 			(scale 1 1)
 		)
@@ -9302,7 +9302,7 @@
 		(layer "F.Cu")
 		(uuid "00000000-0000-0000-0000-00005a22ac91")
 		(transform
-			(translate 157.48 54.61)
+			(translate 162.48 54.61)
 			(rotate 0)
 			(scale 1 1)
 		)

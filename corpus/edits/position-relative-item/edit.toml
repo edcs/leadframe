@@ -1,15 +1,15 @@
-# R10 and R7 placed by the board editor's Position Relative To dialog (Shift+P), from pad 1 of C5
-# at (129.54, 49.53), picked on the canvas with "Select Item...": R10, the selection's anchor,
-# lands at (132.08, 48.26), and R7 moves by the same amount. The view is zoomed to the pad first,
-# and the click lands below and right of its middle: a click on the middle picks the track that
-# ends there. C5 sits on its pad 1, so picking C5 would give the same anchor.
+# R10 and R7 placed by the board editor's Position Relative To dialog (Shift+P), from pad 2 of C5
+# at (134.54, 49.53), picked on the canvas with "Select Item...": R10, the selection's anchor,
+# lands at (137.08, 48.26), and R7 moves by the same amount. The view is zoomed to the pad first,
+# and the click lands on its middle. C5's own origin is its pad 1, 5 mm to the left, so a pick that
+# took the footprint in place of the pad would put R10 5 mm further left.
 source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
 kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
 driver = "gui"
 new_ids = "none"
 
 [[kicad]]
-select = ["0a632d53-6371-4c98-ad68-14a4d1410391"]
+select = ["42c4b821-22b5-451f-9c76-31ccee646782"]
 
 [[kicad]]
 action = "common.Control.zoomFitSelection"
@@ -31,7 +31,7 @@ value = false
 click = "Select Item…"
 
 [[kicad]]
-click_canvas = [0.6, 0.65]
+click_canvas = [0.5, 0.5]
 
 [[kicad]]
 window = "Position Relative"
@@ -50,6 +50,6 @@ click = "OK"
 [[leadframe]]
 command = "position_relative"
 ids = ["R10", "R7"]
-reference = "C5.1"
+reference = "C5.2"
 dx = 2.54
 dy = -1.27
