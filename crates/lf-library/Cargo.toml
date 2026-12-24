@@ -8,3 +8,4 @@ publish = false
 
 [dependencies]
 lf-sexpr = { path = "../lf-sexpr" }
+serde_json = "1.0.157"

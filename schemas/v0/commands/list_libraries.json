@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "List the footprint libraries KiCad would load for this board: the global table's rows in order, then those of the board's `fp-lib-table` that aren't already listed (a project row hides the global row of the same name), with nested tables expanded in place. Each row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each time; changes nothing.",
+  "properties": {
+    "board": {
+      "description": "The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "const": "list_libraries",
+      "type": "string"
+    },
+    "expected_revision": {
+      "description": "The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "title": "list_libraries",
+  "type": "object"
+}

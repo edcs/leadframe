@@ -701,6 +701,12 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_locked: Option<bool>,
     },
+    /// List the footprint libraries KiCad would load for this board: the global table's rows in
+    /// order, then those of the board's `fp-lib-table` that aren't already listed (a project
+    /// row hides the global row of the same name), with nested tables expanded in place. Each
+    /// row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each
+    /// time; changes nothing.
+    ListLibraries,
 }
 
 /// The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item
@@ -1202,6 +1208,7 @@ impl Command {
             Command::ChangeTrackLayer { .. } => "change_track_layer",
             Command::RenameNet { .. } => "rename_net",
             Command::DeleteNet { .. } => "delete_net",
+            Command::ListLibraries => "list_libraries",
         }
     }
 

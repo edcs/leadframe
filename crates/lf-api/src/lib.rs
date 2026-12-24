@@ -17,6 +17,7 @@ pub mod dispatch;
 pub mod document;
 pub mod edit;
 pub mod error;
+pub mod library;
 pub mod result;
 pub mod schema;
 mod stale_zones;
@@ -37,9 +38,9 @@ pub use result::{
     ChangeTrackWidthResult, ChangedItem, CleanupItem, CleanupTracksAndViasResult, ConnectedItem,
     ConnectedList, CopyItemsResult, DuplicateItemsResult, EditTextAndGraphicsResult,
     EditTracksAndViasResult, FieldInfo, FootprintDetail, FootprintList, FootprintSummary,
-    FoundItems, Frame, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, Measured,
-    MirrorItemsResult, Mutation, NetInfo, NetList, OpenBoards, OutlineResult, PadInfo, PasteResult,
-    PointMm, PropertyInfo, PropertyList, ReadWarning, RemoveUnusedPadsResult, RenderedPng,
-    ResolvedFrame, Saved, SetPropertiesResult, Short, Skipped, SkippedItem, UnconnectedEnd,
-    UnconnectedItem, UnconnectedList,
+    FoundItems, Frame, GroupItemsResult, ItemDetail, ItemSummary, LayerInfo, LibraryList,
+    LibraryRow, LibraryScope, Measured, MirrorItemsResult, Mutation, NetInfo, NetList, OpenBoards,
+    OutlineResult, PadInfo, PasteResult, PointMm, PropertyInfo, PropertyList, ReadWarning,
+    RemoveUnusedPadsResult, RenderedPng, ResolvedFrame, Saved, SetPropertiesResult, Short, Skipped,
+    SkippedItem, UnconnectedEnd, UnconnectedItem, UnconnectedList,
 };

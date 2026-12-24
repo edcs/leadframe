@@ -10,6 +10,7 @@
 //! through `lf_commit::apply` and can be undone.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Component, Path, PathBuf};
@@ -22,6 +23,7 @@ use lf_inspect::{
     OutlineOptions, PointMm, Query, QueryError, ResolvedFrame, board_outline, connected_list,
     item_net, item_properties, net_list_with, pad_by_ref, unconnected_list,
 };
+use lf_library::Libraries;
 use lf_pcb_io::FootprintTexts;
 use serde::Serialize;
 use serde_json::Value;
@@ -126,6 +128,8 @@ impl InFrame {
 pub struct Workspace {
     root: PathBuf,
     documents: Vec<Document>,
+    /// The libraries every board here reads, when not this machine's KiCad's.
+    libraries: Option<Arc<Libraries>>,
 }
 
 impl Workspace {
@@ -133,7 +137,17 @@ impl Workspace {
         Workspace {
             root: root.as_ref().to_path_buf(),
             documents: Vec::new(),
+            libraries: None,
         }
+    }
+
+    /// Reads libraries from `libraries` for every board here, open now or opened later, instead
+    /// of this machine's KiCad configuration.
+    pub fn set_libraries(&mut self, libraries: Arc<Libraries>) {
+        for document in &mut self.documents {
+            document.set_libraries(libraries.clone());
+        }
+        self.libraries = Some(libraries);
     }
 
     /// The workspace directory.
@@ -170,7 +184,11 @@ impl Workspace {
         if let Some(index) = self.documents.iter().position(|d| d.path == full) {
             return Ok(index);
         }
-        self.documents.push(Document::open(&full, key)?);
+        let mut document = Document::open(&full, key)?;
+        if let Some(libraries) = &self.libraries {
+            document.set_libraries(libraries.clone());
+        }
+        self.documents.push(document);
         Ok(self.documents.len() - 1)
     }
 
@@ -879,6 +897,7 @@ impl Document {
                 };
                 Ok((to_json(&result)?, None))
             }
+            Command::ListLibraries => Ok((to_json(&self.library_list())?, None)),
             Command::ListNets { net, name_contains } => {
                 let inspector = self.inspector();
                 let list = net_list_with(

@@ -111,6 +111,17 @@ pub const GROUPS: &[ToolGroup] = &[
             "delete_net",
         ],
     },
+    ToolGroup {
+        name: "libraries",
+        description: "Footprint libraries as KiCad's tables name them (global, then the \
+            board's `fp-lib-table`; only `.pretty` folders load). `action`: `list_libraries` \
+            (rows: name, scope, type, uri, enabled, hidden, `loads`, `error`), \
+            `search_footprints` (`query`, `library`, `limit`), `get_library_footprint`, \
+            `place_footprint` (library, name, position, side, angle), `exchange_footprints` \
+            and `set_library_table` (add, change or remove a row; `global` for the global \
+            table). Errors: `invalid_argument`, `not_found`, `revision_mismatch`.",
+        actions: &["list_libraries"],
+    },
 ];
 
 /// The group a v0 command is listed under, if any.
@@ -339,7 +350,7 @@ mod tests {
             }
             assert!(group.description.chars().count() <= 600, "{}", group.name);
         }
-        assert_eq!(GROUPS.len(), 6);
+        assert_eq!(GROUPS.len(), 7);
     }
 
     #[test]

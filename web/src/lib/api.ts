@@ -959,7 +959,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -2022,6 +2022,8 @@ export type Envelope = ({
    * The net's name.
    */
   net: string;
+} | {
+  command: "list_libraries";
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -2731,6 +2733,57 @@ export type LayerInfo = {
 };
 
 /**
+ * The result of `list_libraries`.
+ */
+export type LibraryList = {
+  /**
+   * In KiCad's order.
+   */
+  libraries: LibraryRow[];
+};
+
+/**
+ * One footprint library, as `list_libraries` gives it.
+ */
+export type LibraryRow = {
+  description: string;
+  /**
+   * False for a row the table disables.
+   */
+  enabled: boolean;
+  /**
+   * Why the row doesn't load, when it is enabled and doesn't: KiCad's words where it has them.
+   */
+  error?: string | null;
+  /**
+   * True for a row the table hides, or that sits in a nested table it hides. A hidden row still loads.
+   */
+  hidden: boolean;
+  /**
+   * True when the library's folder was found and Leadframe can read it.
+   */
+  loads: boolean;
+  /**
+   * The library's nickname, the part of a library ID before the colon.
+   */
+  name: string;
+  scope: LibraryScope;
+  /**
+   * The row's type: `KiCad` for a `.pretty` folder, the only kind that loads. A nested table that couldn't be read is `Table`.
+   */
+  type: string;
+  /**
+   * The URI as the table has it, with its variables.
+   */
+  uri: string;
+};
+
+/**
+ * Which table a library row came from.
+ */
+export type LibraryScope = "global" | "project";
+
+/**
  * List what a pad, track, arc, via, copper shape or zone (UUID or `REF.PAD`) is joined to through copper, across nets. It doesn't find shorts. `direct` keeps what touches it. Errors: `not_found`, `ambiguous_ref`, `invalid_argument`.
  */
 export type ListConnectedCommand = {
@@ -2782,6 +2835,21 @@ export type ListFootprintsCommand = {
    * The coordinate frame for the command's coordinates, in and out: `{"origin": "page" | "aux" | "grid" | [x, y], "y_up": false}`. `aux` is the drill/place origin, `grid` the grid origin, and `[x, y]` a point in page millimetres; `y_up` makes Y point up. Angles keep their on-screen sense in every frame. Left out, the page's top-left corner with Y down, and results don't echo it. Change sets sent to every client stay in page coordinates.
    */
   frame?: Frame | null;
+};
+
+/**
+ * List the footprint libraries KiCad would load for this board: the global table's rows in order, then those of the board's `fp-lib-table` that aren't already listed (a project row hides the global row of the same name), with nested tables expanded in place. Each row says whether it `loads` and, when it doesn't, why. Reads the tables from disk each time; changes nothing.
+ */
+export type ListLibrariesCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "list_libraries";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
 };
 
 /**

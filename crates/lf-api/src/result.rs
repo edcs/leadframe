@@ -16,6 +16,49 @@ pub use lf_inspect::{
     NetInfo, NetList, Property, UnconnectedEnd, UnconnectedItem, UnconnectedList,
 };
 
+/// Which table a library row came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryScope {
+    /// The user's global `fp-lib-table`, or a table nested in it.
+    Global,
+    /// The board's own `fp-lib-table`, or a table nested in it.
+    Project,
+}
+
+/// One footprint library, as `list_libraries` gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LibraryRow {
+    /// The library's nickname, the part of a library ID before the colon.
+    pub name: String,
+    pub scope: LibraryScope,
+    /// The row's type: `KiCad` for a `.pretty` folder, the only kind that loads. A nested table
+    /// that couldn't be read is `Table`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The URI as the table has it, with its variables.
+    pub uri: String,
+    pub description: String,
+    /// False for a row the table disables.
+    pub enabled: bool,
+    /// True for a row the table hides, or that sits in a nested table it hides. A hidden row
+    /// still loads.
+    pub hidden: bool,
+    /// True when the library's folder was found and Leadframe can read it.
+    pub loads: bool,
+    /// Why the row doesn't load, when it is enabled and doesn't: KiCad's words where it has
+    /// them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The result of `list_libraries`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LibraryList {
+    /// In KiCad's order.
+    pub libraries: Vec<LibraryRow>,
+}
+
 /// An open board. Returned by `open_board`, and listed by `list_open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BoardInfo {

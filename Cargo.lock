@@ -1024,6 +1024,7 @@ dependencies = [
  "lf-connectivity",
  "lf-geom",
  "lf-inspect",
+ "lf-library",
  "lf-pcb-io",
  "lf-props",
  "lf-sexpr",
@@ -1125,6 +1126,7 @@ name = "lf-library"
 version = "0.0.0"
 dependencies = [
  "lf-sexpr",
+ "serde_json",
 ]
 
 [[package]]

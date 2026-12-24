@@ -16,9 +16,9 @@ use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangeTrackLayerResult,
     ChangeTrackWidthResult, CleanupTracksAndViasResult, ConnectedList, CopyItemsResult,
     DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
-    FoundItems, GroupItemsResult, ItemDetail, Measured, MirrorItemsResult, Mutation, NetList,
-    OpenBoards, OutlineResult, PasteResult, PropertyList, RemoveUnusedPadsResult, RenderedPng,
-    Saved, SetPropertiesResult, UnconnectedList,
+    FoundItems, GroupItemsResult, ItemDetail, LibraryList, Measured, MirrorItemsResult, Mutation,
+    NetList, OpenBoards, OutlineResult, PasteResult, PropertyList, RemoveUnusedPadsResult,
+    RenderedPng, Saved, SetPropertiesResult, UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -72,6 +72,7 @@ fn result_of(command: &str) -> Option<&'static str> {
         "describe_properties" => "property_list",
         "set_properties" => "set_properties_result",
         "add_items" => "add_items_result",
+        "list_libraries" => "library_list",
         _ => return None,
     })
 }
@@ -217,6 +218,7 @@ pub fn results() -> Vec<(&'static str, Value)> {
             schema_value::<SetPropertiesResult>(),
         ),
         ("add_items_result", schema_value::<AddItemsResult>()),
+        ("library_list", schema_value::<LibraryList>()),
         ("mirror_items_result", schema_value::<MirrorItemsResult>()),
         (
             "duplicate_items_result",
@@ -356,7 +358,8 @@ mod tests {
                 "change_track_width",
                 "change_track_layer",
                 "rename_net",
-                "delete_net"
+                "delete_net",
+                "list_libraries"
             ]
         );
         for c in &commands {
