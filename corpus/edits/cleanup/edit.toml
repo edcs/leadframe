@@ -1,6 +1,10 @@
 # The board editor's Cleanup Tracks & Vias dialog with all six cleanups and no zone refill or
 # filter: "Build Changes" lists what it will do, and "Update PCB" does it.
-source = "vendor/kicad/qa/data/pcbnew/issue8883.kicad_pcb"
+#
+# The source is issue8883 as KiCad saves it (`source.kicad_pcb`), not the file itself: that file
+# gives no item a UUID, so KiCad makes up new ones each time it reads it, and the pair would differ
+# from run to run.
+source = "corpus/edits/cleanup/source.kicad_pcb"
 kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
 driver = "gui"
 new_ids = "none"
