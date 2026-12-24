@@ -1,0 +1,66 @@
+# The board editor's Cleanup Tracks & Vias dialog with all six cleanups and no zone refill or
+# filter: "Build Changes" lists what it will do, and "Update PCB" does it.
+source = "vendor/kicad/qa/data/pcbnew/issue8883.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+menu = ["Tools", "Cleanup Tracks & Vias..."]
+
+[[kicad]]
+window = "Cleanup Tracks and Vias"
+
+[[kicad]]
+check = "Refill zones before and after cleanup"
+value = false
+
+[[kicad]]
+check = "Filter items by net:"
+value = false
+
+[[kicad]]
+check = "Filter items by net class:"
+value = false
+
+[[kicad]]
+check = "Filter items by layer:"
+value = false
+
+[[kicad]]
+check = "Selected items only"
+value = false
+
+[[kicad]]
+check = "Delete tracks connecting different nets"
+value = true
+
+[[kicad]]
+check = "Delete redundant vias"
+value = true
+
+[[kicad]]
+check = "Delete vias connected on only one layer"
+value = true
+
+[[kicad]]
+check = "Merge co-linear tracks"
+value = true
+
+[[kicad]]
+check = "Delete tracks unconnected at one end"
+value = true
+
+[[kicad]]
+check = "Delete tracks fully inside pads"
+value = true
+
+[[kicad]]
+click = "Build Changes"
+
+[[kicad]]
+click = "Update PCB"
+
+[[leadframe]]
+command = "cleanup_tracks_and_vias"
+delete_tracks_in_pads = true

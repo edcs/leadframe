@@ -1,0 +1,31 @@
+# The board `remove-unused-pads` leaves, given back every layer by the board editor's Remove
+# Unused Pads dialog ("Restore All Layers"): it saves as issue4257 did before the removal.
+source = "corpus/edits/remove-unused-pads/after.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+menu = ["Tools", "Remove Unused Pads..."]
+
+[[kicad]]
+window = "Unused Pads"
+
+[[kicad]]
+check = "Vias"
+value = true
+
+[[kicad]]
+check = "Pads"
+value = true
+
+[[kicad]]
+check = "Selected only"
+value = false
+
+[[kicad]]
+click = "Restore All Layers"
+
+[[leadframe]]
+command = "remove_unused_pads"
+mode = "restore"

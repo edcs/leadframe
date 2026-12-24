@@ -93,3 +93,19 @@ fn gui_pairs_edit_through_the_editor() {
         .retain(|step| !Step::of(step).is_ok_and(|s| s.is_editor_input()));
     assert_eq!(without_actions(&[pair.clone()]), [pair.name]);
 }
+
+/// Remove Unused Pads' "Restore All Layers" gives back the board as it was before the removal:
+/// `remove-unused-pads-restore` starts from `remove-unused-pads`' after, and KiCad saves it as
+/// that pair's before.
+#[test]
+fn restoring_unused_pad_layers_gives_the_board_back() {
+    let edits = workspace_root().join("corpus/edits");
+    let read = |path: &str| {
+        std::fs::read_to_string(edits.join(path)).unwrap_or_else(|e| panic!("reading {path}: {e}"))
+    };
+    assert!(
+        read("remove-unused-pads-restore/after.kicad_pcb")
+            == read("remove-unused-pads/before.kicad_pcb"),
+        "restoring the layers doesn't give back the board as it was"
+    );
+}
