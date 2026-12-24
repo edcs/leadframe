@@ -1,9 +1,9 @@
 # R21 and the track from its pad, as Leadframe copies them (see `copy-demo-footprint-track`),
 # pasted by the board editor's Paste Special (Ctrl+Shift+V) with unique reference designators and
-# net assignments cleared, placed with a click, then put at (150, 60) from the grid origin with
-# Position Relative To (Shift+P). The pasted footprint is R22, the first number after R21 the
-# board doesn't have, and its pads have no net. The pasted track ends on R22's pad 2, which lands
-# on a B.Cu track of Net-(Q2-B), and both sides give the track that net.
+# net assignments cleared, placed with a click, then put at (150, 20) from the grid origin with
+# Position Relative To (Shift+P), above the board, where nothing touches it. The pasted footprint
+# is R22, the first number after R21 the board doesn't have, and neither its pads nor the track
+# have a net.
 source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
 kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
 driver = "gui"
@@ -51,7 +51,7 @@ text = "150"
 
 [[kicad]]
 fill = "Offset Y:"
-text = "60"
+text = "20"
 
 [[kicad]]
 click = "OK"
@@ -60,5 +60,5 @@ click = "OK"
 command = "paste"
 text = { file = "../copy-demo-footprint-track/copy.txt" }
 x = -8.115
-y = -42.235
+y = -82.235
 clear_nets = true

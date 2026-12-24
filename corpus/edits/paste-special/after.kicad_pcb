@@ -15413,9 +15413,9 @@
 	)
 	(footprint "Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal"
 		(layer "F.Cu")
-		(uuid "a28e524c-2b7d-4e1a-ada1-b779e6fb18de")
+		(uuid "ca5f9215-966b-4857-9a85-b82fa85995ae")
 		(transform
-			(translate 150 60)
+			(translate 150 20)
 			(rotate 180)
 			(scale 1 1)
 		)
@@ -15424,7 +15424,7 @@
 		(property "Reference" "R22"
 			(at 5.08 -2.37 180)
 			(layer "F.SilkS")
-			(uuid "5abad3d9-a4ca-4428-b873-74024eb747de")
+			(uuid "cc0b038a-d990-4469-b462-f652d8d3a28e")
 			(effects
 				(font
 					(size 1 1)
@@ -15435,7 +15435,7 @@
 		(property "Value" "470"
 			(at 5.08 2.37 180)
 			(layer "F.Fab")
-			(uuid "2cdc7b99-6623-4da0-b843-232e19a804a6")
+			(uuid "d806aa28-62b2-4cd5-8357-c144b25e5948")
 			(effects
 				(font
 					(size 1 1)
@@ -15447,7 +15447,7 @@
 			(at 0 0 180)
 			(layer "F.Fab")
 			(hide yes)
-			(uuid "0ec25e8e-2d9a-450c-9971-bcd1053d84d3")
+			(uuid "16b9419a-eef2-4315-adf6-f8305db55748")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -15458,7 +15458,7 @@
 			(at 0 0 180)
 			(layer "F.Fab")
 			(hide yes)
-			(uuid "e4c7a102-ecfa-4d54-bae5-d0002119d811")
+			(uuid "90d8ed5f-495b-4ae8-9440-798789c08e06")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -15484,7 +15484,7 @@
 				(type solid)
 			)
 			(layer "F.SilkS")
-			(uuid "638746a0-f4e5-4510-ac2d-efcfa5198608")
+			(uuid "4ca6d9d8-30ca-45a3-87af-6c59505d4d7b")
 		)
 		(fp_line
 			(start 9.12 0)
@@ -15494,7 +15494,7 @@
 				(type solid)
 			)
 			(layer "F.SilkS")
-			(uuid "4aa8e97c-9df0-43ce-a3ba-cc4a4d3acba0")
+			(uuid "6ad54db2-6434-431d-a7ca-ab431d5af2bd")
 		)
 		(fp_rect
 			(start 1.81 -1.37)
@@ -15505,7 +15505,7 @@
 			)
 			(fill no)
 			(layer "F.SilkS")
-			(uuid "2ca7071e-1fb2-4b3b-adc8-69abd55f9dc1")
+			(uuid "5f3026c4-9f0c-466d-a09a-d0c646128ad5")
 		)
 		(fp_rect
 			(start -1.05 -1.5)
@@ -15516,7 +15516,7 @@
 			)
 			(fill no)
 			(layer "F.CrtYd")
-			(uuid "3bc2be43-e6af-4033-8de7-9b9140e7e4d1")
+			(uuid "241e0de5-030d-4e96-b39e-81288e4d3523")
 		)
 		(fp_line
 			(start 0 0)
@@ -15526,7 +15526,7 @@
 				(type solid)
 			)
 			(layer "F.Fab")
-			(uuid "2e937c18-ee80-488d-a110-231226aaf56c")
+			(uuid "a748e39c-8ad8-4f87-8bb6-06fa23a30e73")
 		)
 		(fp_line
 			(start 10.16 0)
@@ -15536,7 +15536,7 @@
 				(type solid)
 			)
 			(layer "F.Fab")
-			(uuid "cf48d909-bb19-42ab-9dcb-97bcfa1baa83")
+			(uuid "554b729f-fad6-4395-8e2d-64079a61134a")
 		)
 		(fp_rect
 			(start 1.93 -1.25)
@@ -15547,12 +15547,12 @@
 			)
 			(fill no)
 			(layer "F.Fab")
-			(uuid "cb6f9ee1-5a98-4779-a91b-87998fdd0408")
+			(uuid "f6cf36dc-b09f-410e-bf40-7b8e6afaa9a8")
 		)
 		(fp_text user "${REFERENCE}"
 			(at 5.08 0 180)
 			(layer "F.Fab")
-			(uuid "0b673c31-1753-48d0-9616-4b1e69d09a45")
+			(uuid "c240f805-fb63-4779-9d53-7a37d7d08fda")
 			(effects
 				(font
 					(size 1 1)
@@ -15567,7 +15567,7 @@
 			(layers "*.Cu" "*.Mask")
 			(remove_unused_layers no)
 			(pintype "passive")
-			(uuid "6630c13d-b727-44f1-b307-a8a44743d865")
+			(uuid "4a8bdacb-9ca8-42a2-93c1-86de27939457")
 		)
 		(pad "2" thru_hole circle
 			(at 10.16 0 180)
@@ -15576,7 +15576,7 @@
 			(layers "*.Cu" "*.Mask")
 			(remove_unused_layers no)
 			(pintype "passive")
-			(uuid "26f65c00-c2ff-4845-9719-0ec0a0b4ca85")
+			(uuid "addaa31b-9914-42c5-a920-d2be1ac6d4ac")
 		)
 		(embedded_fonts no)
 		(model "${KICAD10_3DMODEL_DIR}/Resistor_THT.3dshapes/R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal.step"
@@ -16067,6 +16067,14 @@
 			)
 			(justify mirror)
 		)
+	)
+	(segment
+		(start 143.65 20)
+		(end 139.84 20)
+		(width 0.5)
+		(layer "F.Cu")
+		(net "")
+		(uuid "c55cdf9d-5bd5-4417-804f-7d81f8cf28a7")
 	)
 	(segment
 		(start 189.865 123.19)
@@ -18159,14 +18167,6 @@
 		(layer "B.Cu")
 		(net "Net-(Q1-B)")
 		(uuid "f0dc7165-9747-4297-9a72-6e1a049ef665")
-	)
-	(segment
-		(start 143.65 60)
-		(end 139.84 60)
-		(width 0.5)
-		(layer "F.Cu")
-		(net "Net-(Q2-B)")
-		(uuid "6aa7e37c-455f-462b-9ac1-9dca27844dc9")
 	)
 	(segment
 		(start 149.86 51.642)
