@@ -119,8 +119,9 @@ pub enum Step<'a> {
         role: Option<&'a str>,
         right: bool,
     },
-    /// `{ click_canvas = true }`: clicks the middle of the editor's canvas.
-    ClickCanvas,
+    /// `{ click_canvas = [0.5, 0.5] }`: clicks the editor's canvas at a point given as fractions
+    /// of its width and height from its top left corner, `[0.5, 0.5]` being the middle.
+    ClickCanvas(f64, f64),
     /// `{ fill = "Move X:", text = "2.54" }`: replaces the text of the first text box after the
     /// widget with this name (its label) with `text`.
     Fill { label: &'a str, text: &'a str },
@@ -213,10 +214,18 @@ impl<'a> Step<'a> {
             })
         } else if has("click_canvas") {
             only("click_canvas", &[])?;
-            if step.get("click_canvas") != Some(&Value::Bool(true)) {
-                bail!("`click_canvas` is true: {step}");
-            }
-            Ok(Step::ClickCanvas)
+            let fractions: Vec<f64> = step
+                .get("click_canvas")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_f64)
+                .filter(|f| (0.0..=1.0).contains(f))
+                .collect();
+            let [fx, fy] = fractions[..] else {
+                bail!("`click_canvas` is two fractions of the canvas, such as [0.5, 0.5]: {step}");
+            };
+            Ok(Step::ClickCanvas(fx, fy))
         } else if has("fill") {
             only("fill", &["text"])?;
             Ok(Step::Fill {
@@ -572,6 +581,8 @@ mod tests {
                 value: false
             }
         );
+        let canvas = serde_json::json!({"click_canvas": [0.25, 1]});
+        assert_eq!(Step::of(&canvas).unwrap(), Step::ClickCanvas(0.25, 1.0));
         let menu = serde_json::json!({"menu": ["Edit", "Paste"]});
         assert_eq!(Step::of(&menu).unwrap(), Step::Menu(vec!["Edit", "Paste"]));
         assert!(!Step::of(&select).unwrap().is_editor_input());
@@ -580,7 +591,8 @@ mod tests {
             serde_json::json!({"click": "OK", "text": "x"}),
             serde_json::json!({"click": "OK", "button": "middle"}),
             serde_json::json!({"check": "Pads"}),
-            serde_json::json!({"click_canvas": false}),
+            serde_json::json!({"click_canvas": true}),
+            serde_json::json!({"click_canvas": [0.5, 1.5]}),
             serde_json::json!({"menu": []}),
             serde_json::json!({"select": []}),
             serde_json::json!({"select": ["a"], "action": "b"}),

@@ -361,10 +361,15 @@ impl KicadGui {
         Ok(())
     }
 
-    /// Clicks the middle of the editor's canvas: the largest window it maps.
-    pub fn click_canvas(&mut self) -> anyhow::Result<()> {
+    /// Clicks the editor's canvas (the largest window it maps) at the fractions `fx` and `fy`
+    /// of its width and height from its top left corner.
+    pub fn click_canvas(&mut self, fx: f64, fy: f64) -> anyhow::Result<()> {
         let (x, y, w, h) = xtest::canvas(&self.display)?;
-        xtest::send(&self.display, &[Input::Click(x + w / 2, y + h / 2, 1)])
+        let at = |origin: i32, size: i32, f: f64| origin + (f64::from(size) * f).round() as i32;
+        xtest::send(
+            &self.display,
+            &[Input::Click(at(x, w, fx), at(y, h, fy), 1)],
+        )
     }
 
     /// Waits up to 10 s for the editor to show a window whose title holds `title`, and makes it

@@ -1,0 +1,41 @@
+# R10 and R7 placed by the board editor's Position Relative To dialog (Shift+P), from the grid
+# origin, which the board leaves at (0, 0): R10, the selection's anchor, lands at (120, 60), and R7
+# moves by the same amount.
+source = "vendor/kicad/demos/pic_programmer/pic_programmer.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+new_ids = "none"
+
+[[kicad]]
+select = ["00000000-0000-0000-0000-00005a22abf7", "00000000-0000-0000-0000-00005a22ac91"]
+
+[[kicad]]
+key = "shift+p"
+
+[[kicad]]
+window = "Position Relative"
+
+[[kicad]]
+check = "Use polar coordinates"
+value = false
+
+[[kicad]]
+click = "Use Grid Origin"
+
+[[kicad]]
+fill = "Offset X:"
+text = "120"
+
+[[kicad]]
+fill = "Offset Y:"
+text = "60"
+
+[[kicad]]
+click = "OK"
+
+[[leadframe]]
+command = "position_relative"
+ids = ["R10", "R7"]
+reference = "grid_origin"
+dx = 120.0
+dy = 60.0
