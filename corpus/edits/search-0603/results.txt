@@ -1,0 +1,10 @@
+Mounting_Wuerth:Mounting_Wuerth_WA-SMSE-ExternalM3_H6mm_9771060360
+Mounting_Wuerth:Mounting_Wuerth_WA-SMSI-M3_H6mm_9774060360
+Capacitor_SMD:C_0201_0603Metric
+Capacitor_SMD:C_0201_0603Metric_Pad0.64x0.40mm_HandSolder
+Capacitor_SMD:C_0603_1608Metric
+Capacitor_SMD:C_0603_1608Metric_Pad1.08x0.95mm_HandSolder
+Crystal:Crystal_SMD_0603-2Pin_6.0x3.5mm
+Crystal:Crystal_SMD_0603-2Pin_6.0x3.5mm_HandSoldering
+Crystal:Crystal_SMD_0603-4Pin_6.0x3.5mm
+Crystal:Crystal_SMD_0603-4Pin_6.0x3.5mm_HandSoldering

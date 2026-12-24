@@ -1077,6 +1077,7 @@ dependencies = [
  "lf-connectivity",
  "lf-geom",
  "lf-inspect",
+ "lf-library",
  "lf-pcb-io",
  "lf-sexpr",
  "serde",

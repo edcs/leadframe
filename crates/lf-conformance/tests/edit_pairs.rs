@@ -53,6 +53,41 @@ fn a_wrong_after_fails() {
     );
 }
 
+/// A search pair fails when KiCad's chooser lists the footprints in another order: here its
+/// first two swapped. Skipped where KiCad's stock library isn't installed, as the pair is.
+#[test]
+fn a_wrong_search_order_fails() {
+    if !std::path::Path::new("/usr/share/kicad-nightly/footprints").is_dir() {
+        println!("skipped: KiCad's stock footprint library isn't installed");
+        return;
+    }
+    let corpus = workspace_root().join("corpus");
+    let edits = corpus.join("edits");
+    let pair = load_pairs(&corpus)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == "search-0603")
+        .expect("the search-0603 pair");
+    let dir = scratch_dir("edit-pair-wrong-search");
+    std::fs::copy(
+        edits.join(&pair.name).join("before.kicad_pcb"),
+        dir.join("before.kicad_pcb"),
+    )
+    .unwrap();
+    let results = std::fs::read_to_string(edits.join(&pair.name).join("results.txt")).unwrap();
+    let mut lines: Vec<&str> = results.lines().collect();
+    assert_ne!(lines[0], lines[1]);
+    lines.swap(0, 1);
+    std::fs::write(dir.join("results.txt"), lines.join("\n") + "\n").unwrap();
+    let mismatch = check_pair(&dir, &pair).expect_err("another order must not match");
+    assert!(
+        mismatch
+            .detail
+            .contains("the footprints found differ at line 1"),
+        "{mismatch}"
+    );
+}
+
 /// The GUI pairs that edit the board but give the editor no action or input of its own (a key,
 /// a click, a menu): a GUI pair exists to edit through the board editor, which the headless
 /// server can't.

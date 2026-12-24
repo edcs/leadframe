@@ -1,0 +1,10 @@
+Package_TO_SOT_SMD:SOT-23
+Package_TO_SOT_SMD:SOT-23_Handsoldering
+Package_TO_SOT_SMD:SOT-23W
+Package_TO_SOT_SMD:SOT-23W_Handsoldering
+Package_TO_SOT_SMD:SOT-23-6_Handsoldering
+Package_TO_SOT_SMD:SOT-23-8_Handsoldering
+Package_TO_SOT_SMD:SOT-23-5_HandSoldering
+Package_TO_SOT_SMD:SOT-23-3
+Package_TO_SOT_SMD:SOT-23-5
+Package_TO_SOT_SMD:SOT-23-6

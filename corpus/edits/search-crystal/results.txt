@@ -1,0 +1,10 @@
+Crystal:Crystal_HC35-U
+Crystal:Crystal_SMD_SeikoEpson_FA128-4Pin_2.0x1.6mm
+Crystal:Crystal_SMD_3215-2Pin_3.2x1.5mm
+Crystal:Crystal_SMD_Abracon_ABM10-4Pin_2.5x2.0mm
+Crystal:Crystal_SMD_Abracon_ABM7-2Pin_6.0x3.5mm
+Crystal:Crystal_SMD_Abracon_ABM8AIG-4Pin_3.2x2.5mm
+Crystal:Crystal_SMD_Abracon_ABS25-4Pin_8.0x3.8mm
+Crystal:Crystal_SMD_ECS_CSM3X-2Pin_7.6x4.1mm
+Crystal:Crystal_SMD_Qantek_QC5CB-2Pin_5x3.2mm
+Crystal:Crystal_SMD_TXC_7A-2Pin_5x3.2mm

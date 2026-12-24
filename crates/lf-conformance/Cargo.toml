@@ -13,6 +13,7 @@ lf-board = { path = "../lf-board" }
 lf-commit = { path = "../lf-commit" }
 lf-connectivity = { path = "../lf-connectivity" }
 lf-geom = { path = "../lf-geom" }
+lf-library = { path = "../lf-library" }
 lf-pcb-io = { path = "../lf-pcb-io" }
 lf-sexpr = { path = "../lf-sexpr" }
 serde = { version = "1", features = ["derive"] }
