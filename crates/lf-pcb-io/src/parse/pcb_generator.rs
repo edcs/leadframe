@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseGENERATOR, parseGENERATOR_templates, the generator half of resolveGroups) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseGENERATOR, parseGENERATOR_templates, the generator half of resolveGroups) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". `parseGENERATOR` returns the generator, where KiCad queues a `GENERATOR_INFO` and `resolveGroups` makes the object after the whole file is read; the object is made here, from the layer and properties the file gave, and the members are resolved by `resolve_groups`. The generator's name token is read and dropped, as `resolveGroups` never uses it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

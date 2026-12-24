@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_issue25621_via_flashing_contact_layer.cpp, qa/tests/pcbnew/test_issue25474.cpp (PadsCopperShapeConnectsPad) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/test_issue25621_via_flashing_contact_layer.cpp, qa/tests/pcbnew/test_issue25474.cpp (PadsCopperShapeConnectsPad) @ 717864d
 // Deliberate differences: KiCad's tests build a BOARD in code; these read one from text. KiCad's `PadsCopperShapeConnectsPad` imports a PADS board and fills its zones, which isn't ported; here a custom pad's own copper shape reaches the via.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

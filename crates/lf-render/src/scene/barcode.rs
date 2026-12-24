@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_barcode.cpp (PCB_BARCODE::GetShownText, AssembleBarcode's placement, the BARCODE_T property names), pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_BARCODE* )'s layer) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_barcode.cpp (PCB_BARCODE::GetShownText, AssembleBarcode's placement, the BARCODE_T property names), pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_BARCODE* )'s layer) @ 717864d
 // Deliberate differences: KiCad draws a barcode's symbol, built by zint, and the text under it. Leadframe has no zint port yet, so a barcode draws as a stand-in: the outline of its box (its width and height, centred on its position and turned by its angle) and a `<kind>: <text>` label in the stroke font, centred in the box and turned with it, on the barcode's layer. The label is the barcode's text height, made smaller to fit the box; the outline's width is a hundredth of the box's shorter side. The query core marks it approximate. Knockout and margins aren't drawn.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

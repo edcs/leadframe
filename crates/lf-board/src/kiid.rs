@@ -1,4 +1,4 @@
-// Ported from KiCad: common/kiid.cpp, include/kiid.h @ 2608f6001b
+// Ported from KiCad: common/kiid.cpp, include/kiid.h @ 717864d
 // Deliberate differences: KIID( std::string ) never fails and assigns a random UUID to text it can't parse; Kiid::parse returns None instead and leaves the choice to the caller, because this crate has no random source (it builds for wasm32). The string form is parsed by a port of boost::uuids::string_generator. Random and deterministic-string constructors are not ported yet.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

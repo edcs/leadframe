@@ -2318,6 +2318,13 @@ current_format = false
 source = "kicad-qa"
 
 [[board]]
+path = "vendor/kicad/qa/data/pcbnew/padvia.kicad_pcb"
+tier = 1
+version = 20261031
+current_format = true
+source = "kicad-qa"
+
+[[board]]
 path = "vendor/kicad/qa/data/pcbnew/plugins/allegro/boards/VCU118_REV2-0/8851_HW-U1-VCU118_REV2-0_071417.kicad_pcb"
 tier = 1
 version = 20260101

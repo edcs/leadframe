@@ -1,4 +1,4 @@
-// Ported from KiCad: common/io/kicad/kicad_io_utils.cpp @ 2608f6001b
+// Ported from KiCad: common/io/kicad/kicad_io_utils.cpp @ 717864d
 // Deliberate differences: the next non-blank byte is cached per whitespace run instead of rescanned per byte; works on `&str` and returns a new `String` instead of editing in place; scans bytes, which is safe because every character it acts on is ASCII and `column` counts bytes as the C++ counts `char`s. `element_text`, which isn't KiCad's, gives the text of one element of a list as `Prettify` writes it inside the list, so a writer can keep that text and put the list together again.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

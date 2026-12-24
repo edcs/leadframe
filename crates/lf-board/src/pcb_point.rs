@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_point.h (PCB_POINT::Move), pcbnew/pcb_point.cpp (PCB_POINT, cmp_points, Flip) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_point.h (PCB_POINT::Move), pcbnew/pcb_point.cpp (PCB_POINT, cmp_points, Flip) @ 717864d
 // Deliberate differences: a point keeps only its library-frame position, which the file gives; the board-frame position `m_pos` KiCad caches is worked out from the footprint's transform when asked for.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

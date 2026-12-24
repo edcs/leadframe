@@ -1,4 +1,4 @@
-// Ported from KiCad: common/stroke_params.cpp (STROKE_PARAMS_PARSER::ParseStroke), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLineEnding) @ 2608f6001b
+// Ported from KiCad: common/stroke_params.cpp (STROKE_PARAMS_PARSER::ParseStroke), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseLineEnding) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children".
 // SPDX-License-Identifier: GPL-3.0-or-later
 

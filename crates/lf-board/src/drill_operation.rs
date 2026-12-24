@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/drill/drill_operation.h, pcbnew/drill/drill_span.h @ 2608f6001b
+// Ported from KiCad: pcbnew/drill/drill_operation.h, pcbnew/drill/drill_span.h @ 717864d
 // Deliberate differences: an operation names its source by the board's item key rather than holding a pointer to the item as well. `DRILL_SPAN` itself lives in `padstack`, where a drill map reads it; its layer helpers and ordering are here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -214,8 +214,6 @@ pub struct DrillQuery {
     pub non_plated_only: bool,
     /// Plated and non-plated together, as the merged drill file does.
     pub merge_pth_npth: bool,
-    /// Pad backdrills and post-machining.
-    pub pad_machining: bool,
 }
 
 #[cfg(test)]

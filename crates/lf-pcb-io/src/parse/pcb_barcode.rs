@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_BARCODE) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_BARCODE) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A token that is not a list where KiCad's parser steps over a `(` is an error here. `AssembleBarcode`, which builds the polygons for drawing, isn't called: nothing here draws.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

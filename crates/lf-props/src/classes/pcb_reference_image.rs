@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_reference_image.cpp (PCB_REFERENCE_IMAGE_DESC, SetImageScale, GetImageScale, SetOrientation, GetOrientation, SetOpacity, GetOpacity) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_reference_image.cpp (PCB_REFERENCE_IMAGE_DESC, SetImageScale, GetImageScale, SetOrientation, GetOrientation, SetOpacity, GetOpacity) @ 717864d
 // Deliberate differences: `Transform Offset X`, `Transform Offset Y`, `Width` and `Height` wait (see desc_pending.toml): the board model keeps no transform offset (the file doesn't either) and doesn't decode the image to know its size.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/src/geometry/shape_arc.cpp (update_values, IsEffectiveLine, CollisionUsesFullCircle, Collide( SEG ), Collide( VECTOR2I ), NearestPoints for a circle, a segment, a rectangle and an arc, BBox, GetCentralAngle, GetStartAngle, GetEndAngle, sliceContainsPoint, ConvertToPolyline, SHAPE_ARC( center, start, angle, width )), libs/kimath/src/geometry/shape_rect.cpp (SHAPE_RECT::Outline, TransformToPolygon) @ 2608f6001b
+// Ported from KiCad: libs/kimath/src/geometry/shape_arc.cpp (update_values, IsEffectiveLine, CollisionUsesFullCircle, Collide( SEG ), Collide( VECTOR2I ), NearestPoints for a circle, a segment, a rectangle and an arc, BBox, GetCentralAngle, GetStartAngle, GetEndAngle, sliceContainsPoint, ConvertToPolyline, SHAPE_ARC( center, start, angle, width )), libs/kimath/src/geometry/shape_rect.cpp (SHAPE_RECT::Outline, TransformToPolygon) @ 717864d
 // Deliberate differences: the arc's centre, radius and box are worked out when it is made, as `update_values` does, but nothing is cached between calls. A `double` cast to `int`, which the C++ leaves undefined past the `int` range, saturates. A rectangle's outline is its four corners with repeated points dropped, as `SHAPE_LINE_CHAIN::Append` does, so a rectangle with no width is a line of two sides. `ConvertToPolyline` returns the points alone.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -255,21 +255,25 @@ impl ArcShape {
         let to_start = diff_i64(self.center, self.start);
         let radius = ((to_start.0 as f64).powi(2) + (to_start.1 as f64).powi(2)).sqrt();
 
+        // CIRCLE stores the radius as an int. When the radius exceeds the representable range
+        // the arc stands in as its two chords, which makes this a segment to segment question.
         if radius >= f64::from(i32::MAX) / 2.0 {
-            let arc_seg1 = Seg::new(self.start, self.mid);
-            let arc_seg2 = Seg::new(self.mid, self.end);
-            let candidates = [
-                seg.nearest_point(self.start),
-                seg.nearest_point(self.mid),
-                seg.nearest_point(self.end),
-                arc_seg1.nearest_point(seg.a),
-                arc_seg1.nearest_point(seg.b),
-                arc_seg2.nearest_point(seg.a),
-                arc_seg2.nearest_point(seg.b),
-                seg.a,
-                seg.b,
-            ];
-            return candidates.iter().any(|c| self.collide_point(*c, clearance));
+            let chords = [Seg::new(self.start, self.mid), Seg::new(self.mid, self.end)];
+            let mut closest_sq = i64::MAX;
+            let mut longest_chord_sq: i64 = 0;
+            for chord in &chords {
+                // Measures each candidate against the other segment.
+                let (dist_sq, _, _) = chord.nearest_points(seg);
+                closest_sq = closest_sq.min(dist_sq);
+                longest_chord_sq =
+                    longest_chord_sq.max((chord.b - chord.a).squared_euclidean_norm());
+            }
+            let half_chord_sq = longest_chord_sq as f64 / 4.0;
+            let sagitta =
+                half_chord_sq / (radius + (radius * radius - half_chord_sq).max(0.0).sqrt());
+            let allowance = sagitta.ceil() as i32 + self.width / 2;
+            let limit = i64::from(clearance) + i64::from(allowance);
+            return closest_sq <= limit.saturating_mul(limit);
         }
 
         let circle = Circle::new(self.center, c_int(radius));
@@ -620,5 +624,30 @@ pub fn arc_from_center(center: Vector2I, start: Vector2I, angle: EdaAngle, width
         mid: turn(EdaAngle(-angle.0 / 2.0)),
         end: turn(EdaAngle(-angle.0)),
         width,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An arc too large for an int radius collides as its two chords, allowing for the sagitta
+    /// (here about 834,000) and half its width.
+    #[test]
+    fn a_huge_arc_collides_as_its_chords() {
+        let arc = ShapeArc {
+            start: Vector2I::new(-100_000_000, -3_337_045),
+            mid: Vector2I::new(0, 0),
+            end: Vector2I::new(100_000_000, -3_337_045),
+            width: 0,
+        };
+        let shape = ArcShape::new(&arc, 0);
+        assert!(shape.radius >= f64::from(i32::MAX) / 2.0);
+        let near = Seg::new(Vector2I::new(0, 800_000), Vector2I::new(0, 2_000_000));
+        let far = Seg::new(Vector2I::new(0, 900_000), Vector2I::new(0, 2_000_000));
+        assert!(shape.collide_seg(&near, 0));
+        assert!(!shape.collide_seg(&far, 0));
+        assert!(shape.collide_seg(&far, 70_000));
+        assert!(ArcShape::new(&arc, 140_000).collide_seg(&far, 0));
     }
 }

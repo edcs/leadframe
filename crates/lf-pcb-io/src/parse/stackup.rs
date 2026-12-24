@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseBoardStackup), common/gal/color4d.cpp (COLOR4D::SetFromHexString, ToColour) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseBoardStackup), common/gal/color4d.cpp (COLOR4D::SetFromHexString, ToColour) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children" and `skipCurrent` is a no-op on a child that is already a whole node. A `(thickness N x)` whose second value isn't `locked` is ignored; KiCad's lexer would let the stray token end the layer early. A bare value inside a stackup layer other than `addsublayer` is ignored, as in KiCad. A legacy colour string that doesn't parse as hex is kept as written (KiCad builds an unspecified colour from it).
 // SPDX-License-Identifier: GPL-3.0-or-later
 

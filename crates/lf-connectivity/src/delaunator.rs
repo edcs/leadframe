@@ -1,4 +1,4 @@
-// Ported from KiCad: thirdparty/delaunator/delaunator.cpp, delaunator.hpp (Delaunator::Delaunator, legalize, hash_key, add_triangle, link, Point) @ 2608f6001b
+// Ported from KiCad: thirdparty/delaunator/delaunator.cpp, delaunator.hpp (Delaunator::Delaunator, legalize, hash_key, add_triangle, link, Point) @ 717864d
 // Deliberate differences: (1) Points as far from the centre as each other are added in the order given, where KiCad's `std::sort` breaks the tie as the C++ library happens to. It can turn an edge round, or cut four points on one circle the other way. (2) Points with no triangle give an empty answer instead of an exception. (3) The areas, the hull's size and the unused helpers aren't here. Kept from KiCad: a point that sees no edge of the hull, which can happen when the points are nearly on one line, is left out of every triangle.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //

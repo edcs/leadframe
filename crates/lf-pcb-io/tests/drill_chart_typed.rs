@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_drill_chart.cpp (RowKeysSurviveABoardFileRoundTrip) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/test_drill_chart.cpp (RowKeysSurviveABoardFileRoundTrip) @ 717864d
 // Deliberate differences: the KiCad case builds the holes and rebuilds the cells before it saves; this writes the file text by hand, with row keys, shapes and cells no rebuild would give, so what comes back can only have come through the reader and the writer, which leave generated tables as they are (`crates/lf-board/tests/drill_chart.rs` ports the rest of that file, the rebuild included).
 // SPDX-License-Identifier: GPL-3.0-or-later
 

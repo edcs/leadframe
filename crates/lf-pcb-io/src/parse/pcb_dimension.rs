@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseDIMENSION, parsePCB_TEXT as it reads a dimension's `gr_text`) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseDIMENSION, parsePCB_TEXT as it reads a dimension's `gr_text`) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A dimension in the file format before 6.0 (the `width`, `feature1`, `feature2`, `crossbar` and `arrow` tokens, which give the geometry another way) isn't read; it is left as it was written, and `None` says so. The `gr_text` of a dimension isn't updated until the whole dimension is read, and `Update` runs once at the end rather than as each setter clears the text's render cache: the end state is the same, since `Update` works out the same values from the same inputs. A `type` that names no dimension class is an error where KiCad's check fails and carries on with no dimension.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

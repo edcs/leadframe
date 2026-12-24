@@ -1,4 +1,4 @@
-// Ported from KiCad: common/page_info.cpp, include/page_info.h @ 2608f6001b
+// Ported from KiCad: common/page_info.cpp, include/page_info.h @ 717864d
 // Deliberate differences: KiCad keeps the size of the next "User" page in a static (`s_user_width`, `s_user_height`); here a new user page always starts from the initial 17000 x 11000 mils, because a reader never changes that static. The paper-id and description fields (wx printing data) aren't kept. Standard sizes are the table in `standardPageSizes`; `Mm2mils` rounds to whole mils for them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/src/trigo.cpp (CalcArcCenter, IsStraightArc and their helpers), libs/kimath/include/geometry/eda_angle.h (EDA_ANGLE( const VECTOR2D& )), libs/kimath/include/math/vector2d.h (VECTOR2D::Resize) @ 2608f6001b
+// Ported from KiCad: libs/kimath/src/trigo.cpp (CalcArcCenter, IsStraightArc and their helpers), libs/kimath/include/geometry/eda_angle.h (EDA_ANGLE( const VECTOR2D& )), libs/kimath/include/math/vector2d.h (VECTOR2D::Resize) @ 717864d
 // Deliberate differences: only the three-point forms are ported (the integer CalcArcCenter and IsStraightArc), with the 128-bit integer arithmetic done in i128. VECTOR2D is a plain `(f64, f64)` pair.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

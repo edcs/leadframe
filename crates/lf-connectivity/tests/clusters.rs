@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_connectivity_clusters.cpp (checkClustersAreConnectedComponents, ZoneUpdateKeepsViaOnItsOwnZone, ZoneMovedOffViaTakesRemainingZoneNet) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/test_connectivity_clusters.cpp (checkClustersAreConnectedComponents, ZoneUpdateKeepsViaOnItsOwnZone, ZoneMovedOffViaTakesRemainingZoneNet) @ 717864d
 // Deliberate differences: KiCad's tests fill the zones first; these use the fills the files hold, and leave out what needs a refill, a commit or a cancelled search. The components are checked over every net at once, as `connected` follows copper whatever the nets. The engine is loaded again after a zone moves, where KiCad updates the one it has.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

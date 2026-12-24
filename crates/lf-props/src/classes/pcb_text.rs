@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_text.cpp (PCB_TEXT_DESC), include/board_item.h (BOARD_ITEM::SetIsKnockout, IsKnockout), include/eda_text.h (EDA_TEXT::SetKeepUpright, IsKeepUpright) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_text.cpp (PCB_TEXT_DESC), include/board_item.h (BOARD_ITEM::SetIsKnockout, IsKnockout), include/eda_text.h (EDA_TEXT::SetKeepUpright, IsKeepUpright) @ 717864d
 // Deliberate differences: `Knockout` changes no cached glyphs, as KiCad's setter doesn't. `Hyperlink` and `Color` are masked (see desc_pending.toml).
 // SPDX-License-Identifier: GPL-3.0-or-later
 

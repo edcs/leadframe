@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE_DESC, PCB_SHAPE::SetHasSolderMask, SetLocalSolderMaskMargin, IsOnCopperLayer), include/layer_ids.h (IsExternalCopperLayer) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_shape.cpp (PCB_SHAPE_DESC, PCB_SHAPE::SetHasSolderMask, SetLocalSolderMaskMargin, IsOnCopperLayer), include/layer_ids.h (IsExternalCopperLayer) @ 717864d
 // Deliberate differences: the table lists, in `EDA_SHAPE`'s place, the properties as `PCB_SHAPE`'s overrides leave them: KiCad shows a property when its own availability function and the class's override both allow it, and each such pair is one rule here. `Number Box` and `Thermal Spoke Template` show only in the footprint editor's pad editing, which Leadframe has no board for (see desc_pending.toml).
 // SPDX-License-Identifier: GPL-3.0-or-later
 

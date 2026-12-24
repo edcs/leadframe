@@ -1866,6 +1866,11 @@ fn a_via_changing_span_matches_rebuild() {
 fn adding_a_backdrill_matches_rebuild() {
     use lf_board::padstack::{DrillProps, DrillShape};
     let mut b = hole_board();
+    // A backdrill only counts when the board has both of its layers.
+    let in2 = PcbLayerId(6);
+    b.board
+        .layers
+        .set_layer(in2, lf_board::LayerDef::default_for(in2));
     let drill = DrillProps {
         size: pt(0.6, 0.6),
         shape: DrillShape::Circle,

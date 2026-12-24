@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/zone.h, pcbnew/zone.cpp (ZONE: the constructor, cmp_zones, compareZoneOutlines, UnFill, GetFirstLayer, GetLayer, IsOnCopperLayer, SetNetCode, SetNet, SetLayer, SetFillMode, SetLayerSet, SetBorderDisplayStyle, AddPolygon, IsIsland, Move, OnFootprintTransformed, Flip, Mirror, GetLocalClearance), pcbnew/zone_settings.h, pcbnew/zone_settings.cpp (ZONE_SETTINGS defaults, ExportSetting), pcbnew/zones.h (ZONE_CONNECTION and the zone constants), pcbnew/teardrop/teardrop_types.h (TEARDROP_TYPE), common/lset.cpp (LSET::UIOrder) @ 2608f6001b
+// Ported from KiCad: pcbnew/zone.h, pcbnew/zone.cpp (ZONE: the constructor, cmp_zones, compareZoneOutlines, UnFill, GetFirstLayer, GetLayer, IsOnCopperLayer, SetNetCode, SetNet, SetLayer, SetFillMode, SetLayerSet, SetBorderDisplayStyle, AddPolygon, IsIsland, Move, OnFootprintTransformed, Flip, Mirror, GetLocalClearance), pcbnew/zone_settings.h, pcbnew/zone_settings.cpp (ZONE_SETTINGS defaults, ExportSetting), pcbnew/zones.h (ZONE_CONNECTION and the zone constants), pcbnew/teardrop/teardrop_types.h (TEARDROP_TYPE), common/lset.cpp (LSET::UIOrder) @ 717864d
 // Deliberate differences: (1) The zone keeps no caches: no bounding box, hatch lines, triangulation, filled-area hash, island polygons or fill flags, and no "needs refill" state. (2) A zone's net is its name, with `None` for the unconnected net (net code 0); `GetNetCode() < 1` reads as `net.is_none()`. (3) The fills are plain polygon sets, so the polylines KiCad's `SHAPE_LINE_CHAIN::Append( SHAPE_ARC )` makes from an arc aren't built: an arc keeps its three points, and `TotalVertices` and the vertex order of `compareZoneOutlines` count those. (4) A zone's constructor takes the defaults of a default `ZONE_SETTINGS` (what a board with no zone defaults of its own gives) rather than the board's own defaults. (5) The footprint Flip mirrors the outline about the footprint-relative axis start but does not mirror the fills: `OnFootprintTransformed` empties them straight after.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -532,7 +532,8 @@ impl Zone {
 
 /// `ZONE::cmp_zones` up to its last two keys: the layers, teardrop kind, priority, net name,
 /// zone name, then the rule area or fill settings, border style, hatch gap and the outline.
-/// KiCad ends on the UUID and the pointer; the caller supplies the UUID.
+/// KiCad ends on the UUID and the pointer; the caller supplies the UUID, and the string
+/// comparison names and sources sort by (`StrNumCmpStrict`).
 pub fn cmp_zones(a: &Zone, b: &Zone, str_num_cmp: &dyn Fn(&str, &str) -> Ordering) -> Ordering {
     let chain = |ord: Ordering| (ord != Ordering::Equal).then_some(ord);
 
@@ -564,8 +565,8 @@ pub fn cmp_zones(a: &Zone, b: &Zone, str_num_cmp: &dyn Fn(&str, &str) -> Orderin
     if let Some(o) = chain(net_a.cmp(net_b)) {
         return o;
     }
-    if a.name != b.name {
-        return str_num_cmp(&a.name, &b.name);
+    if let Some(o) = chain(str_num_cmp(&a.name, &b.name)) {
+        return o;
     }
     if let Some(o) = chain(a.is_rule_area.cmp(&b.is_rule_area)) {
         return o;
@@ -575,8 +576,11 @@ pub fn cmp_zones(a: &Zone, b: &Zone, str_num_cmp: &dyn Fn(&str, &str) -> Orderin
             return o;
         }
         if a.placement_area_enabled {
-            if a.placement_area_source != b.placement_area_source {
-                return str_num_cmp(&a.placement_area_source, &b.placement_area_source);
+            if let Some(o) = chain(str_num_cmp(
+                &a.placement_area_source,
+                &b.placement_area_source,
+            )) {
+                return o;
             }
         } else {
             let keys = |z: &Zone| {

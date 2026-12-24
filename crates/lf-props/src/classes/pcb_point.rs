@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_point.cpp (PCB_POINT_DESC), pcbnew/pcb_point.h (SetSize, GetSize) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_point.cpp (PCB_POINT_DESC), pcbnew/pcb_point.h (SetSize, GetSize) @ 717864d
 // Deliberate differences: the board file keeps no lock for a point, so `Locked` reads false and a change is refused.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_barcode_load_save.cpp (BarcodeWriteRead, BarcodeFootprintWriteRead) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/test_barcode_load_save.cpp (BarcodeWriteRead, BarcodeFootprintWriteRead) @ 717864d
 // Deliberate differences: the KiCad cases build a barcode in memory, save it and load it back; these build the file text, read it, write it and read it again. The checks on the polygons zint makes (BarcodePositioningAlignment, BarcodeTextVariableExpansion, BarcodeUndefinedVariable, BarcodeCode39UndefinedVariable) aren't ported: nothing here encodes or draws a barcode.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

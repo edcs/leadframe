@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseGeneralSection, parsePAGE_INFO, parseTITLE_BLOCK, parseLayer, parseLayers, parseBoardProperty, parseVariants, parseSetup (with parseBoardStackup and the plot parameter parser in their own files), parseDrillSymbolProfile, parseZoneDefaults, parseZoneLayerProperty, parseDefaults, parseDefaultTextDims, parseNETINFO_ITEM, parseNET_CHAINS_SECTION, parseNETCLASS, parseFrontBackOptBool, parseBoardUnits), common/string_utils.cpp (ConvertToNewOverbarNotation), common/page_info.cpp (PAGE_INFO::SetType) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseGeneralSection, parsePAGE_INFO, parseTITLE_BLOCK, parseLayer, parseLayers, parseBoardProperty, parseVariants, parseSetup (with parseBoardStackup and the plot parameter parser in their own files), parseDrillSymbolProfile, parseZoneDefaults, parseZoneLayerProperty, parseDefaults, parseDefaultTextDims, parseNETINFO_ITEM, parseNET_CHAINS_SECTION, parseNETCLASS, parseFrontBackOptBool, parseBoardUnits), common/string_utils.cpp (ConvertToNewOverbarNotation), common/page_info.cpp (PAGE_INFO::SetType) @ 717864d
 // Deliberate differences: (1) KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". Where the lexer would have accepted a token the tree reader reaches as a different node kind (a bare number where a symbol is needed), it errors the same way. (2) The `(stackup ...)` and `(pcbplotparams ...)` sub-nodes of `setup` are parsed in `stackup.rs` and `plot_params.rs`; parseSetup acts on the legacy `viasonmask` value they report. (3) A net named only by a `net_chains` member is added to the board's net list when no net has that name yet, because nets are registered by the items that use them and items aren't typed yet. KiCad would drop such a member. (4) A terminal pad is kept by UUID without looking up the pad. (5) The undefined-layer (Rescue) handling and the legacy visible-layers set at the end of parseLayers are left out; neither is written. (6) `setup` values that only feed the project file are kept in `LegacyDesignSettings` and `NetSettings`, as parsed.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,8 +6,8 @@
 //! an item.
 
 use lf_board::{
-    Board, DrillGroupKey, DrillMarkMode, DrillMarkPolicy, DrillSymbolAssignment, LayerDef,
-    LayerTable, LayerType, NetClass, PageInfo, PageSizeType, PcbLayerId, Variant,
+    Board, DrillGroupKey, DrillMarkMode, DrillMarkPolicy, DrillSymbolAssignment, DrillTolerance,
+    LayerDef, LayerTable, LayerType, NetClass, PageInfo, PageSizeType, PcbLayerId, Variant,
     ZoneLayerProperties,
 };
 use lf_geom::ki_round;
@@ -861,6 +861,40 @@ fn parse_drill_symbol_profile(args: &[Node], board: &mut Board) -> Result<(), Re
             "freeze_assignments" => {
                 profile.freeze_assignments = boolean(vals.first(), S)?;
                 end(vals, 1, S)?;
+            }
+            "tolerance" => {
+                for entry in vals {
+                    let (ehead, evals) = child_list(entry, S)?;
+                    if ehead == "drill" {
+                        let not_plated = match evals.first().and_then(atom) {
+                            Some("plated") => false,
+                            Some("non_plated") => true,
+                            _ => return Err(bad(S, "expecting plated or non_plated")),
+                        };
+                        let diameter = units(evals.get(1), S, "drill tolerance diameter")?;
+                        let stated = DrillTolerance {
+                            plus: units(evals.get(2), S, "drill tolerance plus")?.abs(),
+                            minus: units(evals.get(3), S, "drill tolerance minus")?.abs(),
+                        };
+                        end(evals, 4, S)?;
+                        profile.set_tolerance_override(not_plated, diameter, Some(stated));
+                        continue;
+                    }
+                    if ehead != "plated" && ehead != "non_plated" {
+                        // `skipCurrent`.
+                        continue;
+                    }
+                    let tol = DrillTolerance {
+                        plus: units(evals.first(), S, "drill tolerance plus")?.abs(),
+                        minus: units(evals.get(1), S, "drill tolerance minus")?.abs(),
+                    };
+                    end(evals, 2, S)?;
+                    if ehead == "plated" {
+                        profile.plated_tolerance = Some(tol);
+                    } else {
+                        profile.non_plated_tolerance = Some(tol);
+                    }
+                }
             }
             "assignment" => {
                 let mut key = String::new();

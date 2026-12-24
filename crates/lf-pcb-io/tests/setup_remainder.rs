@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/pcb_io/kicad_sexpr/test_kicad_sexpr.cpp (Issue23625_CorruptedStackupCapped, Issue24133_DuplicatedStackupNotInflated), qa/tests/common/test_lset.cpp (LSETFormatting) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/pcb_io/kicad_sexpr/test_kicad_sexpr.cpp (Issue23625_CorruptedStackupCapped, Issue24133_DuplicatedStackupNotInflated), qa/tests/common/test_lset.cpp (LSETFormatting) @ 717864d
 // Deliberate differences: the KiCad cases load a file through the plugin and inspect the stackup object; these read the same files and inspect the typed stackup. The remaining cases are written for this port: stackup and plot-parameter parsing and defaults.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -277,4 +277,84 @@ fn bad_plot_params_are_refused() {
     ] {
         assert!(read_board(&board_text(20261031, setup)).is_err(), "{setup}");
     }
+}
+
+/// `StackupNotSpecifiedMaterialKeepsElectricalValues`: electrical values set on a layer whose
+/// material is "Not specified" survive a save.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stackup_values_survive_a_not_specified_material() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/issue22794.kicad_pcb");
+    let mut board = read_board(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let find = |b: &Board, t: BoardStackupItemType| {
+        b.design_settings
+            .stackup
+            .items
+            .iter()
+            .position(|i| i.type_ == t)
+            .unwrap()
+    };
+    let (mask, diel) = (
+        find(&board, BoardStackupItemType::SolderMask),
+        find(&board, BoardStackupItemType::Dielectric),
+    );
+    let items = &mut board.design_settings.stackup.items;
+    assert!(!items[mask].has_material_value(0));
+    items[mask].set_epsilon_r(3.8, 0);
+    items[mask].set_loss_tangent(0.025, 0);
+    items[diel].set_material(lf_board::board_stackup::NOT_SPECIFIED, 0);
+    items[diel].set_epsilon_r(3.0, 0);
+    items[diel].set_loss_tangent(0.004, 0);
+    items[diel].set_spec_freq(10e9, 0);
+
+    let reloaded = read_board(&write_board(&board).unwrap()).unwrap();
+    let items = &reloaded.design_settings.stackup.items;
+    let (mask, diel) = (
+        &items[find(&reloaded, BoardStackupItemType::SolderMask)],
+        &items[find(&reloaded, BoardStackupItemType::Dielectric)],
+    );
+    assert_eq!(mask.epsilon_r(0), 3.8);
+    assert_eq!(mask.loss_tangent(0), 0.025);
+    assert_eq!(diel.epsilon_r(0), 3.0);
+    assert_eq!(diel.loss_tangent(0), 0.004);
+    assert_eq!(diel.spec_freq(0), 10e9);
+    assert!(!diel.has_material_value(0));
+}
+
+const TOLERANCES: &str = "(drill_symbol_profile (group_by size plating) (default_marks shapes_then_letters) (size 1.5) (width 0.15) (freeze_assignments no) (tolerance (plated 0.076 0.05) (non_plated 0.05 0.05) (drill non_plated 3.2 0.1 0) (drill plated 0.3 0.02 0.01)))";
+
+#[test]
+fn drill_tolerances_are_read_and_written() {
+    let b = read(20261217, TOLERANCES);
+    let profile = &b.design_settings.drill_symbol_profile;
+    let tol = |plus: f64, minus: f64| lf_board::DrillTolerance {
+        plus: mm_to_iu(plus),
+        minus: mm_to_iu(minus),
+    };
+    assert_eq!(profile.plated_tolerance, Some(tol(0.076, 0.05)));
+    assert_eq!(profile.non_plated_tolerance, Some(tol(0.05, 0.05)));
+    assert_eq!(
+        profile.tolerance_for(true, mm_to_iu(3.2)),
+        Some(tol(0.1, 0.0))
+    );
+    assert_eq!(
+        profile.tolerance_for(true, mm_to_iu(1.0)),
+        Some(tol(0.05, 0.05))
+    );
+    assert_eq!(
+        profile.tolerance_for(false, mm_to_iu(0.3)),
+        Some(tol(0.02, 0.01))
+    );
+    let out = written_setup(TOLERANCES);
+    assert!(
+        out.contains("\t\t\t(tolerance\n\t\t\t\t(plated 0.076 0.05)\n\t\t\t\t(non_plated 0.05 0.05)\n\t\t\t\t(drill plated 0.3 0.02 0.01)\n\t\t\t\t(drill non_plated 3.2 0.1 0)\n\t\t\t)\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_drill_tolerance_names_its_plating() {
+    let setup = "(drill_symbol_profile (tolerance (drill npth 3.2 0.1 0)))";
+    assert!(read_board(&board_text(20261217, setup)).is_err());
 }

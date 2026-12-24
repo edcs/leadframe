@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/drill/drill_enumerator.cpp, pcbnew/drill/drill_enumerator.h, pcbnew/pcb_track.cpp (PCB_VIA's Resolve*Mode for tenting, covering, plugging, capping and filling), pcbnew/pad.cpp (PAD::IsRoundDrill, PAD::HasHole) @ 2608f6001b
-// Deliberate differences: `enumerate_hole_operations` lists one pad's or via's operations without walking the board, which KiCad has no counterpart for. A backdrill's stub length (`BOARD_STACKUP::GetDrillDepth`) isn't worked out and stays unset; nothing that groups or draws a mark reads it, and a drill chart's stub column shows an em dash. A via's drill comes from the board's default net class when the via has none, as `PCB_VIA::GetDrillValue` reads it without the project's class assignments.
+// Ported from KiCad: pcbnew/drill/drill_enumerator.cpp, pcbnew/drill/drill_enumerator.h, pcbnew/pcb_track.cpp (PCB_VIA's Resolve*Mode for tenting, covering, plugging, capping and filling), pcbnew/pad.cpp (PAD::IsRoundDrill, PAD::HasHole) @ 717864d
+// Deliberate differences: `enumerate_hole_operations` lists one pad's or via's operations without walking the board, which KiCad has no counterpart for. A via's drill comes from the board's default net class when the via has none, as `PCB_VIA::GetDrillValue` reads it without the project's class assignments.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The one place that decides what the board's holes are.
@@ -18,20 +18,28 @@ use lf_geom::EdaAngle;
 const THROUGH: DrillLayerPair = (PcbLayerId::F_CU, PcbLayerId::B_CU);
 
 /// `isBackdrillSet`.
-fn is_backdrill_set(drill: &DrillProps) -> bool {
-    drill.start != PcbLayerId::UNDEFINED
-        && drill.end != PcbLayerId::UNDEFINED
-        && (drill.size.x > 0 || drill.size.y > 0)
+fn is_backdrill_set(board: &Board, drill: &DrillProps) -> bool {
+    if drill.start == PcbLayerId::UNDEFINED || drill.end == PcbLayerId::UNDEFINED {
+        return false;
+    }
+    if !board.layers.is_enabled(drill.start) || !board.layers.is_enabled(drill.end) {
+        return false;
+    }
+    drill.size.x > 0 || drill.size.y > 0
 }
 
 /// `backdrillOperation`: the operation a backdrill makes in `span`, if it is that span's.
 fn backdrill_operation(
+    board: &Board,
     drill: &DrillProps,
     kind: DrillOpKind,
     span: &DrillSpan,
     source: ItemId,
 ) -> Option<DrillOperation> {
-    if !is_backdrill_set(drill) || drill.start != span.start_layer || drill.end != span.end_layer {
+    if !is_backdrill_set(board, drill)
+        || drill.start != span.start_layer
+        || drill.end != span.end_layer
+    {
         return None;
     }
     let mut op = DrillOperation::new(source);
@@ -51,6 +59,11 @@ fn backdrill_operation(
         };
     }
     op.is_slot = drill.shape != DrillShape::Circle && drill.size.x != drill.size.y;
+    op.stub_length = Some(
+        board
+            .stackup_or_default()
+            .drill_depth(drill.start, drill.end),
+    );
     Some(op)
 }
 
@@ -74,7 +87,7 @@ fn enumerate_via(
             (&ps.secondary_drill, DrillOpKind::SecondaryDrill),
             (&ps.tertiary_drill, DrillOpKind::TertiaryDrill),
         ] {
-            let Some(mut op) = backdrill_operation(drill, kind, span, id) else {
+            let Some(mut op) = backdrill_operation(board, drill, kind, span, id) else {
                 continue;
             };
             op.attribute = HoleAttribute::ViaBackdrill;
@@ -145,20 +158,18 @@ fn enumerate_pad(
     id: ItemId,
     pad: &Pad,
     fp: &Footprint,
+    board: &Board,
     query: &DrillQuery,
     out: &mut Vec<DrillOperation>,
 ) {
     let t = Some(&fp.transform);
     if query.span.is_backdrill {
-        if !query.pad_machining {
-            return;
-        }
         let ps = &pad.padstack;
         for (drill, kind) in [
             (&ps.secondary_drill, DrillOpKind::SecondaryDrill),
             (&ps.tertiary_drill, DrillOpKind::TertiaryDrill),
         ] {
-            let Some(mut op) = backdrill_operation(drill, kind, &query.span, id) else {
+            let Some(mut op) = backdrill_operation(board, drill, kind, &query.span, id) else {
                 continue;
             };
             op.attribute = HoleAttribute::PadBackdrill;
@@ -201,12 +212,8 @@ fn enumerate_pad(
     op.position = pad.position(t);
     op.bottom_layer = PcbLayerId::B_CU;
     op.top_layer = PcbLayerId::F_CU;
-    if query.pad_machining {
-        op.front_post_machining =
-            DrillPostMachining::from_padstack(&pad.padstack.front_post_machining);
-        op.back_post_machining =
-            DrillPostMachining::from_padstack(&pad.padstack.back_post_machining);
-    }
+    op.front_post_machining = DrillPostMachining::from_padstack(&pad.padstack.front_post_machining);
+    op.back_post_machining = DrillPostMachining::from_padstack(&pad.padstack.back_post_machining);
     out.push(op);
 }
 
@@ -250,18 +257,16 @@ pub fn enumerate_drill_operations(board: &Board, query: &DrillQuery) -> Vec<Dril
             enumerate_via(id, via, board, query, &mut operations);
         }
     }
-    if (query.span.is_backdrill && query.pad_machining)
-        || (!query.span.is_backdrill && query.span.pair() == THROUGH)
-    {
+    if query.span.is_backdrill || query.span.pair() == THROUGH {
         for (id, pad, fp) in pads(board) {
-            enumerate_pad(id, pad, fp, query, &mut operations);
+            enumerate_pad(id, pad, fp, board, query, &mut operations);
         }
     }
     operations
 }
 
 /// `EnumerateDrillOperations` for one pad or via, over the spans `EnumerateDrillSpans` would
-/// give it (pad backdrills left out): each span with the operations the item makes in it, in
+/// give it: each span with the operations the item makes in it, in
 /// the order the whole-board enumeration reaches them. `footprint` is the pad's footprint.
 pub fn enumerate_hole_operations(
     board: &Board,
@@ -277,7 +282,7 @@ pub fn enumerate_hole_operations(
                 unique.insert(DrillSpan::new(top, bottom, false, false));
             }
             for drill in [&via.padstack.secondary_drill, &via.padstack.tertiary_drill] {
-                if is_backdrill_set(drill) {
+                if is_backdrill_set(board, drill) {
                     unique.insert(DrillSpan::new(drill.start, drill.end, true, false));
                 }
             }
@@ -300,15 +305,24 @@ pub fn enumerate_hole_operations(
         }
         Some(BoardItem::Pad(pad)) => {
             if let Some(fp) = footprint {
-                let span = DrillSpan::default();
-                let query = DrillQuery {
-                    span,
-                    merge_pth_npth: true,
-                    ..DrillQuery::default()
-                };
-                let mut ops = Vec::new();
-                enumerate_pad(*id, pad, fp, &query, &mut ops);
-                out.extend(ops.into_iter().map(|op| (span, op)));
+                let mut unique = BTreeSet::new();
+                for drill in [&pad.padstack.secondary_drill, &pad.padstack.tertiary_drill] {
+                    if is_backdrill_set(board, drill) {
+                        unique.insert(DrillSpan::new(drill.start, drill.end, true, false));
+                    }
+                }
+                let mut spans = vec![DrillSpan::default()];
+                spans.extend(unique);
+                for span in spans {
+                    let query = DrillQuery {
+                        span,
+                        merge_pth_npth: true,
+                        ..DrillQuery::default()
+                    };
+                    let mut ops = Vec::new();
+                    enumerate_pad(*id, pad, fp, board, &query, &mut ops);
+                    out.extend(ops.into_iter().map(|op| (span, op)));
+                }
             }
         }
         _ => {}
@@ -317,11 +331,11 @@ pub fn enumerate_hole_operations(
 }
 
 /// `EnumerateDrillSpans`: every drill span on the board, the through span first and the rest
-/// in `DRILL_SPAN` order. Pad backdrills count only with `pad_backdrills`.
-pub fn enumerate_drill_spans(board: &Board, pad_backdrills: bool) -> Vec<DrillSpan> {
+/// in `DRILL_SPAN` order.
+pub fn enumerate_drill_spans(board: &Board) -> Vec<DrillSpan> {
     let mut unique = BTreeSet::new();
     let add_backdrill = |drill: &DrillProps, unique: &mut BTreeSet<DrillSpan>| {
-        if is_backdrill_set(drill) {
+        if is_backdrill_set(board, drill) {
             unique.insert(DrillSpan::new(drill.start, drill.end, true, false));
         }
     };
@@ -333,11 +347,9 @@ pub fn enumerate_drill_spans(board: &Board, pad_backdrills: bool) -> Vec<DrillSp
         add_backdrill(&via.padstack.secondary_drill, &mut unique);
         add_backdrill(&via.padstack.tertiary_drill, &mut unique);
     }
-    if pad_backdrills {
-        for (_, pad, _) in pads(board) {
-            add_backdrill(&pad.padstack.secondary_drill, &mut unique);
-            add_backdrill(&pad.padstack.tertiary_drill, &mut unique);
-        }
+    for (_, pad, _) in pads(board) {
+        add_backdrill(&pad.padstack.secondary_drill, &mut unique);
+        add_backdrill(&pad.padstack.tertiary_drill, &mut unique);
     }
     let mut spans = vec![DrillSpan::default()];
     spans.extend(

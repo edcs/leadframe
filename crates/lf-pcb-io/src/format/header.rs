@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatHeader, formatGeneral, formatBoardLayers, formatSetup, formatDrillSymbolProfile, formatProperties, formatVariants, format( const ZONE_LAYER_PROPERTIES& ), the net chains block of format( const BOARD* )), common/page_info.cpp (PAGE_INFO::Format), common/title_block.cpp (TITLE_BLOCK::Format), common/io/kicad/kicad_io_utils.cpp (FormatBool) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatHeader, formatGeneral, formatBoardLayers, formatSetup, formatDrillSymbolProfile, formatProperties, formatVariants, format( const ZONE_LAYER_PROPERTIES& ), the net chains block of format( const BOARD* )), common/page_info.cpp (PAGE_INFO::Format), common/title_block.cpp (TITLE_BLOCK::Format), common/io/kicad/kicad_io_utils.cpp (FormatBool) @ 717864d
 // Deliberate differences: KiCad prints each section to the output formatter; these functions build the section's node and the board writer prettifies the whole tree. A net's terminal pad counts as present when the net holds the pad's UUID, because pads aren't looked up while the nets are typed apart from the items. Text for a replica (`write_board_transport`) carries a legacy board's own net classes as `(net_class ...)` sections, which a save leaves to the project file.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -293,6 +293,28 @@ fn format_drill_symbol_profile(profile: &DrillSymbolProfile) -> Option<Node> {
     items.push(list("size", vec![num(profile.symbol_size)]));
     items.push(list("width", vec![num(profile.symbol_width)]));
     items.push(boolean("freeze_assignments", profile.freeze_assignments));
+    if profile.plated_tolerance.is_some()
+        || profile.non_plated_tolerance.is_some()
+        || !profile.tolerance_overrides.is_empty()
+    {
+        let mut tolerance = vec![sym("tolerance")];
+        for (token, tol) in [
+            ("plated", profile.plated_tolerance),
+            ("non_plated", profile.non_plated_tolerance),
+        ] {
+            if let Some(tol) = tol {
+                tolerance.push(list(token, vec![num(tol.plus), num(tol.minus)]));
+            }
+        }
+        for (&(not_plated, diameter), tol) in &profile.tolerance_overrides {
+            let class = if not_plated { "non_plated" } else { "plated" };
+            tolerance.push(list(
+                "drill",
+                vec![sym(class), num(diameter), num(tol.plus), num(tol.minus)],
+            ));
+        }
+        items.push(Node::List(tolerance));
+    }
     for (key, assignment) in &profile.assignments {
         let mut mark = vec![sym(assignment.mark_mode.token())];
         match assignment.mark_mode {

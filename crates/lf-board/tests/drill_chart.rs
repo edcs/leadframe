@@ -1,5 +1,5 @@
-// Ported from KiCad: qa/tests/pcbnew/test_drill_chart.cpp (every case) @ 2608f6001b
-// Deliberate differences: the holes are read from board text rather than built item by item, and the chart is built on its own and placed on the board only where the case does. A map's hit test, view bounds and outline are the inspector's (`lf-inspect`), which these cases go through, with the map on the board as the inspector needs it. `double_click_selects_original_row_after_disambiguation` checks the row `selectGeneratedTableRow` picks for a click in a data row's first cell, as there is no selection tool or menu to disambiguate with. `holes_report_the_drill_symbol_layer_of_a_map` checks the board's drill symbol layers, as the view layers a hole reports are the renderer's. `map_owns_its_symbol_size_and_only_exposes_offsets` checks the size a new map starts from and its floor, as there is no property manager. `chart_cell_text_is_not_user_editable_but_its_formatting_is` checks a rebuild puts back text that was edited and keeps formatting, as there is no property manager to refuse the edit. `chart_is_visited_once_when_both_types_are_scanned` checks the board lists the chart once. `map_symbol_size_survives_clone_swap_and_protobuf` has no protobuf to go through. `router_sync_skips_drill_maps` checks the kitchen-sink board reads with its drill maps, as there is no router. `kitchen_sink_chart_cells_rebuilt`, `generated_lengths_carry_their_unit`, `a_change_of_shape_alone_makes_a_chart_stale` and `modern_metadata_chart_is_laid_out_as_kicad_lays_it_out` are Leadframe's own.
+// Ported from KiCad: qa/tests/pcbnew/test_drill_chart.cpp (every case but GroupDuplicateSkipsDrillMaps) @ 717864d
+// Deliberate differences: the holes are read from board text rather than built item by item, and the chart is built on its own and placed on the board only where the case does. A map's hit test, view bounds and outline are the inspector's (`lf-inspect`), which these cases go through, with the map on the board as the inspector needs it. `double_click_selects_original_row_after_disambiguation` checks the row `selectGeneratedTableRow` picks for a click in a data row's first cell, as there is no selection tool or menu to disambiguate with. `holes_report_the_drill_symbol_layer_of_a_map` checks the board's drill symbol layers, as the view layers a hole reports are the renderer's. `map_owns_its_symbol_size_and_only_exposes_offsets` checks the size a new map starts from and its floor, as there is no property manager. `chart_cell_text_is_not_user_editable_but_its_formatting_is` checks a rebuild puts back text that was edited and keeps formatting, as there is no property manager to refuse the edit. `chart_is_visited_once_when_both_types_are_scanned` checks the board lists the chart once. `map_symbol_size_survives_clone_swap_and_protobuf` has no protobuf to go through. `router_sync_skips_drill_maps` checks the kitchen-sink board reads with its drill maps, as there is no router. `kitchen_sink_chart_cells_rebuilt`, `generated_lengths_carry_their_unit`, `a_change_of_shape_alone_makes_a_chart_stale` and `modern_metadata_chart_is_laid_out_as_kicad_lays_it_out` and `the_tolerance_column_quotes_the_profile` are Leadframe's own. `drill_map_shape_matches_hit_test` checks the hit test alone, as there is no effective shape to collide.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeSet;
@@ -10,8 +10,9 @@ use lf_board::drill_symbol_assigner::{
     drill_maps_on_layer, drill_symbol_layers, resolve_drill_symbols,
 };
 use lf_board::{
-    Board, BoardChild, BoardItem, DrillChart, DrillChartFilter, DrillMap, GeneratedUnits, ItemId,
-    Kiid, PcbLayerId, TableCell, Via, ViaType, format_generated_table_length,
+    Board, BoardChild, BoardItem, DrillChart, DrillChartFilter, DrillMap, DrillTolerance,
+    GeneratedUnits, ItemId, Kiid, PcbLayerId, TableCell, Via, ViaType,
+    format_generated_table_length,
 };
 use lf_geom::{EdaAngle, Vector2I, mm_to_iu};
 use lf_pcb_io::{read_board, write_board};
@@ -506,7 +507,7 @@ fn span_choice_round_trips_through_the_board_spans() {
     let mut map = drill_maps_on_layer(&board, PcbLayerId::USER_1)[0].clone();
     assert_eq!(map.span_choice(Some(&board)), -1);
 
-    let spans = enumerate_drill_spans(&board, false);
+    let spans = enumerate_drill_spans(&board);
     assert!(!spans.is_empty());
     map.set_span_choice(Some(&board), 0);
     assert!(!map.all_spans);
@@ -818,7 +819,7 @@ fn every_symbol_resolves_without_a_chart() {
     let (groups, _) = build_drill_chart(
         &board.design_settings.drill_symbol_profile,
         &board,
-        &enumerate_drill_spans(&board, false),
+        &enumerate_drill_spans(&board),
         &DrillChartFilter::default(),
     );
     assert!(!groups.is_empty());
@@ -1048,4 +1049,88 @@ fn a_refresh_finds_exactly_the_charts_on_the_board() {
         board.has_stale_generated_tables(),
         "a chart swapped in is found"
     );
+}
+
+/// `DrillMapShapeMatchesHitTest`: a click where both of the kitchen sink's maps cross hits each
+/// of them.
+#[test]
+fn drill_map_shape_matches_hit_test() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pcb");
+    let board = read_board(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let inspector = inspector(&board);
+    let crossing = Vector2I::new(mm_to_iu(148.5586), mm_to_iu(37.1840));
+    let maps: Vec<ItemId> = board
+        .items()
+        .filter(|(_, item)| matches!(item, BoardItem::DrillMap(_)))
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(maps.len(), 2);
+    let opts = lf_inspect::HitOptions {
+        visible: (0..PcbLayerId::COUNT).map(PcbLayerId).collect(),
+        active_layer: PcbLayerId::USER_1,
+        tolerance_iu: mm_to_iu(0.01),
+    };
+    let hits = inspector.hit_test(&board, crossing, &opts);
+    for id in &maps {
+        assert!(hits.contains(id), "{id:?}");
+    }
+}
+
+/// The tolerance column quotes the board's stated tolerance for each row, and says when a row
+/// has none or merges holes whose tolerances differ.
+#[test]
+fn the_tolerance_column_quotes_the_profile() {
+    let mut board = build_holes();
+    let profile = &mut board.design_settings.drill_symbol_profile;
+    profile.apply_ipc6012_class2();
+    profile.set_tolerance_override(
+        false,
+        mm_to_iu(0.6),
+        Some(DrillTolerance {
+            plus: mm_to_iu(0.1),
+            minus: mm_to_iu(0.05),
+        }),
+    );
+    let mut chart = new_chart(PcbLayerId::USER_1);
+    for column in &mut chart.columns {
+        column.visible = true;
+    }
+    if !chart.columns.iter().any(|c| c.heading == "TOLERANCE") {
+        chart.columns.push(lf_board::GeneratedColumn {
+            id: 12,
+            heading: "TOLERANCE".into(),
+            ..lf_board::GeneratedColumn::default()
+        });
+    }
+    chart.rebuild_cells(&board);
+    let col = chart
+        .columns
+        .iter()
+        .filter(|c| c.visible)
+        .position(|c| c.heading == "TOLERANCE")
+        .unwrap() as i32;
+    let (units, precision) = (chart.units, chart.precision as u8);
+    let length = |v: f64| format_generated_table_length(i64::from(mm_to_iu(v)), units, precision);
+    let text_at = |chart: &DrillChart, diameter: &str| {
+        let row = row_showing_diameter(chart, diameter);
+        assert!(row > 0, "no row for {diameter}");
+        cell(chart, row, col).text_box.text.text.clone()
+    };
+    assert_eq!(
+        text_at(&chart, &length(0.3)),
+        format!("\u{00B1}{}", length(0.076))
+    );
+    assert_eq!(
+        text_at(&chart, &length(0.6)),
+        format!("+{} / -{}", length(0.1), length(0.05))
+    );
+    assert_eq!(
+        text_at(&chart, &length(3.2)),
+        format!("\u{00B1}{}", length(0.05))
+    );
+
+    board.design_settings.drill_symbol_profile = Default::default();
+    chart.rebuild_cells(&board);
+    assert_eq!(text_at(&chart, &length(0.3)), "UNSPECIFIED");
 }

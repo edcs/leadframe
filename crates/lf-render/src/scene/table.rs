@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_TEXTBOX* ) and draw( const PCB_TABLE* ) but their text, drawChartSymbols), pcbnew/pcb_table.cpp (DrawBorders, GetCell), pcbnew/pcb_textbox.cpp (TransformTextToPolySet and TransformShapeToPolygon, for a knockout), common/stroke_params.cpp (STROKE_PARAMS::Stroke, for a table's lines) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_painter.cpp (PCB_PAINTER::draw( const PCB_TEXTBOX* ) and draw( const PCB_TABLE* ) but their text, drawChartSymbols), pcbnew/pcb_table.cpp (DrawBorders, GetCell), pcbnew/pcb_textbox.cpp (TransformTextToPolySet and TransformShapeToPolygon, for a knockout), common/stroke_params.cpp (STROKE_PARAMS::Stroke, for a table's lines) @ 717864d
 // Deliberate differences: a knockout box is its corners filled, with the text cut out; KiCad adds the border's ovals to it, which the border drawn over it covers anyway, and turns a polygonal box by its text angle a second time, which isn't done here. The locked shadow and the selection wash aren't drawn.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/connectivity/connectivity_rtree.h (CN_RTREE: BulkLoad, Query) @ 2608f6001b
+// Ported from KiCad: pcbnew/connectivity/connectivity_rtree.h (CN_RTREE: BulkLoad, Query) @ 717864d
 // Deliberate differences: KiCad keeps one three-dimensional R*-tree with the layer as its first axis; this keeps a packed tree of boxes for each span of layers in use, its entries in the order of their centres along a Hilbert curve, and asks the ones that reach the layers asked about. Both give every entry whose layers and box overlap the query's, edges included, and no caller reads them in any order. A box is four `int` edges; one that would pass the range stops at its end, where KiCad's keeps its origin and clamps its size.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

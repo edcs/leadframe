@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/connectivity (see each module) @ 2608f6001b
+// Ported from KiCad: pcbnew/connectivity (see each module) @ 717864d
 // Deliberate differences: see each module.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/src/geometry/geometry_utils.cpp (GetArcToSegmentCount, through shape_polygon), pcbnew/pcb_track.cpp (PCB_ARC::GetAngle) @ 2608f6001b
+// Ported from KiCad: libs/kimath/src/geometry/geometry_utils.cpp (GetArcToSegmentCount, through shape_polygon), pcbnew/pcb_track.cpp (PCB_ARC::GetAngle) @ 717864d
 // Deliberate differences: KiCad cuts arcs, beziers and ellipses where it builds each shape (SHAPE_ARC::ConvertToPolyline, BEZIER_POLY, the ellipse's polyline); here one module cuts them for the renderer and the query core alike, in floating point. An arc is cut into equal pieces at KiCad's segment count for the maximum error; a bezier into even steps of the parameter, as many as the square root of its hull length over the maximum error (2 to 512); an ellipse into equal steps of its parameter, at least eight.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

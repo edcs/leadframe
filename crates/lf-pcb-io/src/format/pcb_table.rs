@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_TABLE* ), formatTableData) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const PCB_TABLE* ), formatTableData) @ 717864d
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. A table without a UUID writes none, where KiCad writes the one it made up. `format_table_data` is the part a drill chart shares.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_barcode.h, pcbnew/pcb_barcode.cpp (PCB_BARCODE, GetPosition, GetAngle, SetPosition, SetOrientation, SetTextSize, Move, Rotate, Flip, Compare) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_barcode.h, pcbnew/pcb_barcode.cpp (PCB_BARCODE, GetPosition, GetAngle, SetPosition, SetOrientation, SetTextSize, Move, Rotate, Flip, Compare) @ 717864d
 // Deliberate differences: a barcode keeps what its file holds. The polygons KiCad builds from it with zint (`AssembleBarcode`, the symbol and the text under it) are only for drawing and aren't kept. The barcode's text is a field of its own here, not a `PCB_TEXT`: only its string, its visibility and its height are ever written.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

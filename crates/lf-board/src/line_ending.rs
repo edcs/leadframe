@@ -1,4 +1,4 @@
-// Ported from KiCad: common/line_ending.cpp (LINE_ENDING::GetEffectiveSize, GetShortenDepth, GetCurveOrientationDepth, GetShapes), include/line_ending.h (DEFAULT_RATIO_LENGTH, DEFAULT_RATIO_WIDTH) @ 2608f6001b
+// Ported from KiCad: common/line_ending.cpp (LINE_ENDING::GetEffectiveSize, GetShortenDepth, GetCurveOrientationDepth, GetShapes), include/line_ending.h (DEFAULT_RATIO_LENGTH, DEFAULT_RATIO_WIDTH) @ 717864d
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseEDA_TEXT, parseRenderCache) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parseEDA_TEXT, parseRenderCache) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A face name is kept as the file wrote it, where KiCad resolves it to a font when the board finishes loading. The glyph polygons of a render cache are kept as read.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

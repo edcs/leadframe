@@ -1,4 +1,4 @@
-// Ported from KiCad: none (Leadframe's view: a centre and a zoom, where KiCad's VIEW keeps a centre, a scale and a world-to-screen matrix); the scale conversion from include/gal/graphics_abstraction_layer.h (GAL::computeWorldScale), include/base_units.h (PCB_WORLD_UNIT), common/advanced_config.cpp (m_ScreenDPI) and common/view/view.cpp (VIEW::GetViewport, VIEW::SetMirror) @ 2608f6001b
+// Ported from KiCad: none (Leadframe's view: a centre and a zoom, where KiCad's VIEW keeps a centre, a scale and a world-to-screen matrix); the scale conversion from include/gal/graphics_abstraction_layer.h (GAL::computeWorldScale), include/base_units.h (PCB_WORLD_UNIT), common/advanced_config.cpp (m_ScreenDPI) and common/view/view.cpp (VIEW::GetViewport, VIEW::SetMirror) @ 717864d
 // Deliberate differences: a mirrored camera flips X about the viewport's centre, which is what `VIEW::SetMirror( true, false )` does with the view's centre kept. One Leadframe pixel counts as one of KiCad's screen pixels, whatever the display's pixel ratio, and the zoom correction factor is its default of 1.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

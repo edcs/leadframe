@@ -1,4 +1,4 @@
-// Ported from KiCad: include/properties/property.h (PROPERTY_BASE: name, group, display, choices, availability and writeability functions), common/properties/property_mgr.cpp (PROPERTY_MANAGER::IsAvailableFor, IsWriteableFor) @ 2608f6001b
+// Ported from KiCad: include/properties/property.h (PROPERTY_BASE: name, group, display, choices, availability and writeability functions), common/properties/property_mgr.cpp (PROPERTY_MANAGER::IsAvailableFor, IsWriteableFor) @ 717864d
 // Deliberate differences: a property is a static description with plain functions, not a registered C++ object: its owner class is named as text, its value type is one of a few kinds that carry their unit (`PropType`), and the getter and setter work on a `BoardItem` and the coordinate frame of the request. KiCad's validators run inside the setter, which refuses a bad value with a message.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

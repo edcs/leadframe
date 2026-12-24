@@ -2,14 +2,14 @@
 
 Leadframe is a port of KiCad's code to Rust. These rules keep the port faithful, traceable and easy to hand out in small pieces. They apply to every file that comes from KiCad.
 
-KiCad is pinned as a submodule at `vendor/kicad`. The current pin is `2608f6001b`.
+KiCad is pinned as a submodule at `vendor/kicad`. The current pin is `717864d`.
 
 ## Provenance header
 
 Every ported file starts with these three lines:
 
 ```rust
-// Ported from KiCad: <path in vendor/kicad> @ 2608f6001b
+// Ported from KiCad: <path in vendor/kicad> @ 717864d
 // Deliberate differences: <none | list>
 // SPDX-License-Identifier: GPL-3.0-or-later
 ```

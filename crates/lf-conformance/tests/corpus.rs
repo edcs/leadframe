@@ -207,16 +207,23 @@ fn with_header_of(board: &str, input: &str, out: String) -> String {
 }
 
 /// The local stand-in for the oracle. A board KiCad saved at the current file version is
-/// already its own oracle output, so the board writer must give back its bytes.
+/// already its own oracle output, so the board writer must give back its bytes. When the pin
+/// has moved past every board in the corpus, the boards at the newest version it holds stand
+/// in: the header is checked apart, and the oracle tests catch any other change a newer format
+/// makes to them.
 #[test]
 fn board_writer_keeps_current_version_boards() {
     let root = workspace_root();
     let excused = Allowlist::load(&root).unwrap();
+    let newest = manifest()
+        .current_format()
+        .map(|e| e.version)
+        .filter(|&v| v <= lf_pcb_io::SEXPR_BOARD_FILE_VERSION)
+        .max()
+        .expect("no current-format board in the corpus");
     let mut results = Vec::new();
     for entry in manifest().current_format() {
-        if entry.version != lf_pcb_io::SEXPR_BOARD_FILE_VERSION
-            || excused.non_canonical.contains_key(&entry.path)
-        {
+        if entry.version != newest || excused.non_canonical.contains_key(&entry.path) {
             continue;
         }
         // A board an earlier KiCad saved can have its zones in another order, which KiCad 11
@@ -506,7 +513,8 @@ fn sort_zones(text: &str) -> String {
     let flush = |run: &mut Vec<(lf_board::Zone, Vec<&str>)>, out: &mut Vec<String>| {
         // The sort is stable, so zones that compare equal keep their order.
         run.sort_by(|a, b| {
-            lf_board::cmp_zones(&a.0, &b.0, &lf_pcb_io::str_num_cmp).then(a.0.uuid.cmp(&b.0.uuid))
+            lf_board::cmp_zones(&a.0, &b.0, &lf_pcb_io::str_num_cmp_strict)
+                .then(a.0.uuid.cmp(&b.0.uuid))
         });
         for (_, block) in run.drain(..) {
             out.extend(block.into_iter().map(str::to_string));

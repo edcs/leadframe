@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (PCB_IO_KICAD_SEXPR::Format) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (PCB_IO_KICAD_SEXPR::Format) @ 717864d
 // Deliberate differences: KiCad prints each item straight to the output formatter. Here a formatter builds the item's node, and the board writer prettifies the whole tree once, which gives the same text because KiCad prettifies its compact output too.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

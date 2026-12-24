@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/footprint.h, pcbnew/footprint.cpp (FOOTPRINT constructor, AddVariant, GetNextFieldOrdinal, SetStackupMode, IsNetTie), common/lib_id.cpp (LIB_ID::Parse, Format, FixIllegalLibItemChars, GetLibIdForbiddenChars), common/jumper_group.cpp (JUMPER_GROUP::Make), include/case_insensitive_map.h, pcbnew/pcb_3d_body.h (EXTRUDED_3D_BODY), include/embedded_files.h @ 2608f6001b
+// Ported from KiCad: pcbnew/footprint.h, pcbnew/footprint.cpp (FOOTPRINT constructor, AddVariant, GetNextFieldOrdinal, SetStackupMode, IsNetTie), common/lib_id.cpp (LIB_ID::Parse, Format, HasIllegalChars, FixIllegalLibItemChars, GetLibIdForbiddenChars, GetLibFilenameForbiddenChars), common/jumper_group.cpp (JUMPER_GROUP::Make), include/case_insensitive_map.h, pcbnew/pcb_3d_body.h (EXTRUDED_3D_BODY), include/embedded_files.h @ 717864d
 // Deliberate differences: a footprint lists its fields, drawings and pads by arena key, as the board lists its items. A dimension in the file format before 6.0, which isn't read, stays inside the footprint as a raw node with its place among the file's children. The footprint keeps the names of its component classes, as written, where KiCad resolves them to a class object shared across the board. An embedded file keeps the text of its data, which is checked when the board is read.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -24,9 +24,12 @@ pub const FP_EXCLUDE_FROM_SIM: u32 = 0x0080;
 /// `GetDefaultVariantName()`.
 pub const DEFAULT_VARIANT_NAME: &str = "< Default >";
 
+/// `GetLibIdForbiddenChars()`: what a library item name may not hold.
+const LIB_ID_FORBIDDEN_CHARS: &str = "<>\"\\:\t\n\r";
+
 /// `GetLibIdForbiddenChars()` plus the characters a file name forbids:
 /// `GetLibFilenameForbiddenChars()`.
-const LIB_FILENAME_FORBIDDEN_CHARS: &str = "<>\"\\:\t\n\r%$/";
+const LIB_FILENAME_FORBIDDEN_CHARS: &str = "<>\"\\:\t\n\r%$/?|*";
 
 /// `LIB_ID`: a library nickname and an item name.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -36,23 +39,27 @@ pub struct LibId {
 }
 
 impl LibId {
-    /// `LIB_ID::Parse( aId, true )`: the nickname is what comes before the first colon, and the
-    /// characters an item name may not hold are replaced with `_`.
+    /// `LIB_ID::Parse( aId, true )`: the nickname is what comes before the first colon. An item
+    /// name holding a character a `LIB_ID` forbids (`HasIllegalChars`) has every character a
+    /// file name forbids replaced with `_` (`FixIllegalLibItemChars`); any other name is kept.
     pub fn parse(id: &str) -> LibId {
         let (nickname, item) = match id.find(':') {
             Some(i) => (&id[..i], &id[i + 1..]),
             None => ("", id),
         };
-        let item_name = item
-            .chars()
-            .map(|c| {
-                if LIB_FILENAME_FORBIDDEN_CHARS.contains(c) {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect();
+        let item_name = if item.chars().any(|c| LIB_ID_FORBIDDEN_CHARS.contains(c)) {
+            item.chars()
+                .map(|c| {
+                    if LIB_FILENAME_FORBIDDEN_CHARS.contains(c) {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        } else {
+            item.to_string()
+        };
         LibId {
             nickname: nickname.to_string(),
             item_name,
@@ -584,11 +591,13 @@ mod tests {
 
     #[test]
     fn lib_ids_split_at_the_first_colon_and_fix_the_item_name() {
-        let id = LibId::parse("Lib:Name:With/Bad");
+        let id = LibId::parse("Lib:Name:With/Bad?");
         assert_eq!(id.nickname, "Lib");
-        assert_eq!(id.item_name, "Name_With_Bad");
-        assert_eq!(id.format(), "Lib:Name_With_Bad");
+        assert_eq!(id.item_name, "Name_With_Bad_");
+        assert_eq!(id.format(), "Lib:Name_With_Bad_");
         assert_eq!(LibId::parse("Bare").format(), "Bare");
+        // Only a character a LIB_ID forbids makes the name need fixing.
+        assert_eq!(LibId::parse("Lib:R_10%/1$*").item_name, "R_10%/1$*");
     }
 
     #[test]

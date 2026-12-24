@@ -1,4 +1,4 @@
-// Ported from KiCad: common/kiid.cpp (KIID::Increment), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (CurStrToKIID, the teardrop UUID loop in parseZONE) @ 2608f6001b
+// Ported from KiCad: common/kiid.cpp (KIID::Increment), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (CurStrToKIID, the teardrop UUID loop in parseZONE) @ 717864d
 // Deliberate differences: KiCad keeps duplicate UUIDs as read and gives items with none a random or name-based UUID in memory. The arena needs one item per key, so the first item with a UUID keys by it and later duplicates, and items with none, get a made-up key by KIID::Increment, as KiCad does when it needs a deterministic replacement. Made-up keys are never nil (KiCad's "no link" sentinel) and never a UUID the file uses. The item keeps its file UUID, so the file is written back as read.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

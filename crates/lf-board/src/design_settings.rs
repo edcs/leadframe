@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/board_design_settings.cpp (constructor defaults, GetLayerClass), include/board_design_settings.h, include/board_design_settings_defaults.h, pcbnew/drill/drill_symbol_profile.cpp, pcbnew/drill/drill_symbol_profile.h, common/project/net_settings.cpp @ 2608f6001b
+// Ported from KiCad: pcbnew/board_design_settings.cpp (constructor defaults, GetLayerClass), include/board_design_settings.h, include/board_design_settings_defaults.h, pcbnew/drill/drill_symbol_profile.cpp, pcbnew/drill/drill_symbol_profile.h, common/project/net_settings.cpp @ 717864d
 // Deliberate differences: BOARD_DESIGN_SETTINGS is a settings object tied to the project file; this is plain data with the same constructor defaults, for the fields a board file reads or writes. DRC severities, meander and BOM settings, and the other project-only fields aren't modelled. Values the legacy `setup` tokens fed into the default net class or the project file are kept in `LegacyDesignSettings` and `NetSettings`, as read.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -176,6 +176,27 @@ impl Default for DrillSymbolAssignment {
     }
 }
 
+/// `DRILL_TOLERANCE`: the allowed deviation of a drilled diameter, both as positive magnitudes
+/// in internal units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DrillTolerance {
+    pub plus: i32,
+    pub minus: i32,
+}
+
+impl DrillTolerance {
+    /// `FromEntry`: entered values may carry a sign. Zero both ways states nothing, so there is
+    /// no tolerance.
+    pub fn from_entry(plus: i32, minus: i32) -> Option<DrillTolerance> {
+        // The clamp keeps abs defined for a field that saturated at i32::MIN.
+        let tol = DrillTolerance {
+            plus: plus.max(-i32::MAX).abs(),
+            minus: minus.max(-i32::MAX).abs(),
+        };
+        (tol != DrillTolerance::default()).then_some(tol)
+    }
+}
+
 /// `DRILL_SYMBOL_PROFILE`. `operator==` ignores the profile's UUID, which a board file doesn't
 /// carry, so this struct has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +207,14 @@ pub struct DrillSymbolProfile {
     pub symbol_size: i32,
     pub symbol_width: i32,
     pub freeze_assignments: bool,
+    /// `GetPlatedTolerance`: the board-wide tolerance of plated holes, unset until the user
+    /// states one.
+    pub plated_tolerance: Option<DrillTolerance>,
+    /// `GetNonPlatedTolerance`.
+    pub non_plated_tolerance: Option<DrillTolerance>,
+    /// `ToleranceOverrides`: a tolerance stated for one drilled diameter of one hole class,
+    /// keyed by (not plated, diameter) and ordered as `std::map<std::pair<bool, int>, ...>` is.
+    pub tolerance_overrides: BTreeMap<(bool, i32), DrillTolerance>,
     /// `Assignments`, ordered by key as `std::map<std::string, ...>` is.
     pub assignments: BTreeMap<String, DrillSymbolAssignment>,
 }
@@ -207,6 +236,9 @@ impl Default for DrillSymbolProfile {
             symbol_size: mm_to_iu(1.5),
             symbol_width: mm_to_iu(0.15),
             freeze_assignments: true,
+            plated_tolerance: None,
+            non_plated_tolerance: None,
+            tolerance_overrides: BTreeMap::new(),
             assignments: BTreeMap::new(),
         }
     }
@@ -216,6 +248,66 @@ impl DrillSymbolProfile {
     /// `IsGroupedBy`.
     pub fn is_grouped_by(&self, key: DrillGroupKey) -> bool {
         self.group_by.contains(&key)
+    }
+
+    /// `GetToleranceOverride`.
+    pub fn tolerance_override(&self, not_plated: bool, diameter: i32) -> Option<DrillTolerance> {
+        self.tolerance_overrides
+            .get(&(not_plated, diameter))
+            .copied()
+    }
+
+    /// `SetToleranceOverride`: `None` falls back to the class default again.
+    pub fn set_tolerance_override(
+        &mut self,
+        not_plated: bool,
+        diameter: i32,
+        tol: Option<DrillTolerance>,
+    ) {
+        match tol {
+            Some(tol) => {
+                self.tolerance_overrides.insert((not_plated, diameter), tol);
+            }
+            None => {
+                self.tolerance_overrides.remove(&(not_plated, diameter));
+            }
+        }
+    }
+
+    /// `ToleranceFor( bool, int )`: the size override if there is one, else the class default.
+    pub fn tolerance_for(&self, not_plated: bool, diameter: i32) -> Option<DrillTolerance> {
+        self.tolerance_override(not_plated, diameter)
+            .or(if not_plated {
+                self.non_plated_tolerance
+            } else {
+                self.plated_tolerance
+            })
+    }
+
+    /// `ToleranceFor( const DRILL_OPERATION& )`: the tolerance a hole reports to the chart. A
+    /// backdrill is never covered, as the plated and non-plated values describe finished holes.
+    pub fn tolerance_for_operation(
+        &self,
+        op: &crate::drill_operation::DrillOperation,
+    ) -> Option<DrillTolerance> {
+        if op.is_backdrill() {
+            return None;
+        }
+        self.tolerance_for(op.not_plated, op.diameter)
+    }
+
+    /// `ApplyIpc6012Class2`: +/-0.076 mm plated and +/-0.050 mm non-plated.
+    pub fn apply_ipc6012_class2(&mut self) {
+        let plated = mm_to_iu(0.076);
+        let non_plated = mm_to_iu(0.050);
+        self.plated_tolerance = Some(DrillTolerance {
+            plus: plated,
+            minus: plated,
+        });
+        self.non_plated_tolerance = Some(DrillTolerance {
+            plus: non_plated,
+            minus: non_plated,
+        });
     }
 
     /// `GetAssignment`.

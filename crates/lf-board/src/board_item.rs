@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::Move), pcbnew/constraints/pcb_constraint.h (PCB_CONSTRAINT::Move), pcbnew/board_connected_item.h (BOARD_CONNECTED_ITEM::GetNetname, SetNet) @ 2608f6001b
+// Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::Move), pcbnew/constraints/pcb_constraint.h (PCB_CONSTRAINT::Move), pcbnew/board_connected_item.h (BOARD_CONNECTED_ITEM::GetNetname, SetNet) @ 717864d
 // Deliberate differences: KiCad's BOARD_ITEM is a class hierarchy dispatched through virtual calls; here it is a closed enum over the item types a board file holds, and items refer to each other by ItemId rather than by pointer. A net is the name of the net an item is on, for the item types that are on one (`BOARD_CONNECTED_ITEM`). `BoardItem::move_by` is each type's `Move` for an item on the board; what an item reaches through other arena items (a footprint's children, a group's or generator's members) moves through `Board::move_items`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

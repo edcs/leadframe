@@ -1,4 +1,4 @@
-// Ported from KiCad: common/string_utils.cpp (ValueStringCompare, SplitString, convertSeparators, ApplyModifier, UnescapeString), common/libeval/numeric_evaluator.cpp (IsOldSchoolDecimalSeparator) @ 2608f6001b
+// Ported from KiCad: common/string_utils.cpp (ValueStringCompare, SplitString, convertSeparators, ApplyModifier, UnescapeString), common/libeval/numeric_evaluator.cpp (IsOldSchoolDecimalSeparator) @ 717864d
 // Deliberate differences: wxString::CmpNoCase compares per character after lower-casing each one; this lower-cases each char with `char::to_lowercase` and compares the first resulting char. `wxString::ToCDouble` is a full-string parse that leaves the value at 0 on failure. The decimal point of a value with no separator hint comes from the C locale ('.'), where KiCad asks the process locale.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/core/include/core/filter_kruskal.h (KI_MST::FilterKruskal), qa/tests/common/test_filter_kruskal.cpp @ 2608f6001b
+// Ported from KiCad: libs/core/include/core/filter_kruskal.h (KI_MST::FilterKruskal), qa/tests/common/test_filter_kruskal.cpp @ 717864d
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

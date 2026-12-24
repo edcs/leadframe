@@ -1,4 +1,4 @@
-// Ported from KiCad: libs/kimath/include/math/box2.h @ 2608f6001b
+// Ported from KiCad: libs/kimath/include/math/box2.h @ 717864d
 // Deliberate differences: Only BOX2I, and without the m_init flag, so Merge is not ported yet. Extents are computed in i64 and saturate where KiCheckedCast would assert.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

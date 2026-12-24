@@ -747,6 +747,46 @@ fn a_pasted_zone_takes_a_name_no_zone_has() {
     );
 }
 
+/// As KiCad's `UniqueZoneNamesAcrossABatch`: zones pasted together each see the names their
+/// siblings were given.
+#[test]
+fn zones_pasted_together_take_distinct_names() {
+    let mut ws = opened("zones_pasted_together_take_distinct_names");
+    let zone = |name: &str, id: &str| {
+        format!(
+            "(zone (net 0) (net_name \"\") (layer \"F.Cu\") (uuid \"{id}\") (name \"{name}\") \
+             (hatch edge 0.5) (connect_pads (clearance 0.5)) (min_thickness 0.25) \
+             (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) \
+             (polygon (pts (xy 10 10) (xy 20 10) (xy 20 20) (xy 10 20))))"
+        )
+    };
+    add(
+        &mut ws,
+        json!([
+            {"sexpr": zone("A", "acacacac-0000-4000-8000-000000000011")},
+            {"sexpr": zone("A_1", "acacacac-0000-4000-8000-000000000012")},
+        ]),
+    )
+    .unwrap();
+    let batch = add(
+        &mut ws,
+        json!([
+            {"sexpr": zone("A", "acacacac-0000-4000-8000-000000000013")},
+            {"sexpr": zone("A_1", "acacacac-0000-4000-8000-000000000014")},
+        ]),
+    )
+    .unwrap();
+    let board = &ws.documents()[0].board;
+    let names: Vec<String> = added(&batch)
+        .iter()
+        .map(|id| match board.item(&Kiid::parse(id).unwrap()) {
+            Some(BoardItem::Zone(z)) => z.name.clone(),
+            _ => panic!("a zone"),
+        })
+        .collect();
+    assert_eq!(names, ["A_2", "A_3"]);
+}
+
 /// A pad's UUID, net and position in mm, from its footprint's reference and its number.
 fn pad_at(ws: &mut Workspace, reference: &str, number: &str) -> (String, String, f64, f64) {
     let detail = run(ws, command(json!({"command": "get_item", "id": reference}))).unwrap();

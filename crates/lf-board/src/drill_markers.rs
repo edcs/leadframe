@@ -1,4 +1,4 @@
-// Ported from KiCad: common/plotters/drill_markers.cpp, include/plotters/drill_markers.h @ 2608f6001b
+// Ported from KiCad: common/plotters/drill_markers.cpp, include/plotters/drill_markers.h @ 717864d
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 

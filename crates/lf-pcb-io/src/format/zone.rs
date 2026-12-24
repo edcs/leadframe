@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const ZONE* ), format( const ZONE_LAYER_PROPERTIES& ), formatPolyPts, formatLayers), common/io/kicad/kicad_io_utils.cpp (FormatBool, FormatUuid, FormatCustomProperties) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (format( const ZONE* ), format( const ZONE_LAYER_PROPERTIES& ), formatPolyPts, formatLayers), common/io/kicad/kicad_io_utils.cpp (FormatBool, FormatUuid, FormatCustomProperties) @ 717864d
 // Deliberate differences: KiCad prints to the output formatter; this builds the node and the board writer prettifies the whole tree. The zone's net is written only when the zone has a name for it (KiCad checks the net code is above zero), and the layers are cut to those the board has enabled only when a board is given, as `GetBoard()` is null for a zone on its own.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -17,13 +17,13 @@ use lf_sexpr::Node;
 use super::eda_text::{
     format_custom_properties, format_layer, format_layers_for, format_poly_pts, format_uuid,
 };
-use super::footprint::str_num_cmp;
+use super::footprint::str_num_cmp_strict;
 use super::header::{boolean, list, num, sym, text};
 
 /// `ZONE::cmp_zones`, ending on the UUID: KiCad ends on the pointer after that, which the
 /// stable sort stands in for. A zone without a UUID, a teardrop, compares by its arena key.
 pub(crate) fn compare_zones(a: (&Zone, ItemId), b: (&Zone, ItemId)) -> Ordering {
-    cmp_zones(a.0, b.0, &str_num_cmp)
+    cmp_zones(a.0, b.0, &str_num_cmp_strict)
         .then_with(|| a.0.uuid.unwrap_or(a.1).cmp(&b.0.uuid.unwrap_or(b.1)))
 }
 

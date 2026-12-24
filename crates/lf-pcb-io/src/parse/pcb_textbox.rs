@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_TEXTBOX, parseTextBoxContent, bakeTextBoxLib) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePCB_TEXTBOX, parseTextBoxContent, bakeTextBoxLib) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A text box holds the values the file gave, which are relative to the footprint inside one; the footprint family adds the baking into the board frame. The `span` token of a table cell is read by `parse_pcb_tablecell`.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

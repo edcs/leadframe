@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePAD, parsePAD_option, parsePAD_primitives, parsePadstack) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp (parsePAD, parsePAD_option, parsePAD_primitives, parsePadstack) @ 717864d
 // Deliberate differences: KiCad reads tokens from a lexer; this reads the nodes of an S-expression tree, so "NeedRIGHT" becomes "the list has no more children". A pad's footprint is passed as its transform at the time the pad is read (`None` for a pad read on its own), as the pad doesn't point at its footprint. A net is kept by name; a legacy net number whose name doesn't match the name after it gives no net, as KiCad's orphaned net writes none. An unknown token inside a padstack layer is skipped with its whole list, where KiCad's lexer skips the token alone and reads on inside that list. It also reads `transport_lib_at` and `transport_zone_layers`, which only text for a replica holds and KiCad doesn't know.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

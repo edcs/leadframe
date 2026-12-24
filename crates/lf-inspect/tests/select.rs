@@ -223,3 +223,38 @@ fn hierarchy_remembers_the_hit_the_narrowing_picks() {
     assert_eq!(c.items, vec![uuid(9)]);
     assert_eq!(c.promoted.get(&uuid(9)), Some(&uuid(3)));
 }
+
+/// `hitTestDistance` measures a drill map on its effective shape, its marks as well as its
+/// outline, so a click on one map's mark beats a near miss on the other map's outline.
+#[test]
+fn guess_prefers_the_drill_map_whose_mark_is_clicked() {
+    let map = |n: u8, x: f64| {
+        format!(
+            r#"(drill_map (uuid "00000000-0000-0000-0000-0000000000{n:02x}") (layer "Dwgs.User") (offset {x} 0) (size 1) (span all))"#
+        )
+    };
+    let text = format!(
+        r#"(kicad_pcb (version 20261217) (generator "pcbnew") (generator_version "11.0")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (17 "Dwgs.User" user "User.Drawings") (25 "Edge.Cuts" user))
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-000000000010"))
+  (via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 0) (uuid "00000000-0000-0000-0000-000000000011"))
+  {}
+  {})
+"#,
+        // The first map's mark sits on the via; the second's outline passes 0.2 mm away.
+        map(1, 0.0),
+        map(2, 5.2),
+    );
+    let b = lf_pcb_io::read_board(&text).expect("the test board reads");
+    let o = opts(0.05, PcbLayerId::DWGS_USER);
+    let at = pt(5.0, 5.0);
+    let inspector = Inspector::new(&b, NetSettings::default());
+    let hits = inspector.hit_test(&b, at, &o.hit);
+    assert!(
+        hits.contains(&uuid(1)) && hits.contains(&uuid(2)),
+        "{hits:?}"
+    );
+    let c = candidates(&b, at, &o);
+    assert_eq!(c.items, vec![uuid(1)]);
+    assert!(c.more.contains(&uuid(2)), "{c:?}");
+}

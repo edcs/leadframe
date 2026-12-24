@@ -1,4 +1,4 @@
-// Ported from KiCad: include/stroke_params.h, common/stroke_params.cpp (STROKE_PARAMS, LINE_STYLE, GetLineStyleToken), common/line_ending.cpp (LINE_ENDING, StyleToToken) @ 2608f6001b
+// Ported from KiCad: include/stroke_params.h, common/stroke_params.cpp (STROKE_PARAMS, LINE_STYLE, GetLineStyleToken), common/line_ending.cpp (LINE_ENDING, StyleToToken) @ 717864d
 // Deliberate differences: a stroke colour is four f64 channels as in COLOR4D, without its text form. A stroke holds no line-pattern lookups or drawing helpers, only the data a file carries.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

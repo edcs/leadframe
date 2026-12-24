@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/drill/drill_symbol_assigner.cpp, pcbnew/drill/drill_symbol_assigner.h, pcbnew/board.h (DRILL_SYMBOL_CACHE), pcbnew/board.cpp (BOARD::DrillSymbolCache, BOARD::DrillMapsOnLayer, BOARD::RefreshDrillSymbolLayers) @ 2608f6001b
+// Ported from KiCad: pcbnew/drill/drill_symbol_assigner.cpp, pcbnew/drill/drill_symbol_assigner.h, pcbnew/board.h (DRILL_SYMBOL_CACHE), pcbnew/board.cpp (BOARD::DrillSymbolCache, BOARD::DrillMapsOnLayer, BOARD::RefreshDrillSymbolLayers) @ 717864d
 // Deliberate differences: `resolve_hole_entries` and `assign_symbols_for_keys` resolve one hole's marks and a set of groups' marks without walking the board, which KiCad has no counterpart for; the cache is built on request and returned by value; KiCad keeps one on the board, rebuilt when the board's drill generation or the profile's fingerprint changes. Entries are keyed by the board's item key rather than by the item's KIID, and carry their group key and whether the hole is plated, which the renderer reads to update one hole's marks.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -128,7 +128,7 @@ pub fn resolve_drill_symbols(board: &Board) -> BTreeMap<String, DrillSymbolAssig
     let (mut groups, _) = build_drill_chart(
         &profile,
         board,
-        &enumerate_drill_spans(board, false),
+        &enumerate_drill_spans(board),
         &DrillChartFilter::default(),
     );
     assign_drill_symbols(&mut groups, &mut profile);
@@ -163,7 +163,7 @@ pub fn resolve_drill_symbols_by_item(
 ) -> BTreeMap<ItemId, Vec<DrillSymbolEntry>> {
     let profile = &board.design_settings.drill_symbol_profile;
     let mut by_item: BTreeMap<ItemId, Vec<DrillSymbolEntry>> = BTreeMap::new();
-    for span in enumerate_drill_spans(board, false) {
+    for span in enumerate_drill_spans(board) {
         let query = DrillQuery {
             span,
             merge_pth_npth: true,
@@ -236,7 +236,7 @@ pub fn drill_symbol_cache(board: &Board) -> DrillSymbolCache {
     let (_, totals) = build_drill_chart(
         &board.design_settings.drill_symbol_profile,
         board,
-        &enumerate_drill_spans(board, false),
+        &enumerate_drill_spans(board),
         &DrillChartFilter::default(),
     );
     let mut hole_extent: Option<[i32; 4]> = None;
@@ -291,7 +291,11 @@ mod tests {
     use crate::drill_operation::DrillOperation;
 
     fn group(key: &str) -> DrillChartGroup {
-        DrillChartGroup::first(key.to_string(), &DrillOperation::new(ItemId::default()))
+        DrillChartGroup::first(
+            key.to_string(),
+            &DrillOperation::new(ItemId::default()),
+            None,
+        )
     }
 
     #[test]

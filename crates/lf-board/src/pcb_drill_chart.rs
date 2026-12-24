@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/pcb_drill_chart.h, pcbnew/pcb_drill_chart.cpp (PCB_DRILL_CHART, buildGroups, IsStale, IsDataRow, operator==, generate, spanText, operationText, protectionText, symbolText, onRebuilt), pcbnew/pcb_generated_table.h (PCB_GENERATED_TABLE), pcbnew/board_tables/generated_table_schema.cpp (GENERATED_TABLE_SCHEMA, Validate, tokens, FormatGeneratedTableLength), pcbnew/drill/drill_chart_template.cpp (DrillChartSchema, DRILL_CHART_FILTER), pcbnew/tools/pcb_selection_tool.cpp (selectGeneratedTableRow, the row it picks) @ 2608f6001b
-// Deliberate differences: the board keeps no drill generation, so a chart is stale when it hasn't been built since it was read, or when what it would show differs from its cells and row shapes (`PCB_GENERATED_TABLE::IsStale`, with the shapes, which have no text, compared too), where KiCad compares the generation it was built at with the board's; `built` stands for `m_builtGeneration` and isn't compared. Nothing changes the totals setting between rebuilds, so the setting a keyless chart was laid out with (`m_laidOutShowTotals`) is the one it has. Hidden columns stay in the one column list with their flag, where KiCad keeps them apart with the position they came from. A backdrill's stub length isn't worked out (see `drill_enumerator`), so that column shows an em dash.
+// Ported from KiCad: pcbnew/pcb_drill_chart.h, pcbnew/pcb_drill_chart.cpp (PCB_DRILL_CHART, buildGroups, IsStale, IsDataRow, operator==, generate, spanText, operationText, protectionText, toleranceText, symbolText, onRebuilt), pcbnew/pcb_generated_table.h (PCB_GENERATED_TABLE), pcbnew/board_tables/generated_table_schema.cpp (GENERATED_TABLE_SCHEMA, Validate, tokens, FormatGeneratedTableLength), pcbnew/drill/drill_chart_template.cpp (DrillChartSchema, DRILL_CHART_FILTER), pcbnew/tools/pcb_selection_tool.cpp (selectGeneratedTableRow, the row it picks) @ 717864d
+// Deliberate differences: the board keeps no drill generation, so a chart is stale when it hasn't been built since it was read, or when what it would show differs from its cells and row shapes (`PCB_GENERATED_TABLE::IsStale`, with the shapes, which have no text, compared too), where KiCad compares the generation it was built at with the board's; `built` stands for `m_builtGeneration` and isn't compared. Nothing changes the totals setting between rebuilds, so the setting a keyless chart was laid out with (`m_laidOutShowTotals`) is the one it has. Hidden columns stay in the one column list with their flag, where KiCad keeps them apart with the position they came from.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -126,7 +126,7 @@ const fn def(
 }
 
 /// `DrillChartSchema`: the columns a drill chart can show, in the order of `DRILL_CHART_COLUMN_ID`.
-pub const DRILL_CHART_COLUMNS: [ColumnDef; 12] = [
+pub const DRILL_CHART_COLUMNS: [ColumnDef; 13] = [
     def("symbol", "SYM", GeneratedAlign::Center, true),
     def("drill_diameter", "DRILL DIA", GeneratedAlign::Right, true),
     def("slot_size", "SLOT W x L", GeneratedAlign::Right, true),
@@ -144,6 +144,7 @@ pub const DRILL_CHART_COLUMNS: [ColumnDef; 12] = [
     ),
     def("aspect_ratio", "ASPECT RATIO", GeneratedAlign::Right, false),
     def("description", "DESCRIPTION", GeneratedAlign::Left, false),
+    def("tolerance", "TOLERANCE", GeneratedAlign::Right, false),
 ];
 
 /// `DrillChartSchema().DefaultUnits()`.
@@ -264,6 +265,7 @@ mod column_id {
     pub const BACKDRILL_STUB: i32 = 9;
     pub const ASPECT_RATIO: i32 = 10;
     pub const DESCRIPTION: i32 = 11;
+    pub const TOLERANCE: i32 = 12;
 }
 
 /// `NO_VALUE`.
@@ -383,13 +385,7 @@ impl DrillChart {
     /// `buildGroups`: the board's holes as chart rows, grouped the way `profile` says.
     fn build_groups(&self, board: &Board, profile: &DrillSymbolProfile) -> Vec<DrillChartGroup> {
         // Every span on the board. What shares a row is the profile's grouping to decide.
-        build_drill_chart(
-            profile,
-            board,
-            &enumerate_drill_spans(board, false),
-            &self.filter,
-        )
-        .0
+        build_drill_chart(profile, board, &enumerate_drill_spans(board), &self.filter).0
     }
 
     /// `PCB_DRILL_CHART::generate`: the rows the chart reports. With a `pending` profile, the
@@ -494,6 +490,7 @@ impl DrillChart {
                         }
                     }
                     column_id::DESCRIPTION => group.symbol.description.clone(),
+                    column_id::TOLERANCE => tolerance_text(group, units, precision),
                     _ => String::new(),
                 };
                 row.cells.push(text);
@@ -579,6 +576,23 @@ impl DrillChart {
         self.symbol_column = content.symbol_column;
         self.built = true;
     }
+}
+
+/// `toleranceText`.
+fn tolerance_text(group: &DrillChartGroup, units: GeneratedUnits, precision: u8) -> String {
+    // A row that merges classes can't quote one value unless the board states the same for
+    // each.
+    if group.tolerance_varies {
+        return "VARIES".to_string();
+    }
+    let Some(tol) = group.tolerance else {
+        return "UNSPECIFIED".to_string();
+    };
+    let length = |v: i32| format_generated_table_length(i64::from(v), units, precision);
+    if tol.plus == tol.minus {
+        return format!("\u{00B1}{}", length(tol.plus));
+    }
+    format!("+{} / -{}", length(tol.plus), length(tol.minus))
 }
 
 /// `protectionText`.

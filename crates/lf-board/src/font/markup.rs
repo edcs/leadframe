@@ -1,4 +1,4 @@
-// Ported from KiCad: include/markup_parser.h, common/markup_parser.cpp @ 2608f6001b
+// Ported from KiCad: include/markup_parser.h, common/markup_parser.cpp @ 717864d
 // Deliberate differences: KiCad parses with a PEG grammar (PEGTL) and builds a parse tree; this is a hand-written recursive descent that accepts the same language and gives the same tree. Each markup start is tried once and remembered, as a packed parser would, so unbalanced input can't make it exponential. Markup nests at most 64 deep, past which it stays text. Nodes carry no source positions, and an input that isn't UTF-8 can't reach it because Rust strings are UTF-8.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

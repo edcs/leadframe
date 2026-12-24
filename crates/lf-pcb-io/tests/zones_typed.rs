@@ -1,4 +1,4 @@
-// Ported from KiCad: qa/tests/pcbnew/test_zone.cpp (SingleLayer, MultipleLayers, RescuedLayers) @ 2608f6001b
+// Ported from KiCad: qa/tests/pcbnew/test_zone.cpp (SingleLayer, MultipleLayers, RescuedLayers) @ 717864d
 // Deliberate differences: the KiCad tests build a ZONE and ask it; these start from the file text of the demo boards, check the typed zones of the board model, and save and load through the reader and writer.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

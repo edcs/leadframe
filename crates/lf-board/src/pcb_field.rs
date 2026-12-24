@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_field.h, pcbnew/pcb_field.cpp (PCB_FIELD, GetName), common/template_fieldnames.cpp (GetDefaultFieldName, GetUserFieldName), include/template_fieldnames.h (FIELD_T) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_field.h, pcbnew/pcb_field.cpp (PCB_FIELD, GetName), common/template_fieldnames.cpp (GetDefaultFieldName, GetUserFieldName), include/template_fieldnames.h (FIELD_T) @ 717864d
 // Deliberate differences: a field is a footprint text plus its identity; the name is kept untranslated, as a file writes it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::GetLayerSet), pcbnew/pcb_track.cpp (PCB_VIA::GetLayerSet), pcbnew/pcb_group.cpp (PCB_GROUP::GetLayerSet), pcbnew/pcb_generator.cpp (PCB_GENERATOR::GetLayerSet) @ 2608f6001b
+// Ported from KiCad: pcbnew/board_item.h (BOARD_ITEM::GetLayerSet), pcbnew/pcb_track.cpp (PCB_VIA::GetLayerSet), pcbnew/pcb_group.cpp (PCB_GROUP::GetLayerSet), pcbnew/pcb_generator.cpp (PCB_GENERATOR::GetLayerSet) @ 717864d
 // Deliberate differences: a via's layer set leaves out the mask layers an untented side adds, which `Via::layer_set` adds. A group's or generator's members are the arena keys the reader resolved them to, and are found by those keys alone; KiCad holds the items themselves.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

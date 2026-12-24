@@ -17,7 +17,7 @@ pub mod reader;
 pub mod save;
 pub mod writer;
 
-pub use format::footprint::str_num_cmp;
+pub use format::footprint::{str_num_cmp, str_num_cmp_strict};
 pub use normalise::{normalise_as_saved, normalise_as_saved_keeping_keys};
 pub use parse::embedded_files::fill_footprint_embedded_data;
 pub use project::{parse_legacy_project, parse_project};

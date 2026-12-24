@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_barcode.cpp (PCB_BARCODE_DESC, SetTextSize, GetTextSize, SetBarcodeWidth, SetBarcodeHeight, SetBarcodeKind, SetKind, SetErrorCorrection, SetBarcodeErrorCorrection), pcbnew/pcb_barcode.h (SetBarcodeText, SetShowText, GetOrientation, SetOrientation, SetMarginX, SetMarginY, SetIsKnockout, KeepSquare) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_barcode.cpp (PCB_BARCODE_DESC, SetTextSize, GetTextSize, SetBarcodeWidth, SetBarcodeHeight, SetBarcodeKind, SetKind, SetErrorCorrection, SetBarcodeErrorCorrection), pcbnew/pcb_barcode.h (SetBarcodeText, SetShowText, GetOrientation, SetOrientation, SetMarginX, SetMarginY, SetIsKnockout, KeepSquare) @ 717864d
 // Deliberate differences: the barcode's symbol is drawn from these settings when it is shown, so no setter assembles it (`AssembleBarcode`). `Text Size`, `Width`, `Height` and the margins are `PT_COORD` values with no origin transform, so they read as lengths, not as points in the frame. `Error Correction` offers `H (High)` for a micro QR code too, which `SetErrorCorrection` turns into `Q (Quartile)`, as KiCad's choice list leaves it out.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

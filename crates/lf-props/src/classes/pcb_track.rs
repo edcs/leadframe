@@ -1,4 +1,4 @@
-// Ported from KiCad: pcbnew/pcb_track.cpp (TRACK_VIA_DESC: the PCB_TRACK part), pcbnew/pcb_track.h (PCB_TRACK::SetWidth, SetStartX, SetStartY, SetEndX, SetEndY, SetHasSolderMask, SetLocalSolderMaskMargin), include/layer_ids.h (IsExternalCopperLayer) @ 2608f6001b
+// Ported from KiCad: pcbnew/pcb_track.cpp (TRACK_VIA_DESC: the PCB_TRACK part), pcbnew/pcb_track.h (PCB_TRACK::SetWidth, SetStartX, SetStartY, SetEndX, SetEndY, SetHasSolderMask, SetLocalSolderMaskMargin), include/layer_ids.h (IsExternalCopperLayer) @ 717864d
 // Deliberate differences: `Start X` and `Start Y` replace `BOARD_ITEM`'s `Position X` and `Position Y`. A width can't be negative, as the panel's size field doesn't take one.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

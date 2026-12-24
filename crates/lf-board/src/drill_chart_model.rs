@@ -1,15 +1,16 @@
-// Ported from KiCad: pcbnew/drill/drill_chart_model.cpp, pcbnew/drill/drill_chart_model.h @ 2608f6001b
+// Ported from KiCad: pcbnew/drill/drill_chart_model.cpp, pcbnew/drill/drill_chart_model.h @ 717864d
 // Deliberate differences: none
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `DRILL_CHART_MODEL`: the board's drill operations turned into chart rows for one symbol
 //! profile.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use lf_geom::Vector2I;
 
-use crate::design_settings::{DrillSymbolAssignment, DrillSymbolProfile};
+use crate::design_settings::{DrillSymbolAssignment, DrillSymbolProfile, DrillTolerance};
 use crate::drill_enumerator::enumerate_drill_operations;
 use crate::drill_operation::{
     DrillOpKind, DrillOperation, DrillPostMachining, DrillQuery, HoleAttribute,
@@ -45,6 +46,11 @@ pub struct DrillChartGroup {
     pub bottom_tented: bool,
     pub front_post_machining: DrillPostMachining,
     pub back_post_machining: DrillPostMachining,
+    /// `m_Tolerance`: plating and operation only split rows when the profile groups by them,
+    /// so members can disagree.
+    pub tolerance: Option<DrillTolerance>,
+    /// `m_ToleranceVaries`.
+    pub tolerance_varies: bool,
     pub operation_count: i32,
     pub site_count: i32,
     pub slot_count: i32,
@@ -56,7 +62,11 @@ pub struct DrillChartGroup {
 
 impl DrillChartGroup {
     /// A new row taking its description from its first operation.
-    pub(crate) fn first(key: String, op: &DrillOperation) -> DrillChartGroup {
+    pub(crate) fn first(
+        key: String,
+        op: &DrillOperation,
+        tolerance: Option<DrillTolerance>,
+    ) -> DrillChartGroup {
         DrillChartGroup {
             symbol_key: key.clone(),
             key,
@@ -79,6 +89,8 @@ impl DrillChartGroup {
             bottom_tented: op.bottom_tented,
             front_post_machining: op.front_post_machining,
             back_post_machining: op.back_post_machining,
+            tolerance,
+            tolerance_varies: false,
             operation_count: 0,
             site_count: 0,
             slot_count: 0,
@@ -137,9 +149,17 @@ pub fn build_drill_chart(
                 continue;
             }
             let key = profile.group_key_string(&op);
-            let group = by_key
-                .entry(key.clone())
-                .or_insert_with(|| DrillChartGroup::first(key.clone(), &op));
+            let tolerance = profile.tolerance_for_operation(&op);
+            let group = match by_key.entry(key.clone()) {
+                Entry::Vacant(e) => e.insert(DrillChartGroup::first(key.clone(), &op, tolerance)),
+                Entry::Occupied(e) => {
+                    let group = e.into_mut();
+                    if tolerance != group.tolerance {
+                        group.tolerance_varies = true;
+                    }
+                    group
+                }
+            };
             group.operation_count += 1;
             if op.is_slot {
                 group.slot_count += 1;
