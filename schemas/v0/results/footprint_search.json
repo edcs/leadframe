@@ -1,0 +1,60 @@
+{
+  "$defs": {
+    "FootprintHit": {
+      "description": "One footprint `search_footprints` found.",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "keywords": {
+          "type": "string"
+        },
+        "lib_id": {
+          "description": "The library's nickname and the footprint's name, `Library:Name`.",
+          "type": "string"
+        },
+        "pad_count": {
+          "description": "The pads that map to a schematic pin, as `get_library_footprint` counts them.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "lib_id",
+        "description",
+        "keywords",
+        "pad_count"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The result of `search_footprints`.",
+  "properties": {
+    "items": {
+      "description": "Best first, in the order KiCad's footprint chooser shows them: libraries by their best footprint, then each library's footprints. At most `limit`.",
+      "items": {
+        "$ref": "#/$defs/FootprintHit"
+      },
+      "type": "array"
+    },
+    "total": {
+      "description": "How many footprints matched, `limit` aside.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "truncated": {
+      "description": "More footprints matched than `items` holds.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "truncated"
+  ],
+  "title": "FootprintSearch",
+  "type": "object"
+}

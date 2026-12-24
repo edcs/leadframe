@@ -80,7 +80,13 @@ async fn the_libraries_tool_lists_the_libraries() {
     }
     std::fs::write(
         dir.join("project/fp-lib-table"),
-        "(fp_lib_table\n\t(version 7)\n\t(lib (name \"Mine\") (type \"KiCad\") (uri \"${KIPRJMOD}/mine.pretty\") (options \"\") (descr \"\"))\n)\n",
+        "(fp_lib_table\n\t(version 7)\n\t(lib (name \"Mine\") (type \"KiCad\") (uri \"${KIPRJMOD}/mine.pretty\") (options \"\") (descr \"\"))\n\t(lib (name \"Here\") (type \"KiCad\") (uri \"${KIPRJMOD}/here.pretty\") (options \"\") (descr \"\"))\n)\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("project/here.pretty")).unwrap();
+    std::fs::write(
+        dir.join("project/here.pretty/R_0603.kicad_mod"),
+        "(footprint \"R_0603\"\n\t(version 20260206)\n\t(generator \"pcbnew\")\n\t(layer \"F.Cu\")\n\t(descr \"a resistor\")\n\t(tags \"resistor\")\n\t(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\"))\n)\n",
     )
     .unwrap();
     let server: Server = lf_server::start(Config {
@@ -88,6 +94,7 @@ async fn the_libraries_tool_lists_the_libraries() {
         bind: "127.0.0.1:0".parse().unwrap(),
         web_dist: dir.join("dist"),
         allow_hosts: Vec::new(),
+        preload_libraries: true,
     })
     .await
     .unwrap();
@@ -130,8 +137,8 @@ async fn the_libraries_tool_lists_the_libraries() {
     let rows = listed["result"]["structuredContent"]["libraries"]
         .as_array()
         .unwrap();
-    // No global table and no stock table: only the project's row.
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    // No global table and no stock table: only the project's rows.
+    assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[0]["name"], "Mine");
     assert_eq!(rows[0]["scope"], "project");
     assert_eq!(rows[0]["loads"], false);
@@ -139,5 +146,25 @@ async fn the_libraries_tool_lists_the_libraries() {
         rows[0]["error"].as_str().unwrap().contains("mine.pretty"),
         "{rows:?}"
     );
+    assert_eq!(rows[1]["name"], "Here");
+    assert_eq!(rows[1]["loads"], true);
+
+    // Opening the board started reading the catalog; the search finds what it read, or waits.
+    let (_, found) = post(
+        addr,
+        Some(&session),
+        &call(
+            3,
+            "libraries",
+            json!({"action": "search_footprints", "query": "0603"}),
+        ),
+    )
+    .await;
+    assert_eq!(found["result"]["isError"], false, "{found}");
+    let result = &found["result"]["structuredContent"];
+    assert_eq!(result["total"], 1, "{result}");
+    assert_eq!(result["truncated"], false);
+    assert_eq!(result["items"][0]["lib_id"], "Here:R_0603");
+    assert_eq!(result["items"][0]["keywords"], "resistor");
     server.shutdown().await;
 }

@@ -8,13 +8,22 @@ use std::sync::{Arc, OnceLock};
 
 use lf_board::{Board, BoardItem, Footprint, Pad, PadAttrib, PadShape, PcbLayerId};
 use lf_geom::iu_to_mm;
-use lf_library::{Libraries, LibraryConfig, LibraryError, ResolvedRow, Scope, pad_counts};
+use lf_library::{Libraries, LibraryConfig, LibraryError, ResolvedRow, Scope, pad_counts, search};
 use lf_pcb_io::read_footprint;
 
 use crate::document::Document;
 use crate::error::ApiError;
-use crate::result::{LibraryFootprint, LibraryList, LibraryPad, LibraryRow, LibraryScope, PointMm};
+use crate::result::{
+    FootprintHit, FootprintSearch, LibraryFootprint, LibraryList, LibraryPad, LibraryRow,
+    LibraryScope, PointMm,
+};
 use crate::view::{Extent, add_shape, footprint_extent};
+
+/// The most footprints `search_footprints` returns by default.
+const DEFAULT_SEARCH_LIMIT: usize = 50;
+
+/// The most footprints `search_footprints` may be asked for.
+const MAX_SEARCH_LIMIT: usize = 1000;
 
 /// The libraries of this machine's KiCad, made from the environment on first use. A document
 /// without libraries of its own uses these.
@@ -109,6 +118,48 @@ impl Document {
             size: size(&scratch, footprint),
             pads,
             sexpr,
+        })
+    }
+
+    /// `search_footprints`: the chooser's search over the libraries this board sees, waiting
+    /// for any of them still being read.
+    pub(crate) fn footprint_search(
+        &self,
+        query: &str,
+        library: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<FootprintSearch, ApiError> {
+        let limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
+        if limit > MAX_SEARCH_LIMIT {
+            return Err(ApiError::invalid(format!(
+                "limit {limit} is over {MAX_SEARCH_LIMIT}, the most a search returns"
+            )));
+        }
+        let libraries = self.libraries();
+        let rows = self.library_rows(&libraries);
+        if let Some(name) = library {
+            let row = rows
+                .iter()
+                .find(|r| r.name == name)
+                .ok_or_else(|| ApiError::not_found(format!("No library named '{name}'")))?;
+            if !row.loads {
+                return Err(ApiError::not_found(row.not_loaded().to_string()));
+            }
+        }
+        let found = search(&libraries.catalog(&rows), query, library, limit);
+        Ok(FootprintSearch {
+            items: found
+                .items
+                .into_iter()
+                .map(|hit| FootprintHit {
+                    lib_id: hit.lib_id,
+                    description: hit.description,
+                    keywords: hit.keywords,
+                    pad_count: hit.pad_count,
+                })
+                .collect(),
+            total: found.total,
+            truncated: found.truncated,
         })
     }
 }

@@ -113,15 +113,20 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "libraries",
-        description: "Footprint libraries as KiCad's tables name them (global, then the \
-            board's `fp-lib-table`; only `.pretty` folders load). `action`: `list_libraries` \
+        description: "Footprint libraries from KiCad's tables (global, then the board's \
+            `fp-lib-table`; `.pretty` folders only). `action`: `list_libraries` \
             (rows: name, scope, type, uri, enabled, hidden, `loads`, `error`), \
-            `search_footprints` (`query`, `library`, `limit`), `get_library_footprint` (`library`, \
-            `name`: pads, size, file text), \
+            `search_footprints` (`query`, `library`, `limit` max 1000; KiCad's order, \
+            `total`, `truncated`), `get_library_footprint` (`library`, `name`: pads, size, file \
+            text), \
             `place_footprint` (library, name, position, side, angle), `exchange_footprints` \
             and `set_library_table` (add, change or remove a row; `global` for the global \
-            table). Errors: `invalid_argument`, `not_found`, `revision_mismatch`.",
-        actions: &["list_libraries", "get_library_footprint"],
+            table). Errors: `invalid_argument`, `not_found`, `io`, `revision_mismatch`.",
+        actions: &[
+            "list_libraries",
+            "search_footprints",
+            "get_library_footprint",
+        ],
     },
 ];
 

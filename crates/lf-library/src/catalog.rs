@@ -1,14 +1,14 @@
 // Ported from KiCad: pcbnew/footprint_info_impl.cpp (FOOTPRINT_INFO_IMPL::load, FOOTPRINT_LIST_IMPL::loadFootprints), pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (FP_CACHE::Load, PCB_IO_KICAD_SEXPR::FootprintLoad), pcbnew/footprint.cpp (FOOTPRINT::GetNumberedPadCount, FOOTPRINT::GetUniquePadNumbers) @ 717864d
-// Deliberate differences: KiCad sorts one footprint list over every library, and a library with a file that doesn't read fails to load as a whole; here each library keeps the footprints that read, in name order, and the files that didn't are listed in `Catalog::errors`; a library is read again when its folder's modification time changes, where KiCad also hashes its files' times; the files are read on up to eight threads; the pad counts are `GetNumberedPadCount` and the size of `GetUniquePadNumbers`, which is what the pinned `FOOTPRINT_INFO_IMPL::load` records
+// Deliberate differences: KiCad sorts one footprint list over every library, and a library with a file that doesn't read fails to load as a whole; here each library keeps the footprints that read, in name order, and the files that didn't are listed in `Catalog::errors`; a library is read again when its folder's modification time changes, where KiCad also hashes its files' times; the files are read on up to eight threads, and a thread that wants a folder another thread is reading waits for that read, as a chooser waits for KiCad's shared preload; `preload` reads the libraries of a board without its project's text variables, which only warms the cache; the pad counts are `GetNumberedPadCount` and the size of `GetUniquePadNumbers`, which is what the pinned `FOOTPRINT_INFO_IMPL::load` records
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The footprints of the libraries a board sees: a catalog of what each holds, read in the
 //! background of a command and cached, and the text of one footprint file.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use lf_board::{Board, BoardItem, Footprint, LayerSet, Pad, PadAttrib};
@@ -88,6 +88,23 @@ impl std::fmt::Display for LibraryError {
 
 impl std::error::Error for LibraryError {}
 
+impl ResolvedRow {
+    /// The error of reading from this row when it doesn't load: its reason, or that it is
+    /// disabled.
+    pub fn not_loaded(&self) -> LibraryError {
+        LibraryError::NotLoaded {
+            library: self.name.clone(),
+            reason: self.error.clone().unwrap_or_else(|| {
+                if self.disabled {
+                    "The library is disabled".to_string()
+                } else {
+                    "The library does not load".to_string()
+                }
+            }),
+        }
+    }
+}
+
 /// One footprint of a library, without the library's name, which a row gives it.
 #[derive(Debug)]
 struct Item {
@@ -108,20 +125,63 @@ struct Loaded {
     errors: Vec<(String, String)>,
 }
 
-/// The libraries read so far, by folder, shared by the clones of one [`Libraries`].
+/// What the cache holds: the libraries read so far, by folder, and the folders being read now.
+#[derive(Debug, Default)]
+struct CacheState {
+    loaded: HashMap<PathBuf, Arc<Loaded>>,
+    /// Folders a thread is reading; another thread that wants one waits for it.
+    loading: HashSet<PathBuf>,
+    /// How many times a folder has been read.
+    reads: usize,
+}
+
+/// The libraries read so far, by folder, shared by the clones of one [`Libraries`]. A folder
+/// is read by one thread at a time: a second thread that wants it while it is being read waits
+/// for that read.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct LibraryCache(Arc<Mutex<HashMap<PathBuf, Arc<Loaded>>>>);
+pub(crate) struct LibraryCache(Arc<(Mutex<CacheState>, Condvar)>);
 
 impl LibraryCache {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Arc<Loaded>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, CacheState> {
+        self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until no folder of `folders` is being read.
+    fn wait_for<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, CacheState>,
+        folders: &[PathBuf],
+    ) -> MutexGuard<'a, CacheState> {
+        while folders.iter().any(|f| state.loading.contains(f)) {
+            state = self.0.1.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        state
+    }
+}
+
+/// The folders one thread is reading. Dropping it takes them off the cache's list and wakes
+/// the threads waiting for them, whether the read finished or panicked.
+struct Reading<'a> {
+    cache: &'a LibraryCache,
+    folders: Vec<PathBuf>,
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        let mut state = self.cache.lock();
+        for folder in &self.folders {
+            state.loading.remove(folder);
+        }
+        drop(state);
+        self.cache.0.1.notify_all();
     }
 }
 
 impl Libraries {
     /// The footprints of every enabled library in `rows` that loads. A library's folder is read
     /// the first time and again when its modification time has changed since; the files of the
-    /// libraries to read go to up to eight threads.
+    /// libraries to read go to up to eight threads. A folder another thread is reading is
+    /// waited for, not read twice.
     pub fn catalog(&self, rows: &[ResolvedRow]) -> Arc<Catalog> {
         let folders: Vec<(&ResolvedRow, &Path)> = rows
             .iter()
@@ -129,35 +189,50 @@ impl Libraries {
             .filter_map(|r| r.path.as_deref().map(|p| (r, p)))
             .collect();
 
+        let times: Vec<Option<SystemTime>> = folders.iter().map(|(_, p)| folder_time(p)).collect();
         let mut stale: Vec<(PathBuf, Option<SystemTime>)> = Vec::new();
+        let mut elsewhere: Vec<PathBuf> = Vec::new();
         {
-            let cache = self.cache.lock();
-            for (_, path) in &folders {
-                if stale.iter().any(|(p, _)| p == path) {
+            let mut state = self.cache.lock();
+            for ((_, path), modified) in folders.iter().zip(&times) {
+                if stale.iter().any(|(p, _)| p == path) || elsewhere.iter().any(|p| p == path) {
                     continue;
                 }
-                let modified = folder_time(path);
-                let current = cache
+                let current = state
+                    .loaded
                     .get(*path)
-                    .is_some_and(|c| modified.is_some() && c.modified == modified);
-                if !current {
-                    stale.push((path.to_path_buf(), modified));
+                    .is_some_and(|c| modified.is_some() && c.modified == *modified);
+                if current {
+                    continue;
+                }
+                if state.loading.contains(*path) {
+                    elsewhere.push(path.to_path_buf());
+                } else {
+                    state.loading.insert(path.to_path_buf());
+                    stale.push((path.to_path_buf(), *modified));
                 }
             }
         }
         if !stale.is_empty() {
+            let reading = Reading {
+                cache: &self.cache,
+                folders: stale.iter().map(|(p, _)| p.clone()).collect(),
+            };
             let read = read_folders(&stale);
-            let mut cache = self.cache.lock();
+            let mut state = self.cache.lock();
+            state.reads += stale.len();
             for ((path, _), loaded) in stale.into_iter().zip(read) {
-                cache.insert(path, Arc::new(loaded));
+                state.loaded.insert(path, Arc::new(loaded));
             }
+            drop(state);
+            drop(reading);
         }
 
         let loaded: Vec<Option<Arc<Loaded>>> = {
-            let cache = self.cache.lock();
+            let state = self.cache.wait_for(self.cache.lock(), &elsewhere);
             folders
                 .iter()
-                .map(|(_, path)| cache.get(*path).cloned())
+                .map(|(_, path)| state.loaded.get(*path).cloned())
                 .collect()
         };
         let mut catalog = Catalog::default();
@@ -184,6 +259,21 @@ impl Libraries {
         Arc::new(catalog)
     }
 
+    /// Reads the catalog of the libraries a board in `board_dir` sees, so that a search after it
+    /// finds them read. The server calls it on a background thread when a board opens; a
+    /// search that comes while it runs waits for the libraries it is reading. The rows are
+    /// those without the project's text variables: a row that needs one is read by the first
+    /// search instead.
+    pub fn preload(&self, board_dir: Option<&Path>) {
+        let rows = self.rows(board_dir, &BTreeMap::new());
+        self.catalog(&rows);
+    }
+
+    /// How many times a library folder has been read since these libraries were made.
+    pub fn folder_reads(&self) -> usize {
+        self.cache.lock().reads
+    }
+
     /// The text of the footprint `name` in the library `row`, as its `.kicad_mod` file has it.
     pub fn footprint_text(&self, row: &ResolvedRow, name: &str) -> Result<String, LibraryError> {
         let not_found = || LibraryError::NotFound {
@@ -192,18 +282,7 @@ impl Libraries {
         };
         let folder = match (&row.path, row.loads) {
             (Some(path), true) => path,
-            _ => {
-                return Err(LibraryError::NotLoaded {
-                    library: row.name.clone(),
-                    reason: row.error.clone().unwrap_or_else(|| {
-                        if row.disabled {
-                            "The library is disabled".to_string()
-                        } else {
-                            "The library does not load".to_string()
-                        }
-                    }),
-                });
-            }
+            _ => return Err(row.not_loaded()),
         };
         // A name is a file's name in the folder, never a path out of it.
         if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {

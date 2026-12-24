@@ -357,3 +357,131 @@ fn get_library_footprint_is_a_read_that_names_a_schema() {
     .unwrap();
     assert!(!command.edits());
 }
+
+fn search(ws: &mut Workspace, args: Value) -> Result<Value, lf_api::ApiError> {
+    let mut command = json!({"command": "search_footprints"});
+    command
+        .as_object_mut()
+        .unwrap()
+        .extend(args.as_object().unwrap().clone());
+    run(ws, command)
+}
+
+fn lib_ids(result: &Value) -> Vec<&str> {
+    result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["lib_id"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn search_footprints_ranks_as_the_chooser_does() {
+    let (mut ws, _dir) = opened_with_fixtures("search");
+    let before = ws.documents()[0].revision();
+    let r = search(&mut ws, json!({"query": "R_0603_1608Metric"})).unwrap();
+    // The exact name first; the array of 0603 resistors only has "0603" in it.
+    assert_eq!(lib_ids(&r), ["Resistor_SMD:R_0603_1608Metric"]);
+    assert_eq!(r["total"], 1);
+    assert_eq!(r["truncated"], false);
+    assert_eq!(r["items"][0]["pad_count"], 2);
+    assert_eq!(r["items"][0]["keywords"], "resistor");
+    assert!(
+        r["items"][0]["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Resistor SMD 0603")
+    );
+
+    let r = search(&mut ws, json!({"query": "0603"})).unwrap();
+    assert_eq!(
+        lib_ids(&r),
+        [
+            "Resistor_SMD:R_0603_1608Metric",
+            "Resistor_SMD:R_Array_Convex_4x0603"
+        ]
+    );
+
+    // Searching changes nothing.
+    assert_eq!(ws.documents()[0].revision(), before);
+}
+
+#[test]
+fn search_footprints_limits_and_counts() {
+    let (mut ws, _dir) = opened_with_fixtures("search-limit");
+    // An empty query lists every footprint of the libraries that load.
+    let all = search(&mut ws, json!({"query": ""})).unwrap();
+    assert_eq!(all["total"], 5);
+    let r = search(&mut ws, json!({"query": "", "limit": 2})).unwrap();
+    assert_eq!(r["items"].as_array().unwrap().len(), 2);
+    assert_eq!(r["total"], 5);
+    assert_eq!(r["truncated"], true);
+
+    let r = search(&mut ws, json!({"query": "", "library": "Odd"})).unwrap();
+    assert_eq!(lib_ids(&r), ["Odd:NoCourtyard", "Odd:Old_Custom"]);
+
+    let e = search(&mut ws, json!({"query": "", "limit": 1001})).unwrap_err();
+    assert_eq!(e.code.as_str(), "invalid_argument");
+    assert!(search(&mut ws, json!({"query": "", "limit": 1000})).is_ok());
+}
+
+#[test]
+fn search_footprints_in_a_library_that_is_not_there_is_not_found() {
+    let (mut ws, _dir) = opened_with_fixtures("search-not-found");
+    let e = search(&mut ws, json!({"query": "", "library": "Nowhere"})).unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    assert!(e.message.contains("Nowhere"), "{}", e.message);
+    // A row that doesn't load names itself and its reason.
+    let e = search(&mut ws, json!({"query": "", "library": "Old"})).unwrap_err();
+    assert_eq!(e.code.as_str(), "not_found");
+    assert!(e.message.contains("'Old'"), "{}", e.message);
+}
+
+#[test]
+fn search_footprints_sees_a_library_added_to_the_table() {
+    let (mut ws, dir) = opened_with_fixtures("search-added");
+    let r = search(&mut ws, json!({"query": "nocourtyard"})).unwrap();
+    assert_eq!(r["total"], 1);
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    write(
+        &dir.join("fp-lib-table"),
+        &table(&[
+            lib("Device", "KiCad", "${KIPRJMOD}/local.pretty", ""),
+            lib(
+                "Odd",
+                "KiCad",
+                &data.join("Odd.pretty").to_string_lossy(),
+                "",
+            ),
+            lib(
+                "Odd_Too",
+                "KiCad",
+                &data.join("Odd.pretty").to_string_lossy(),
+                "",
+            ),
+        ]),
+    );
+    let libraries = run(&mut ws, json!({"command": "list_libraries"})).unwrap();
+    assert!(
+        libraries["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "Odd_Too")
+    );
+    let r = search(&mut ws, json!({"query": "nocourtyard"})).unwrap();
+    assert_eq!(lib_ids(&r), ["Odd:NoCourtyard", "Odd_Too:NoCourtyard"]);
+}
+
+#[test]
+fn search_footprints_is_a_read_that_names_a_schema() {
+    let info = lf_api::schema::commands()
+        .into_iter()
+        .find(|c| c.name == "search_footprints")
+        .unwrap();
+    assert_eq!(info.result, Some("footprint_search"));
+    let command: Command =
+        serde_json::from_value(json!({"command": "search_footprints", "query": "x"})).unwrap();
+    assert!(!command.edits());
+}

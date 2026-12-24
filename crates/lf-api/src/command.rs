@@ -719,6 +719,23 @@ pub enum Command {
         /// The footprint's name: its file's name without `.kicad_mod`.
         name: String,
     },
+    /// Search the footprint libraries as KiCad's footprint chooser does. Each term of `query`
+    /// (split at white space) must match a footprint's name, library, keywords or description,
+    /// as text, a `*`/`?` wildcard, a `/regex/` or a `key<op>value` comparison; the scores and
+    /// the order are the chooser's, without its recently used and already placed groups. An
+    /// empty query lists every footprint. Waits for the libraries when they are still being
+    /// read. A `library` that isn't in the tables, or doesn't load, is `not_found`; a `limit`
+    /// over 1000 is `invalid_argument`. Changes nothing.
+    SearchFootprints {
+        /// The search terms, as typed in the chooser.
+        query: String,
+        /// Search only this library, by nickname.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<String>,
+        /// The most footprints to return: 50 by default, at most 1000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
 }
 
 /// The scope and filters of `edit_text_and_graphics`, as the dialog's. The nine kinds of item
@@ -1222,6 +1239,7 @@ impl Command {
             Command::DeleteNet { .. } => "delete_net",
             Command::ListLibraries => "list_libraries",
             Command::GetLibraryFootprint { .. } => "get_library_footprint",
+            Command::SearchFootprints { .. } => "search_footprints",
         }
     }
 

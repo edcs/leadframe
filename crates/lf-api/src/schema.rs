@@ -16,9 +16,9 @@ use crate::result::{
     AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangeTrackLayerResult,
     ChangeTrackWidthResult, CleanupTracksAndViasResult, ConnectedList, CopyItemsResult,
     DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, FootprintList,
-    FoundItems, GroupItemsResult, ItemDetail, LibraryFootprint, LibraryList, Measured,
-    MirrorItemsResult, Mutation, NetList, OpenBoards, OutlineResult, PasteResult, PropertyList,
-    RemoveUnusedPadsResult, RenderedPng, Saved, SetPropertiesResult, UnconnectedList,
+    FootprintSearch, FoundItems, GroupItemsResult, ItemDetail, LibraryFootprint, LibraryList,
+    Measured, MirrorItemsResult, Mutation, NetList, OpenBoards, OutlineResult, PasteResult,
+    PropertyList, RemoveUnusedPadsResult, RenderedPng, Saved, SetPropertiesResult, UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -74,6 +74,7 @@ fn result_of(command: &str) -> Option<&'static str> {
         "add_items" => "add_items_result",
         "list_libraries" => "library_list",
         "get_library_footprint" => "library_footprint",
+        "search_footprints" => "footprint_search",
         _ => return None,
     })
 }
@@ -221,6 +222,7 @@ pub fn results() -> Vec<(&'static str, Value)> {
         ("add_items_result", schema_value::<AddItemsResult>()),
         ("library_list", schema_value::<LibraryList>()),
         ("library_footprint", schema_value::<LibraryFootprint>()),
+        ("footprint_search", schema_value::<FootprintSearch>()),
         ("mirror_items_result", schema_value::<MirrorItemsResult>()),
         (
             "duplicate_items_result",
@@ -362,7 +364,8 @@ mod tests {
                 "rename_net",
                 "delete_net",
                 "list_libraries",
-                "get_library_footprint"
+                "get_library_footprint",
+                "search_footprints"
             ]
         );
         for c in &commands {

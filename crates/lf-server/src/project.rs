@@ -28,6 +28,8 @@ pub struct Project {
     /// Held while a board is being opened, so two requests don't open it twice.
     opening: tokio::sync::Mutex<()>,
     watcher: Watcher,
+    /// Read each board's library catalog in the background when the board opens.
+    preload_libraries: bool,
 }
 
 impl Project {
@@ -45,7 +47,15 @@ impl Project {
             boards: Mutex::new(Vec::new()),
             opening: tokio::sync::Mutex::new(()),
             watcher: Watcher::new()?,
+            preload_libraries: false,
         })
+    }
+
+    /// This project, reading each board's library catalog in the background when the board
+    /// opens if `on`.
+    pub fn with_library_preload(mut self, on: bool) -> Project {
+        self.preload_libraries = on;
+        self
     }
 
     /// The project directory, canonical.
@@ -101,6 +111,18 @@ impl Project {
                 .await
                 .map_err(|e| ApiError::internal(format!("opening the board failed: {e}")))??
         };
+        if self.preload_libraries {
+            // The catalog is read off the request's path: the open answers now, and a search
+            // that comes before the read is done waits for it.
+            let libraries = doc.libraries();
+            let dir = full.parent().map(Path::to_path_buf);
+            if let Err(e) = std::thread::Builder::new()
+                .name("library-preload".into())
+                .spawn(move || libraries.preload(dir.as_deref()))
+            {
+                tracing::warn!("the footprint libraries can't be read in the background: {e}");
+            }
+        }
         let board = SessionHandle::spawn(doc)
             .map_err(|e| ApiError::internal(format!("the board's session can't start: {e}")))?;
         if let Err(e) = self.watcher.add(&board) {

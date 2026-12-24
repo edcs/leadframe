@@ -50,6 +50,10 @@ pub struct Config {
     pub web_dist: PathBuf,
     /// Host names a reverse proxy uses for the server, allowed on any port.
     pub allow_hosts: Vec<String>,
+    /// Read the catalog of a board's footprint libraries in the background when the board
+    /// opens, so the first search needn't. Tests leave it off, so no board they open reads this
+    /// machine's KiCad libraries.
+    pub preload_libraries: bool,
 }
 
 /// What every request handler shares.
@@ -75,7 +79,8 @@ pub struct Server {
 
 /// Binds the address and starts serving the project directory in the background.
 pub async fn start(config: Config) -> io::Result<Server> {
-    let project = Arc::new(Project::new(&config.root)?);
+    let project =
+        Arc::new(Project::new(&config.root)?.with_library_preload(config.preload_libraries));
     let listener = TcpListener::bind(config.bind).await?;
     let addr = listener.local_addr()?;
     let (stop, shutdown) = signal::channel(false);

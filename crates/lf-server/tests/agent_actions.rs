@@ -175,6 +175,7 @@ async fn an_agent_lays_out_and_tidies_a_board() {
         bind: "127.0.0.1:0".parse().unwrap(),
         web_dist: dir.join("dist"),
         allow_hosts: Vec::new(),
+        preload_libraries: false,
     })
     .await
     .unwrap();

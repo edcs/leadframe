@@ -1128,6 +1128,7 @@ dependencies = [
  "lf-board",
  "lf-pcb-io",
  "lf-sexpr",
+ "regex",
  "serde_json",
 ]
 

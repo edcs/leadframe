@@ -294,6 +294,12 @@
       "name": "get_library_footprint",
       "result": "results/library_footprint.json",
       "schema": "commands/get_library_footprint.json"
+    },
+    {
+      "description": "Search the footprint libraries as KiCad's footprint chooser does. Each term of `query` (split at white space) must match a footprint's name, library, keywords or description, as text, a `*`/`?` wildcard, a `/regex/` or a `key<op>value` comparison; the scores and the order are the chooser's, without its recently used and already placed groups. An empty query lists every footprint. Waits for the libraries when they are still being read. A `library` that isn't in the tables, or doesn't load, is `not_found`; a `limit` over 1000 is `invalid_argument`. Changes nothing.",
+      "name": "search_footprints",
+      "result": "results/footprint_search.json",
+      "schema": "commands/search_footprints.json"
     }
   ],
   "envelope": "envelope.json",

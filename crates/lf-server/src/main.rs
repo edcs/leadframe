@@ -80,6 +80,7 @@ fn main() -> ExitCode {
             bind,
             web_dist: web_dir,
             allow_hosts,
+            preload_libraries: true,
         })),
         Commands::Mcp { url } => runtime.block_on(async {
             let input = tokio::io::BufReader::new(tokio::io::stdin());

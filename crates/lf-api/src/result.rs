@@ -95,6 +95,29 @@ pub struct LibraryFootprint {
     pub sexpr: String,
 }
 
+/// One footprint `search_footprints` found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FootprintHit {
+    /// The library's nickname and the footprint's name, `Library:Name`.
+    pub lib_id: String,
+    pub description: String,
+    pub keywords: String,
+    /// The pads that map to a schematic pin, as `get_library_footprint` counts them.
+    pub pad_count: usize,
+}
+
+/// The result of `search_footprints`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FootprintSearch {
+    /// Best first, in the order KiCad's footprint chooser shows them: libraries by their best
+    /// footprint, then each library's footprints. At most `limit`.
+    pub items: Vec<FootprintHit>,
+    /// How many footprints matched, `limit` aside.
+    pub total: usize,
+    /// More footprints matched than `items` holds.
+    pub truncated: bool,
+}
+
 /// An open board. Returned by `open_board`, and listed by `list_open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BoardInfo {

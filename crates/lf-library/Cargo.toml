@@ -10,4 +10,5 @@ publish = false
 lf-board = { path = "../lf-board" }
 lf-pcb-io = { path = "../lf-pcb-io" }
 lf-sexpr = { path = "../lf-sexpr" }
+regex = "1"
 serde_json = "1.0.157"

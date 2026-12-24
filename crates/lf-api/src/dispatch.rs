@@ -901,6 +901,14 @@ impl Document {
             Command::GetLibraryFootprint { library, name } => {
                 Ok((to_json(&self.library_footprint(&library, &name)?)?, None))
             }
+            Command::SearchFootprints {
+                query,
+                library,
+                limit,
+            } => Ok((
+                to_json(&self.footprint_search(&query, library.as_deref(), limit)?)?,
+                None,
+            )),
             Command::ListNets { net, name_contains } => {
                 let inspector = self.inspector();
                 let list = net_list_with(

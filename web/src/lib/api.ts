@@ -959,7 +959,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -2034,6 +2034,20 @@ export type Envelope = ({
    * The footprint's name: its file's name without `.kicad_mod`.
    */
   name: string;
+} | {
+  command: "search_footprints";
+  /**
+   * Search only this library, by nickname.
+   */
+  library?: string | null;
+  /**
+   * The most footprints to return: 50 by default, at most 1000.
+   */
+  limit?: number | null;
+  /**
+   * The search terms, as typed in the chooser.
+   */
+  query: string;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -2184,6 +2198,22 @@ export type FootprintDetail = {
 };
 
 /**
+ * One footprint `search_footprints` found.
+ */
+export type FootprintHit = {
+  description: string;
+  keywords: string;
+  /**
+   * The library's nickname and the footprint's name, `Library:Name`.
+   */
+  lib_id: string;
+  /**
+   * The pads that map to a schematic pin, as `get_library_footprint` counts them.
+   */
+  pad_count: number;
+};
+
+/**
  * The result of `list_footprints`.
  */
 export type FootprintList = {
@@ -2193,6 +2223,24 @@ export type FootprintList = {
    */
   frame?: Frame | null;
   revision: number;
+};
+
+/**
+ * The result of `search_footprints`.
+ */
+export type FootprintSearch = {
+  /**
+   * Best first, in the order KiCad's footprint chooser shows them: libraries by their best footprint, then each library's footprints. At most `limit`.
+   */
+  items: FootprintHit[];
+  /**
+   * How many footprints matched, `limit` aside.
+   */
+  total: number;
+  /**
+   * More footprints matched than `items` holds.
+   */
+  truncated: boolean;
 };
 
 /**
@@ -4033,6 +4081,33 @@ export type Saved = {
    * What the save left out of the file on purpose, by kind, in the form `open_board` uses for `warnings`. Left out of the result when there is nothing to report.
    */
   warnings?: ReadWarning[];
+};
+
+/**
+ * Search the footprint libraries as KiCad's footprint chooser does. Each term of `query` (split at white space) must match a footprint's name, library, keywords or description, as text, a `*`/`?` wildcard, a `/regex/` or a `key<op>value` comparison; the scores and the order are the chooser's, without its recently used and already placed groups. An empty query lists every footprint. Waits for the libraries when they are still being read. A `library` that isn't in the tables, or doesn't load, is `not_found`; a `limit` over 1000 is `invalid_argument`. Changes nothing.
+ */
+export type SearchFootprintsCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "search_footprints";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * Search only this library, by nickname.
+   */
+  library?: string | null;
+  /**
+   * The most footprints to return: 50 by default, at most 1000.
+   */
+  limit?: number | null;
+  /**
+   * The search terms, as typed in the chooser.
+   */
+  query: string;
 };
 
 /**
