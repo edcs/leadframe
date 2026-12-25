@@ -25,8 +25,15 @@
   "description": "The result of `save`.",
   "properties": {
     "path": {
-      "description": "The file written.",
+      "description": "The board file written.",
       "type": "string"
+    },
+    "project_path": {
+      "description": "The project file, when the save wrote it too. Left out when the project was left as it was.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "revision": {
       "description": "The revision that was saved.",

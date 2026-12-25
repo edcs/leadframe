@@ -1,5 +1,5 @@
 // Ported from KiCad: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp (formatHeader, formatGeneral, formatBoardLayers, formatSetup, formatDrillSymbolProfile, formatProperties, formatVariants, format( const ZONE_LAYER_PROPERTIES& ), the net chains block of format( const BOARD* )), common/page_info.cpp (PAGE_INFO::Format), common/title_block.cpp (TITLE_BLOCK::Format), common/io/kicad/kicad_io_utils.cpp (FormatBool) @ 717864d
-// Deliberate differences: KiCad prints each section to the output formatter; these functions build the section's node and the board writer prettifies the whole tree. A net's terminal pad counts as present when the net holds the pad's UUID, because pads aren't looked up while the nets are typed apart from the items. Text for a replica (`write_board_transport`) carries a legacy board's own net classes as `(net_class ...)` sections, which a save leaves to the project file.
+// Deliberate differences: KiCad prints each section to the output formatter; these functions build the section's node and the board writer prettifies the whole tree. A net's terminal pad counts as present when the net holds the pad's UUID, because pads aren't looked up while the nets are typed apart from the items. Text for a replica (`write_board_transport`) carries a legacy board's own net classes as `(net_class ...)` sections, which a save leaves to the project file, and the board's maximum error as the legacy `(max_error ...)` setup token when it isn't the default.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writers for the board-level sections.
@@ -267,6 +267,13 @@ fn format_setup(board: &Board) -> Node {
 
     if let Some(profile) = format_drill_symbol_profile(&bds.drill_symbol_profile) {
         items.push(profile);
+    }
+
+    // A replica draws shapes at the board's maximum error, which a file leaves to the project.
+    if crate::writer::replica_text()
+        && bds.legacy.max_error != lf_board::LegacyDesignSettings::default().max_error
+    {
+        items.push(list("max_error", vec![num(bds.legacy.max_error)]));
     }
 
     items.push(format_plot_params(&bds.plot_params));

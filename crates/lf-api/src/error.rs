@@ -82,6 +82,10 @@ pub struct ApiError {
     /// The index of the failed command in the batch, with `batch_failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_index: Option<usize>,
+    /// The file the error is about, as a path in the workspace: with `save_conflict`, the board
+    /// or project file that changed on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 impl ApiError {
@@ -91,6 +95,7 @@ impl ApiError {
             message: message.into(),
             current_revision: None,
             failed_index: None,
+            file: None,
         }
     }
 

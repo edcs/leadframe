@@ -43,6 +43,8 @@ export interface BoardReloadedFrame {
 export interface ConflictFrame {
   type: 'conflict';
   board: string;
+  /** The board or project file that changed, as a path in the workspace. */
+  file?: string;
 }
 export type ServerFrame =
   | SnapshotFrame

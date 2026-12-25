@@ -1113,6 +1113,7 @@ dependencies = [
  "lf-inspect",
  "lf-library",
  "lf-pcb-io",
+ "lf-project",
  "lf-props",
  "lf-sexpr",
  "rustc-hash 2.1.4",

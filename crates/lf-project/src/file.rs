@@ -1,4 +1,4 @@
-// Ported from KiCad: common/settings/json_settings.cpp (JSON_SETTINGS::LoadFromFile, parseAndMigrate, Store, SaveToFile, formatFileContents, eraseKey), common/settings/nested_settings.cpp (NESTED_SETTINGS::LoadFromFile, SaveToFile, refreshParentOriginal, dropFromParentOriginal), common/project/project_file.cpp (PROJECT_FILE::LoadFromFile, Store, SaveToFile), pcbnew/board_design_settings.cpp (BOARD_DESIGN_SETTINGS::LoadFromFile) @ 717864d
+// Ported from KiCad: common/settings/json_settings.cpp (JSON_SETTINGS::LoadFromFile, parseAndMigrate, Store, SaveToFile, formatFileContents, eraseKey), common/settings/nested_settings.cpp (NESTED_SETTINGS::LoadFromFile, SaveToFile, refreshParentOriginal, dropFromParentOriginal), common/project/project_file.cpp (PROJECT_FILE::LoadFromFile, Store, SaveToFile), pcbnew/board_design_settings.cpp (BOARD_DESIGN_SETTINGS::LoadFromFile), pcbnew/board.cpp (BOARD::SetProject, the legacy net class move) @ 717864d
 // Deliberate differences: the design settings, which KiCad attaches to the project when a board is loaded, are loaded with the project here. A project read with a top-level value that isn't an object is an error (nlohmann would read it and KiCad's first write into it would throw). Comments, which KiCad's parser skips, are a parse error. A stale top-level sheet reference from a project template isn't fixed, as that needs the files beside the project. A new project (no file) asks to be written only once a setting changes, where KiCad's settle leaves its design settings looking changed from the start.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -186,9 +186,43 @@ impl ProjectFile {
         if self.future {
             return false;
         }
-        self.migration_failed
-            || self.bom_mismatch
-            || (self.touched && !kicad_eq(&self.normalized(), &self.loaded))
+        self.migration_failed || self.bom_mismatch || self.changed()
+    }
+
+    /// Whether a setting changed since the project was read or last saved, as an edit through
+    /// [`ProjectFile::settings_mut`] changes it. Unlike [`ProjectFile::needs_write`], this
+    /// holds for a file from a newer KiCad too, which is how a save knows it would write one.
+    pub fn changed(&self) -> bool {
+        self.touched && !kicad_eq(&self.normalized(), &self.loaded)
+    }
+
+    /// `BOARD::SetProject` for a board whose file held net classes (`m_LegacyNetclassesLoaded`,
+    /// a board from before KiCad 6): the board's default class, classes and pattern
+    /// assignments replace the project's. Explicit assignments and net colours stay. A save
+    /// then finds the project changed, as KiCad's does.
+    pub fn take_board_net_classes(&mut self, board: &lf_board::design_settings::NetSettings) {
+        let mut others: Vec<&lf_board::NetClass> = board.netclasses.iter().collect();
+        // `m_netClasses` is a map by name.
+        others.sort_by(|a, b| a.name.cmp(&b.name));
+        let classes: Vec<Value> = std::iter::once(&board.default_netclass)
+            .chain(others)
+            .map(crate::lambdas::board_net_class)
+            .collect();
+        let patterns: Vec<Value> = board
+            .netclass_patterns
+            .iter()
+            .map(|(pattern, class)| json!({"pattern": pattern, "netclass": class}))
+            .collect();
+        // `SetNetclassPatternAssignment` expands bus patterns and drops exact repeats, as
+        // reading them back does.
+        let patterns = crate::lambdas::netclass_patterns(
+            &Value::Null,
+            Some(&Value::Array(patterns)),
+            &json!({}),
+        );
+        let store = self.settings_mut();
+        json::set(store, "net_settings.classes", Value::Array(classes));
+        json::set(store, "net_settings.netclass_patterns", patterns);
     }
 
     /// The text KiCad's `SaveToFile` writes: the file as read, with the settings merged over

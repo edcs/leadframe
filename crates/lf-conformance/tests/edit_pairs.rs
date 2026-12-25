@@ -76,7 +76,7 @@ fn a_pending_pair_waits_for_its_command() {
 
 /// A project pair compares the project Leadframe saves with KiCad's `after.kicad_pro`, as well
 /// as the board. Here `move-footprint` runs with a project KiCad wrote itself, which a save
-/// that changes no project setting leaves as it is.
+/// leaves as it is, as KiCad's does: it holds what KiCad would write.
 #[test]
 fn a_project_pair_compares_the_saved_project() {
     let corpus = workspace_root().join("corpus");

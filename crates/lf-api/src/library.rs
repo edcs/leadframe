@@ -81,7 +81,7 @@ impl Document {
     pub(crate) fn library_rows(&self, libraries: &Libraries) -> Vec<ResolvedRow> {
         let no_variables = Default::default();
         let variables = self
-            .project
+            .project_view
             .as_ref()
             .map_or(&no_variables, |p| &p.text_variables);
         libraries.rows(self.path.parent(), variables)
@@ -296,7 +296,7 @@ impl Document {
             .first()
             .map(|c| c.id)
             .ok_or_else(|| ApiError::internal(format!("footprint '{name}' added nothing")))?;
-        let defaults = FpDefaults::of(&self.board, self.project.as_ref());
+        let defaults = FpDefaults::of(&self.board, self.project_view.as_ref());
         place_new(&self.board, &mut changes, |work| {
             apply_default_settings(work, fp, &defaults);
             if let Some(BoardItem::Footprint(footprint)) = work.item_mut(&fp) {

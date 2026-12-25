@@ -924,6 +924,34 @@ impl NetClassJson {
     }
 }
 
+/// `saveNetclass` of a class a pre-KiCad 6 board file holds. `parseNETCLASS` makes it with
+/// `NETCLASS( name )`, which starts from the default class's values, so a value the file
+/// doesn't set is that default. A class without a priority has the constructor's -1; the
+/// default class `NET_SETTINGS` makes has the one it was given.
+pub(crate) fn board_net_class(nc: &lf_board::NetClass) -> Value {
+    let mut json = NetClassJson::new("Default");
+    json.name = nc.name.clone();
+    json.priority = nc.priority.map_or(-1, i64::from);
+    json.tuning_profile = nc.tuning_profile.clone();
+    let values = [
+        nc.clearance,
+        nc.track_width,
+        nc.via_diameter,
+        nc.via_drill,
+        nc.microvia_diameter,
+        nc.microvia_drill,
+        nc.diff_pair_width,
+        nc.diff_pair_gap,
+        nc.diff_pair_via_gap,
+    ];
+    for (key, value) in PCB_KEYS.iter().zip(values) {
+        if let Some(iu) = value {
+            json.pcb.insert(key, iu);
+        }
+    }
+    json.save()
+}
+
 /// `net_settings.classes`: the default class, then the others by name.
 pub(crate) fn net_classes(current: &Value, input: Option<&Value>, _: &Value) -> Value {
     // The default class stays as it was unless the file gives one.

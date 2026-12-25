@@ -25,7 +25,7 @@
 //! - `{"type":"board_reloaded","board","revision","lossless_save","lossy_reason","warnings"}`,
 //!   after the snapshot of the reloaded board; `lossy_reason` is present only when
 //!   `lossless_save` is false
-//! - `{"type":"conflict","board"}`
+//! - `{"type":"conflict","board","file"}`, naming the board or project file that changed
 //!
 //! A client that reads too slowly to keep up loses the frames it missed and gets a fresh
 //! `snapshot` instead, so it never holds up the board or other clients.

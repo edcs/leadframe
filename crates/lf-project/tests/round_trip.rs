@@ -34,7 +34,8 @@ const LEFT_ALONE: &[&str] = &[
 ];
 
 /// Projects whose board holds net classes in the pre-KiCad 6 form. KiCad moves them into the
-/// project when the board is loaded, which is the board reader's work, not this crate's.
+/// project when the board is loaded with it, so these are compared through the document's load
+/// and save (lf-api's `project_save` tests) rather than here.
 const BOARD_NET_CLASSES: &[&str] = &[
     "vendor/kicad/qa/data/pcbnew/issue18839.kicad_pro",
     "vendor/kicad/qa/data/pcbnew/line_ending_drc/line_ending_drc_fail.kicad_pro",
@@ -85,7 +86,7 @@ fn every_cached_project_round_trips() {
         let name = relative(&path);
         if BOARD_NET_CLASSES.contains(&name.as_str()) {
             println!(
-                "{name}: skipped: its board's net classes move into the project as the board loads"
+                "{name}: compared by lf-api's project_save tests: its board's net classes move into the project"
             );
             continue;
         }

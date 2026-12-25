@@ -243,7 +243,7 @@ impl Document {
                 }
             }
         }
-        let defaults = FpDefaults::of(&self.board, self.project.as_ref());
+        let defaults = FpDefaults::of(&self.board, self.project_view.as_ref());
         let mut staged = StagedExchange {
             changes: Vec::new(),
             footprints: Vec::new(),

@@ -114,6 +114,10 @@ export type ApiError = {
    * The index of the failed command in the batch, with `batch_failed`.
    */
   failed_index?: number | null;
+  /**
+   * The file the error is about, as a path in the workspace: with `save_conflict`, the board or project file that changed on disk.
+   */
+  file?: string | null;
   message: string;
 };
 
@@ -1513,7 +1517,7 @@ export type Envelope = ({
 } | {
   command: "save";
   /**
-   * Write over a file that changed on disk.
+   * Write over files that changed on disk.
    */
   force?: boolean;
 } | {
@@ -4496,7 +4500,7 @@ export type RotateItemsCommand = {
 };
 
 /**
- * Write the board to its `.kicad_pcb`. Errors: `save_conflict` (the file changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `io`.
+ * Write the board to its `.kicad_pcb`, and its `.kicad_pro` when KiCad's save would. Errors: `save_conflict` (`file` changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `invalid_argument` (a project from a newer KiCad), `io`.
  */
 export type SaveCommand = {
   /**
@@ -4509,7 +4513,7 @@ export type SaveCommand = {
    */
   expected_revision?: number | null;
   /**
-   * Write over a file that changed on disk.
+   * Write over files that changed on disk.
    */
   force?: boolean;
 };
@@ -4519,9 +4523,13 @@ export type SaveCommand = {
  */
 export type Saved = {
   /**
-   * The file written.
+   * The board file written.
    */
   path: string;
+  /**
+   * The project file, when the save wrote it too. Left out when the project was left as it was.
+   */
+  project_path?: string | null;
   /**
    * The revision that was saved.
    */

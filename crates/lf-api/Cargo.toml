@@ -16,6 +16,7 @@ lf-inspect = { path = "../lf-inspect" }
 lf-library = { path = "../lf-library" }
 lf-props = { path = "../lf-props" }
 lf-pcb-io = { path = "../lf-pcb-io" }
+lf-project = { path = "../lf-project" }
 lf-sexpr = { path = "../lf-sexpr" }
 rustc-hash = "2.1.4"
 schemars = "1.2.3"

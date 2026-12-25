@@ -1276,6 +1276,7 @@ pub(crate) fn parse_net_class(
     }
 
     let settings = &mut board.design_settings.net_settings;
+    settings.legacy_loaded = true;
     if settings.has_netclass(&nc.name) {
         // Must have been a name conflict, so a bad board file.
         return Err(bad(S, format!("duplicate net class name '{}'", nc.name)));

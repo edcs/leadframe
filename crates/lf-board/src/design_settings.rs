@@ -399,6 +399,9 @@ pub struct NetSettings {
     /// `SetNetclassPatternAssignment`: a net name pattern and the class it assigns, in the
     /// order the file listed them.
     pub netclass_patterns: Vec<(String, String)>,
+    /// `BOARD::m_LegacyNetclassesLoaded`: the file held a `net_class` section, so these
+    /// classes replace the project's when the board is loaded with it.
+    pub legacy_loaded: bool,
 }
 
 impl Default for NetSettings {
@@ -413,6 +416,7 @@ impl Default for NetSettings {
             },
             netclasses: Vec::new(),
             netclass_patterns: Vec::new(),
+            legacy_loaded: false,
         }
     }
 }

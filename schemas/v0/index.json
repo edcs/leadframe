@@ -68,7 +68,7 @@
       "schema": "commands/redo.json"
     },
     {
-      "description": "Write the board to its `.kicad_pcb`. Errors: `save_conflict` (the file changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `io`.",
+      "description": "Write the board to its `.kicad_pcb`, and its `.kicad_pro` when KiCad's save would. Errors: `save_conflict` (`file` changed on disk; `force: true` writes over it), `lossy_save` (data would be lost), `invalid_argument` (a project from a newer KiCad), `io`.",
       "name": "save",
       "result": "results/saved.json",
       "schema": "commands/save.json"

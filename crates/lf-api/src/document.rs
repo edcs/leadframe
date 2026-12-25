@@ -18,6 +18,7 @@ use lf_geom::EdaAngle;
 use lf_inspect::Inspector;
 use lf_library::Libraries;
 use lf_pcb_io::{FootprintTexts, WriteError, read_board, read_board_reporting, save_board};
+use lf_project::ProjectFile;
 use sha2::{Digest, Sha256};
 
 use crate::error::{ApiError, ErrorCode};
@@ -34,9 +35,15 @@ pub struct Document {
     /// The board as it is now. Change it through the document's commands: a change made
     /// directly leaves the connectivity engine and the query index behind.
     pub board: Board,
-    /// The sibling `.kicad_pro`, or failing that a legacy `.pro` (its text variables only), when
-    /// there is one. It is read once and never written.
-    pub project: Option<ProjectSettings>,
+    /// The sibling `.kicad_pro` as read and since changed, or KiCad's default project when there
+    /// is none. A save writes it when KiCad's would.
+    project: ProjectFile,
+    /// The SHA-256 of the `.kicad_pro` as it was read or last written; `None` when there was
+    /// none.
+    pub project_on_disk: Option<[u8; 32]>,
+    /// What the board reads from its project: the `.kicad_pro`'s settings, or failing that a
+    /// legacy `.pro`'s text variables, when there is either.
+    pub(crate) project_view: Option<ProjectSettings>,
     /// The edits that can be undone and redone. Undoing or redoing through it directly
     /// changes the board without the connectivity engine and the query index following.
     pub history: History,
@@ -195,22 +202,27 @@ impl Document {
                 });
             }
         }
-        let project_path = path.with_extension("kicad_pro");
-        let project =
-            if project_path.is_file() {
-                let text = std::fs::read_to_string(&project_path)
-                    .map_err(|e| file_error(&project_path, &e))?;
-                Some(lf_pcb_io::parse_project(&text).map_err(|e| {
-                    ApiError::io(format!("can't read {}: {e}", project_path.display()))
-                })?)
+        let ReadProject {
+            mut project,
+            on_disk: project_on_disk,
+            view: mut project_view,
+        } = read_project(path)?;
+        // `BOARD::SetProject`: a board file's own net classes replace the project's. With no
+        // project file, that is the project as loaded, which a save writes only once a setting
+        // changes.
+        if board.design_settings.net_settings.legacy_loaded {
+            project.take_board_net_classes(&board.design_settings.net_settings);
+            if project_on_disk.is_none() {
+                project.saved();
             } else {
-                // A legacy `.pro`, whose text variables KiCad migrates when it opens the board.
-                let legacy = path.with_extension("pro");
-                match std::fs::read_to_string(&legacy) {
-                    Ok(text) => Some(lf_pcb_io::parse_legacy_project(&text)),
-                    Err(_) => None,
-                }
-            };
+                project_view = Some(project.view());
+            }
+        }
+        // The design settings take their maximum error from the project, as KiCad's do.
+        let file_max_error = board.design_settings.legacy.max_error;
+        if let Some(max_error) = project_view.as_ref().and_then(project_max_error) {
+            board.design_settings.legacy.max_error = max_error;
+        }
         // `BOARD::BuildConnectivity`, as KiCad does when it loads a board: nets spread through
         // copper. The board isn't marked as changed, but the copy the index takes and the round
         // trip below see the new nets, and a save writes them.
@@ -223,9 +235,21 @@ impl Document {
             });
         }
         // The index builds while the round trip below checks the board.
-        let (nets, variables) = index_settings(project.as_ref());
+        let (nets, variables) = index_settings(project_view.as_ref());
         let index = QueryIndex::start(&board, connectivity.flashing(), nets, variables, hook);
+        // The round trip is of the file, whose maximum error a save leaves as it was. A board
+        // file's own net classes, which a save drops from it, aren't lost when they moved into
+        // a project file, which a save writes.
+        let max_error =
+            std::mem::replace(&mut board.design_settings.legacy.max_error, file_max_error);
+        let moved_classes = (board.design_settings.net_settings.legacy_loaded
+            && project_on_disk.is_some())
+        .then(|| std::mem::take(&mut board.design_settings.net_settings));
         let lossy = lossy_reason(&board);
+        board.design_settings.legacy.max_error = max_error;
+        if let Some(classes) = moved_classes {
+            board.design_settings.net_settings = classes;
+        }
         let nets_sent = board.nets.len();
         let zones = stale_zones::top_level_zones(&board);
         Ok(Document {
@@ -233,6 +257,8 @@ impl Document {
             key,
             board,
             project,
+            project_on_disk,
+            project_view,
             history: History::default(),
             dirty: false,
             disk_hash: sha256(&bytes),
@@ -246,6 +272,39 @@ impl Document {
             footprint_texts: FootprintTexts::default(),
             libraries: None,
         })
+    }
+
+    /// The board's project file: the `.kicad_pro` as read and since changed, or KiCad's default
+    /// project when there is none.
+    pub fn project(&self) -> &ProjectFile {
+        &self.project
+    }
+
+    /// What the board reads from its project, when it has a project file (or a legacy `.pro`,
+    /// whose text variables only are read).
+    pub fn project_settings(&self) -> Option<&ProjectSettings> {
+        self.project_view.as_ref()
+    }
+
+    /// Changes the project's settings with `change`, and what the board reads from them. The
+    /// query index isn't rebuilt.
+    pub fn edit_project<R>(&mut self, change: impl FnOnce(&mut serde_json::Value) -> R) -> R {
+        let result = change(self.project.settings_mut());
+        self.project_view = Some(self.project.view());
+        result
+    }
+
+    /// The project file, absolute: the board's path with the `.kicad_pro` extension.
+    pub fn project_path(&self) -> PathBuf {
+        self.path.with_extension("kicad_pro")
+    }
+
+    /// The project file's path relative to the workspace, as [`Document::key`] is the board's.
+    pub fn project_key(&self) -> String {
+        Path::new(&self.key)
+            .with_extension("kicad_pro")
+            .to_string_lossy()
+            .replace('\\', "/")
     }
 
     /// Reads libraries from `libraries` instead of this machine's KiCad configuration.
@@ -279,7 +338,7 @@ impl Document {
                 }
                 return inspector;
             }
-            let (nets, variables) = index_settings(self.project.as_ref());
+            let (nets, variables) = index_settings(self.project_view.as_ref());
             Inspector::with_text_variables(
                 &self.board,
                 self.connectivity.flashing(),
@@ -422,8 +481,13 @@ impl Document {
         self.reload_from(bytes)
     }
 
-    /// Writes the board to its file. See [`crate::Command::Save`].
-    pub fn save(&mut self, force: bool) -> Result<Vec<ReadWarning>, ApiError> {
+    /// Writes the board to its file, and its project file when KiCad's save would write it.
+    /// See [`crate::Command::Save`].
+    ///
+    /// Both files are checked for outside changes before either is written, so a refused save
+    /// writes nothing. The project is written first, then the board, as KiCad's
+    /// `SavePcbFile` writes them.
+    pub fn save(&mut self, force: bool) -> Result<SavedFiles, ApiError> {
         if let Some(reason) = &self.lossy {
             return Err(ApiError::new(
                 ErrorCode::LossySave,
@@ -435,22 +499,31 @@ impl Document {
             WriteError::Lossy { .. } => ApiError::new(ErrorCode::LossySave, e.to_string()),
             _ => ApiError::internal(format!("the board can't be written: {e}")),
         })?;
-        // The file is checked after the board is written out, which takes seconds for a large
-        // board, so an edit made meanwhile is still caught. What is left is the moment between
-        // this check and the rename: an edit landing there is replaced without a conflict.
-        let on_disk = match std::fs::read(&self.path) {
-            Ok(bytes) => Some(sha256(&bytes)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(file_error(&self.path, &e)),
-        };
+        // The files are checked after the board is written out, which takes seconds for a
+        // large board, so an edit made meanwhile is still caught. What is left is the moment
+        // between this check and the rename: an edit landing there is replaced without a
+        // conflict.
+        let on_disk = read_if_present(&self.path)?.map(|bytes| sha256(&bytes));
         if on_disk != Some(self.disk_hash) && !force {
-            return Err(ApiError::new(
-                ErrorCode::SaveConflict,
-                format!(
-                    "{} changed on disk since it was opened or saved; save with force to write over it",
-                    self.path.display()
-                ),
-            ));
+            return Err(self.conflict(&self.path, self.key.clone()));
+        }
+        let project_path = self.project_path();
+        let project_write = self.project_to_write(&project_path)?;
+        if let Some(write) = &project_write
+            && write.on_disk != self.project_on_disk
+            && !force
+        {
+            return Err(self.conflict(&project_path, self.project_key()));
+        }
+
+        if let Some(write) = &project_write {
+            let before = self.project_on_disk.replace(sha256(write.text.as_bytes()));
+            if let Err(e) = write_file(&project_path, &write.text) {
+                self.project_on_disk = before;
+                return Err(file_error(&project_path, &e));
+            }
+            self.project.saved();
+            self.project_view = Some(self.project.view());
         }
         // The hash is the new file's before the rename puts it in place, so a watcher that
         // sees the rename finds the file it expects. A failed write puts the old hash back.
@@ -460,7 +533,59 @@ impl Document {
             return Err(file_error(&self.path, &e));
         }
         self.dirty = false;
-        Ok(self.save_warnings())
+        Ok(SavedFiles {
+            warnings: self.save_warnings(),
+            project_written: project_write.is_some(),
+        })
+    }
+
+    /// What a save writes to the project file, or `None` when it leaves the file alone. As KiCad's
+    /// `JSON_SETTINGS::SaveToFile`: an existing file is written when `flushToStore` finds the
+    /// settings changed and the text differs from the file's bytes. A board with no project
+    /// file gets one once a project setting changes. A file from a newer KiCad is never
+    /// written: a save that would write it is refused.
+    fn project_to_write(&self, path: &Path) -> Result<Option<ProjectWrite>, ApiError> {
+        let project = &self.project;
+        let disk = read_if_present(path)?;
+        let wanted = match &disk {
+            Some(_) if project.is_future_format() => project.changed(),
+            Some(_) => project.needs_write(),
+            None => project.changed(),
+        };
+        if !wanted {
+            return Ok(None);
+        }
+        let text = project.to_text();
+        if disk.as_deref() == Some(text.as_bytes()) {
+            return Ok(None);
+        }
+        if project.is_future_format() {
+            return Err(ApiError {
+                file: Some(self.project_key()),
+                ..ApiError::invalid(format!(
+                    "{} was written by a newer version of KiCad and is read-only; nothing was saved",
+                    self.project_key()
+                ))
+            });
+        }
+        Ok(Some(ProjectWrite {
+            text,
+            on_disk: disk.map(|bytes| sha256(&bytes)),
+        }))
+    }
+
+    /// `save_conflict` about the file at `path`, whose workspace path is `key`.
+    fn conflict(&self, path: &Path, key: String) -> ApiError {
+        ApiError {
+            file: Some(key),
+            ..ApiError::new(
+                ErrorCode::SaveConflict,
+                format!(
+                    "{} changed on disk since it was opened or saved; save with force to write over it",
+                    path.display()
+                ),
+            )
+        }
     }
 
     /// What the writer leaves out of the file on purpose, as KiCad's does: the embedded font
@@ -525,6 +650,81 @@ fn work_of(changes: &[Change]) -> usize {
 /// vme-wren used about 4% more. Edits use them all, which halves the time of an edit to a large
 /// part.
 const LOAD_THREADS: usize = 1;
+
+/// What a save wrote, besides the board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedFiles {
+    /// What the writer left out of the board file on purpose.
+    pub warnings: Vec<ReadWarning>,
+    /// True when the project file was written too.
+    pub project_written: bool,
+}
+
+/// The project text a save writes, and the hash of the file it replaces (`None` when there is
+/// none).
+struct ProjectWrite {
+    text: String,
+    on_disk: Option<[u8; 32]>,
+}
+
+/// A board's project as it was read.
+struct ReadProject {
+    project: ProjectFile,
+    /// The `.kicad_pro`'s hash, when there is one.
+    on_disk: Option<[u8; 32]>,
+    /// What the board reads from it.
+    view: Option<ProjectSettings>,
+}
+
+/// The project of the board at `path`: its `.kicad_pro`, or KiCad's default project with a
+/// legacy `.pro`'s text variables (which KiCad migrates when it opens the board) when there is
+/// no `.kicad_pro`.
+fn read_project(path: &Path) -> Result<ReadProject, ApiError> {
+    let project_path = path.with_extension("kicad_pro");
+    let name = project_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if project_path.is_file() {
+        let bytes = std::fs::read(&project_path).map_err(|e| file_error(&project_path, &e))?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| ApiError::io(format!("{} is not UTF-8 text", project_path.display())))?;
+        let project = ProjectFile::parse(text, &name)
+            .map_err(|e| ApiError::io(format!("can't read {}: {e}", project_path.display())))?;
+        let view = Some(project.view());
+        return Ok(ReadProject {
+            project,
+            on_disk: Some(sha256(&bytes)),
+            view,
+        });
+    }
+    let legacy = std::fs::read_to_string(path.with_extension("pro"))
+        .ok()
+        .map(|text| lf_pcb_io::parse_legacy_project(&text));
+    Ok(ReadProject {
+        project: ProjectFile::new(&name),
+        on_disk: None,
+        view: legacy,
+    })
+}
+
+/// The project's `board.design_settings.rules.max_error`, in internal units.
+fn project_max_error(project: &ProjectSettings) -> Option<i32> {
+    project
+        .design_rules
+        .get("max_error")
+        .and_then(serde_json::Value::as_f64)
+        .map(lf_geom::mm_to_iu)
+}
+
+/// The bytes of the file at `path`, or `None` when there is no file.
+fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, ApiError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(file_error(path, &e)),
+    }
+}
 
 /// The project's net settings and text variables, as the query index takes them.
 fn index_settings(project: Option<&ProjectSettings>) -> (NetSettings, BTreeMap<String, String>) {

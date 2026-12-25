@@ -97,10 +97,12 @@ pub enum Command {
     Undo,
     /// Redo the latest undone change. Errors: `nothing_to_redo`, `revision_mismatch`.
     Redo,
-    /// Write the board to its `.kicad_pcb`. Errors: `save_conflict` (the file changed on disk;
-    /// `force: true` writes over it), `lossy_save` (data would be lost), `io`.
+    /// Write the board to its `.kicad_pcb`, and its `.kicad_pro` when KiCad's save would.
+    /// Errors: `save_conflict` (`file` changed on disk; `force: true` writes over it),
+    /// `lossy_save` (data would be lost), `invalid_argument` (a project from a newer KiCad),
+    /// `io`.
     Save {
-        /// Write over a file that changed on disk.
+        /// Write over files that changed on disk.
         #[serde(default)]
         force: bool,
     },

@@ -332,7 +332,7 @@ pub fn board_info(doc: &Document) -> BoardInfo {
         dirty: doc.dirty,
         lossless_save: doc.lossy.is_none(),
         lossy_reason: doc.lossy.clone(),
-        project_loaded: doc.project.is_some(),
+        project_loaded: doc.project_view.is_some(),
         warnings: doc.warnings.clone(),
     }
 }
@@ -462,7 +462,7 @@ impl Document {
             command @ Command::AddItems { .. } => {
                 let request = AddRequest::of(&command)
                     .ok_or_else(|| ApiError::internal("add_items has no request"))?;
-                let defaults = NewItemDefaults::of(&self.board, self.project.as_ref());
+                let defaults = NewItemDefaults::of(&self.board, self.project_view.as_ref());
                 let StagedAdd {
                     changes,
                     nets_added,
@@ -626,7 +626,7 @@ impl Document {
                 let StagedTrackEdit { changes, skipped } = stage_edit_tracks_and_vias(
                     &self.board,
                     self.inspector(),
-                    self.project.as_ref(),
+                    self.project_view.as_ref(),
                     &command,
                     &at.resolved,
                 )?;
@@ -643,7 +643,7 @@ impl Document {
                 let StagedGraphicEdit { changes, skipped } = stage_edit_text_and_graphics(
                     &self.board,
                     self.inspector(),
-                    self.project.as_ref(),
+                    self.project_view.as_ref(),
                     &command,
                     &at.resolved,
                 )?;
@@ -699,7 +699,7 @@ impl Document {
                 } = stage_change_track_width(
                     &self.board,
                     self.inspector(),
-                    self.project.as_ref(),
+                    self.project_view.as_ref(),
                     &command,
                     &at.resolved,
                 )?;
@@ -812,11 +812,14 @@ impl Document {
                 Ok((to_json(&mutation)?, Some(set)))
             }
             Command::Save { force } => {
-                let warnings = self.save(force)?;
+                let files = self.save(force)?;
                 let saved = Saved {
                     path: self.path.display().to_string(),
+                    project_path: files
+                        .project_written
+                        .then(|| self.project_path().display().to_string()),
                     revision: self.revision(),
-                    warnings,
+                    warnings: files.warnings,
                 };
                 Ok((to_json(&saved)?, None))
             }
@@ -1345,7 +1348,7 @@ impl Document {
             },
             Command::AddItems { .. } => match AddRequest::of(command) {
                 Some(request) => {
-                    let defaults = NewItemDefaults::of(&self.board, self.project.as_ref());
+                    let defaults = NewItemDefaults::of(&self.board, self.project_view.as_ref());
                     stage_add_items(&mut self.board, request, &defaults, &at.resolved)
                         .map(|s| (s.changes, s.nets_added))
                 }
@@ -1373,7 +1376,7 @@ impl Document {
             Command::EditTracksAndVias { .. } => stage_edit_tracks_and_vias(
                 &self.board,
                 self.inspector(),
-                self.project.as_ref(),
+                self.project_view.as_ref(),
                 command,
                 &at.resolved,
             )
@@ -1381,7 +1384,7 @@ impl Document {
             Command::EditTextAndGraphics { .. } => stage_edit_text_and_graphics(
                 &self.board,
                 self.inspector(),
-                self.project.as_ref(),
+                self.project_view.as_ref(),
                 command,
                 &at.resolved,
             )
@@ -1442,7 +1445,7 @@ impl Document {
             Command::ChangeTrackWidth { .. } => stage_change_track_width(
                 &self.board,
                 self.inspector(),
-                self.project.as_ref(),
+                self.project_view.as_ref(),
                 command,
                 &at.resolved,
             )
@@ -1654,7 +1657,7 @@ impl Document {
             unconnected: self.unconnected_engine()?.unconnected_count(),
             aux_origin_mm: at.resolved.to_frame(Vector2I::new(aux.0, aux.1)),
             grid_origin_mm: at.resolved.to_frame(Vector2I::new(grid.0, grid.1)),
-            project_loaded: self.project.is_some(),
+            project_loaded: self.project_view.is_some(),
             frame: at.echo,
         })
     }

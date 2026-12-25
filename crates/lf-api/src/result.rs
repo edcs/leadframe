@@ -711,8 +711,12 @@ pub struct AddItemsResult {
 /// The result of `save`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Saved {
-    /// The file written.
+    /// The board file written.
     pub path: String,
+    /// The project file, when the save wrote it too. Left out when the project was left as it
+    /// was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
     /// The revision that was saved.
     pub revision: u64,
     /// What the save left out of the file on purpose, by kind, in the form `open_board` uses
