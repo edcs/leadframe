@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lf_conformance::manifest::CURRENT_FORMAT_VERSION;
-use lf_conformance::project::{self, ProjectEntry, ProjectSet};
+use lf_conformance::project::{self, ProjectSet};
 use lf_conformance::{Allowlist, Entry, Manifest, drc, oracle};
 use lf_sexpr::Node;
 
@@ -120,7 +120,7 @@ pub fn generate(root: &Path) -> Result<(), String> {
     }
     let out = root.join("corpus/manifest.toml");
     fs::write(&out, manifest.to_toml()?).map_err(|e| format!("writing {out:?}: {e}"))?;
-    let projects = project_set(root, &manifest)?;
+    let projects = ProjectSet::build(root, &manifest)?;
     let out = root.join(project::PROJECTS_TOML);
     fs::write(&out, projects.to_toml()?).map_err(|e| format!("writing {out:?}: {e}"))?;
     let current = manifest.current_format().count();
@@ -133,52 +133,12 @@ pub fn generate(root: &Path) -> Result<(), String> {
         manifest.boards.len(),
         manifest.boards.len() - current
     );
-    println!("projects: {}", projects.projects.len());
+    println!(
+        "projects: {}, boards without one: {}",
+        projects.projects.len(),
+        projects.bare_boards.len()
+    );
     yaml::build_tier2(root)
-}
-
-/// The projects the project oracle resaves: each `.kicad_pro` beside a board of the manifest,
-/// then each one beside a board of the same stem under `corpus/edits`.
-fn project_set(root: &Path, manifest: &Manifest) -> Result<ProjectSet, String> {
-    let mut set = ProjectSet::default();
-    for board in &manifest.boards {
-        if let Some(stem) = board.path.strip_suffix(".kicad_pcb") {
-            let path = format!("{stem}.kicad_pro");
-            if root.join(&path).is_file() {
-                set.projects.push(ProjectEntry { path });
-            }
-        }
-    }
-    let mut files = Vec::new();
-    collect_projects(&root.join("corpus/edits"), &mut files)?;
-    for file in files {
-        if file.with_extension("kicad_pcb").is_file() {
-            let path = file
-                .strip_prefix(root)
-                .map_err(|e| e.to_string())?
-                .to_string_lossy()
-                .replace('\\', "/");
-            set.projects.push(ProjectEntry { path });
-        }
-    }
-    Ok(set)
-}
-
-fn collect_projects(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let mut children: Vec<_> = fs::read_dir(dir)
-        .map_err(|e| format!("reading {dir:?}: {e}"))?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .collect();
-    children.sort();
-    for path in children {
-        if path.is_dir() {
-            collect_projects(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "kicad_pro") {
-            out.push(path);
-        }
-    }
-    Ok(())
 }
 
 pub fn run_oracle(root: &Path) -> Result<(), String> {

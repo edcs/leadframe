@@ -13,9 +13,14 @@
 //! whenever it writes the project: the tree at KiCad's current schema versions, after its
 //! migrations, merged over the file as read. The board is closed again before the next one.
 //!
+//! The set's boards with no project are copied there alone (with a legacy `.pro` beside them if
+//! they have one), opened, and saved in place with `SaveDocument`, which writes a project beside
+//! the board as KiCad's every save of such a board does (`HEADLESS_PCB_CONTEXT::SaveBoard`,
+//! which calls `SaveProjectAs` as `PCB_EDIT_FRAME::SavePcbFile` does with `aChangeProject`).
+//!
 //! The resave is keyed by the SHA-256 of the project's file name, its bytes and its board's
-//! ([`project::project_key`]), and the folder is cleared when the installed KiCad package isn't
-//! the one recorded beside it.
+//! ([`project::project_key`]), or for a board with no project by [`project::bare_board_key`],
+//! and the folder is cleared when the installed KiCad package isn't the one recorded beside it.
 
 use std::fs;
 use std::path::Path;
@@ -50,15 +55,13 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
     if let Some(old) = project::clear_stale(root, &build).map_err(|e| anyhow!(e))? {
         println!("cleared resaves made with {old}, which is no longer the installed KiCad");
     }
-    let mut projects: Vec<String> = ProjectSet::load(root)
-        .map_err(|e| anyhow!(e))?
-        .projects
-        .into_iter()
-        .map(|p| p.path)
-        .collect();
+    let set = ProjectSet::load(root).map_err(|e| anyhow!(e))?;
+    let mut projects: Vec<String> = set.projects.into_iter().map(|p| p.path).collect();
+    let mut bare: Vec<String> = set.bare_boards.into_iter().map(|b| b.path).collect();
     if let Some(only) = &only {
         projects.retain(|p| stem(p) == only);
-        if projects.is_empty() {
+        bare.retain(|b| stem(b) == only);
+        if projects.is_empty() && bare.is_empty() {
             bail!("no project {only:?} in {}", project::PROJECTS_TOML);
         }
     }
@@ -105,14 +108,42 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
             stem(path),
         ) {
             Ok(resaved) => {
-                fs::write(&stored, resaved)
-                    .with_context(|| format!("storing {}", stored.display()))?;
+                write_atomic(&stored, &resaved)?;
                 fs::remove_dir_all(&work).ok();
                 made += 1;
             }
             Err(e) => {
                 failed.push(format!("{path}: {e:#}"));
                 // The server may still hold the board: the next project gets a fresh one.
+                api = None;
+            }
+        }
+    }
+    for path in &bare {
+        let source = root.join(path);
+        let key = project::bare_board_key_of(&source)
+            .with_context(|| format!("reading {}", source.display()))?;
+        let stored = project::cached_path(root, &key);
+        if stored.exists() {
+            cached += 1;
+            continue;
+        }
+        if api.is_none() {
+            api = Some(KicadApi::start_server(
+                None,
+                "project-oracle",
+                Some(&config),
+            )?);
+        }
+        let work = work_root.join(format!("bare-{}", stem(path)));
+        match save_bare(api.as_mut().unwrap(), &work, &source) {
+            Ok(resaved) => {
+                write_atomic(&stored, &resaved)?;
+                fs::remove_dir_all(&work).ok();
+                made += 1;
+            }
+            Err(e) => {
+                failed.push(format!("{path}: {e:#}"));
                 api = None;
             }
         }
@@ -133,10 +164,57 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The file stem of a project's path, which `--only` names it by.
+/// The file stem of a project's or a board's path, which `--only` names it by.
 fn stem(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
-    name.strip_suffix(".kicad_pro").unwrap_or(name)
+    name.strip_suffix(".kicad_pro")
+        .or_else(|| name.strip_suffix(".kicad_pcb"))
+        .unwrap_or(name)
+}
+
+/// Stores a resave under `path` through a temporary file beside it, so a run stopped part way
+/// never leaves a partial resave in the cache.
+fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let tmp = path.with_extension("kicad_pro.tmp");
+    fs::write(&tmp, bytes).with_context(|| format!("storing {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("storing {}", path.display()))
+}
+
+/// Copies the board at `source` (and a legacy `.pro` beside it) to `work`, has KiCad open the
+/// board and save it in place, and returns the project the save wrote beside it.
+fn save_bare(api: &mut KicadApi, work: &Path, source: &Path) -> anyhow::Result<Vec<u8>> {
+    fs::remove_dir_all(work).ok();
+    fs::create_dir_all(work).with_context(|| format!("creating {}", work.display()))?;
+    let name = source
+        .file_name()
+        .with_context(|| format!("{} has no file name", source.display()))?;
+    let board = work.join(name);
+    fs::copy(source, &board).with_context(|| format!("copying {}", source.display()))?;
+    let legacy = source.with_extension("pro");
+    if legacy.is_file() {
+        fs::copy(&legacy, board.with_extension("pro"))?;
+    }
+    let opened = api.request(&json!({
+        "@type": "type.googleapis.com/kiapi.common.commands.OpenDocument",
+        "type": "DOCTYPE_PCB",
+        "path": board.to_string_lossy(),
+    }))?;
+    let document = opened
+        .get("document")
+        .cloned()
+        .context("OpenDocument gave no document")?;
+    let saved = api.request(&json!({
+        "@type": "type.googleapis.com/kiapi.common.commands.SaveDocument",
+        "document": document,
+    }));
+    let closed = api.request(&json!({
+        "@type": "type.googleapis.com/kiapi.common.commands.CloseDocument",
+        "document": document,
+    }));
+    saved?;
+    closed?;
+    let project = board.with_extension("kicad_pro");
+    fs::read(&project).with_context(|| format!("reading KiCad's project {}", project.display()))
 }
 
 /// Copies the project and its board to `work`, has KiCad open the board and save a copy of it
@@ -259,5 +337,6 @@ mod tests {
     fn a_project_is_named_by_its_stem() {
         assert_eq!(stem("corpus/edits/empty-styled.kicad_pro"), "empty-styled");
         assert_eq!(stem("x.kicad_pro"), "x");
+        assert_eq!(stem("corpus/edits/bare.kicad_pcb"), "bare");
     }
 }

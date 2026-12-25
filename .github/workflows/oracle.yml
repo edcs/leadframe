@@ -91,14 +91,15 @@ jobs:
         env:
           LEADFRAME_KICAD_CLI: kicad-cli-nightly
 
-      # KiCad's resaves of the projects in corpus/projects.toml, which the project tests compare
-      # with. Each is stored under the hash of its project's name, the project and its board, so
-      # a cache from other inputs is restored and only the projects it lacks are resaved.
+      # KiCad's resaves of the projects in corpus/projects.toml, and the projects its saves give
+      # the boards listed there without one, which the project tests compare with. Each is stored
+      # under the hash of its file's name and the files it is made from, so a cache from other
+      # inputs is restored and only the projects it lacks are resaved.
       - name: Restore the project oracle's output
         uses: actions/cache@v4
         with:
           path: target/oracle/projects
-          key: oracle-projects-${{ steps.kicad.outputs.rpm }}-${{ hashFiles('corpus/projects.toml', 'vendor/kicad/**/*.kicad_pro', 'corpus/edits/**/*.kicad_pro', 'corpus/edits/**/*.kicad_pcb', '.github/workflows/oracle.yml') }}
+          key: oracle-projects-${{ steps.kicad.outputs.rpm }}-${{ hashFiles('corpus/projects.toml', 'vendor/kicad/**/*.kicad_pro', 'vendor/kicad/**/*.kicad_pcb', 'vendor/kicad/**/*.pro', 'corpus/edits/**/*.kicad_pro', 'corpus/edits/**/*.kicad_pcb', '.github/workflows/oracle.yml') }}
           restore-keys: oracle-projects-${{ steps.kicad.outputs.rpm }}-
 
       # One headless `kicad-cli-nightly api-server` resaves the projects the cache lacks.

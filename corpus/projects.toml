@@ -818,3 +818,525 @@ path = "corpus/edits/text-variable-add/after.kicad_pro"
 
 [[project]]
 path = "corpus/edits/text-variable-add/before.kicad_pro"
+
+[[bare_board]]
+path = "vendor/kicad/demos/multichannel/multichannel_mixer-unrouted.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/bad_triangulation_case.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/c4_motherboard.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/courtyard_via_layers/courtyard_via_layers.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_copper_thieving/copper_thieving.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/invalid/empty_board.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/invalid/single_footprint_disjoint_courtyard.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/invalid/single_footprint_no_courtyard.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/invalid/single_footprint_unclosed_courtyard.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/invalid/two_footprints_one_malformed.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/overlap/empty_board.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/overlap/single_empty_footprint.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/overlap/single_footprint_single_courtyard.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/overlap/two_footprints_bbox_overlap_only.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/overlap/two_footprints_multiple_courtyards_overlap.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/overlap/two_footprints_no_overlap.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/overlap/two_footprints_overlap.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/overlap/two_footprints_overlap_different_sides.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_courtyard/overlap/two_footprints_touching.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/ALoneMicroviaMayBeUnfilled.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/ASecondHopSharingALandingViaIsStillChecked.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/AViaCarriedTwiceIsReportedOnce.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/ClearOfTheViaBelowIsAStaggerNotAStack.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/CoaxialButSeparatedMicroviasAreNotOneStack.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/EveryHopOfAStackMustBeFilled.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/FillFromBoardHonoursTheBoardDefault.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/GeneratorStackIsNotReportedTwice.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/LooseStackedMicroviasReportDepth.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/LooseStackedMicroviasReportNotFilled.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/MicroviaStackDepthRuleIsHonoured.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/OverlappingButOffsetMicroviasAreOneStructure.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/StackNotTilingItsSpanReported.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/StackTooDeepReported.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/TouchingHolesFormAColumn.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/UnfilledInnerHopReported.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/drc_via_stack/ZeroSpanMicroviasDoNotMultiplyViolations.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/embedded_table_rotated_legacy_v10.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/extract_embedded_models/extract_embedded_models.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/groups_load_save_v20231212.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/hatch_thermal_connectivity/hatch_thermal_connectivity.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/ipc2581/control-char-field.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/ipc2581/dielectric-sublayer.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/ipc2581/edgecuts-circles-only.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/ipc2581/filled-silk-circle.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/ipc2581/filled-tented-via.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/ipc2581/netted_unnumbered.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/ipc2581/round_unequal_drill.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/ipc2581/textbox-border.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/ipc2581/thirty-copper-layers.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/ipc2581/user10-content.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/ipc2581/whitespace-text.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue10697.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue10906.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue10916.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue14449.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue14549_2.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue17559.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue17971/issue17971.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue18.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue18203.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue19405_roundrect_teardrop.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue19574.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue20249/dimension.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue20479/WE_IC_LED.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue22318/issue22318.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue22475/issue22475.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue22597/issue22597.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue22751/issue22751.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue22794.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue22798.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue22826/issue22826.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue22983/issue22983.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue23123_minimal.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue23332_min_width/issue23332_min_width.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue23418/testing.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue23418_diffnet/testing.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue23451/3Rs_bv.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue23704/issue23704.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue23790/issue23790.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24089/issue24089.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24175/issue24175.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24177/silk_rule_area.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24241/issue24241.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24643/issue24643.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24649.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24690/soldermask_shape.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24758/issue24758.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24835/issue24835-min.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24924/keepout_self_exclude.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24935/issue24935.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24951/issue24951.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue24974.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue25074/knockout_textbox.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue25089/odb_circle_edge_cases.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue25521_zone_names.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue25580.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue25626/constraints.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue2568.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue25680.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue26055/issue26055.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue26111.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue26293.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue2904.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue4139.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue4257.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue5093.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue5102.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue5313.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue5750.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue6284.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue6443.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue7004.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue7086.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue7241.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/issue832.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/large_circle_teardrop.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/multichannel_nested.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/net_tie_drc.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/net_tie_hole_clearance.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/notched_zones.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/custom_pad_mask_split.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/knockout_textbox_unicode.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/layer_name_collisions.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/net_name_collision.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/npth_pressfit.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/npth_pressfit_slot.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/pad_backdrill.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/pad_margin_shapes.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/pad_roles.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/reverse_backdrill.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/slot_machining.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/variant_field_textvar.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/odbpp/via_in_pad.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/off_center_teardrop.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/oval_teardrop.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/Issue19775_ZoneLayers/LayerEnumerate.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/Issue19775_ZoneLayers/LayerWildcard.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/Issue23125_EmptyZone/EmptyZone.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/Issue23625_CorruptedStackup/corrupted_stackup.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/Issue24133_DuplicatedStackup/duplicated_stackup.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/plugins/kicad_sexpr/ScientificNotation.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/backspace1.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/dp_test.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/drag-walk-optimize-fix-corners.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/drag-walk-optimize.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/pic_programmer.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/shove_same_net_via.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/simple.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/stickhub-extra-via.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/ultrasound.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/pns_regressions/boards/video-v10.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/prettifier/group_and_image.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/prettifier/group_and_image_formatted.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/sliver.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/stacked_pad_clearance/bb-ch340t.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/stonehenge.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/teardrop_arc_anchor.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/teardrop_close_via.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/teardrop_close_via_rotated_pad.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/teardrop_custom_pad_anchor.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/teardrop_elongated_pad.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/teardrop_issue_JPC2.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/teardrop_multi_inside_via.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/teardrop_qfn_thermal_pad_zone.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/teardrop_spike.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/tuning_path_through_pad.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/two_segment_teardrop.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/via_stacks.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/vme-wren.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/zone_filler.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/zone_refill_cascading_islands.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/zone_refill_convergence_limit.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/zone_refill_equal_priority.kicad_pcb"
+
+[[bare_board]]
+path = "vendor/kicad/qa/data/pcbnew/zone_thieving_track_bisection.kicad_pcb"
