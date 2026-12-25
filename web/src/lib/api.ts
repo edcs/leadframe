@@ -4782,6 +4782,10 @@ export type SetupChanged = {
    */
   project?: unknown;
   /**
+   * Whether the board reads its nets' classes (a via's drill) from `net_settings`, as a snapshot says: false for a board with no project file whose project is as it was read, which reads the classes its own file holds, if it is old enough to hold any. Sent with `net_settings`.
+   */
+  project_classes?: boolean | null;
+  /**
    * The text variables the board reads now, as a snapshot gives them: the project's, except for a board with no project file whose project is as it was read, which reads only a legacy `.pro`'s. Left out when the project didn't change.
    */
   text_variables?: Record<string, unknown> | null;

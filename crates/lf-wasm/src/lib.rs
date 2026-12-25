@@ -78,8 +78,10 @@ impl Viewer {
     /// its `text_variables` as a JSON object of strings (`"{}"` when it has none), its
     /// `net_settings` as the `.kicad_pro` object (`"{}"` when it has none) and its `nets`, the
     /// net names in the server's order, as a JSON array. Empty or left out, as from an older
-    /// server, the nets keep the order of the text. The first snapshot fits the view to the
-    /// board. The board's connectivity is built here, to match the server's.
+    /// server, the nets keep the order of the text. `project_classes` says whether the board
+    /// reads its nets' classes from `net_settings`; left out, it does unless its own file
+    /// holds classes. The first snapshot fits the view to the board. The board's connectivity
+    /// is built here, to match the server's.
     pub fn load_snapshot(
         &mut self,
         text: &str,
@@ -87,15 +89,17 @@ impl Viewer {
         text_variables_json: &str,
         net_settings_json: &str,
         nets_json: Option<String>,
+        project_classes: Option<bool>,
     ) -> Result<(), JsValue> {
         let revision = revision_of(revision)?;
         self.replica
-            .load_snapshot(
+            .load_snapshot_with_classes(
                 text,
                 revision,
                 text_variables_json,
                 net_settings_json,
                 nets_json.as_deref().unwrap_or(""),
+                project_classes,
             )
             .map_err(js_error)
     }

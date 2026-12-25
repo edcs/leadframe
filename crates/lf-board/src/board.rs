@@ -204,6 +204,12 @@ impl Board {
         ))));
     }
 
+    /// Takes back the net settings [`Board::set_project_net_settings`] gave, so the board reads
+    /// its nets' classes from its own (legacy) classes again.
+    pub fn clear_project_net_settings(&mut self) {
+        self.project_nets = ProjectNets(None);
+    }
+
     /// The net settings [`Board::set_project_net_settings`] gave, if any.
     pub fn project_net_settings(&self) -> Option<&CompiledNetSettings> {
         self.project_nets.0.as_deref()

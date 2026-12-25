@@ -93,6 +93,13 @@
         "project": {
           "description": "The project's whole settings tree, as the `.kicad_pro` holds it, or KiCad's default project for a board with no project file. Left out when the project didn't change."
         },
+        "project_classes": {
+          "description": "Whether the board reads its nets' classes (a via's drill) from `net_settings`, as a snapshot says: false for a board with no project file whose project is as it was read, which reads the classes its own file holds, if it is old enough to hold any. Sent with `net_settings`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "text_variables": {
           "additionalProperties": {
             "type": "string"

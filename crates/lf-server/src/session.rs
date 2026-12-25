@@ -544,6 +544,7 @@ impl Session {
                 .doc
                 .project_settings()
                 .map_or(&no_net_settings, |p| &p.net_settings),
+            project_classes: self.doc.board.project_net_settings().is_some(),
             nets: self
                 .doc
                 .board
@@ -593,6 +594,9 @@ struct SnapshotFrame<'a> {
     text: &'a str,
     text_variables: &'a std::collections::BTreeMap<String, String>,
     net_settings: &'a NetSettings,
+    /// Whether the board reads its nets' classes from `net_settings`, rather than from its own
+    /// file's.
+    project_classes: bool,
     /// The board's net names, in its order.
     nets: Vec<&'a str>,
 }

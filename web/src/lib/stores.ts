@@ -58,13 +58,15 @@ export type Described = ItemDetail & { net?: string | null };
 
 /** The part of the wasm `Viewer` the app uses. */
 export interface ViewerLike {
-  /** `netsJson` is the server's net names as a JSON array; empty keeps the text's order. */
+  /** `netsJson` is the server's net names as a JSON array; empty keeps the text's order.
+   * `projectClasses` says whether the board reads its nets' classes from the net settings. */
   load_snapshot(
     text: string,
     revision: number,
     textVariablesJson: string,
     netSettingsJson: string,
     netsJson: string,
+    projectClasses?: boolean,
   ): void;
   apply_change_set(json: string): boolean;
   is_stale(): boolean;
@@ -467,6 +469,7 @@ export class BoardStore {
       JSON.stringify(frame.text_variables ?? {}),
       JSON.stringify(frame.net_settings ?? {}),
       frame.nets ? JSON.stringify(frame.nets) : '',
+      frame.project_classes ?? undefined,
     );
     this.board.set(frame.board);
     this.revision.set(frame.revision);

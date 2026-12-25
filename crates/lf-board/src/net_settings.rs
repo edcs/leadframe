@@ -191,7 +191,9 @@ impl NetSettings {
         self.normalize();
     }
 
-    /// `SetNetclass`: adds a class, or replaces the one of that name.
+    /// `SetNetclass`: adds a class, or replaces the one of that name. A class named `Default`
+    /// replaces the default class, where KiCad's `SetNetclass` would add a second class of that
+    /// name beside it.
     pub fn set_net_class(&mut self, class: NetClass) {
         if class.is_default() {
             self.set_default_netclass(class);

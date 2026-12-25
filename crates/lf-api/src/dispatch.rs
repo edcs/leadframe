@@ -1330,6 +1330,7 @@ impl Document {
                     text_variables: project.then_some(text_variables),
                     net_settings: project
                         .then(|| serde_json::to_value(&net_settings).unwrap_or_default()),
+                    project_classes: project.then_some(self.project_view.is_some()),
                 }
             }),
         };

@@ -2514,3 +2514,88 @@ fn an_unreadable_setup_makes_the_replica_stale() {
     assert!(replica.is_stale());
     assert_eq!(replica.board().setup(), before);
 }
+
+/// A board with its own net classes, as only an old file has, and a via with no drill of its
+/// own on a net of the `Wide` class, with a track to it.
+const LEGACY_CLASSES_BOARD: &str = "(kicad_pcb (version 20260206) (generator \"pcbnew\") \
+    (generator_version \"10.0\") (general (thickness 1.6)) (paper \"A4\")
+    (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+    (net_class \"Default\" \"\" (via_dia 0.8) (via_drill 0.4))
+    (net_class \"Wide\" \"wide\" (clearance 0.3) (via_dia 1.6) (via_drill 1.0) (add_net \"POWER\"))
+    (via (at 10 10) (size 1.6) (layers \"F.Cu\" \"B.Cu\") (net \"POWER\")
+      (uuid \"00000000-0000-4000-8000-000000000001\"))
+    (segment (start 10 10) (end 20 10) (width 0.25) (layer \"F.Cu\") (net \"POWER\")
+      (uuid \"00000000-0000-4000-8000-000000000002\")))";
+
+/// The snapshot the server sends: its text, the net settings the board reads from the project,
+/// whether it reads its classes from them, and its nets.
+fn snapshot_with_classes(doc: &Document, replica: &mut Replica) {
+    let (text, nets) = snapshot_of(&doc.board);
+    let (variables, net_settings) = project_of(doc);
+    replica
+        .load_snapshot_with_classes(
+            &text,
+            doc.revision(),
+            &variables,
+            &net_settings,
+            &nets,
+            Some(doc.board.project_net_settings().is_some()),
+        )
+        .unwrap();
+}
+
+/// On an old board with classes of its own and no project file, the replica reads its nets'
+/// classes from where the server's board does: its own file's until a class changes, the
+/// project's after, and its own again after the undo. A via with no drill of its own has the
+/// server's drill throughout.
+#[test]
+fn the_replica_reads_an_old_boards_classes_where_the_server_does() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replica-legacy-classes");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("legacy.kicad_pcb"), LEGACY_CLASSES_BOARD).unwrap();
+    let mut pair = Pair::open(dir.to_str().unwrap(), "legacy.kicad_pcb");
+    snapshot_with_classes(&pair.ws.documents()[0], &mut pair.replica);
+    let drill = |board: &lf_board::Board| {
+        lf_board::effective_shape::net_class_drills(board, Some("POWER")).0
+    };
+    let agree = |pair: &Pair, what: &str, mm: f64| {
+        let server = &pair.doc().board;
+        assert_eq!(
+            pair.replica.board().project_net_settings().is_some(),
+            server.project_net_settings().is_some(),
+            "{what}: where the classes come from"
+        );
+        assert_eq!(drill(server), Some((mm * 1e6).round() as i32), "{what}");
+        assert_eq!(
+            drill(pair.replica.board()),
+            drill(server),
+            "{what}: the drill"
+        );
+        pair.assert_agree(what);
+    };
+    agree(&pair, "the snapshot", 1.0);
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "net_classes",
+        "fields": {
+            "classes": [{"name": "Big", "via_hole": 0.9}, {"name": "Wide"}, {"name": "Default"}],
+            "patterns": [{"pattern": "POWER", "net_class": "Big"}]
+        }
+    }))
+    .unwrap();
+    pair.edit(command).expect("the class change is taken");
+    agree(&pair, "after the change", 0.9);
+    // A snapshot of the changed board reads the project's classes too.
+    let mut fresh = Replica::new((800.0, 600.0));
+    snapshot_with_classes(pair.doc(), &mut fresh);
+    assert_eq!(
+        drill(fresh.board()),
+        drill(&pair.doc().board),
+        "a new snapshot"
+    );
+    pair.assert_agrees_with(&fresh, "a new snapshot");
+    pair.edit(Command::Undo).expect("the undo is taken");
+    agree(&pair, "after the undo", 1.0);
+    pair.edit(Command::Redo).expect("the redo is taken");
+    agree(&pair, "after the redo", 0.9);
+}

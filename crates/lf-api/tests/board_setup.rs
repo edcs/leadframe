@@ -734,3 +734,56 @@ fn a_clearance_change_leaves_the_zones_near_its_nets_stale() {
     let stale = &ws.documents()[0].stale_zones;
     assert!(ht.iter().all(|z| stale.contains(z)), "{stale:?}");
 }
+
+/// An old board with net classes of its own and no project file, opened.
+fn legacy_opened(name: &str) -> Workspace {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-board-setup")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("legacy.kicad_pcb"), LEGACY_BOARD).unwrap();
+    let mut ws = Workspace::new(&dir);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "legacy.kicad_pcb"}),
+    );
+    ws
+}
+
+/// A board with its own net classes, as only an old file has, and a via with no drill of its
+/// own on a net of the `Wide` class.
+const LEGACY_BOARD: &str = "(kicad_pcb (version 20260206) (generator \"pcbnew\") \
+    (generator_version \"10.0\") (general (thickness 1.6)) (paper \"A4\")
+    (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+    (net_class \"Default\" \"\" (via_dia 0.8) (via_drill 0.4))
+    (net_class \"Wide\" \"wide\" (clearance 0.3) (via_dia 1.6) (via_drill 1.0) (add_net \"POWER\"))
+    (via (at 10 10) (size 1.6) (layers \"F.Cu\" \"B.Cu\") (net \"POWER\")
+      (uuid \"00000000-0000-4000-8000-000000000001\")))";
+
+/// Undoing a class change on a board with no project file gives the board its own classes
+/// back: a via's drill and the net's classes are as they were opened.
+#[test]
+fn undoing_a_class_change_on_a_board_without_a_project_restores_its_own_classes() {
+    let mut ws = legacy_opened("legacy_undo");
+    let via = "00000000-0000-4000-8000-000000000001";
+    let classes = |ws: &mut Workspace| net_entry(ws, "POWER")["classes"].clone();
+    let opened = classes(&mut ws);
+    assert_eq!(property(&mut ws, via, "Hole"), "1");
+    set_net_classes(
+        &mut ws,
+        json!({
+            "classes": [{"name": "Big", "via_hole": 0.9}, {"name": "Wide"}, {"name": "Default"}],
+            "patterns": [{"pattern": "POWER", "net_class": "Big"}]
+        }),
+    )
+    .unwrap();
+    assert_eq!(property(&mut ws, via, "Hole"), "0.9");
+    assert!(classes(&mut ws).as_array().unwrap().contains(&json!("Big")));
+    ok(&mut ws, json!({"command": "undo"}));
+    assert!(ws.documents()[0].board.project_net_settings().is_none());
+    assert_eq!(property(&mut ws, via, "Hole"), "1");
+    assert_eq!(classes(&mut ws), opened);
+    ok(&mut ws, json!({"command": "redo"}));
+    assert_eq!(property(&mut ws, via, "Hole"), "0.9");
+}

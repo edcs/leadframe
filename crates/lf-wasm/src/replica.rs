@@ -73,6 +73,10 @@ pub struct SetupChanged {
     pub text_variables: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub net_settings: Option<serde_json::Value>,
+    /// Whether the board reads its nets' classes from `net_settings`. Left out, as by an older
+    /// server, the board does unless its own file holds classes.
+    #[serde(default)]
+    pub project_classes: Option<bool>,
 }
 
 /// One changed top-level item.
@@ -128,6 +132,9 @@ pub struct Replica {
     revision: u64,
     text_variables: BTreeMap<String, String>,
     net_settings: NetSettings,
+    /// Whether the server's board reads its nets' classes from the project's net settings,
+    /// as the server last said; `None` when it didn't say.
+    project_classes: Option<bool>,
     camera: Camera,
     viewport: (f64, f64),
     /// Canvas (device) pixels per CSS pixel.
@@ -198,6 +205,7 @@ impl Replica {
             revision: 0,
             text_variables: BTreeMap::new(),
             net_settings: NetSettings::default(),
+            project_classes: None,
             camera: Camera::default(),
             viewport: (size.0.max(1.0), size.1.max(1.0)),
             pixel_ratio: 1.0,
@@ -417,6 +425,21 @@ impl Replica {
         net_settings: &str,
         nets: &str,
     ) -> Result<(), String> {
+        self.load_snapshot_with_classes(text, revision, text_variables, net_settings, nets, None)
+    }
+
+    /// As [`Replica::load_snapshot`], with the snapshot's `project_classes`: whether the
+    /// server's board reads its nets' classes from `net_settings`. `None`, as from an older
+    /// server, takes them from there unless the board's own file holds classes.
+    pub fn load_snapshot_with_classes(
+        &mut self,
+        text: &str,
+        revision: u64,
+        text_variables: &str,
+        net_settings: &str,
+        nets: &str,
+        project_classes: Option<bool>,
+    ) -> Result<(), String> {
         let variables = parse_variables(text_variables)?;
         let net_settings = parse_net_settings(net_settings)?;
         let nets = parse_nets(nets)?;
@@ -424,7 +447,7 @@ impl Replica {
         if let Some(names) = nets {
             put_nets_in_order(&mut board, &names);
         }
-        give_net_settings(&mut board, &net_settings);
+        give_net_settings(&mut board, &net_settings, project_classes);
         // The server's nets have spread already, so the engine is built, not loaded.
         self.connectivity = Connectivity::build(&board);
         // The scene draws a pad's or via's copper where the engine has it.
@@ -439,6 +462,7 @@ impl Replica {
         self.board = board;
         self.text_variables = variables;
         self.net_settings = net_settings;
+        self.project_classes = project_classes;
         // Build the pick index now, so the first click doesn't wait for it.
         self.scene
             .inspector_mut(&self.board)
@@ -603,9 +627,10 @@ impl Replica {
         let project_changed = project.is_some();
         let mut drills = false;
         if let Some((variables, net_settings)) = project {
+            let project_classes = change_set.setup.as_ref().and_then(|s| s.project_classes);
             self.text_variables = variables;
-            if net_settings != self.net_settings {
-                give_net_settings(&mut self.board, &net_settings);
+            if net_settings != self.net_settings || project_classes != self.project_classes {
+                give_net_settings(&mut self.board, &net_settings, project_classes);
                 // A via without a drill of its own takes its net class's.
                 drills = self
                     .board
@@ -613,6 +638,7 @@ impl Replica {
                     .any(|(_, item)| matches!(item, BoardItem::Via(via) if via.drill() <= 0));
             }
             self.net_settings = net_settings;
+            self.project_classes = project_classes;
         }
         if old_setup.is_some() || drills {
             // The board's setup changed what everything is drawn and joined with: the engine and
@@ -1198,12 +1224,15 @@ fn project_settings(
     Ok((variables, net_settings))
 }
 
-/// Gives the board the project's net settings, as the server's board has them, so a via
-/// without a drill of its own takes its net class's. A board that carries its own classes
-/// (an old board with no project) reads those instead, as the server's does.
-fn give_net_settings(board: &mut Board, net_settings: &NetSettings) {
-    if !board.design_settings.net_settings.legacy_loaded {
+/// Gives the board the project's net settings when the server's board reads its nets'
+/// classes from them, so a via without a drill of its own takes its net class's; otherwise
+/// the board reads the classes its own file holds, as the server's does. With no word from
+/// the server, a board that carries its own classes (an old board) reads those.
+fn give_net_settings(board: &mut Board, net_settings: &NetSettings, project: Option<bool>) {
+    if project.unwrap_or(!board.design_settings.net_settings.legacy_loaded) {
         board.set_project_net_settings(net_settings.clone());
+    } else {
+        board.clear_project_net_settings();
     }
 }
 

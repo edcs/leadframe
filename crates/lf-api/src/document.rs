@@ -343,11 +343,15 @@ impl Document {
         // When the net classes change, everything that reads a net's class follows: a via
         // without a drill of its own, which changes what copper joins, and the fills of zones
         // near copper whose clearance changed.
-        let classes_changed = self.project_view.is_some()
-            && self
+        // A board whose project is as it was read, with no project file, reads its own classes
+        // again: an undo back to that takes the project's classes off the board.
+        let classes_changed = match &self.project_view {
+            Some(_) => self
                 .board
                 .project_net_settings()
-                .is_none_or(|old| old.settings() != &nets);
+                .is_none_or(|old| old.settings() != &nets),
+            None => self.board.project_net_settings().is_some(),
+        };
         let mut drills = false;
         if classes_changed {
             let old = self
@@ -355,7 +359,11 @@ impl Document {
                 .project_net_settings()
                 .cloned()
                 .unwrap_or_else(|| CompiledNetSettings::new(board_net_settings(&self.board)));
-            self.board.set_project_net_settings(nets.clone());
+            if self.project_view.is_some() {
+                self.board.set_project_net_settings(nets.clone());
+            } else {
+                self.board.clear_project_net_settings();
+            }
             drills = self
                 .board
                 .items()
@@ -400,8 +408,13 @@ impl Document {
     /// near copper of a net whose clearance changed, and those of that net, as an edit of that
     /// copper would.
     fn mark_clearance_changes(&mut self, old: &CompiledNetSettings) {
-        let Some(new) = self.board.project_net_settings() else {
-            return;
+        let own;
+        let new = match self.board.project_net_settings() {
+            Some(new) => new,
+            None => {
+                own = CompiledNetSettings::new(board_net_settings(&self.board));
+                &own
+            }
         };
         let mut nets: HashMap<&str, bool> = HashMap::new();
         let changes: Vec<Change> = self

@@ -834,6 +834,12 @@ pub struct SetupChanged {
     /// is as it was read. Left out when the project didn't change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub net_settings: Option<serde_json::Value>,
+    /// Whether the board reads its nets' classes (a via's drill) from `net_settings`, as a
+    /// snapshot says: false for a board with no project file whose project is as it was read,
+    /// which reads the classes its own file holds, if it is old enough to hold any. Sent with
+    /// `net_settings`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_classes: Option<bool>,
 }
 
 /// The result of `get_board_setup`: one page of Board Setup.
