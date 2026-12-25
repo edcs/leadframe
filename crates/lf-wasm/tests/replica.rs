@@ -2617,6 +2617,62 @@ fn replica_reads_old_classes(name: &str, pro: Option<&str>) {
     agree(&pair, "after the redo", 0.9);
 }
 
+/// A drill chart that lists vias with no drill of their own at their class's hole: after a
+/// class change, its undo and its redo, the replica holds the chart the server rebuilt with
+/// the classes its board then has.
+#[test]
+fn the_replica_follows_a_drill_chart_through_a_class_change() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replica-drill-chart-classes");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/qa/data/pcbnew");
+    let text = std::fs::read_to_string(data.join("api_kitchen_sink.kicad_pcb")).unwrap();
+    std::fs::write(
+        dir.join("sink.kicad_pcb"),
+        text.replace("(size 0.6)\n\t\t(drill 0.3)", "(size 0.6)"),
+    )
+    .unwrap();
+    std::fs::copy(
+        data.join("api_kitchen_sink.kicad_pro"),
+        dir.join("sink.kicad_pro"),
+    )
+    .unwrap();
+    let mut pair = Pair::open(dir.to_str().unwrap(), "sink.kicad_pcb");
+    snapshot_with_classes(&pair.ws.documents()[0], &mut pair.replica);
+    let chart = |board: &lf_board::Board| {
+        board
+            .items()
+            .find_map(|(_, item)| match item {
+                BoardItem::DrillChart(chart) => Some(
+                    chart
+                        .table
+                        .cells
+                        .iter()
+                        .map(|c| c.text_box.text.text.clone())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .expect("a drill chart")
+    };
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "net_classes",
+        "fields": {"classes": [{"name": "Default", "via_hole": 0.45}]}
+    }))
+    .unwrap();
+    for (step, listed) in [
+        (command, true),
+        (Command::Undo, false),
+        (Command::Redo, true),
+    ] {
+        pair.edit(step).expect("the step is taken");
+        let server = chart(&pair.doc().board);
+        assert_eq!(server.iter().any(|c| c == "0.45 mm"), listed, "{server:?}");
+        assert_eq!(chart(pair.replica.board()), server, "the replica's chart");
+        pair.assert_agree("drill chart");
+    }
+}
+
 /// The formatting page's dash and gap ratios are the board's: after the change, its undo and
 /// its redo, the replica's board has the server's.
 #[test]

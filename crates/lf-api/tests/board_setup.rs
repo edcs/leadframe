@@ -803,6 +803,69 @@ fn an_old_board_with_a_legacy_pro_reads_its_own_classes() {
     assert_eq!(tree["text_variables"], json!({"BOARD": "Mine"}));
 }
 
+/// The kitchen sink with its vias' drills taken out, so each takes its class's, opened.
+fn kitchen_sink_with_class_drills(name: &str) -> Workspace {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/kicad/qa/data/pcbnew");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/lf-api-board-setup")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = std::fs::read_to_string(data.join("api_kitchen_sink.kicad_pcb")).unwrap();
+    let text = text.replace("(size 0.6)\n\t\t(drill 0.3)", "(size 0.6)");
+    assert!(
+        !text.contains("(size 0.6)\n\t\t(drill"),
+        "every via loses its drill"
+    );
+    std::fs::write(dir.join("sink.kicad_pcb"), text).unwrap();
+    std::fs::copy(
+        data.join("api_kitchen_sink.kicad_pro"),
+        dir.join("sink.kicad_pro"),
+    )
+    .unwrap();
+    let mut ws = Workspace::new(&dir);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "sink.kicad_pcb"}),
+    );
+    ws
+}
+
+/// The texts of the board's drill chart's cells.
+fn drill_chart_cells(ws: &Workspace) -> Vec<String> {
+    ws.documents()[0]
+        .board
+        .items()
+        .find_map(|(_, item)| match item {
+            lf_board::BoardItem::DrillChart(chart) => Some(
+                chart
+                    .table
+                    .cells
+                    .iter()
+                    .map(|c| c.text_box.text.text.clone())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .expect("a drill chart")
+}
+
+/// A drill chart lists a via with no drill of its own at its class's hole: after a class
+/// change, its undo and its redo, the chart is rebuilt with the classes the board then has.
+#[test]
+fn a_drill_chart_follows_a_class_change_and_its_undo() {
+    let mut ws = kitchen_sink_with_class_drills("drill_chart_classes");
+    let classes = |hole: f64| json!({"classes": [{"name": "Default", "via_hole": hole}]});
+    let lists = |ws: &Workspace, hole: &str| drill_chart_cells(ws).iter().any(|c| c == hole);
+    set_net_classes(&mut ws, classes(0.45)).unwrap();
+    assert!(lists(&ws, "0.45 mm"), "{:?}", drill_chart_cells(&ws));
+    ok(&mut ws, json!({"command": "undo"}));
+    assert!(!lists(&ws, "0.45 mm"), "{:?}", drill_chart_cells(&ws));
+    assert!(lists(&ws, "0.30 mm"), "{:?}", drill_chart_cells(&ws));
+    ok(&mut ws, json!({"command": "redo"}));
+    assert!(lists(&ws, "0.45 mm"), "{:?}", drill_chart_cells(&ws));
+}
+
 /// Undoing a class change on a board with no project file gives the board its own classes
 /// back: a via's drill and the net's classes are as they were opened.
 #[test]

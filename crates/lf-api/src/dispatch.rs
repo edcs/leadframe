@@ -882,13 +882,15 @@ impl Document {
                         "there is nothing to undo",
                     ));
                 }
-                let applied = self.history.undo(&mut self.board).ok_or_else(|| {
+                let mut applied = self.history.undo(&mut self.board).ok_or_else(|| {
                     ApiError::internal("the board no longer matches its history; nothing undone")
                 })?;
                 self.dirty = true;
-                let ids = self.follow_recorded(&applied.changes);
-                if let Some(setup) = &applied.setup {
-                    self.follow_setup(setup);
+                let mut ids = self.follow_recorded(&applied.changes);
+                if let Some(setup) = applied.setup.clone() {
+                    self.follow_setup(&setup);
+                    let rebuilt = self.refresh_after_setup(&setup, Some(&mut applied));
+                    extend_unique(&mut ids, rebuilt);
                 }
                 let nets = NetListChange {
                     added: self.new_nets(&applied.nets_removed),
@@ -927,9 +929,18 @@ impl Document {
                             c.setup.clone(),
                         )
                     });
-                let ids = self.follow_recorded(&applied);
+                let mut ids = self.follow_recorded(&applied);
+                let mut applied = applied;
                 if let Some(setup) = &staged {
                     self.follow_setup(setup);
+                    let rebuilt = self.refresh_after_setup(setup, None);
+                    if !rebuilt.is_empty() {
+                        extend_unique(&mut ids, rebuilt);
+                        applied = self
+                            .history
+                            .latest()
+                            .map_or_else(Vec::new, |c| c.changes.clone());
+                    }
                 }
                 let nets = NetListChange {
                     added: self.new_nets(&removed),
@@ -1274,8 +1285,17 @@ impl Document {
                 c.setup.clone(),
             )
         });
+        let mut applied = applied;
         if let Some(setup) = &staged {
             self.follow_setup(setup);
+            let rebuilt = self.refresh_after_setup(setup, None);
+            if !rebuilt.is_empty() {
+                extend_unique(&mut ids, rebuilt);
+                applied = self
+                    .history
+                    .latest()
+                    .map_or_else(Vec::new, |c| c.changes.clone());
+            }
         }
         let nets = NetListChange {
             added: self.new_nets(&removed),
@@ -1284,6 +1304,25 @@ impl Document {
         };
         let (mutation, set) = self.changed(&applied, &ids, nets, staged.as_ref(), origin, at)?;
         Ok((mutation, Some(set)))
+    }
+
+    /// After a step whose setup changed the project, which the board takes only in
+    /// [`Document::follow_setup`], after the step's own table refresh: rebuilds the generated
+    /// tables again, as they read the project's net classes, and folds what changed into the
+    /// step (`inverse`, for an undo, or else the latest commit). Gives the rebuilt tables' IDs.
+    fn refresh_after_setup(
+        &mut self,
+        setup: &SetupChange,
+        inverse: Option<&mut Commit>,
+    ) -> Vec<ItemId> {
+        if setup.project.is_none() {
+            return Vec::new();
+        }
+        let rebuilt = match inverse {
+            Some(inverse) => self.history.refresh_undone(&mut self.board, inverse),
+            None => self.history.refresh_latest(&mut self.board),
+        };
+        rebuilt.iter().map(|c| c.id).collect()
     }
 
     /// The items the latest commit changed that now touch copper of another net, with what
@@ -2095,6 +2134,15 @@ fn came_or_went(before: &Footprint, after: &Footprint) -> Vec<ItemId> {
 /// that a footprint whose change only added or removed children, every value of its own the
 /// same, stands for those children instead of for every pad it has. The engine follows such
 /// a footprint whole after all when its pads' order needs it.
+/// Adds the IDs of `more` that `ids` lacks.
+fn extend_unique(ids: &mut Vec<ItemId>, more: Vec<ItemId>) {
+    for id in more {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+}
+
 fn followed_ids(changes: &[Change]) -> Vec<ItemId> {
     let mut ids = Vec::with_capacity(changes.len());
     for change in changes {
