@@ -1072,15 +1072,21 @@ impl Inspector {
     /// measured again, with their footprints; the rest of the index and the net settings stay.
     pub fn set_text_variables(&mut self, board: &Board, variables: BTreeMap<String, String>) {
         if variables != self.variables {
-            self.variables = variables;
-            let ids: Vec<ItemId> = self
-                .entries
-                .iter()
-                .filter(|(_, e)| matches!(e.kind, "text" | "field" | "dimension"))
-                .map(|(id, _)| *id)
-                .collect();
-            self.reindex(board, &ids);
+            self.remeasure_text(board, variables);
         }
+    }
+
+    /// [`Inspector::set_text_variables`], measuring the text again even when the variables are
+    /// the same, as after a change to the board's properties, which text reads too.
+    pub fn remeasure_text(&mut self, board: &Board, variables: BTreeMap<String, String>) {
+        self.variables = variables;
+        let ids: Vec<ItemId> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| matches!(e.kind, "text" | "field" | "dimension"))
+            .map(|(id, _)| *id)
+            .collect();
+        self.reindex(board, &ids);
     }
 
     /// The project's text variables.

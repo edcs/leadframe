@@ -689,6 +689,16 @@ export type BatchStep = {
    * Take the scale from the library. Default false to update, true to change.
    */
   reset_transform?: boolean | null;
+} | {
+  command: "set_board_setup";
+  /**
+   * The fields to set, by name.
+   */
+  fields: unknown;
+  /**
+   * The page, such as `text_variables`.
+   */
+  page: string;
 };
 
 /**
@@ -755,6 +765,20 @@ export type BoardOutlineCommand = {
    * How far a flattened arc or curve may stray from the true one, in millimetres. Default 0.005.
    */
   tolerance_mm?: number | null;
+};
+
+/**
+ * The result of `get_board_setup`: one page of Board Setup.
+ */
+export type BoardSetupPage = {
+  /**
+   * The page's fields, by the panel's labels in snake case.
+   */
+  fields: unknown;
+  /**
+   * The page's name, as the command gave it.
+   */
+  page: string;
 };
 
 /**
@@ -855,6 +879,10 @@ export type ChangeSet = {
    * The board's revision after the change.
    */
   revision: number;
+  /**
+   * The change to the board's setup and the project's settings, as `set_board_setup` and its undo make. Left out when the change made none.
+   */
+  setup?: SetupChanged | null;
 };
 
 /**
@@ -1051,7 +1079,7 @@ export type CleanupTracksAndViasResult = {
 /**
  * Any command, as its own schema describes it.
  */
-export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetLibraryTableCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
+export type Command = AddItemsCommand | AlignItemsCommand | BatchCommand | BoardOutlineCommand | BoardSummaryCommand | ChangeTrackLayerCommand | ChangeTrackWidthCommand | CleanupTracksAndViasCommand | CopyItemsCommand | DeleteItemsCommand | DeleteNetCommand | DescribePropertiesCommand | DistributeItemsCommand | DuplicateItemsCommand | EditTextAndGraphicsCommand | EditTracksAndViasCommand | ExchangeFootprintsCommand | FindItemsCommand | FlipItemsCommand | GetBoardSetupCommand | GetItemCommand | GetLibraryFootprintCommand | GroupItemsCommand | JustifyTextCommand | ListConnectedCommand | ListFootprintsCommand | ListLibrariesCommand | ListNetsCommand | ListOpenCommand | ListUnconnectedCommand | MeasureCommand | MirrorItemsCommand | MoveFootprintCommand | MoveGroupCommand | MoveItemsCommand | MoveItemsToCommand | OpenBoardCommand | PasteCommand | PlaceFootprintCommand | PositionRelativeCommand | RedoCommand | RemoveUnusedPadsCommand | RenameNetCommand | RenderPngCommand | RotateFootprintCommand | RotateItemsCommand | SaveCommand | SearchFootprintsCommand | SetBoardSetupCommand | SetLibraryTableCommand | SetPropertiesCommand | SwapPadNetsCommand | SwapPositionsCommand | UndoCommand | UngroupCommand;
 
 /**
  * An item that copper joins to the one asked about.
@@ -2246,6 +2274,22 @@ export type Envelope = ({
    * The row's fields: for `add`, the new row's (`uri` required); for `change`, those to set. Not given for `remove`.
    */
   row?: LibraryTableRow | null;
+} | {
+  command: "get_board_setup";
+  /**
+   * The page, such as `text_variables`.
+   */
+  page: string;
+} | {
+  command: "set_board_setup";
+  /**
+   * The fields to set, by name.
+   */
+  fields: unknown;
+  /**
+   * The page, such as `text_variables`.
+   */
+  page: string;
 }) & {
   /**
    * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
@@ -2771,6 +2815,25 @@ export type Geometry = {
   type: "barcode";
 } | {
   type: "none";
+};
+
+/**
+ * Read one page of Board Setup, by KiCad's page title in snake case: `text_variables`. Gives `fields`, by the panel's labels in snake case. Pages that hold design rules, zones, teardrops, length tuning or embedded files aren't edited yet and are refused, naming what they wait for. Changes nothing. Errors: `invalid_argument` (a page that isn't there or isn't edited yet).
+ */
+export type GetBoardSetupCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "get_board_setup";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The page, such as `text_variables`.
+   */
+  page: string;
 };
 
 /**
@@ -4572,6 +4635,29 @@ export type SearchFootprintsCommand = {
 };
 
 /**
+ * Change one page of Board Setup, as its OK button does. `fields` is a partial map of the page's fields: those left out keep their values, and a grid (such as `variables`) given replaces the whole list. The panel's own checks apply, with KiCad's messages. One revision and one undo step, unlike KiCad, and it can go in a batch. Gives `removed`, the items the change removed. Errors: `invalid_argument` (a check, a field the page hasn't got, or a page that isn't there or isn't edited yet), `revision_mismatch`.
+ */
+export type SetBoardSetupCommand = {
+  /**
+   * The board's handle, as `open_board` or `list_open` gives it. Left out, the command goes to the only open board.
+   */
+  board?: string | null;
+  command: "set_board_setup";
+  /**
+   * The revision the board must be at, or the command is refused with `revision_mismatch` and changes nothing.
+   */
+  expected_revision?: number | null;
+  /**
+   * The fields to set, by name.
+   */
+  fields: unknown;
+  /**
+   * The page, such as `text_variables`.
+   */
+  page: string;
+};
+
+/**
  * Add, change or remove a row of a footprint library table, as KiCad's Manage Footprint Libraries dialog does, and write the table in KiCad's format. The project table is the `fp-lib-table` beside the board, made if missing; `global: true` edits the global table in KiCad's settings directory instead. Only the table's own rows are edited: a `Table` row is one row, whatever table it names. `add` needs `row.uri`, takes `type` `KiCad` by default and appends the row unless `position` is given; `change` finds the row by `name` and sets the fields given, a rename included, and moves it to `position` if given; `remove` drops it. KiCad's checks on nicknames and URIs apply. The file is written at once: it isn't a board edit, has no undo and can't go in a batch. Gives the libraries as `list_libraries` does, after the change. Errors: `invalid_argument` (a check, or no settings directory for `global`), `not_found` (no row `name` in the table), `io`.
  */
 export type SetLibraryTableCommand = {
@@ -4669,6 +4755,38 @@ export type SetPropertiesResult = {
    * Each property an item doesn't have, by item.
    */
   skipped: Skipped[];
+};
+
+/**
+ * What a change set says of a change to Board Setup: each part it changed, as it is now.
+ */
+export type SetupChanged = {
+  /**
+   * The board's header sections (general, paper, title block, layers, setup, properties and variants) in replica text: a `kicad_pcb` with no items. A client takes its layers, design settings and properties. Left out when the board's setup didn't change.
+   */
+  board?: string | null;
+  /**
+   * The project's whole settings tree, as the `.kicad_pro` holds it. A client takes its `text_variables` and `net_settings`. Left out when the project didn't change.
+   */
+  project?: unknown;
+};
+
+/**
+ * The result of `set_board_setup`.
+ */
+export type SetupMutation = {
+  /**
+   * The top-level items the change changed or removed.
+   */
+  changed: ItemSummary[];
+  /**
+   * The UUIDs of the items the change removed, as dropping a layer removes the items on it. Empty for a page that removes nothing.
+   */
+  removed: string[];
+  /**
+   * The board's revision afterwards. A call that changes nothing leaves it as it was.
+   */
+  revision: number;
 };
 
 /**

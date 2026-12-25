@@ -1,12 +1,11 @@
 # Board Setup's Text Variables page gains `REV` = `A` on the styled empty board, whose project
 # is a short version 3 file. KiCad's API sets the variable (`SetTextVariables`, which saves the
 # project at once), then the board is saved in place, and the pair keeps the project KiCad
-# writes: its whole tree at the current schema versions. The Leadframe side waits for
-# `set_board_setup`.
+# writes: its whole tree at the current schema versions. Leadframe sets it on Board Setup's
+# Text Variables page.
 source = "corpus/edits/empty-styled.kicad_pcb"
 kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
 compare = "project"
-pending = "set_board_setup"
 new_ids = "none"
 
 [[kicad]]
@@ -14,3 +13,8 @@ new_ids = "none"
 document = { type = "DOCTYPE_PROJECT" }
 variables = { variables = { REV = "A" } }
 merge_mode = "MMM_MERGE"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "text_variables"
+fields = { variables = [{ name = "REV", value = "A" }] }

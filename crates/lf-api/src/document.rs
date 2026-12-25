@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 
 use lf_board::net_settings::NetSettings;
 use lf_board::{Board, BoardChild, BoardItem, EmbeddedFileType, Flashing, ItemId, ProjectSettings};
-use lf_commit::{Change, History};
+use lf_commit::{Change, History, SetupChange};
 use lf_connectivity::Connectivity;
 use lf_geom::EdaAngle;
 use lf_inspect::Inspector;
@@ -44,6 +44,9 @@ pub struct Document {
     /// What the board reads from its project: the `.kicad_pro`'s settings, or failing that a
     /// legacy `.pro`'s text variables, when there is either.
     pub(crate) project_view: Option<ProjectSettings>,
+    /// What the board read from its project when it was opened with no `.kicad_pro`, for when
+    /// the project's settings are put back as they were (an undo of every change to them).
+    view_without_project: Option<ProjectSettings>,
     /// The edits that can be undone and redone. Undoing or redoing through it directly
     /// changes the board without the connectivity engine and the query index following.
     pub history: History,
@@ -252,6 +255,10 @@ impl Document {
         }
         let nets_sent = board.nets.len();
         let zones = stale_zones::top_level_zones(&board);
+        let view_without_project = project_on_disk
+            .is_none()
+            .then(|| project_view.clone())
+            .flatten();
         Ok(Document {
             path: path.to_path_buf(),
             key,
@@ -259,6 +266,7 @@ impl Document {
             project,
             project_on_disk,
             project_view,
+            view_without_project,
             history: History::default(),
             dirty: false,
             disk_hash: sha256(&bytes),
@@ -292,6 +300,68 @@ impl Document {
         let result = change(self.project.settings_mut());
         self.project_view = Some(self.project.view());
         result
+    }
+
+    /// Makes `tree` the project's settings, and what the board reads from them follow. The query
+    /// index and the connectivity are left alone: see [`Document::follow_setup`].
+    pub(crate) fn set_project_settings(&mut self, tree: &serde_json::Value) {
+        if self.project.settings() != tree {
+            *self.project.settings_mut() = tree.clone();
+        }
+        // A board with no project file reads what it read when it was opened until a setting
+        // differs, as a save then writes no project either.
+        self.project_view = if self.project_on_disk.is_none() && !self.project.changed() {
+            self.view_without_project.clone()
+        } else {
+            Some(self.project.view())
+        };
+    }
+
+    /// After the board took a setup change (a commit, its undo or its redo): the project's
+    /// settings become the change's, and the connectivity and the query index follow the
+    /// board's setup and the project.
+    pub(crate) fn follow_setup(&mut self, setup: &SetupChange) {
+        if let Some((_, after)) = &setup.project {
+            self.set_project_settings(after);
+        }
+        let board = setup.board.as_ref();
+        let layers = board.is_some_and(|(before, after)| before.layers != after.layers);
+        if layers {
+            // The copper layers decide what joins what, and each footprint child's text is
+            // written for the board's layers.
+            self.connectivity = Connectivity::build(&self.board);
+            self.connectivity
+                .set_threads(lf_connectivity::default_threads());
+            self.footprint_texts = FootprintTexts::default();
+        }
+        let (nets, variables) = index_settings(self.project_view.as_ref());
+        if layers || board.is_some_and(|(b, a)| b.design_settings != a.design_settings) {
+            // Shapes are measured with the design settings: index the board again.
+            let inspector = Inspector::with_text_variables(
+                &self.board,
+                self.connectivity.flashing(),
+                nets,
+                variables,
+            );
+            self.index = QueryIndex {
+                ready: OnceLock::from(inspector),
+                building: Mutex::new(None),
+            };
+            return;
+        }
+        let properties = board.is_some_and(|(b, a)| b.properties != a.properties);
+        self.inspector();
+        if let Some(inspector) = self.index.ready.get_mut() {
+            if setup.project.is_some() {
+                inspector.set_net_settings(nets);
+            }
+            // Text reads the board's properties as well as the project's variables.
+            if properties {
+                inspector.remeasure_text(&self.board, variables);
+            } else {
+                inspector.set_text_variables(&self.board, variables);
+            }
+        }
     }
 
     /// The project file, absolute: the board's path with the `.kicad_pro` extension.

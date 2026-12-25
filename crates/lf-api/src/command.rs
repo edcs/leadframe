@@ -844,6 +844,27 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<usize>,
     },
+    /// Read one page of Board Setup, by KiCad's page title in snake case: `text_variables`.
+    /// Gives `fields`, by the panel's labels in snake case. Pages that hold design rules,
+    /// zones, teardrops, length tuning or embedded files aren't edited yet and are refused,
+    /// naming what they wait for. Changes nothing. Errors: `invalid_argument` (a page that
+    /// isn't there or isn't edited yet).
+    GetBoardSetup {
+        /// The page, such as `text_variables`.
+        page: String,
+    },
+    /// Change one page of Board Setup, as its OK button does. `fields` is a partial map of the
+    /// page's fields: those left out keep their values, and a grid (such as `variables`) given
+    /// replaces the whole list. The panel's own checks apply, with KiCad's messages. One
+    /// revision and one undo step, unlike KiCad, and it can go in a batch. Gives `removed`,
+    /// the items the change removed. Errors: `invalid_argument` (a check, a field the page
+    /// hasn't got, or a page that isn't there or isn't edited yet), `revision_mismatch`.
+    SetBoardSetup {
+        /// The page, such as `text_variables`.
+        page: String,
+        /// The fields to set, by name.
+        fields: serde_json::Value,
+    },
 }
 
 /// The fields of a library table row that `set_library_table` sets. Those left out keep their
@@ -1401,6 +1422,8 @@ impl Command {
             Command::PlaceFootprint { .. } => "place_footprint",
             Command::ExchangeFootprints { .. } => "exchange_footprints",
             Command::SetLibraryTable { .. } => "set_library_table",
+            Command::GetBoardSetup { .. } => "get_board_setup",
+            Command::SetBoardSetup { .. } => "set_board_setup",
         }
     }
 
@@ -1439,6 +1462,7 @@ impl Command {
                 | Command::DeleteNet { .. }
                 | Command::PlaceFootprint { .. }
                 | Command::ExchangeFootprints { .. }
+                | Command::SetBoardSetup { .. }
                 | Command::Batch { .. }
                 | Command::Undo
                 | Command::Redo
@@ -1884,6 +1908,13 @@ pub enum BatchStep {
         /// Take the scale from the library. Default false to update, true to change.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset_transform: Option<bool>,
+    },
+    /// As the `set_board_setup` command: one page of Board Setup changed.
+    SetBoardSetup {
+        /// The page, such as `text_variables`.
+        page: String,
+        /// The fields to set, by name.
+        fields: serde_json::Value,
     },
 }
 

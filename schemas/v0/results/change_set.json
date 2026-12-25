@@ -76,6 +76,22 @@
           "type": "object"
         }
       ]
+    },
+    "SetupChanged": {
+      "description": "What a change set says of a change to Board Setup: each part it changed, as it is now.",
+      "properties": {
+        "board": {
+          "description": "The board's header sections (general, paper, title block, layers, setup, properties and variants) in replica text: a `kicad_pcb` with no items. A client takes its layers, design settings and properties. Left out when the board's setup didn't change.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "description": "The project's whole settings tree, as the `.kicad_pro` holds it. A client takes its `text_variables` and `net_settings`. Left out when the project didn't change."
+        }
+      },
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -128,6 +144,17 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "setup": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SetupChanged"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The change to the board's setup and the project's settings, as `set_board_setup` and its undo make. Left out when the change made none."
     }
   },
   "required": [

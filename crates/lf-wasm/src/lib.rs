@@ -110,8 +110,8 @@ impl Viewer {
         self.replica.revision() as f64
     }
 
-    /// Applies the server's `change_set` (`{revision, origin, items}`, as JSON text) and
-    /// gives whether it was applied. A set whose revision is not above the viewer's is
+    /// Applies the server's `change_set` (`{revision, origin, items, ...}`, as JSON text, a
+    /// change to Board Setup's `setup` included) and gives whether it was applied. A set whose revision is not above the viewer's is
     /// ignored and gives `false`. Throws on malformed input.
     pub fn apply_change_set(&mut self, json: &str) -> Result<bool, JsValue> {
         self.replica.apply_change_set(json).map_err(js_error)

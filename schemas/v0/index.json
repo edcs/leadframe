@@ -318,6 +318,18 @@
       "name": "set_library_table",
       "result": "results/library_list.json",
       "schema": "commands/set_library_table.json"
+    },
+    {
+      "description": "Read one page of Board Setup, by KiCad's page title in snake case: `text_variables`. Gives `fields`, by the panel's labels in snake case. Pages that hold design rules, zones, teardrops, length tuning or embedded files aren't edited yet and are refused, naming what they wait for. Changes nothing. Errors: `invalid_argument` (a page that isn't there or isn't edited yet).",
+      "name": "get_board_setup",
+      "result": "results/board_setup_page.json",
+      "schema": "commands/get_board_setup.json"
+    },
+    {
+      "description": "Change one page of Board Setup, as its OK button does. `fields` is a partial map of the page's fields: those left out keep their values, and a grid (such as `variables`) given replaces the whole list. The panel's own checks apply, with KiCad's messages. One revision and one undo step, unlike KiCad, and it can go in a batch. Gives `removed`, the items the change removed. Errors: `invalid_argument` (a check, a field the page hasn't got, or a page that isn't there or isn't edited yet), `revision_mismatch`.",
+      "name": "set_board_setup",
+      "result": "results/setup_mutation.json",
+      "schema": "commands/set_board_setup.json"
     }
   ],
   "envelope": "envelope.json",

@@ -1,11 +1,11 @@
 // Ported from KiCad: common/commit.cpp, pcbnew/board_commit.cpp @ 717864d
-// Deliberate differences: COMMIT stages items by pointer and BOARD_COMMIT pushes them through the editor frame, the view and the connectivity; here a commit is a list of before and after states of arena items, applied to the board model alone. KiCad's undo list (PICKED_ITEMS_LIST) becomes the inverse commit. A footprint's pads and children are changes of their own, as the arena holds them as separate items. A commit can also rename, add and remove nets, so that the net inspector's rename and delete, which KiCad makes outside any commit, can be undone.
+// Deliberate differences: COMMIT stages items by pointer and BOARD_COMMIT pushes them through the editor frame, the view and the connectivity; here a commit is a list of before and after states of arena items, applied to the board model alone. KiCad's undo list (PICKED_ITEMS_LIST) becomes the inverse commit. A footprint's pads and children are changes of their own, as the arena holds them as separate items. A commit can also rename, add and remove nets, so that the net inspector's rename and delete, which KiCad makes outside any commit, can be undone. A commit can also change the board's setup and the project's settings, which KiCad's Board Setup dialog changes outside the undo history, so that they can be undone too.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
-use lf_board::{Board, BoardChild, BoardItem, ItemId, Kiid, NetInfo};
+use lf_board::{Board, BoardChild, BoardItem, BoardSetup, ItemId, Kiid, NetInfo};
 use rustc_hash::FxHashSet;
 
 /// Who made a commit. In JSON it is tagged by `kind`: `{"kind": "agent", "client": "..."}`.
@@ -35,6 +35,32 @@ pub struct Change {
     pub after: Option<BoardItem>,
 }
 
+/// A change to the board's setup or the project's settings, each as its state before and after.
+/// The board's pair is applied with the commit's items; the project's is the caller's to apply,
+/// as the project isn't part of the board: it is the project's whole settings tree
+/// (`lf_project::ProjectFile::settings`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetupChange {
+    pub board: Option<(Box<BoardSetup>, Box<BoardSetup>)>,
+    pub project: Option<(Box<serde_json::Value>, Box<serde_json::Value>)>,
+}
+
+impl SetupChange {
+    /// The change that undoes this one: each pair swapped.
+    pub fn inverse(&self) -> SetupChange {
+        SetupChange {
+            board: self.board.as_ref().map(|(a, b)| (b.clone(), a.clone())),
+            project: self.project.as_ref().map(|(a, b)| (b.clone(), a.clone())),
+        }
+    }
+
+    /// Whether it changes nothing: no pair, or each pair the same before and after.
+    pub fn is_empty(&self) -> bool {
+        self.board.as_ref().is_none_or(|(a, b)| a == b)
+            && self.project.as_ref().is_none_or(|(a, b)| a == b)
+    }
+}
+
 /// A set of changes that apply together.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Commit {
@@ -57,6 +83,9 @@ pub struct Commit {
     /// The nets `nets_removed` takes off, as the board held them, so the inverse puts each
     /// back with its chain and terminal pads.
     removed_nets: Vec<NetInfo>,
+    /// The change to the board's setup and the project's settings, if any. The board's setup
+    /// changes after the items.
+    pub setup: Option<SetupChange>,
 }
 
 /// Why a commit was refused. The board is unchanged in every case.
@@ -86,6 +115,8 @@ pub enum CommitError {
     /// The net `from` can't be renamed to `to`: the board has no net `from`, or already has
     /// one named `to`.
     NetRename { from: String, to: String },
+    /// The board's setup is not what the commit's setup change expects.
+    StaleSetup,
 }
 
 impl fmt::Display for CommitError {
@@ -123,6 +154,12 @@ impl fmt::Display for CommitError {
             CommitError::NetRename { from, to } => {
                 write!(f, "net {from:?} can't be renamed to {to:?}")
             }
+            CommitError::StaleSetup => {
+                write!(
+                    f,
+                    "the board's setup is not as the commit expects; the board has changed"
+                )
+            }
         }
     }
 }
@@ -143,7 +180,15 @@ impl Commit {
             nets_removed: Vec::new(),
             nets_renamed: Vec::new(),
             removed_nets: Vec::new(),
+            setup: None,
         }
+    }
+
+    /// The same commit, changing the board's setup or the project's settings too. A change
+    /// that changes nothing is dropped.
+    pub fn with_setup(mut self, setup: SetupChange) -> Commit {
+        self.setup = (!setup.is_empty()).then_some(setup);
+        self
     }
 
     /// The same commit, adding these nets before its items change.
@@ -170,12 +215,13 @@ impl Commit {
         self
     }
 
-    /// Whether the commit changes nothing: no item and no net.
+    /// Whether the commit changes nothing: no item, no net and no setup.
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
             && self.nets_added.is_empty()
             && self.nets_removed.is_empty()
             && self.nets_renamed.is_empty()
+            && self.setup.as_ref().is_none_or(SetupChange::is_empty)
     }
 
     pub fn with_message(mut self, message: impl Into<String>) -> Commit {
@@ -357,6 +403,7 @@ impl Commit {
                 .map(|(from, to)| (to.clone(), from.clone()))
                 .collect(),
             removed_nets: self.removed_nets.clone(),
+            setup: self.setup.as_ref().map(SetupChange::inverse),
         }
     }
 }
@@ -408,7 +455,9 @@ fn needs_owner(item: &BoardItem) -> bool {
 /// commit has one and at the end of `children` otherwise.
 ///
 /// The commit's `nets_renamed` are renamed and its `nets_added` go on the board's net list
-/// before the items change, and its `nets_removed` come off after them.
+/// before the items change, and its `nets_removed` come off after them. The board's setup
+/// changes last, once the items have; its `before` is checked first with the items'. The
+/// project's settings are the caller's to change.
 pub fn apply(board: &mut Board, commit: &Commit) -> Result<(), CommitError> {
     apply_checked(board, commit, false)
 }
@@ -422,6 +471,33 @@ pub(crate) fn restore(board: &mut Board, commit: &Commit) -> Result<(), CommitEr
 }
 
 fn apply_checked(board: &mut Board, commit: &Commit, restoring: bool) -> Result<(), CommitError> {
+    let board_setup = commit.setup.as_ref().and_then(|s| s.board.as_ref());
+    if let Some((before, _)) = board_setup
+        && board.setup() != with_board_symbols(board, before)
+    {
+        return Err(CommitError::StaleSetup);
+    }
+    apply_items(board, commit, restoring)?;
+    if let Some((_, after)) = board_setup {
+        board.set_setup(with_board_symbols(board, after));
+    }
+    Ok(())
+}
+
+/// `setup` with the drill symbols the board's generated tables have assigned into its profile,
+/// which are board settings no commit holds, as in KiCad: a table rebuilt after a commit
+/// assigns them, and an undo neither checks nor takes them back.
+fn with_board_symbols(board: &Board, setup: &BoardSetup) -> BoardSetup {
+    let mut setup = setup.clone();
+    setup
+        .design_settings
+        .drill_symbol_profile
+        .assignments
+        .clone_from(&board.design_settings.drill_symbol_profile.assignments);
+    setup
+}
+
+fn apply_items(board: &mut Board, commit: &Commit, restoring: bool) -> Result<(), CommitError> {
     let mut changed = HashSet::new();
     for change in &commit.changes {
         if !changed.insert(change.id) {

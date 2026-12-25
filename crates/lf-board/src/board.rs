@@ -108,6 +108,17 @@ impl fmt::Display for BoardError {
 
 impl std::error::Error for BoardError {}
 
+/// What Board Setup changes on the board: its layers, its design settings (the general
+/// thickness among them) and its properties, which KiCad copies from the project's text
+/// variables when the dialog closes (`BOARD::SynchronizeProperties`). The title block and the
+/// page stay out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardSetup {
+    pub layers: LayerTable,
+    pub design_settings: BoardDesignSettings,
+    pub properties: BTreeMap<String, String>,
+}
+
 /// A board: its header, its top-level children in order, and the arena of typed items.
 ///
 /// Typed items appear in `children` as [`BoardChild::Item`]. Items owned by another item, such
@@ -159,6 +170,27 @@ impl Board {
             items: Arena::new(),
             index: IndexCell::default(),
         }
+    }
+
+    /// The part of the board Board Setup changes.
+    pub fn setup(&self) -> BoardSetup {
+        BoardSetup {
+            layers: self.layers.clone(),
+            design_settings: self.design_settings.clone(),
+            properties: self.properties.clone(),
+        }
+    }
+
+    /// Replaces the part of the board Board Setup changes.
+    pub fn set_setup(&mut self, setup: BoardSetup) {
+        let BoardSetup {
+            layers,
+            design_settings,
+            properties,
+        } = setup;
+        self.layers = layers;
+        self.design_settings = design_settings;
+        self.properties = properties;
     }
 
     /// `BOARD::FindNet( name )`: the index in `nets`. The unconnected net, whose name is empty,

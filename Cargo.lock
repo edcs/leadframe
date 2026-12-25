@@ -1152,6 +1152,7 @@ dependencies = [
  "rustc-hash 2.1.4",
  "schemars",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

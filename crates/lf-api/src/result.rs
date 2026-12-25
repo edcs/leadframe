@@ -806,6 +806,45 @@ pub struct ChangeSet {
     /// net order removes these after it reads the items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nets_removed: Vec<String>,
+    /// The change to the board's setup and the project's settings, as `set_board_setup` and
+    /// its undo make. Left out when the change made none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SetupChanged>,
+}
+
+/// What a change set says of a change to Board Setup: each part it changed, as it is now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SetupChanged {
+    /// The board's header sections (general, paper, title block, layers, setup, properties and
+    /// variants) in replica text: a `kicad_pcb` with no items. A client takes its layers,
+    /// design settings and properties. Left out when the board's setup didn't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+    /// The project's whole settings tree, as the `.kicad_pro` holds it. A client takes its
+    /// `text_variables` and `net_settings`. Left out when the project didn't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<serde_json::Value>,
+}
+
+/// The result of `get_board_setup`: one page of Board Setup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardSetupPage {
+    /// The page's name, as the command gave it.
+    pub page: String,
+    /// The page's fields, by the panel's labels in snake case.
+    pub fields: serde_json::Value,
+}
+
+/// The result of `set_board_setup`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SetupMutation {
+    /// The board's revision afterwards. A call that changes nothing leaves it as it was.
+    pub revision: u64,
+    /// The top-level items the change changed or removed.
+    pub changed: Vec<ItemSummary>,
+    /// The UUIDs of the items the change removed, as dropping a layer removes the items on it.
+    /// Empty for a page that removes nothing.
+    pub removed: Vec<String>,
 }
 
 /// One changed top-level item.

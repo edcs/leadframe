@@ -508,8 +508,10 @@ export class BoardStore {
     }
     this.revision.set(frame.revision);
     this.origin.set(frame.origin);
-    // The counts of missing connections follow the board.
-    this.updateCounts();
+    // A change to Board Setup can change every net's classes, so the list is read again;
+    // otherwise the counts of missing connections follow the board.
+    if (frame.setup) this.loadNets();
+    else this.updateCounts();
     this.refresh();
   }
 

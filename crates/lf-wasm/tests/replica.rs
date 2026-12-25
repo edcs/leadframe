@@ -2367,3 +2367,94 @@ fn an_emptied_group_loses_its_members_in_the_replica() {
     assert!(members_of(pair.replica.board(), &group).is_empty());
     pair.assert_agree("emptied group");
 }
+
+/// The project's text variables and net settings as the server reads them, as JSON for a
+/// snapshot.
+fn project_of(doc: &Document) -> (String, String) {
+    let settings = doc.project_settings().unwrap();
+    (
+        serde_json::to_string(&settings.text_variables).unwrap(),
+        serde_json::to_string(&settings.net_settings).unwrap(),
+    )
+}
+
+#[test]
+fn the_replica_follows_board_setup_changes_and_their_undo() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "nets.kicad_pcb");
+    let doc = pair.doc();
+    let (text, nets) = snapshot_of(&doc.board);
+    let (variables, net_settings) = project_of(doc);
+    let revision = doc.revision();
+    pair.replica
+        .load_snapshot(&text, revision, &variables, &net_settings, &nets)
+        .unwrap();
+    let agree = |pair: &Pair, what: &str| {
+        let server = pair.doc().project_settings().unwrap();
+        assert_eq!(
+            pair.replica.text_variables(),
+            &server.text_variables,
+            "{what}: the text variables"
+        );
+        assert_eq!(
+            pair.replica.net_settings(),
+            &server.net_settings,
+            "{what}: the net settings"
+        );
+        // As a snapshot gives it: the replica text names a layer as the current format does.
+        let snapshot = read_board(&write_board_transport(&pair.doc().board).unwrap()).unwrap();
+        assert_eq!(
+            pair.replica.board().setup(),
+            snapshot.setup(),
+            "{what}: the board's setup"
+        );
+        pair.assert_agree(what);
+    };
+    agree(&pair, "the snapshot");
+    let command: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "text_variables",
+        "fields": {"variables": [{"name": "REV", "value": "A"}]}
+    }))
+    .unwrap();
+    let set = pair.run(command).expect("a change set");
+    assert!(
+        set.setup
+            .as_ref()
+            .is_some_and(|s| s.board.is_some() && s.project.is_some())
+    );
+    assert!(
+        pair.replica
+            .apply_change_set(&serde_json::to_string(&set).unwrap())
+            .unwrap()
+    );
+    assert_eq!(
+        pair.replica.text_variables().get("REV").map(String::as_str),
+        Some("A")
+    );
+    agree(&pair, "after the change");
+    let set = pair.run(Command::Undo).unwrap();
+    assert!(
+        pair.replica
+            .apply_change_set(&serde_json::to_string(&set).unwrap())
+            .unwrap()
+    );
+    assert!(pair.replica.text_variables().is_empty());
+    agree(&pair, "after the undo");
+    let set = pair.run(Command::Redo).unwrap();
+    assert!(
+        pair.replica
+            .apply_change_set(&serde_json::to_string(&set).unwrap())
+            .unwrap()
+    );
+    agree(&pair, "after the redo");
+}
+
+/// A change set with a board header that can't be read leaves the replica as it was, stale.
+#[test]
+fn an_unreadable_setup_makes_the_replica_stale() {
+    let mut replica = loaded();
+    let before = replica.board().setup();
+    let set = json!({"revision": 4, "items": [], "setup": {"board": "(kicad_pcb (layers"}});
+    assert!(replica.apply_change_set(&set.to_string()).is_err());
+    assert!(replica.is_stale());
+    assert_eq!(replica.board().setup(), before);
+}

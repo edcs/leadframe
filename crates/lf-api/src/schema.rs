@@ -13,13 +13,13 @@ use serde_json::{Map, Value, json};
 use crate::command::{Envelope, FRAME_COMMANDS};
 use crate::error::ApiError;
 use crate::result::{
-    AddItemsResult, BoardInfo, BoardSummary, ChangeSet, ChangeTrackLayerResult,
+    AddItemsResult, BoardInfo, BoardSetupPage, BoardSummary, ChangeSet, ChangeTrackLayerResult,
     ChangeTrackWidthResult, CleanupTracksAndViasResult, ConnectedList, CopyItemsResult,
     DuplicateItemsResult, EditTextAndGraphicsResult, EditTracksAndViasResult, ExchangeReport,
     FootprintList, FootprintSearch, FoundItems, GroupItemsResult, ItemDetail, LibraryFootprint,
     LibraryList, Measured, MirrorItemsResult, Mutation, NetList, OpenBoards, OutlineResult,
     PasteResult, PlaceFootprintResult, PropertyList, RemoveUnusedPadsResult, RenderedPng, Saved,
-    SetPropertiesResult, UnconnectedList,
+    SetPropertiesResult, SetupMutation, UnconnectedList,
 };
 
 /// The interface version the schemas describe.
@@ -79,6 +79,8 @@ fn result_of(command: &str) -> Option<&'static str> {
         "place_footprint" => "place_footprint_result",
         "exchange_footprints" => "exchange_report",
         "set_library_table" => "library_list",
+        "get_board_setup" => "board_setup_page",
+        "set_board_setup" => "setup_mutation",
         _ => return None,
     })
 }
@@ -264,6 +266,8 @@ pub fn results() -> Vec<(&'static str, Value)> {
             "change_track_layer_result",
             schema_value::<ChangeTrackLayerResult>(),
         ),
+        ("board_setup_page", schema_value::<BoardSetupPage>()),
+        ("setup_mutation", schema_value::<SetupMutation>()),
         ("api_error", schema_value::<ApiError>()),
         ("change_set", schema_value::<ChangeSet>()),
     ]
@@ -377,7 +381,9 @@ mod tests {
                 "search_footprints",
                 "place_footprint",
                 "exchange_footprints",
-                "set_library_table"
+                "set_library_table",
+                "get_board_setup",
+                "set_board_setup"
             ]
         );
         for c in &commands {

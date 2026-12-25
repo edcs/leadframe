@@ -55,6 +55,19 @@ pub struct ChangeSet {
     /// off. Empty from an older server.
     #[serde(default)]
     pub nets_removed: Vec<String>,
+    /// The change to Board Setup, if the step made one. Absent from an older server.
+    #[serde(default)]
+    pub setup: Option<SetupChanged>,
+}
+
+/// What a change set says of a change to Board Setup: the board's header sections as replica
+/// text, and the project's whole settings tree, each when it changed.
+#[derive(Debug, Deserialize)]
+pub struct SetupChanged {
+    #[serde(default)]
+    pub board: Option<String>,
+    #[serde(default)]
+    pub project: Option<serde_json::Value>,
 }
 
 /// One changed top-level item.
@@ -202,9 +215,14 @@ impl Replica {
         }
     }
 
-    /// The project's net settings, as the last snapshot gave them.
+    /// The project's net settings, as the last snapshot or change set gave them.
     pub fn net_settings(&self) -> &NetSettings {
         &self.net_settings
+    }
+
+    /// The project's text variables, as the last snapshot or change set gave them.
+    pub fn text_variables(&self) -> &BTreeMap<String, String> {
+        &self.text_variables
     }
 
     pub fn scene(&self) -> &Scene {
@@ -453,7 +471,10 @@ impl Replica {
     }
 
     /// Applies a change set: every item it lists is replaced, whole, by the text it carries,
-    /// or removed. The connectivity follows it, without spreading nets: the set carries every
+    /// or removed. A change to Board Setup comes first: the board takes the layers, design
+    /// settings and properties of the header text, and the project's text variables and net
+    /// settings come from its tree; a change to the board's setup builds the engine and the
+    /// scene again. The connectivity follows it, without spreading nets: the set carries every
     /// item whose net the server changed. Gives `false`, and changes nothing, when the set
     /// isn't newer than the board. A preview that moves a listed item ends first: its copies
     /// would otherwise be read again from the changed board and moved a second time.
@@ -473,9 +494,38 @@ impl Replica {
         if change_set.revision <= self.revision {
             return Ok(false);
         }
+        // The board's new setup goes on before the items are read, as they name its layers. A
+        // set that fails its checks puts the old one back.
+        let setup = change_set.setup.as_ref();
+        let header = match setup.and_then(|s| s.board.as_deref()).map(read_board) {
+            Some(Ok(header)) => Some(header.setup()),
+            Some(Err(e)) => {
+                self.stale = true;
+                return Err(format!(
+                    "the board's setup can't be read: {e}; the replica needs a new snapshot"
+                ));
+            }
+            None => None,
+        };
+        let project = match setup.and_then(|s| s.project.as_ref()).map(project_settings) {
+            Some(Ok(project)) => Some(project),
+            Some(Err(e)) => {
+                self.stale = true;
+                return Err(format!("{e}; the replica needs a new snapshot"));
+            }
+            None => None,
+        };
+        let old_setup = header.map(|new| {
+            let old = self.board.setup();
+            self.board.set_setup(new);
+            old
+        });
         let (work, emptied) = match self.check_change_set(&change_set) {
             Ok(checked) => checked,
             Err(e) => {
+                if let Some(old) = old_setup {
+                    self.board.set_setup(old);
+                }
                 self.stale = true;
                 return Err(format!("{e}; the replica needs a new snapshot"));
             }
@@ -544,6 +594,25 @@ impl Replica {
             let gone = &change_set.nets_removed;
             self.board.nets.retain(|net| !gone.contains(&net.name));
         }
+        let project_changed = project.is_some();
+        if let Some((variables, net_settings)) = project {
+            self.text_variables = variables;
+            self.net_settings = net_settings;
+        }
+        if old_setup.is_some() {
+            // The board's setup changed what everything is drawn and joined with: the engine and
+            // the scene are built again, as from a snapshot, keeping the camera.
+            self.rebuild();
+            self.revision = change_set.revision;
+            return Ok(true);
+        }
+        if project_changed {
+            self.scene
+                .set_text_variables(&self.board, &self.text_variables);
+            self.scene
+                .inspector_mut(&self.board)
+                .set_net_settings(self.net_settings.clone());
+        }
         // Every item the set names is searched again.
         self.connectivity.update(&self.board, &touched);
         // The replica answers for the missing connections of this revision, so they are worked
@@ -560,6 +629,33 @@ impl Replica {
         self.refresh_lines();
         self.revision = change_set.revision;
         Ok(true)
+    }
+
+    /// Builds the engine and the scene again from the board, as a snapshot does, keeping the
+    /// camera, the hidden layers and the nets' missing connections last reported.
+    fn rebuild(&mut self) {
+        self.scene.clear_preview();
+        self.connectivity = Connectivity::build(&self.board);
+        self.scene = Scene::build_with_options(
+            &self.board,
+            &self.text_variables,
+            SceneOptions {
+                flashing: self.connectivity.flashing().clone(),
+                ..SceneOptions::default()
+            },
+        );
+        self.scene
+            .inspector_mut(&self.board)
+            .set_net_settings(self.net_settings.clone());
+        self.note_changed_nets();
+        self.prune_switched();
+        self.refresh_lines();
+        self.refresh_mask();
+        self.scene.lay_out_now(
+            &self.board,
+            self.camera.viewport(self.viewport),
+            self.camera.view_scale(),
+        );
     }
 
     /// Notes the nets whose missing connections differ from those last kept, and keeps the new
@@ -1058,6 +1154,24 @@ fn finite(values: &[f64]) -> Result<(), String> {
     } else {
         Err("a number was not finite".into())
     }
+}
+
+/// The text variables and net settings of a project's whole settings tree.
+fn project_settings(
+    tree: &serde_json::Value,
+) -> Result<(BTreeMap<String, String>, NetSettings), String> {
+    let variables = match tree.get("text_variables") {
+        None => BTreeMap::new(),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+            format!("the project's text variables must be an object of strings: {e}")
+        })?,
+    };
+    let net_settings = match tree.get("net_settings") {
+        None => NetSettings::default(),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|e| format!("the project's net settings must be an object: {e}"))?,
+    };
+    Ok((variables, net_settings))
 }
 
 fn parse_net_settings(json: &str) -> Result<NetSettings, String> {

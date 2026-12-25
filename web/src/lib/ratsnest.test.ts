@@ -212,6 +212,22 @@ describe('the missing connections', () => {
     expect(get(store.unconnected)).toBe(1);
   });
 
+  it('a change to Board Setup reads the list again, as it can change every net\'s classes', () => {
+    store.handleFrame({ type: 'snapshot', board: 'b', revision: 4, text: '', text_variables: {} });
+    const listed = viewer.netsCalls;
+    viewer.netList = [{ name: 'GND', classes: ['Power', 'Default'], pads: 2, tracks: 1, vias: 0, unconnected: 0 }];
+    store.handleFrame({
+      type: 'change_set',
+      board: 'b',
+      revision: 5,
+      origin: { kind: 'agent', client: 'claude' },
+      items: [],
+      setup: { project: { net_settings: {} } },
+    });
+    expect(viewer.netsCalls).toBe(listed + 1);
+    expect(get(store.nets)[0].classes).toEqual(['Power', 'Default']);
+  });
+
   it('is unknown, and shows nothing, until the board is read', () => {
     const s = new BoardStore({ viewer: new FakeViewer(), link, storage });
     expect(get(s.unconnected)).toBe(null);

@@ -37,5 +37,5 @@ pub use writer::{
     CURRENT_FORMAT_VERSION, FootprintTexts, GENERATOR, GENERATOR_VERSION, SEXPR_BOARD_FILE_VERSION,
     WriteError, item_to_sexpr, item_to_sexpr_in, item_to_sexpr_in_keyed,
     item_to_sexpr_in_transport, item_to_sexpr_transport, save_board, write_board,
-    write_board_keyed, write_board_transport,
+    write_board_header_transport, write_board_keyed, write_board_transport,
 };
