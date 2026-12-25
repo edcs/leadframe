@@ -176,8 +176,13 @@ pub enum Step<'a> {
     /// `button = "right"` clicks with the right button.
     ClickCanvas { x: f64, y: f64, right: bool },
     /// `{ fill = "Move X:", text = "2.54" }`: replaces the text of the first text box after the
-    /// widget with this name (its label) with `text`.
-    Fill { label: &'a str, text: &'a str },
+    /// widget with this name (its label) with `text`. `skip = n` passes over the first `n` text
+    /// boxes, for a row of boxes that only its first label names.
+    Fill {
+        label: &'a str,
+        text: &'a str,
+        skip: usize,
+    },
     /// `{ check = "Use polar coordinates", value = false }`: ticks or unticks a check box, or
     /// selects a radio button (`value = true`).
     Check { name: &'a str, value: bool },
@@ -329,10 +334,18 @@ impl<'a> Step<'a> {
                 right: right_button()?,
             })
         } else if has("fill") {
-            only("fill", &["text"])?;
+            only("fill", &["text", "skip"])?;
+            let skip = match step.get("skip") {
+                None => 0,
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .with_context(|| format!("`skip` is a whole number of text boxes: {step}"))?,
+            };
             Ok(Step::Fill {
                 label: string("fill", "a label's text")?,
                 text: string("text", "the text to fill in")?,
+                skip,
             })
         } else if has("check") {
             only("check", &["value"])?;
@@ -837,9 +850,20 @@ mod tests {
             Step::of(&fill).unwrap(),
             Step::Fill {
                 label: "Move X:",
-                text: "2.54"
+                text: "2.54",
+                skip: 0
             }
         );
+        let skipped = serde_json::json!({"fill": "Dielectric 2", "text": "1.2", "skip": 1});
+        assert_eq!(
+            Step::of(&skipped).unwrap(),
+            Step::Fill {
+                label: "Dielectric 2",
+                text: "1.2",
+                skip: 1
+            }
+        );
+        assert!(Step::of(&serde_json::json!({"fill": "A", "text": "1", "skip": -1})).is_err());
         let check = serde_json::json!({"check": "Pads", "value": false});
         assert_eq!(
             Step::of(&check).unwrap(),

@@ -539,6 +539,21 @@ impl KicadGui {
         })
     }
 
+    /// The text box after the widget named `label`, past `skip` others, in tree order.
+    fn text_after(&mut self, label: &str, skip: usize) -> anyhow::Result<Widget> {
+        if skip == 0 {
+            return self.after_label(label, &["text"]);
+        }
+        let what = format!("text box {} after {label:?}", skip + 1);
+        self.find(&what, |ws| {
+            ws.iter()
+                .position(|w| w.name == label || w.text.as_deref() == Some(label))
+                .and_then(|at| (at..ws.len()).filter(|&i| ws[i].role == "text").nth(skip))
+                .into_iter()
+                .collect()
+        })
+    }
+
     /// The cells of the table after the label `label`, in the table's order, rows scrolled out
     /// of it included: those after the label up to the first widget that isn't a cell. Waits up
     /// to 10 s for the table to have cells and to give the same cells on two looks running.
@@ -650,7 +665,7 @@ impl KicadGui {
             }
             before = again;
         }
-        self.fill("Search", query)?;
+        self.fill("Search", query, 0)?;
         let rows = self.chooser_rows_after(&before)?;
 
         // The rows by library: each library row and the footprint rows under it.
@@ -752,10 +767,10 @@ impl KicadGui {
         Ok(())
     }
 
-    /// Replaces the text of the text box after the label `label` with `text`: a click in it,
-    /// Ctrl+A and the text typed. Fails unless the box then holds `text`.
-    pub fn fill(&mut self, label: &str, text: &str) -> anyhow::Result<()> {
-        let field = self.after_label(label, &["text"])?;
+    /// Replaces the text of the text box after the label `label`, past `skip` others, with
+    /// `text`: a click in it, Ctrl+A and the text typed. Fails unless the box then holds `text`.
+    pub fn fill(&mut self, label: &str, text: &str, skip: usize) -> anyhow::Result<()> {
+        let field = self.text_after(label, skip)?;
         let (x, y) = field.centre();
         xtest::send(
             &self.display,
@@ -767,7 +782,7 @@ impl KicadGui {
         )?;
         let started = Instant::now();
         loop {
-            let now = self.after_label(label, &["text"])?;
+            let now = self.text_after(label, skip)?;
             if now.text.as_deref() == Some(text) {
                 return Ok(());
             }

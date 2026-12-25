@@ -334,7 +334,7 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
                 });
                 gui.click_canvas(x, y, right, after_input)?
             }
-            (Step::Fill { label, text }, Session::Gui(gui)) => gui.fill(label, text)?,
+            (Step::Fill { label, text, skip }, Session::Gui(gui)) => gui.fill(label, text, skip)?,
             (Step::Check { name, value }, Session::Gui(gui)) => gui.check(name, value)?,
             (Step::Choose { label, item }, Session::Gui(gui)) => gui.choose(label, item)?,
             (Step::Menu(path), Session::Gui(gui)) => gui.menu(&path)?,
