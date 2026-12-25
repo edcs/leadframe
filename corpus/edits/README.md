@@ -243,6 +243,18 @@ their own, so the section is there before and after. `setup-layers-rename` renam
 from the page tree reaches Board Editor Layers whichever page the dialog opens on, and the pair
 renames a row near the top, as rows further down are scrolled out of the panel.
 
+`new-board.kicad_pro` and `new-board.kicad_pcb` are what KiCad's New Project writes for a project
+called `new-board`, which `new_board` is checked against. `cargo xtask new-project` makes them.
+New Project copies the default template's project file (`{"meta": {"version": 1}}`), loads it
+into a project of its own with no board and saves it with a forced write, then writes the board
+stub. The project manager's template chooser is a web view, so the tool takes those steps
+through the headless API server instead: it opens the copied template as a project document
+and saves it with `SetTextVariables`, once with a variable and once without, since a plain save
+finds nothing changed. The stub is the text New Project formats, with the board file version
+and KiCad's major.minor version read from `vendor/kicad`. `setup-new-board-4` sets four copper
+layers on that board through Board Setup, as `setup-layers-stackup-4` does; the board has no
+zone defaults of its own, so the empty `(zone_defaults)` appears in `after` only.
+
 KiCad's API sets none of the Physical Stackup, Board Finish and Drill Chart pages, and sets the
 mask and paste values only with every other design rule, so the `setup-stackup`,
 `setup-finish`, `setup-mask-paste` and `setup-drill-chart` pairs use the board editor too, typing

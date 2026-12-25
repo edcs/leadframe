@@ -1,4 +1,4 @@
-// Ported from KiCad: common/settings/json_settings.cpp (JSON_SETTINGS::LoadFromFile, parseAndMigrate, Store, SaveToFile, formatFileContents, eraseKey), common/settings/nested_settings.cpp (NESTED_SETTINGS::LoadFromFile, SaveToFile, refreshParentOriginal, dropFromParentOriginal), common/project/project_file.cpp (PROJECT_FILE::LoadFromFile, Store, SaveToFile), pcbnew/board_design_settings.cpp (BOARD_DESIGN_SETTINGS::LoadFromFile), pcbnew/board.cpp (BOARD::SetProject, the legacy net class move) @ 717864d
+// Ported from KiCad: common/settings/json_settings.cpp (JSON_SETTINGS::LoadFromFile, parseAndMigrate, Store, SaveToFile, formatFileContents, eraseKey), common/settings/nested_settings.cpp (NESTED_SETTINGS::LoadFromFile, SaveToFile, refreshParentOriginal, dropFromParentOriginal), common/project/project_file.cpp (PROJECT_FILE::LoadFromFile, Store, SaveToFile), pcbnew/board_design_settings.cpp (BOARD_DESIGN_SETTINGS::LoadFromFile), pcbnew/board.cpp (BOARD::SetProject, the legacy net class move), kicad/kicad_manager_frame.cpp (KICAD_MANAGER_FRAME::CreateNewProject: the project file it saves), kicad/project_template.cpp (EnsureDefaultProjectTemplate: the default template's project file) @ 717864d
 // Deliberate differences: the design settings, which KiCad attaches to the project when a board is loaded, are loaded with the project here. A project read with a top-level value that isn't an object is an error (nlohmann would read it and KiCad's first write into it would throw). Comments, which KiCad's parser skips, are a parse error. A stale top-level sheet reference from a project template isn't fixed, as that needs the files beside the project. A new project (no file) asks to be written only once a setting changes, where KiCad's settle leaves its design settings looking changed from the start.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -64,6 +64,10 @@ pub struct ProjectFile {
     touched: bool,
 }
 
+/// The project file of KiCad's default project template, as `EnsureDefaultProjectTemplate`
+/// writes it.
+const DEFAULT_TEMPLATE: &str = "{\n  \"meta\": {\n    \"version\": 1\n  }\n}\n";
+
 /// `<stem>` of `<stem>.kicad_pro`.
 fn stem(file_name: &str) -> &str {
     file_name.strip_suffix(".kicad_pro").unwrap_or(file_name)
@@ -73,6 +77,17 @@ impl ProjectFile {
     /// Reads a project file as `PROJECT_FILE::LoadFromFile` and the design settings'
     /// `LoadFromFile` read it: migrated, with every parameter loaded and stored back.
     pub fn parse(text: &str, file_name: &str) -> Result<ProjectFile, ProjectError> {
+        ProjectFile::parse_with(text, file_name, true)
+    }
+
+    /// [`ProjectFile::parse`], with the board's design settings loaded when `with_board` holds,
+    /// as a board's `BOARD::SetProject` attaches them. A project loaded with no board leaves
+    /// them as the file has them.
+    fn parse_with(
+        text: &str,
+        file_name: &str,
+        with_board: bool,
+    ) -> Result<ProjectFile, ProjectError> {
         let mut doc: Value = serde_json::from_str(text).map_err(|e| ProjectError {
             message: e.to_string(),
         })?;
@@ -129,9 +144,11 @@ impl ProjectFile {
             }
         }
 
-        let (failed, bom) = load_design_settings(&mut store, &mut original, &defaults);
-        migration_failed |= failed;
-        bom_mismatch |= bom;
+        if with_board {
+            let (failed, bom) = load_design_settings(&mut store, &mut original, &defaults);
+            migration_failed |= failed;
+            bom_mismatch |= bom;
+        }
 
         Ok(ProjectFile {
             file_name: file_name.to_string(),
@@ -161,6 +178,18 @@ impl ProjectFile {
             bom_mismatch: false,
             touched: false,
         }
+    }
+
+    /// The text KiCad's New Project writes for the project `file_name` (`KICAD_MANAGER_FRAME::
+    /// CreateNewProject`): the default template's project file (`EnsureDefaultProjectTemplate`)
+    /// copied under the new name, loaded into a project of its own with no board
+    /// (`SCRATCH_PROJECT`), and saved with `SaveToFile( path, true )`. With no board, the
+    /// board's design settings aren't in it; a board editor that opens the board adds them at
+    /// its first save.
+    pub fn new_project_text(file_name: &str) -> String {
+        ProjectFile::parse_with(DEFAULT_TEMPLATE, file_name, false)
+            .expect("KiCad's default project template parses")
+            .to_text()
     }
 
     /// The merged, migrated settings tree, as an edit reads it.

@@ -41,6 +41,7 @@ use crate::edit::{
     stage_delete_items, stage_set_properties,
 };
 use crate::error::{ApiError, ErrorCode};
+use crate::new_board::new_board;
 use crate::result::{
     AddItemsResult, BoardInfo, BoardSetupPage, BoardSummary, ChangeSet, ChangeTrackLayerResult,
     ChangeTrackWidthResult, ChangedItem, CleanupTracksAndViasResult, CopyItemsResult,
@@ -168,6 +169,21 @@ impl Workspace {
                 let index = self.open(path)?;
                 Ok((to_json(&board_info(&self.documents[index]))?, None))
             }
+            Command::NewBoard {
+                path,
+                copper_layers,
+            } => {
+                let documents = &self.documents;
+                let mut document = new_board(&self.root, path, *copper_layers, origin, |p| {
+                    documents.iter().any(|d| d.path == p)
+                })?;
+                if let Some(libraries) = &self.libraries {
+                    document.set_libraries(libraries.clone());
+                }
+                let info = board_info(&document);
+                self.documents.push(document);
+                Ok((to_json(&info)?, None))
+            }
             Command::ListOpen => {
                 let boards = self.documents.iter().map(board_info).collect();
                 Ok((to_json(&OpenBoards { boards })?, None))
@@ -273,16 +289,90 @@ pub fn locate_board(root: &Path, path: &str) -> Result<(PathBuf, String), ApiErr
             inside.display()
         )));
     }
-    let full = root.join(inside);
-    let key = inside
+    Ok((root.join(inside), handle(inside)))
+}
+
+/// A board's handle: its path inside the workspace, with `/` between parts.
+fn handle(inside: &Path) -> String {
+    inside
         .components()
         .filter_map(|c| match c {
             Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
             _ => None,
         })
         .collect::<Vec<_>>()
-        .join("/");
-    Ok((full, key))
+        .join("/")
+}
+
+/// Where `new_board` puts a board, as [`locate_new_board`] finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBoardPlace {
+    /// The board file, absolute, inside the canonical workspace directory.
+    pub board: PathBuf,
+    /// Its handle, as [`locate_board`] gives it.
+    pub key: String,
+    /// The board's folder, when it is missing and is to be made.
+    pub make_folder: Option<PathBuf>,
+}
+
+/// Where the new board file `path` goes inside the workspace directory `root`, as
+/// [`locate_board`] finds a board, except that the file must not be there yet. A path that
+/// leads outside `root`, through a link or `..`, or that isn't a `.kicad_pcb` is refused with
+/// `invalid_argument`, as is a board or a `.kicad_pro` beside it that is already there (or a
+/// link by either name). The board's folder may be missing, and is then to be made, as New
+/// Project makes the project's folder; a folder missing above it is `not_found`.
+pub fn locate_new_board(root: &Path, path: &str) -> Result<NewBoardPlace, ApiError> {
+    if path.is_empty() || Path::new(path).extension().is_none_or(|e| e != "kicad_pcb") {
+        return Err(ApiError::invalid(format!(
+            "{path:?} is not a .kicad_pcb file"
+        )));
+    }
+    let root = root.canonicalize().map_err(|e| file_error(root, &e))?;
+    let (full, exists) = follow_path(&root.join(path));
+    let inside = match full.as_deref().map(|full| full.strip_prefix(&root)) {
+        Some(Ok(inside)) if inside.file_name().is_some() => inside.to_path_buf(),
+        _ => {
+            return Err(ApiError::invalid(format!(
+                "{path:?} is outside the workspace directory"
+            )));
+        }
+    };
+    let board = root.join(&inside);
+    let key = handle(&inside);
+    if exists || std::fs::symlink_metadata(&board).is_ok() {
+        return Err(ApiError::invalid(format!("{key} already exists")));
+    }
+    let project = board.with_extension("kicad_pro");
+    if std::fs::symlink_metadata(&project).is_ok() {
+        return Err(ApiError::invalid(format!(
+            "{} already exists",
+            handle(&inside.with_extension("kicad_pro"))
+        )));
+    }
+    let folder = board.parent().unwrap_or(&root);
+    let make_folder = match std::fs::metadata(folder) {
+        Ok(m) if m.is_dir() => None,
+        Ok(_) => {
+            return Err(ApiError::invalid(format!(
+                "{} is not a folder",
+                handle(folder.strip_prefix(&root).unwrap_or(folder))
+            )));
+        }
+        // `wxFileName::Mkdir` without `wxPATH_MKDIR_FULL`: only the last folder is made.
+        Err(_) if folder.parent().is_some_and(Path::is_dir) => Some(folder.to_path_buf()),
+        Err(_) => {
+            let above = folder.parent().unwrap_or(folder);
+            return Err(ApiError::not_found(format!(
+                "the folder {} doesn't exist; new_board makes only the board's own folder",
+                handle(above.strip_prefix(&root).unwrap_or(above))
+            )));
+        }
+    };
+    Ok(NewBoardPlace {
+        board,
+        key,
+        make_folder,
+    })
 }
 
 /// Where `path` (absolute) leads, with links followed, and whether it exists. For a path that
@@ -386,9 +476,11 @@ impl Document {
         let frame = frame.filter(|_| command.uses_frame());
         let at = InFrame::given(&self.board, frame)?;
         match command {
-            Command::OpenBoard { .. } | Command::ListOpen => Err(ApiError::unsupported(
-                "open_board and list_open go to the workspace, not to one board",
-            )),
+            Command::OpenBoard { .. } | Command::ListOpen | Command::NewBoard { .. } => {
+                Err(ApiError::unsupported(
+                    "open_board, new_board and list_open go to the workspace, not to one board",
+                ))
+            }
             Command::BoardSummary => Ok((to_json(&self.summary(&at)?)?, None)),
             Command::ListFootprints { filter } => {
                 Ok((to_json(&self.footprints(filter.as_deref(), &at))?, None))

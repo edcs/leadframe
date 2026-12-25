@@ -709,6 +709,9 @@ path = "corpus/edits/net-class-pattern-add/after.kicad_pro"
 path = "corpus/edits/net-class-pattern-add/before.kicad_pro"
 
 [[project]]
+path = "corpus/edits/new-board.kicad_pro"
+
+[[project]]
 path = "corpus/edits/place-footprint-styled/before.kicad_pro"
 
 [[project]]
@@ -728,6 +731,12 @@ path = "corpus/edits/setup-microvia-stacks/after.kicad_pro"
 
 [[project]]
 path = "corpus/edits/setup-microvia-stacks/before.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-new-board-4/after.kicad_pro"
+
+[[project]]
+path = "corpus/edits/setup-new-board-4/before.kicad_pro"
 
 [[project]]
 path = "corpus/edits/setup-sizes/after.kicad_pro"

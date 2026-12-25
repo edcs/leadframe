@@ -18,6 +18,7 @@ pub mod document;
 pub mod edit;
 pub mod error;
 pub mod library;
+pub mod new_board;
 pub mod result;
 pub mod schema;
 pub mod setup;
@@ -31,9 +32,13 @@ pub use command::{
     MAX_BATCH_STEPS, MAX_OVERLAY_SHAPES, MeasureEnd, NetClassValues, NewItem, OverlayColor,
     OverlayShape, TrackEdit, TrackFilter, TrackValues, ZoneDisplay,
 };
-pub use dispatch::{Outcome, Workspace, board_info, locate_board, resolve, resolve_footprint};
+pub use dispatch::{
+    NewBoardPlace, Outcome, Workspace, board_info, locate_board, locate_new_board, resolve,
+    resolve_footprint,
+};
 pub use document::Document;
 pub use error::{ApiError, ErrorCode};
+pub use new_board::new_board;
 pub use result::{
     AddItemsResult, BoardInfo, BoardSetupPage, BoardSummary, BoxMm, ChangeSet,
     ChangeTrackLayerResult, ChangeTrackWidthResult, ChangedItem, CleanupItem,

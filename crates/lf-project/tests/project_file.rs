@@ -459,3 +459,19 @@ fn a_project_kicad_always_finds_changed_writes_the_same_bytes_after_a_save() {
     assert!(p.needs_write());
     assert_eq!(p.to_text(), first);
 }
+
+/// KiCad's New Project, as `cargo xtask new-project` had KiCad make it: the default template's
+/// project file migrated and saved by a project of its own, with no board.
+#[test]
+fn a_new_project_is_the_one_new_project_writes() {
+    let kicad = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/edits/new-board.kicad_pro"),
+    )
+    .unwrap();
+    assert_eq!(ProjectFile::new_project_text("new-board.kicad_pro"), kicad);
+    // The name is the project's.
+    let other: Value =
+        serde_json::from_str(&ProjectFile::new_project_text("amp.kicad_pro")).unwrap();
+    assert_eq!(other["meta"]["filename"], "amp.kicad_pro");
+    assert_eq!(other["schematic"]["top_level_sheets"][0]["name"], "amp");
+}

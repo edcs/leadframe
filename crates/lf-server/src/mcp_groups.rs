@@ -44,12 +44,10 @@ pub const GROUPS: &[ToolGroup] = &[
     ToolGroup {
         name: "arrange_items",
         description: "Align, distribute, place, swap or justify items like KiCad. All take \
-            `ids`; `include_locked` takes locked ones. `action`: `align_items` \
-            (`to`: top, bottom, left, right, center_x or center_y), `distribute_items` (`by`: \
-            horizontal_centers, horizontal_gaps, vertical_centers or vertical_gaps), \
-            `position_relative` (`reference`: an item, \"origin\" or \"grid_origin\"; `dx`, \
-            `dy`), `swap_positions`, `swap_pad_nets` (pads) or `justify_text` (`justify`: \
-            left, center or right). Errors: `invalid_argument`, `not_found`, \
+            `ids`; `include_locked` takes locked ones. `action`: `align_items` (`to`), \
+            `distribute_items` (`by`), `position_relative` (`reference`: an item, \"origin\" \
+            or \"grid_origin\"; `dx`, `dy`), `swap_positions`, `swap_pad_nets` (pads) or \
+            `justify_text` (`justify`). Errors: `invalid_argument`, `not_found`, \
             `ambiguous_ref`, `unsupported`, `revision_mismatch`.",
         actions: &[
             "align_items",
@@ -91,7 +89,7 @@ pub const GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         name: "board_tools",
-        description: "Board tools. `action`: `edit_tracks_and_vias` (`set`: \"net_class\" or \
+        description: "`action`: `edit_tracks_and_vias` (`set`: \"net_class\" or \
             values), `edit_text_and_graphics` (`set`: \"layer_defaults\" or values), with \
             `filter`; `cleanup_tracks_and_vias` (delete_*, merge_segments, `dry_run`; refuses \
             stale fills); `remove_unused_pads` (`mode`); \
@@ -132,11 +130,14 @@ pub const GROUPS: &[ToolGroup] = &[
     ToolGroup {
         name: "board_setup",
         description: "Board Setup, by page: KiCad's page title in snake case, such as \
-            `text_variables`. `action`: `get_board_setup` (`page`; gives `fields`) or \
+            `text_variables`. `action`: `get_board_setup` (`page`; gives `fields`), \
             `set_board_setup` (`page`, `fields`: those given change, a grid given replaces its \
-            list; KiCad's checks apply; one undo step; gives `removed`). Rule, zone, tuning and \
-            embedded file pages are refused. Errors: `invalid_argument`, `revision_mismatch`.",
-        actions: &["get_board_setup", "set_board_setup"],
+            list; KiCad's checks apply; one undo step; gives `removed`) or `new_board` (`path` \
+            of a new .kicad_pcb, `copper_layers`; writes it and its .kicad_pro as KiCad's New \
+            Project does, then opens it; refuses files already there). Rule, zone, tuning and \
+            embedded file pages are refused. Errors: `invalid_argument`, `not_found`, `io`, \
+            `revision_mismatch`.",
+        actions: &["get_board_setup", "set_board_setup", "new_board"],
     },
 ];
 

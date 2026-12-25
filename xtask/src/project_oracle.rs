@@ -174,6 +174,77 @@ fn resave(
     fs::read(&resaved).with_context(|| format!("reading KiCad's resave {}", resaved.display()))
 }
 
+/// The project KiCad's New Project makes, the stem `new_board` is checked with.
+pub const NEW_PROJECT_STEM: &str = "new-board";
+
+/// The project file of KiCad's default project template, which `EnsureDefaultProjectTemplate`
+/// writes into the user's templates folder and New Project copies.
+const DEFAULT_TEMPLATE: &str = "{\n  \"meta\": {\n    \"version\": 1\n  }\n}\n";
+
+/// `cargo xtask new-project`: KiCad's New Project into `corpus/edits/new-board.kicad_pro` and
+/// `new-board.kicad_pcb`, the files `new_board` is checked against.
+///
+/// New Project (`KICAD_MANAGER_CONTROL::NewProject` with the default template, then
+/// `KICAD_MANAGER_FRAME::CreateNewProject`) copies the template's project file under the new
+/// name, loads it into a project of its own (`SCRATCH_PROJECT`) and saves it with
+/// `SaveToFile( path, true )`, then writes the board stub. The project manager's template
+/// chooser is a web view, so the steps are taken through the headless API server instead:
+/// `OpenDocument` of the copied template loads it as `LoadProject` does, with no board, so no
+/// board design settings are attached, as in the scratch project. A plain save would find
+/// nothing changed, so `SetTextVariables` saves it twice, first with a variable and then
+/// without, which leaves what the forced save writes. The board stub is the text
+/// `CreateNewProject` formats.
+pub fn new_project(root: &Path) -> Result<(), String> {
+    new_project_inner(root).map_err(|e| format!("{e:#}"))
+}
+
+fn new_project_inner(root: &Path) -> anyhow::Result<()> {
+    let work = root.join("target/tmp/new-project");
+    fs::remove_dir_all(&work).ok();
+    let config = work.join("config");
+    let dir = work.join("project");
+    for d in [&config, &dir] {
+        fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+    }
+    let pro = dir.join(format!("{NEW_PROJECT_STEM}.kicad_pro"));
+    fs::write(&pro, DEFAULT_TEMPLATE)?;
+    let mut api = KicadApi::start_server(None, "new-project", Some(&config))?;
+    let opened = api.request(&json!({
+        "@type": "type.googleapis.com/kiapi.common.commands.OpenDocument",
+        "type": "DOCTYPE_PROJECT",
+        "path": pro.to_string_lossy(),
+    }))?;
+    let document = opened
+        .get("document")
+        .cloned()
+        .context("OpenDocument gave no document")?;
+    for variables in [json!({"variables": {"NEW_PROJECT": "1"}}), json!({})] {
+        api.request(&json!({
+            "@type": "type.googleapis.com/kiapi.common.commands.SetTextVariables",
+            "document": document,
+            "variables": variables,
+            "merge_mode": "MMM_REPLACE",
+        }))?;
+    }
+    drop(api);
+    let text = fs::read(&pro).with_context(|| format!("reading {}", pro.display()))?;
+    if text == DEFAULT_TEMPLATE.as_bytes() {
+        bail!("KiCad didn't save {}", pro.display());
+    }
+    let edits = root.join("corpus/edits");
+    fs::write(edits.join(format!("{NEW_PROJECT_STEM}.kicad_pro")), &text)?;
+    fs::write(
+        edits.join(format!("{NEW_PROJECT_STEM}.kicad_pcb")),
+        project::kicad_board_stub(root).map_err(|e| anyhow!(e))?,
+    )?;
+    fs::remove_dir_all(&work).ok();
+    println!(
+        "new-project: wrote corpus/edits/{NEW_PROJECT_STEM}.kicad_pro and .kicad_pcb with {}",
+        oracle::installed_package().map_err(|e| anyhow!(e))?
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -122,7 +122,7 @@ pub struct FootprintSearch {
     pub truncated: bool,
 }
 
-/// An open board. Returned by `open_board`, and listed by `list_open`.
+/// An open board. Returned by `open_board` and `new_board`, and listed by `list_open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BoardInfo {
     /// The handle to pass as `board`: the file's path relative to the workspace directory.

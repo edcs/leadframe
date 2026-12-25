@@ -39,6 +39,7 @@ const LEFT_ALONE: &[&str] = &[
     "corpus/edits/setup-defaults/after.kicad_pro",
     "corpus/edits/setup-formatting/after.kicad_pro",
     "corpus/edits/setup-microvia-stacks/after.kicad_pro",
+    "corpus/edits/setup-new-board-4/after.kicad_pro",
     "corpus/edits/setup-sizes/after.kicad_pro",
     "corpus/edits/text-variable-add/after.kicad_pro",
 ];

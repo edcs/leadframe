@@ -22,7 +22,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "An open board. Returned by `open_board`, and listed by `list_open`.",
+  "description": "An open board. Returned by `open_board` and `new_board`, and listed by `list_open`.",
   "properties": {
     "board": {
       "description": "The handle to pass as `board`: the file's path relative to the workspace directory.",

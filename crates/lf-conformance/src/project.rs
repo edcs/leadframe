@@ -64,6 +64,34 @@ pub fn project_set() -> Vec<PathBuf> {
         .collect()
 }
 
+/// The board stub KiCad's New Project writes (`KICAD_MANAGER_FRAME::CreateNewProject`), with
+/// the board file version and the major.minor version read from KiCad's sources in
+/// `vendor/kicad`.
+pub fn kicad_board_stub(root: &Path) -> Result<String, String> {
+    let read = |path: &str| {
+        fs::read_to_string(root.join(path)).map_err(|e| format!("reading {path}: {e}"))
+    };
+    let header = read("vendor/kicad/pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h")?;
+    let file_version = header
+        .lines()
+        .filter_map(|l| l.strip_prefix("#define SEXPR_BOARD_FILE_VERSION"))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .next_back()
+        .ok_or("no SEXPR_BOARD_FILE_VERSION in KiCad's board writer")?;
+    let cmake = read("vendor/kicad/cmake/KiCadVersion.cmake")?;
+    let semantic = cmake
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("set( KICAD_SEMANTIC_VERSION \""))
+        .filter_map(|rest| rest.split('"').next())
+        .next()
+        .ok_or("no KICAD_SEMANTIC_VERSION in KiCad's version file")?;
+    let major_minor: Vec<&str> = semantic.split(['.', '-']).take(2).collect();
+    Ok(format!(
+        "(kicad_pcb (version {file_version}) (generator \"pcbnew\") (generator_version \"{}\")\n)",
+        major_minor.join(".")
+    ))
+}
+
 /// The board a project belongs to: the `.kicad_pcb` of the same stem beside it.
 pub fn board_of(project: &Path) -> PathBuf {
     project.with_extension("kicad_pcb")

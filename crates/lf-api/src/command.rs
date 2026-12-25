@@ -865,6 +865,21 @@ pub enum Command {
         /// The fields to set, by name.
         fields: serde_json::Value,
     },
+    /// Start a new board, as KiCad's New Project does: writes `<name>.kicad_pcb` (KiCad's stub)
+    /// and `<name>.kicad_pro` (the project New Project writes) and opens the board, as
+    /// `open_board` does. A missing folder is made, one level only. `copper_layers` sets the
+    /// copper layer count as the `board_editor_layers` page does, in the first revision, so the
+    /// board is unsaved until `save`. It can't go in a batch. Errors: `invalid_argument` (a
+    /// path outside the workspace or not a `.kicad_pcb`, a board or project file already
+    /// there, a layer count that isn't even from 2 to 32), `not_found` (a folder missing
+    /// above the one made), `io`.
+    NewBoard {
+        /// The new board file, relative to the workspace directory, such as `amp/amp.kicad_pcb`.
+        path: String,
+        /// How many copper layers the board has: an even number from 2 to 32. Default 2.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copper_layers: Option<u32>,
+    },
 }
 
 /// The fields of a library table row that `set_library_table` sets. Those left out keep their
@@ -1424,6 +1439,7 @@ impl Command {
             Command::SetLibraryTable { .. } => "set_library_table",
             Command::GetBoardSetup { .. } => "get_board_setup",
             Command::SetBoardSetup { .. } => "set_board_setup",
+            Command::NewBoard { .. } => "new_board",
         }
     }
 

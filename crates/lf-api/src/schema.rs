@@ -42,7 +42,7 @@ pub struct CommandInfo {
 /// The result schema a command returns.
 fn result_of(command: &str) -> Option<&'static str> {
     Some(match command {
-        "open_board" => "board_info",
+        "open_board" | "new_board" => "board_info",
         "list_open" => "open_boards",
         "board_summary" => "board_summary",
         "list_footprints" => "footprint_list",
@@ -383,7 +383,8 @@ mod tests {
                 "exchange_footprints",
                 "set_library_table",
                 "get_board_setup",
-                "set_board_setup"
+                "set_board_setup",
+                "new_board"
             ]
         );
         for c in &commands {
