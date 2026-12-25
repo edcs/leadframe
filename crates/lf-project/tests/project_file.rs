@@ -2,15 +2,27 @@
 // Deliberate differences: KiCad's tests drive its settings classes through C++ members, a settings manager and files on disk; these drive `ProjectFile` through its JSON tree and text. The nested settings tests use test-only settings classes; these use the real nested settings of a project file that behave the same way (`net_settings` for a map that drops removed keys and for default fill, `board.design_settings` for a migration that renames keys and for a setting kept when the file omits it). A project file holds no legacy `.pro` import, so the legacy field name test gives the field names in the string form that import leaves.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::path::Path;
+use std::sync::LazyLock;
+
 use lf_project::{ProjectFile, to_kicad_json};
 use serde_json::{Value, json};
 
-const DEMO_WITH_PADS_DEFAULTS: &str =
-    include_str!("../../../vendor/kicad/demos/multichannel/multichannel_mixer.kicad_pro");
-const KITCHEN_SINK: &str =
-    include_str!("../../../vendor/kicad/qa/data/pcbnew/api_kitchen_sink.kicad_pro");
-const CTRL_BOARD: &str =
-    include_str!("../../../vendor/kicad/qa/data/common/git/mdw_ctrl_board/ctrl-board.kicad_pro");
+/// A file under `vendor/kicad`, read when a test first needs it, so the tests build without
+/// the submodule.
+fn vendored(path: &str) -> String {
+    let full = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/kicad")
+        .join(path);
+    std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{}: {e}", full.display()))
+}
+
+static DEMO_WITH_PADS_DEFAULTS: LazyLock<String> =
+    LazyLock::new(|| vendored("demos/multichannel/multichannel_mixer.kicad_pro"));
+static KITCHEN_SINK: LazyLock<String> =
+    LazyLock::new(|| vendored("qa/data/pcbnew/api_kitchen_sink.kicad_pro"));
+static CTRL_BOARD: LazyLock<String> =
+    LazyLock::new(|| vendored("qa/data/common/git/mdw_ctrl_board/ctrl-board.kicad_pro"));
 
 fn parse(text: &str, file_name: &str) -> ProjectFile {
     ProjectFile::parse(text, file_name).unwrap()
@@ -22,7 +34,7 @@ fn written(p: &ProjectFile) -> Value {
 
 /// `CTRL_BOARD` after `edit`, as text.
 fn ctrl_board(edit: impl FnOnce(&mut Value)) -> String {
-    let mut doc: Value = serde_json::from_str(CTRL_BOARD).unwrap();
+    let mut doc: Value = serde_json::from_str(&CTRL_BOARD).unwrap();
     edit(&mut doc);
     to_kicad_json(&doc)
 }
@@ -50,7 +62,7 @@ fn a_future_project_is_read_but_not_written() {
 #[test]
 fn unknown_keys_survive_a_change() {
     let mut p =
-        ProjectFile::parse(DEMO_WITH_PADS_DEFAULTS, "multichannel_mixer.kicad_pro").unwrap();
+        ProjectFile::parse(&DEMO_WITH_PADS_DEFAULTS, "multichannel_mixer.kicad_pro").unwrap();
     p.settings_mut()["text_variables"]["REV"] = "B".into();
     let out: serde_json::Value = serde_json::from_str(&p.to_text()).unwrap();
     assert!(
@@ -62,7 +74,7 @@ fn unknown_keys_survive_a_change() {
 
 #[test]
 fn a_change_is_a_reason_to_write() {
-    let mut p = parse(DEMO_WITH_PADS_DEFAULTS, "multichannel_mixer.kicad_pro");
+    let mut p = parse(&DEMO_WITH_PADS_DEFAULTS, "multichannel_mixer.kicad_pro");
     assert!(!p.needs_write());
     p.settings_mut()["text_variables"]["REV"] = "B".into();
     assert!(p.needs_write());
@@ -105,7 +117,7 @@ fn no_rewrite_when_unchanged() {
 
 #[test]
 fn ipc2581_explicit_empty_sections_round_trips() {
-    let mut p = parse(KITCHEN_SINK, "api_kitchen_sink.kicad_pro");
+    let mut p = parse(&KITCHEN_SINK, "api_kitchen_sink.kicad_pro");
     assert_eq!(p.settings()["board"]["ipc2581"]["custom_sections"], false);
 
     // An explicitly empty choice of sections: an empty key, marked as a choice.
@@ -390,7 +402,7 @@ fn a_non_ascii_colour_is_read_without_a_panic() {
 
 #[test]
 fn a_save_moves_the_baseline_a_later_change_is_judged_by() {
-    let mut p = parse(DEMO_WITH_PADS_DEFAULTS, "multichannel_mixer.kicad_pro");
+    let mut p = parse(&DEMO_WITH_PADS_DEFAULTS, "multichannel_mixer.kicad_pro");
     p.settings_mut()["text_variables"]["REV"] = "B".into();
     assert!(p.needs_write());
     let first = p.to_text();
