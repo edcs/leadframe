@@ -271,6 +271,7 @@ fn new_board_refuses_what_new_project_would_not_make() {
     assert!(ws.documents().is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn new_board_follows_no_link_out_of_the_workspace() {
     let (mut ws, dir) = workspace("links");
