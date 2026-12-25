@@ -374,3 +374,51 @@ fn view_reads_the_migrated_tree() {
     assert_eq!(power.track_width, Some(500_000));
     assert_eq!(power.priority, Some(0));
 }
+
+#[test]
+fn a_non_ascii_colour_is_read_without_a_panic() {
+    let seed = parse(r#"{"meta":{"version":4}}"#, "colours.kicad_pro").to_text();
+    let mut js: Value = serde_json::from_str(&seed).unwrap();
+    js["net_settings"]["net_colors"] = json!({ "GND": "éé", "VCC": "rgbé(1, 2, 3)" });
+    js["net_settings"]["classes"][0]["pcb_color"] = json!("ééé");
+    let p = parse(&to_kicad_json(&js), "colours.kicad_pro");
+    // A colour `wxColour` can't read is the default `COLOR4D`, opaque black.
+    let colours = &written(&p)["net_settings"]["net_colors"];
+    assert_eq!(colours["GND"], "rgb(0, 0, 0)");
+    assert_eq!(colours["VCC"], "rgb(0, 0, 0)");
+}
+
+#[test]
+fn a_save_moves_the_baseline_a_later_change_is_judged_by() {
+    let mut p = parse(DEMO_WITH_PADS_DEFAULTS, "multichannel_mixer.kicad_pro");
+    p.settings_mut()["text_variables"]["REV"] = "B".into();
+    assert!(p.needs_write());
+    let first = p.to_text();
+    p.saved();
+
+    // Saving again with nothing changed writes nothing.
+    assert!(!p.needs_write());
+    assert_eq!(p.to_text(), first);
+
+    // Taking the change back is a change from what was written.
+    p.settings_mut()["text_variables"]
+        .as_object_mut()
+        .unwrap()
+        .remove("REV");
+    assert!(p.needs_write());
+    assert!(written(&p)["text_variables"].get("REV").is_none());
+    p.saved();
+    assert!(!p.needs_write());
+}
+
+#[test]
+fn a_project_kicad_always_finds_changed_writes_the_same_bytes_after_a_save() {
+    // Without BOM settings KiCad's store never matches, so each save is a write unless the bytes
+    // equal the file's.
+    let mut p = parse(r#"{"meta":{"version":4}}"#, "bare.kicad_pro");
+    assert!(p.needs_write());
+    let first = p.to_text();
+    p.saved();
+    assert!(p.needs_write());
+    assert_eq!(p.to_text(), first);
+}

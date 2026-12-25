@@ -54,9 +54,12 @@ pub struct ProjectFile {
     loaded: Value,
     defaults: Value,
     future: bool,
-    /// The load left KiCad holding something that never matches its store, so its first save
-    /// writes whether or not anything changed.
-    unsettled: bool,
+    /// A nested section's migration failed, so its settle was skipped and the first save
+    /// stores it.
+    migration_failed: bool,
+    /// KiCad holds BOM settings that never match what it stores (the default's `readOnly` flag
+    /// is compared but never written), so every save of this project finds it changed.
+    bom_mismatch: bool,
     /// `settings_mut` was called.
     touched: bool,
 }
@@ -81,7 +84,7 @@ impl ProjectFile {
         let defaults = default_tree();
         let mut original = doc.clone();
         let mut future = false;
-        let mut unsettled = false;
+        let (mut migration_failed, mut bom_mismatch) = (false, false);
 
         // parseAndMigrate
         let version = json::get(&doc, "meta.version").and_then(get_int);
@@ -99,7 +102,9 @@ impl ProjectFile {
         let mut ignored = false;
         let mut store = load_and_store(&ROOT, &doc, &defaults, &defaults, &mut ignored);
         for section in &NESTED[..3] {
-            unsettled |= load_nested(section, &mut store, &mut original, &defaults);
+            let (failed, bom) = load_nested(section, &mut store, &mut original, &defaults);
+            migration_failed |= failed;
+            bom_mismatch |= bom;
         }
 
         // A copy's workspace items and bases live in its local settings.
@@ -124,7 +129,9 @@ impl ProjectFile {
             }
         }
 
-        unsettled |= load_design_settings(&mut store, &mut original, &defaults);
+        let (failed, bom) = load_design_settings(&mut store, &mut original, &defaults);
+        migration_failed |= failed;
+        bom_mismatch |= bom;
 
         Ok(ProjectFile {
             file_name: file_name.to_string(),
@@ -133,7 +140,8 @@ impl ProjectFile {
             original,
             defaults,
             future,
-            unsettled,
+            migration_failed,
+            bom_mismatch,
             touched: false,
         })
     }
@@ -149,7 +157,8 @@ impl ProjectFile {
             loaded: defaults.clone(),
             defaults,
             future: false,
-            unsettled: false,
+            migration_failed: false,
+            bom_mismatch: false,
             touched: false,
         }
     }
@@ -177,22 +186,15 @@ impl ProjectFile {
         if self.future {
             return false;
         }
-        self.unsettled || (self.touched && !kicad_eq(&self.normalized(), &self.loaded))
+        self.migration_failed
+            || self.bom_mismatch
+            || (self.touched && !kicad_eq(&self.normalized(), &self.loaded))
     }
 
     /// The text KiCad's `SaveToFile` writes: the file as read, with the settings merged over
     /// it.
     pub fn to_text(&self) -> String {
-        let mut store = if self.touched {
-            self.normalized()
-        } else {
-            self.store.clone()
-        };
-        json::set(
-            &mut store,
-            "meta.filename",
-            json!(format!("{}.kicad_pro", stem(&self.file_name))),
-        );
+        let store = self.stored();
         let mut out = if self.original.is_object() {
             self.original.clone()
         } else {
@@ -207,6 +209,35 @@ impl ProjectFile {
             update(&mut out, map, true);
         }
         to_kicad_json(&out)
+    }
+
+    /// Records that the text from [`ProjectFile::to_text`] was written, so the next
+    /// [`ProjectFile::needs_write`] compares with it, as KiCad's next save compares with the
+    /// store its last save wrote. The tree a save starts from stays the file as read, as KiCad's
+    /// does.
+    pub fn saved(&mut self) {
+        if self.future {
+            return;
+        }
+        self.store = self.stored();
+        self.loaded = self.store.clone();
+        self.touched = false;
+        self.migration_failed = false;
+    }
+
+    /// The store a save writes: normalized after an edit, named for the file.
+    fn stored(&self) -> Value {
+        let mut store = if self.touched {
+            self.normalized()
+        } else {
+            self.store.clone()
+        };
+        json::set(
+            &mut store,
+            "meta.filename",
+            json!(format!("{}.kicad_pro", stem(&self.file_name))),
+        );
+        store
     }
 
     /// What a board reads from the project.
@@ -271,15 +302,15 @@ fn merge_into_parent(store: &mut Value, path: &str, nested: &Value) {
     }
 }
 
-/// `NESTED_SETTINGS::LoadFromFile` for `section`, with its settle into the parent. True when
-/// the load leaves the section unsettled (its migration failed, so the settle is skipped and the
-/// next save stores it).
+/// `NESTED_SETTINGS::LoadFromFile` for `section`, with its settle into the parent. Returns
+/// whether its migration failed (so the settle is skipped and the next save stores it), and
+/// whether its BOM settings can never match their store.
 fn load_nested(
     section: &Section,
     store: &mut Value,
     original: &mut Value,
     defaults: &Value,
-) -> bool {
+) -> (bool, bool) {
     let mut internals = json!({});
     let mut success = false;
     if let Some(v) = json::get(store, section.path).filter(|v| v.is_object()) {
@@ -321,12 +352,12 @@ fn load_nested(
         }
     }
     merge_into_parent(store, section.path, &stored);
-    migration_failed || bom_mismatch
+    (migration_failed, bom_mismatch)
 }
 
 /// `BOARD_DESIGN_SETTINGS::LoadFromFile`: the legacy courtyard severities translated in the
 /// parent, the nested load, and the keys the load converted dropped from the original.
-fn load_design_settings(store: &mut Value, original: &mut Value, defaults: &Value) -> bool {
+fn load_design_settings(store: &mut Value, original: &mut Value, defaults: &Value) -> (bool, bool) {
     if let Some(Value::Object(severities)) =
         json::get_mut(store, "board.design_settings.rule_severities")
     {

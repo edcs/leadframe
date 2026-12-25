@@ -762,9 +762,13 @@ fn scan_ints(mut s: &str, count: usize) -> Option<(Vec<i64>, &str)> {
 /// `wxColour::Set( wxString )` for the forms KiCad writes.
 fn parse_colour(s: &str) -> Option<Rgba> {
     let clip = |v: i64| v.clamp(0, 255);
-    if s.len() >= 3 && s[..3].eq_ignore_ascii_case("rgb") {
-        if s[3..].starts_with(['a', 'A']) {
-            let (v, rest) = scan_ints(&s[4..], 3)?;
+    // Byte-wise, so a file's non-ASCII text can't split a character.
+    if s.as_bytes()
+        .get(..3)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"rgb"))
+    {
+        if let Some(after) = s[3..].strip_prefix(['a', 'A']) {
+            let (v, rest) = scan_ints(after, 3)?;
             let rest = rest.trim_start().strip_prefix(',')?;
             let rest = rest.strip_suffix(')')?.trim();
             let a: f64 = rest.trim_start().parse().ok()?;
