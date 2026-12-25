@@ -45,10 +45,7 @@ fn read(item: &BoardItem, f: impl FnOnce(&Via) -> PropValue) -> PropValue {
 
 /// `PCB_VIA::GetDrillValue`, with the via's net's effective class.
 fn drill_value(board: &Board, via: &Via) -> i32 {
-    via.drill_value(lf_board::effective_shape::net_class_drills(
-        board,
-        via.net.as_deref(),
-    ))
+    lf_board::effective_shape::via_drill_value(board, via, via.net.as_deref())
 }
 
 /// A layer as the validators pass it: none when it is undefined.

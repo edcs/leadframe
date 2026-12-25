@@ -134,11 +134,18 @@ fn via_effective_shape(
                 width
             }
         }
-        // As `GetDrillValue` reads it: the net's class is asked only when the via has no drill.
-        Flash::Never if via.drill() > 0 => via.drill(),
-        Flash::Never => via.drill_value(net_class_drills(board, net)),
+        Flash::Never => via_drill_value(board, via, net),
     };
     Shape::Circle(Circle::new(via.position, diameter / 2))
+}
+
+/// `PCB_VIA::GetDrillValue`: the via's own drill, or for a via with none its net's effective
+/// class's, which is looked up only then. `net` is the via's net.
+pub fn via_drill_value(board: &Board, via: &Via, net: Option<&str>) -> i32 {
+    if via.drill() > 0 {
+        return via.drill();
+    }
+    via.drill_value(net_class_drills(board, net))
 }
 
 /// The via drill and microvia drill of a net's effective class, as `GetEffectiveNetClass`

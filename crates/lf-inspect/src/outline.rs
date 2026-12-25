@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt;
 
-use lf_board::effective_shape::net_class_drills;
+use lf_board::effective_shape::via_drill_value;
 use lf_board::pad_shape::{PadPolygon, round_rect_radius, transform_shape_to_polygon};
 use lf_board::padstack::DrillShape;
 use lf_board::{
@@ -774,7 +774,7 @@ fn holes(
         if let BoardChild::Item(id) = child
             && let Some(BoardItem::Via(via)) = board.item(id)
         {
-            let drill = via.drill_value(net_class_drills(board, via.net.as_deref()));
+            let drill = via_drill_value(board, via, via.net.as_deref());
             if drill <= 0 {
                 continue;
             }

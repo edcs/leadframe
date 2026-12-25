@@ -101,10 +101,7 @@ fn enumerate_via(
         return;
     }
 
-    let hole_size = via.drill_value(crate::effective_shape::net_class_drills(
-        board,
-        via.net.as_deref(),
-    ));
+    let hole_size = crate::effective_shape::via_drill_value(board, via, via.net.as_deref());
     if hole_size == 0 {
         return;
     }
