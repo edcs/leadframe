@@ -1003,6 +1003,35 @@ fn the_defaults_page_reads_kicads_defaults_and_round_trips() {
     assert_eq!(page(&mut ws, "defaults"), after);
 }
 
+/// A stored length outside what its parameter may hold reads as the parameter's default, as
+/// KiCad's `PARAM_SCALED` loads it (the project file's load does this), so it neither shows on
+/// the page nor blocks a change. One inside that range but outside the panel's still has to be
+/// given a good value.
+#[test]
+fn a_stored_default_out_of_its_range_reads_as_kicads_default() {
+    let (mut ws, _) = opened_with_design_settings("defaults_ranges", |settings| {
+        let defaults = &mut settings["defaults"];
+        defaults["silk_line_width"] = json!(200.0);
+        defaults["copper_text_size_h"] = json!(0.0);
+        defaults["fab_text_thickness"] = json!(-1.0);
+    });
+    let fields = page(&mut ws, "defaults");
+    assert_eq!(fields["silk_layers"]["line_thickness"], 0.1);
+    assert_eq!(fields["copper_layers"]["text_width"], 1.5);
+    assert_eq!(fields["fab_layers"]["text_thickness"], 0.15);
+    set_page(&mut ws, "defaults", json!({"units": "Millimeters"})).unwrap();
+
+    let (mut ws, _) = opened_with_design_settings("defaults_ranges_panel", |settings| {
+        settings["defaults"]["silk_line_width"] = json!(0.001);
+    });
+    assert_eq!(
+        page(&mut ws, "defaults")["silk_layers"]["line_thickness"],
+        0.001
+    );
+    let e = set_page(&mut ws, "defaults", json!({"units": "Millimeters"})).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
+}
+
 #[test]
 fn the_defaults_panel_s_checks_give_kicads_messages() {
     let (mut ws, _) = opened("empty-styled", "defaults_checks");
