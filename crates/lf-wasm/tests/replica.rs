@@ -2112,15 +2112,22 @@ fn two_clients_agree_after_adds_changes_and_deletes() {
         assert!(other.apply_change_set(&json).unwrap());
         result
     };
-    let keys =
-        |board: &lf_board::Board| -> Vec<ItemId> { board.items().map(|(k, _)| *k).collect() };
+    // Each item by its ID, as a board read back from the server's transport text holds it, so
+    // what the transport leaves out (a drill-less via's drill) compares alike.
+    let items = |board: &lf_board::Board| -> Vec<(ItemId, BoardItem)> {
+        let board = read_board(&write_board_transport(board).unwrap()).unwrap();
+        let mut items: Vec<(ItemId, BoardItem)> =
+            board.items().map(|(k, item)| (*k, item.clone())).collect();
+        items.sort_by_key(|(k, _)| *k);
+        items
+    };
     let check = |pair: &Pair, other: &Replica, what: &str| {
-        assert_eq!(
-            keys(pair.replica.board()),
-            keys(&pair.doc().board),
-            "{what}"
+        let server = items(&pair.doc().board);
+        assert!(items(pair.replica.board()) == server, "{what}: the items");
+        assert!(
+            items(other.board()) == server,
+            "{what}: the other client's items"
         );
-        assert_eq!(keys(other.board()), keys(&pair.doc().board), "{what}");
         assert_eq!(
             net_names(other.board()),
             net_names(&pair.doc().board),
