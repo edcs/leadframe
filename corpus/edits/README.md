@@ -220,16 +220,23 @@ A pair whose Leadframe command doesn't exist yet says `pending = "<command>"`, a
 out its `leadframe` steps. The replay skips it with a message while the command doesn't exist,
 and fails once it does, until the pair gets its commands and drops `pending`.
 
-The `setup-layers-*` pairs change the board's layers. `setup-layers-4` and `setup-layers-2`
-open the exchange board, which has no stackup, and set its layers through KiCad's API
-(`SetBoardEnabledLayers`, given every layer the board has but copper), which removes the items
-on a removed layer as the Board Editor Layers panel does, without its confirmation:
-`setup-layers-2` goes to four layers, makes items on the inner layers and off them, and goes
-back to two. The dialog's Physical Stackup page, which sets the copper count in the editor,
-would also give the board a stackup. `setup-layers-rename` renames a layer in the dialog. It
-opens the styled empty board, as a board with no project shows every page read-only. The dialog
-opens on Physical Stackup, so the pair presses Tab and Up to reach Board Editor Layers, and
-renames a row near the top: rows further down are scrolled out of the panel.
+The `setup-layers-*` pairs change the board's layers in the board editor's dialog, which needs
+the board's project: without one every page is read-only. The copper count is set on Physical
+Stackup, which spreads the board's thickness over the dielectric layers again; KiCad's API
+(`SetBoardEnabledLayers`) leaves the stackup alone, so it can't make these pairs. Their boards
+are small ones with a project: `stackup-4` (four layers with a stackup, made from Leadframe's
+`inner_layers` test fixture without its items), `stackup-2` (KiCad's save of `stackup-4` taken to
+two layers by `setup-layers-stackup-2`) and `layers-2` (`stackup-2` without its stackup).
+`setup-layers-stackup-2` and `setup-layers-stackup-4` go from four layers to two and back,
+`setup-layers-4` takes the board with no stackup to four layers, which gives it one, and
+`setup-layers-2` makes items on the inner layers and off them through the API, goes to two
+layers and accepts KiCad's warning that the items on the removed layers go. Each pair presses
+Tab to reach the page tree and types "P", whose type-ahead picks Physical Stackup. Showing that
+page builds Board Setup's Zones page too, which stores zone defaults for each copper layer at OK,
+written as an empty `(zone_defaults)` when none holds a value: the boards carry a zone default of
+their own, so the section is there before and after. `setup-layers-rename` renames a layer: Up
+from the page tree reaches Board Editor Layers whichever page the dialog opens on, and the pair
+renames a row near the top, as rows further down are scrolled out of the panel.
 
 ## Place pairs
 

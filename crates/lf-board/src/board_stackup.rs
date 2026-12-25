@@ -1,10 +1,10 @@
-// Ported from KiCad: pcbnew/board_stackup_manager/board_stackup.cpp (BOARD_STACKUP_ITEM, DIELECTRIC_PRMS, BOARD_STACKUP: constructors, BuildDefaultStackupList, SynchronizeWithBoard, BuildBoardThicknessFromStackup, IsPrmSpecified, GetLayerDistance, GetDrillDepth), pcbnew/board.cpp (BOARD::GetStackupOrDefault), pcbnew/board_stackup_manager/board_stackup.h, pcbnew/board_stackup_manager/stackup_predefined_prms.h @ 717864d
-// Deliberate differences: the stackup item's `m_LayerName` (never read or written by a board file) and the protobuf serialisation aren't ported. A dielectric sub-layer's parameters live in `DielectricPrms` as in KiCad; the setters ignore an out-of-range sub-layer index as KiCad's do. `BuildDefaultStackupList` takes the layer table, board thickness and copper layer count that `BOARD_DESIGN_SETTINGS` would supply. The `_HKI` type names are stored untranslated, as KiCad stores them.
+// Ported from KiCad: pcbnew/board_stackup_manager/board_stackup.cpp (BOARD_STACKUP_ITEM, DIELECTRIC_PRMS, BOARD_STACKUP: constructors, BuildDefaultStackupList, BuildBoardThicknessFromStackup, IsPrmSpecified, GetLayerDistance, GetDrillDepth), pcbnew/board.cpp (BOARD::GetStackupOrDefault), pcbnew/board_stackup_manager/panel_board_stackup.cpp (PANEL_SETUP_BOARD_STACKUP: buildLayerStackPanel, showOnlyActiveLayers, computeBoardThickness, onCopperLayersSelCount, setDefaultLayerWidths, TransferDataFromWindow), pcbnew/board_stackup_manager/board_stackup.h, pcbnew/board_stackup_manager/stackup_predefined_prms.h @ 717864d
+// Deliberate differences: the stackup item's `m_LayerName` (never read or written by a board file) and the protobuf serialisation aren't ported, nor `SynchronizeWithBoard` (Append Board's). The Physical Stackup page is ported only as far as a change of its copper layer count goes, with the page's own controls holding the values they were loaded with: its rows are the stackup items, its text boxes their thicknesses in millimetres, which read back exactly. A dielectric sub-layer's parameters live in `DielectricPrms` as in KiCad; the setters ignore an out-of-range sub-layer index as KiCad's do. `BuildDefaultStackupList` takes the layer table, board thickness and copper layer count that `BOARD_DESIGN_SETTINGS` would supply. The `_HKI` type names are stored untranslated, as KiCad stores them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lf_geom::mm_to_iu;
 
-use crate::{LayerTable, PcbLayerId};
+use crate::{LayerSet, LayerTable, PcbLayerId};
 
 /// `KEY_CORE`.
 pub const KEY_CORE: &str = "core";
@@ -445,11 +445,36 @@ impl BoardStackup {
         board_thickness: i32,
         source: &BoardStackup,
     ) {
+        let active_cu_layer_count = layers.copper_layer_count() as i32;
+        self.build_list(layers, active_cu_layer_count, board_thickness, Some(source));
+    }
+
+    /// `BuildDefaultStackupList` with no settings (`aSettings == nullptr`): a stackup of every
+    /// layer a stackup can hold, 32 copper layers among them, with the dielectric thickness of a
+    /// 1.6 mm board of `active_cu_layer_count` copper layers, as the Physical Stackup page builds
+    /// it to hide what the board doesn't use.
+    fn build_full_list(&mut self, active_cu_layer_count: i32) {
+        let mut all = LayerSet::all_cu_mask_of(32);
+        for layer in STACKUP_TECH_LAYERS {
+            all.set(layer);
+        }
+        let mut layers = LayerTable::default();
+        layers.set_enabled_layers(all);
+        self.build_list(&layers, active_cu_layer_count, mm_to_iu(1.6), None);
+    }
+
+    /// The body of `BuildDefaultStackupList`: `layers` are the enabled layers, and `source` the
+    /// settings' stackup, when there are settings.
+    fn build_list(
+        &mut self,
+        layers: &LayerTable,
+        active_cu_layer_count: i32,
+        board_thickness: i32,
+        source: Option<&BoardStackup>,
+    ) {
         use BoardStackupItemType as T;
-        let copper_layer_count = layers.copper_layer_count() as i32;
 
         // We need to calculate a suitable dielectric layer thickness.
-        let active_cu_layer_count = copper_layer_count;
         let mut diel_thickness = board_thickness
             .wrapping_sub(BoardStackupItem::copper_default_thickness() * active_cu_layer_count);
 
@@ -525,43 +550,154 @@ impl BoardStackup {
         );
 
         // Transfer other stackup settings.
-        self.edge_connector_constraints = source.edge_connector_constraints;
-        self.has_dielectric_constraints = source.has_dielectric_constraints;
-        self.edge_plating = source.edge_plating;
-        self.finish_type = source.finish_type.clone();
+        if let Some(source) = source {
+            self.edge_connector_constraints = source.edge_connector_constraints;
+            self.has_dielectric_constraints = source.has_dielectric_constraints;
+            self.edge_plating = source.edge_plating;
+            self.finish_type = source.finish_type.clone();
+        }
     }
 }
 
+/// `StackupAllowedBrdLayers` without copper: the technical layers a stackup holds.
+const STACKUP_TECH_LAYERS: [PcbLayerId; 6] = [
+    PcbLayerId::F_SILKS,
+    PcbLayerId::F_PASTE,
+    PcbLayerId::F_MASK,
+    PcbLayerId::B_MASK,
+    PcbLayerId::B_PASTE,
+    PcbLayerId::B_SILKS,
+];
+
 impl BoardStackup {
-    /// `BOARD_STACKUP::SynchronizeWithBoard`: the default stackup for `layers` and
-    /// `board_thickness`, each of its layers taking the values of the same layer here (a copper
-    /// or technical layer by its layer, a dielectric by its number) where there is one. The
-    /// other stackup settings stay. Gives whether a layer was added or removed.
-    pub fn synchronize_with_board(&mut self, layers: &LayerTable, board_thickness: i32) -> bool {
-        let mut stackup = BoardStackup::default();
-        stackup.items.clear();
-        stackup.build_default_stackup_list(layers, board_thickness, self);
-        let same_layer = |a: &BoardStackupItem, b: &BoardStackupItem| {
-            a.layer_id == b.layer_id
-                && (a.layer_id != PcbLayerId::UNDEFINED
-                    || a.dielectric_layer_id == b.dielectric_layer_id)
-        };
-        let mut change = self
-            .items
-            .iter()
-            .any(|current| !stackup.items.iter().any(|item| same_layer(current, item)));
-        for item in &mut stackup.items {
-            match self.items.iter().find(|initial| same_layer(item, initial)) {
-                Some(initial) => *item = initial.clone(),
-                None => change = true,
+    /// The stackup Board Setup's Physical Stackup page stores when its "Copper layers:" goes
+    /// from the board's count (`old`) to that of `new`, this being the board's stackup.
+    ///
+    /// The page builds a stackup of every layer (`buildLayerStackPanel`) and gives each layer
+    /// the board's values for it, a dielectric matched by its number; it shows the layers `old`
+    /// has (`showOnlyActiveLayers`), and its board thickness is theirs
+    /// (`computeBoardThickness`). The change shows those of `new` and spreads that thickness
+    /// over the dielectric layers again (`onCopperLayersSelCount`, `setDefaultLayerWidths`).
+    /// OK stores the layers shown (`TransferDataFromWindow`); the board's thickness becomes the
+    /// stackup's ([`BoardStackup::build_board_thickness_from_stackup`]), which is the caller's
+    /// to store, with `m_HasStackup`.
+    pub fn after_copper_count_change(&self, old: &LayerTable, new: &LayerTable) -> BoardStackup {
+        let mut panel = BoardStackup::default();
+        panel.build_full_list(old.copper_layer_count() as i32);
+        for item in &mut panel.items {
+            let board_item = self.items.iter().find(|board_item| {
+                if item.layer_id != PcbLayerId::UNDEFINED {
+                    board_item.layer_id == item.layer_id
+                } else {
+                    board_item.layer_id == PcbLayerId::UNDEFINED
+                        && board_item.dielectric_layer_id == item.dielectric_layer_id
+                }
+            });
+            if let Some(board_item) = board_item {
+                *item = board_item.clone();
             }
         }
-        // `*this = stackup`, then the other settings from the board's own stackup, which
-        // `BuildDefaultStackupList` copied already; the thickness constraint flag is the new
-        // stackup's.
-        self.items = stackup.items;
-        self.has_thickness_constraints = stackup.has_thickness_constraints;
-        change
+
+        // `showOnlyActiveLayers`: a dielectric by its number, which counts from 1.
+        let shown = |item: &BoardStackupItem, layers: &LayerTable| {
+            if item.type_ == BoardStackupItemType::Dielectric {
+                (item.dielectric_layer_id as usize) < layers.copper_layer_count()
+            } else {
+                layers.is_enabled(item.layer_id)
+            }
+        };
+        for item in &mut panel.items {
+            item.enabled = shown(item, old);
+        }
+        let old_board_width = panel.build_board_thickness_from_stackup();
+        for item in &mut panel.items {
+            item.enabled = shown(item, new);
+        }
+        panel.set_default_layer_widths(new.copper_layer_count() as i32, old_board_width);
+
+        let mut stackup = self.clone();
+        stackup.items = panel.items.into_iter().filter(|i| i.enabled).collect();
+        stackup
+    }
+
+    /// `PANEL_SETUP_BOARD_STACKUP::setDefaultLayerWidths`: the enabled dielectric layers that
+    /// aren't locked alternate prepreg and core (core first on a two-layer board), each prepreg
+    /// 0.1 mm and the cores sharing what's left of `target_thickness`, or all of them sharing it
+    /// when a core would be thinner than a prepreg. Copper, solder mask, a dielectric's extra
+    /// sub-layers and locked layers keep their thickness.
+    fn set_default_layer_widths(&mut self, copper_layer_count: i32, target_thickness: i32) {
+        use BoardStackupItemType as T;
+        let pre_preg_default_thickness = mm_to_iu(0.1);
+
+        // This code is for a symmetrical PCB stackup with even copper layer count.
+        let dielectric_layer_count = copper_layer_count - 1;
+        let mut core_layer_count = copper_layer_count / 2 - 1;
+        let mut current_layer_is_core = false;
+
+        // Start with prepreg layer on the outside, except when creating two-layer-board.
+        if copper_layer_count == 2 {
+            core_layer_count = 1;
+            current_layer_is_core = true;
+        }
+        let pre_preg_layer_count = dielectric_layer_count - core_layer_count;
+
+        // Each sub-layer is a row of the page; only a dielectric's first has a type choice.
+        let mut total_width_of_fixed_items = 0i32;
+        for item in self
+            .items
+            .iter()
+            .filter(|i| i.is_thickness_editable() && i.enabled)
+        {
+            for sub in 0..item.sublayers_count() {
+                let dielectric = item.type_ == T::Dielectric;
+                if (dielectric && sub > 0)
+                    || item.type_ == T::SolderMask
+                    || item.type_ == T::Copper
+                    || (dielectric && item.is_thickness_locked(sub))
+                {
+                    total_width_of_fixed_items += item.thickness(sub);
+                }
+            }
+        }
+
+        // Width that hasn't been allocated by fixed items.
+        let mut remaining_width = target_thickness
+            - total_width_of_fixed_items
+            - pre_preg_default_thickness * pre_preg_layer_count;
+        let mut pre_preg_thickness = pre_preg_default_thickness;
+        let mut core_thickness = remaining_width / core_layer_count;
+        if core_thickness < pre_preg_thickness {
+            // There's not enough room for prepreg and core layers of at least 0.1 mm, so adjust
+            // both down.
+            remaining_width = target_thickness - total_width_of_fixed_items;
+            pre_preg_thickness = (remaining_width / dielectric_layer_count).max(0);
+            core_thickness = pre_preg_thickness;
+        }
+
+        for item in self
+            .items
+            .iter_mut()
+            .filter(|i| i.type_ == T::Dielectric && i.enabled)
+        {
+            if item.is_thickness_locked(0) {
+                current_layer_is_core = !current_layer_is_core;
+                // Don't override width of locked layer.
+                continue;
+            }
+            let layer_thickness = if current_layer_is_core {
+                core_thickness
+            } else {
+                pre_preg_thickness
+            };
+            item.type_name = if current_layer_is_core {
+                KEY_CORE
+            } else {
+                KEY_PREPREG
+            }
+            .to_string();
+            item.set_thickness(layer_thickness, 0);
+            current_layer_is_core = !current_layer_is_core;
+        }
     }
 }
 

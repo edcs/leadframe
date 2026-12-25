@@ -1738,28 +1738,91 @@ fn raising_the_copper_count_adds_the_inner_layers_and_their_stackup_layers() {
         row(&page, "In1.Cu"),
         json!({"layer": "In1.Cu", "name": "In1.Cu", "type": "signal", "enabled": true})
     );
+    // The stackup page spreads the board's thickness, its stackup's 1.56 mm, over the
+    // dielectric layers: on two layers one core, on four a core between two 0.1 mm prepregs.
+    let names = |kinds: &[(&str, f64)]| -> Vec<(String, f64)> {
+        kinds.iter().map(|(n, t)| (n.to_string(), *t)).collect()
+    };
     assert_eq!(
         stackup(&ws),
-        [
-            ("F.SilkS".to_string(), 0.0),
-            ("F.Paste".to_string(), 0.0),
-            ("F.Mask".to_string(), 0.01),
-            ("F.Cu".to_string(), 0.035),
-            ("dielectric 1".to_string(), 0.2),
-            ("In1.Cu".to_string(), 0.035),
-            ("dielectric 2".to_string(), 0.48),
-            ("In2.Cu".to_string(), 0.035),
-            ("dielectric 3".to_string(), 0.48),
-            ("B.Cu".to_string(), 0.035),
-            ("B.Mask".to_string(), 0.01),
-        ]
+        names(&[
+            ("F.SilkS", 0.0),
+            ("F.Paste", 0.0),
+            ("F.Mask", 0.01),
+            ("F.Cu", 0.035),
+            ("dielectric 1", 0.1),
+            ("In1.Cu", 0.035),
+            ("dielectric 2", 1.2),
+            ("In2.Cu", 0.035),
+            ("dielectric 3", 0.1),
+            ("B.Cu", 0.035),
+            ("B.Mask", 0.01),
+        ])
     );
+    let bds = &ws.documents()[0].board.design_settings;
+    assert_eq!(bds.board_thickness, 1_560_000);
+    let types: Vec<&str> = bds
+        .stackup
+        .items
+        .iter()
+        .filter(|i| i.layer_id == lf_board::PcbLayerId::UNDEFINED)
+        .map(|i| i.type_name.as_str())
+        .collect();
+    assert_eq!(types, ["prepreg", "core", "prepreg"]);
 
+    // A board with no stackup gets one, as the stackup page stores one: 1.6 mm over six layers.
     let (mut ws, _) = opened("empty", "layers_raise_no_stackup");
     set_layers(&mut ws, json!({"copper_layers": 6})).unwrap();
     let board = &ws.documents()[0].board;
     assert_eq!(board.layers.copper_layer_count(), 6);
-    assert!(!board.design_settings.has_stackup);
+    assert!(board.design_settings.has_stackup);
+    assert_eq!(board.design_settings.board_thickness, 1_600_000);
+    let dielectrics: Vec<f64> = stackup(&ws)
+        .into_iter()
+        .filter(|(n, _)| n.starts_with("dielectric"))
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(dielectrics, [0.1, 0.535, 0.1, 0.535, 0.1]);
+}
+
+/// The board as KiCad saved it in the reference edit `pair`.
+fn kicad_board(pair: &str, file: &str) -> lf_board::Board {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/edits")
+        .join(pair)
+        .join(file);
+    lf_pcb_io::read_board(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Two copper layers to four and back on a board with a stackup give the stackups and board
+/// thicknesses KiCad's Physical Stackup page gives (the `setup-layers-stackup-*` pairs), and the
+/// board's thickness is kept: the way back gives the stackup it started from.
+#[test]
+fn two_layers_to_four_and_back_keep_the_board_thickness_and_give_kicad_s_stackups() {
+    let (mut ws, _) = opened("stackup-2", "layers_stackup_round_trip");
+    let start = ws.documents()[0].board.design_settings.clone();
+    assert!(start.has_stackup);
+    assert_eq!(start.board_thickness, 1_560_000);
+
+    set_layers(&mut ws, json!({"copper_layers": 4})).unwrap();
+    let four = kicad_board("setup-layers-stackup-4", "after.kicad_pcb");
+    let bds = &ws.documents()[0].board.design_settings;
+    assert_eq!(bds.stackup, four.design_settings.stackup);
+    assert_eq!(bds.board_thickness, four.design_settings.board_thickness);
+    assert_eq!(bds.board_thickness, 1_560_000);
+
+    set_layers(&mut ws, json!({"copper_layers": 2})).unwrap();
+    let bds = &ws.documents()[0].board.design_settings;
+    assert_eq!(bds.stackup, start.stackup);
+    assert_eq!(bds.board_thickness, start.board_thickness);
+
+    // And four to two, from KiCad's four-layer board.
+    let (mut ws, _) = opened("stackup-4", "layers_stackup_drop");
+    set_layers(&mut ws, json!({"copper_layers": 2})).unwrap();
+    let two = kicad_board("setup-layers-stackup-2", "after.kicad_pcb");
+    let bds = &ws.documents()[0].board.design_settings;
+    assert_eq!(bds.stackup, two.design_settings.stackup);
+    assert_eq!(bds.board_thickness, two.design_settings.board_thickness);
 }
 
 #[test]

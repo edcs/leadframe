@@ -1,46 +1,63 @@
-# Back to two copper layers once there are items on the inner ones: the exchange board goes to
-# four layers, gains a track on each inner layer, a blind via from F.Cu to In1.Cu, a through via
-# and a track on F.Cu, then goes back to two. The inner tracks and the blind via go with their
-# layers; the through via and the F.Cu track stay. KiCad's API sets the layers
-# (`SetBoardEnabledLayers`, which removes the items as the layers panel does, without its
-# confirmation) and makes the items; Leadframe takes the counts on its Board Editor Layers page.
-source = "corpus/edits/exchange.kicad_pcb"
+# Back to two copper layers on a four-layer board with a stackup once there are items on the
+# inner layers: a track on each inner layer, a blind via from F.Cu to In1.Cu, a through via and
+# a track on F.Cu are made through KiCad's API, then Physical Stackup's "Copper layers:" goes to
+# 2 and KiCad's warning that the items on the removed layers go is accepted. The inner tracks
+# and the blind via go with their layers; the through via and the F.Cu track stay, and the
+# stackup page spreads the board's thickness over the one dielectric left.
+source = "corpus/edits/stackup-4.kicad_pcb"
 kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
 new_ids = "in_order"
-
-[[kicad]]
-"@type" = "type.googleapis.com/kiapi.board.commands.SetBoardEnabledLayers"
-copper_layer_count = 4
-layers = ["BL_F_Adhes", "BL_B_Adhes", "BL_F_Paste", "BL_B_Paste", "BL_F_SilkS", "BL_B_SilkS", "BL_F_Mask", "BL_B_Mask", "BL_Dwgs_User", "BL_Cmts_User", "BL_Eco1_User", "BL_Eco2_User", "BL_Edge_Cuts", "BL_Margin", "BL_F_CrtYd", "BL_B_CrtYd", "BL_F_Fab", "BL_B_Fab", "BL_User_1", "BL_User_2", "BL_User_3", "BL_User_4"]
 
 [[kicad]]
 "@type" = "type.googleapis.com/kiapi.common.commands.CreateItems"
 items = [
-    { "@type" = "type.googleapis.com/kiapi.board.types.Track", start = { x_nm = 120000000, y_nm = 120000000 }, end = { x_nm = 130000000, y_nm = 120000000 }, width = { value_nm = 250000 }, layer = "BL_In1_Cu", net = { name = "GND" }, locked = "LS_UNLOCKED" },
-    { "@type" = "type.googleapis.com/kiapi.board.types.Track", start = { x_nm = 120000000, y_nm = 125000000 }, end = { x_nm = 130000000, y_nm = 125000000 }, width = { value_nm = 250000 }, layer = "BL_In2_Cu", net = { name = "VIN" }, locked = "LS_UNLOCKED" },
-    { "@type" = "type.googleapis.com/kiapi.board.types.Track", start = { x_nm = 120000000, y_nm = 130000000 }, end = { x_nm = 130000000, y_nm = 130000000 }, width = { value_nm = 250000 }, layer = "BL_F_Cu", net = { name = "VOUT" }, locked = "LS_UNLOCKED" },
-    { "@type" = "type.googleapis.com/kiapi.board.types.Via", locked = "LS_UNLOCKED", type = "VT_BLIND_BURIED", position = { x_nm = 135000000, y_nm = 120000000 }, net = { name = "GND" }, pad_stack = { type = "PST_NORMAL", layers = ["BL_F_Cu", "BL_In1_Cu"], unconnected_layer_removal = "ULR_KEEP", copper_layers = [{ layer = "BL_F_Cu", shape = "PSS_CIRCLE", custom_anchor_shape = "PSS_RECTANGLE", size = { x_nm = 600000, y_nm = 600000 } }], drill = { start_layer = "BL_F_Cu", end_layer = "BL_In1_Cu", diameter = { x_nm = 300000, y_nm = 300000 }, shape = "DS_CIRCLE" }, zone_settings = { zone_connection = "ZCS_INHERITED", thermal_spokes = { angle = { value_degrees = 45.0 } } } }, teardrop = { mode = "PTM_DISABLED", allow_multiple_track_segments = true, best_length_ratio = 0.5, best_width_ratio = 1.0, max_length = { value_nm = 1000000 }, max_track_width_ratio = 0.9, max_width = { value_nm = 2000000 }, prefer_zone_connection = true } },
-    { "@type" = "type.googleapis.com/kiapi.board.types.Via", locked = "LS_UNLOCKED", type = "VT_THROUGH", position = { x_nm = 135000000, y_nm = 130000000 }, net = { name = "VOUT" }, pad_stack = { type = "PST_NORMAL", layers = ["BL_F_Cu", "BL_B_Cu"], unconnected_layer_removal = "ULR_KEEP", copper_layers = [{ layer = "BL_F_Cu", shape = "PSS_CIRCLE", custom_anchor_shape = "PSS_RECTANGLE", size = { x_nm = 600000, y_nm = 600000 } }], drill = { start_layer = "BL_F_Cu", end_layer = "BL_B_Cu", diameter = { x_nm = 300000, y_nm = 300000 }, shape = "DS_CIRCLE" }, zone_settings = { zone_connection = "ZCS_INHERITED", thermal_spokes = { angle = { value_degrees = 45.0 } } } }, teardrop = { mode = "PTM_DISABLED", allow_multiple_track_segments = true, best_length_ratio = 0.5, best_width_ratio = 1.0, max_length = { value_nm = 1000000 }, max_track_width_ratio = 0.9, max_width = { value_nm = 2000000 }, prefer_zone_connection = true } },
+    { "@type" = "type.googleapis.com/kiapi.board.types.Track", start = { x_nm = 120000000, y_nm = 120000000 }, end = { x_nm = 130000000, y_nm = 120000000 }, width = { value_nm = 250000 }, layer = "BL_In1_Cu", locked = "LS_UNLOCKED" },
+    { "@type" = "type.googleapis.com/kiapi.board.types.Track", start = { x_nm = 120000000, y_nm = 125000000 }, end = { x_nm = 130000000, y_nm = 125000000 }, width = { value_nm = 250000 }, layer = "BL_In2_Cu", locked = "LS_UNLOCKED" },
+    { "@type" = "type.googleapis.com/kiapi.board.types.Track", start = { x_nm = 120000000, y_nm = 130000000 }, end = { x_nm = 130000000, y_nm = 130000000 }, width = { value_nm = 250000 }, layer = "BL_F_Cu", locked = "LS_UNLOCKED" },
+    { "@type" = "type.googleapis.com/kiapi.board.types.Via", type = "VT_BLIND_BURIED", position = { x_nm = 135000000, y_nm = 120000000 }, locked = "LS_UNLOCKED", pad_stack = { type = "PST_NORMAL", layers = ["BL_F_Cu", "BL_In1_Cu"], drill = { start_layer = "BL_F_Cu", end_layer = "BL_In1_Cu", diameter = { x_nm = 300000, y_nm = 300000 }, shape = "DS_CIRCLE" }, unconnected_layer_removal = "ULR_KEEP", copper_layers = [{ layer = "BL_F_Cu", shape = "PSS_CIRCLE", custom_anchor_shape = "PSS_RECTANGLE", size = { x_nm = 600000, y_nm = 600000 } }], zone_settings = { zone_connection = "ZCS_INHERITED", thermal_spokes = { angle = { value_degrees = 45.0 } } } }, teardrop = { mode = "PTM_DISABLED", allow_multiple_track_segments = true, best_length_ratio = 0.5, best_width_ratio = 1.0, max_length = { value_nm = 1000000 }, max_track_width_ratio = 0.9, max_width = { value_nm = 2000000 }, prefer_zone_connection = true } },
+    { "@type" = "type.googleapis.com/kiapi.board.types.Via", type = "VT_THROUGH", position = { x_nm = 135000000, y_nm = 130000000 }, locked = "LS_UNLOCKED", pad_stack = { type = "PST_NORMAL", layers = ["BL_F_Cu", "BL_B_Cu"], drill = { start_layer = "BL_F_Cu", end_layer = "BL_B_Cu", diameter = { x_nm = 300000, y_nm = 300000 }, shape = "DS_CIRCLE" }, unconnected_layer_removal = "ULR_KEEP", copper_layers = [{ layer = "BL_F_Cu", shape = "PSS_CIRCLE", custom_anchor_shape = "PSS_RECTANGLE", size = { x_nm = 600000, y_nm = 600000 } }], zone_settings = { zone_connection = "ZCS_INHERITED", thermal_spokes = { angle = { value_degrees = 45.0 } } } }, teardrop = { mode = "PTM_DISABLED", allow_multiple_track_segments = true, best_length_ratio = 0.5, best_width_ratio = 1.0, max_length = { value_nm = 1000000 }, max_track_width_ratio = 0.9, max_width = { value_nm = 2000000 }, prefer_zone_connection = true } },
 ]
 
 [[kicad]]
-"@type" = "type.googleapis.com/kiapi.board.commands.SetBoardEnabledLayers"
-copper_layer_count = 2
-layers = ["BL_F_Adhes", "BL_B_Adhes", "BL_F_Paste", "BL_B_Paste", "BL_F_SilkS", "BL_B_SilkS", "BL_F_Mask", "BL_B_Mask", "BL_Dwgs_User", "BL_Cmts_User", "BL_Eco1_User", "BL_Eco2_User", "BL_Edge_Cuts", "BL_Margin", "BL_F_CrtYd", "BL_B_CrtYd", "BL_F_Fab", "BL_B_Fab", "BL_User_1", "BL_User_2", "BL_User_3", "BL_User_4"]
+menu = ["File", "Board Setup..."]
 
-[[leadframe]]
-command = "set_board_setup"
-page = "board_editor_layers"
-fields = { copper_layers = 4 }
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks Physical Stackup, the
+# first page whose title starts with "P".
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "P"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+choose = "Copper layers:"
+item = "2"
+
+[[kicad]]
+click = "OK"
+
+[[kicad]]
+window = "Warning"
+
+[[kicad]]
+click = "OK"
 
 [[leadframe]]
 command = "add_items"
 items = [
-    { sexpr = "(segment (start 120 120) (end 130 120) (width 0.25) (layer \"In1.Cu\") (net \"GND\") (uuid \"00000000-0000-4000-8000-0000000000a1\"))" },
-    { sexpr = "(segment (start 120 125) (end 130 125) (width 0.25) (layer \"In2.Cu\") (net \"VIN\") (uuid \"00000000-0000-4000-8000-0000000000a2\"))" },
-    { sexpr = "(segment (start 120 130) (end 130 130) (width 0.25) (layer \"F.Cu\") (net \"VOUT\") (uuid \"00000000-0000-4000-8000-0000000000a3\"))" },
-    { sexpr = "(via blind (at 135 120) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"In1.Cu\") (net \"GND\") (uuid \"00000000-0000-4000-8000-0000000000a4\"))" },
-    { sexpr = "(via (at 135 130) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net \"VOUT\") (uuid \"00000000-0000-4000-8000-0000000000a5\"))" },
+    { sexpr = "(segment (start 120 120) (end 130 120) (width 0.25) (layer \"In1.Cu\") (uuid \"00000000-0000-4000-8000-0000000000a1\"))" },
+    { sexpr = "(segment (start 120 125) (end 130 125) (width 0.25) (layer \"In2.Cu\") (uuid \"00000000-0000-4000-8000-0000000000a2\"))" },
+    { sexpr = "(segment (start 120 130) (end 130 130) (width 0.25) (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-0000000000a3\"))" },
+    { sexpr = "(via blind (at 135 120) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"In1.Cu\") (uuid \"00000000-0000-4000-8000-0000000000a4\"))" },
+    { sexpr = "(via (at 135 130) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (uuid \"00000000-0000-4000-8000-0000000000a5\"))" },
 ]
 
 [[leadframe]]

@@ -1,15 +1,37 @@
-# Four copper layers on the exchange board, which has no stackup: In1.Cu and In2.Cu come in as
-# signal layers with their standard names, and the board still has no stackup. KiCad's API sets
-# the layers (`SetBoardEnabledLayers`, given every layer the board has but copper); Leadframe's
-# Board Editor Layers page takes the count.
-source = "corpus/edits/exchange.kicad_pcb"
+# Four copper layers on a two-layer board with no stackup, set on Physical Stackup's "Copper
+# layers:": In1.Cu and In2.Cu come in as signal layers, and the board gets the stackup the page
+# stores, its 1.6 mm spread over a core between two 0.1 mm prepregs. KiCad's API
+# (`SetBoardEnabledLayers`) would give it no stackup, so the board editor's dialog makes the
+# change.
+source = "corpus/edits/layers-2.kicad_pcb"
 kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+driver = "gui"
+compare = "project"
 new_ids = "none"
 
 [[kicad]]
-"@type" = "type.googleapis.com/kiapi.board.commands.SetBoardEnabledLayers"
-copper_layer_count = 4
-layers = ["BL_F_Adhes", "BL_B_Adhes", "BL_F_Paste", "BL_B_Paste", "BL_F_SilkS", "BL_B_SilkS", "BL_F_Mask", "BL_B_Mask", "BL_Dwgs_User", "BL_Cmts_User", "BL_Eco1_User", "BL_Eco2_User", "BL_Edge_Cuts", "BL_Margin", "BL_F_CrtYd", "BL_B_CrtYd", "BL_F_Fab", "BL_B_Fab", "BL_User_1", "BL_User_2", "BL_User_3", "BL_User_4"]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks Physical Stackup, the
+# first page whose title starts with "P".
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "P"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+choose = "Copper layers:"
+item = "4"
+
+[[kicad]]
+click = "OK"
 
 [[leadframe]]
 command = "set_board_setup"

@@ -1,5 +1,5 @@
-// Ported from KiCad: pcbnew/dialogs/panel_setup_layers.cpp (PANEL_SETUP_LAYERS::initialize_layers_controls, append_user_layer, TransferDataToWindow, showLayerTypes, TransferDataFromWindow, transferDataFromWindow, testLayerNames, getRemovedLayersWithItems, addUserDefinedLayer, mandatoryLayerCbSetup), common/layer_id.cpp (ForbiddenLayerNameChars, LayerNameError), pcbnew/board.cpp (BOARD::HasItemsOnLayer, RemoveAllItemsOnLayer), pcbnew/tools/pcb_control.cpp (PCB_CONTROL::AppendBoard: the stackup follows the layers), pcbnew/board_stackup_manager/panel_board_stackup_base.cpp ("Copper layers:") @ 717864d
-// Deliberate differences: the copper layer count is a field of this page, `copper_layers`, where KiCad sets it on the Physical Stackup page and has this panel apply it (as its own comment says), and `user_defined_layers` sets the user-defined layers as `BOARD::SetUserDefinedLayerCount` does, where the panel adds them one at a time ("Add User Defined Layer..."). The layer grid is matched by layer: a row names its layer and gives any of `name`, `type` and `enabled`, rows left out keep their values, and a user-defined layer the board lacks is added by a row that enables it. A row the panel doesn't show (an inner layer beyond the count, Rescue) is refused, as is disabling a layer whose check box KiCad disables. Names are checked for the layers enabled after the change. Removing a layer with items goes ahead without KiCad's confirmations, and the result lists what went; it is one commit, so the undo brings it back, where KiCad clears its undo history. When the board has a stackup and its layers change, the stackup follows as `BOARD_STACKUP::SynchronizeWithBoard` makes it (as Append Board does), where the Physical Stackup page, which KiCad's copper count goes through, also spreads the board's thickness over the dielectrics again; a board without a stackup keeps none. A group whose members all go stays (empty), where KiCad deletes it when it is collected before them; KiCad's save drops an empty group either way.
+// Ported from KiCad: pcbnew/dialogs/panel_setup_layers.cpp (PANEL_SETUP_LAYERS::initialize_layers_controls, append_user_layer, TransferDataToWindow, showLayerTypes, TransferDataFromWindow, transferDataFromWindow, testLayerNames, getRemovedLayersWithItems, addUserDefinedLayer, mandatoryLayerCbSetup), common/layer_id.cpp (ForbiddenLayerNameChars, LayerNameError), pcbnew/board.cpp (BOARD::HasItemsOnLayer, RemoveAllItemsOnLayer), pcbnew/board_stackup_manager/panel_board_stackup.cpp (onCopperLayersSelCount, TransferDataFromWindow: the stackup and board thickness a new copper count stores), pcbnew/board_stackup_manager/panel_board_stackup_base.cpp ("Copper layers:") @ 717864d
+// Deliberate differences: the copper layer count is a field of this page, `copper_layers`, where KiCad sets it on the Physical Stackup page and has this panel apply it (as its own comment says), and `user_defined_layers` sets the user-defined layers as `BOARD::SetUserDefinedLayerCount` does, where the panel adds them one at a time ("Add User Defined Layer..."). The layer grid is matched by layer: a row names its layer and gives any of `name`, `type` and `enabled`, rows left out keep their values, and a user-defined layer the board lacks is added by a row that enables it. A row the panel doesn't show (an inner layer beyond the count, Rescue) is refused, as is disabling a layer whose check box KiCad disables. Names are checked for the layers enabled after the change. Removing a layer with items goes ahead without KiCad's confirmations, and the result lists what went; it is one commit, so the undo brings it back, where KiCad clears its undo history. A new copper count changes the stackup as the Physical Stackup page does when its count changes, for a board with no stackup too, which gets one; a change that keeps the copper count leaves the stackup alone, as a dialog that never shows that page does. KiCad's API (`SetBoardEnabledLayers`) changes no stackup. A group whose members all go stays (empty), where KiCad deletes it when it is collected before them; KiCad's save drops an empty group either way.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Board Setup > Board Stackup > Board Editor Layers: which layers the board has, their names
@@ -225,12 +225,16 @@ impl SetupPage for BoardEditorLayers {
 
         let mut after = board.setup();
         transfer(&mut after, &ui, old, new);
-        if new != old && after.design_settings.has_stackup {
-            let thickness = after.design_settings.board_thickness;
-            after
+        // A new copper count goes through the Physical Stackup page, which stores its stackup
+        // and the board thickness that gives.
+        if after.layers.copper_layer_count() != table.copper_layer_count() {
+            let bds = &mut after.design_settings;
+            bds.stackup = board
                 .design_settings
                 .stackup
-                .synchronize_with_board(&after.layers, thickness);
+                .after_copper_count_change(table, &after.layers);
+            bds.board_thickness = bds.stackup.build_board_thickness_from_stackup();
+            bds.has_stackup = true;
         }
         if after != board.setup() {
             staged.board = Some(after);
