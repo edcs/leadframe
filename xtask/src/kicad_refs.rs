@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `cargo xtask kicad-refs [--only <name>] [--check]`: KiCad makes the reference edits in
-//! `corpus/edits`.
+//! `corpus/edits`, and reads the pages Leadframe set for the Board Setup checks in
+//! `corpus/setup-checks` (`--only setup-checks`, or `--only setup-checks/<page>` for one; see
+//! `lf_conformance::setup_checks`).
 //!
 //! For each `corpus/edits/<name>/edit.toml`, a headless `kicad-cli api-server` opens a copy of
 //! the source board and saves it as `before.kicad_pcb`. A no-op `UpdateItems` of every item the
@@ -30,6 +32,7 @@ use std::path::Path;
 
 use anyhow::{Context, anyhow, bail};
 use lf_conformance::edits::{Compare, Driver, Step};
+use lf_conformance::setup_checks::{self, ShownWidget};
 use lf_conformance::{head_path, oracle};
 use serde_json::{Value, json};
 
@@ -58,6 +61,12 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         }
     }
     let build = oracle::installed_package().map_err(|e| anyhow!(e))?;
+    if let Some(only) = only
+        .as_deref()
+        .filter(|o| o.split('/').next() == Some("setup-checks"))
+    {
+        return run_setup_checks(root, only.strip_prefix("setup-checks/"), check, &build);
+    }
     let edits = root.join("corpus/edits");
     let mut names: Vec<String> = fs::read_dir(&edits)
         .with_context(|| format!("reading {}", edits.display()))?
@@ -131,7 +140,127 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
             differ.join("\n")
         );
     }
+    // Without `--only`, every pair and then every Board Setup check.
+    if only.is_none() {
+        run_setup_checks(root, None, check, &build)?;
+    }
     Ok(())
+}
+
+/// `--only setup-checks` (or `--only setup-checks/<name>` for one): for each check in
+/// `corpus/setup-checks`, Leadframe sets the page on a copy of the source board and saves, the
+/// board editor opens what it saved and runs the check's steps, and the files go beside
+/// `check.toml`: Leadframe's `board.kicad_pcb` and `board.kicad_pro`, the `save_widgets` step's
+/// file, and for a `resave` check the board and project KiCad saves after the steps.
+fn run_setup_checks(
+    root: &Path,
+    one: Option<&str>,
+    check: bool,
+    build: &str,
+) -> anyhow::Result<()> {
+    let mut checks = setup_checks::load_checks(&root.join("corpus"))?;
+    if let Some(one) = one {
+        if !checks.iter().any(|c| c.name == one) {
+            bail!("no check {one:?} in corpus/setup-checks");
+        }
+        checks.retain(|c| c.name == one);
+    }
+    let mut differ = Vec::new();
+    for setup in &checks {
+        let name = &setup.name;
+        let dir = root.join("corpus/setup-checks").join(name);
+        let files = make_setup_check(root, setup, &dir).with_context(|| format!("check {name}"))?;
+        if check {
+            for (file, text) in &files {
+                let committed = fs::read_to_string(dir.join(file)).unwrap_or_default();
+                if &committed != text {
+                    let line = first_difference(&committed, text);
+                    differ.push(format!("{name}: {file} differs at line {line}"));
+                }
+            }
+            println!("{name}: checked");
+        } else {
+            for (file, text) in &files {
+                fs::write(dir.join(file), text)?;
+            }
+            // A file an earlier version of the check wrote must not be compared.
+            let stale: &[&str] = match (setup.read, setup.resave) {
+                (true, false) => &[setup_checks::RESAVED_BOARD, setup_checks::RESAVED_PROJECT],
+                (false, _) => &[setup_checks::SHOWN],
+                (true, true) => &[],
+            };
+            for file in stale {
+                _ = fs::remove_file(dir.join(file));
+            }
+            record_build(&dir.join("check.toml"), build)?;
+            println!("{name}: made with {build}");
+        }
+    }
+    if !differ.is_empty() {
+        bail!(
+            "{} file(s) differ from what this KiCad makes:\n{}",
+            differ.len(),
+            differ.join("\n")
+        );
+    }
+    Ok(())
+}
+
+/// One check's files, by name: Leadframe's save, then what KiCad shows or saves.
+fn make_setup_check(
+    root: &Path,
+    setup: &setup_checks::SetupCheck,
+    dir: &Path,
+) -> anyhow::Result<Vec<(String, String)>> {
+    let (board_text, project_text) = setup_checks::leadframe_files(root, setup)?;
+    let work = kicad_ipc::scratch(root)
+        .join("setup-checks")
+        .join(&setup.name);
+    fs::remove_dir_all(&work).ok();
+    fs::create_dir_all(&work)?;
+    let board = work.join(setup_checks::BOARD);
+    fs::write(&board, &board_text)?;
+    fs::write(work.join(setup_checks::PROJECT), &project_text)?;
+    let mut session = Session::Gui(Box::new(KicadGui::start(&board)?));
+    let docs = session.api().request(&json!({
+        "@type": "type.googleapis.com/kiapi.common.commands.GetOpenDocuments",
+        "type": "DOCTYPE_PCB",
+    }))?;
+    let document = docs
+        .pointer("/documents/0")
+        .cloned()
+        .context("KiCad has no board open")?;
+    let mut files = vec![
+        (setup_checks::BOARD.to_string(), board_text),
+        (setup_checks::PROJECT.to_string(), project_text),
+    ];
+    files.extend(run_steps(
+        &mut session,
+        &setup.kicad,
+        dir,
+        &document,
+        &setup.name,
+    )?);
+    if setup.resave {
+        if let Session::Gui(gui) = &mut session {
+            gui.settle()?;
+        }
+        // Saved in place, with its project, as File > Save does.
+        session.api().request(&json!({
+            "@type": "type.googleapis.com/kiapi.common.commands.SaveDocument",
+            "document": document,
+        }))?;
+        for (from, to) in [
+            (setup_checks::BOARD, setup_checks::RESAVED_BOARD),
+            (setup_checks::PROJECT, setup_checks::RESAVED_PROJECT),
+        ] {
+            let path = work.join(from);
+            let text = fs::read_to_string(&path)
+                .with_context(|| format!("reading KiCad's save {}", path.display()))?;
+            files.push((to.to_string(), text));
+        }
+    }
+    Ok(files)
 }
 
 struct Made {
@@ -290,82 +419,7 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         }
     }
 
-    let mut tables = Vec::new();
-    for (at, step) in edit.steps.iter().enumerate() {
-        let input_follows = edit.steps.get(at + 1).is_some_and(|next| {
-            Step::of(next).is_ok_and(|s| s.is_editor_input() && !matches!(s, Step::Action(_)))
-        });
-        match (Step::of(step)?, &mut session) {
-            (Step::Request(request), session) => {
-                if let Session::Gui(gui) = session {
-                    gui.settle()?;
-                }
-                let api = session.api();
-                let request = expand(api, &document, request)?;
-                api.request(&request)?;
-            }
-            (Step::Select(ids), Session::Gui(gui)) => {
-                let ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
-                gui.select(&ids)?;
-            }
-            (Step::Action(name), Session::Gui(gui)) => gui.run_action(name, input_follows)?,
-            (Step::Key(combo), Session::Gui(gui)) => gui.press_key(combo)?,
-            (Step::Type(text), Session::Gui(gui)) => gui.type_text(text)?,
-            (Step::Window(title), Session::Gui(gui)) => gui.wait_window(title)?,
-            (Step::WindowGone(title), Session::Gui(gui)) => gui.wait_gone(title)?,
-            (
-                Step::Click {
-                    name,
-                    role,
-                    right,
-                    offset,
-                },
-                Session::Gui(gui),
-            ) => gui.click(name, role, right, offset)?,
-            (Step::ClickAfter { label, role }, Session::Gui(gui)) => {
-                gui.click_after(label, role)?
-            }
-            (Step::ClickCanvas { x, y, right }, Session::Gui(gui)) => {
-                // Input just before, such as Ctrl+V, starts a tool for the click to end.
-                let after_input = at.checked_sub(1).is_some_and(|before| {
-                    Step::of(&edit.steps[before]).is_ok_and(|s| {
-                        s.is_editor_input() && !matches!(s, Step::ClickCanvas { .. })
-                    })
-                });
-                gui.click_canvas(x, y, right, after_input)?
-            }
-            (Step::Fill { label, text, skip }, Session::Gui(gui)) => gui.fill(label, text, skip)?,
-            (Step::Check { name, value }, Session::Gui(gui)) => gui.check(name, value)?,
-            (Step::Choose { label, item }, Session::Gui(gui)) => gui.choose(label, item)?,
-            (Step::Menu(path), Session::Gui(gui)) => gui.menu(&path)?,
-            (Step::Clipboard(file), Session::Gui(gui)) => {
-                let path = dir.join(file);
-                let text = fs::read_to_string(&path)
-                    .with_context(|| format!("reading {}", path.display()))?;
-                gui.set_clipboard(&text)?;
-            }
-            (Step::SaveTable { label, file }, Session::Gui(gui)) => {
-                let cells = gui.table(label)?;
-                tables.push((file.to_string(), cells.join("\n") + "\n"));
-            }
-            (Step::SaveChooser { query, rows, file }, Session::Gui(gui)) => {
-                let mut found = Vec::new();
-                // The chooser may list fewer than `rows`: then all it lists.
-                for index in 0..rows {
-                    let picked =
-                        gui.chooser_pick(query, index, found.len())
-                            .with_context(|| {
-                                format!("picking footprint {} for {query:?}", index + 1)
-                            })?;
-                    let Some(lib_id) = picked else { break };
-                    println!("{name}: {query:?} {}: {lib_id}", index + 1);
-                    found.push(lib_id);
-                }
-                tables.push((file.to_string(), found.join("\n") + "\n"));
-            }
-            (_, Session::Headless(_)) => bail!("the headless server can't run {step}"),
-        }
-    }
+    let tables = run_steps(&mut session, &edit.steps, dir, &document, name)?;
     if let Session::Gui(gui) = &mut session {
         gui.settle()?;
     }
@@ -417,6 +471,100 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
         tables,
         version: api.version().to_string(),
     })
+}
+
+/// Runs a pair's or check's `kicad` steps on the open board; returns the files the steps that
+/// save something (`save_table`, `save_widgets`, `save_chooser`) write, by name, beside `dir`'s
+/// step file.
+fn run_steps(
+    session: &mut Session,
+    steps: &[Value],
+    dir: &Path,
+    document: &Value,
+    name: &str,
+) -> anyhow::Result<Vec<(String, String)>> {
+    let mut tables = Vec::new();
+    for (at, step) in steps.iter().enumerate() {
+        let input_follows = steps.get(at + 1).is_some_and(|next| {
+            Step::of(next).is_ok_and(|s| s.is_editor_input() && !matches!(s, Step::Action(_)))
+        });
+        match (Step::of(step)?, &mut *session) {
+            (Step::Request(request), session) => {
+                if let Session::Gui(gui) = session {
+                    gui.settle()?;
+                }
+                let api = session.api();
+                let request = expand(api, document, request)?;
+                api.request(&request)?;
+            }
+            (Step::Select(ids), Session::Gui(gui)) => {
+                let ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
+                gui.select(&ids)?;
+            }
+            (Step::Action(name), Session::Gui(gui)) => gui.run_action(name, input_follows)?,
+            (Step::Key(combo), Session::Gui(gui)) => gui.press_key(combo)?,
+            (Step::Type(text), Session::Gui(gui)) => gui.type_text(text)?,
+            (Step::Window(title), Session::Gui(gui)) => gui.wait_window(title)?,
+            (Step::WindowGone(title), Session::Gui(gui)) => gui.wait_gone(title)?,
+            (
+                Step::Click {
+                    name,
+                    role,
+                    right,
+                    offset,
+                },
+                Session::Gui(gui),
+            ) => gui.click(name, role, right, offset)?,
+            (Step::ClickAfter { label, role }, Session::Gui(gui)) => {
+                gui.click_after(label, role)?
+            }
+            (Step::ClickCanvas { x, y, right }, Session::Gui(gui)) => {
+                // Input just before, such as Ctrl+V, starts a tool for the click to end.
+                let after_input = at.checked_sub(1).is_some_and(|before| {
+                    Step::of(&steps[before]).is_ok_and(|s| {
+                        s.is_editor_input() && !matches!(s, Step::ClickCanvas { .. })
+                    })
+                });
+                gui.click_canvas(x, y, right, after_input)?
+            }
+            (Step::Fill { label, text, skip }, Session::Gui(gui)) => gui.fill(label, text, skip)?,
+            (Step::Check { name, value }, Session::Gui(gui)) => gui.check(name, value)?,
+            (Step::Choose { label, item }, Session::Gui(gui)) => gui.choose(label, item)?,
+            (Step::Menu(path), Session::Gui(gui)) => gui.menu(&path)?,
+            (Step::Clipboard(file), Session::Gui(gui)) => {
+                let path = dir.join(file);
+                let text = fs::read_to_string(&path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                gui.set_clipboard(&text)?;
+            }
+            (Step::SaveTable { label, file }, Session::Gui(gui)) => {
+                let cells = gui.table(label)?;
+                tables.push((file.to_string(), cells.join("\n") + "\n"));
+            }
+            (Step::SaveWidgets { window, file }, Session::Gui(gui)) => {
+                let lines: Vec<String> =
+                    gui.widgets(window)?.iter().map(ShownWidget::line).collect();
+                tables.push((file.to_string(), lines.join("\n") + "\n"));
+            }
+            (Step::SaveChooser { query, rows, file }, Session::Gui(gui)) => {
+                let mut found = Vec::new();
+                // The chooser may list fewer than `rows`: then all it lists.
+                for index in 0..rows {
+                    let picked =
+                        gui.chooser_pick(query, index, found.len())
+                            .with_context(|| {
+                                format!("picking footprint {} for {query:?}", index + 1)
+                            })?;
+                    let Some(lib_id) = picked else { break };
+                    println!("{name}: {query:?} {}: {lib_id}", index + 1);
+                    found.push(lib_id);
+                }
+                tables.push((file.to_string(), found.join("\n") + "\n"));
+            }
+            (_, Session::Headless(_)) => bail!("the headless server can't run {step}"),
+        }
+    }
+    Ok(tables)
 }
 
 /// Saves a copy of the open board to `path` and returns its text.

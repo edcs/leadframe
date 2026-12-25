@@ -1,0 +1,101 @@
+# Board Stackup > Physical Stackup on the four-layer board with a stackup, read from the page's
+# text boxes, lists and check box. Each row starts with a label naming the layer by the board's
+# name for it (GND for In1.Cu here), and its controls follow: a mask's material, thickness,
+# colour, Epsilon R and loss tangent; a dielectric's type, material, thickness, lock, colour,
+# Epsilon R and loss tangent. A thickness shows its unit, as "1.2 mm".
+source = "corpus/edits/stackup-4.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "physical_stackup"
+fields = { impedance_controlled = true, layers = [{ layer = "F.Mask", color = "Black", thickness = 0.02, epsilon_r = 3.4 }, { layer = "In1.Cu", thickness = 0.018 }, { layer = "Dielectric 2", type = "PrePreg", material = "FR408HR", thickness = 1.2, locked = true, color = "FR4 natural", epsilon_r = 3.66, loss_tan = 0.012 }] }
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks the page. The search box
+# would build every page, and each would store its settings at OK.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "P"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
+
+[[kicad]]
+click = "Cancel"
+
+[[shown]]
+field = "impedance_controlled"
+label = "Impedance controlled"
+
+[[shown]]
+field = "layers[layer=F.Mask].thickness"
+label = "F.Mask"
+role = "text"
+skip = 1
+
+[[shown]]
+field = "layers[layer=F.Mask].color"
+label = "F.Mask"
+role = "combo box"
+
+[[shown]]
+field = "layers[layer=F.Mask].epsilon_r"
+label = "F.Mask"
+role = "text"
+skip = 2
+
+[[shown]]
+field = "layers[layer=In1.Cu].thickness"
+label = "GND"
+role = "text"
+
+[[shown]]
+field = "layers[layer=Dielectric 2].type"
+label = "Dielectric 2"
+role = "combo box"
+
+[[shown]]
+field = "layers[layer=Dielectric 2].material"
+label = "Dielectric 2"
+role = "text"
+
+[[shown]]
+field = "layers[layer=Dielectric 2].thickness"
+label = "Dielectric 2"
+role = "text"
+skip = 1
+
+[[shown]]
+field = "layers[layer=Dielectric 2].locked"
+label = "Dielectric 2"
+role = "check box"
+
+[[shown]]
+field = "layers[layer=Dielectric 2].color"
+label = "Dielectric 2"
+role = "combo box"
+skip = 1
+
+[[shown]]
+field = "layers[layer=Dielectric 2].epsilon_r"
+label = "Dielectric 2"
+role = "text"
+skip = 2
+
+[[shown]]
+field = "layers[layer=Dielectric 2].loss_tan"
+label = "Dielectric 2"
+role = "text"
+skip = 3

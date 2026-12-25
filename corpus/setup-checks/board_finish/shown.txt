@@ -1,0 +1,20 @@
+text	Search	
+check box	Plated board edge	ticked
+label	Copper finish:	
+combo box	ENIG	
+label	Edge card connectors:	
+combo box	Yes, bevelled	
+label	Settings for Vias with Protection Features Set to "From rules":	
+label	Fill vias:	
+check box		ticked
+label	Cap vias:	
+check box		ticked
+label	Plug vias:	
+check box	front	unticked	greyed
+check box	back	unticked	greyed
+label	Tent vias:	
+check box	front	ticked
+check box	back	unticked
+label	Cover vias:	
+check box	front	ticked
+check box	back	unticked

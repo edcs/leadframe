@@ -85,7 +85,8 @@ fn main() -> ExitCode {
                  connectivity-check   compare missing connections and dangling ends with kicad-cli's DRC report
                 \x20               ([--set ci|tier1|tier2|all] [--board <path>]; ci is corpus/connectivity.toml)
   \
-                 kicad-refs     have KiCad make the reference edits in corpus/edits ([--only <name>] [--check])\n  \
+                 kicad-refs     have KiCad make the reference edits in corpus/edits and read corpus/setup-checks
+                \x20               ([--only <name>] [--check])\n  \
                  schema         write the public interface's JSON Schemas to schemas/v0/\n  \
                  ts-types       write TypeScript types for the public interface to web/src/lib/api.ts, from schemas/v0/"
             );

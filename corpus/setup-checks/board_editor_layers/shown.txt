@@ -1,0 +1,70 @@
+text	Search	
+check box		ticked	greyed
+text		F.Courtyard
+label	Off-board, testing	
+check box		ticked
+text		Assembly
+label	Off-board, manufacturing	
+check box		unticked
+text		F.Adhesive
+label	On-board, non-copper	
+check box		ticked
+text		F.Paste
+label	On-board, non-copper	
+check box		ticked
+text		F.Silkscreen
+label	On-board, non-copper	
+check box		ticked
+text		F.Mask
+label	On-board, non-copper	
+check box		ticked	greyed
+text		F.Cu
+combo box	signal	
+check box		ticked	greyed
+text		GND
+combo box	power plane	
+check box		ticked	greyed
+text		PWR
+combo box	power plane	
+check box		ticked	greyed
+text		B.Cu
+combo box	signal	
+check box		unticked
+text		B.Mask
+label	On-board, non-copper	
+check box		unticked
+text		B.Silkscreen
+label	On-board, non-copper	
+check box		unticked
+text		B.Paste
+label	On-board, non-copper	
+check box		unticked
+text		B.Adhesive
+label	On-board, non-copper	
+check box		unticked
+text		B.Fab
+label	Off-board, manufacturing	
+check box		ticked	greyed
+text		B.Courtyard
+label	Off-board, testing	
+check box		ticked	greyed
+text		Edge.Cuts
+label	Board contour	
+check box		ticked	greyed
+text		Margin
+label	Board contour setback	
+check box		unticked
+text		User.Eco1
+label	Auxiliary	
+check box		unticked
+text		User.Eco2
+label	Auxiliary	
+check box		unticked
+text		User.Comments
+label	Auxiliary	
+check box		unticked
+text		User.Drawings
+label	Auxiliary	
+check box		ticked
+text		User.1
+combo box	Auxiliary	

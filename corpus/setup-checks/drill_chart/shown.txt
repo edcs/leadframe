@@ -1,0 +1,31 @@
+text	Search	
+label	Symbols	
+label	Group holes by:	
+check box	Hole size	ticked
+check box	Slot shape	ticked
+check box	Plating	ticked
+check box	Layer span	unticked
+check box	Drill operation	ticked
+check box	Hole function	ticked
+check box	IPC-4761 protection	unticked
+check box	Post-machining	ticked
+label	Default marks:	
+combo box	Letters	
+label	Symbol size:	
+text		2
+label	mm	
+label	Symbol line width:	
+text		0.2
+label	mm	
+check box	Keep existing symbol assignments when holes change	unticked
+label	Hole diameter tolerance:	
+label	Plus	
+label	Minus	
+label	Plated holes	
+text		0.076
+text		0.07
+label	mm	
+label	Non-plated holes	
+text		0.05
+text		0.04
+label	mm	

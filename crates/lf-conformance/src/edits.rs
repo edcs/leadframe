@@ -199,6 +199,13 @@ pub enum Step<'a> {
     /// the table after the widget with this name (its label), one per line in the table's order,
     /// to `file` beside `edit.toml`, for a test to compare with Leadframe's answer.
     SaveTable { label: &'a str, file: &'a str },
+    /// `{ save_widgets = "Board Setup", file = "shown.txt" }`: writes what the window whose title
+    /// holds this shows, widget by widget in tree order, one per line, to `file` beside the step's
+    /// file: each label, text box, drop-down list, check box and radio button on the screen, with
+    /// its role, its name and its text or state
+    /// ([`ShownWidget::line`](crate::setup_checks::ShownWidget::line)), for a test to compare
+    /// with what Leadframe set.
+    SaveWidgets { window: &'a str, file: &'a str },
     /// `{ save_chooser = "0603", rows = 10, file = "results.txt" }`: writes the first `rows`
     /// footprints the footprint chooser lists for the query (all of them if it lists fewer), as `Lib:Name`, one per line, to
     /// `file` beside `edit.toml`. The chooser's cells have no names on the accessibility bus,
@@ -377,6 +384,12 @@ impl<'a> Step<'a> {
                 label: string("save_table", "a label's text")?,
                 file: string("file", "a file beside edit.toml")?,
             })
+        } else if has("save_widgets") {
+            only("save_widgets", &["file"])?;
+            Ok(Step::SaveWidgets {
+                window: string("save_widgets", "part of a window's title")?,
+                file: string("file", "a file beside the step's file")?,
+            })
         } else if has("save_chooser") {
             only("save_chooser", &["rows", "file"])?;
             Ok(Step::SaveChooser {
@@ -393,7 +406,8 @@ impl<'a> Step<'a> {
             bail!(
                 "a kicad step is a request with an \"@type\", or one of `select`, `action`, \
                  `key`, `type`, `window`, `window_gone`, `click`, `click_after`, `click_canvas`, `fill`, \
-                 `check`, `choose`, `menu`, `clipboard`, `save_table` and `save_chooser`: {step}"
+                 `check`, `choose`, `menu`, `clipboard`, `save_table`, `save_widgets` and \
+                 `save_chooser`: {step}"
             )
         }
     }
@@ -409,6 +423,7 @@ impl<'a> Step<'a> {
                 | Step::WindowGone(_)
                 | Step::Clipboard(_)
                 | Step::SaveTable { .. }
+                | Step::SaveWidgets { .. }
                 | Step::SaveChooser { .. }
         )
     }
@@ -894,6 +909,16 @@ mod tests {
             }
         );
         assert!(!Step::of(&table).unwrap().is_editor_input());
+        let widgets = serde_json::json!({"save_widgets": "Board Setup", "file": "shown.txt"});
+        assert_eq!(
+            Step::of(&widgets).unwrap(),
+            Step::SaveWidgets {
+                window: "Board Setup",
+                file: "shown.txt"
+            }
+        );
+        assert!(!Step::of(&widgets).unwrap().is_editor_input());
+        assert!(Step::of(&serde_json::json!({"save_widgets": "Board Setup"})).is_err());
         let chooser =
             serde_json::json!({"save_chooser": "0603", "rows": 10, "file": "results.txt"});
         assert_eq!(

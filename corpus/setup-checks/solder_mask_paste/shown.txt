@@ -1,0 +1,17 @@
+text	Search	
+label	Consult your PCB manufacturer's specifications for solder mask expansion, web width, and clearance settings.	
+label	If no specifications are provided, setting these values to zero is recommended.	
+label	Solder Mask Settings	
+label	Solder mask expansion:	
+text		0.05
+label	mm	
+label	Solder mask minimum web width:	
+text		0.1
+label	mm	
+label	Solder mask to copper clearance:	
+text		0.02
+label	mm	
+check box	Allow bridged solder mask apertures between pads within footprints	ticked
+label	Solder Paste Settings	
+label	Solder paste clearance:	
+text		-0.03 - 5%

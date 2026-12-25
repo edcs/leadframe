@@ -1,0 +1,61 @@
+# Design Rules > Component Classes on the styled empty board, read from the page's check box,
+# text boxes and radio buttons. The page shows the conditions in the project's order, the
+# footprint field before the reference.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "component_classes"
+fields = { assign_component_class_per_sheet = true, custom_assignments = [{ component_class = "Passives", conditions_operator = "ANY", conditions = [{ type = "REFERENCE", primary = "R1, R2" }, { type = "FOOTPRINT_FIELD", primary = "Value", secondary = "10k" }] }] }
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks the page. The search box
+# would build every page, and each would store its settings at OK.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Com"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
+
+[[kicad]]
+click = "Cancel"
+
+[[shown]]
+field = "assign_component_class_per_sheet"
+label = "Assign component class per sheet"
+
+[[shown]]
+field = "custom_assignments[component_class=Passives].component_class"
+label = "Component class:"
+
+[[shown]]
+field = "custom_assignments[component_class=Passives].conditions_operator"
+label = "Match any"
+means = "ANY"
+
+[[shown]]
+field = "custom_assignments[component_class=Passives].conditions[type=REFERENCE].primary"
+label = "Reference:"
+
+# The field name is typed in a list that takes text: its text box follows the list.
+[[shown]]
+field = "custom_assignments[component_class=Passives].conditions[type=FOOTPRINT_FIELD].primary"
+label = "Footprint field:"
+role = "text"
+
+[[shown]]
+field = "custom_assignments[component_class=Passives].conditions[type=FOOTPRINT_FIELD].secondary"
+label = "Field value:"

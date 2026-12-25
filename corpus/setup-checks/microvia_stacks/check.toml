@@ -1,0 +1,76 @@
+# Design Rules > Microvia Stacks on the four-layer board with a stackup. The presets grid is drawn
+# by KiCad and isn't on the accessibility bus, so the preset is checked through the files KiCad
+# saves after OK. The page is reached from Pre-defined Sizes, which stores its lists at OK, so
+# Leadframe sets a track width there first and the lists KiCad stores are those it read.
+source = "corpus/edits/stackup-4.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+resave = true
+
+[[leadframe]]
+command = "set_board_setup"
+page = "pre_defined_sizes"
+fields = { tracks = [{ width = 0.25 }] }
+
+[[leadframe]]
+command = "set_board_setup"
+page = "microvia_stacks"
+fields = { presets = [{ name = "uVia", type = "Staggered", start_layer = "F.Cu", end_layer = "In1.Cu", via_diameter = 0.3, via_hole = 0.15, pitch = 0.5, copper_filled = false, capped = true }, { name = "Stack", type = "Stacked", start_layer = "F.Cu", end_layer = "In2.Cu", use_netclass_values = true }] }
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks the page. The search box
+# would build every page, and each would store its settings at OK.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Form"
+
+# The type-ahead's prefix lapses after a moment; ten looks at the window take longer.
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+type = "Pre"
+
+# Microvia Stacks is the page after Pre-defined Sizes.
+[[kicad]]
+key = "Down"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+click = "OK"

@@ -1,0 +1,75 @@
+# Board Stackup > Drill Chart on the styled empty board, read from the page's check boxes, list
+# and text boxes. Each tolerance row has a plus and a minus box after its label.
+source = "corpus/edits/empty-styled.kicad_pcb"
+kicad_build = "kicad-nightly-11.0.0~rc1-1.20261221git717864d.fc45.x86_64"
+
+[[leadframe]]
+command = "set_board_setup"
+page = "drill_chart"
+fields = { group_holes_by = { layer_span = false, hole_function = true }, default_marks = "Letters", symbol_size = 2.0, symbol_line_width = 0.2, keep_existing_symbol_assignments_when_holes_change = false, plated_holes = { plus = 0.076, minus = 0.07 }, non_plated_holes = { plus = 0.05, minus = 0.04 } }
+
+[[kicad]]
+menu = ["File", "Board Setup..."]
+
+[[kicad]]
+window = "Board Setup"
+
+# Tab leaves the search box for the page tree, whose type-ahead picks the page. The search box
+# would build every page, and each would store its settings at OK.
+[[kicad]]
+key = "Tab"
+
+[[kicad]]
+type = "Dr"
+
+[[kicad]]
+window = "Board Setup"
+
+[[kicad]]
+save_widgets = "Board Setup"
+file = "shown.txt"
+
+[[kicad]]
+click = "Cancel"
+
+[[shown]]
+field = "group_holes_by.layer_span"
+label = "Layer span"
+
+[[shown]]
+field = "group_holes_by.hole_function"
+label = "Hole function"
+
+[[shown]]
+field = "default_marks"
+label = "Default marks:"
+
+[[shown]]
+field = "symbol_size"
+label = "Symbol size:"
+
+[[shown]]
+field = "symbol_line_width"
+label = "Symbol line width:"
+
+[[shown]]
+field = "keep_existing_symbol_assignments_when_holes_change"
+label = "Keep existing symbol assignments when holes change"
+
+[[shown]]
+field = "plated_holes.plus"
+label = "Plated holes"
+
+[[shown]]
+field = "plated_holes.minus"
+label = "Plated holes"
+skip = 1
+
+[[shown]]
+field = "non_plated_holes.plus"
+label = "Non-plated holes"
+
+[[shown]]
+field = "non_plated_holes.minus"
+label = "Non-plated holes"
+skip = 1
