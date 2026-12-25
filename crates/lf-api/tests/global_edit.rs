@@ -185,6 +185,39 @@ fn set_width_on_one_net() {
     assert_eq!(e.code, ErrorCode::InvalidArgument, "{e:?}");
 }
 
+/// In a batch, a step after a net class change reads the classes as that change left them:
+/// "Set to net class values" gives every track the new `Default` width and every via its new
+/// size, as the same steps one after the other do.
+#[test]
+fn a_batch_step_after_a_class_change_reads_the_new_classes() {
+    let classes = json!({
+        "command": "set_board_setup", "page": "net_classes",
+        "fields": {"classes": [
+            {"name": "Default", "track_width": 0.4, "via_size": 0.9, "via_hole": 0.35},
+            {"name": "netclass_01"}, {"name": "netclass_02"}
+        ]}
+    });
+    let set = json!({"command": "edit_tracks_and_vias", "set": "net_class"});
+    let mut ws = qa("a_batch_step_after_a_class_change");
+    run(
+        &mut ws,
+        json!({"command": "batch", "commands": [classes.clone(), set.clone()]}),
+    )
+    .unwrap();
+    let batched = copper(board(&ws));
+    for c in &batched {
+        if c.via {
+            assert_eq!((c.width, c.drill), (mm_to_iu(0.9), mm_to_iu(0.35)), "{c:?}");
+        } else {
+            assert_eq!(c.width, mm_to_iu(0.4), "{c:?}");
+        }
+    }
+    let mut ws = qa("a_batch_step_after_a_class_change_one_by_one");
+    run(&mut ws, classes).unwrap();
+    run(&mut ws, set).unwrap();
+    assert_eq!(copper(board(&ws)), batched);
+}
+
 /// "Set to net class / custom rule values": every track takes its class's width and every via
 /// its class's diameter and drill. The QA board's classes leave their values to `Default`.
 #[test]

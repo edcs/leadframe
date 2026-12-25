@@ -96,7 +96,7 @@ pub fn stage_change_track_width(
         "its width can't change",
     )?;
     let current = NewItemDefaults::of(board, project);
-    let classes = Classes::new(board, inspector);
+    let classes = Classes::new(board, inspector, project);
     let min = Minimums::of(board, project);
     let mut changes = Vec::new();
     for id in tracks {

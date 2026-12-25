@@ -120,17 +120,25 @@ pub(crate) struct ClassValues {
 /// The net classes: the project's, as the board reads them, else an old board's own.
 pub(crate) struct Classes<'a> {
     inspector: &'a Inspector,
-    /// The board's net settings, when the inspector's aren't the board's: a board with no
-    /// project, whose classes are those its own file carries.
+    /// The net settings to read, when the inspector's aren't them: a board with no project
+    /// reads the classes its own file carries, and a batch step after a setup step reads the
+    /// project as that step left it, which the index takes only once the batch is committed.
     own: Option<CompiledNetSettings>,
 }
 
 impl<'a> Classes<'a> {
-    pub(crate) fn new(board: &'a Board, inspector: &'a Inspector) -> Classes<'a> {
-        let own = board
-            .project_net_settings()
-            .is_none()
-            .then(|| CompiledNetSettings::new(board_net_settings(board)));
+    /// The classes the board reads with `project`, what it reads from its project now.
+    pub(crate) fn new(
+        board: &'a Board,
+        inspector: &'a Inspector,
+        project: Option<&ProjectSettings>,
+    ) -> Classes<'a> {
+        let own = match project {
+            Some(project) => (inspector.compiled_net_settings().settings()
+                != &project.net_settings)
+                .then(|| CompiledNetSettings::new(project.net_settings.clone())),
+            None => Some(CompiledNetSettings::new(board_net_settings(board))),
+        };
         Classes { inspector, own }
     }
 
@@ -536,7 +544,7 @@ pub fn stage_edit_tracks_and_vias(
             command.name()
         )));
     };
-    let classes = Classes::new(board, inspector);
+    let classes = Classes::new(board, inspector, project);
     let filter = read_filter(board, &classes, filter)?;
     let action = read_action(board, set)?;
     let min = Minimums::of(board, project);

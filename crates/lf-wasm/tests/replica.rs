@@ -2673,6 +2673,55 @@ fn the_replica_follows_a_drill_chart_through_a_class_change() {
     }
 }
 
+/// A batch whose step after a class change sets tracks and vias to their classes' values:
+/// after the batch, its undo and its redo, the replica's copper is the server's.
+#[test]
+fn the_replica_follows_a_batch_that_reads_a_class_change() {
+    let mut pair = Pair::open("../../vendor/kicad/qa/data/pcbnew", "issue18878.kicad_pcb");
+    snapshot_with_classes(&pair.ws.documents()[0], &mut pair.replica);
+    let batch: Command = serde_json::from_value(json!({
+        "command": "batch", "commands": [
+            {"command": "set_board_setup", "page": "net_classes",
+             "fields": {"classes": [
+                 {"name": "Default", "track_width": 0.4, "via_size": 0.9, "via_hole": 0.35},
+                 {"name": "netclass_01"}, {"name": "netclass_02"}
+             ]}},
+            {"command": "edit_tracks_and_vias", "set": "net_class"}
+        ]
+    }))
+    .unwrap();
+    let widths = |board: &lf_board::Board| {
+        let mut widths: Vec<(String, i32)> = board
+            .items()
+            .filter_map(|(id, item)| match item {
+                BoardItem::Track(t) => Some((id.to_string(), t.width)),
+                BoardItem::Via(v) => Some((id.to_string(), v.drill())),
+                _ => None,
+            })
+            .collect();
+        widths.sort();
+        widths
+    };
+    for (step, what) in [
+        (batch, "the batch"),
+        (Command::Undo, "the undo"),
+        (Command::Redo, "the redo"),
+    ] {
+        pair.edit(step).expect("the step is taken");
+        assert_eq!(
+            widths(pair.replica.board()),
+            widths(&pair.doc().board),
+            "{what}"
+        );
+        pair.assert_agree(what);
+    }
+    assert!(
+        widths(&pair.doc().board)
+            .iter()
+            .any(|(_, w)| *w == (0.4e6 as i32))
+    );
+}
+
 /// The formatting page's dash and gap ratios are the board's: after the change, its undo and
 /// its redo, the replica's board has the server's.
 #[test]
