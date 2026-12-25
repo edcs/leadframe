@@ -206,10 +206,15 @@ impl SetupPage for BoardEditorLayers {
                          {MAX_USER_LAYERS}"
                     ))
                 })?;
-            let all = LayerSet::user_defined_layers_mask(MAX_USER_LAYERS);
-            ui.enabled = LayerSet(
-                (ui.enabled.0 & !all.0) | LayerSet::user_defined_layers_mask(count as usize).0,
-            );
+            // The page reads the number of user layers the board has, which may leave gaps
+            // (User.3 and User.5 are two), so the count it read changes nothing and the rows
+            // decide. Another count gives the board User.1 to User.N.
+            if count as usize != table.user_defined_layer_count() {
+                let all = LayerSet::user_defined_layers_mask(MAX_USER_LAYERS);
+                ui.enabled = LayerSet(
+                    (ui.enabled.0 & !all.0) | LayerSet::user_defined_layers_mask(count as usize).0,
+                );
+            }
         }
         if let Some(grid) = fields.get("layers") {
             ui.take_grid(grid)?;

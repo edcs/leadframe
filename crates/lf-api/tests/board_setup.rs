@@ -2023,6 +2023,52 @@ fn layers_are_renamed_retyped_and_enabled_through_the_grid() {
     assert_eq!(row(&page, "User.2"), Value::Null);
 }
 
+/// User layers can leave gaps, and the page reads only how many there are: given back, that
+/// number changes nothing, so the page read is given back as it is and the layers stay.
+#[test]
+fn a_user_layer_count_read_with_gaps_changes_nothing_given_back() {
+    let mut ws = inner("layers_user_gaps");
+    set_layers(
+        &mut ws,
+        json!({"layers": [
+            {"layer": "User.1", "enabled": false},
+            {"layer": "User.3", "enabled": true},
+            {"layer": "User.5", "enabled": true}
+        ]}),
+    )
+    .unwrap();
+    let line = ok(
+        &mut ws,
+        json!({"command": "add_items", "items": [{"kind": "shape", "properties": {
+            "Layer": "User.5", "Start X": 100, "Start Y": 80, "End X": 110, "End Y": 80}}]}),
+    );
+    let line = line["added"][0].as_str().unwrap().to_string();
+    let page = layers_page(&mut ws);
+    assert_eq!(page["user_defined_layers"], 2);
+    let revision = ws.documents()[0].revision();
+
+    let r = set_layers(&mut ws, page.clone()).unwrap();
+    assert_eq!(r["revision"], revision, "the page read, given back");
+    let r = set_layers(&mut ws, json!({"user_defined_layers": 2})).unwrap();
+    assert_eq!(r["revision"], revision, "the count read, given back");
+    assert_eq!(layers_page(&mut ws), page);
+    assert!(
+        ids_on_board(&ws).contains(&line),
+        "the line on User.5 stays"
+    );
+
+    // Another count gives the board User.1 to that number.
+    set_layers(&mut ws, json!({"user_defined_layers": 1})).unwrap();
+    let after = layers_page(&mut ws);
+    assert_eq!(row(&after, "User.1")["enabled"], true);
+    assert_eq!(row(&after, "User.3"), Value::Null);
+    assert_eq!(row(&after, "User.5"), Value::Null);
+    assert!(!ids_on_board(&ws).contains(&line));
+    execute(&mut ws, json!({"command": "undo"})).unwrap();
+    assert_eq!(layers_page(&mut ws), page);
+    assert!(ids_on_board(&ws).contains(&line));
+}
+
 #[test]
 fn the_layers_panel_s_checks_give_kicads_messages() {
     let mut ws = inner("layers_checks");

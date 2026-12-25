@@ -2852,6 +2852,44 @@ fn the_replica_follows_a_change_of_copper_layers_and_its_undo() {
     joined(&pair, "after a rename");
 }
 
+/// User layers with gaps: the replica follows the rows that make them, their undo and redo, and
+/// the page read with its count given back changes nothing.
+#[test]
+fn the_replica_follows_user_layers_with_gaps() {
+    let mut pair = Pair::open("../lf-api/tests/fixtures", "inner_layers.kicad_pcb");
+    let apply = |pair: &mut Pair, command: Command| {
+        let set = pair.run(command).expect("a change set");
+        assert!(
+            pair.replica
+                .apply_change_set(&serde_json::to_string(&set).unwrap())
+                .unwrap()
+        );
+    };
+    let gaps: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "board_editor_layers",
+        "fields": {"layers": [
+            {"layer": "User.1", "enabled": false},
+            {"layer": "User.3", "enabled": true},
+            {"layer": "User.5", "enabled": true}
+        ]}
+    }))
+    .unwrap();
+    apply(&mut pair, gaps);
+    pair.assert_agree("after the gaps");
+    apply(&mut pair, Command::Undo);
+    pair.assert_agree("after the undo");
+    apply(&mut pair, Command::Redo);
+    pair.assert_agree("after the redo");
+    assert_eq!(pair.replica.board().layers.user_defined_layer_count(), 2);
+    let echo: Command = serde_json::from_value(json!({
+        "command": "set_board_setup", "page": "board_editor_layers",
+        "fields": {"user_defined_layers": 2}
+    }))
+    .unwrap();
+    assert!(pair.run(echo).is_none(), "the count read changes nothing");
+    pair.assert_agree("after the count given back");
+}
+
 /// The stackup, finish, mask and paste, and drill chart pages change the board's setup, which
 /// the replica reads (the vias' tenting and the mask's expansion for what it draws on the mask
 /// layers, the drill symbols' size): it follows each change, its undo and its redo.
