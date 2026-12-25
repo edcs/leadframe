@@ -2350,6 +2350,20 @@ fn the_board_thickness_follows_the_stackup_s_layers() {
         refused(&mut ws, "physical_stackup", json!({"board_thickness": 2.0}))
             .contains("board_thickness")
     );
+    // The thickness given with a change may be the sum before it, as the page read it, or the
+    // sum after it.
+    for (sum, thickness) in [(1.843, 0.019), (1.845, 0.02)] {
+        set_page(
+            &mut ws,
+            "physical_stackup",
+            json!({"board_thickness": sum,
+                   "layers": [{"layer": "In1.Cu", "thickness": thickness}]}),
+        )
+        .unwrap();
+    }
+    assert_eq!(page(&mut ws, "physical_stackup")["board_thickness"], 1.845);
+    ok(&mut ws, json!({"command": "undo"}));
+    ok(&mut ws, json!({"command": "undo"}));
 
     // The same values again change nothing.
     let at = revision(&mut ws);

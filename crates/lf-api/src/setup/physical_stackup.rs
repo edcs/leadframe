@@ -355,13 +355,7 @@ impl SetupPage for PhysicalStackup {
             &["impedance_controlled", "board_thickness", LAYERS],
         )?;
         let mut rows = rows(doc);
-        if let Some(t) = fields.get("board_thickness")
-            && t.as_f64() != Some(iu_to_mm(thickness(&rows)))
-        {
-            return Err(invalid(
-                "board_thickness is read-only: it is the sum of the layers' thicknesses",
-            ));
-        }
+        let thickness_before = iu_to_mm(thickness(&rows));
         let stackup = &doc.board.design_settings.stackup;
         let impedance_controlled = match fields.get("impedance_controlled") {
             Some(v) => v
@@ -407,6 +401,16 @@ impl SetupPage for PhysicalStackup {
             }
         }
 
+        // Read-only: the page read gives the sum before the change, and a caller that adds
+        // up the new layers gives the sum after it; either is taken.
+        if let Some(t) = fields.get("board_thickness") {
+            let given = t.as_f64();
+            if given != Some(thickness_before) && given != Some(iu_to_mm(thickness(&rows))) {
+                return Err(invalid(
+                    "board_thickness is read-only: it is the sum of the layers' thicknesses",
+                ));
+            }
+        }
         let before = doc.board.setup();
         let mut after = before.clone();
         after
