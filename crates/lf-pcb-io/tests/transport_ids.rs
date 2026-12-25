@@ -438,6 +438,11 @@ fn the_header_text_carries_the_setup() {
         let text = write_board_header_transport(&board);
         let header = read_board(&text).unwrap();
         assert!(header.children.is_empty(), "{file}");
-        assert_eq!(header.setup(), board.setup(), "{file}");
+        // Whether the file held legacy design settings matters only when a board is opened, so
+        // the text doesn't carry it, and its `(max_error ...)` token sets it.
+        let (mut read, mut given) = (header.setup(), board.setup());
+        read.design_settings.legacy.loaded = false;
+        given.design_settings.legacy.loaded = false;
+        assert_eq!(read, given, "{file}");
     }
 }

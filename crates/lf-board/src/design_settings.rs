@@ -466,7 +466,8 @@ pub struct LegacyDesignSettings {
     pub dimension_precision: i32,
     /// `BOARD::m_LegacyDesignSettingsLoaded`: the file's setup held one of the tokens that set
     /// these, so a project the board is loaded with takes them, rather than the board taking
-    /// the project's.
+    /// the project's. Only opening a board reads it. Text for a replica doesn't carry it, and
+    /// its `(max_error ...)` token sets it when read back.
     pub loaded: bool,
 }
 
