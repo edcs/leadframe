@@ -1,0 +1,370 @@
+// Ported from KiCad: common/settings/json_settings.cpp (JSON_SETTINGS::LoadFromFile, parseAndMigrate, Store, SaveToFile, formatFileContents, eraseKey), common/settings/nested_settings.cpp (NESTED_SETTINGS::LoadFromFile, SaveToFile, refreshParentOriginal, dropFromParentOriginal), common/project/project_file.cpp (PROJECT_FILE::LoadFromFile, Store, SaveToFile), pcbnew/board_design_settings.cpp (BOARD_DESIGN_SETTINGS::LoadFromFile) @ 717864d
+// Deliberate differences: the design settings, which KiCad attaches to the project when a board is loaded, are loaded with the project here. A project read with a top-level value that isn't an object is an error (nlohmann would read it and KiCad's first write into it would throw). Comments, which KiCad's parser skips, are a parse error. A stale top-level sheet reference from a project template isn't fixed, as that needs the files beside the project. A new project (no file) asks to be written only once a setting changes, where KiCad's settle leaves its design settings looking changed from the start.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A `.kicad_pro` read as KiCad's `PROJECT_FILE` reads it and written as it writes it.
+
+use lf_board::ProjectSettings;
+use lf_board::net_settings::NetSettings;
+use serde_json::{Value, json};
+
+use crate::defaults::default_tree;
+use crate::json::{self, get_int, kicad_eq, to_kicad_json, update};
+use crate::migrate;
+use crate::params::{
+    BOARD_DESIGN_SETTINGS, COMPONENT_CLASS_SETTINGS, NET_SETTINGS, ROOT, Section, TUNING_PROFILES,
+    load_and_store,
+};
+
+/// Why a project file couldn't be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectError {
+    pub message: String,
+}
+
+impl std::fmt::Display for ProjectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ProjectError {}
+
+/// The nested settings `PROJECT_FILE` loads, in its order, then the design settings a board
+/// attaches.
+const NESTED: [&Section; 4] = [
+    &NET_SETTINGS,
+    &COMPONENT_CLASS_SETTINGS,
+    &TUNING_PROFILES,
+    &BOARD_DESIGN_SETTINGS,
+];
+
+/// A project file: KiCad's settings store (`m_internals`) and the tree it was read from
+/// (`m_original`), which a save merges the store over.
+#[derive(Debug, Clone)]
+pub struct ProjectFile {
+    /// The file's name, `<project>.kicad_pro`.
+    file_name: String,
+    /// The settings as KiCad holds them: what was read, migrated, with every registered
+    /// parameter loaded and stored back.
+    store: Value,
+    /// The tree a save starts from: the file as read, less what migration and loading took out.
+    original: Value,
+    /// `store` as it was loaded, to tell a change from none.
+    loaded: Value,
+    defaults: Value,
+    future: bool,
+    /// The load left KiCad holding something that never matches its store, so its first save
+    /// writes whether or not anything changed.
+    unsettled: bool,
+    /// `settings_mut` was called.
+    touched: bool,
+}
+
+/// `<stem>` of `<stem>.kicad_pro`.
+fn stem(file_name: &str) -> &str {
+    file_name.strip_suffix(".kicad_pro").unwrap_or(file_name)
+}
+
+impl ProjectFile {
+    /// Reads a project file as `PROJECT_FILE::LoadFromFile` and the design settings'
+    /// `LoadFromFile` read it: migrated, with every parameter loaded and stored back.
+    pub fn parse(text: &str, file_name: &str) -> Result<ProjectFile, ProjectError> {
+        let mut doc: Value = serde_json::from_str(text).map_err(|e| ProjectError {
+            message: e.to_string(),
+        })?;
+        if !doc.is_object() {
+            return Err(ProjectError {
+                message: "a project file holds a JSON object".to_string(),
+            });
+        }
+        let defaults = default_tree();
+        let mut original = doc.clone();
+        let mut future = false;
+        let mut unsettled = false;
+
+        // parseAndMigrate
+        let version = json::get(&doc, "meta.version").and_then(get_int);
+        if let Some(v) = version {
+            if (0..ROOT.schema).contains(&i64::from(v)) {
+                if migrate::project(&mut doc) {
+                    original = doc.clone();
+                }
+            } else if i64::from(v) > ROOT.schema {
+                future = true;
+            }
+        }
+
+        // Load, the nested settings, and the settle (`Store`).
+        let mut ignored = false;
+        let mut store = load_and_store(&ROOT, &doc, &defaults, &defaults, &mut ignored);
+        for section in &NESTED[..3] {
+            unsettled |= load_nested(section, &mut store, &mut original, &defaults);
+        }
+
+        // A copy's workspace items and bases live in its local settings.
+        for key in ["workspace.items", "workspace.bases"] {
+            json::erase(&mut store, key);
+            json::erase(&mut original, key);
+        }
+
+        // The old single-root format gets a top-level sheet named for the project.
+        let sheets_empty = json::get(&store, "schematic.top_level_sheets")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty);
+        if version.is_some() && sheets_empty {
+            let name = stem(file_name);
+            let sheet = json!([{
+                "uuid": crate::lambdas::nil_uuid(),
+                "name": name,
+                "filename": format!("{name}.kicad_sch"),
+            }]);
+            if let Some(slot) = json::entry(&mut store, "schematic.top_level_sheets") {
+                *slot = sheet;
+            }
+        }
+
+        unsettled |= load_design_settings(&mut store, &mut original, &defaults);
+
+        Ok(ProjectFile {
+            file_name: file_name.to_string(),
+            loaded: store.clone(),
+            store,
+            original,
+            defaults,
+            future,
+            unsettled,
+            touched: false,
+        })
+    }
+
+    /// The project KiCad makes for a board with no project file: every setting at its
+    /// default.
+    pub fn new(file_name: &str) -> ProjectFile {
+        let defaults = default_tree();
+        ProjectFile {
+            file_name: file_name.to_string(),
+            store: defaults.clone(),
+            original: Value::Null,
+            loaded: defaults.clone(),
+            defaults,
+            future: false,
+            unsettled: false,
+            touched: false,
+        }
+    }
+
+    /// The merged, migrated settings tree, as an edit reads it.
+    pub fn settings(&self) -> &Value {
+        &self.store
+    }
+
+    /// The settings tree, for changing it.
+    pub fn settings_mut(&mut self) -> &mut Value {
+        self.touched = true;
+        &mut self.store
+    }
+
+    /// Whether the file comes from a newer KiCad, which KiCad reads but never writes.
+    pub fn is_future_format(&self) -> bool {
+        self.future
+    }
+
+    /// What KiCad's `flushToStore` reports at a save: a setting changed, or the load left the
+    /// store unsettled (as a file without BOM settings does). A save writes the file when this
+    /// holds and [`ProjectFile::to_text`] differs from the file's bytes.
+    pub fn needs_write(&self) -> bool {
+        if self.future {
+            return false;
+        }
+        self.unsettled || (self.touched && !kicad_eq(&self.normalized(), &self.loaded))
+    }
+
+    /// The text KiCad's `SaveToFile` writes: the file as read, with the settings merged over
+    /// it.
+    pub fn to_text(&self) -> String {
+        let mut store = if self.touched {
+            self.normalized()
+        } else {
+            self.store.clone()
+        };
+        json::set(
+            &mut store,
+            "meta.filename",
+            json!(format!("{}.kicad_pro", stem(&self.file_name))),
+        );
+        let mut out = if self.original.is_object() {
+            self.original.clone()
+        } else {
+            json!({})
+        };
+        for param in ROOT.params.iter().filter(|p| p.clear_unknown) {
+            if let Some(slot) = json::entry(&mut out, param.path) {
+                *slot = json!({});
+            }
+        }
+        if let Value::Object(map) = &store {
+            update(&mut out, map, true);
+        }
+        to_kicad_json(&out)
+    }
+
+    /// What a board reads from the project.
+    pub fn view(&self) -> ProjectSettings {
+        let text_variables = json::get(&self.store, "text_variables")
+            .and_then(Value::as_object)
+            .map(|vars| {
+                vars.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let net_settings = json::get(&self.store, "net_settings")
+            .map(NetSettings::from_json)
+            .unwrap_or_default();
+        let get = |path: &str| json::get(&self.store, path).cloned().unwrap_or(Value::Null);
+        ProjectSettings {
+            text_variables,
+            net_classes: net_settings.classes.clone(),
+            design_rules: get("board.design_settings.rules"),
+            design_defaults: get("board.design_settings.defaults"),
+            net_settings,
+        }
+    }
+
+    /// The store with every parameter loaded from it and stored back, as an edit made
+    /// through KiCad's settings objects would leave it.
+    fn normalized(&self) -> Value {
+        let mut ignored = false;
+        let mut store = load_and_store(
+            &ROOT,
+            &self.store,
+            &self.loaded,
+            &self.defaults,
+            &mut ignored,
+        );
+        for section in NESTED {
+            let input = json::get(&store, section.path)
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let current = json::get(&self.loaded, section.path)
+                .cloned()
+                .unwrap_or(Value::Null);
+            let defaults = json::get(&self.defaults, section.path)
+                .cloned()
+                .unwrap_or(Value::Null);
+            let stored = load_and_store(section, &input, &current, &defaults, &mut ignored);
+            merge_into_parent(&mut store, section.path, &stored);
+        }
+        store
+    }
+}
+
+/// `( *m_parent->m_internals )[m_path].update( *m_internals )`: a shallow merge.
+fn merge_into_parent(store: &mut Value, path: &str, nested: &Value) {
+    let Value::Object(map) = nested else { return };
+    if let Some(slot) = json::entry(store, path)
+        && (slot.is_object() || slot.is_null())
+    {
+        update(slot, map, false);
+    }
+}
+
+/// `NESTED_SETTINGS::LoadFromFile` for `section`, with its settle into the parent. True when
+/// the load leaves the section unsettled (its migration failed, so the settle is skipped and the
+/// next save stores it).
+fn load_nested(
+    section: &Section,
+    store: &mut Value,
+    original: &mut Value,
+    defaults: &Value,
+) -> bool {
+    let mut internals = json!({});
+    let mut success = false;
+    if let Some(v) = json::get(store, section.path).filter(|v| v.is_object()) {
+        internals = v.clone();
+        success = true;
+    }
+    let mut migration_failed = false;
+    if success
+        && let Some(version) = json::get(&internals, "meta.version").and_then(get_int)
+        && (0..section.schema).contains(&i64::from(version))
+    {
+        let migrated = match section.path {
+            "net_settings" => migrate::net_settings(&mut internals),
+            "component_class_settings" => migrate::component_class_settings(&mut internals),
+            "tuning_profiles" => migrate::tuning_profiles(&mut internals),
+            _ => migrate::board_design_settings(&mut internals),
+        };
+        if migrated {
+            // refreshParentOriginal
+            if json::contains(original, section.path) {
+                json::set(original, section.path, internals.clone());
+            }
+        } else {
+            migration_failed = true;
+        }
+    }
+
+    let current = json::get(defaults, section.path)
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut bom_mismatch = false;
+    let stored = load_and_store(section, &internals, &current, &current, &mut bom_mismatch);
+
+    // The settle (`SaveToFile( force )`), or the first save's store after a failed migration.
+    for param in section.params.iter().filter(|p| p.clear_unknown) {
+        let path = format!("{}.{}", section.path, param.path);
+        if json::contains(original, &path) {
+            json::set(original, &path, json!({}));
+        }
+    }
+    merge_into_parent(store, section.path, &stored);
+    migration_failed || bom_mismatch
+}
+
+/// `BOARD_DESIGN_SETTINGS::LoadFromFile`: the legacy courtyard severities translated in the
+/// parent, the nested load, and the keys the load converted dropped from the original.
+fn load_design_settings(store: &mut Value, original: &mut Value, defaults: &Value) -> bool {
+    if let Some(Value::Object(severities)) =
+        json::get_mut(store, "board.design_settings.rule_severities")
+    {
+        for (legacy, key) in [
+            ("legacy_no_courtyard_defined", "missing_courtyard"),
+            ("legacy_courtyards_overlap", "courtyards_overlap"),
+        ] {
+            let Some(v) = severities.get(legacy) else {
+                continue;
+            };
+            let Some(b) = v.as_bool() else { break };
+            severities.insert(key.into(), json!(if b { "error" } else { "ignore" }));
+        }
+    }
+
+    let unsettled = load_nested(&BOARD_DESIGN_SETTINGS, store, original, defaults);
+
+    for key in [
+        "legacy_no_courtyard_defined",
+        "legacy_courtyards_overlap",
+        "hole_near_hole",
+    ] {
+        json::erase(
+            original,
+            &format!("board.design_settings.rule_severities.{key}"),
+        );
+    }
+    // A 5.1 import wrote these without a separator. Nothing reads them.
+    for key in [
+        "rule_severitieslegacy_no_courtyard_defined",
+        "rule_severitieslegacy_courtyards_overlap",
+    ] {
+        if let Some(Value::Object(bds)) = json::get_mut(store, "board.design_settings") {
+            bds.remove(key);
+        }
+        if let Some(Value::Object(bds)) = json::get_mut(original, "board.design_settings") {
+            bds.remove(key);
+        }
+    }
+    unsettled
+}

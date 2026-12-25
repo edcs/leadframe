@@ -91,11 +91,13 @@ fn text_that_is_not_json_is_refused() {
 }
 
 #[test]
-fn a_file_without_the_sections_reads_as_empty() {
+fn a_file_without_the_sections_reads_as_the_defaults() {
     let project = parse_project("{}").unwrap();
     assert!(project.text_variables.is_empty());
-    assert!(project.net_classes.is_empty());
-    assert!(project.design_rules.is_null());
+    assert_eq!(project.net_classes.len(), 1);
+    assert_eq!(project.net_classes[0].name, "Default");
+    assert_eq!(project.net_classes[0].clearance, Some(200_000));
+    assert!(project.design_rules.is_object());
 }
 
 #[test]
@@ -106,9 +108,11 @@ fn entries_without_a_name_are_skipped_and_non_string_variables_dropped() {
     )
     .unwrap();
     assert_eq!(project.text_variables.len(), 1);
-    assert_eq!(project.net_classes.len(), 1);
-    assert_eq!(project.net_classes[0].track_width, Some(250_000));
-    assert_eq!(project.net_classes[0].priority, Some(4));
+    // The Default class is always there.
+    assert_eq!(project.net_classes.len(), 2);
+    assert_eq!(project.net_classes[0].name, "Default");
+    assert_eq!(project.net_classes[1].track_width, Some(250_000));
+    assert_eq!(project.net_classes[1].priority, Some(4));
 }
 
 #[test]

@@ -1226,10 +1226,20 @@ version = "0.0.0"
 dependencies = [
  "lf-board",
  "lf-geom",
+ "lf-project",
  "lf-sexpr",
  "ruzstd",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "lf-project"
+version = "0.0.0"
+dependencies = [
+ "lf-board",
+ "lf-conformance",
+ "serde_json",
 ]
 
 [[package]]
