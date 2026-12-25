@@ -678,6 +678,64 @@ fn a_new_track_takes_its_net_s_composite_width() {
     assert_eq!(property(&mut ws, &id, "Width"), "0.4");
 }
 
+/// A new via on a net takes its net's class's via size, or its microvia size for a microvia,
+/// as KiCad's router places it, for whichever of the diameter and hole isn't given.
+#[test]
+fn a_new_via_takes_its_net_s_class_via_size() {
+    let (mut ws, _) = hierarchy("hierarchy_via_size");
+    set_net_classes(
+        &mut ws,
+        json!({
+            "classes": [
+                {"name": "Supply", "via_size": 1.1, "via_hole": 0.55,
+                 "microvia_size": 0.65, "microvia_hole": 0.25},
+                {"name": "power"},
+                {"name": "Default"}
+            ],
+            "patterns": [{"pattern": "HT", "net_class": "Supply"}]
+        }),
+    )
+    .unwrap();
+    let via = |ws: &mut Workspace, properties: Value| {
+        let added = ok(
+            ws,
+            json!({"command": "add_items", "items": [{"kind": "via", "properties": properties}]}),
+        );
+        let id = added["added"][0].as_str().unwrap().to_string();
+        (property(ws, &id, "Diameter"), property(ws, &id, "Hole"))
+    };
+    let on_ht = via(
+        &mut ws,
+        json!({"Position X": 10, "Position Y": 10, "Net": "HT"}),
+    );
+    assert_eq!(on_ht, ("1.1".into(), "0.55".into()));
+    let given = via(
+        &mut ws,
+        json!({"Position X": 12, "Position Y": 10, "Net": "HT", "Diameter": 1.4}),
+    );
+    assert_eq!(
+        given,
+        ("1.4".into(), "0.55".into()),
+        "a given diameter stays"
+    );
+    let micro = via(
+        &mut ws,
+        json!({"Position X": 14, "Position Y": 10, "Net": "HT", "Via Type": "Micro"}),
+    );
+    assert_eq!(micro, ("0.65".into(), "0.25".into()));
+    // A via on no net takes the Default class's size, as KiCad's via tool places it.
+    let default = via(&mut ws, json!({"Position X": 16, "Position Y": 10}));
+    let defaults = net_classes(&mut ws);
+    let class = defaults["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Default")
+        .unwrap()
+        .clone();
+    assert_eq!(default.0, class["via_size"].to_string());
+}
+
 /// A via with no drill of its own takes its net's class's drill, from the project.
 #[test]
 fn a_via_without_a_drill_takes_the_drill_of_a_class_only_the_project_holds() {

@@ -77,10 +77,10 @@ enum Action {
 /// `m_MinThroughDrill`, `m_MicroViasMinSize`, `m_MicroViasMinDrill`).
 pub(crate) struct Minimums {
     pub(crate) track: i32,
-    via: i32,
-    drill: i32,
-    microvia: i32,
-    microvia_drill: i32,
+    pub(crate) via: i32,
+    pub(crate) drill: i32,
+    pub(crate) microvia: i32,
+    pub(crate) microvia_drill: i32,
 }
 
 impl Minimums {
