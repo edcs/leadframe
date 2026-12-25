@@ -15,7 +15,10 @@
 //! steps can also select items, run the editor's actions and press keys. With
 //! `compare = "copy"`, the text KiCad copies for the selection is written to `copy.txt` in place
 //! of `after.kicad_pcb`. With `compare = "search"`, nothing is saved after the steps: the
-//! `save_chooser` step's file holds what the pair compares.
+//! `save_chooser` step's file holds what the pair compares. With `compare = "project"`, the
+//! source and its project are opened as `before.kicad_pcb` and `before.kicad_pro`, the board is
+//! saved in place after the steps, and the project KiCad writes beside it becomes
+//! `after.kicad_pro`.
 //!
 //! An `UpdateItems` item names its item by `id` and gives only the fields that change: it is
 //! laid over the item as `GetItemsById` returns it. A request's document is filled in when it
@@ -75,12 +78,14 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
         let made = make_pair(root, name, &dir).with_context(|| format!("pair {name}"))?;
         if check {
             let project = made.project.iter().map(|p| ("before.kicad_pro", p));
+            let after_project = made.after_project.iter().map(|p| ("after.kicad_pro", p));
             let tables = made.tables.iter().map(|(f, t)| (f.as_str(), t));
             let after = made.after.iter().map(|(f, t)| (*f, t));
             for (file, text) in [("before.kicad_pcb", &made.before)]
                 .into_iter()
                 .chain(after)
                 .chain(project)
+                .chain(after_project)
                 .chain(tables)
             {
                 let path = dir.join(file);
@@ -107,6 +112,9 @@ fn run_inner(root: &Path, args: &[String]) -> anyhow::Result<()> {
             for (file, text) in &made.tables {
                 fs::write(dir.join(file), text)?;
             }
+            if let Some(text) = &made.after_project {
+                fs::write(dir.join("after.kicad_pro"), text)?;
+            }
             match &made.project {
                 Some(project) => fs::write(dir.join("before.kicad_pro"), project)?,
                 // Without `project = true` the replay must not find an old one.
@@ -132,6 +140,8 @@ struct Made {
     after: Option<(&'static str, String)>,
     /// With `project = true`, the source's project, which the replay opens with `before`.
     project: Option<String>,
+    /// For a `compare = "project"` pair, the project KiCad saved after the steps.
+    after_project: Option<String>,
     /// The files `save_table` steps write, by name.
     tables: Vec<(String, String)>,
     version: String,
@@ -143,7 +153,8 @@ struct Edit {
     steps: Vec<Value>,
     driver: Driver,
     compare: Compare,
-    /// Whether the replay needs the source's project (`project = true`).
+    /// Whether the replay needs the source's project (`project = true`, or a
+    /// `compare = "project"` pair).
     project: bool,
 }
 
@@ -182,7 +193,11 @@ fn read_edit(path: &Path) -> anyhow::Result<Edit> {
     let compare = Compare::of(&edit)?;
     lf_conformance::edits::check_steps(&steps, driver, compare)?;
     let project = match edit.get("project") {
-        None => false,
+        None => compare == Compare::Project,
+        Some(Value::Bool(true)) => true,
+        Some(Value::Bool(false)) if compare == Compare::Project => {
+            bail!("a `compare = \"project\"` pair opens its project: drop `project = false`")
+        }
         Some(Value::Bool(b)) => *b,
         Some(other) => bail!("`project` is {other}; it is true or false"),
     };
@@ -203,11 +218,16 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
     let work = kicad_ipc::scratch(root).join(name);
     fs::remove_dir_all(&work).ok();
     fs::create_dir_all(&work)?;
-    let board = work.join(
-        source
-            .file_name()
-            .with_context(|| format!("{} has no file name", source.display()))?,
-    );
+    // A project pair's copy is named as the replay's, since KiCad writes the project's name
+    // into the project file.
+    let board = match edit.compare {
+        Compare::Project => work.join("before.kicad_pcb"),
+        _ => work.join(
+            source
+                .file_name()
+                .with_context(|| format!("{} has no file name", source.display()))?,
+        ),
+    };
     fs::copy(&source, &board).with_context(|| format!("copying {}", source.display()))?;
     let project = source.with_extension("kicad_pro");
     if project.is_file() {
@@ -350,6 +370,18 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
             save(api, &document, &saves.join("after.kicad_pcb"))?,
         )),
         Compare::Search => None,
+        Compare::Project => {
+            // The board is saved in place, with its project, as File > Save does.
+            api.request(&json!({
+                "@type": "type.googleapis.com/kiapi.common.commands.SaveDocument",
+                "document": document,
+            }))?;
+            Some((
+                "after.kicad_pcb",
+                fs::read_to_string(&board)
+                    .with_context(|| format!("reading KiCad's save {}", board.display()))?,
+            ))
+        }
         Compare::Copy => {
             let reply = api.request(&json!({
                 "@type": "type.googleapis.com/kiapi.common.commands.SaveSelectionToString",
@@ -361,10 +393,21 @@ fn make_pair(root: &Path, name: &str, dir: &Path) -> anyhow::Result<Made> {
             Some(("copy.txt", text.to_string()))
         }
     };
+    let after_project = match edit.compare {
+        Compare::Project => {
+            let path = board.with_extension("kicad_pro");
+            Some(
+                fs::read_to_string(&path)
+                    .with_context(|| format!("reading KiCad's saved project {}", path.display()))?,
+            )
+        }
+        _ => None,
+    };
     Ok(Made {
         before,
         after,
         project: project_text,
+        after_project,
         tables,
         version: api.version().to_string(),
     })
@@ -459,6 +502,12 @@ fn expand(api: &mut KicadApi, document: &Value, request: &Value) -> anyhow::Resu
     } else if api.has_field(&kind, "document")? && !object.contains_key("document") {
         object.insert("document".into(), document.clone());
     }
+    if let Some(target) = object.get_mut("document") {
+        fill_project(target, document)?;
+    }
+    if let Some(target) = object.get_mut("header").and_then(|h| h.get_mut("document")) {
+        fill_project(target, document)?;
+    }
     if kind == UPDATE_ITEMS
         && let Some(items) = object.get_mut("items").and_then(Value::as_array_mut)
     {
@@ -487,6 +536,32 @@ fn expand(api: &mut KicadApi, document: &Value, request: &Value) -> anyhow::Resu
         }
     }
     Ok(request)
+}
+
+/// Gives a project document (`type = "DOCTYPE_PROJECT"`) that names no project the open
+/// board's. The board's document gives the project's directory without the trailing `/` that
+/// `PROJECT::GetProjectPath` has, and a project request whose path differs from that is refused
+/// (`validateProject` in `common/api/api_handler_common.cpp`), so the `/` is added.
+fn fill_project(target: &mut Value, board: &Value) -> anyhow::Result<()> {
+    if target.get("type").and_then(Value::as_str) != Some("DOCTYPE_PROJECT")
+        || target.get("project").is_some()
+    {
+        return Ok(());
+    }
+    let name = board
+        .pointer("/project/name")
+        .and_then(Value::as_str)
+        .context("the open board's document names no project")?;
+    let mut path = board
+        .pointer("/project/path")
+        .and_then(Value::as_str)
+        .context("the open board's document gives no project path")?
+        .to_string();
+    if !path.ends_with('/') {
+        path.push('/');
+    }
+    target["project"] = json!({"name": name, "path": path});
+    Ok(())
 }
 
 /// The `Vector2` fields that place a point on the board. The API reads them as absolute, so a
@@ -758,6 +833,29 @@ mod tests {
                 .unwrap()
                 .contains("kicad_build = \"kicad-2\"\n")
         );
+    }
+
+    #[test]
+    fn a_project_document_gets_the_open_board_project() {
+        let board = json!({
+            "type": "DOCTYPE_PCB",
+            "board_filename": "before.kicad_pcb",
+            "project": {"name": "before", "path": "/work/pair"},
+        });
+        let mut target = json!({"type": "DOCTYPE_PROJECT"});
+        fill_project(&mut target, &board).unwrap();
+        assert_eq!(
+            target,
+            json!({"type": "DOCTYPE_PROJECT", "project": {"name": "before", "path": "/work/pair/"}})
+        );
+        // A board document, or a project document that names its project, is left alone.
+        let mut pcb = board.clone();
+        fill_project(&mut pcb, &board).unwrap();
+        assert_eq!(pcb, board);
+        let named = json!({"type": "DOCTYPE_PROJECT", "project": {"name": "x", "path": "/y/"}});
+        let mut kept = named.clone();
+        fill_project(&mut kept, &board).unwrap();
+        assert_eq!(kept, named);
     }
 
     #[test]

@@ -39,6 +39,10 @@ pub struct EditPair {
     pub driver: Driver,
     /// What the replay is compared with.
     pub compare: Compare,
+    /// The Leadframe command the pair waits for (`pending` in `edit.toml`), when Leadframe
+    /// can't make the edit yet. [`check_pair`] skips the pair, with a message, while the
+    /// command doesn't exist, and fails once it does.
+    pub pending: Option<String>,
 }
 
 /// The KiCad that runs a pair's `kicad` steps (`driver` in `edit.toml`).
@@ -66,6 +70,12 @@ pub enum Compare {
     /// installed `kicad-nightly`, or the folder `LEADFRAME_FOOTPRINT_DIR` names. Without either
     /// the pair is skipped, with a message.
     Search,
+    /// The board and the project saved after the edit, `after.kicad_pcb` and `after.kicad_pro`.
+    /// kicad-refs opens the source as `before.kicad_pcb` with its project as
+    /// `before.kicad_pro`, so KiCad's project is named as the replay's, and keeps the project
+    /// KiCad saves beside the board. The replay runs on copies of `before.kicad_pcb` and
+    /// `before.kicad_pro`, ends with a `save`, and compares both files byte for byte.
+    Project,
 }
 
 impl Driver {
@@ -86,8 +96,11 @@ impl Compare {
             None | Some(Some("board")) => Ok(Compare::Board),
             Some(Some("copy")) => Ok(Compare::Copy),
             Some(Some("search")) => Ok(Compare::Search),
+            Some(Some("project")) => Ok(Compare::Project),
             Some(other) => {
-                bail!("`compare` is {other:?}; it is \"board\", \"copy\" or \"search\"")
+                bail!(
+                    "`compare` is {other:?}; it is \"board\", \"copy\", \"search\" or \"project\""
+                )
             }
         }
     }
@@ -446,6 +459,11 @@ fn parse_pair(name: String, file: &Path) -> anyhow::Result<EditPair> {
     let compare = Compare::of(&edit)?;
     let kicad = list("kicad")?;
     check_steps(&kicad, driver, compare)?;
+    let pending = match edit.get("pending") {
+        None => None,
+        Some(Value::String(command)) => Some(command.clone()),
+        Some(other) => bail!("`pending` is {other}; it is the name of a Leadframe command"),
+    };
     Ok(EditPair {
         source: string("source")?,
         kicad_build: string("kicad_build")?,
@@ -454,6 +472,7 @@ fn parse_pair(name: String, file: &Path) -> anyhow::Result<EditPair> {
         new_ids,
         driver,
         compare,
+        pending,
         name,
     })
 }
@@ -469,6 +488,19 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     let read = |file: &str| {
         fs::read_to_string(dir.join(file)).map_err(|e| mismatch(format!("reading {file}: {e}")))
     };
+    if let Some(command) = &pair.pending {
+        if lf_api::schema::commands()
+            .iter()
+            .any(|c| &c.name == command)
+        {
+            return Err(mismatch(format!(
+                "the pair waits for `{command}`, which exists now: give it its `leadframe` \
+                 commands and drop `pending`"
+            )));
+        }
+        println!("{}: skipped: it waits for `{command}`", pair.name);
+        return Ok(());
+    }
     if pair.leadframe.is_empty() {
         return Err(mismatch(
             "the pair has no `leadframe` commands to replay".to_string(),
@@ -476,12 +508,24 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
     }
     let before = read("before.kicad_pcb")?;
     let after = read(match pair.compare {
-        Compare::Board => "after.kicad_pcb",
+        Compare::Board | Compare::Project => "after.kicad_pcb",
         Compare::Copy => "copy.txt",
         Compare::Search => SEARCH_RESULTS,
     })?;
 
-    let mut workspace = Workspace::new(dir);
+    // A project pair saves, so it runs on copies of `before`.
+    let copies = match pair.compare {
+        Compare::Project => {
+            let scratch = crate::scratch::scratch_dir(&format!("edit-pair-{}", pair.name));
+            for file in ["before.kicad_pcb", "before.kicad_pro"] {
+                fs::copy(dir.join(file), scratch.join(file))
+                    .map_err(|e| mismatch(format!("copying {file}: {e}")))?;
+            }
+            Some(scratch)
+        }
+        _ => None,
+    };
+    let mut workspace = Workspace::new(copies.as_deref().unwrap_or(dir));
     // A search, or a footprint placed or exchanged from a library, reads the libraries KiCad
     // read.
     let places = pair.leadframe.iter().any(|c| {
@@ -531,6 +575,18 @@ pub fn check_pair(dir: &Path, pair: &EditPair) -> Result<(), PairMismatch> {
             .and_then(Value::as_str)
             .ok_or_else(|| mismatch(format!("the last command's result has no `text`: {last}")))?;
         return compare_text(&after, ours, "the copied text differs").map_err(mismatch);
+    }
+    if let Some(copies) = &copies {
+        let save = serde_json::json!({"command": "save"});
+        let envelope: Envelope =
+            serde_json::from_value(save).map_err(|e| mismatch(format!("save: {e}")))?;
+        workspace
+            .execute(envelope, Origin::Server)
+            .map_err(|e| mismatch(format!("the save failed: {e:?}")))?;
+        let kicad = read("after.kicad_pro")?;
+        let ours = fs::read_to_string(copies.join("before.kicad_pro"))
+            .map_err(|e| mismatch(format!("reading Leadframe's saved project: {e}")))?;
+        compare_text(&kicad, &ours, "the saved project differs").map_err(mismatch)?;
     }
     let board = &workspace.documents()[0].board;
     let mut ours = lf_pcb_io::save_board(board).map_err(|e| mismatch(format!("saving: {e}")))?;

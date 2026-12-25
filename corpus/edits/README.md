@@ -8,6 +8,8 @@ Each directory here is one edit, made by KiCad and replayed by Leadframe. It hol
 - `after.kicad_pcb`: KiCad's save after the `kicad` steps; or, for a `compare = "copy"` pair,
   `copy.txt`: the text KiCad copies for the selection; or, for a `compare = "search"` pair,
   `results.txt`: the footprints KiCad's chooser lists for a query.
+- For a `compare = "project"` pair, also `before.kicad_pro`, the source's project as it was,
+  and `after.kicad_pro`, the project KiCad saved after the steps.
 
 ## Making a pair
 
@@ -155,6 +157,37 @@ serving the text as UTF8_STRING, STRING, TEXT and text/plain until the session e
 With `compare = "copy"`, nothing is saved after the steps: the text KiCad's
 `SaveSelectionToString` gives for the selection goes in `copy.txt`, and the replay compares it
 with the `text` of the last Leadframe command's result (`copy_items`).
+
+## Project pairs
+
+A `compare = "project"` pair checks an edit to the project file, such as a Board Setup change.
+kicad-refs opens the source as `before.kicad_pcb` with its project as `before.kicad_pro`, since
+KiCad writes the project's name into the file (`meta.filename`) and the replay opens files of
+those names. After the steps it saves the board in place (`SaveDocument`), which writes the
+project beside it too when it changed, and keeps both: the board as `after.kicad_pcb` and the
+project as `after.kicad_pro`. The source's project goes in `before.kicad_pro` unchanged. The
+replay copies `before.kicad_pcb` and `before.kicad_pro` to a scratch folder, runs the Leadframe
+commands there, ends with a `save`, and compares the saved project with `after.kicad_pro` byte
+for byte, as well as the board with `after.kicad_pcb`.
+
+A request whose document is `{ type = "DOCTYPE_PROJECT" }`, with no project, gets the open
+board's. The board's document gives the project's folder without the trailing `/` KiCad
+compares a project request's path with (`validateProject` in
+`common/api/api_handler_common.cpp`), so kicad-refs adds it. `SetTextVariables` writes the
+project at once (`SETTINGS_MANAGER::SaveProject`); the save after it finds nothing more to
+write. KiCad also copies the project's text variables into the board as `(property ...)` nodes
+when it saves (`BOARD::SynchronizeProperties`), so `text-variable-add`'s board changes too.
+
+KiCad's save writes the project when its settings no longer match what it read, not only when
+a setting changed (`JSON_SETTINGS::SaveToFile`, which also skips a write whose bytes equal the
+file's). A save that changes nothing writes out most corpus projects whole, such as the short
+`empty-styled.kicad_pro`, but leaves a few alone though a forced write would differ, such as
+`pic_programmer.kicad_pro`, whose board settings KiCad migrates from version 3 without counting
+it as a change. The project oracle (`cargo xtask project-oracle`) always forces the write.
+
+A pair whose Leadframe command doesn't exist yet says `pending = "<command>"`, and may leave
+out its `leadframe` steps. The replay skips it with a message while the command doesn't exist,
+and fails once it does, until the pair gets its commands and drops `pending`.
 
 ## Place pairs
 

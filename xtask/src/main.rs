@@ -14,6 +14,7 @@ mod kicad_gui;
 mod kicad_ipc;
 mod kicad_refs;
 mod pending;
+mod project_oracle;
 mod render_check;
 mod schema;
 mod sets;
@@ -53,6 +54,10 @@ fn main() -> ExitCode {
             let args: Vec<String> = std::env::args().skip(2).collect();
             report("connectivity-check", connectivity_check::run(root, &args))
         }
+        Some("project-oracle") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            report("project-oracle", project_oracle::run(root, &args))
+        }
         Some("kicad-refs") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
             report("kicad-refs", kicad_refs::run(root, &args))
@@ -66,10 +71,11 @@ fn main() -> ExitCode {
                 "usage: cargo xtask <subcommand>\n\n\
                  subcommands:\n  gen-keywords   regenerate crates/lf-sexpr/src/keywords.rs from vendor/kicad/common/pcb.keywords\n  \
                  gen-font       regenerate crates/lf-board/src/font/newstroke.bin from vendor/kicad/common/newstroke_font.cpp\n  \
-                 corpus         scan vendor/kicad boards into corpus/manifest.toml and build kicad-yaml's examples (tier 2)\n  \
+                 corpus         scan vendor/kicad boards into corpus/manifest.toml and corpus/projects.toml, and build kicad-yaml's examples (tier 2)\n  \
                  census         list the raw nodes each corpus board still keeps, by tier\n  \
                  pending        list the boards on each pending list of corpus/allowlist.toml, by class and reason\n  \
                  oracle         run kicad-cli over current-format boards into target/oracle/\n  \
+                 project-oracle have KiCad resave each project of corpus/projects.toml into target/oracle/projects/ ([--only <stem>])\n  \
                  oracle-check   check the installed kicad-nightly is the one corpus/oracle.toml records (--record: record it)\n  \
                  render-check   compare each layer as Leadframe draws it with kicad-cli's SVG plot
                 \x20               ([--set ci|tier1|tier2|all] [--board <path>]; ci is corpus/render.toml)

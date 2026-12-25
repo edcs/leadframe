@@ -53,6 +53,64 @@ fn a_wrong_after_fails() {
     );
 }
 
+/// A pending pair is skipped while its command doesn't exist, and fails once it does.
+#[test]
+fn a_pending_pair_waits_for_its_command() {
+    let corpus = workspace_root().join("corpus");
+    let edits = corpus.join("edits");
+    let mut pair = load_pairs(&corpus)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == "text-variable-add")
+        .expect("the text-variable-add pair");
+    let dir = edits.join(&pair.name);
+    pair.pending = Some("no_such_command".into());
+    assert!(check_pair(&dir, &pair).is_ok());
+    pair.pending = Some("open_board".into());
+    let mismatch = check_pair(&dir, &pair).expect_err("a command that exists isn't pending");
+    assert!(
+        mismatch.detail.contains("`open_board`, which exists now"),
+        "{mismatch}"
+    );
+}
+
+/// A project pair compares the project Leadframe saves with KiCad's `after.kicad_pro`, as well
+/// as the board. Here `move-footprint` runs with a project KiCad wrote itself, which a save
+/// that changes no project setting leaves as it is.
+#[test]
+fn a_project_pair_compares_the_saved_project() {
+    let corpus = workspace_root().join("corpus");
+    let edits = corpus.join("edits");
+    let mut pair = load_pairs(&corpus)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == "move-footprint")
+        .expect("the move-footprint pair");
+    pair.compare = Compare::Project;
+    let project = std::fs::read_to_string(edits.join("text-variable-add/after.kicad_pro")).unwrap();
+    let dir = scratch_dir("edit-pair-project");
+    for file in ["before.kicad_pcb", "after.kicad_pcb"] {
+        std::fs::copy(edits.join(&pair.name).join(file), dir.join(file)).unwrap();
+    }
+    std::fs::write(dir.join("before.kicad_pro"), &project).unwrap();
+    std::fs::write(dir.join("after.kicad_pro"), &project).unwrap();
+    check_pair(&dir, &pair).unwrap();
+    // The replay worked on copies: the pair's own `before` is untouched.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("before.kicad_pro")).unwrap(),
+        project
+    );
+
+    let other = project.replace("\"REV\": \"A\"", "\"REV\": \"B\"");
+    assert_ne!(other, project);
+    std::fs::write(dir.join("after.kicad_pro"), other).unwrap();
+    let mismatch = check_pair(&dir, &pair).expect_err("another project must not match");
+    assert!(
+        mismatch.detail.contains("the saved project differs"),
+        "{mismatch}"
+    );
+}
+
 /// A search pair fails when KiCad's chooser lists the footprints in another order: here its
 /// first two swapped. Skipped where there is no footprint library to read, as the pair is.
 #[test]

@@ -114,6 +114,23 @@ impl KicadApi {
     /// `board` pre-loaded and TMPDIR in target/tmp, and waits for `GetVersion`. The server's
     /// output goes to `target/tmp/kicad-refs/<board's directory name>.log`.
     pub fn start(board: &Path) -> anyhow::Result<KicadApi> {
+        // The log is named after the directory the board sits in (kicad-refs gives each pair
+        // its own), so every pair's log is kept after a run.
+        let label = board
+            .parent()
+            .and_then(Path::file_name)
+            .map_or_else(|| "api-server".into(), |n| n.to_string_lossy().into_owned());
+        KicadApi::start_server(Some(board), &label, None)
+    }
+
+    /// As [`KicadApi::start`], with `board` pre-loaded when given (documents can also be opened
+    /// later with `OpenDocument`), the output in `target/tmp/kicad-refs/<label>.log`, and
+    /// `KICAD_CONFIG_HOME` set to `config` when given.
+    pub fn start_server(
+        board: Option<&Path>,
+        label: &str,
+        config: Option<&Path>,
+    ) -> anyhow::Result<KicadApi> {
         let root = workspace_root();
         let pool = descriptor_pool(&root)?;
         let dir = scratch(&root);
@@ -127,19 +144,17 @@ impl KicadApi {
             );
         }
         fs::remove_file(&socket).ok();
-        // The log is named after the directory the board sits in (kicad-refs gives each pair
-        // its own), so every pair's log is kept after a run.
-        let label = board
-            .parent()
-            .and_then(Path::file_name)
-            .map_or_else(|| "api-server".into(), |n| n.to_string_lossy().into_owned());
         let log_path = dir.join(format!("{label}.log"));
         let log = fs::File::create(&log_path)?;
-        let mut child = Command::new(KICAD_CLI)
-            .arg("api-server")
-            .arg("--socket")
-            .arg(&socket)
-            .arg(board)
+        let mut command = Command::new(KICAD_CLI);
+        command.arg("api-server").arg("--socket").arg(&socket);
+        if let Some(board) = board {
+            command.arg(board);
+        }
+        if let Some(config) = config {
+            command.env("KICAD_CONFIG_HOME", config);
+        }
+        let mut child = command
             .env("TMPDIR", &tmp)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)

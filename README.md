@@ -382,8 +382,9 @@ Set `LEADFRAME_KICAD_CLI` to the `kicad-cli` path, or leave `kicad-cli-nightly` 
 
 ```sh
 cargo xtask oracle-check   # check the installed kicad-nightly is the one the baselines were made with
-cargo xtask corpus   # rescan vendor/kicad into corpus/manifest.toml, and build kicad-yaml's examples
+cargo xtask corpus   # rescan vendor/kicad into corpus/manifest.toml and corpus/projects.toml, and build kicad-yaml's examples
 cargo xtask oracle   # run kicad-cli over the current-format boards, cached in target/oracle/
+cargo xtask project-oracle   # have KiCad resave each project of corpus/projects.toml, cached in target/oracle/projects/
 cargo xtask census   # list the raw nodes each board still keeps, by tier
 cargo xtask pending  # list the boards on each pending list of corpus/allowlist.toml
 LEADFRAME_REQUIRE_ORACLE=1 cargo test -j 8 -p lf-conformance
@@ -396,6 +397,8 @@ The oracle output is cached by input hash, with the `kicad-cli version` and the 
 - Reading each oracle output into a board and writing it back must give the same bytes.
 - Converting each current-format corpus board must give KiCad's output. The boards that don't yet are listed under `[conversion_pending]` in `corpus/allowlist.toml`, with the head of the first difference, a count and digest of the lines that differ, and a class: `raw` (the difference sits inside a family the model still keeps as raw nodes), `random-uuid` (KiCad invents a UUID for an item that has none, so no writer can match it; the board must match once those UUIDs are left out of KiCad's side) or `other`. The test fails when a listed board starts to match, when an unlisted board differs, and when a listed board differs in any other way than its entry says. A failure prints the entry to add or change. The per-board report goes to `target/conformance/conversion.txt`.
 - Boards older than the current format are written, and KiCad's re-save of that output must equal what Leadframe writes once it has spread the board's nets as KiCad does on load. Differences are listed under `[resave_pending]` in the same way. KiCad is not always a fixed point of its own output: it writes `F.Adhes` without a user name, then adds `F.Adhesive` when it reads that back, so the boards with that layer are listed.
+
+The project oracle does the same for project files. `corpus/projects.toml` lists each `.kicad_pro` beside a board of the manifest, and each one beside a board under `corpus/edits/`. `cargo xtask project-oracle` (`--only <stem>` for one) has a headless `kicad-cli api-server` open each board with its project, from a copy in `target/tmp/project-oracle/`, and save a copy of both into an empty folder, which always writes the project. The resave is the file KiCad writes whenever it writes a project: the whole tree at its current schema versions, after its migrations. It is cached in `target/oracle/projects/`, keyed by the SHA-256 of the project's bytes followed by its board's (a board from before KiCad 6 holds net classes that move into the project as it loads), and cleared when the installed package isn't the one that made it.
 
 The lossy-save check runs over the corpus too. The boards it refuses must be the ones under `[lossy_refused]`, no more and no fewer.
 

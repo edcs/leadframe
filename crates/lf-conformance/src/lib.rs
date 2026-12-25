@@ -11,6 +11,7 @@ pub mod footprints;
 pub mod manifest;
 pub mod oracle;
 pub mod pending;
+pub mod project;
 pub mod scratch;
 
 pub use compare::{
