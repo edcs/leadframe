@@ -85,6 +85,16 @@ fn non_ascii_stays_utf8() {
     assert_eq!(to_kicad_json(&Value::from("é€😀")), "\"é€😀\"\n");
 }
 
+/// nlohmann's `std::map` orders keys by their bytes, so a key starting with a non-ASCII
+/// character (UTF-8 lead byte 0xC3 for `é`) comes after every ASCII key.
+#[test]
+fn non_ascii_keys_sort_by_their_bytes() {
+    assert_eq!(
+        rewrite(r#"{"é":1,"z":2}"#),
+        "{\n  \"z\": 2,\n  \"é\": 1\n}\n"
+    );
+}
+
 #[test]
 fn empty_containers_stay_on_one_line() {
     assert_eq!(rewrite("{}"), "{}\n");
