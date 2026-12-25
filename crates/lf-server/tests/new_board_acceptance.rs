@@ -352,13 +352,16 @@ async fn an_agent_makes_a_new_board_and_routes_it() {
         .filter_map(|r| r.get("thickness").map(mm))
         .sum();
     let core = ((1.6 - others) * 1e6).round() / 1e6;
-    agent
+    // An Epsilon R of its own, so the step changes the board whatever KiCad's default stackup
+    // is, and the saved file shows it was taken.
+    let revision = agent
         .set_page(
             "physical_stackup",
             json!({"layers": [{"layer": dielectrics[0]["layer"], "type": "Core",
-                               "material": "FR4", "thickness": core}]}),
+                               "material": "FR4", "thickness": core, "epsilon_r": 4.6}]}),
         )
         .await;
+    assert_eq!(revision, 2, "the stackup step is a revision");
     let stackup = agent.page("physical_stackup").await;
     assert!(
         (mm(&stackup["board_thickness"]) - 1.6).abs() < 1e-9,
@@ -488,16 +491,15 @@ async fn an_agent_makes_a_new_board_and_routes_it() {
     }
 
     // The tracks, each of its class's width: straight from pad to pad, or for the via nets
-    // down to B.Cu a third of the way along and back up two thirds of the way.
+    // down to B.Cu a third of the way along and back up two thirds of the way. The Power nets'
+    // tracks are given no width, so they take their class's, as the router draws them.
     let track = |net: &str, layer: &str, (sx, sy): (f64, f64), (ex, ey): (f64, f64)| {
-        let width = if net.starts_with('+') {
-            width_of["Power"]
-        } else {
-            default_width
-        };
-        json!({"kind": "track", "properties": {
-            "Start X": sx, "Start Y": sy, "End X": ex, "End Y": ey, "Layer": layer,
-            "Width": width, "Net": net}})
+        let mut properties = json!({
+            "Start X": sx, "Start Y": sy, "End X": ex, "End Y": ey, "Layer": layer, "Net": net});
+        if !net.starts_with('+') {
+            properties["Width"] = json!(default_width);
+        }
+        json!({"kind": "track", "properties": properties})
     };
     let mut items = Vec::new();
     for (net, a, b) in NETS {
@@ -545,6 +547,7 @@ async fn an_agent_makes_a_new_board_and_routes_it() {
     }
     assert!(board.contains("(copper_finish \"ENIG\")"), "the finish");
     assert!(board.contains("(material \"FR4\")"), "the core");
+    assert!(board.contains("(epsilon_r 4.6)"), "the core's Epsilon R");
     let vias = board.lines().filter(|l| l.trim() == "(via").count();
     assert_eq!(vias, 2 * VIA_NETS.len(), "the vias");
     let segments = segments(&board);
