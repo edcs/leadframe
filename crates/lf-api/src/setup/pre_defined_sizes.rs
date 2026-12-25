@@ -83,10 +83,7 @@ pub(super) fn via_parameter_error(
                 return error(ViaField::Layers, "Via layer must be a copper layer.");
             }
             if !board.layers.is_enabled(layer) {
-                return Some((
-                    ViaField::Layers,
-                    format!("{} isn't enabled on the board", layer.name()),
-                ));
+                return error(ViaField::Layers, "Via layer is outside the board stack.");
             }
         }
         if start == end {

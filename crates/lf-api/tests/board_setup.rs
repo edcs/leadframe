@@ -1620,8 +1620,10 @@ fn the_microvia_stacks_checks_give_kicads_messages() {
         refused(&mut ws, json!([with(json!({"end_layer": "F.SilkS"}))])),
         "microvia_stacks: A: Via layer must be a copper layer."
     );
-    let m = refused(&mut ws, json!([with(json!({"end_layer": "In1.Cu"}))]));
-    assert!(m.contains("In1.Cu isn't enabled on the board"), "{m}");
+    assert_eq!(
+        refused(&mut ws, json!([with(json!({"end_layer": "In1.Cu"}))])),
+        "microvia_stacks: A: Via layer is outside the board stack."
+    );
     assert_eq!(
         refused(&mut ws, json!([with(json!({"via_hole": 0.3}))])),
         "microvia_stacks: A: Via hole size must be smaller than via diameter"
@@ -1872,7 +1874,8 @@ fn dropping_to_two_copper_layers_removes_the_inner_items_and_undo_brings_them_ba
         ids_on_board(&ws).contains(&"00000000-0000-4000-8000-000000000115".to_string()),
         "J1's line on In1.Cu stays"
     );
-    // The stackup follows the layers (`BOARD_STACKUP::SynchronizeWithBoard`).
+    // The stackup follows the layers, as the Physical Stackup page shows the new count and
+    // stores it at OK.
     assert_eq!(
         stackup(&ws)
             .iter()
@@ -1916,10 +1919,10 @@ fn dropping_to_two_copper_layers_removes_the_inner_items_and_undo_brings_them_ba
     assert!(misses(&mut ws, "A", VIA_1, VIA_2));
 }
 
-/// Raising the count adds In1.Cu and In2.Cu with their standard names, and on a board with a
-/// stackup their stackup layers, as `BOARD_STACKUP::SynchronizeWithBoard` adds them: kept
-/// layers keep their values, new ones take the default for the board's thickness. A board
-/// without a stackup gets none.
+/// Raising the count adds In1.Cu and In2.Cu with their standard names, and their stackup
+/// layers, as the Physical Stackup page shows the new count and stores it at OK: the page
+/// spreads the board's thickness over the dielectric layers again. A board without a stackup
+/// gets the one the page stores.
 #[test]
 fn raising_the_copper_count_adds_the_inner_layers_and_their_stackup_layers() {
     let mut ws = inner("layers_raise");
