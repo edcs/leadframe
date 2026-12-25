@@ -145,12 +145,17 @@ impl SetupPage for SolderMaskPaste {
                 .ok_or_else(|| invalid(format!("{BRIDGES} must be true or false")))?;
         }
         if let Some(v) = fields.get(PASTE_RATIO) {
-            // A percentage, as the box reads it: the number over 100.
-            new.paste_ratio = v
+            // A percentage, as the box reads it: the number over 100. The page reads the ratio
+            // times 100, which can carry float noise (0.07 reads 7.000000000000001), so a
+            // percentage that matches the stored one to well under the box's precision keeps
+            // the stored ratio and a page given back makes no revision.
+            let percent = v
                 .as_f64()
                 .filter(|f| f.is_finite())
-                .ok_or_else(|| invalid(format!("{PASTE_RATIO} must be a percentage")))?
-                / 100.0;
+                .ok_or_else(|| invalid(format!("{PASTE_RATIO} must be a percentage")))?;
+            if (percent - old.paste_ratio * 100.0).abs() > 1e-9 {
+                new.paste_ratio = percent / 100.0;
+            }
         }
         if new == old {
             return Ok(StagedSetup::default());

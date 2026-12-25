@@ -2587,6 +2587,57 @@ fn the_solder_mask_paste_page_round_trips_through_the_board_and_the_project() {
     assert_eq!(page(&mut ws, "solder_mask_paste"), before);
 }
 
+/// A paste ratio the page reads with float noise (the file's -0.49999 reads -49.999 percent,
+/// which over 100 is not quite -0.49999) given back makes no revision.
+#[test]
+fn a_paste_ratio_given_back_as_read_makes_no_revision() {
+    let (_, dir) = opened("empty-styled", "mask_paste_ratio_echo");
+    let path = dir.join("empty-styled.kicad_pcb");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text.replacen(
+        "\n)",
+        "\n\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t\t(pad_to_paste_clearance_ratio -0.49999)\n\t)\n)",
+        1,
+    );
+    std::fs::write(&path, text).unwrap();
+    let mut ws = Workspace::new(&dir);
+    ok(
+        &mut ws,
+        json!({"command": "open_board", "path": "empty-styled.kicad_pcb"}),
+    );
+    assert_eq!(
+        ws.documents()[0]
+            .board
+            .design_settings
+            .solder_paste_margin_ratio,
+        -0.49999
+    );
+    let fields = page(&mut ws, "solder_mask_paste");
+    let r = set_page(&mut ws, "solder_mask_paste", fields).unwrap();
+    assert_eq!(r["revision"], 0);
+    assert_eq!(
+        ws.documents()[0]
+            .board
+            .design_settings
+            .solder_paste_margin_ratio,
+        -0.49999
+    );
+    // A real change still takes.
+    set_page(
+        &mut ws,
+        "solder_mask_paste",
+        json!({"solder_paste_relative_clearance": -49.99}),
+    )
+    .unwrap();
+    assert_eq!(
+        ws.documents()[0]
+            .board
+            .design_settings
+            .solder_paste_margin_ratio,
+        -0.4999
+    );
+}
+
 #[test]
 fn the_solder_mask_paste_checks_give_kicad_s_messages() {
     let (mut ws, _) = opened("empty-styled", "mask_paste_checks");
