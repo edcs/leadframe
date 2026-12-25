@@ -92,8 +92,8 @@ jobs:
           LEADFRAME_KICAD_CLI: kicad-cli-nightly
 
       # KiCad's resaves of the projects in corpus/projects.toml, which the project tests compare
-      # with. Each is stored under the hash of its project and board, so a cache from other
-      # inputs is restored and only the projects it lacks are resaved.
+      # with. Each is stored under the hash of its project's name, the project and its board, so
+      # a cache from other inputs is restored and only the projects it lacks are resaved.
       - name: Restore the project oracle's output
         uses: actions/cache@v4
         with:
